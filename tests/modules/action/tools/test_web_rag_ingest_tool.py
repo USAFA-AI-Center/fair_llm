@@ -20,7 +20,7 @@ def _no_live_dns_for_web_rag(monkeypatch):
     from fairlib.modules.security.url_policy import validate_url_syntax
 
     monkeypatch.setattr(
-        "fairlib.modules.memory.web_ingest.validate_fetch_url",
+        "fairlib.modules.research.content_acquisition.validate_fetch_url",
         validate_url_syntax,
     )
 

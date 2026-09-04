@@ -18,7 +18,6 @@ from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import bounded, scrub_provider_text
 from fairlib.core.log import get_logger
 from fairlib.core.types import Document
-from fairlib.modules.security.url_policy import validate_fetch_url
 
 logger = get_logger(__name__)
 
@@ -144,7 +143,12 @@ class WebRAGIngestor:
                 report.skipped_sources += 1
                 continue
             try:
-                validate_fetch_url(url, tool_name="web_rag_ingest")
+                # Same dual-manager egress contract as research acquisition.
+                from fairlib.modules.research.content_acquisition import (
+                    _validate_target_egress,
+                )
+
+                _validate_target_egress(url, tool_name="web_rag_ingest")
             except ToolInvocationError as exc:
                 report.failures.append(bounded(scrub_provider_text(exc), 500))
                 report.skipped_sources += 1

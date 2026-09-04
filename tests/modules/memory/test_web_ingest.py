@@ -23,7 +23,7 @@ def _no_live_dns_for_ingest(monkeypatch):
     from fairlib.modules.security.url_policy import validate_url_syntax
 
     monkeypatch.setattr(
-        "fairlib.modules.memory.web_ingest.validate_fetch_url",
+        "fairlib.modules.research.content_acquisition.validate_fetch_url",
         validate_url_syntax,
     )
 
@@ -283,6 +283,44 @@ def test_ingest_search_failure_returns_report():
 
     assert report.failures
     assert report.indexed_sources == 0
+
+
+def test_ingest_skips_when_network_egress_denied():
+    """Security-manager egress deny must skip indexing without writing the store.
+
+    Trigger: fetch URL policy passes; ambient manager denies the host.
+    Expected: failure recorded, skipped_sources incremented, no documents indexed.
+    """
+    from fairlib.core.errors import NetworkEgressDeniedError
+    from fairlib.core.security_context import security_manager_scope
+
+    class _Deny:
+        def validate_network_egress(self, host, port):
+            raise NetworkEgressDeniedError(
+                "no", host=host, port=port, tool_name="web_rag_ingest"
+            )
+
+    searcher = _FakeSearcher(
+        [
+            {
+                "title": "T",
+                "url": "https://evil.example/page",
+                "raw_content": "Indexed body with enough text to chunk.",
+                "source_provider": "tavily",
+            }
+        ]
+    )
+    store = InMemoryVectorStore()
+    ingestor = WebRAGIngestor(searcher, store, chunker=_CHUNKER)
+
+    with security_manager_scope(_Deny()):
+        report = asyncio.run(ingestor.aingest("q"))
+
+    assert report.discovered == 1
+    assert report.indexed_sources == 0
+    assert report.skipped_sources == 1
+    assert report.failures
+    assert not store.documents
 
 
 def test_ingest_search_failure_scrubs_exception_text():
