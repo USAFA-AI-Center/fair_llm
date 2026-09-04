@@ -183,13 +183,16 @@ class ResearchWorkflowPlanner(AbstractPlanner):
                 domain = domain_from_url(item.url)
                 if ctx.domain_counts.get(domain, 0) >= self.max_results_per_domain:
                     continue
+                safe_url = scrub_provider_text(item.url)
                 return ToolCallBatch(
-                    thought=Thought(text=f"Acquire: {scrub_provider_text(item.url)}"),
+                    thought=Thought(text=f"Acquire: {safe_url}"),
                     actions=(
                         Action(
                             tool_name="research_acquire_ingest",
                             tool_input=ResearchAcquireInput(
-                                url=item.url,
+                                # Agent-visible / event surfaces use scrubbed URL.
+                                # Inline raw_content still carries page body for acquire.
+                                url=safe_url,
                                 raw_content=item.raw_content,
                                 title=item.title,
                                 author=item.author,

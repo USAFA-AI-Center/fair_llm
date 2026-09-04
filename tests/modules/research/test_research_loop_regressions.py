@@ -74,6 +74,33 @@ def test_page_budget_falls_through_to_retrieve():
     assert step.actions[0].tool_name == "research_retrieve_evidence"
 
 
+def test_acquire_tool_input_scrubs_url_secrets():
+    """Acquire Action tool_input.url must not carry password or api_key values."""
+    secret_url = "https://user:SECRETpass@example.com/x?api_key=LEAKKEY"
+    ctx = ResearchContext(
+        phase="acquire",
+        original_query="q",
+        pending_acquire=[
+            FederatedSearchResult(
+                title="t",
+                url=secret_url,
+                snippet="s",
+                raw_content="inline body",
+                source_provider="tavily",
+            )
+        ],
+        acquire_index=0,
+    )
+    planner = ResearchWorkflowPlanner(ctx, ResearchQueryPlanner(None))
+    step = planner._next_step()
+    assert step.actions[0].tool_name == "research_acquire_ingest"
+    tool_input = step.actions[0].tool_input
+    assert "SECRETpass" not in tool_input.url
+    assert "LEAKKEY" not in tool_input.url
+    assert "SECRETpass" not in step.thought.text
+    assert "LEAKKEY" not in step.thought.text
+
+
 def test_drain_pending_searches_before_retrieve():
     """After acquire batch, more pending searches run before retrieve."""
     ctx = ResearchContext(
