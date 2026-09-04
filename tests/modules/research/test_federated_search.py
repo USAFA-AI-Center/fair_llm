@@ -131,6 +131,16 @@ async def test_federated_all_providers_fail_raises():
 
 
 @pytest.mark.asyncio
+async def test_federated_empty_provider_list_raises():
+    """Zero configured providers must not look like a successful empty search."""
+    from fairlib.core.errors import ConfigurationError
+
+    fs = FederatedSearch([])
+    with pytest.raises(ConfigurationError, match="no providers"):
+        await fs.search("topic")
+
+
+@pytest.mark.asyncio
 async def test_federated_all_providers_fail_scrubs_secrets_and_bounds_detail():
     """All-fail message is short/fixed; secrets stay out of message; raw_output bounded."""
     secret = "SECRETKEY123"

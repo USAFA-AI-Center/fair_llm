@@ -104,6 +104,17 @@ def test_canonicalize_url_bad_port_returns_empty():
     assert canonicalize_url("http://example.com:99999/") == ""
 
 
+def test_canonicalize_url_preserves_ipv6_brackets():
+    """IPv6 hosts must keep brackets so urlparse can round-trip the host."""
+    from urllib.parse import urlparse
+
+    raw = "https://[2001:db8::1]:8443/path?keep=1"
+    canonical = canonicalize_url(raw)
+    assert canonical == "https://[2001:db8::1]:8443/path?keep=1"
+    assert urlparse(canonical).hostname == "2001:db8::1"
+    assert urlparse(canonical).port == 8443
+
+
 def test_content_digest_stable():
     assert content_digest("hello  world") == content_digest("hello world")
 

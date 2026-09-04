@@ -103,6 +103,8 @@ class FederatedSearch:
             raise ConfigurationError(
                 f"No federated search providers matched names: {unmatched}"
             )
+        if not selected:
+            raise ConfigurationError("FederatedSearch has no providers configured")
         tasks = [
             self._search_one(
                 provider,

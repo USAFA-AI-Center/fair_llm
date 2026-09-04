@@ -30,7 +30,13 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
         self._event_bus = event_bus
 
     async def averify(self, context: VerificationContext) -> VerificationResult:
-        if context.tool_name != "research_retrieve_evidence" or not context.succeeded:
+        if context.tool_name != "research_retrieve_evidence":
+            return VerificationResult.approve()
+        if not context.succeeded:
+            # Failed retrieve must not finalize as default COMPLETED.
+            if self.context.stop_reason in ("", "COMPLETED"):
+                self.context.stop_reason = "PROVIDER_FAILURE"
+            self.context.phase = "finalize"
             return VerificationResult.approve()
         ctx = self.context
         plan = ctx.plan

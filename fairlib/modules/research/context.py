@@ -28,7 +28,8 @@ class ResearchContext:
     network_requests: int = 0
     pages_acquired: int = 0
     iteration: int = 0
-    stop_reason: str = "COMPLETED"
+    # Empty until gap/budget/failure paths set a terminal reason (not COMPLETED).
+    stop_reason: str = ""
     answer: str = ""
     citations: list[str] = field(default_factory=list)
     domain_counts: dict[str, int] = field(default_factory=dict)

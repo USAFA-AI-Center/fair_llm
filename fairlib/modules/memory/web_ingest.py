@@ -53,6 +53,9 @@ def canonicalize_url(url: str) -> str:
         # Malformed netloc/port: caller skips the hit instead of aborting merge.
         return ""
     host = (parsed.hostname or "").lower()
+    # urlparse.hostname strips brackets; restore them so IPv6 netlocs reparse.
+    if host and ":" in host and not host.startswith("["):
+        host = f"[{host}]"
     if port and port not in (80, 443):
         netloc = f"{host}:{port}"
     else:
