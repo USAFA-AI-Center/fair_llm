@@ -27,6 +27,7 @@ from fairlib.modules.memory.research_memory import (
     ResearchMemoryStore,
     documents_from_acquired_source,
 )
+from fairlib.modules.memory.web_ingest import canonicalize_url
 from fairlib.modules.research.content_acquisition import ContentAcquisitionRouter
 from fairlib.modules.research.context import ResearchContext
 from fairlib.modules.research.evidence_grader import (
@@ -199,9 +200,9 @@ class ResearchAcquireIngestTool(AbstractTool):
                 source_provider=ctx.source_provider,
                 seed_url=ctx.url,
             )
-            if not self.memory.should_index(ctx.url, acquired.markdown):
+            safe_url = canonicalize_url(ctx.url)
+            if not self.memory.should_index(safe_url, acquired.markdown):
                 return TextResult(result="skipped duplicate")
-            safe_url = scrub_provider_text(ctx.url)
             docs = documents_from_acquired_source(
                 url=safe_url,
                 text=acquired.markdown,
@@ -218,7 +219,7 @@ class ResearchAcquireIngestTool(AbstractTool):
             if not docs:
                 return TextResult(result=f"skipped empty chunks from {safe_url}")
             self.memory.add_documents(docs)
-            self.memory.mark_indexed(ctx.url, acquired.markdown)
+            self.memory.mark_indexed(safe_url, acquired.markdown)
             self.context.acquired_sources.append(
                 {"url": safe_url, "provider": acquired.acquisition_provider}
             )

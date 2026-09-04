@@ -166,9 +166,12 @@ async def test_acquire_ingest_oserror_scrubs_exception_text():
 
 
 @pytest.mark.asyncio
-async def test_acquire_success_text_result_scrubs_url_secrets():
-    """Success TextResult, acquired_sources, and doc metadata must scrub URL secrets."""
+async def test_acquire_success_stores_canonical_url():
+    """Stored/display URLs use canonicalize_url (valid, no secrets, no REDACTED)."""
+    from fairlib.modules.security.url_policy import validate_url_syntax
+
     secret_url = "https://user:SECRETpass@example.com/page?api_key=LEAKKEY"
+    expected = "https://example.com/page"
     ctx = ResearchContext()
     store = ResearchMemoryStore(InMemoryVectorStore())
     tool = ResearchAcquireIngestTool(
@@ -183,13 +186,15 @@ async def test_acquire_success_text_result_scrubs_url_secrets():
             raw_content="Acquired page body with enough text to chunk.",
         )
     )
+    assert expected in out.result
     assert "SECRETpass" not in out.result
     assert "LEAKKEY" not in out.result
+    assert "[REDACTED]" not in out.result
     assert ctx.acquired_sources
-    assert "SECRETpass" not in ctx.acquired_sources[0]["url"]
-    assert "LEAKKEY" not in ctx.acquired_sources[0]["url"]
+    assert ctx.acquired_sources[0]["url"] == expected
+    validate_url_syntax(ctx.acquired_sources[0]["url"])
     doc = next(iter(store.vector_store.documents.values()))
-    assert "SECRETpass" not in doc.metadata.get("url", "")
-    assert "LEAKKEY" not in doc.metadata.get("url", "")
-    assert "SECRETpass" not in doc.metadata.get("source", "")
-    assert "LEAKKEY" not in doc.metadata.get("source", "")
+    assert doc.metadata.get("url") == expected
+    assert doc.metadata.get("source") == expected
+    assert "[REDACTED]" not in doc.metadata.get("url", "")
+    validate_url_syntax(doc.metadata["url"])
