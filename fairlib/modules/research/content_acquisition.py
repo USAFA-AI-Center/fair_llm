@@ -21,6 +21,7 @@ from fairlib.core.limits import bounded, scrub_provider_text
 from fairlib.core.log import get_logger
 from fairlib.core.security_context import current_security_manager
 from fairlib.core.text_hygiene import strip_invisible_text
+from fairlib.modules.memory.web_ingest import canonicalize_url
 from fairlib.modules.security.url_policy import validate_fetch_url, validate_url_syntax
 
 logger = get_logger(__name__)
@@ -30,8 +31,9 @@ _DEFAULT_MAX_BYTES = 5 * 1024 * 1024
 
 
 def _url_for_fetch(url: str) -> str:
-    """URL string that policy validation uses (stripped invisibles)."""
-    return strip_invisible_text(url).strip()
+    """URL string that policy validation uses (stripped invisibles + secrets)."""
+    cleaned = strip_invisible_text(url).strip()
+    return canonicalize_url(cleaned) or cleaned
 
 
 def _validate_inline_url(url: str, *, tool_name: str) -> tuple[str, int]:

@@ -35,8 +35,10 @@ _UTM_PARAMS = frozenset(
 # drop rather than redact for stable dedup keys used as stored URLs.
 # Exact alternates alone miss compound names such as access_token / client_secret.
 _SENSITIVE_QUERY_KEY_RE = re.compile(
-    r"(?i)^(?:[a-z0-9_-]{0,64}(?:key|token|secret|password)|sig(?:nature)?|"
-    r"auth[a-z_]{0,64})$"
+    # Suffix key|token|secret|password|signature catches access_token, X-Amz-Signature, …
+    # Exact awsaccesskeyid / x-amz-* cover AWS signed-URL variants that lack those suffixes.
+    r"(?i)^(?:[a-z0-9_-]{0,64}(?:key|token|secret|password|signature)|sig|"
+    r"auth[a-z_]{0,64}|awsaccesskeyid|x-amz-[a-z0-9-]{0,64})$"
 )
 
 

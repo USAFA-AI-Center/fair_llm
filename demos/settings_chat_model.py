@@ -76,7 +76,8 @@ def chat_model_from_settings():
         inner = OllamaAdapter(model_name=cfg.model_name)
     elif provider in {"huggingface", "hf", "local"}:
         # HuggingFaceAdapter accepts temperature / max_new_tokens on the ctor.
-        hf_kwargs = {}
+        # Demos need 4-bit load on shared GPUs; schema has no quantized field.
+        hf_kwargs = {"quantized": True}
         if temperature is not None:
             hf_kwargs["temperature"] = temperature
         if max_tokens is not None:

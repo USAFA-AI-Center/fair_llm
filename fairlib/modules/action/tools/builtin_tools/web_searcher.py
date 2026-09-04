@@ -21,6 +21,7 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.limits import bounded, exact_str, scrub_provider_text
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import DateContextMixin
+from fairlib.modules.memory.web_ingest import canonicalize_url
 
 
 class WebSearchInput(BaseModel):
@@ -36,6 +37,20 @@ class WebSearchInput(BaseModel):
 
 
 logger = get_logger(__name__)
+
+
+def _canonicalize_result_urls(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Return copies with url fields passed through canonicalize_url when present."""
+    sanitized: List[Dict[str, Any]] = []
+    for item in results:
+        row = dict(item)
+        raw = row.get("url")
+        if raw:
+            canon = canonicalize_url(str(raw))
+            if canon:
+                row["url"] = canon
+        sanitized.append(row)
+    return sanitized
 
 
 def _normalize_result(
@@ -558,30 +573,34 @@ class WebSearcherTool(AbstractTool):
 
         search_query = self._enhance_query(enhanced_query, search_type)
         errors: List[str] = []
-        results: Optional[List[Dict[str, Any]]] = None
+        results: List[Dict[str, Any]] = []
+        provider_succeeded = False
 
         for provider in self.providers:
             try:
-                results = provider.search(
+                batch = provider.search(
                     search_query,
                     count=self.max_results,
                     search_type=search_type,
                     extract_content=extract_content,
                 )
-                if results:
+                provider_succeeded = True
+                if batch:
+                    results = batch
                     break
             except Exception as e:
                 errors.append(
                     f"{provider.name}: {bounded(scrub_provider_text(e), 500)}"
                 )
 
-        if not results:
+        if not provider_succeeded:
             raise ToolInvocationError(
                 f"All search providers failed: {'; '.join(errors)}",
                 tool_name="web_searcher",
             )
 
         ranked = self._rank_results(results, query)
+        ranked = _canonicalize_result_urls(ranked)
         self.cache.set(
             enhanced_query,
             ranked,
@@ -618,20 +637,22 @@ class WebSearcherTool(AbstractTool):
             enhanced_query = self._enhance_query(tool_input, search_type)
             logger.info("Searching for: %s", enhanced_query)
 
-            results = None
+            results: List[Dict[str, Any]] = []
             errors = []
+            provider_succeeded = False
 
             for provider in self.providers:
                 try:
                     logger.info("Trying provider: %s", provider.name)
-                    results = provider.search(
+                    batch = provider.search(
                         enhanced_query,
                         count=self.max_results,
                         search_type=search_type,
                         extract_content=extract_content,
                     )
-
-                    if results:
+                    provider_succeeded = True
+                    if batch:
+                        results = batch
                         logger.info(
                             "Got %d results from %s", len(results), provider.name
                         )
@@ -645,7 +666,7 @@ class WebSearcherTool(AbstractTool):
                     errors.append(error_msg)
                     continue
 
-            if not results:
+            if not provider_succeeded:
                 logger.error("All providers failed. Errors: %s", str(errors))
                 return json.dumps(
                     {
@@ -656,7 +677,9 @@ class WebSearcherTool(AbstractTool):
                     indent=2,
                 )
 
-            ranked_results = self._rank_results(results, tool_input)
+            ranked_results = _canonicalize_result_urls(
+                self._rank_results(results, tool_input)
+            )
 
             self.cache.set(
                 tool_input,

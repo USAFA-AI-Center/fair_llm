@@ -593,6 +593,41 @@ def test_search_results_raises_when_all_providers_fail(monkeypatch):
         tool.search_results("fail")
 
 
+def test_search_results_empty_hit_list_is_not_failure(monkeypatch):
+    """A successful provider returning [] is empty success, not total failure."""
+    tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})
+    monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
+    monkeypatch.setattr(tool, "providers", [_FakeProvider(name="empty", results=[])])
+    assert tool.search_results("no hits") == []
+
+
+def test_search_results_canonicalizes_result_urls(monkeypatch):
+    """Agent-visible result URLs must drop userinfo and secret query keys."""
+    tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})
+    monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
+    monkeypatch.setattr(
+        tool,
+        "providers",
+        [
+            _FakeProvider(
+                name="p",
+                results=[
+                    {
+                        "title": "A",
+                        "url": "https://user:pass@example.com/a?api_key=LEAK&keep=1",
+                        "snippet": "s",
+                        "source_provider": "fake",
+                    }
+                ],
+            )
+        ],
+    )
+    results = tool.search_results("q")
+    assert results[0]["url"] == "https://example.com/a?keep=1"
+    assert "LEAK" not in results[0]["url"]
+    assert "pass" not in results[0]["url"]
+
+
 def test_search_results_scrubs_api_key_in_aggregated_errors(monkeypatch):
     """Provider exception text must not leak api_key values into ToolInvocationError."""
     tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})

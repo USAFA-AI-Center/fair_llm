@@ -1,9 +1,12 @@
 """Live Web-to-RAG: search, ingest, retrieve, and verify citations.
 
-Requires TAVILY_API_KEY (or tavily_api_key in settings.yml).
+Requires TAVILY_API_KEY (or tavily_api_key in settings.yml) and a working
+settings.default_model chat provider. Optional FAIR_LLM_SETTINGS overlay;
+HuggingFace demos load with quantized=True via settings_chat_model.
 
 Run:
     export TAVILY_API_KEY="..."
+    # export FAIR_LLM_SETTINGS=/path/to/overlay.yml   # if not using stock OpenAI
     python demos/demo_web_to_rag.py "What are the latest approaches to agentic RAG?"
 """
 

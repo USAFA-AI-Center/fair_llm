@@ -83,6 +83,22 @@ def test_canonicalize_strips_oauth_compound_query_secrets():
     assert canonical == "https://example.com/cb?keep=1"
 
 
+def test_canonicalize_strips_aws_signed_query_secrets():
+    """AWS signed-URL query keys must not survive canonicalize_url."""
+    raw = (
+        "https://bucket.s3.amazonaws.com/o?AWSAccessKeyId=AKIATEST"
+        "&Signature=sig1&X-Amz-Signature=sig2&X-Amz-Credential=cred&keep=1"
+    )
+    canonical = canonicalize_url(raw)
+    assert "AKIATEST" not in canonical
+    assert "sig1" not in canonical and "sig2" not in canonical
+    assert "cred" not in canonical
+    assert "AWSAccessKeyId" not in canonical
+    assert "X-Amz-Signature" not in canonical
+    assert "X-Amz-Credential" not in canonical
+    assert canonical == "https://bucket.s3.amazonaws.com/o?keep=1"
+
+
 def test_canonicalize_url_bad_port_returns_empty():
     """Out-of-range port must not raise; callers skip the empty canonical."""
     assert canonicalize_url("http://example.com:99999/") == ""

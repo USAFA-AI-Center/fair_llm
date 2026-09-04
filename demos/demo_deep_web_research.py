@@ -1,12 +1,14 @@
 """Deep web research demo via build_research_stack.
 
-Requires at least one search API key (TAVILY_API_KEY and/or EXA_API_KEY).
+Requires at least one search API key (TAVILY_API_KEY and/or EXA_API_KEY) and a
+working settings.default_model chat provider (OpenAI/Anthropic/Ollama/HF).
+Optional: FAIR_LLM_SETTINGS pointing at an overlay YAML (e.g. local HuggingFace
+llama3-8b); demos load HuggingFace with quantized=True.
 Optional: QDRANT_URL / research.retrieval.backend=qdrant for hybrid retrieval.
-Builds the chat model from settings.default_model for synthesis + claim verify.
 
 Run:
     export TAVILY_API_KEY="..."
-    export EXA_API_KEY="..."
+    # export FAIR_LLM_SETTINGS=/path/to/overlay.yml   # if not using stock OpenAI
     python demos/demo_deep_web_research.py "What are hybrid retrieval approaches for agentic RAG?"
 """
 
