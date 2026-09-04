@@ -236,3 +236,45 @@ def test_select_providers_unknown_name_does_not_fallback():
     fs = FederatedSearch([tavily, exa])
     assert fs.select_providers(["nonexistent"]) == []
     assert fs.select_providers(None) == [tavily, exa]
+
+
+def test_select_providers_exact_match_ignores_blank_and_substring():
+    """Provider filter is exact (space-normalized); blank tokens ignored."""
+    tavily = _StubProvider("Tavily", [])
+    exa = _StubProvider("Exa", [])
+    google = _StubProvider("Google PSE", [])
+    fs = FederatedSearch([tavily, exa, google])
+    assert fs.select_providers(["a"]) == []
+    assert fs.select_providers(["tavily"]) == [tavily]
+    assert fs.select_providers(["", "exa"]) == [exa]
+    assert fs.select_providers(["googlepse"]) == [google]
+
+
+@pytest.mark.asyncio
+async def test_federated_rrf_score_uses_fusion_weights_not_position():
+    """rrf_score is weight/(k+rank), not a 1/(1+position) rewrite."""
+    only = _StubProvider(
+        "Tavily",
+        [
+            {
+                "title": "Top",
+                "url": "https://example.com/top",
+                "snippet": "s",
+                "source_provider": "tavily",
+                "relevance_score": 1.0,
+            },
+            {
+                "title": "Second",
+                "url": "https://example.com/second",
+                "snippet": "s",
+                "source_provider": "tavily",
+                "relevance_score": 0.5,
+            },
+        ],
+    )
+    fs = FederatedSearch([only], rrf_k=60)
+    results = await fs.search("topic")
+    by_url = {r.url: r.rrf_score for r in results}
+    assert by_url["https://example.com/top"] == pytest.approx(1.0 / 61)
+    assert by_url["https://example.com/second"] == pytest.approx(1.0 / 62)
+    assert by_url["https://example.com/top"] != pytest.approx(1.0)

@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion
+import pytest
+
+from fairlib.modules.memory.retrieval_fusion import (
+    reciprocal_rank_fusion,
+    reciprocal_rank_fusion_scores,
+)
 
 
 def test_rrf_fuses_two_lists():
@@ -24,3 +29,12 @@ def test_rrf_respects_weights():
 
 def test_rrf_empty():
     assert reciprocal_rank_fusion([]) == []
+
+
+def test_rrf_scores_expose_weight_over_k_plus_rank():
+    scores = reciprocal_rank_fusion_scores([["a", "b"]], k=60)
+    assert scores["a"] == pytest.approx(1.0 / 61)
+    assert scores["b"] == pytest.approx(1.0 / 62)
+    fused = reciprocal_rank_fusion([["a", "b"]], k=60)
+    assert fused[0] == "a"
+    assert scores[fused[0]] != pytest.approx(1.0)

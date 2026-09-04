@@ -17,7 +17,7 @@ from fairlib.core.errors import (
     NetworkEgressDeniedError,
     ToolInvocationError,
 )
-from fairlib.core.limits import bounded, exception_text
+from fairlib.core.limits import bounded, scrub_provider_text
 from fairlib.core.log import get_logger
 from fairlib.core.security_context import current_security_manager
 from fairlib.core.text_hygiene import strip_invisible_text
@@ -194,7 +194,7 @@ class FirecrawlContentProvider(ContentAcquisitionProvider):
             ) from exc
         except requests.RequestException as exc:
             raise ToolInvocationError(
-                f"Firecrawl network error: {bounded(exception_text(exc), 200)}",
+                f"Firecrawl network error: {bounded(scrub_provider_text(exc), 200)}",
                 tool_name="firecrawl",
             ) from exc
         if response.status_code == 429:
@@ -418,9 +418,9 @@ class ContentAcquisitionRouter:
                     or exc.kind == ToolInvocationError.Kind.EGRESS_DENIED
                 ):
                     raise
-                errors.append(f"{name}: {bounded(exception_text(exc), 200)}")
+                errors.append(f"{name}: {bounded(scrub_provider_text(exc), 200)}")
             except (asyncio.TimeoutError, OSError) as exc:
-                errors.append(f"{name}: {bounded(exception_text(exc), 200)}")
+                errors.append(f"{name}: {bounded(scrub_provider_text(exc), 200)}")
         raise ToolInvocationError(
             f"All acquisition providers failed for {bounded(url, 200)}: "
             f"{'; '.join(errors)}",

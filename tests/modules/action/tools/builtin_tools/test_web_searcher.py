@@ -574,6 +574,37 @@ def test_search_results_raises_when_all_providers_fail(monkeypatch):
         tool.search_results("fail")
 
 
+def test_search_results_scrubs_api_key_in_aggregated_errors(monkeypatch):
+    """Provider exception text must not leak api_key values into ToolInvocationError."""
+    tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})
+    monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
+    monkeypatch.setattr(
+        tool,
+        "providers",
+        [_FakeProvider(name="LeakProv", exc=RuntimeError("api_key=SECRET123"))],
+    )
+    with pytest.raises(ToolInvocationError) as ei:
+        tool.search_results("fail")
+    msg = str(ei.value)
+    assert "SECRET123" not in msg
+    assert "REDACTED" in msg
+
+
+def test_use_aggregated_error_details_scrub_api_key(monkeypatch):
+    """JSON details from all-provider failure must not contain raw api_key values."""
+    tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})
+    monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
+    monkeypatch.setattr(
+        tool,
+        "providers",
+        [_FakeProvider(name="LeakProv", exc=RuntimeError("api_key=SECRET123"))],
+    )
+    payload = json.loads(_use(tool, "query that fails", search_type="news"))
+    blob = json.dumps(payload)
+    assert "SECRET123" not in blob
+    assert "REDACTED" in blob
+
+
 def test_exa_provider_initializes_with_api_key():
     prov = ws.ExaSearchProvider("test-key")
     assert prov.name == "Exa"

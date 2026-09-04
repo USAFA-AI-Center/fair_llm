@@ -85,6 +85,48 @@ async def test_router_all_failed_message_is_bounded():
     assert len(str(ei.value)) < 1500
 
 
+@pytest.mark.asyncio
+async def test_router_scrubs_api_key_in_provider_errors():
+    """OSError text with api_key= must not appear in the raised ToolInvocationError."""
+
+    class _Boom:
+        name = "firecrawl"
+        network_egress = ()
+
+        async def fetch(self, url, **kwargs):
+            raise OSError("connection failed api_key=LEAKED_KEY")
+
+    router = ContentAcquisitionRouter([_Boom()], order=["firecrawl"])
+    with pytest.raises(ToolInvocationError) as ei:
+        await router.acquire("https://example.com/page")
+    msg = str(ei.value)
+    assert "LEAKED_KEY" not in msg
+    assert "REDACTED" in msg
+
+
+def test_firecrawl_network_error_scrubs_api_key(monkeypatch):
+    import requests
+
+    monkeypatch.setattr(
+        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        lambda url, tool_name=None: ("example.com", 443),
+    )
+    provider = FirecrawlContentProvider("key")
+
+    class _Session:
+        headers = {}
+
+        def post(self, *args, **kwargs):
+            raise requests.ConnectionError("proxy fail api_key=LEAKED_KEY")
+
+    provider._session = _Session()
+    with pytest.raises(ToolInvocationError) as ei:
+        provider._scrape_sync("https://example.com/x")
+    msg = str(ei.value)
+    assert "LEAKED_KEY" not in msg
+    assert "REDACTED" in msg
+
+
 def test_egress_requires_both_managers_when_present(monkeypatch):
     from fairlib.core.errors import NetworkEgressDeniedError
     from fairlib.core.security_context import security_manager_scope

@@ -15,7 +15,7 @@ from fairlib.core.limits import (
     scrub_provider_text,
 )
 from fairlib.core.log import get_logger
-from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion
+from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion_scores
 from fairlib.modules.memory.web_ingest import canonicalize_url
 from fairlib.modules.research.source_scoring import score_source
 
@@ -162,13 +162,11 @@ class FederatedSearch:
             )
 
         if provider_rank_lists:
-            fused = reciprocal_rank_fusion(
+            rrf_by_url = reciprocal_rank_fusion_scores(
                 provider_rank_lists,
                 k=self.rrf_k,
                 weights=provider_weight_list,
             )
-            # Recover approximate RRF score from rank position.
-            rrf_by_url = {url: 1.0 / (1 + i) for i, url in enumerate(fused)}
         else:
             rrf_by_url = {}
 
@@ -195,11 +193,15 @@ class FederatedSearch:
     ) -> list[SearchProvider]:
         if not provider_names:
             return self.providers
-        wanted = {name.lower() for name in provider_names}
+        wanted = {
+            str(name).lower().replace(" ", "")
+            for name in provider_names
+            if str(name).strip()
+        }
         selected = []
         for provider in self.providers:
             key = provider.name.lower().replace(" ", "")
-            if key in wanted or any(w in key for w in wanted):
+            if key in wanted:
                 selected.append(provider)
         # Explicit names that match nothing must not fall back to all.
         return selected

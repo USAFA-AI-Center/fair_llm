@@ -570,7 +570,9 @@ class WebSearcherTool(AbstractTool):
                 if results:
                     break
             except Exception as e:
-                errors.append(f"{provider.name}: {e}")
+                errors.append(
+                    f"{provider.name}: {bounded(scrub_provider_text(e), 500)}"
+                )
 
         if not results:
             raise ToolInvocationError(
@@ -635,7 +637,9 @@ class WebSearcherTool(AbstractTool):
                         break
 
                 except Exception as e:
-                    error_msg = f"{provider.name}: {str(e)}"
+                    error_msg = (
+                        f"{provider.name}: {bounded(scrub_provider_text(e), 500)}"
+                    )
                     logger.warning("%s", error_msg)
                     errors.append(error_msg)
                     continue
@@ -675,7 +679,11 @@ class WebSearcherTool(AbstractTool):
         except Exception as e:
             logger.error("Unexpected error in search: %s", str(e), exc_info=True)
             return json.dumps(
-                {"error": "Search failed", "details": str(e), "query": tool_input},
+                {
+                    "error": "Search failed",
+                    "details": bounded(scrub_provider_text(e), 500),
+                    "query": tool_input,
+                },
                 indent=2,
             )
 
