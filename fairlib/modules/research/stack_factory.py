@@ -20,7 +20,7 @@ from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStor
 from fairlib.core.interfaces.reranker import AbstractReranker
 from fairlib.core.interfaces.search import FederatedSearcher, SearchProvider
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.limits import bounded, exception_text
+from fairlib.core.limits import bounded, scrub_provider_text
 from fairlib.core.log import get_logger
 from fairlib.core.optional_deps import MissingExtraError
 from fairlib.modules.memory.embedder import SentenceTransformerEmbedder
@@ -165,7 +165,8 @@ def build_research_stack(
         except (MissingExtraError, OSError, RuntimeError, ConfigurationError) as exc:
             raise ConfigurationError(
                 "Qdrant vector store unavailable at "
-                f"{qdrant_url}: {bounded(exception_text(exc), 500)}"
+                f"{scrub_provider_text(qdrant_url)}: "
+                f"{bounded(scrub_provider_text(exc), 500)}"
             ) from exc
     else:
         vector_store = FaissVectorStore(embedder=embedder, index_dir=str(store_dir))

@@ -21,7 +21,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.limits import bounded, exception_text, scrub_provider_text
+from fairlib.core.limits import bounded, scrub_provider_text
 from fairlib.core.text_hygiene import strip_invisible_text
 from fairlib.core.types import Document
 from fairlib.modules.memory.research_memory import (
@@ -131,7 +131,7 @@ class ResearchFederatedSearchTool(AbstractTool):
             # PROVIDER_FAILURE or the loop burns budget.
             self.context.stop_reason = "PROVIDER_FAILURE"
             self.context.phase = "finalize"
-            safe_detail = bounded(exception_text(exc), 200)
+            safe_detail = bounded(scrub_provider_text(exc), 200)
             if self._event_bus is not None:
                 self._event_bus.emit(
                     ResearchProviderFailureEvent(
@@ -241,7 +241,7 @@ class ResearchAcquireIngestTool(AbstractTool):
             raise
         except (OSError, TimeoutError) as exc:
             raise ToolInvocationError(
-                exception_text(exc),
+                bounded(scrub_provider_text(exc), 200),
                 tool_name=self.name,
             ) from exc
 

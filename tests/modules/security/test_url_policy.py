@@ -8,6 +8,17 @@ from fairlib.core.errors import ToolInvocationError
 from fairlib.modules.security.url_policy import validate_fetch_url, validate_url_syntax
 
 
+def test_validate_fetch_url_empty_dns_fails_closed(monkeypatch):
+    """Empty getaddrinfo result must deny, not pass as resolved."""
+    import socket
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [])
+    with pytest.raises(ToolInvocationError) as ei:
+        validate_fetch_url("https://example.com/")
+    assert "Cannot resolve" in str(ei.value)
+    assert ei.value.kind == ToolInvocationError.Kind.EGRESS_DENIED
+
+
 def test_validate_fetch_url_accepts_public_https(monkeypatch):
     import socket
 

@@ -15,7 +15,7 @@ from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.limits import bounded, exception_text
+from fairlib.core.limits import bounded, scrub_provider_text
 from fairlib.core.log import get_logger
 from fairlib.core.types import Document
 from fairlib.modules.security.url_policy import validate_fetch_url
@@ -117,7 +117,7 @@ class WebRAGIngestor:
                 extract_content=True,
             )
         except ToolInvocationError as exc:
-            report.failures.append(bounded(exception_text(exc), 500))
+            report.failures.append(bounded(scrub_provider_text(exc), 500))
             return report
 
         report.discovered = len(results)
@@ -132,7 +132,7 @@ class WebRAGIngestor:
                 try:
                     validate_fetch_url(url, tool_name="web_rag_ingest")
                 except ToolInvocationError as exc:
-                    report.failures.append(bounded(exception_text(exc), 500))
+                    report.failures.append(bounded(scrub_provider_text(exc), 500))
                     report.skipped_sources += 1
                     continue
             raw_content = item.get("raw_content")
@@ -186,7 +186,7 @@ class WebRAGIngestor:
             try:
                 self.vector_store.add_documents(documents)
             except Exception as exc:
-                report.failures.append(bounded(exception_text(exc), 500))
+                report.failures.append(bounded(scrub_provider_text(exc), 500))
                 return report
             report.indexed_chunks = len(documents)
             report.indexed_sources = prepared_sources

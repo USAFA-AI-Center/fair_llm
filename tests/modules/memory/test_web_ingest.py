@@ -204,6 +204,26 @@ def test_ingest_search_failure_returns_report():
     assert report.indexed_sources == 0
 
 
+def test_ingest_search_failure_scrubs_exception_text():
+    """Searcher failure lines must redact api_key= and Google key shapes."""
+    forged = "AIzaSySECRETKEY1234567890123456789012"
+    searcher = _FakeSearcher(
+        exc=ToolInvocationError(
+            f"all failed api_key=LEAK {forged}",
+            tool_name="web_searcher",
+        )
+    )
+    store = InMemoryVectorStore()
+    ingestor = WebRAGIngestor(searcher, store, chunker=_CHUNKER)
+
+    report = asyncio.run(ingestor.aingest("q"))
+
+    joined = " ".join(report.failures)
+    assert "LEAK" not in joined
+    assert "AIzaSy" not in joined
+    assert forged not in joined
+
+
 def test_ingest_calls_vector_store_add_documents():
     searcher = _FakeSearcher(
         [

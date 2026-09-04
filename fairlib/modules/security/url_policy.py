@@ -184,6 +184,12 @@ def _reject_private_host(host: str, *, tool_name: str) -> None:
                 tool_name=tool_name,
                 kind=ToolInvocationError.Kind.EGRESS_DENIED,
             ) from exc
+        if not resolved:
+            raise ToolInvocationError(
+                f"Cannot resolve host: {host}",
+                tool_name=tool_name,
+                kind=ToolInvocationError.Kind.EGRESS_DENIED,
+            )
         for item in resolved:
             _check_addr(ipaddress.ip_address(item[4][0]), host, tool_name=tool_name)
         return

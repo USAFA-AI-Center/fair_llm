@@ -99,3 +99,67 @@ async def test_deep_research_tool_excludes_draft_from_observation():
     payload = json.loads(out.result)
     assert "draft" not in payload
     assert "UNVERIFIED_RAW_ANSWER_SECRET" not in out.result
+
+
+@pytest.mark.asyncio
+async def test_federated_search_tool_scrubs_exception_detail():
+    """Provider failure detail must redact api_key= and Google key shapes."""
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ResearchProviderFailureEvent
+    from fairlib.modules.research.research_tools import (
+        ResearchFederatedSearchTool,
+        ResearchSearchInput,
+    )
+
+    class _Boom:
+        def select_providers(self, names=None):
+            del names
+            return []
+
+        async def search(self, *args, **kwargs):
+            del args, kwargs
+            raise RuntimeError(
+                "upstream fail api_key=LEAK AIzaSySECRETKEY1234567890123456789012"
+            )
+
+    bus = AgentEventBus()
+    failures: list[ResearchProviderFailureEvent] = []
+    bus.subscribe(ResearchProviderFailureEvent, failures.append)
+    tool = ResearchFederatedSearchTool(
+        _Boom(),  # type: ignore[arg-type]
+        ResearchContext(),
+        event_bus=bus,
+    )
+    with pytest.raises(ToolInvocationError) as ei:
+        await tool.acall(ResearchSearchInput(query="q"))
+    msg = str(ei.value)
+    assert "LEAK" not in msg
+    assert "AIzaSy" not in msg
+    assert failures
+    detail = failures[0].detail
+    assert "LEAK" not in detail
+    assert "AIzaSy" not in detail
+
+
+@pytest.mark.asyncio
+async def test_acquire_ingest_oserror_scrubs_exception_text():
+    """Acquire OSError path must scrub api_key= and Google key shapes."""
+
+    class _BoomRouter:
+        async def acquire(self, *args, **kwargs):
+            del args, kwargs
+            raise OSError(
+                "fetch failed api_key=LEAK AIzaSySECRETKEY1234567890123456789012"
+            )
+
+    tool = ResearchAcquireIngestTool(
+        _BoomRouter(),  # type: ignore[arg-type]
+        ResearchMemoryStore(InMemoryVectorStore()),
+        ResearchContext(),
+        chunker=SemanticChunker(),
+    )
+    with pytest.raises(ToolInvocationError) as ei:
+        await tool.acall(ResearchAcquireInput(url="https://example.com/page"))
+    msg = str(ei.value)
+    assert "LEAK" not in msg
+    assert "AIzaSy" not in msg
