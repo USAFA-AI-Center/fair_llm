@@ -898,3 +898,30 @@ def test_canonicalize_result_urls_drops_scheme_shells():
     )
     assert len(out) == 1
     assert out[0]["url"] == "https://example.com/ok"
+
+
+def test_acall_raises_when_cache_set_fails(monkeypatch):
+    """Unexpected post-provider failures must raise, not return JSON error success.
+
+    Trigger: provider returns a hit, then cache.set raises RuntimeError.
+    Expected: ToolInvocationError with scrubbed details (not a JSON error body).
+    """
+    tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})
+    monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
+    provider = _FakeProvider(
+        name="p",
+        results=[{"title": "A", "snippet": "s", "url": "https://example.com/a"}],
+    )
+    monkeypatch.setattr(tool, "providers", [provider])
+
+    def _boom(*args, **kwargs):
+        del args, kwargs
+        raise RuntimeError("cache write failed api_key=LEAKED_KEY")
+
+    monkeypatch.setattr(tool.cache, "set", _boom)
+
+    with pytest.raises(ToolInvocationError) as ei:
+        _use(tool, "query after provider")
+    msg = str(ei.value)
+    assert "Search failed" in msg
+    assert "LEAKED_KEY" not in msg

@@ -745,14 +745,10 @@ class WebSearcherTool(AbstractTool):
             raise
         except Exception as e:
             logger.error("Unexpected error in search: %s", str(e), exc_info=True)
-            return json.dumps(
-                {
-                    "error": "Search failed",
-                    "details": bounded(scrub_provider_text(e), 500),
-                    "query": tool_input,
-                },
-                indent=2,
-            )
+            raise ToolInvocationError(
+                f"Search failed: {bounded(scrub_provider_text(e), 500)}",
+                tool_name="web_searcher",
+            ) from e
 
     def _enhance_query(self, query: str, search_type: str) -> str:
         """Add search-type keywords and, for "past N years" queries, a year range."""
