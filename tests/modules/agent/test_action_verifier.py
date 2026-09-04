@@ -579,3 +579,46 @@ async def test_verifier_raising_a_hostile_exception_is_a_typed_error():
             outcome=outcome,
         )
     assert "_HostileReprException: payload" in str(info.value)
+
+
+@pytest.mark.asyncio
+async def test_verify_observation_invokes_verifier_on_tool_failure():
+    """Failed tool outcomes must still reach the action verifier."""
+    from fairlib.modules.agent.screening import ToolCallScreeningOutcome
+    from fairlib.modules.agent.verification import verify_observation
+    from fairlib.modules.research.context import ResearchContext
+    from fairlib.modules.research.gap_verifier import ResearchGapActionVerifier
+    from fairlib.modules.research.query_planner import ResearchPlan
+
+    seen = []
+
+    class _RecordingGap(ResearchGapActionVerifier):
+        async def averify(self, context: VerificationContext) -> VerificationResult:
+            seen.append(context.succeeded)
+            return await super().averify(context)
+
+    ctx = ResearchContext(
+        plan=ResearchPlan(
+            original_query="q",
+            search_queries=["q"],
+            required_evidence=["e"],
+        ),
+        phase="gap_check",
+    )
+    outcome = ToolCallScreeningOutcome(
+        tool_name="research_retrieve_evidence",
+        observation="retrieve boom",
+        succeeded=False,
+        tool_input={},
+    )
+    obs, failed = await verify_observation(
+        events=AgentEventBus(),
+        action_verifier=_RecordingGap(ctx, max_iterations=4),
+        step=1,
+        outcome=outcome,
+    )
+    assert seen == [False]
+    assert failed is False
+    assert obs == "retrieve boom"
+    assert ctx.stop_reason == "PROVIDER_FAILURE"
+    assert ctx.phase == "finalize"

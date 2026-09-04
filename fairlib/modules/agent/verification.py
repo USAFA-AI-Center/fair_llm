@@ -37,23 +37,20 @@ async def verify_observation(
     step: int,
     outcome: ToolCallScreeningOutcome,
 ) -> Tuple[str, bool]:
-    """Return (observation, verification_failed) for a successful outcome.
+    """Return (observation, verification_failed) for one tool outcome.
 
-    A failed outcome is passed through untouched: there is no output to
-    verify. A rejection appends the bounded feedback to the observation and
+    Verifiers see both successes and failures (``succeeded`` mirrors the
+    outcome). A rejection appends bounded feedback to the observation and
     emits ActionVerificationEvent either way; a verifier that raises emits
     the event before the error propagates.
     """
     observation = outcome.observation
-    if not outcome.succeeded:
-        return observation, False
-
     context = VerificationContext(
         step=step,
         tool_name=outcome.tool_name,
         tool_input=defensive_copy(outcome.tool_input),
         observation=observation,
-        succeeded=True,
+        succeeded=outcome.succeeded,
         call_id=outcome.call_id,
     )
     try:
