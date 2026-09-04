@@ -70,6 +70,23 @@ def test_docs_to_evidence_preserves_metadata_chunk_id():
     assert items[0].chunk_id == "STABLEHASH42"
 
 
+def test_deep_research_input_rejects_out_of_range_max_iterations():
+    """max_iterations override must be bounded (reject 0 / negative / huge)."""
+    from pydantic import ValidationError
+
+    from fairlib.modules.action.tools.deep_research_tool import DeepResearchInput
+
+    with pytest.raises(ValidationError):
+        DeepResearchInput(query="q", max_iterations=0)
+    with pytest.raises(ValidationError):
+        DeepResearchInput(query="q", max_iterations=-1)
+    with pytest.raises(ValidationError):
+        DeepResearchInput(query="q", max_iterations=10**9)
+    ok = DeepResearchInput(query="q", max_iterations=4)
+    assert ok.max_iterations == 4
+    assert DeepResearchInput(query="q").max_iterations is None
+
+
 @pytest.mark.asyncio
 async def test_deep_research_tool_excludes_draft_from_observation():
     """tool JSON must not expose draft / unverified raw_answer."""

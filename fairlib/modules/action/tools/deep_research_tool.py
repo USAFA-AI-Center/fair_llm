@@ -20,7 +20,10 @@ from fairlib.modules.research.models import DeepResearchReport
 class DeepResearchInput(BaseModel):
     query: str = Field(description="Research question to investigate on the live web.")
     max_iterations: int | None = Field(
-        default=None, description="Optional override for research loop iterations."
+        default=None,
+        ge=1,
+        le=20,
+        description="Optional override for research loop iterations.",
     )
     freshness_required: bool = Field(
         default=False, description="Prefer recent sources when true."
