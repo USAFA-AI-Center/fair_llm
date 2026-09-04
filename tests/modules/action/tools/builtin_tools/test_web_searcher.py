@@ -705,6 +705,26 @@ def test_canonicalize_result_urls_drops_when_canonicalize_empty():
     assert "AKIATEST" not in str(out)
 
 
+def test_search_results_fails_over_when_first_batch_all_uncanonicalizable(monkeypatch):
+    """All-blank after canonicalize must not stop the provider loop."""
+    bad = "http://example.com:99999/x"
+    tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})
+    monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
+    p1 = _FakeProvider(
+        name="bad",
+        results=[{"title": "bad", "url": bad, "snippet": "s"}],
+    )
+    p2 = _FakeProvider(
+        name="good",
+        results=[{"title": "good", "url": "https://example.com/ok", "snippet": "s"}],
+    )
+    monkeypatch.setattr(tool, "providers", [p1, p2])
+    results = tool.search_results("q")
+    assert len(results) == 1
+    assert results[0]["url"] == "https://example.com/ok"
+    assert p1.calls and p2.calls
+
+
 def test_search_results_scrubs_api_key_in_aggregated_errors(monkeypatch):
     """Provider exception text must not leak api_key values into ToolInvocationError."""
     tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})

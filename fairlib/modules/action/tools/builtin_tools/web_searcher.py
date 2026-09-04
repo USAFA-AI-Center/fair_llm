@@ -585,7 +585,7 @@ class WebSearcherTool(AbstractTool):
 
         search_query = self._enhance_query(enhanced_query, search_type)
         errors: List[str] = []
-        results: List[Dict[str, Any]] = []
+        ranked: List[Dict[str, Any]] = []
         provider_succeeded = False
 
         for provider in self.providers:
@@ -597,9 +597,14 @@ class WebSearcherTool(AbstractTool):
                     extract_content=extract_content,
                 )
                 provider_succeeded = True
+                # Empty or all-uncanonicalizable batches fall through to the next provider.
                 if batch:
-                    results = batch
-                    break
+                    cleaned = _canonicalize_result_urls(
+                        self._rank_results(batch, query)
+                    )
+                    if cleaned:
+                        ranked = cleaned
+                        break
             except Exception as e:
                 errors.append(
                     f"{provider.name}: {bounded(scrub_provider_text(e), 500)}"
@@ -611,8 +616,6 @@ class WebSearcherTool(AbstractTool):
                 tool_name="web_searcher",
             )
 
-        ranked = self._rank_results(results, query)
-        ranked = _canonicalize_result_urls(ranked)
         self.cache.set(
             enhanced_query,
             ranked,
@@ -650,7 +653,7 @@ class WebSearcherTool(AbstractTool):
             enhanced_query = self._enhance_query(tool_input, search_type)
             logger.info("Searching for: %s", enhanced_query)
 
-            results: List[Dict[str, Any]] = []
+            ranked_results: List[Dict[str, Any]] = []
             errors = []
             provider_succeeded = False
 
@@ -665,11 +668,17 @@ class WebSearcherTool(AbstractTool):
                     )
                     provider_succeeded = True
                     if batch:
-                        results = batch
-                        logger.info(
-                            "Got %d results from %s", len(results), provider.name
+                        cleaned = _canonicalize_result_urls(
+                            self._rank_results(batch, tool_input)
                         )
-                        break
+                        if cleaned:
+                            ranked_results = cleaned
+                            logger.info(
+                                "Got %d results from %s",
+                                len(ranked_results),
+                                provider.name,
+                            )
+                            break
 
                 except Exception as e:
                     error_msg = (
@@ -689,10 +698,6 @@ class WebSearcherTool(AbstractTool):
                     },
                     indent=2,
                 )
-
-            ranked_results = _canonicalize_result_urls(
-                self._rank_results(results, tool_input)
-            )
 
             self.cache.set(
                 tool_input,

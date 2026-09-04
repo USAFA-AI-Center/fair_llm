@@ -257,3 +257,26 @@ def test_firecrawl_invalid_json_is_tool_error(monkeypatch):
     provider._session = _Session()
     with pytest.raises(ToolInvocationError, match="invalid JSON"):
         provider._scrape_sync("https://example.com/x")
+
+
+def test_firecrawl_non_object_data_is_tool_error(monkeypatch):
+    """Non-object JSON data must be ToolInvocationError so the router can fail over."""
+    monkeypatch.setattr(
+        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        lambda url, tool_name=None: ("example.com", 443),
+    )
+    provider = FirecrawlContentProvider("key")
+
+    class _Session:
+        headers = {}
+
+        def post(self, *args, **kwargs):
+            return SimpleNamespace(
+                status_code=200,
+                content=b'{"data":[]}',
+                json=lambda: {"data": []},
+            )
+
+    provider._session = _Session()
+    with pytest.raises(ToolInvocationError, match="invalid JSON"):
+        provider._scrape_sync("https://example.com/x")
