@@ -22,6 +22,7 @@ from fairlib.core.limits import bounded, exact_str, scrub_provider_text
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import DateContextMixin
 from fairlib.modules.memory.web_ingest import canonicalize_url
+from urllib.parse import urlparse
 
 
 class WebSearchInput(BaseModel):
@@ -37,6 +38,17 @@ class WebSearchInput(BaseModel):
 
 
 logger = get_logger(__name__)
+
+
+def _usable_http_url(url: str) -> bool:
+    """True when url is http(s) with a hostname (rejects scheme shells)."""
+    if not url:
+        return False
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.hostname)
 
 
 def _canonicalize_result_urls(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -56,7 +68,7 @@ def _canonicalize_result_urls(results: List[Dict[str, Any]]) -> List[Dict[str, A
             # Empty canonicalize means drop the secret-bearing original.
             row[key] = canonicalize_url(str(raw))
         primary = row.get("url") or row.get("link") or ""
-        if not primary:
+        if not _usable_http_url(primary):
             continue
         sanitized.append(row)
     return sanitized
@@ -599,9 +611,15 @@ class WebSearcherTool(AbstractTool):
                 provider_succeeded = True
                 # Empty or all-uncanonicalizable batches fall through to the next provider.
                 if batch:
-                    cleaned = _canonicalize_result_urls(
-                        self._rank_results(batch, query)
-                    )
+                    try:
+                        cleaned = _canonicalize_result_urls(
+                            self._rank_results(batch, query)
+                        )
+                    except Exception as e:
+                        errors.append(
+                            f"{provider.name}: {bounded(scrub_provider_text(e), 500)}"
+                        )
+                        continue
                     if cleaned:
                         ranked = cleaned
                         break
@@ -668,9 +686,18 @@ class WebSearcherTool(AbstractTool):
                     )
                     provider_succeeded = True
                     if batch:
-                        cleaned = _canonicalize_result_urls(
-                            self._rank_results(batch, tool_input)
-                        )
+                        try:
+                            cleaned = _canonicalize_result_urls(
+                                self._rank_results(batch, tool_input)
+                            )
+                        except Exception as e:
+                            error_msg = (
+                                f"{provider.name}: "
+                                f"{bounded(scrub_provider_text(e), 500)}"
+                            )
+                            logger.warning("%s", error_msg)
+                            errors.append(error_msg)
+                            continue
                         if cleaned:
                             ranked_results = cleaned
                             logger.info(

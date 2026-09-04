@@ -236,6 +236,11 @@ class FirecrawlContentProvider(ContentAcquisitionProvider):
                 tool_name="firecrawl",
             )
         markdown = data.get("markdown") or ""
+        if not isinstance(markdown, str):
+            raise ToolInvocationError(
+                "Firecrawl returned invalid JSON",
+                tool_name="firecrawl",
+            )
         if not markdown.strip():
             raise ToolInvocationError(
                 "Firecrawl returned empty content", tool_name="firecrawl"
@@ -243,11 +248,17 @@ class FirecrawlContentProvider(ContentAcquisitionProvider):
         metadata = data.get("metadata")
         if not isinstance(metadata, dict):
             metadata = {}
+        title = metadata.get("title", "") or ""
+        if not isinstance(title, str):
+            raise ToolInvocationError(
+                "Firecrawl returned invalid JSON",
+                tool_name="firecrawl",
+            )
         return AcquiredDocument(
             url=url,
             markdown=markdown.strip(),
             acquisition_provider=self.name,
-            title=metadata.get("title", ""),
+            title=title,
         )
 
 

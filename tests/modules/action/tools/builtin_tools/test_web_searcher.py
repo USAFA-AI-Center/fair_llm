@@ -878,3 +878,16 @@ def test_web_searcher_exa_egress(monkeypatch):
     monkeypatch.setenv("EXA_API_KEY", "exa-key")
     tool = ws.WebSearcherTool({"exa_api_key": "exa-key"})
     assert ("api.exa.ai", 443) in tool.network_egress
+
+
+def test_canonicalize_result_urls_drops_scheme_shells():
+    """Hostless https:// shells must not count as usable primaries."""
+    out = ws._canonicalize_result_urls(
+        [
+            {"url": "https://", "title": "shell"},
+            {"url": "http://", "title": "shell2"},
+            {"url": "https://example.com/ok", "title": "ok"},
+        ]
+    )
+    assert len(out) == 1
+    assert out[0]["url"] == "https://example.com/ok"

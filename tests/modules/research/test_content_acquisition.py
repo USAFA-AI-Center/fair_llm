@@ -280,3 +280,49 @@ def test_firecrawl_non_object_data_is_tool_error(monkeypatch):
     provider._session = _Session()
     with pytest.raises(ToolInvocationError, match="invalid JSON"):
         provider._scrape_sync("https://example.com/x")
+
+
+def test_firecrawl_non_string_markdown_is_tool_error(monkeypatch):
+    monkeypatch.setattr(
+        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        lambda url, tool_name=None: ("example.com", 443),
+    )
+    provider = FirecrawlContentProvider("key")
+
+    class _Session:
+        headers = {}
+
+        def post(self, *args, **kwargs):
+            return SimpleNamespace(
+                status_code=200,
+                content=b'{"data":{"markdown":123}}',
+                json=lambda: {"data": {"markdown": 123}},
+            )
+
+    provider._session = _Session()
+    with pytest.raises(ToolInvocationError, match="invalid JSON"):
+        provider._scrape_sync("https://example.com/x")
+
+
+def test_firecrawl_non_string_title_is_tool_error(monkeypatch):
+    monkeypatch.setattr(
+        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        lambda url, tool_name=None: ("example.com", 443),
+    )
+    provider = FirecrawlContentProvider("key")
+
+    class _Session:
+        headers = {}
+
+        def post(self, *args, **kwargs):
+            return SimpleNamespace(
+                status_code=200,
+                content=b"x",
+                json=lambda: {
+                    "data": {"markdown": "body", "metadata": {"title": ["x"]}}
+                },
+            )
+
+    provider._session = _Session()
+    with pytest.raises(ToolInvocationError, match="invalid JSON"):
+        provider._scrape_sync("https://example.com/x")
