@@ -278,3 +278,100 @@ async def test_federated_rrf_score_uses_fusion_weights_not_position():
     assert by_url["https://example.com/top"] == pytest.approx(1.0 / 61)
     assert by_url["https://example.com/second"] == pytest.approx(1.0 / 62)
     assert by_url["https://example.com/top"] != pytest.approx(1.0)
+
+
+@pytest.mark.asyncio
+async def test_rrf_dedupes_canonical_urls_within_provider():
+    """Duplicate canonical URLs in one provider batch must not double-count RRF.
+
+    Trigger: same canonical URL at two ranks in one batch.
+    Expected: rrf_score == weight/(k+1) for the first hit, single rank entry.
+    """
+    only = _StubProvider(
+        "Tavily",
+        [
+            {
+                "title": "1",
+                "url": "https://Example.com/path",
+                "snippet": "x",
+                "source_provider": "tavily",
+                "relevance_score": 1.0,
+            },
+            {
+                "title": "2",
+                "url": "https://example.com/path/",
+                "snippet": "y",
+                "source_provider": "tavily",
+                "relevance_score": 0.5,
+            },
+            {
+                "title": "3",
+                "url": "https://other.com/z",
+                "snippet": "z",
+                "source_provider": "tavily",
+                "relevance_score": 0.1,
+            },
+        ],
+    )
+    fs = FederatedSearch([only], rrf_k=60)
+    results = await fs.search("q")
+    by_canon = {r.url.lower().rstrip("/"): r for r in results}
+    dup = by_canon["https://example.com/path"]
+    assert dup.rrf_score == pytest.approx(1.0 / 61)
+    assert dup.rrf_score != pytest.approx(1.0 / 61 + 1.0 / 62)
+    assert list(dup.provider_ranks.values()) == [1]
+
+
+@pytest.mark.asyncio
+async def test_provider_weights_match_provider_name():
+    """Weights keyed by SearchProvider.name must apply even when source_provider differs.
+
+    Trigger: weights={'google pse': 10} with source_provider='google'.
+    Expected: Google PSE hit RRF is boosted vs peer with weight 1.
+    """
+
+    class _Google:
+        name = "Google PSE"
+        network_egress = ()
+
+        def search(self, q, **k):
+            return [
+                {
+                    "title": "t",
+                    "url": "https://example.com/a",
+                    "snippet": "s",
+                    "source_provider": "google",
+                }
+            ]
+
+    class _Other:
+        name = "other"
+        network_egress = ()
+
+        def search(self, q, **k):
+            return [
+                {
+                    "title": "t2",
+                    "url": "https://example.com/b",
+                    "snippet": "s2",
+                    "source_provider": "other",
+                }
+            ]
+
+    by_name = await FederatedSearch(
+        [_Google(), _Other()],
+        provider_weights={"google pse": 10.0, "other": 1.0},
+        rrf_k=60,
+    ).search("q")
+    scores = {r.url: r.rrf_score for r in by_name}
+    assert scores["https://example.com/a"] == pytest.approx(10.0 / 61)
+    assert scores["https://example.com/b"] == pytest.approx(1.0 / 61)
+
+    by_source = await FederatedSearch(
+        [_Google(), _Other()],
+        provider_weights={"google": 10.0, "other": 1.0},
+        rrf_k=60,
+    ).search("q")
+    scores2 = {r.url: r.rrf_score for r in by_source}
+    assert scores2["https://example.com/a"] == pytest.approx(10.0 / 61)
+    assert scores2["https://example.com/b"] == pytest.approx(1.0 / 61)

@@ -383,7 +383,7 @@ class DeepResearchOrchestrator:
             answer=answer,
             citations=citations,
             unresolved_questions=unresolved,
-            stop_reason=context.stop_reason,
+            stop_reason=context.stop_reason or "COMPLETED",
             draft=draft,
             citation_fabrication_rate=(
                 float(citation_report.fabrication_rate or 0.0)

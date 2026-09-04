@@ -104,6 +104,30 @@ async def test_router_scrubs_api_key_in_provider_errors():
     assert "REDACTED" in msg
 
 
+@pytest.mark.asyncio
+async def test_acquire_failure_scrubs_url_secrets():
+    """All-fail path must redact api_key=/token= query params from the URL.
+
+    Trigger: acquire https://example.com/x?api_key=SEC_LEAK_TOKEN with failing provider.
+    Expected: SEC_LEAK_TOKEN absent from ToolInvocationError text.
+    """
+
+    class _Boom:
+        name = "firecrawl"
+        network_egress = ()
+
+        async def fetch(self, url, **kwargs):
+            raise OSError("down")
+
+    secret = "SEC_LEAK_TOKEN"
+    router = ContentAcquisitionRouter([_Boom()], order=["firecrawl"])
+    with pytest.raises(ToolInvocationError) as ei:
+        await router.acquire(f"https://example.com/x?api_key={secret}")
+    msg = str(ei.value)
+    assert secret not in msg
+    assert "REDACTED" in msg
+
+
 def test_firecrawl_network_error_scrubs_api_key(monkeypatch):
     import requests
 

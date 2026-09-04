@@ -222,6 +222,45 @@ def test_qdrant_memory_client_add_and_hybrid_search():
     del qdrant_client
 
 
+def test_hybrid_search_metadata_filter_fills_fused_k():
+    """Filtered hybrid must return up to fused_k matches when candidates contain them.
+
+    Trigger: interleaved keep/drop tags; fused_k=3 with metadata_filter tag=keep.
+    Expected: three keep docs (parity with dense similarity_search).
+    """
+    pytest.importorskip("qdrant_client")
+    client = _FakeClient()
+    store = QdrantVectorStore(
+        _FakeEmbedder(),
+        client=client,
+        sparse_encoder=SparseTermEncoder(),
+    )
+    store.add_documents(
+        [
+            Document(
+                f"match topic {i}",
+                {"chunk_id": str(i), "tag": ("keep" if i % 2 else "drop")},
+            )
+            for i in range(1, 6)
+        ]
+    )
+    hybrid = store.hybrid_search(
+        "match topic",
+        dense_k=5,
+        sparse_k=5,
+        fused_k=3,
+        metadata_filter={"tag": "keep"},
+    )
+    dense = store.similarity_search(
+        "match topic", k=3, metadata_filter={"tag": "keep"}
+    )
+    assert len(dense) == 3
+    assert len(hybrid) == 3
+    assert [d.metadata["chunk_id"] for d in hybrid] == [
+        d.metadata["chunk_id"] for d in dense
+    ]
+
+
 def test_qdrant_client_boundary_errors_become_configuration_error(monkeypatch):
     """SDK ApiException / ValueError at construction must not escape raw."""
     from fairlib.core.errors import ConfigurationError

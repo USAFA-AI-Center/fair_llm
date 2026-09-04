@@ -85,7 +85,8 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
             remaining = [q for q in ctx.pending_search_queries if q not in followups]
             ctx.pending_search_queries = followups + remaining
             ctx.phase = "search"
-            ctx.stop_reason = gap.stop_reason
+            # Never clear stop_reason to None; report construction requires str.
+            ctx.stop_reason = gap.stop_reason or "NEED_MORE_EVIDENCE"
             return VerificationResult.reject(
                 feedback=f"Need more evidence; follow-up queries: {gap.new_queries}"
             )

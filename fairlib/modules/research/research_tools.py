@@ -21,7 +21,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.limits import bounded, exception_text
+from fairlib.core.limits import bounded, exception_text, scrub_provider_text
 from fairlib.core.text_hygiene import strip_invisible_text
 from fairlib.core.types import Document
 from fairlib.modules.memory.research_memory import (
@@ -226,7 +226,7 @@ class ResearchAcquireIngestTool(AbstractTool):
             if self._event_bus is not None:
                 self._event_bus.emit(
                     ResearchSourceAcquiredEvent(
-                        url=ctx.url,
+                        url=scrub_provider_text(ctx.url),
                         provider=acquired.acquisition_provider,
                     )
                 )

@@ -55,10 +55,34 @@ class FederatedSearch:
     ) -> None:
         self.providers = list(providers)
         self._sem = asyncio.Semaphore(max_concurrency)
-        self.provider_weights = {
-            k.lower(): float(v) for k, v in (provider_weights or {}).items()
-        }
+        weights: dict[str, float] = {}
+        for k, v in (provider_weights or {}).items():
+            key = k.lower()
+            val = float(v)
+            weights[key] = val
+            compact = key.replace(" ", "")
+            if compact not in weights:
+                weights[compact] = val
+        self.provider_weights = weights
         self.rrf_k = rrf_k
+
+    def _weight_for(self, provider: SearchProvider, source_key: str) -> float:
+        """Resolve RRF weight via provider.name and/or source_provider aliases."""
+        if not self.provider_weights:
+            return 1.0
+        candidates: list[str] = []
+        name = (provider.name or "").lower()
+        if name:
+            candidates.append(name)
+            candidates.append(name.replace(" ", ""))
+        sk = (source_key or "").lower()
+        if sk:
+            candidates.append(sk)
+            candidates.append(sk.replace(" ", ""))
+        for key in candidates:
+            if key in self.provider_weights:
+                return self.provider_weights[key]
+        return 1.0
 
     async def search(
         self,
@@ -111,12 +135,17 @@ class FederatedSearch:
                 default_pname = (
                     batch[0].get("source_provider") or default_pname
                 ).lower()
-            weight = self.provider_weights.get(default_pname, 1.0)
+            weight = self._weight_for(provider, default_pname)
             ranked_urls: list[str] = []
+            seen_in_batch: set[str] = set()
             for rank, item in enumerate(batch, start=1):
                 canonical = canonicalize_url(item.get("url") or "")
                 if not canonical:
                     continue
+                # Keep first/best rank only for RRF; skip intra-batch canonical dupes.
+                if canonical in seen_in_batch:
+                    continue
+                seen_in_batch.add(canonical)
                 ranked_urls.append(canonical)
                 score = float(item.get("relevance_score") or 0.0)
                 pname = (item.get("source_provider") or default_pname).lower()

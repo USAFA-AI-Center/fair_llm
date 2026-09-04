@@ -121,7 +121,8 @@ class GooglePSEProvider(SearchProvider):
             error_data = response.json()
             error_msg = error_data.get("error", {}).get("message", "Unknown error")
             raise ToolInvocationError(
-                f"Google PSE search failed: {error_msg}", tool_name="web_searcher"
+                f"Google PSE search failed: {bounded(scrub_provider_text(error_msg), 500)}",
+                tool_name="web_searcher",
             )
 
         except requests.Timeout:

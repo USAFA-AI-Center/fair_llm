@@ -422,7 +422,8 @@ class ContentAcquisitionRouter:
             except (asyncio.TimeoutError, OSError) as exc:
                 errors.append(f"{name}: {bounded(scrub_provider_text(exc), 200)}")
         raise ToolInvocationError(
-            f"All acquisition providers failed for {bounded(url, 200)}: "
+            f"All acquisition providers failed for "
+            f"{bounded(scrub_provider_text(url), 200)}: "
             f"{'; '.join(errors)}",
             tool_name="content_acquisition",
         )

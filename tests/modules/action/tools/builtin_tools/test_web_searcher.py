@@ -154,6 +154,25 @@ def test_google_pse_non_200_error(monkeypatch):
     assert "bad request" in str(exc.value)
 
 
+def test_google_pse_error_message_scrubs_api_key(monkeypatch):
+    """Google PSE JSON error.message must not leak forged API key material.
+
+    Trigger: 400 response with message containing AIzaSy... key text.
+    Expected: ToolInvocationError text does not contain the AIza key.
+    """
+    forged = "AIzaSySECRETKEY1234567890123456789012"
+    prov = ws.GooglePSEProvider("KEY", "CX")
+    payload = {"error": {"message": f"API key {forged} invalid"}}
+    monkeypatch.setattr(
+        prov.session, "get", lambda *a, **k: _FakeResponse(400, payload)
+    )
+    with pytest.raises(ToolInvocationError) as ei:
+        prov.search("q")
+    msg = str(ei.value)
+    assert forged not in msg
+    assert "REDACTED" in msg
+
+
 def test_google_pse_timeout_and_network(monkeypatch):
     prov = ws.GooglePSEProvider("KEY", "CX")
 

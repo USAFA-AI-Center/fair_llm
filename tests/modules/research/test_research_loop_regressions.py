@@ -134,6 +134,65 @@ async def test_gap_followups_prepended():
     assert "leftover-plan" in ctx.pending_search_queries
 
 
+@pytest.mark.asyncio
+async def test_gap_continue_keeps_string_stop_reason():
+    """Gap follow-up scheduling must leave stop_reason a non-None str.
+
+    Trigger: analyzer returns new_queries with stop_reason=None.
+    Expected: after continue, stop_reason is str; DeepResearchReport builds.
+    """
+    from fairlib.core.interfaces.action_verifier import VerificationContext
+    from fairlib.modules.research.evidence_grader import EvidenceGrade, EvidenceItem
+    from fairlib.modules.research.gap_analysis import ResearchGapAnalyzer
+    from fairlib.modules.research.models import DeepResearchReport
+
+    ctx = ResearchContext(
+        plan=ResearchPlan(
+            original_query="q",
+            sub_questions=["What is known about: q?"],
+            required_evidence=["What is known about: q?"],
+            search_queries=["q"],
+        ),
+        search_queries_run=["q"],
+        iteration=1,
+        phase="gap_check",
+        evidence=[
+            EvidenceItem(
+                text="unrelated fluff about cats and dogs only",
+                source_url="https://example.com",
+                chunk_id="c1",
+                grade=EvidenceGrade.IRRELEVANT,
+            )
+        ],
+    )
+    await ResearchGapActionVerifier(
+        ctx, ResearchGapAnalyzer(), max_iterations=4
+    ).averify(
+        VerificationContext(
+            step=1,
+            tool_name="research_retrieve_evidence",
+            tool_input={},
+            observation="ok",
+            succeeded=True,
+        )
+    )
+    assert isinstance(ctx.stop_reason, str)
+    assert ctx.stop_reason
+    assert ctx.phase == "search"
+
+    planner = ResearchWorkflowPlanner(ctx, ResearchQueryPlanner(None))
+    ctx.phase = "retrieve"
+    planner._next_step()
+    step = planner.plan([])
+    from fairlib.core.message import FinalAnswer
+
+    assert isinstance(step, FinalAnswer)
+    assert isinstance(ctx.stop_reason, str)
+    assert ctx.stop_reason
+    report = DeepResearchReport(query="q", stop_reason=ctx.stop_reason)
+    assert report.stop_reason == ctx.stop_reason
+
+
 def test_context_resets_on_new_user_input():
     ctx = ResearchContext(
         pages_acquired=9,

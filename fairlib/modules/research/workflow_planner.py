@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, List, Optional, Union
 
 from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.limits import scrub_provider_text
 from fairlib.core.message import (
     Action,
     FinalAnswer,
@@ -183,7 +184,9 @@ class ResearchWorkflowPlanner(AbstractPlanner):
                 if ctx.domain_counts.get(domain, 0) >= self.max_results_per_domain:
                     continue
                 return ToolCallBatch(
-                    thought=Thought(text=f"Acquire: {item.url}"),
+                    thought=Thought(
+                        text=f"Acquire: {scrub_provider_text(item.url)}"
+                    ),
                     actions=(
                         Action(
                             tool_name="research_acquire_ingest",
@@ -215,6 +218,8 @@ class ResearchWorkflowPlanner(AbstractPlanner):
             )
 
         if ctx.phase == "gap_check":
+            if not ctx.stop_reason:
+                ctx.stop_reason = "NO_NEW_EVIDENCE"
             ctx.phase = "finalize"
             return FinalAnswer(text=ctx.answer or "Research step complete.")
 

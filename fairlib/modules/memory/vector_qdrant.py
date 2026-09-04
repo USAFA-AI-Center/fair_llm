@@ -243,25 +243,31 @@ class QdrantVectorStore(AbstractVectorStore):
         fused_ids = reciprocal_rank_fusion(
             [dense_ids, sparse_ids],
             weights=[dense_weight, sparse_weight],
-        )[:fused_k]
-        if self._event_bus is not None:
-            self._event_bus.emit(
-                ResearchRRFCompletedEvent(query=query, fused_ids=tuple(fused_ids))
-            )
+        )
         id_set = set(dense_ids + sparse_ids)
         by_id = {
             str(p.id): p
             for p in dense_resp.points + sparse_resp.points
             if str(p.id) in id_set
         }
+        # Filter before fused_k truncate so metadata matches can fill the window.
         docs: List[Document] = []
+        kept_ids: list[str] = []
         for point_id in fused_ids:
             point = by_id.get(point_id)
             if point is None:
                 continue
-            docs.append(_payload_to_document(point.payload, point_id, self._id_to_doc))
-        if metadata_filter:
-            docs = [d for d in docs if metadata_matches(d.metadata, metadata_filter)]
+            doc = _payload_to_document(point.payload, point_id, self._id_to_doc)
+            if metadata_filter and not metadata_matches(doc.metadata, metadata_filter):
+                continue
+            docs.append(doc)
+            kept_ids.append(point_id)
+            if len(docs) >= fused_k:
+                break
+        if self._event_bus is not None:
+            self._event_bus.emit(
+                ResearchRRFCompletedEvent(query=query, fused_ids=tuple(kept_ids))
+            )
         return docs
 
 

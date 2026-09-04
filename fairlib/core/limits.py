@@ -279,6 +279,8 @@ _HEADER_API_KEY_RE = re.compile(
 )
 _BEARER_RE = re.compile(r"(?i)(bearer\s+)\S+")
 _PATH_KEY_RE = re.compile(r"(?i)(/keys/)[^/\s?#]+")
+# Google API keys appear as free text in vendor error.message (AIzaSy...).
+_GOOGLE_API_KEY_RE = re.compile(r"AIza[0-9A-Za-z_-]{10,}")
 _SCRUB_INPUT_CAP = 2000
 
 
@@ -293,4 +295,5 @@ def scrub_provider_text(value: object) -> str:
     text = _HEADER_API_KEY_RE.sub(r"\1[REDACTED]", text)
     text = _BEARER_RE.sub(r"\1[REDACTED]", text)
     text = _PATH_KEY_RE.sub(r"\1[REDACTED]", text)
+    text = _GOOGLE_API_KEY_RE.sub("[REDACTED]", text)
     return bounded(text, _SCRUB_INPUT_CAP)
