@@ -236,6 +236,48 @@ async def test_crawl4ai_arun_hard_caps_depth_and_pages(monkeypatch):
     assert doc.metadata["max_pages"] == 1
 
 
+@pytest.mark.asyncio
+async def test_crawl4ai_rejects_cross_domain_final_url(monkeypatch):
+    """same_domain_only must apply to post-arun result.url, not only the seed.
+
+    Trigger: arun returns markdown with result.url on a different host.
+    Expected: content is not accepted (empty → ToolInvocationError).
+    """
+    import sys
+    import types
+
+    provider = Crawl4AIContentProvider(same_domain_only=True)
+
+    class _FakeCrawler:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def arun(self, url, **kwargs):
+            return SimpleNamespace(
+                markdown="# Redirected body that must not be indexed",
+                title="Other",
+                url="https://other.example/landed",
+            )
+
+    def _fake_fetch(url, tool_name=None):
+        host = "example.com" if "example.com" in url else "other.example"
+        return (host, 443)
+
+    monkeypatch.setattr(
+        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        _fake_fetch,
+    )
+    fake_mod = types.ModuleType("crawl4ai")
+    fake_mod.AsyncWebCrawler = _FakeCrawler
+    monkeypatch.setitem(sys.modules, "crawl4ai", fake_mod)
+
+    with pytest.raises(ToolInvocationError, match="empty content"):
+        await provider.fetch("https://example.com/seed")
+
+
 def test_firecrawl_invalid_json_is_tool_error(monkeypatch):
     """Malformed 200 bodies must be ToolInvocationError so the router can fail over."""
     monkeypatch.setattr(

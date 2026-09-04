@@ -398,6 +398,10 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
                         tool_name="crawl4ai",
                         security_manager=self.security_manager,
                     )
+                if self.same_domain_only:
+                    cand_host = (urlparse(candidate_url).hostname or "").lower()
+                    if seed_host and cand_host and cand_host != seed_host:
+                        continue
                 parts.append(text)
                 title = title or (getattr(result, "title", "") or "")
                 final_url = candidate_url
