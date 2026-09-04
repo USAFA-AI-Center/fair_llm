@@ -50,9 +50,15 @@ class WebRAGIngestTool(AbstractTool):
             tool_input.query,
             search_type=tool_input.search_type,
         )
+        # Partial success: some sources indexed despite per-URL failures.
+        if report.indexed_sources > 0:
+            return TextResult(result=report.model_dump_json(indent=2))
         if report.failures:
             raise ToolInvocationError(
                 "; ".join(report.failures),
                 tool_name=self.name,
             )
-        return TextResult(result=report.model_dump_json(indent=2))
+        raise ToolInvocationError(
+            "No sources indexed",
+            tool_name=self.name,
+        )

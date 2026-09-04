@@ -81,6 +81,73 @@ def test_web_rag_ingest_tool_returns_report():
     assert payload["indexed_chunks"] >= 1
 
 
+def test_web_rag_ingest_tool_partial_failure_returns_report(monkeypatch):
+    """Partial index + per-URL failures must return report JSON, not raise."""
+    from fairlib.modules.memory.web_ingest import WebIngestionReport
+
+    searcher = _FakeSearcher([])
+    store = InMemoryVectorStore()
+    ingestor = WebRAGIngestor(searcher, store, chunker=SemanticChunker())
+    tool = WebRAGIngestTool(ingestor)
+
+    async def _partial(_query, *, search_type="general"):
+        return WebIngestionReport(
+            query="q",
+            discovered=2,
+            indexed_sources=1,
+            indexed_chunks=2,
+            failures=["http://127.0.0.1/x: Network egress denied"],
+        )
+
+    monkeypatch.setattr(ingestor, "aingest", _partial)
+    output = asyncio.run(tool.acall(WebRAGIngestInput(query="q")))
+    payload = json.loads(output.render())
+    assert payload["indexed_sources"] == 1
+    assert payload["indexed_chunks"] == 2
+    assert payload["failures"]
+
+
+def test_web_rag_ingest_tool_raises_when_nothing_indexed(monkeypatch):
+    """Total failure (zero indexed + failures) still raises ToolInvocationError."""
+    from fairlib.core.errors import ToolInvocationError
+    from fairlib.modules.memory.web_ingest import WebIngestionReport
+
+    searcher = _FakeSearcher([])
+    store = InMemoryVectorStore()
+    ingestor = WebRAGIngestor(searcher, store, chunker=SemanticChunker())
+    tool = WebRAGIngestTool(ingestor)
+
+    async def _empty(_query, *, search_type="general"):
+        return WebIngestionReport(
+            query="q",
+            discovered=1,
+            indexed_sources=0,
+            failures=["search failed"],
+        )
+
+    monkeypatch.setattr(ingestor, "aingest", _empty)
+    with pytest.raises(ToolInvocationError, match="search failed"):
+        asyncio.run(tool.acall(WebRAGIngestInput(query="q")))
+
+
+def test_web_rag_ingest_tool_raises_when_nothing_useful(monkeypatch):
+    """Zero indexed and no failures is still a hard tool failure."""
+    from fairlib.core.errors import ToolInvocationError
+    from fairlib.modules.memory.web_ingest import WebIngestionReport
+
+    searcher = _FakeSearcher([])
+    store = InMemoryVectorStore()
+    ingestor = WebRAGIngestor(searcher, store, chunker=SemanticChunker())
+    tool = WebRAGIngestTool(ingestor)
+
+    async def _noop(_query, *, search_type="general"):
+        return WebIngestionReport(query="q", discovered=0, indexed_sources=0)
+
+    monkeypatch.setattr(ingestor, "aingest", _noop)
+    with pytest.raises(ToolInvocationError, match="No sources indexed"):
+        asyncio.run(tool.acall(WebRAGIngestInput(query="q")))
+
+
 def test_ingest_then_rag_query_grounds_web_url():
     url = "https://example.com/agentic-rag"
     body = "Agentic RAG combines retrieval with autonomous agents."
