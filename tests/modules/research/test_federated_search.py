@@ -256,6 +256,20 @@ def test_scrub_provider_text_covers_token_and_userinfo():
     assert "SEC" not in scrub_provider_text(E("?key=SEC_QKEY"))
 
 
+def test_scrub_provider_text_redacts_aws_signed_query_secrets():
+    from fairlib.core.limits import scrub_provider_text
+
+    raw = (
+        "https://bucket.s3.amazonaws.com/o?AWSAccessKeyId=AKIATEST"
+        "&Signature=sig1&X-Amz-Signature=sig2&X-Amz-Credential=AKIA/cred&keep=1"
+    )
+    scrubbed = scrub_provider_text(raw)
+    assert "AKIATEST" not in scrubbed
+    assert "sig1" not in scrubbed and "sig2" not in scrubbed
+    assert "AKIA/cred" not in scrubbed
+    assert "REDACTED" in scrubbed
+
+
 def test_scrub_provider_text_redacts_openai_sk_keys():
     """Bare sk- / sk-proj- secret shapes must not survive scrub_provider_text."""
     from fairlib.core.limits import scrub_provider_text

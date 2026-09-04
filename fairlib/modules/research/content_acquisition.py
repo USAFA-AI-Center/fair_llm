@@ -31,9 +31,13 @@ _DEFAULT_MAX_BYTES = 5 * 1024 * 1024
 
 
 def _url_for_fetch(url: str) -> str:
-    """URL string that policy validation uses (stripped invisibles + secrets)."""
+    """URL for policy validation and third-party fetchers (no secrets).
+
+    When canonicalize_url cannot normalize the URL, return empty rather than
+    the raw credential-bearing string.
+    """
     cleaned = strip_invisible_text(url).strip()
-    return canonicalize_url(cleaned) or cleaned
+    return canonicalize_url(cleaned)
 
 
 def _validate_inline_url(url: str, *, tool_name: str) -> tuple[str, int]:

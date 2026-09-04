@@ -615,6 +615,7 @@ def test_search_results_canonicalizes_result_urls(monkeypatch):
                     {
                         "title": "A",
                         "url": "https://user:pass@example.com/a?api_key=LEAK&keep=1",
+                        "display_url": "https://user:pass@example.com/a?api_key=LEAK2",
                         "snippet": "s",
                         "source_provider": "fake",
                     }
@@ -626,6 +627,20 @@ def test_search_results_canonicalizes_result_urls(monkeypatch):
     assert results[0]["url"] == "https://example.com/a?keep=1"
     assert "LEAK" not in results[0]["url"]
     assert "pass" not in results[0]["url"]
+    assert "LEAK2" not in results[0]["display_url"]
+    assert "pass" not in results[0]["display_url"]
+
+
+def test_canonicalize_result_urls_blanks_when_canonicalize_empty():
+    """Bad-port / empty canonicalize must not keep AWS signed-query secrets."""
+    bad = (
+        "https://bucket.s3.amazonaws.com:99999/o?"
+        "X-Amz-Signature=sig2&AWSAccessKeyId=AKIATEST&keep=1"
+    )
+    out = ws._canonicalize_result_urls([{"url": bad, "display_url": bad}])
+    assert out[0]["url"] == ""
+    assert out[0]["display_url"] == ""
+    assert "AKIATEST" not in str(out)
 
 
 def test_search_results_scrubs_api_key_in_aggregated_errors(monkeypatch):

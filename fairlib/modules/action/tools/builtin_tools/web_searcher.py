@@ -40,15 +40,17 @@ logger = get_logger(__name__)
 
 
 def _canonicalize_result_urls(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Return copies with url fields passed through canonicalize_url when present."""
+    """Return copies with URL-like fields passed through canonicalize_url."""
+    url_keys = ("url", "display_url", "link")
     sanitized: List[Dict[str, Any]] = []
     for item in results:
         row = dict(item)
-        raw = row.get("url")
-        if raw:
-            canon = canonicalize_url(str(raw))
-            if canon:
-                row["url"] = canon
+        for key in url_keys:
+            raw = row.get(key)
+            if not raw:
+                continue
+            # Empty canonicalize means drop the secret-bearing original.
+            row[key] = canonicalize_url(str(raw))
         sanitized.append(row)
     return sanitized
 

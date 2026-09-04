@@ -266,7 +266,9 @@ def bounded(text: object, cap: Optional[int]) -> str:
 # Secret-bearing substrings that must never appear in observations/events/logs.
 # Prefix quantifiers are finite so long letter runs stay linear-time.
 _KEY_QUERY_RE = re.compile(
-    r"(?i)([?&]?(?:[a-z_-]{0,64}key|token|secret|password|sig(?:nature)?|auth[a-z_]{0,64})=)[^&\s]+"
+    # Keep in sync with web_ingest._SENSITIVE_QUERY_KEY_RE (suffix + AWS signed-URL keys).
+    r"(?i)([?&]?(?:[a-z0-9_-]{0,64}(?:key|token|secret|password|signature)|sig|"
+    r"auth[a-z_]{0,64}|awsaccesskeyid|x-amz-[a-z0-9-]{0,64})=)[^&\s]+"
 )
 _USERINFO_RE = re.compile(r"(?i)(://)[^/?#@\s]+@")
 # Dict-repr ('X-Goog-Api-Key': '...') and header-line (Name: value) forms only;
