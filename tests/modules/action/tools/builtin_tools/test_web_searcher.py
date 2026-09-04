@@ -687,15 +687,21 @@ def test_search_results_canonicalizes_result_urls(monkeypatch):
     assert "pass" not in results[0]["display_url"]
 
 
-def test_canonicalize_result_urls_blanks_when_canonicalize_empty():
-    """Bad-port / empty canonicalize must not keep AWS signed-query secrets."""
+def test_canonicalize_result_urls_drops_when_canonicalize_empty():
+    """Bad-port / empty canonicalize must drop the hit, not retain blank URLs."""
     bad = (
         "https://bucket.s3.amazonaws.com:99999/o?"
         "X-Amz-Signature=sig2&AWSAccessKeyId=AKIATEST&keep=1"
     )
-    out = ws._canonicalize_result_urls([{"url": bad, "display_url": bad}])
-    assert out[0]["url"] == ""
-    assert out[0]["display_url"] == ""
+    out = ws._canonicalize_result_urls(
+        [
+            {"url": bad, "display_url": bad, "title": "bad"},
+            {"url": "https://example.com/ok", "title": "ok"},
+        ]
+    )
+    assert len(out) == 1
+    assert out[0]["url"] == "https://example.com/ok"
+    assert out[0]["title"] == "ok"
     assert "AKIATEST" not in str(out)
 
 

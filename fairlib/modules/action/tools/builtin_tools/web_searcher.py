@@ -40,7 +40,11 @@ logger = get_logger(__name__)
 
 
 def _canonicalize_result_urls(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Return copies with URL-like fields passed through canonicalize_url."""
+    """Return copies with URL-like fields passed through canonicalize_url.
+
+    Hits whose primary url/link cannot be canonicalized are dropped entirely so
+    blank URLs do not consume max_results slots or inflate discovery counts.
+    """
     url_keys = ("url", "display_url", "link")
     sanitized: List[Dict[str, Any]] = []
     for item in results:
@@ -51,6 +55,9 @@ def _canonicalize_result_urls(results: List[Dict[str, Any]]) -> List[Dict[str, A
                 continue
             # Empty canonicalize means drop the secret-bearing original.
             row[key] = canonicalize_url(str(raw))
+        primary = row.get("url") or row.get("link") or ""
+        if not primary:
+            continue
         sanitized.append(row)
     return sanitized
 

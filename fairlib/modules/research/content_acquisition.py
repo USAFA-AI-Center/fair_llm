@@ -216,7 +216,14 @@ class FirecrawlContentProvider(ContentAcquisitionProvider):
             raise ToolInvocationError(
                 "Firecrawl response too large", tool_name="firecrawl"
             )
-        data = response.json().get("data") or {}
+        try:
+            data = response.json().get("data") or {}
+        except ValueError as exc:
+            # JSONDecodeError subclasses ValueError; keep typed for router failover.
+            raise ToolInvocationError(
+                "Firecrawl returned invalid JSON",
+                tool_name="firecrawl",
+            ) from exc
         markdown = data.get("markdown") or ""
         if not markdown.strip():
             raise ToolInvocationError(
