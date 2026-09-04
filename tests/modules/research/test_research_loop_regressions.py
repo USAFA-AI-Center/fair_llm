@@ -260,12 +260,11 @@ def test_indexed_sources_only_after_add_succeeds(monkeypatch):
                 }
             ]
 
-    import fairlib.modules.memory.web_ingest as wi
-
+    # Ingest validates via content_acquisition._validate_target_egress
+    # (DNS + dual-manager egress), not a module-level web_ingest symbol.
     monkeypatch.setattr(
-        wi,
-        "validate_fetch_url",
-        lambda url, tool_name=None: ("example.com", 443),
+        "fairlib.modules.research.content_acquisition._validate_target_egress",
+        lambda url, tool_name=None, security_manager=None: ("example.com", 443),
     )
     report = asyncio.run(
         WebRAGIngestor(_Searcher(), _FailStore(), chunker=SemanticChunker()).aingest(
