@@ -99,6 +99,19 @@ def test_canonicalize_strips_aws_signed_query_secrets():
     assert canonical == "https://bucket.s3.amazonaws.com/o?keep=1"
 
 
+def test_canonicalize_strips_jwt_query_key():
+    """Exact query key jwt must be dropped like other secret-bearing params.
+
+    Trigger: https://example.com/x?jwt=eyJhbGciOi...&keep=1
+    Expected: jwt value absent; keep=1 retained.
+    """
+    raw = "https://example.com/x?jwt=eyJhbGciOiJIUzI1NiJ9.payload.sig&keep=1"
+    canonical = canonicalize_url(raw)
+    assert "eyJhbGciOi" not in canonical
+    assert "jwt=" not in canonical
+    assert canonical == "https://example.com/x?keep=1"
+
+
 def test_canonicalize_url_bad_port_returns_empty():
     """Out-of-range port must not raise; callers skip the empty canonical."""
     assert canonicalize_url("http://example.com:99999/") == ""

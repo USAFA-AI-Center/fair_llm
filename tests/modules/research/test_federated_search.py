@@ -293,6 +293,22 @@ def test_scrub_provider_text_redacts_openai_sk_keys():
         assert "REDACTED" in scrubbed
 
 
+def test_scrub_provider_text_redacts_jwt_query_and_hf_tvly_tokens():
+    """jwt= query keys and bare hf_/tvly- token shapes must be redacted."""
+    from fairlib.core.limits import scrub_provider_text
+
+    jwt_blob = "eyJhbGciOiJIUzI1NiJ9.payload.sig"
+    hf = "hf_AbCdEfGhIjKlMnOpQrStUvWx"
+    tvly = "tvly-AbCdEfGhIjKlMnOpQrStUv"
+    scrubbed = scrub_provider_text(
+        f"fail https://x/?jwt={jwt_blob} token {hf} key {tvly}"
+    )
+    assert jwt_blob not in scrubbed
+    assert hf not in scrubbed
+    assert tvly not in scrubbed
+    assert "REDACTED" in scrubbed
+
+
 def test_scrub_provider_text_large_body_is_fast():
     """A megabyte error body must scrub in well under a second."""
     import time

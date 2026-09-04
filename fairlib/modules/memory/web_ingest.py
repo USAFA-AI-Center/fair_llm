@@ -36,7 +36,8 @@ _UTM_PARAMS = frozenset(
 _SENSITIVE_QUERY_KEY_RE = re.compile(
     # Suffix key|token|secret|password|signature catches access_token, X-Amz-Signature, ...
     # Exact awsaccesskeyid / x-amz-* cover AWS signed-URL variants that lack those suffixes.
-    r"(?i)^(?:[a-z0-9_-]{0,64}(?:key|token|secret|password|signature)|sig|"
+    # Exact jwt covers bare JWT query params (does not end in token/key/...).
+    r"(?i)^(?:[a-z0-9_-]{0,64}(?:key|token|secret|password|signature)|sig|jwt|"
     r"auth[a-z_]{0,64}|awsaccesskeyid|x-amz-[a-z0-9-]{0,64})$"
 )
 

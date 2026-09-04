@@ -266,8 +266,8 @@ def bounded(text: object, cap: Optional[int]) -> str:
 # Secret-bearing substrings that must never appear in observations/events/logs.
 # Prefix quantifiers are finite so long letter runs stay linear-time.
 _KEY_QUERY_RE = re.compile(
-    # Keep in sync with web_ingest._SENSITIVE_QUERY_KEY_RE (suffix + AWS signed-URL keys).
-    r"(?i)([?&]?(?:[a-z0-9_-]{0,64}(?:key|token|secret|password|signature)|sig|"
+    # Keep in sync with web_ingest._SENSITIVE_QUERY_KEY_RE (suffix + AWS signed-URL keys + jwt).
+    r"(?i)([?&]?(?:[a-z0-9_-]{0,64}(?:key|token|secret|password|signature)|sig|jwt|"
     r"auth[a-z_]{0,64}|awsaccesskeyid|x-amz-[a-z0-9-]{0,64})=)[^&\s]+"
 )
 _USERINFO_RE = re.compile(r"(?i)(://)[^/?#@\s]+@")
@@ -285,6 +285,9 @@ _PATH_KEY_RE = re.compile(r"(?i)(/keys/)[^/\s?#]+")
 _GOOGLE_API_KEY_RE = re.compile(r"AIza[0-9A-Za-z_-]{10,}")
 # OpenAI-style secret keys (sk-..., sk-proj-..., sk-svcacct-...) as free text.
 _OPENAI_API_KEY_RE = re.compile(r"sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}")
+# Hugging Face user access tokens and Tavily API keys as free text.
+_HF_TOKEN_RE = re.compile(r"hf_[A-Za-z0-9]{16,}")
+_TAVILY_API_KEY_RE = re.compile(r"tvly-[A-Za-z0-9_-]{16,}")
 _SCRUB_INPUT_CAP = 2000
 
 
@@ -301,4 +304,6 @@ def scrub_provider_text(value: object) -> str:
     text = _PATH_KEY_RE.sub(r"\1[REDACTED]", text)
     text = _GOOGLE_API_KEY_RE.sub("[REDACTED]", text)
     text = _OPENAI_API_KEY_RE.sub("[REDACTED]", text)
+    text = _HF_TOKEN_RE.sub("[REDACTED]", text)
+    text = _TAVILY_API_KEY_RE.sub("[REDACTED]", text)
     return bounded(text, _SCRUB_INPUT_CAP)
