@@ -91,7 +91,7 @@ dependencies = [
     "pybase64==1.4.1",
     "pydantic==2.11.7",
     "pydantic-core==2.33.2",
-    "pygments==2.19.1",
+    "pygments==2.21.0",
     "pypdf==6.16.1",
     "pypdf2>=3.0.1",
     "pypika==0.48.9",
