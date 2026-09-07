@@ -151,7 +151,7 @@ referencing==0.36.2
 regex==2024.11.6
 requests==2.32.4
 requests-oauthlib==2.0.0
-rich==14.0.0
+rich==15.0.0
 rpds-py==0.25.1
 rsa==4.9.1
 ruff==0.15.20
