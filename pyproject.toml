@@ -103,7 +103,7 @@ dependencies = [
     "pytz==2025.2",
     "pyyaml==6.0.2",
     "referencing==0.36.2",
-    "regex==2024.11.6",
+    "regex==2026.9.3",
     "requests==2.32.4",
     "requests-oauthlib==2.0.0",
     "rich==14.0.0",
