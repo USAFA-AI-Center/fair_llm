@@ -491,3 +491,43 @@ def test_graphing_tool_respects_path_capability(tmp_path):
         gt_mod.GraphingTool(security_manager=sec, output_dir=str(out))
     assert ei.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
     assert not out.exists()
+
+
+def test_generated_plot_code_does_not_import_seaborn():
+    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager())
+    code = tool._generate_plot_code(
+        {"columns": ["x"], "rows": [[1]]},
+        {
+            "numeric_columns": ["x"],
+            "text_columns": [],
+            "date_columns": [],
+            "column_types": {"x": "number"},
+            "has_time_series": False,
+            "suggested_plot_type": "histogram",
+        },
+        "t",
+    )
+    assert "import seaborn" not in code
+
+
+def test_embedded_plot_path_token_is_not_rewritten(tmp_path):
+    sec = FakeSecurityManager()
+    tool = gt_mod.GraphingTool(security_manager=sec, output_dir=str(tmp_path))
+    data = {"columns": ["x"], "rows": [["__PLOT_PATH__"]]}
+    analysis = {
+        "numeric_columns": [],
+        "text_columns": ["x"],
+        "date_columns": [],
+        "column_types": {"x": "text"},
+        "has_time_series": False,
+        "suggested_plot_type": "bar",
+    }
+    code = tool._generate_plot_code(data, analysis, "t")
+    tool._execute_plot_code_locked(code)
+    rendered = sec.calls[0][0]
+    assert rendered.count("__PLOT_PATH__") == 1
+    assert "savefig(" in rendered
+    assert (
+        "__PLOT_PATH__"
+        not in [line for line in rendered.splitlines() if "savefig(" in line][0]
+    )

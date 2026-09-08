@@ -399,7 +399,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from datetime import datetime
-import seaborn as sns
 
 # Set style
 plt.style.use('seaborn-v0_8-darkgrid')
@@ -686,7 +685,10 @@ else:
             plot_path = self.output_dir / plot_filename
             self._assert_writable_path(plot_path)
 
-            code = code.replace("__PLOT_PATH__", str(plot_path))
+            token = "__PLOT_PATH__"
+            idx = code.rfind(token)
+            if idx >= 0:
+                code = code[:idx] + str(plot_path) + code[idx + len(token) :]
 
             result = self.security_manager.sandbox_code_execution(
                 code, language="python"

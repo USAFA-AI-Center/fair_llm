@@ -335,6 +335,24 @@ def test_persist_keeps_prior_mapping_when_dump_fails(tmp_path, monkeypatch):
     with pytest.raises(TypeError, match="not serializable"):
         store.add_documents([_Doc("beta")])
     assert (tmp_path / "mapping.json").read_text(encoding="utf-8") == prior
+    loaded = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
+    assert loaded.load() is True
+    assert loaded.ntotal == 1
+
+
+def test_persist_does_not_follow_predictable_tmp_symlink(tmp_path, monkeypatch):
+    _install_fake_faiss()
+    _install_no_torch(monkeypatch)
+    _patch_document(monkeypatch)
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep", encoding="utf-8")
+    (tmp_path / "mapping.json.tmp").symlink_to(outside)
+
+    emb = _DummyEmbedder()
+    store = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
+    store.add_documents([_Doc("alpha")])
+    assert outside.read_text(encoding="utf-8") == "keep"
 
 
 def test_gpu_path_when_available(tmp_path, monkeypatch):

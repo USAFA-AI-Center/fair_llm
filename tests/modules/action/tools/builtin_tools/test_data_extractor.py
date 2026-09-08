@@ -673,3 +673,24 @@ def test_api_constructor_prompts_bound_the_resolved_base_url_by_settings(
         prompt = llm.calls[0][0].content
         assert "Base URL: https://ex/" + "u" * 10 in prompt
         assert "u" * 100 not in prompt
+
+
+def test_follow_fetch_denial_is_a_miss():
+    from fairlib.core.errors import NetworkEgressDeniedError
+
+    wd = de_mod.WebDataExtractor(FakeLLM())
+
+    class _Denied:
+        def fetch(self, url):
+            raise NetworkEgressDeniedError(
+                "URL must be http(s) with a hostname",
+                host="",
+                port=0,
+                tool_name="web_data_extractor",
+            )
+
+    wd.content_fetcher = _Denied()
+    content, content_type, meta = wd._follow_fetch("/v1/data")
+    assert content is None
+    assert content_type is None
+    assert meta.get("error") == "egress denied"

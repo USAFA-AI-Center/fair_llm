@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from typing import Any, List, Mapping, Optional
 
 import numpy as np
@@ -205,7 +206,6 @@ class FaissVectorStore(AbstractVectorStore):
         if self.index is None:
             return
         os.makedirs(self.index_dir, exist_ok=True)
-        faiss.write_index(self.index, self._index_path)
 
         texts = [d.page_content for d in self._documents]
         metas = [d.metadata for d in self._documents]
@@ -215,10 +215,32 @@ class FaissVectorStore(AbstractVectorStore):
             "metadatas": metas,
             "dim": self.index_dim,
         }
-        tmp_mapping = self._mapping_json_path + ".tmp"
-        with open(tmp_mapping, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2, sort_keys=True)
-        os.replace(tmp_mapping, self._mapping_json_path)
+        # Exclusive tmps: a planted mapping.json.tmp symlink is never opened.
+        # Mapping dump finishes before the live index is replaced so a dump
+        # failure leaves the previous on-disk pair loadable.
+        fd, tmp_mapping = tempfile.mkstemp(
+            prefix="mapping.", suffix=".json", dir=self.index_dir
+        )
+        tmp_index = None
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, indent=2, sort_keys=True)
+            fd_idx, tmp_index = tempfile.mkstemp(
+                prefix="index.", suffix=".faiss", dir=self.index_dir
+            )
+            os.close(fd_idx)
+            faiss.write_index(self.index, tmp_index)
+            os.replace(tmp_mapping, self._mapping_json_path)
+            tmp_mapping = None
+            os.replace(tmp_index, self._index_path)
+            tmp_index = None
+        finally:
+            for leftover in (tmp_mapping, tmp_index):
+                if leftover:
+                    try:
+                        os.unlink(leftover)
+                    except OSError:
+                        pass
 
     def clear(self):
         """Clear in-memory index/mappings (does not delete files)."""

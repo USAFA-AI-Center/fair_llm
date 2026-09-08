@@ -23,6 +23,7 @@ from urllib.parse import urlunparse
 from fairlib import Message
 from fairlib.core.errors import (
     DocumentProcessingError,
+    NetworkEgressDeniedError,
     ToolInvocationError,
 )
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -163,6 +164,15 @@ class ContentFetcher:
         with self._session_lock:
             return self._fetch(url)
 
+    def try_fetch(
+        self, url: str
+    ) -> Tuple[Optional[bytes], Optional[str], Dict[str, Any]]:
+        """Like fetch, but a denied URL is a miss so later strategies can run."""
+        try:
+            return self.fetch(url)
+        except NetworkEgressDeniedError:
+            return None, None, {"error": "egress denied"}
+
     def _fetch(self, url: str) -> Tuple[Optional[bytes], Optional[str], Dict[str, Any]]:
         """Fetch a URL.
 
@@ -255,7 +265,13 @@ class ContentFetcher:
         except ToolInvocationError:
             raise
         except Exception as e:
-            safe_url = url
+            parsed = urlparse(url)
+            host = parsed.hostname or ""
+            if parsed.port:
+                host = f"{host}:{parsed.port}"
+            safe_url = urlunparse(
+                (parsed.scheme, host, parsed.path, "", parsed.query, "")
+            )
             safe_err = exception_text(e)
             logger.error("Failed to fetch %s: %s", safe_url, safe_err)
             return None, None, {"error": safe_err}
@@ -885,6 +901,13 @@ class WebDataExtractor(AbstractTool):
 
         return result
 
+    def _follow_fetch(self, url: str):
+        """Fetch a follow-on URL; a denied host is a miss, not a hard abort."""
+        try:
+            return self.content_fetcher.fetch(url)
+        except NetworkEgressDeniedError:
+            return None, None, {"error": "egress denied"}
+
     def _intelligent_extract(
         self, url: str, context: str, original_input: str
     ) -> Tuple[List[ExtractedData], List[str]]:
@@ -928,9 +951,7 @@ class WebDataExtractor(AbstractTool):
                     f"Trying constructed URL: {content_analysis.get('explanation', '')}"
                 )
 
-                new_content, new_type, _ = self.content_fetcher.fetch(
-                    content_analysis["url"]
-                )
+                new_content, new_type, _ = self._follow_fetch(content_analysis["url"])
                 if new_content:
                     new_extract = self._extract_data(
                         content_analysis["url"],
@@ -947,7 +968,7 @@ class WebDataExtractor(AbstractTool):
             elif "download_urls" in content_analysis:
                 for dl_url in content_analysis["download_urls"][:3]:
                     strategies_tried.append(f"Trying download: {dl_url}")
-                    dl_content, dl_type, _ = self.content_fetcher.fetch(dl_url)
+                    dl_content, dl_type, _ = self._follow_fetch(dl_url)
                     if dl_content:
                         dl_extract = self._extract_data(
                             dl_url, dl_content, dl_type or "", context
@@ -966,9 +987,7 @@ class WebDataExtractor(AbstractTool):
                 strategies_tried.append(
                     f"Trying potential data link: {link_info['text']}"
                 )
-                link_content, link_type, _ = self.content_fetcher.fetch(
-                    link_info["url"]
-                )
+                link_content, link_type, _ = self._follow_fetch(link_info["url"])
                 if link_content:
                     link_extract = self._extract_data(
                         link_info["url"], link_content, link_type or "", context
