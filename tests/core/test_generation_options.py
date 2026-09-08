@@ -65,3 +65,20 @@ def test_checked_keys_are_plain_str():
 
     checked = checked_generation_options({_Sub("max_tokens"): 3})
     assert type(next(iter(checked))) is str
+
+
+def test_a_mapping_whose_iteration_raises_is_refused_typed():
+    from collections.abc import Mapping
+
+    class _Hostile(Mapping):
+        def __getitem__(self, key):
+            raise RuntimeError("hostile getitem")
+
+        def __iter__(self):
+            raise RuntimeError("hostile iter")
+
+        def __len__(self):
+            return 1
+
+    with pytest.raises(ConfigurationError, match="could not be read"):
+        checked_generation_options(_Hostile())

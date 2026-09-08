@@ -17,7 +17,7 @@ from __future__ import annotations
 from typing import Any, Dict, Mapping, Optional
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.limits import exact_isinstance, exact_str
+from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 
 __all__ = ["GENERATION_OPTION_NAMES", "checked_generation_options"]
 
@@ -41,8 +41,9 @@ def checked_generation_options(
     """Return a plain dict of the run's generation options, or refuse them.
 
     Raises:
-        ConfigurationError: When options is not a mapping, a key is not a
-            str, or a name is outside GENERATION_OPTION_NAMES.
+        ConfigurationError: When options is not a mapping, its iteration
+            raises, a key is not a str, or a name is outside
+            GENERATION_OPTION_NAMES.
     """
     if options is None:
         return {}
@@ -51,9 +52,17 @@ def checked_generation_options(
             "generation_options must be a mapping of option names to values; "
             f"got {type(options).__name__}."
         )
+    # The mapping is the caller's object: its own iteration may raise, and a
+    # raw exception must not cross this boundary.
+    try:
+        items = list(options.items())
+    except Exception as exc:  # noqa: BLE001 - the mapping is caller data
+        raise ConfigurationError(
+            f"generation_options could not be read: {exception_text(exc)}"
+        ) from exc
     checked: Dict[str, Any] = {}
     refused = []
-    for key, value in options.items():
+    for key, value in items:
         if not exact_isinstance(key, str):
             raise ConfigurationError(
                 f"generation_options keys must be str; got {type(key).__name__}."
