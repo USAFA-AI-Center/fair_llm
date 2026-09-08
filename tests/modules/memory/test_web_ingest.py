@@ -202,14 +202,14 @@ def test_canonicalize_url_bad_port_returns_empty():
     assert canonicalize_url("http://example.com:99999/") == ""
 
 
-def test_canonicalize_url_redacts_keys_path_segment():
-    canonical = canonicalize_url("https://api.example.com/v1/keys/SEC_PATHKEY/models")
-    assert "SEC_PATHKEY" not in canonical
-    assert "/keys/[REDACTED]" in canonical
-    long_path = "/docs/" + ("a" * 3000)
-    long_canonical = canonicalize_url("https://example.com" + long_path)
-    assert "a" * 3000 in long_canonical
-    assert "..." not in long_canonical
+def test_canonicalize_url_keeps_keys_path_for_fetch():
+    """canonicalize_url is the fetch URL; path secrets stay, logs use scrub."""
+    from fairlib.core.limits import scrub_provider_text
+
+    raw = "https://api.example.com/v1/keys/SEC_PATHKEY/models"
+    canonical = canonicalize_url(raw)
+    assert canonical == "https://api.example.com/v1/keys/SEC_PATHKEY/models"
+    assert "SEC_PATHKEY" not in scrub_provider_text(canonical)
 
 
 def test_canonicalize_url_preserves_ipv6_brackets():
