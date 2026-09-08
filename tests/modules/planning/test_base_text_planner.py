@@ -374,3 +374,13 @@ def test_a_parse_failure_carries_the_usage_of_the_call():
         asyncio.run(planner.aplan(HISTORY, "q"))
     assert info.value.usage == usage
     assert info.value.raw_output == "Thought: I was cut"
+
+
+def test_the_planner_refuses_transport_options_before_the_model_call():
+    llm = _RecordingLLM("Thought: t\nAction:\ntool_name: final_answer\ntool_input: d")
+    planner = SimpleReActPlanner(llm, _registry(1))
+    with pytest.raises(ConfigurationError, match="refused: extra_body"):
+        asyncio.run(
+            planner.aplan(HISTORY, "q", generation_options={"extra_body": {"a": 1}})
+        )
+    assert llm.calls == 0

@@ -103,6 +103,27 @@ class TestPreparePayload:
         )
         assert per_call["options"]["num_predict"] == 4
 
+    def test_a_calls_max_tokens_outranks_a_construction_time_num_predict(self):
+        # A length retry raises max_tokens per call; a construction-time
+        # num_predict must not silently keep the budget that just truncated.
+        from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+        adapter = OllamaAdapter(model_name="test-model", options={"num_predict": 512})
+        payload = adapter._prepare_payload(
+            [Message(role="user", content="hi")], stream=False, max_tokens=2048
+        )
+        assert payload["options"]["num_predict"] == 2048
+        assert "max_tokens" not in payload["options"]
+
+    def test_a_calls_num_predict_outranks_a_construction_time_max_tokens(self):
+        from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+        adapter = OllamaAdapter(model_name="test-model", options={"max_tokens": 512})
+        payload = adapter._prepare_payload(
+            [Message(role="user", content="hi")], stream=False, num_predict=7
+        )
+        assert payload["options"]["num_predict"] == 7
+
     def test_an_explicit_num_predict_wins_over_the_alias(self):
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 

@@ -231,6 +231,21 @@ class TestInvoke:
         assert payload["model"] == "mistralai/Mistral-7B-Instruct-v0.3"
         assert len(payload["messages"]) == 2
 
+    def test_a_calls_model_or_messages_cannot_replace_the_adapters(
+        self, adapter_and_mocks
+    ):
+        # A per-call "model" would bypass the manager's supported-models check
+        # and desync the trace from the model that served the run.
+        adapter, mock_requests = adapter_and_mocks
+        mock_requests.post.return_value = _success_response()
+        adapter.invoke(
+            [Message(role="user", content="hi")], model="other-model", max_tokens=9
+        )
+        payload = mock_requests.post.call_args.kwargs["json"]
+        assert payload["model"] == "mistralai/Mistral-7B-Instruct-v0.3"
+        assert payload["messages"] == [{"role": "user", "content": "hi"}]
+        assert payload["max_tokens"] == 9
+
 
 # TestAInvoke
 

@@ -91,7 +91,9 @@ def _ollama_options(options: Dict[str, Any]) -> Dict[str, Any]:
 
     max_tokens is the provider-neutral output budget every adapter accepts;
     Ollama calls it num_predict. An explicit num_predict wins over the
-    alias when a caller sets both.
+    alias when the same mapping carries both; the caller aliases each layer
+    (construction options, call options) before merging them so a later
+    layer's budget is never outranked by an earlier layer's provider name.
     """
     mapped = dict(options)
     if "max_tokens" in mapped:
@@ -222,7 +224,10 @@ class OllamaAdapter(AbstractChatModel):
             "model": self.model_name,
             "messages": dict_messages,
             "stream": stream,
-            "options": _ollama_options({**self.options, **kwargs}),
+            # Each layer is aliased before the merge, so a call's max_tokens
+            # outranks a construction-time num_predict while an explicit
+            # num_predict in the same call still wins over its own alias.
+            "options": {**_ollama_options(self.options), **_ollama_options(kwargs)},
         }
 
     async def _ainvoke_impl(

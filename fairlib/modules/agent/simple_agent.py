@@ -47,6 +47,7 @@ from fairlib.core.events import (
     Validator,
     Verdict,
 )
+from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.action_verifier import (
     AbstractActionVerifier,
     ActionVerifier,
@@ -69,6 +70,7 @@ from fairlib.core.limits import (
     exception_text,
     exception_type_name,
     limit,
+    optional_int,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action, DoneReason, FinalAnswer, Message
@@ -389,6 +391,9 @@ class SimpleAgent(BaseAgent):
         similarity_threshold: float = 0.95,
         generation_options: Optional[Mapping[str, Any]] = None,
     ) -> str:
+        # The run's generation options are a provider-neutral contract of the
+        # agent channel; a name outside it is refused here, before any call.
+        generation_options = checked_generation_options(generation_options)
         # For stateless worker agents, clear memory at the start of each task.
         if self.stateless:
             self.memory.clear()
@@ -1019,10 +1024,10 @@ class SimpleAgent(BaseAgent):
         it could not parse; the typed done_reason is the signal, never the
         text.
         """
-        usage = getattr(exc, "usage", None)
-        return usage is not None and getattr(usage, "done_reason", None) is (
-            DoneReason.LENGTH
-        )
+        # exc is fairlib's own typed error and Usage is fairlib's own record;
+        # both are trusted to carry their fields.
+        usage = exc.usage
+        return usage is not None and usage.done_reason is DoneReason.LENGTH
 
     @staticmethod
     def _raise_length_budget(run_options: Dict[str, Any]) -> Optional[int]:
@@ -1037,18 +1042,29 @@ class SimpleAgent(BaseAgent):
         step = limit("limits", "agent", "length_retry_max_tokens_step")
         if step <= 0:
             return None
-        current = run_options.get("max_tokens")
-        if not isinstance(current, int) or isinstance(current, bool) or current <= 0:
+        # The budget is caller data: read it drop-not-coerce, so a value that
+        # is not a plain positive int leaves the retry's budget unchanged.
+        current = optional_int(run_options.get("max_tokens"))
+        if current is None or current <= 0:
             logger.warning(
                 "length-retry policy is on but the run set no max_tokens; "
                 "the retry keeps the adapter's own budget."
             )
             return None
+        # The arithmetic runs on the base int value: optional_int admits an
+        # int subclass, whose own operators must never run here.
+        current = int.__index__(current)
         raised = current + step
         ceiling = limit("limits", "agent", "length_retry_max_tokens_ceiling")
         if ceiling > 0:
             raised = min(raised, ceiling)
         if raised <= current:
+            logger.warning(
+                "length-retry policy has reached its ceiling of %d tokens; "
+                "the retry keeps max_tokens=%d.",
+                ceiling,
+                current,
+            )
             return None
         run_options["max_tokens"] = raised
         return raised

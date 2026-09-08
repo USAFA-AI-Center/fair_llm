@@ -34,6 +34,7 @@ from fairlib.core.limits import (
     bounded,
     exact_bytes,
     exact_isinstance,
+    exact_str,
     exception_text,
     optional_int,
 )
@@ -223,9 +224,17 @@ class GeminiAdapter(AbstractChatModel):
         Raises:
             ConfigurationError: When a name is outside GENERATION_OPTIONS.
         """
-        aliased = {
-            _OPTION_ALIASES.get(key, key): value for key, value in options.items()
-        }
+        aliased: Dict[str, Any] = {}
+        for key, value in options.items():
+            # The name is read through the base str, so a subclass cannot pass
+            # the check under one name and reach the SDK under another.
+            if not exact_isinstance(key, str):
+                raise ConfigurationError(
+                    f"{type(self).__name__} option names must be str; got "
+                    f"{type(key).__name__}."
+                )
+            name = exact_str(key)
+            aliased[_OPTION_ALIASES.get(name, name)] = value
         refused = sorted(name for name in aliased if name not in GENERATION_OPTIONS)
         if refused:
             raise ConfigurationError(

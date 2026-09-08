@@ -137,6 +137,22 @@ class TestConstructionOptions:
         with pytest.raises(ConfigurationError, match="does not accept"):
             _make_adapter(options={"http_options": {"base_url": "https://x"}})
 
+    def test_a_lying_str_key_cannot_pass_the_allowlist(self):
+        class _Lying(str):
+            def __eq__(self, other):
+                return other == "seed"
+
+            def __hash__(self):
+                return hash("seed")
+
+        adapter, client, _ = _make_adapter()
+        with pytest.raises(ConfigurationError, match="does not accept"):
+            adapter.invoke(
+                [Message(role="user", content="x")],
+                **{_Lying("http_options"): {"base_url": "https://x"}},
+            )
+        assert client.models.generate_content.call_count == 0
+
     def test_options_appear_in_the_description_aliased(self):
         adapter, _, _ = _make_adapter(options={"max_tokens": 50})
         assert adapter.describe_config().adapter_kwargs == {

@@ -204,6 +204,11 @@ class LoadBalancerAdapter(AbstractChatModel):
             DegradedResponse: If the request fails after any retry.
         """
         gen_kwargs = {**self.default_gen_kwargs, **kwargs}
+        # The model and the messages are the adapter's, never a call's: a
+        # per-call "model" would bypass the manager's supported-models check
+        # and desync the trace from the model that served the run.
+        gen_kwargs.pop("model", None)
+        gen_kwargs.pop("messages", None)
 
         payload = {"model": self.model, "messages": messages, **gen_kwargs}
 

@@ -15,11 +15,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`max_tokens`, `temperature`, `top_p`, `stop`, `seed`, ...) that the
   planner forwards to the model on every turn (the `aplan` contract
   documents the `generation_options` key), the stream consumer forwards on
-  a stream, and a validator rewrite forwards on its direct call. Every
+  a stream, and a validator rewrite forwards on its direct call. The names
+  that may travel are the provider-neutral vocabulary in
+  `core/generation_options.py` (`frequency_penalty`, `max_tokens`,
+  `presence_penalty`, `seed`, `stop`, `temperature`, `top_k`, `top_p`),
+  checked at the run's entry and again where the planner forwards, with
+  keys read through the base str type; any other name, an SDK's header or
+  transport parameters among them, is refused with a `ConfigurationError`
+  before any model call, so the agent channel cannot carry a credential or
+  a destination on any adapter. Every
   adapter accepts `max_tokens` as the output budget under that one name:
   OpenAI and the load balancer natively, Anthropic and Gemini through
   their existing aliases, Ollama as `num_predict` and HuggingFace as
-  `max_new_tokens` (an explicit provider name still wins over the alias).
+  `max_new_tokens`. Each layer is aliased before it is merged, so a
+  call's `max_tokens` outranks a construction-time provider name (a length
+  retry's raised budget is never discarded by a stale default) while an
+  explicit provider name in the same call still wins over its alias.
   `GeminiAdapter` also takes construction-time `options`, the same names a
   call may pass, checked at wiring time and overridden key by key by a
   call, and reports them in `describe_config`. A `PlannerParseError`

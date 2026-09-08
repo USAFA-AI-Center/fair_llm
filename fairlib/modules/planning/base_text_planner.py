@@ -43,6 +43,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.events import StreamSource
+from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -399,7 +400,9 @@ class BaseTextPlanner(AbstractPlanner):
         can tell a truncated turn from a malformed one.
         """
         prepared = self._prepare_and_build_messages(messages, user_input)
-        options: Dict[str, Any] = dict(kwargs.get("generation_options") or {})
+        options: Dict[str, Any] = checked_generation_options(
+            kwargs.get("generation_options")
+        )
         usage: Optional[Usage]
         if self._stream:
             # Deltas are emitted as ModelStream events on the bound bus; the

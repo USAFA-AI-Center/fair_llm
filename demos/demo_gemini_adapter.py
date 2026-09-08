@@ -67,7 +67,8 @@ def show_usage(label: str, reply: Message) -> None:
 
 def main() -> None:
     # Construction-time generation defaults ride with every call; a call's
-    # own options override them key by key, as the budgeted run below shows.
+    # own options override them key by key (the picture question below
+    # sets temperature to 0.0 over this default).
     llm = GeminiAdapter(model_name=MODEL_NAME, timeout=60, options={"temperature": 0.2})
     bus = AgentEventBus()
     events = []

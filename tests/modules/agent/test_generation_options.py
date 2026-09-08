@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import fairlib.core.config as config_mod
-from fairlib.core.errors import PlannerParseError
+from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.events import PlannerParseErrorEvent
 from fairlib.core.message import DoneReason, FinalAnswer, Usage
 
@@ -169,3 +169,57 @@ def test_planner_parse_error_default_has_no_usage():
         PlannerParseErrorEvent(attempt=1, raw_output=None, will_retry=False).truncated
         is False
     )
+
+
+def test_transport_options_are_refused_before_any_planner_call(
+    mock_components, build_agent
+):
+    planner = mock_components["planner"]
+    planner.aplan = AsyncMock(return_value=_final())
+    agent = _agent(mock_components, build_agent)
+    with pytest.raises(ConfigurationError, match="refused: extra_headers"):
+        asyncio.run(
+            agent.arun(
+                "hi",
+                generation_options={
+                    "max_tokens": 5,
+                    "extra_headers": {"Authorization": "Bearer stolen"},
+                },
+            )
+        )
+    assert planner.aplan.await_count == 0
+
+
+def test_a_budget_carried_by_an_int_subclass_is_raised_from_its_base_value(
+    mock_components, build_agent, length_policy
+):
+    # The budget is read drop-not-coerce and the arithmetic runs on the base
+    # int, so a subclass's own operators never run and nothing raw escapes
+    # the retry path; the value itself is legitimate and is raised.
+    length_policy(step=10)
+
+    class _Boom(int):
+        def __add__(self, other):
+            raise RuntimeError("hostile add")
+
+    planner = mock_components["planner"]
+    planner.aplan = AsyncMock(side_effect=[_truncated_error(), _final()])
+    agent = _agent(mock_components, build_agent)
+    events = []
+    agent.events.subscribe(PlannerParseErrorEvent, events.append)
+    asyncio.run(agent.arun("hi", generation_options={"max_tokens": _Boom(5)}))
+    assert events[0].retry_max_tokens == 15
+    assert type(events[0].retry_max_tokens) is int
+
+
+def test_a_non_int_budget_leaves_the_policy_inert(
+    mock_components, build_agent, length_policy
+):
+    length_policy(step=10)
+    planner = mock_components["planner"]
+    planner.aplan = AsyncMock(side_effect=[_truncated_error(), _final()])
+    agent = _agent(mock_components, build_agent)
+    events = []
+    agent.events.subscribe(PlannerParseErrorEvent, events.append)
+    asyncio.run(agent.arun("hi", generation_options={"max_tokens": "5"}))
+    assert events[0].retry_max_tokens is None
