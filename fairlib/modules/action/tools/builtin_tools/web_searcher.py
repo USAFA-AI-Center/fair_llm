@@ -19,7 +19,13 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.limits import bounded, exact_str, optional_str, scrub_provider_text
+from fairlib.core.limits import (
+    bounded,
+    exact_str,
+    exception_type_name,
+    optional_str,
+    scrub_provider_text,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import DateContextMixin
 from fairlib.modules.memory.web_ingest import canonicalize_url
@@ -776,9 +782,9 @@ class WebSearcherTool(AbstractTool):
             raise
         except Exception as e:
             logger.error(
-                "Unexpected error in search: %s",
+                "Unexpected error in search: %s: %s",
+                exception_type_name(e),
                 scrub_provider_text(e),
-                exc_info=True,
             )
             raise ToolInvocationError(
                 f"Search failed: {bounded(scrub_provider_text(e), 500)}",

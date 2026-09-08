@@ -42,7 +42,12 @@ class AbstractActionVerifier(abc.ABC):
 
     @abc.abstractmethod
     async def averify(self, context: VerificationContext) -> VerificationResult:
-        """Run one verification check against a succeeded tool observation."""
+        """Run one verification check against a tool outcome.
+
+        context.succeeded is False when the tool raised, and the observation
+        is then the typed error text. Return approve unless the verifier
+        cares about failures.
+        """
 
 
 class CallableActionVerifier(AbstractActionVerifier):

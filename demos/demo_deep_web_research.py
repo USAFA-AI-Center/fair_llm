@@ -26,7 +26,7 @@ from settings_chat_model import chat_model_from_settings
 
 from fairlib import settings
 from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
-from fairlib.modules.action.tools.deep_research_tool import DeepResearchTool
+from fairlib.modules.research.deep_research_tool import DeepResearchTool
 from fairlib.modules.research.stack_factory import build_research_stack
 from fairlib.utils.chunking import HierarchicalChunker
 

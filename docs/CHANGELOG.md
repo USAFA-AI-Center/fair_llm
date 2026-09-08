@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Action verifiers now receive failed tool outcomes as well as successes.
+  `context.succeeded` is False when the tool raised; the observation is the
+  typed error text. Verifiers should return approve unless they care about
+  failures.
+- `DeepResearchTool` lives under `modules/research`. Retrieve uses a
+  `run_id` metadata filter when a run id is set. Claim support no longer
+  defaults the assessor to the synthesizer, and empty synthesis abstains.
+  `max_iterations` is `ge=1` (no upper schema cap); a tool override is
+  clamped to the configured value. Graphing titles and columns are data,
+  not interpolated into executed source.
+
+### Fixed
+
+- Acquire uses syntax and capability-bag egress for inline content and
+  fetches the cleaned URL. Network providers still DNS-check before a
+  socket. Duplicate skips no longer consume `max_sources`. Failed network
+  acquires count as a request. Federated merge drops non-http(s) rows and
+  treats a non-list provider batch as a provider failure.
+- Query-string credential keys fold hyphen, underscore, and camelCase so
+  `canonicalize_url` matches `scrub_provider_text`. `author` and
+  `page_token` stay visible.
+- Content fetch applies `validate_fetch_egress` before `session.get`.
+  FAISS mappings load from JSON only (no pickle fallback). Hostile
+  evidence `quality` values no longer crash `docs_to_evidence`. Citation
+  URLs follow marker order. Search unexpected-error logs no longer attach
+  a traceback.
+
 ### Added
 
 - Deep web research surface: lazy exports `DeepResearchTool`,

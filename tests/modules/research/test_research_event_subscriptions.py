@@ -25,7 +25,6 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.action_verifier import VerificationContext
 from fairlib.core.types import Document
-from fairlib.modules.mal.null_chat_model import NullChatModel
 from fairlib.modules.memory.reranker import IdentityReranker
 from fairlib.modules.memory.research_memory import ResearchMemoryStore
 from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
@@ -55,6 +54,7 @@ from fairlib.modules.research.research_tools import (
     ResearchSearchInput,
 )
 from fairlib.utils.chunking import SemanticChunker
+from tests.modules.mal.null_chat_model import NullChatModel
 
 _RESEARCH_EVENTS = (
     ResearchIterationStartedEvent,

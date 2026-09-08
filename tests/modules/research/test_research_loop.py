@@ -25,9 +25,9 @@ from fairlib.modules.research.gap_analysis import ResearchGapAnalyzer
 from fairlib.utils.chunking import SemanticChunker
 
 _CHUNKER = SemanticChunker()
-from fairlib.modules.mal.null_chat_model import NullChatModel
 from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
 from fairlib.modules.research.query_planner import ResearchPlan, ResearchQueryPlanner
+from tests.modules.mal.null_chat_model import NullChatModel
 
 
 class _FakeFederatedSearch:
@@ -604,3 +604,24 @@ async def test_report_unresolved_questions_from_gap_not_all_subquestions():
     assert "quantum cryptography breakthroughs 2099" in report.unresolved_questions
     assert "agentic retrieval planning" not in report.unresolved_questions
     assert report.unresolved_questions != list(plan.sub_questions)
+
+
+@pytest.mark.asyncio
+async def test_run_clamps_max_iterations_override(monkeypatch):
+    captured: dict = {}
+
+    def _capture(*args, **kwargs):
+        captured.update(kwargs)
+        raise RuntimeError("stop-before-agent")
+
+    import fairlib.modules.research.agent_factory as af
+
+    monkeypatch.setattr(af, "build_deep_research_agent", _capture)
+    orch = _orchestrator(
+        federated=_FakeFederatedSearch([[]]),
+        retriever=_FakeRetriever([]),
+        max_iterations=4,
+    )
+    with pytest.raises(RuntimeError, match="stop-before-agent"):
+        await orch.run("q", max_iterations=99)
+    assert captured["max_iterations"] == 4

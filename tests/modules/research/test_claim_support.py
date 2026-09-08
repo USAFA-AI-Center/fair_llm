@@ -6,7 +6,6 @@ import pytest
 
 from fairlib.core.grounding import CitationKind, extract_citations
 from fairlib.core.message import Message
-from fairlib.modules.mal.null_chat_model import NullChatModel
 from fairlib.modules.research.claim_support import (
     AnswerDraft,
     ClaimSupportStatus,
@@ -19,6 +18,7 @@ from fairlib.modules.research.claim_support import (
     evidence_citation_markers,
     render_verified_answer,
 )
+from tests.modules.mal.null_chat_model import NullChatModel
 
 
 class _ForgedIdLLM:
@@ -290,3 +290,64 @@ async def test_runner_citations_ignore_draft_when_no_evidence(monkeypatch):
     assert report.citations == []
     assert report.supported_claims == 0
     assert report.partially_supported_claims == 0
+
+
+@pytest.mark.asyncio
+async def test_report_citations_follow_marker_order(monkeypatch):
+    from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
+    from fairlib.modules.research.context import ResearchContext
+    from fairlib.modules.research.evidence_grader import EvidenceItem
+
+    ctx = ResearchContext()
+    ctx.evidence = [
+        EvidenceItem(
+            text="paper body",
+            source_url="https://z.example/paper",
+            chunk_id="e1",
+        ),
+        EvidenceItem(
+            text="news body",
+            source_url="https://a.example/news",
+            chunk_id="e2",
+        ),
+    ]
+
+    class _StubAgent:
+        async def arun(self, query):
+            del query
+            return None
+
+    def _fake_build(*_a, **_k):
+        return _StubAgent(), ctx
+
+    async def _fake_synth(query, evidence, llm):
+        del query, evidence, llm
+        return AnswerDraft(
+            claims=[
+                DraftClaim(text="paper body", evidence_ids=["e1"]),
+                DraftClaim(text="news body", evidence_ids=["e2"]),
+            ],
+            citations=[],
+            raw_answer="paper body. news body.",
+        )
+
+    monkeypatch.setattr(
+        "fairlib.modules.research.agent_factory.build_deep_research_agent",
+        _fake_build,
+    )
+    monkeypatch.setattr(
+        "fairlib.modules.research.agent_factory._synthesize_draft",
+        _fake_synth,
+    )
+
+    runner = DeepResearchOrchestrator(
+        federated_search=object(),  # type: ignore[arg-type]
+        acquisition_router=object(),  # type: ignore[arg-type]
+        memory_store=object(),  # type: ignore[arg-type]
+        retriever=object(),  # type: ignore[arg-type]
+        chunker=object(),  # type: ignore[arg-type]
+        llm=NullChatModel(),
+    )
+    report = await runner.run("query")
+    assert report.citations[0] == "https://z.example/paper"
+    assert report.citations[1] == "https://a.example/news"

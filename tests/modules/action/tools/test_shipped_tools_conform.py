@@ -11,6 +11,7 @@ AbstractTool subclass appears in fairlib without a case here.
 import asyncio
 import inspect
 import json
+import sys
 import time
 from pathlib import Path
 from typing import Callable, Dict, List
@@ -381,7 +382,7 @@ def _research_retrieve_evidence_case(tmp) -> ToolConformanceCase:
 
 
 def _deep_research_case(tmp) -> ToolConformanceCase:
-    from fairlib.modules.action.tools.deep_research_tool import (
+    from fairlib.modules.research.deep_research_tool import (
         DeepResearchInput,
         DeepResearchTool,
     )
@@ -623,7 +624,9 @@ def _shipped_tool_classes():
     return {
         cls
         for cls in descend(AbstractTool)
-        if cls.__module__.startswith("fairlib.") and not inspect.isabstract(cls)
+        if cls.__module__.startswith("fairlib.")
+        and not inspect.isabstract(cls)
+        and getattr(sys.modules.get(cls.__module__), cls.__name__, None) is cls
     }
 
 

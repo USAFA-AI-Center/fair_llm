@@ -285,7 +285,7 @@ import asyncio
 import os
 from fairlib import settings
 from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
-from fairlib.modules.action.tools.deep_research_tool import DeepResearchTool
+from fairlib.modules.research.deep_research_tool import DeepResearchTool
 from fairlib.modules.research.stack_factory import build_research_stack
 
 searcher = WebSearcherTool({"tavily_api_key": os.environ["TAVILY_API_KEY"]})

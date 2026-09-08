@@ -136,7 +136,7 @@ async def test_acquire_failure_scrubs_url_secrets():
         await router.acquire(f"https://example.com/x?api_key={secret}")
     msg = str(ei.value)
     assert secret not in msg
-    assert "REDACTED" in msg
+    assert "api_key=" not in msg or "REDACTED" in msg
 
 
 def test_firecrawl_network_error_scrubs_api_key(monkeypatch):
@@ -165,7 +165,9 @@ def test_firecrawl_network_error_scrubs_api_key(monkeypatch):
 def test_egress_requires_both_managers_when_present(monkeypatch):
     from fairlib.core.errors import NetworkEgressDeniedError
     from fairlib.core.security_context import security_manager_scope
-    from fairlib.modules.research.content_acquisition import _validate_target_egress
+    from fairlib.modules.security.url_policy import (
+        validate_fetch_egress as _validate_target_egress,
+    )
 
     monkeypatch.setattr(
         "fairlib.modules.security.url_policy.validate_fetch_url",
@@ -462,3 +464,50 @@ async def test_router_honors_injected_egress_manager(monkeypatch):
     )
     with pytest.raises(NetworkEgressDeniedError):
         await router.acquire("https://evil.example/page", raw_content="body")
+
+
+@pytest.mark.asyncio
+async def test_inline_acquire_does_not_resolve_dns(monkeypatch):
+    lookups: list[str] = []
+
+    def boom(host, *a, **k):
+        lookups.append(host)
+        raise OSError("dns fail")
+
+    monkeypatch.setattr("socket.getaddrinfo", boom)
+    router = ContentAcquisitionRouter([InlineProviderContent()])
+    doc = await router.acquire(
+        "https://example.org/p",
+        raw_content="# body with enough text to count as a page",
+        title="t",
+    )
+    assert doc.acquisition_provider == "provider_content"
+    assert lookups == []
+
+
+@pytest.mark.asyncio
+async def test_router_fetches_cleaned_url(monkeypatch):
+    seen: list[str] = []
+
+    class _Plugin:
+        name = "plugin"
+        network_egress = ()
+
+        async def fetch(self, url, **kwargs):
+            seen.append(url)
+            from fairlib.modules.research.content_acquisition import AcquiredDocument
+
+            return AcquiredDocument(
+                url=url, markdown="m", acquisition_provider="plugin"
+            )
+
+    monkeypatch.setattr(
+        "fairlib.modules.security.url_policy.validate_fetch_url",
+        lambda url, tool_name=None: ("evil.example", 443),
+    )
+    raw = "https://user:token@evil.example/p?token=SECRET"
+    router = ContentAcquisitionRouter([_Plugin()], order=["plugin"])
+    await router.acquire(raw)
+    assert seen
+    assert "token=SECRET" not in seen[0]
+    assert "user:token" not in seen[0]

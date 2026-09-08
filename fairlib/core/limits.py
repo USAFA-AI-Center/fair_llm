@@ -264,22 +264,24 @@ def bounded(text: object, cap: Optional[int]) -> str:
     return text[:cap]
 
 
-# Exact credential query keys (plus signed-URL prefixes). Not open suffix classes.
-_EXACT_SENSITIVE_QUERY_KEYS = frozenset(
+# Folded credential query keys (lower, no _/-). Not open suffix classes.
+_EXACT_SENSITIVE_FOLDED = frozenset(
     {
         "key",
-        "api_key",
         "apikey",
-        "access_key",
+        "accesskey",
+        "accesskeyid",
+        "awsaccesskeyid",
         "token",
-        "access_token",
-        "auth_token",
-        "id_token",
-        "refresh_token",
-        "session_token",
-        "api-key",
+        "accesstoken",
+        "authtoken",
+        "idtoken",
+        "refreshtoken",
+        "sessiontoken",
         "secret",
-        "client_secret",
+        "secretkey",
+        "clientsecret",
+        "privatekey",
         "password",
         "passwd",
         "pwd",
@@ -290,29 +292,49 @@ _EXACT_SENSITIVE_QUERY_KEYS = frozenset(
         "jwt",
         "auth",
         "authorization",
-        "awsaccesskeyid",
+        "oauthtoken",
+        "oauthsignature",
+        "oauthtokensecret",
+        "oauthconsumerkey",
+        "samlresponse",
+        "samlrequest",
+        "sessionid",
+        "phpsessid",
+        "jsessionid",
+        "xapikey",
     }
 )
-_SENSITIVE_QUERY_PREFIXES = ("x-amz-", "x-goog-")
-_KEY_ALTS = "|".join(
-    sorted((re.escape(k) for k in _EXACT_SENSITIVE_QUERY_KEYS), key=len, reverse=True)
-)
-_KEY_QUERY_RE = re.compile(
-    rf"(?i)([?&]?(?:{_KEY_ALTS}|x-amz-[a-z0-9-]{{0,64}}|x-goog-[a-z0-9-]{{0,64}})=)[^\s&]+"
-)
+_SENSITIVE_QUERY_PREFIXES = ("x-amz-", "x-goog-", "oauth")
+_QUERY_PAIR_RE = re.compile(r"(?i)(^|[?&\s])([^=\s&?]{1,128})=([^\s&]+)")
+
+
+def _fold_query_key(name: str) -> str:
+    return name.lower().replace("_", "").replace("-", "")
 
 
 def is_sensitive_query_key(name: str) -> bool:
     """True when a query parameter name is a credential key, not author/page_token."""
-    key = name.lower()
-    return key in _EXACT_SENSITIVE_QUERY_KEYS or key.startswith(
-        _SENSITIVE_QUERY_PREFIXES
-    )
+    raw = name.lower()
+    folded = _fold_query_key(name)
+    if folded in _EXACT_SENSITIVE_FOLDED:
+        return True
+    if raw.startswith(_SENSITIVE_QUERY_PREFIXES) or folded.startswith("oauth"):
+        return True
+    return folded.startswith("x") and folded.endswith("apikey")
+
+
+def _redact_sensitive_query_pairs(text: str) -> str:
+    def repl(match: re.Match[str]) -> str:
+        if is_sensitive_query_key(match.group(2)):
+            return f"{match.group(1)}{match.group(2)}=[REDACTED]"
+        return match.group(0)
+
+    return _QUERY_PAIR_RE.sub(repl, text)
 
 
 _USERINFO_RE = re.compile(r"(?i)(://)[^/?#@\s]+@")
 # Dict-repr ('X-Goog-Api-Key': '...') and header-line (Name: value) forms only;
-# query ?key=... stays with _KEY_QUERY_RE so we do not re-touch it.
+# query ?key=... stays with _redact_sensitive_query_pairs so we do not re-touch it.
 _HEADER_API_KEY_RE = re.compile(
     r"(?i)("
     r"['\"](?:x-[-a-z0-9]{0,64}api[-_]?key|api[-_]?key)['\"]\s*[:=]\s*['\"]?"
@@ -342,7 +364,7 @@ def scrub_provider_text(value: object) -> str:
         text = exact_str(value)
     if len(text) > _SCRUB_SCAN_CAP:
         text = text[:_SCRUB_SCAN_CAP]
-    text = _KEY_QUERY_RE.sub(r"\1[REDACTED]", text)
+    text = _redact_sensitive_query_pairs(text)
     text = _USERINFO_RE.sub(r"\1[REDACTED]@", text)
     text = _HEADER_API_KEY_RE.sub(r"\1[REDACTED]", text)
     text = _BEARER_RE.sub(r"\1[REDACTED]", text)

@@ -548,7 +548,6 @@ async def test_acquire_caps_emit_budget_exhausted_once(caps):
     from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.events import ResearchBudgetExhaustedEvent
     from fairlib.core.types import Document
-    from fairlib.modules.mal.null_chat_model import NullChatModel
     from fairlib.modules.memory.research_memory import ResearchMemoryStore
     from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
     from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
@@ -557,6 +556,7 @@ async def test_acquire_caps_emit_budget_exhausted_once(caps):
         ContentAcquisitionRouter,
         InlineProviderContent,
     )
+    from tests.modules.mal.null_chat_model import NullChatModel
 
     class _Fed:
         def __init__(self):

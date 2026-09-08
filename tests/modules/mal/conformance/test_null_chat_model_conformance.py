@@ -11,7 +11,7 @@ from fairlib.conformance import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import Message
-from fairlib.modules.mal.null_chat_model import NullChatModel
+from tests.modules.mal.null_chat_model import NullChatModel
 
 
 def test_null_chat_model_conforms():

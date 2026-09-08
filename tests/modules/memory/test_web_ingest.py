@@ -122,6 +122,34 @@ def test_canonicalize_keeps_ordinary_query_keys():
     assert "author=smith" in fetched
 
 
+def test_canonicalize_strips_camelcase_and_hyphen_credential_keys():
+    """Folded credential names must drop; author/page_token must survive."""
+    from fairlib.core.limits import is_sensitive_query_key, scrub_provider_text
+
+    raw = (
+        "https://example.com/cb?accessToken=SECRET1&clientSecret=SECRET2"
+        "&x-api-key=SECRET3&oauth_token=SECRET4&private_key=SECRET5"
+        "&secret_key=SECRET6&aws_access_key_id=AKIATEST&keep=1"
+    )
+    canonical = canonicalize_url(raw)
+    for leak in (
+        "SECRET1",
+        "SECRET2",
+        "SECRET3",
+        "SECRET4",
+        "SECRET5",
+        "SECRET6",
+        "AKIATEST",
+    ):
+        assert leak not in canonical
+        assert leak not in scrub_provider_text(raw)
+    assert "keep=1" in canonical
+    assert not is_sensitive_query_key("author")
+    assert not is_sensitive_query_key("page_token")
+    assert is_sensitive_query_key("accessToken")
+    assert is_sensitive_query_key("x-api-key")
+
+
 def test_canonicalize_strips_jwt_query_key():
     """Exact query key jwt must be dropped like other secret-bearing params.
 

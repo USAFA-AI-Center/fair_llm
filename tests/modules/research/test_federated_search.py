@@ -595,3 +595,35 @@ async def test_federated_search_skips_leading_non_dict_and_blank_url():
     assert results
     assert results[0].url == "https://example.com/good"
     assert results[0].provider_ranks.get("tavily") == 1
+
+
+@pytest.mark.asyncio
+async def test_federated_non_list_batch_is_typed_failure():
+    class _Bad:
+        name = "bad"
+        network_egress = ()
+
+        def search(self, query, **kwargs):
+            return 42
+
+    with pytest.raises(ToolInvocationError):
+        await FederatedSearch([_Bad()]).search("q")  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_federated_merge_drops_non_http_and_metadata_hosts():
+    junk = _StubProvider(
+        "Tavily",
+        [
+            {"title": "js", "url": "javascript:alert(1)", "snippet": "x"},
+            {
+                "title": "imds",
+                "url": "http://169.254.169.254/latest/meta-data/",
+                "snippet": "x",
+            },
+            {"title": "ok", "url": "https://example.com/ok", "snippet": "x"},
+        ],
+    )
+    results = await FederatedSearch([junk]).search("q")
+    urls = [item.url for item in results]
+    assert urls == ["https://example.com/ok"]

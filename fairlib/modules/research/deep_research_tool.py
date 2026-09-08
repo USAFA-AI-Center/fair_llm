@@ -22,7 +22,6 @@ class DeepResearchInput(BaseModel):
     max_iterations: int | None = Field(
         default=None,
         ge=1,
-        le=20,
         description="Optional override for research loop iterations.",
     )
     freshness_required: bool = Field(

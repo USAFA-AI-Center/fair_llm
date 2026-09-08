@@ -175,7 +175,13 @@ class ContentFetcher:
         # Prefer ambient manager (worker attenuation) over the construction-time
         # injection so spawn-scoped child bags reach input-derived hosts.
         from fairlib.core.security_context import current_security_manager
+        from fairlib.modules.security.url_policy import validate_fetch_egress
 
+        validate_fetch_egress(
+            url,
+            tool_name=self.tool_name,
+            security_manager=current_security_manager() or self.security_manager,
+        )
         security = current_security_manager() or self.security_manager
         if security is not None:
             parsed = urlparse(url)

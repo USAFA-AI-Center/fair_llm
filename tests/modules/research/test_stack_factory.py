@@ -13,12 +13,12 @@ from fairlib.core.config_schemas import (
     ResearchSettings,
 )
 from fairlib.core.errors import ConfigurationError
-from fairlib.modules.mal.null_chat_model import NullChatModel
 from fairlib.modules.memory.hybrid_retriever import HybridDenseSparseRetriever
 from fairlib.modules.memory.retriever import SimpleRetriever
 from fairlib.modules.memory.vector_faiss import FaissVectorStore
 from fairlib.modules.research.stack_factory import build_research_stack
 from fairlib.utils.chunking import HierarchicalChunker
+from tests.modules.mal.null_chat_model import NullChatModel
 
 _CHUNKER = HierarchicalChunker()
 _LLM = NullChatModel()

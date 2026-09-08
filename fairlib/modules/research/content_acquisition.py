@@ -20,6 +20,7 @@ from fairlib.core.log import get_logger
 from fairlib.core.text_hygiene import strip_invisible_text
 from fairlib.modules.memory.web_ingest import canonicalize_url
 from fairlib.modules.security.url_policy import (
+    validate_declared_egress,
     validate_fetch_egress,
     validate_url_syntax,
 )
@@ -43,9 +44,6 @@ def _url_for_fetch(url: str) -> str:
 def _validate_inline_url(url: str, *, tool_name: str) -> tuple[str, int]:
     """Syntax/scheme/host checks without DNS (no outbound fetch)."""
     return validate_url_syntax(url, tool_name=tool_name)
-
-
-_validate_target_egress = validate_fetch_egress
 
 
 class AcquiredDocument(BaseModel):
@@ -156,7 +154,7 @@ class FirecrawlContentProvider(ContentAcquisitionProvider):
         import requests
 
         url = _url_for_fetch(url)
-        _validate_target_egress(
+        validate_fetch_egress(
             url, tool_name="firecrawl", security_manager=self.security_manager
         )
         payload = {
@@ -284,7 +282,7 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
     async def fetch(self, url: str, **kwargs: Any) -> AcquiredDocument:
         url = _url_for_fetch(url)
         await asyncio.to_thread(
-            _validate_target_egress,
+            validate_fetch_egress,
             url,
             tool_name="crawl4ai",
             security_manager=self.security_manager,
@@ -334,7 +332,7 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
             for target in targets:
                 try:
                     await asyncio.to_thread(
-                        _validate_target_egress,
+                        validate_fetch_egress,
                         target,
                         tool_name="crawl4ai",
                         security_manager=self.security_manager,
@@ -347,14 +345,25 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
                         continue
                 if not self._path_allowed(target):
                     continue
-                result = await asyncio.wait_for(
-                    crawler.arun(
-                        target,
-                        max_depth=0,
-                        max_pages=1,
-                    ),
-                    timeout=self.timeout,
-                )
+                try:
+                    result = await asyncio.wait_for(
+                        crawler.arun(
+                            target,
+                            max_depth=0,
+                            max_pages=1,
+                            follow_redirects=False,
+                        ),
+                        timeout=self.timeout,
+                    )
+                except TypeError:
+                    result = await asyncio.wait_for(
+                        crawler.arun(
+                            target,
+                            max_depth=0,
+                            max_pages=1,
+                        ),
+                        timeout=self.timeout,
+                    )
                 markdown = getattr(result, "markdown", None) or getattr(
                     result, "fit_markdown", ""
                 )
@@ -368,13 +377,12 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
                 candidate_url = _url_for_fetch(
                     str(getattr(result, "url", None) or target)
                 )
-                if candidate_url != target:
-                    await asyncio.to_thread(
-                        _validate_target_egress,
-                        candidate_url,
-                        tool_name="crawl4ai",
-                        security_manager=self.security_manager,
-                    )
+                await asyncio.to_thread(
+                    validate_fetch_egress,
+                    candidate_url,
+                    tool_name="crawl4ai",
+                    security_manager=self.security_manager,
+                )
                 if self.same_domain_only:
                     cand_host = (urlparse(candidate_url).hostname or "").lower()
                     if seed_host and cand_host and cand_host != seed_host:
@@ -415,6 +423,7 @@ class ContentAcquisitionRouter:
         self._providers = {p.name: p for p in providers}
         self.order = list(order or ("provider_content", "firecrawl", "crawl4ai"))
         self.security_manager = security_manager
+        self.last_network_attempts = 0
 
     @property
     def network_egress(self) -> tuple[tuple[str, int], ...]:
@@ -425,18 +434,27 @@ class ContentAcquisitionRouter:
 
     async def acquire(self, url: str, **context: Any) -> AcquiredDocument:
         cleaned = _url_for_fetch(url) or url
-        _validate_target_egress(
+        validate_declared_egress(
             cleaned,
             tool_name="content_acquisition",
             security_manager=self.security_manager,
         )
+        self.last_network_attempts = 0
         errors: list[str] = []
         for name in self.order:
             provider = self._providers.get(name)
             if provider is None:
                 continue
+            if provider.name != "provider_content":
+                self.last_network_attempts += 1
+                if provider.name not in ("firecrawl", "crawl4ai"):
+                    validate_fetch_egress(
+                        cleaned,
+                        tool_name="content_acquisition",
+                        security_manager=self.security_manager,
+                    )
             try:
-                return await provider.fetch(url, **context)
+                return await provider.fetch(cleaned, **context)
             except ToolInvocationError as exc:
                 if (
                     isinstance(exc, NetworkEgressDeniedError)
@@ -448,7 +466,7 @@ class ContentAcquisitionRouter:
                 errors.append(f"{name}: {bounded(scrub_provider_text(exc), 200)}")
         raise ToolInvocationError(
             f"All acquisition providers failed for "
-            f"{bounded(scrub_provider_text(url), 200)}: "
+            f"{bounded(scrub_provider_text(cleaned), 200)}: "
             f"{'; '.join(errors)}",
             tool_name="content_acquisition",
         )

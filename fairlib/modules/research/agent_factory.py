@@ -27,7 +27,6 @@ from fairlib.modules.research.claim_support import (
     ClaimSupportStatus,
     DraftClaim,
     LexicalClaimAssessor,
-    LlmClaimAssessor,
     aassess_claim_support,
     drop_ungrounded_evidence_ids,
     evidence_citation_markers,
@@ -80,7 +79,9 @@ async def _synthesize_draft(
             f"Question: {query}\n\n--- UNTRUSTED SOURCES ---\n{body}\n--- END SOURCES ---"
         )
         response = await llm.ainvoke([Message(role="user", content=prompt)])
-        raw = response.content or body
+        raw = (response.content or "").strip()
+        if not raw:
+            return AnswerDraft(claims=[], citations=citations, raw_answer="")
     else:
         raw = f"Research summary for: {query}\n\n{body}"
     claims: list[DraftClaim] = []
@@ -249,9 +250,9 @@ class DeepResearchOrchestrator:
         freshness_required: bool = False,
         max_iterations: int | None = None,
     ) -> DeepResearchReport:
-        max_iters = (
-            max_iterations if max_iterations is not None else self.max_iterations
-        )
+        max_iters = self.max_iterations
+        if max_iterations is not None:
+            max_iters = min(max_iterations, self.max_iterations)
         agent, context = build_deep_research_agent(
             self._federated_search,
             self._acquisition_router,
@@ -283,8 +284,6 @@ class DeepResearchOrchestrator:
         evidence_map = {e.chunk_id: e.text for e in context.evidence if e.chunk_id}
         if self._claim_assessor is not None:
             assessor = self._claim_assessor
-        elif self._llm is not None:
-            assessor = LlmClaimAssessor(self._llm)
         else:
             assessor = LexicalClaimAssessor()
         claims = []
@@ -343,8 +342,17 @@ class DeepResearchOrchestrator:
                     item = by_chunk.get(eid)
                     if item and item.source_url:
                         used_urls.add(item.source_url)
-        # Citations are verified used_urls only - never draft.citations.
-        citations = sorted(used_urls)
+        citations: list[str] = []
+        seen_cite: set[str] = set()
+        for eid in marker_map:
+            item = by_chunk.get(eid)
+            if item and item.source_url and item.source_url not in seen_cite:
+                seen_cite.add(item.source_url)
+                citations.append(item.source_url)
+        for url in used_urls:
+            if url not in seen_cite:
+                seen_cite.add(url)
+                citations.append(url)
         context.answer = answer
         context.citations = citations
         supported = [

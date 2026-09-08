@@ -251,7 +251,7 @@ _LAZY_LOAD_MAP = {
     # Autograder Tools
     "RAGQueryTool": "fairlib.modules.action.tools.rag_tool",
     "WebRAGIngestTool": "fairlib.modules.action.tools.web_rag_ingest_tool",
-    "DeepResearchTool": "fairlib.modules.action.tools.deep_research_tool",
+    "DeepResearchTool": "fairlib.modules.research.deep_research_tool",
     "DeepResearchOrchestrator": "fairlib.modules.research.agent_factory",
     "build_research_stack": "fairlib.modules.research.stack_factory",
     "DeepResearchReport": "fairlib.modules.research.models",
@@ -744,7 +744,7 @@ if TYPE_CHECKING:
     )
     from fairlib.modules.action.tools.rag_tool import RAGQueryTool
     from fairlib.modules.action.tools.web_rag_ingest_tool import WebRAGIngestTool
-    from fairlib.modules.action.tools.deep_research_tool import DeepResearchTool
+    from fairlib.modules.research.deep_research_tool import DeepResearchTool
     from fairlib.modules.research.models import DeepResearchReport
     from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
     from fairlib.modules.research.stack_factory import build_research_stack

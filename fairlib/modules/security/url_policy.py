@@ -189,16 +189,14 @@ def validate_fetch_url(url: str, *, tool_name: str = "web_fetch") -> tuple[str, 
     return host, port
 
 
-def validate_fetch_egress(
-    url: str,
+def _apply_managers(
+    host: str,
+    port: int,
     *,
     tool_name: str,
     security_manager=None,
-) -> tuple[str, int]:
-    """Syntax + DNS + dual-manager egress check for a fetch URL."""
-    host, port = validate_fetch_url(url, tool_name=tool_name)
-    # Both ambient and injected managers must allow when both are set;
-    # a context manager may only tighten, never override a restrictive inject.
+) -> None:
+    """Both ambient and injected managers must allow when both are set."""
     managers = []
     ctx = current_security_manager()
     if ctx is not None:
@@ -222,6 +220,29 @@ def validate_fetch_egress(
                 port=exc.port,
                 tool_name=tool_name,
             ) from exc
+
+
+def validate_declared_egress(
+    url: str,
+    *,
+    tool_name: str,
+    security_manager=None,
+) -> tuple[str, int]:
+    """Syntax + dual-manager host check without DNS (inline / no-socket)."""
+    host, port = validate_url_syntax(url, tool_name=tool_name)
+    _apply_managers(host, port, tool_name=tool_name, security_manager=security_manager)
+    return host, port
+
+
+def validate_fetch_egress(
+    url: str,
+    *,
+    tool_name: str,
+    security_manager=None,
+) -> tuple[str, int]:
+    """Syntax + DNS + dual-manager egress check for a fetch URL."""
+    host, port = validate_fetch_url(url, tool_name=tool_name)
+    _apply_managers(host, port, tool_name=tool_name, security_manager=security_manager)
     return host, port
 
 

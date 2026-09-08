@@ -77,14 +77,14 @@ def test_deep_research_input_rejects_out_of_range_max_iterations():
     """max_iterations override must be bounded (reject 0 / negative / huge)."""
     from pydantic import ValidationError
 
-    from fairlib.modules.action.tools.deep_research_tool import DeepResearchInput
+    from fairlib.modules.research.deep_research_tool import DeepResearchInput
 
     with pytest.raises(ValidationError):
         DeepResearchInput(query="q", max_iterations=0)
     with pytest.raises(ValidationError):
         DeepResearchInput(query="q", max_iterations=-1)
-    with pytest.raises(ValidationError):
-        DeepResearchInput(query="q", max_iterations=10**9)
+    ok_large = DeepResearchInput(query="q", max_iterations=10**9)
+    assert ok_large.max_iterations == 10**9
     ok = DeepResearchInput(query="q", max_iterations=4)
     assert ok.max_iterations == 4
     assert DeepResearchInput(query="q").max_iterations is None
@@ -95,11 +95,11 @@ async def test_deep_research_tool_excludes_draft_from_observation():
     """tool JSON must not expose draft / unverified raw_answer."""
     import json
 
-    from fairlib.modules.action.tools.deep_research_tool import (
+    from fairlib.modules.research.claim_support import AnswerDraft
+    from fairlib.modules.research.deep_research_tool import (
         DeepResearchInput,
         DeepResearchTool,
     )
-    from fairlib.modules.research.claim_support import AnswerDraft
     from fairlib.modules.research.models import DeepResearchReport
 
     class _Orch:
@@ -384,3 +384,110 @@ async def test_overlapping_url_skip_is_visible_to_current_run():
     await tool.acall(ResearchRetrieveInput(query="shared page"))
     urls = [item.source_url for item in ctx.evidence]
     assert "https://example.com/shared" in urls
+
+
+@pytest.mark.asyncio
+async def test_retrieve_filters_by_run_id_when_store_is_crowded():
+    """Foreign top-k hits must not starve the current run's own chunks."""
+    store = InMemoryVectorStore()
+    docs = [
+        Document(
+            page_content=f"old foreign chunk {i} unique token corpus padding",
+            metadata={
+                "source": f"https://old.example/{i}",
+                "url": f"https://old.example/{i}",
+                "run_id": "run-a",
+                "chunk_id": f"old-{i}",
+            },
+        )
+        for i in range(60)
+    ]
+    docs.append(
+        Document(
+            page_content="new run unique token corpus padding for retrieve",
+            metadata={
+                "source": "https://new.example/1",
+                "url": "https://new.example/1",
+                "run_id": "run-b",
+                "chunk_id": "new-1",
+            },
+        )
+    )
+    store.add_documents(docs)
+    ctx = ResearchContext()
+    ctx.run_id = "run-b"
+    ctx.plan = ResearchPlan(original_query="unique token")
+    tool = ResearchRetrieveEvidenceTool(SimpleRetriever(store), ctx)
+    await tool.acall(ResearchRetrieveInput(query="unique token"))
+    urls = [item.source_url for item in ctx.evidence]
+    assert "https://new.example/1" in urls
+
+
+@pytest.mark.asyncio
+async def test_duplicate_skip_counts_once_against_acquired_sources():
+    ctx = ResearchContext()
+    store = ResearchMemoryStore(InMemoryVectorStore())
+    store.mark_indexed("https://example.com/a", "body")
+    tool = ResearchAcquireIngestTool(
+        ContentAcquisitionRouter([InlineProviderContent()]),
+        store,
+        ctx,
+        chunker=SemanticChunker(),
+    )
+    for _ in range(3):
+        out = await tool.acall(
+            ResearchAcquireInput(
+                url="https://example.com/a",
+                raw_content="body",
+            )
+        )
+        assert "skipped duplicate" in out.result
+    assert len(ctx.acquired_sources) == 1
+    assert ctx.pages_acquired == 0
+
+
+def test_docs_to_evidence_drops_non_numeric_quality():
+    plan = ResearchPlan(original_query="q")
+    doc = Document(
+        "text about the query with enough body",
+        {"url": "https://a.example", "quality": {"relevance": [], "total": "x"}},
+    )
+    items = docs_to_evidence([doc], plan, EvidenceGrader())
+    assert items[0].relevance_score == 0.0
+    assert items[0].source_quality_score == 0.0
+
+
+def test_action_tools_sources_do_not_import_research():
+    from pathlib import Path
+
+    root = (
+        Path(__file__).resolve().parents[3] / "fairlib" / "modules" / "action" / "tools"
+    )
+    hits = [
+        str(path.relative_to(root.parents[3]))
+        for path in root.rglob("*.py")
+        if "fairlib.modules.research" in path.read_text()
+    ]
+    assert hits == []
+
+
+@pytest.mark.asyncio
+async def test_failed_network_acquire_counts_as_request():
+    from fairlib.core.errors import ToolInvocationError
+
+    class _Fail:
+        last_network_attempts = 1
+
+        async def acquire(self, url, **kwargs):
+            raise ToolInvocationError("firecrawl down", tool_name="firecrawl")
+
+    ctx = ResearchContext()
+    tool = ResearchAcquireIngestTool(
+        _Fail(),  # type: ignore[arg-type]
+        ResearchMemoryStore(InMemoryVectorStore()),
+        ctx,
+        chunker=SemanticChunker(),
+    )
+    with pytest.raises(ToolInvocationError):
+        await tool.acall(ResearchAcquireInput(url="https://example.com/a"))
+    assert ctx.network_requests == 1

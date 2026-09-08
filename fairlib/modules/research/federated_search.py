@@ -20,6 +20,7 @@ from fairlib.core.log import get_logger
 from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion_scores
 from fairlib.modules.memory.web_ingest import canonicalize_url
 from fairlib.modules.research.source_scoring import score_source
+from fairlib.modules.security.url_policy import validate_url_syntax
 
 logger = get_logger(__name__)
 
@@ -131,6 +132,11 @@ class FederatedSearch:
                 )
                 failures.append(batch)
                 continue
+            if not isinstance(batch, (list, tuple)):
+                failures.append(
+                    TypeError(f"{type(batch).__name__} is not a result list")
+                )
+                continue
             default_pname = (provider.name or "unknown").lower()
             for probe in batch or ():
                 if isinstance(probe, dict):
@@ -147,6 +153,10 @@ class FederatedSearch:
                     continue
                 canonical = canonicalize_url(optional_str(item.get("url")) or "")
                 if not canonical:
+                    continue
+                try:
+                    validate_url_syntax(canonical, tool_name="federated_search")
+                except ToolInvocationError:
                     continue
                 usable_rank += 1
                 rank = usable_rank
