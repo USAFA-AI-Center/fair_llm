@@ -36,6 +36,7 @@ __all__ = [
     "DIGEST_UNAVAILABLE",
     "ModelIdentity",
     "ModelInvocation",
+    "reply_usage",
     "request_digest",
     "resolve_model_identity",
 ]
