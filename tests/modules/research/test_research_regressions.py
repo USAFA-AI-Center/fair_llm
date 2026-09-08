@@ -64,6 +64,9 @@ def test_scrub_provider_text_redacts_dict_repr_and_path_keys():
     assert "/keys/[REDACTED]" in path_scrubbed
     bare = scrub_provider_text(E("token exchange failed: bearer bare-secret-99"))
     assert "bare-secret-99" not in bare
+    aws = scrub_provider_text("failed AKIAIOSFODNN7EXAMPLE")
+    assert "AKIAIOSFODNN7EXAMPLE" not in aws
+    assert "REDACTED" in aws
 
 
 def test_qdrant_embedder_valueerror_not_wrapped_as_qdrant_client_error(monkeypatch):

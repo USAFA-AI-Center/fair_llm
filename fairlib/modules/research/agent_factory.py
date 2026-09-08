@@ -367,6 +367,7 @@ class DeepResearchOrchestrator:
         if (
             not supported
             and not partial
+            and not contradicted
             and context.stop_reason
             not in {"PROVIDER_FAILURE", "BUDGET_EXHAUSTED", "NO_NEW_EVIDENCE"}
         ):

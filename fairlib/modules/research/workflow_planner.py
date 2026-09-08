@@ -162,9 +162,14 @@ class ResearchWorkflowPlanner(AbstractPlanner):
                     return self._next_step()
                 ctx.phase = "retrieve"
                 return self._next_step()
-            query = ctx.pending_search_queries.pop(0)
-            if query in ctx.search_queries_run:
+            while ctx.pending_search_queries:
+                if ctx.pending_search_queries[0] in ctx.search_queries_run:
+                    ctx.pending_search_queries.pop(0)
+                    continue
+                break
+            if not ctx.pending_search_queries:
                 return self._next_step()
+            query = ctx.pending_search_queries.pop(0)
             return ToolCallBatch(
                 thought=Thought(text=f"Search: {query}"),
                 actions=(

@@ -9,7 +9,9 @@ from enum import Enum
 from pydantic import BaseModel, Field
 
 NEGATION_RE = re.compile(
-    r"\b(not|never|no|cannot|can't|doesn't|don't|without|false|incorrect|refute[sd]?)\b",
+    r"\b(not|never|no|cannot|can't|doesn't|don't|isn't|wasn't|weren't|"
+    r"hasn't|haven't|hadn't|won't|wouldn't|shouldn't|couldn't|aren't|"
+    r"without|false|incorrect|refute[sd]?)\b",
     re.IGNORECASE,
 )
 
@@ -197,6 +199,7 @@ def drop_ungrounded_evidence_ids(
     grounded = (
         ClaimSupportStatus.SUPPORTED,
         ClaimSupportStatus.PARTIALLY_SUPPORTED,
+        ClaimSupportStatus.CONTRADICTED,
     )
     for claim in claims:
         claim.evidence_ids = [eid for eid in claim.evidence_ids if eid in keys]

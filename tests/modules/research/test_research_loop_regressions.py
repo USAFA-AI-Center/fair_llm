@@ -635,3 +635,13 @@ async def test_acquire_caps_emit_budget_exhausted_once(caps):
     report = await runner.run("topic")
     assert report.stop_reason == "BUDGET_EXHAUSTED"
     assert len(events) == 1
+
+
+def test_already_run_pending_queries_do_not_recurse():
+    ctx = ResearchContext(
+        phase="search",
+        search_queries_run=["q"],
+        pending_search_queries=["q"] * 1500,
+    )
+    step = ResearchWorkflowPlanner(ctx, ResearchQueryPlanner(None))._next_step()
+    assert step is not None

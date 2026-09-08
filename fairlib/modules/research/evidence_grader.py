@@ -34,7 +34,13 @@ class EvidenceGrader:
         text = item.text.lower()
         hits = 0
         for question in questions:
-            terms = [t for t in question.lower().split() if len(t) > 3]
+            terms = [
+                t
+                for t in (
+                    raw.strip("?.!,;:\"'()[]") for raw in question.lower().split()
+                )
+                if len(t) > 3
+            ]
             if not terms:
                 continue
             overlap = sum(1 for term in terms if term_in_text(term, text))

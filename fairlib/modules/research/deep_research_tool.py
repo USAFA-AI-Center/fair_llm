@@ -75,7 +75,10 @@ class DeepResearchTool(AbstractTool):
                 "Deep research found no evidence for the query.",
                 provider="deep_research",
             )
-        if report.stop_reason == "SYNTHESIS_EMPTY":
+        if (
+            report.stop_reason == "SYNTHESIS_EMPTY"
+            and not (report.answer or "").strip()
+        ):
             raise DegradedResponse.for_kind(
                 DegradedResponse.Kind.MALFORMED_RESPONSE,
                 "Deep research synthesis returned empty content.",

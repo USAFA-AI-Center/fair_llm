@@ -147,6 +147,34 @@ async def test_retrieve_failure_after_acquire_is_not_tool_success():
 
 
 @pytest.mark.asyncio
+async def test_contradicted_report_is_not_empty_synthesis():
+    import json
+
+    from fairlib.modules.research.deep_research_tool import (
+        DeepResearchInput,
+        DeepResearchTool,
+    )
+    from fairlib.modules.research.models import DeepResearchReport
+
+    class _Orch:
+        async def run(self, query, **kwargs):
+            del kwargs
+            return DeepResearchReport(
+                query=query,
+                stop_reason="COMPLETED",
+                answer="Evidence contradicts key claims; no verified answer is available.",
+                evidence_items=1,
+                contradictions=1,
+            )
+
+    tool = DeepResearchTool(_Orch(), network_egress=())  # type: ignore[arg-type]
+    out = await tool.acall(DeepResearchInput(query="topic"))
+    payload = json.loads(out.result)
+    assert "contradict" in payload["answer"].lower()
+    assert payload["contradictions"] == 1
+
+
+@pytest.mark.asyncio
 async def test_federated_search_tool_scrubs_exception_detail():
     """Provider failure detail must redact api_key= and Google key shapes."""
     from fairlib.core.event_bus import AgentEventBus

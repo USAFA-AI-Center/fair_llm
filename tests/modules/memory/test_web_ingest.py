@@ -202,6 +202,12 @@ def test_canonicalize_url_bad_port_returns_empty():
     assert canonicalize_url("http://example.com:99999/") == ""
 
 
+def test_canonicalize_url_redacts_keys_path_segment():
+    canonical = canonicalize_url("https://api.example.com/v1/keys/SEC_PATHKEY/models")
+    assert "SEC_PATHKEY" not in canonical
+    assert "/keys/[REDACTED]" in canonical
+
+
 def test_canonicalize_url_preserves_ipv6_brackets():
     """IPv6 hosts must keep brackets so urlparse can round-trip the host."""
     from urllib.parse import urlparse

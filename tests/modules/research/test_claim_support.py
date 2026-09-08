@@ -126,6 +126,50 @@ def test_drop_ungrounded_ids_clears_markers_without_docs():
     assert docs_keys == ["real"]
 
 
+def test_drop_ungrounded_ids_clears_empty_contradicted():
+    claims = [
+        ResearchClaim(
+            claim="Hybrid retrieval never helps",
+            evidence_ids=["fake-id"],
+            support_status=ClaimSupportStatus.CONTRADICTED,
+            confidence=0.7,
+        )
+    ]
+    drop_ungrounded_evidence_ids(claims, {"real": "body"})
+    assert claims[0].support_status == ClaimSupportStatus.NO_EVIDENCE
+    assert claims[0].evidence_ids == []
+    assert claims[0].confidence == 0.0
+    assert "contradict" not in render_verified_answer(AnswerDraft(), claims).lower()
+
+
+def test_lexical_assessor_treats_nt_contraction_as_negation():
+    assessor = LexicalClaimAssessor()
+    result = assessor.assess(
+        "Hybrid retrieval isn't improving hallucination resistance",
+        {
+            "e1": (
+                "Hybrid retrieval improves document retrieval performance "
+                "and hallucination resistance in controlled studies."
+            )
+        },
+    )
+    assert result.support_status == ClaimSupportStatus.CONTRADICTED
+
+
+def test_identifier_query_grades_matching_page():
+    from fairlib.modules.research.evidence_grader import EvidenceGrader, EvidenceItem
+
+    item = EvidenceItem(
+        text="NIST published CVE-2024-1234 last week as a critical advisory.",
+        source_url="https://nvd.nist.gov/x",
+        chunk_id="c1",
+    )
+    graded = EvidenceGrader().grade(
+        item, questions=["What is known about: CVE-2024-1234?"]
+    )
+    assert graded.supports_question is True
+
+
 def test_render_drops_unsupported_claims():
     draft = AnswerDraft(
         claims=[
@@ -300,3 +344,66 @@ async def test_report_citations_follow_marker_order(monkeypatch):
     report = await runner.run("query")
     assert report.citations[0] == "https://z.example/paper"
     assert report.citations[1] == "https://a.example/news"
+
+
+@pytest.mark.asyncio
+async def test_contradicted_only_run_is_not_empty_synthesis(monkeypatch):
+    from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
+    from fairlib.modules.research.context import ResearchContext
+    from fairlib.modules.research.evidence_grader import EvidenceItem
+
+    ctx = ResearchContext()
+    ctx.stop_reason = "COMPLETED"
+    ctx.evidence = [
+        EvidenceItem(
+            text=(
+                "Hybrid retrieval improves document retrieval performance "
+                "and hallucination resistance in controlled studies."
+            ),
+            source_url="https://one.example/paper",
+            chunk_id="e1",
+            supports_question=True,
+        )
+    ]
+
+    class _StubAgent:
+        async def arun(self, query):
+            del query
+            return None
+
+    def _fake_build(*_a, **_k):
+        return _StubAgent(), ctx
+
+    async def _fake_synth(query, evidence, llm):
+        del query, evidence, llm
+        return AnswerDraft(
+            claims=[
+                DraftClaim(
+                    text="Hybrid retrieval never improves hallucination resistance metrics",
+                    evidence_ids=["e1"],
+                )
+            ],
+            raw_answer="x",
+        )
+
+    monkeypatch.setattr(
+        "fairlib.modules.research.agent_factory.build_deep_research_agent",
+        _fake_build,
+    )
+    monkeypatch.setattr(
+        "fairlib.modules.research.agent_factory._synthesize_draft",
+        _fake_synth,
+    )
+
+    runner = DeepResearchOrchestrator(
+        federated_search=object(),  # type: ignore[arg-type]
+        acquisition_router=object(),  # type: ignore[arg-type]
+        memory_store=object(),  # type: ignore[arg-type]
+        retriever=object(),  # type: ignore[arg-type]
+        chunker=object(),  # type: ignore[arg-type]
+        llm=NullChatModel(),
+    )
+    report = await runner.run("query")
+    assert report.stop_reason != "SYNTHESIS_EMPTY"
+    assert report.contradictions >= 1
+    assert "contradict" in (report.answer or "").lower()

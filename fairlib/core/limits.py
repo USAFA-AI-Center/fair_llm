@@ -355,6 +355,7 @@ _OPENAI_API_KEY_RE = re.compile(r"sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}")
 _HF_TOKEN_RE = re.compile(r"hf_[A-Za-z0-9]{16,}")
 _TAVILY_API_KEY_RE = re.compile(r"tvly-[A-Za-z0-9_-]{16,}")
 _FIRECRAWL_KEY_RE = re.compile(r"fc-[a-f0-9]{16,}", re.IGNORECASE)
+_AWS_ACCESS_KEY_RE = re.compile(r"AKIA[0-9A-Z]{16}")
 _SCRUB_INPUT_CAP = 2000
 # Cap scan length so a huge provider dump cannot dominate regex time.
 _SCRUB_SCAN_CAP = 100_000
@@ -378,4 +379,5 @@ def scrub_provider_text(value: object) -> str:
     text = _HF_TOKEN_RE.sub("[REDACTED]", text)
     text = _TAVILY_API_KEY_RE.sub("[REDACTED]", text)
     text = _FIRECRAWL_KEY_RE.sub("[REDACTED]", text)
+    text = _AWS_ACCESS_KEY_RE.sub("[REDACTED]", text)
     return bounded(text, _SCRUB_INPUT_CAP)

@@ -62,6 +62,7 @@ def canonicalize_url(url: str) -> str:
     path = parsed.path or ""
     if path != "/" and path.endswith("/"):
         path = path.rstrip("/")
+    path = scrub_provider_text(path)
     return urlunparse((parsed.scheme.lower(), netloc, path, "", query, ""))
 
 
