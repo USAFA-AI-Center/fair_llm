@@ -58,7 +58,7 @@ class DeepResearchTool(AbstractTool):
             freshness_required=tool_input.freshness_required,
             max_iterations=tool_input.max_iterations,
         )
-        if report.stop_reason == "PROVIDER_FAILURE" and report.sources_acquired == 0:
+        if report.stop_reason == "PROVIDER_FAILURE" and report.evidence_items == 0:
             raise ToolInvocationError(
                 f"Deep research failed: {report.stop_reason}",
                 tool_name=self.name,

@@ -122,6 +122,31 @@ async def test_deep_research_tool_excludes_draft_from_observation():
 
 
 @pytest.mark.asyncio
+async def test_retrieve_failure_after_acquire_is_not_tool_success():
+    from fairlib.core.errors import ToolInvocationError
+    from fairlib.modules.research.deep_research_tool import (
+        DeepResearchInput,
+        DeepResearchTool,
+    )
+    from fairlib.modules.research.models import DeepResearchReport
+
+    class _Orch:
+        async def run(self, query, **kwargs):
+            del kwargs
+            return DeepResearchReport(
+                query=query,
+                stop_reason="PROVIDER_FAILURE",
+                sources_acquired=1,
+                evidence_items=0,
+                answer="Insufficient verified evidence.",
+            )
+
+    tool = DeepResearchTool(_Orch(), network_egress=())  # type: ignore[arg-type]
+    with pytest.raises(ToolInvocationError, match="PROVIDER_FAILURE"):
+        await tool.acall(DeepResearchInput(query="topic"))
+
+
+@pytest.mark.asyncio
 async def test_federated_search_tool_scrubs_exception_detail():
     """Provider failure detail must redact api_key= and Google key shapes."""
     from fairlib.core.event_bus import AgentEventBus

@@ -97,6 +97,7 @@ def _orchestrator(
     max_iterations: int = 4,
     max_search_queries: int = 12,
     plan: ResearchPlan | None = None,
+    llm=None,
 ) -> DeepResearchOrchestrator:
     planner = ResearchQueryPlanner(None)
     if plan is not None:
@@ -113,7 +114,7 @@ def _orchestrator(
         retriever,
         chunker=_CHUNKER,
         planner=planner,
-        llm=NullChatModel(),
+        llm=llm or NullChatModel(),
         max_iterations=max_iterations,
         max_search_queries=max_search_queries,
         max_sources=40,
@@ -159,6 +160,63 @@ async def test_loop_sufficient_first_pass():
     assert report.stop_reason == "SYNTHESIS_EMPTY"
     assert report.sources_acquired >= 1
     assert report.evidence_items >= 1
+
+
+@pytest.mark.asyncio
+async def test_unverified_nonempty_draft_is_not_completed():
+    from fairlib.core.message import Message
+    from fairlib.modules.mal.usage_mapping import usage_from_local_counts
+
+    class _HallucinatingChat(NullChatModel):
+        def _empty_reply(self, messages):
+            prompt = sum(self.estimate_token_count(m.content or "") for m in messages)
+            return Message(
+                role="assistant",
+                content="Purple elephants invented quantum bowling yesterday.",
+                usage=usage_from_local_counts(
+                    prompt_tokens=prompt,
+                    completion_tokens=8,
+                    max_new_tokens=None,
+                    model="null",
+                ),
+            )
+
+    text = (
+        "Agentic RAG combines planning agents with retrieval augmented generation "
+        "for grounded answers and tool use in multi-step workflows."
+    )
+    plan = ResearchPlan(
+        original_query="agentic RAG",
+        sub_questions=[
+            "agentic retrieval planning",
+            "retrieval augmented generation",
+        ],
+        search_queries=["agentic RAG"],
+        required_evidence=[
+            "agentic retrieval planning",
+            "retrieval augmented generation",
+        ],
+    )
+    federated = _FakeFederatedSearch([[_result("https://arxiv.org/agentic-rag", text)]])
+    retriever = _FakeRetriever(
+        [
+            Document(
+                text,
+                {"url": "https://arxiv.org/agentic-rag", "quality": {"total": 10.0}},
+            )
+        ]
+    )
+    orch = _orchestrator(
+        federated=federated,
+        retriever=retriever,
+        plan=plan,
+        max_iterations=1,
+        llm=_HallucinatingChat(),
+    )
+    report = await orch.run("agentic RAG approaches")
+    assert report.stop_reason == "SYNTHESIS_EMPTY"
+    assert report.supported_claims == 0
+    assert report.partially_supported_claims == 0
 
 
 @pytest.mark.asyncio

@@ -281,9 +281,6 @@ class DeepResearchOrchestrator:
             ):
                 raise
         draft = await _synthesize_draft(query, context.evidence, self._llm)
-        if not draft.raw_answer and not draft.claims and context.evidence:
-            if context.stop_reason != "PROVIDER_FAILURE":
-                context.stop_reason = "SYNTHESIS_EMPTY"
         evidence_map = {e.chunk_id: e.text for e in context.evidence if e.chunk_id}
         evidence_urls = {
             e.chunk_id: e.source_url for e in context.evidence if e.chunk_id
@@ -367,6 +364,13 @@ class DeepResearchOrchestrator:
         contradicted = [
             c for c in claims if c.support_status == ClaimSupportStatus.CONTRADICTED
         ]
+        if (
+            not supported
+            and not partial
+            and context.stop_reason
+            not in {"PROVIDER_FAILURE", "BUDGET_EXHAUSTED", "NO_NEW_EVIDENCE"}
+        ):
+            context.stop_reason = "SYNTHESIS_EMPTY"
         unresolved: list[str] = []
         if context.plan:
             unresolved.extend(context.unsupported_questions)
