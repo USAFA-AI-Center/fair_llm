@@ -483,7 +483,7 @@ def test_content_fetcher_denies_off_allowlist_host() -> None:
     mgr = BasicSecurityManager(allowed_egress=[("allowed.host", 443)])
     fetcher = ContentFetcher(security_manager=mgr, tool_name="content_fetcher")
     with pytest.raises(NetworkEgressDeniedError):
-        fetcher.fetch("https://blocked.host/path")
+        fetcher.fetch("https://example.com/path")
 
 
 def test_content_fetcher_redirect_raises_typed_error(
@@ -702,7 +702,7 @@ def test_web_data_extractor_acall_propagates_runtime_egress_denial() -> None:
         asyncio.run(
             ex.aexecute(
                 "web_data_extractor",
-                {"input": '{"urls": [{"url": "https://blocked.host/data.csv"}]}'},
+                {"input": '{"urls": [{"url": "https://example.com/data.csv"}]}'},
             )
         )
     assert ei.value.tool_name == "web_data_extractor"

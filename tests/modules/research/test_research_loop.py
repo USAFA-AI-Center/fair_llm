@@ -609,12 +609,13 @@ async def test_report_unresolved_questions_from_gap_not_all_subquestions():
 @pytest.mark.asyncio
 async def test_run_clamps_max_iterations_override(monkeypatch):
     captured: dict = {}
+    import fairlib.modules.research.agent_factory as af
+
+    real = af.build_deep_research_agent
 
     def _capture(*args, **kwargs):
-        captured.update(kwargs)
-        raise RuntimeError("stop-before-agent")
-
-    import fairlib.modules.research.agent_factory as af
+        captured["max_iterations"] = kwargs.get("max_iterations")
+        return real(*args, **kwargs)
 
     monkeypatch.setattr(af, "build_deep_research_agent", _capture)
     orch = _orchestrator(
@@ -622,6 +623,5 @@ async def test_run_clamps_max_iterations_override(monkeypatch):
         retriever=_FakeRetriever([]),
         max_iterations=4,
     )
-    with pytest.raises(RuntimeError, match="stop-before-agent"):
-        await orch.run("q", max_iterations=99)
+    await orch.run("q", max_iterations=99)
     assert captured["max_iterations"] == 4
