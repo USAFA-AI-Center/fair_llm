@@ -666,16 +666,49 @@ def test_search_results_raises_when_rank_raises_on_lone_provider(monkeypatch):
     monkeypatch.setattr(
         tool,
         "providers",
-        [
-            _FakeProvider(
-                results=[
-                    {"title": None, "url": "https://example.com/x", "snippet": "x"}
-                ]
-            )
-        ],
+        [_FakeProvider(results=["not-a-result-dict"])],
     )
     with pytest.raises(ToolInvocationError, match="All search providers failed"):
         tool.search_results("fail")
+
+
+def test_search_results_null_text_fields_keep_sibling_hits(monkeypatch):
+    """JSON-null title/snippet/url must not abort ranking of the rest of the batch."""
+    tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})
+    monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
+    monkeypatch.setattr(
+        tool,
+        "providers",
+        [
+            _FakeProvider(
+                name="Tavily",
+                results=[
+                    {
+                        "title": None,
+                        "url": "https://example.com/good",
+                        "snippet": "climate dataset",
+                    },
+                    {
+                        "title": "NOAA",
+                        "url": "https://noaa.gov/data",
+                        "snippet": None,
+                    },
+                    {
+                        "title": "orphan",
+                        "url": None,
+                        "snippet": "no url",
+                    },
+                ],
+            )
+        ],
+    )
+    results = tool.search_results("climate dataset")
+    urls = [row["url"] for row in results]
+    assert "https://noaa.gov/data" in urls
+    assert "https://example.com/good" in urls
+    noaa = next(row for row in results if row["url"] == "https://noaa.gov/data")
+    assert noaa["title"] == "NOAA"
+    assert noaa.get("snippet") in ("", None)
 
 
 def test_search_results_empty_hit_list_is_not_failure(monkeypatch):

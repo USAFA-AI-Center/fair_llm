@@ -19,7 +19,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.limits import bounded, exact_str, scrub_provider_text
+from fairlib.core.limits import bounded, exact_str, optional_str, scrub_provider_text
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import DateContextMixin
 from fairlib.modules.memory.web_ingest import canonicalize_url
@@ -84,9 +84,9 @@ def _normalize_result(
 ) -> Dict[str, Any]:
     """Ensure every provider returns the same downstream schema."""
     normalized = {
-        "title": result.get("title", ""),
-        "url": result.get("url", ""),
-        "snippet": result.get("snippet", ""),
+        "title": optional_str(result.get("title")) or "",
+        "url": optional_str(result.get("url")) or "",
+        "snippet": optional_str(result.get("snippet")) or "",
         "raw_content": result.get("raw_content"),
         "date_published": result.get("date_published"),
         "author": result.get("author"),
@@ -815,7 +815,12 @@ class WebSearcherTool(AbstractTool):
         for result in results:
             score = 0
 
-            text = (result.get("title", "") + " " + result.get("snippet", "")).lower()
+            title = optional_str(result.get("title")) or ""
+            snippet = optional_str(result.get("snippet")) or ""
+            url = optional_str(result.get("url")) or ""
+            result["title"] = title
+            result["snippet"] = snippet
+            text = (title + " " + snippet).lower()
 
             for term in query_terms:
                 score += text.count(term) * 2
@@ -823,7 +828,7 @@ class WebSearcherTool(AbstractTool):
             if original_query.lower() in text:
                 score += 20
 
-            url = result.get("url", "").lower()
+            url = url.lower()
             trusted_domains = {
                 "nasa.gov": 20,
                 "noaa.gov": 20,
