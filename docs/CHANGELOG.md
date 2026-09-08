@@ -9,6 +9,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Usage telemetry is a contract on every adapter, and agents can see it.
+  Each chat model surfaces the provider's `Usage` record on every one-shot
+  reply: OpenAI (usage block and `finish_reason`), Anthropic (usage block
+  and `stop_reason`), the load balancer (its OpenAI-shaped body), Ollama
+  (its counts and `done_reason`), and HuggingFace, which runs the model
+  in-process and measures prompt and completion tokens with the model's
+  own tokenizer, reporting `LENGTH` when the completion fills
+  `max_new_tokens`. The overflow family (`length`, `max_tokens`) maps to
+  the one `DoneReason.LENGTH` sentinel with the raw provider string kept.
+  The provider vocabularies live in `modules/mal/usage_mapping.py`. Every
+  one-shot call (`invoke` or `ainvoke`, wherever it starts: a planner
+  turn, a validator rewrite, a direct call, the replay behind a simulated
+  stream) emits exactly one `ModelInvocationEvent` on the bus bound with
+  `bind_event_bus`: model name, provider, fairlib-measured wall-clock
+  milliseconds, the `Usage` record, the outcome (`ModelInvocationOutcome`
+  completed or failed, with the typed error class name), a blake2b digest
+  of the request (the word `unavailable` when the request cannot be
+  serialized), and the message count, never content. Accounting never
+  fails or masks the call it describes: every read of the request or the
+  reply is total, and a custom bus that raises on delivery is logged at
+  warning rather than failing the call. The usage record is read off a
+  reply or a stream chunk through one total reader (`reply_usage` in
+  `core/model_invocation.py`) wherever the framework consumes it - the
+  event, the stream result and the planner's stored turn - so a reply
+  that cannot vouch for its usage yields none rather than a non-`Usage`
+  value or a raw error. The planner's provider label and the
+  event's identity are read through the one resolver in the same module,
+  so both consumers validate a description the same way. `SimpleAgent`
+  binds its bus to the model already, so an agent author subscribes to the
+  event to see cost and truncation; `arun` keeps returning a string. The
+  model identity the event carries is resolved once when the bus is
+  bound, so a `describe_config` that cannot be read fails at wiring time
+  as `ConfigurationError`. The turn a planner stores in memory carries the
+  usage of the call that produced it (`FinalAnswer.usage`,
+  `ToolCallBatch.usage`), so a session trace reproduces cost and
+  truncation on its own, and the structured trace records the event. A
+  stream's final chunk carries the usage record where the transport sends
+  one (Ollama's terminal frame; the load balancer's single full-reply
+  chunk), `consume_model_stream` returns a `StreamResult` of text and
+  usage, and `ModelStreamEndEvent` gains `usage`; OpenAI and Anthropic
+  streams report no usage yet. `OllamaAdapter` takes `options`
+  (generation options sent with every call, overridden key by key by a
+  call's kwargs) so a generation budget is a constructor and config
+  setting like HuggingFace's `max_new_tokens`. Migration: the
+  `usage_reporting` conformance check is unconditional and the
+  `expects_usage` field is gone from `ChatModelConformanceCase`; drop the
+  kwarg. The suite gains `model_invocation_event` (fifteen checks) and a
+  recorded fake transport must carry a usage block. An adapter that
+  overrides `bind_event_bus` calls the base implementation first.
 - Default-deny `CapabilityBag` (tools, path prefixes, hosts, models) with
   spawn-time attenuation (`attenuate`), ambient security-manager scoping
   for worker delegation, and enforcement on tool dispatch, rooted-file
@@ -27,17 +76,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Message.to_dict`/`from_dict` round-trip the record, and it surfaces in
   `core/trace.py` structured traces. The `OllamaAdapter` maps Ollama's
   `prompt_eval_count` / `eval_count` / `total_duration` / `done_reason` /
-  `model`; the shared conformance suite gains an opt-in `usage_reporting`
-  check (skip-never-pass). An untrusted usage field - from a provider
+  `model`; the shared conformance suite gains a `usage_reporting`
+  check. An untrusted usage field - from a provider
   body or a tampered persisted record - is kept only when it already is
   its slot's type and is safe for every later render, and dropped to
   `None` otherwise (a non-string `done_reason` is kept as `OTHER`), so a
   malformed field never crashes the call or the session load; the
   `optional_int` (word-sized ints), `optional_float` (finite floats), and
   `optional_str` coercion primitives in `core/limits.py` back this.
-  Existing code that ignores the new field is unaffected. Mapping the
-  OpenAI, Anthropic, load-balancer, and HuggingFace adapters follows in a
-  later change.
+  Existing code that ignores the new field is unaffected.
 - Local/CI QA entrypoints (`make qa-fast`, `make qa`, `make qa-security`,
   `make qa-integrity`, `make package-smoke`, `make qa-deep`,
   `make requirements`) with an 85% coverage floor, Dependabot
@@ -81,7 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adapters to both halves - carriage when declared, typed refusal when
   not.
 - `fairlib.conformance.chat_models`: the chat-model (adapter) conformance
-  suite. Fourteen named checks written against the `AbstractChatModel`
+  suite. Fifteen named checks written against the `AbstractChatModel`
   contract: the declared surface, a `ModelDescription` from
   `describe_config`, the capability dict, a sane token estimate, an
   assistant `Message` from every call, the system turn reaching the

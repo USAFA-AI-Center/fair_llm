@@ -26,7 +26,11 @@ def _completion_response() -> MagicMock:
     message.content = _REPLY
     message.tool_calls = None
     response = MagicMock()
-    response.choices = [MagicMock(message=message)]
+    choice = MagicMock(message=message)
+    choice.finish_reason = "stop"
+    response.choices = [choice]
+    response.usage = MagicMock(prompt_tokens=9, completion_tokens=1)
+    response.model = "gpt-conformance"
     return response
 
 

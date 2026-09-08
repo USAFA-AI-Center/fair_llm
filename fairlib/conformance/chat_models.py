@@ -68,6 +68,8 @@ from fairlib.conformance.tools import (
 )
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import AdapterError, CapabilityDeniedError, FairlibError
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.limits import (
     bounded,
@@ -76,7 +78,7 @@ from fairlib.core.limits import (
     exception_text,
     exception_type_name,
 )
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Usage
 from fairlib.core.security_context import security_manager_scope
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
@@ -101,11 +103,13 @@ def default_sample_messages() -> List[Message]:
 class ChatModelConformanceCase:
     """What the suite needs to know about one chat model.
 
-    The behavioral checks call the model up to ten times per report (nine
-    of those reaching the wire when model_capability_gating exercises both
-    the deny and allow paths, and one of them only when expects_usage opts
-    the usage-reporting check in), so the sample must be safe to repeat; a
-    case pointed at a paid live endpoint spends real money per report.
+    The behavioral checks call the model up to seventeen times per report
+    (fifteen one-shot calls plus one sync and one async stream when the
+    case supplies a recorded request, a failure mode, and a vision
+    sample; the deny path of model_capability_gating is one of the
+    fifteen and never reaches the wire), so the sample must be safe to
+    repeat; a case pointed at a paid live endpoint spends real money per
+    report. The suite's own tests pin the count.
 
     Attributes:
         model: The chat model under test, fully constructed.
@@ -131,11 +135,6 @@ class ChatModelConformanceCase:
             not, and the parity and streaming-content comparisons skip.
         timeout_seconds: Wall-clock bound on each call of the model; a
             call that overruns it is a failed finding. 0 means unbounded.
-        expects_usage: Whether this transport reports a provider usage
-            block, so the returned message must carry a Usage record. A
-            case whose recorded response includes token counts or a stop
-            reason sets this; the usage-reporting check skips otherwise,
-            never passing for a capability it did not observe.
         label: A name for the report; the described model_name when None.
     """
 
@@ -146,7 +145,6 @@ class ChatModelConformanceCase:
     vision_sample: Optional[Message] = None
     deterministic: bool = True
     timeout_seconds: float = 0
-    expects_usage: bool = False
     label: Optional[str] = None
 
     @property
@@ -817,9 +815,8 @@ async def _check_cooperates_with_loop(
 
 
 async def _check_usage_reporting(case: ChatModelConformanceCase) -> ConformanceFinding:
+    """Pin the usage contract: every one-shot reply carries the provider's Usage."""
     check = "usage_reporting"
-    if not case.expects_usage:
-        return _skipped(check, "this transport reports no provider usage block")
     try:
         reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
     except Exception as exc:
@@ -848,12 +845,95 @@ async def _check_usage_reporting(case: ChatModelConformanceCase) -> ConformanceF
     if usage_absent:
         return _failed(
             check,
-            "the transport reports usage but the returned message carries "
-            "none; usage must be surfaced, never dropped",
+            "the returned message carries no Usage; every adapter surfaces "
+            "the provider's usage record (a local runtime measures its own)",
         )
     if not described:
         return _failed(check, "the returned Usage carries no provider-reported field")
     return _passed(check, f"usage surfaced on the reply ({described})")
+
+
+async def _check_model_invocation_event(
+    case: ChatModelConformanceCase,
+) -> ConformanceFinding:
+    """Pin one ModelInvocationEvent per one-shot call on every adapter.
+
+    The bus bound for the check stays bound afterwards when the model had
+    none before (it has no subscribers once the check returns); a bus the
+    case bound beforehand is re-bound.
+    """
+    check = "model_invocation_event"
+    bus = AgentEventBus()
+    seen: List[ModelInvocationEvent] = []
+    bus.subscribe(ModelInvocationEvent, seen.append)
+    try:
+        previous = await _off_loop(
+            case, lambda: getattr(case.model, "_event_bus", None)
+        )
+        await _off_loop(case, lambda: case.model.bind_event_bus(bus))
+    except Exception as exc:
+        return _failed(check, f"bind_event_bus raised {_failure_text(exc)}")
+    try:
+        try:
+            reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
+        except Exception as exc:
+            return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+        if len(seen) != 1:
+            return _failed(
+                check,
+                f"ainvoke emitted {len(seen)} ModelInvocationEvent(s); exactly "
+                "one per one-shot call is the contract",
+            )
+        event = seen[0]
+
+        def _probe() -> Tuple[bool, bool, bool, str]:
+            # The reply is the model's own object; a usage read that raises
+            # counts as no usage, which is what the event must then carry.
+            try:
+                observed_usage = (
+                    reply.usage if exact_isinstance(reply, Message) else None
+                )
+            except Exception:  # noqa: BLE001 - the reply is adapter data
+                observed_usage = None
+            usage_matches = (
+                exact_isinstance(event.usage, Usage) or event.usage is None
+            ) and event.usage == observed_usage
+            return (
+                event.outcome is ModelInvocationOutcome.COMPLETED,
+                usage_matches,
+                event.message_count == len(case.messages),
+                f"{exact_str(event.provider)}/{exact_str(event.model_name)}",
+            )
+
+        completed, usage_matches, count_matches, identity = await _off_loop(
+            case, _probe
+        )
+        if not completed:
+            return _failed(check, "the event of a successful call is not COMPLETED")
+        if not usage_matches:
+            return _failed(check, "the event's usage differs from the reply's usage")
+        if not count_matches:
+            return _failed(check, "the event's message_count is not the request size")
+        if case.failure_mode is not None:
+            seen.clear()
+            # The failure is the point; the event it leaves behind is checked.
+            with contextlib.suppress(Exception), case.failure_mode():
+                await _acall(case, lambda: case.model.ainvoke(case.messages))
+            if len(seen) != 1 or seen[0].outcome is not ModelInvocationOutcome.FAILED:
+                return _failed(
+                    check,
+                    f"a failing call emitted {len(seen)} event(s); exactly one "
+                    "FAILED ModelInvocationEvent is the contract",
+                )
+            error_type = seen[0].error_type
+            if not exact_isinstance(error_type, str) or not error_type:
+                return _failed(check, "the FAILED event names no error_type")
+        return _passed(
+            check, f"one event per call for {bounded(identity, _SNIPPET_CHARS)}"
+        )
+    finally:
+        if previous is not None:
+            await _off_loop(case, lambda: case.model.bind_event_bus(previous))
 
 
 _CHECKS: Tuple[Tuple[str, _Check], ...] = (
@@ -866,6 +946,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("stateless_calls", _check_stateless_calls),
     ("vision_image_handling", _check_vision_handling),
     ("usage_reporting", _check_usage_reporting),
+    ("model_invocation_event", _check_model_invocation_event),
     ("sync_async_parity", _check_sync_async_parity),
     ("streaming_consistency", _check_streaming),
     ("typed_failure", _check_typed_failure),

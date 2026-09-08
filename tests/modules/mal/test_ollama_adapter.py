@@ -230,7 +230,11 @@ def test_describe_config():
         adapter="OllamaAdapter",
         model_name="llama3",
         provider="ollama",
-        adapter_kwargs={"host": "http://ollama:11434", "vision": False},
+        adapter_kwargs={
+            "host": "http://ollama:11434",
+            "vision": False,
+            "options": {},
+        },
     )
 
 
@@ -242,7 +246,11 @@ def test_describe_config_preserves_ipv6_host():
         adapter="OllamaAdapter",
         model_name="llama3",
         provider="ollama",
-        adapter_kwargs={"host": "http://[::1]:11434", "vision": False},
+        adapter_kwargs={
+            "host": "http://[::1]:11434",
+            "vision": False,
+            "options": {},
+        },
     )
 
 
@@ -400,6 +408,7 @@ class TestVisionCapability:
         assert adapter.describe_config().adapter_kwargs == {
             "host": "http://ollama:11434",
             "vision": True,
+            "options": {},
         }
 
 
@@ -776,3 +785,26 @@ class TestUsageMappingHostileBody:
         )
         reply = adapter.invoke([Message(role="user", content="hi")])
         assert reply.usage is None
+
+
+class TestDefaultOptions:
+    """Constructor options ride on every call and a call's kwargs override them."""
+
+    def test_options_are_sent_and_call_kwargs_win(self):
+        adapter, mocks = _make_adapter()
+        adapter.options = {"num_predict": 4, "temperature": 0.1}
+        payload = adapter._prepare_payload(
+            [Message(role="user", content="hi")], stream=False, temperature=0.9
+        )
+        assert payload["options"] == {"num_predict": 4, "temperature": 0.9}
+
+    def test_options_are_a_constructor_kwarg_and_surface_in_describe_config(self):
+        with (
+            patch("fairlib.modules.mal.local_llama_adapter.HTTPX_INSTALLED", True),
+            patch("fairlib.modules.mal.local_llama_adapter.httpx"),
+        ):
+            from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+            adapter = OllamaAdapter(model_name="llama3", options={"num_predict": 2})
+        assert adapter.describe_config().adapter_kwargs["options"] == {"num_predict": 2}
+        assert OllamaAdapter(model_name="llama3").options == {}

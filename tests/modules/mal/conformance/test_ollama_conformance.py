@@ -35,6 +35,16 @@ class _FakeStreamResponse:
     async def aiter_lines(self):
         for text in _CHUNK_TEXTS:
             yield json.dumps({"message": {"content": text}})
+        yield json.dumps(
+            {
+                "message": {"content": ""},
+                "done": True,
+                "done_reason": "stop",
+                "prompt_eval_count": 9,
+                "eval_count": 1,
+                "total_duration": 3_000_000,
+            }
+        )
 
 
 def _conforming_case() -> ChatModelConformanceCase:
@@ -77,7 +87,6 @@ def _conforming_case() -> ChatModelConformanceCase:
             content="what is in this image?",
             images=(b"\xff\xd8\xffconformance-frame",),
         ),
-        expects_usage=True,
         timeout_seconds=10,
     )
 

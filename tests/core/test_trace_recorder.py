@@ -41,3 +41,33 @@ def test_trace_payload_includes_message_usage():
     payload = _to_trace_payload(message)
     assert payload["usage"]["prompt_tokens"] == 8
     assert payload["usage"]["done_reason"] == "length"
+
+
+def test_trace_records_the_model_invocation_event_without_content():
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
+    from fairlib.core.message import DoneReason, Usage
+    from fairlib.core.trace import TraceRecorder
+
+    bus = AgentEventBus()
+    with TraceRecorder(bus) as recorder:
+        bus.emit(
+            ModelInvocationEvent(
+                model_name="m",
+                provider="p",
+                duration_ms=12.5,
+                outcome=ModelInvocationOutcome.COMPLETED,
+                request_digest="ab" * 16,
+                message_count=2,
+                usage=Usage(prompt_tokens=3, done_reason=DoneReason.LENGTH),
+            )
+        )
+    trace = recorder.finish(input_text="go")
+    records = [r for r in trace.events if r.event_type == "ModelInvocationEvent"]
+    assert len(records) == 1
+    payload = records[0].payload
+    assert payload["outcome"] == "completed"
+    assert payload["usage"]["prompt_tokens"] == 3
+    assert payload["usage"]["done_reason"] == "length"
+    assert payload["request_digest"] == "ab" * 16
+    assert "content" not in payload
