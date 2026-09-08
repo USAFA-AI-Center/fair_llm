@@ -37,6 +37,7 @@ the shape the parser expects and keeps reinforcing the response format.
 
 import abc
 import asyncio
+import dataclasses
 import json
 from typing import List, Optional, Tuple, Union
 
@@ -52,7 +53,9 @@ from fairlib.core.message import (
     FinalAnswer,
     Message,
     ToolCallBatch,
+    Usage,
 )
+from fairlib.core.model_invocation import reply_usage
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
 from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.streaming import consume_model_stream
@@ -393,19 +396,23 @@ class BaseTextPlanner(AbstractPlanner):
         enabled.
         """
         prepared = self._prepare_and_build_messages(messages, user_input)
+        usage: Optional[Usage]
         if self._stream:
             # Deltas are emitted as ModelStream events on the bound bus; the
             # accumulated text takes the same parse path below.
-            content: object = await consume_model_stream(
+            streamed = await consume_model_stream(
                 self.llm,
                 prepared,
                 events=self._event_bus,
                 source=StreamSource.PLANNER,
                 step=kwargs.get("step"),
             )
+            content: object = streamed.text
+            usage = streamed.usage
         else:
             response_message = await self.llm.ainvoke(prepared)
             content = response_message.content
+            usage = reply_usage(response_message)
         # Every planner rejects a missing or non-string completion
         # identically, before its parser runs.
         if not isinstance(content, str):
@@ -414,7 +421,12 @@ class BaseTextPlanner(AbstractPlanner):
                 "content to parse.",
                 raw_output=repr(content),
             )
-        return self._parse_response(content)
+        step = self._parse_response(content)
+        if usage is None:
+            return step
+        # The step carries the usage of the call that produced it, so the
+        # turn stored in memory (format_turn_for_memory) keeps the record.
+        return dataclasses.replace(step, usage=usage)
 
     # Shared helpers.
 
@@ -427,6 +439,12 @@ class BaseTextPlanner(AbstractPlanner):
         return tool_name.strip().lower() == FINAL_ANSWER_TOOL
 
     @staticmethod
-    def _dump_turn(payload: dict) -> Message:
-        """Serialize a turn payload in the shared stored-turn JSON shape."""
-        return Message(role="assistant", content=json.dumps(payload, indent=4))
+    def _dump_turn(payload: dict, usage: Optional[Usage] = None) -> Message:
+        """Serialize a turn payload in the shared stored-turn JSON shape.
+
+        usage is the record of the model call that produced the step; the
+        stored turn carries it so the session trace does.
+        """
+        return Message(
+            role="assistant", content=json.dumps(payload, indent=4), usage=usage
+        )

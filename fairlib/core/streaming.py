@@ -7,7 +7,7 @@ start, contiguous chunk deltas, and exactly one end is written once.
 
 import asyncio
 import itertools
-from typing import List, Optional
+from typing import List, NamedTuple, Optional
 
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.events import (
@@ -20,13 +20,26 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Usage
+from fairlib.core.model_invocation import reply_usage
 
 # Process-wide monotonic stream ids; next() on itertools.count is atomic under CPython.
 _STREAM_IDS = itertools.count(1)
 
 # Loop sentinel distinct from any yielded value, so a yielded None cannot end the stream early.
 _STREAM_EXHAUSTED = object()
+
+
+class StreamResult(NamedTuple):
+    """What a consumed stream produced: the joined text and the usage record, if any.
+
+    usage is the provider usage record carried by the stream's final chunk
+    (or by the replayed reply of a simulated stream); None when the adapter
+    reports none on its streaming path.
+    """
+
+    text: str
+    usage: Optional[Usage]
 
 
 async def consume_model_stream(
@@ -36,8 +49,8 @@ async def consume_model_stream(
     events: Optional[AbstractEventBus],
     source: StreamSource,
     step: Optional[int] = None,
-) -> str:
-    """Consume llm.astream to exhaustion, emitting typed stream events, and return the text.
+) -> StreamResult:
+    """Consume llm.astream to exhaustion, emitting typed stream events, and return the result.
 
     When events is None the model is still consumed via astream but nothing
     is emitted. The start event fires once the first chunk attempt resolves
@@ -111,6 +124,7 @@ async def consume_model_stream(
             )
             raise
         text = response.content if isinstance(response.content, str) else ""
+        usage = reply_usage(response)
         chunk_count = 0
         if text:
             _emit(
@@ -132,9 +146,10 @@ async def consume_model_stream(
                 total_chars=len(text),
                 step=step,
                 simulated=True,
+                usage=usage,
             )
         )
-        return text
+        return StreamResult(text, usage)
     except StopAsyncIteration:
         first_chunk = _STREAM_EXHAUSTED
 
@@ -142,6 +157,7 @@ async def consume_model_stream(
 
     parts: List[str] = []
     chunk_count = 0
+    usage = None
     try:
         try:
             chunk = first_chunk
@@ -158,6 +174,11 @@ async def consume_model_stream(
                         "silently truncating the response.",
                         raw_output=repr(chunk),
                     ) from exc
+                # The usage record rides on the final chunk of a stream
+                # that reports one; the last chunk carrying it wins.
+                chunk_usage = reply_usage(chunk)
+                if chunk_usage is not None:
+                    usage = chunk_usage
                 if isinstance(content, str) and content:
                     parts.append(content)
                     event = ModelStreamChunkEvent(
@@ -231,6 +252,7 @@ async def consume_model_stream(
             chunk_count=chunk_count,
             total_chars=len(text),
             step=step,
+            usage=usage,
         )
     )
-    return text
+    return StreamResult(text, usage)

@@ -19,6 +19,7 @@ from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.usage_mapping import usage_from_anthropic_response
 
 logger = get_logger(__name__)
 
@@ -191,12 +192,17 @@ class AnthropicAdapter(AbstractChatModel):
                     provider="anthropic",
                     raw_output=str(response.content),
                 )
-            return Message(role="assistant", content=response.content[0].text)
+            return Message(
+                role="assistant",
+                content=response.content[0].text,
+                usage=usage_from_anthropic_response(response),
+            )
 
-        return await self._resilience.invoke_async(_call)
+        with self._invocation(messages) as call:
+            return call.completed(await self._resilience.invoke_async(_call))
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        """Synchronous wrapper around ainvoke."""
+        """Synchronous wrapper around ainvoke; the one provider call emits one event there."""
         return asyncio.run(self.ainvoke(messages, **kwargs))
 
     async def astream(
@@ -265,6 +271,7 @@ class AnthropicAdapter(AbstractChatModel):
             loop.close()
 
     def bind_event_bus(self, bus: AbstractEventBus) -> None:
+        super().bind_event_bus(bus)
         self._resilience.bind_event_bus(bus)
 
     def get_model_capabilities(self) -> Dict[str, Any]:

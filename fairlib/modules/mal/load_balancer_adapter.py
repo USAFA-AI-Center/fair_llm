@@ -17,6 +17,7 @@ from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.usage_mapping import usage_from_openai_json
 
 logger = get_logger(__name__)
 
@@ -332,33 +333,40 @@ class LoadBalancerAdapter(AbstractChatModel):
         # The per-attempt requests timeout is the wall-clock bound, so one
         # call can take up to 2x timeout plus back-off. _send_chat_request
         # raises DegradedResponse for every failure mode.
-        response = self._send_chat_request(api_messages, **kwargs)
+        with self._invocation(messages) as call:
+            response = self._send_chat_request(api_messages, **kwargs)
 
-        choices = response.get("choices", [])
-        if not choices:
-            raise DegradedResponse.for_kind(
-                DegradedResponse.Kind.MALFORMED_RESPONSE,
-                "Load balancer returned a response with no choices.",
-                provider="load_balancer",
-                raw_output=str(response),
+            choices = response.get("choices", [])
+            if not choices:
+                raise DegradedResponse.for_kind(
+                    DegradedResponse.Kind.MALFORMED_RESPONSE,
+                    "Load balancer returned a response with no choices.",
+                    provider="load_balancer",
+                    raw_output=str(response),
+                )
+
+            assistant_message = choices[0].get("message", {})
+            content = assistant_message.get("content", "")
+            return call.completed(
+                Message(
+                    role="assistant",
+                    content=content,
+                    usage=usage_from_openai_json(response),
+                )
             )
 
-        assistant_message = choices[0].get("message", {})
-        content = assistant_message.get("content", "")
-        return Message(role="assistant", content=content)
-
     async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
-        """Run invoke in a background thread."""
+        """Run invoke in a background thread; the one request emits one event there."""
         return await asyncio.to_thread(self.invoke, messages, **kwargs)
 
     def stream(self, messages: List[Message], **kwargs) -> Iterator[Message]:
-        """Yield the complete response as one Message; the manager does not stream."""
+        """Yield the complete response as one Message carrying its usage; the manager does not stream."""
         yield self.invoke(messages, **kwargs)
 
     async def astream(
         self, messages: List[Message], **kwargs
     ) -> AsyncIterator[Message]:
-        """Yield the complete response as one Message; the manager does not stream."""
+        """Yield the complete response as one Message carrying its usage; the manager does not stream."""
         result = await self.ainvoke(messages, **kwargs)
         yield result
 

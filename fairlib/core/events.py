@@ -12,7 +12,7 @@ from typing import Awaitable, Callable, Optional
 
 from fairlib.core.errors import FairlibError
 from fairlib.core.interfaces.tools import SideEffect
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Usage
 from fairlib.core.prompts.models import PromptContent
 
 __all__ = [
@@ -31,6 +31,8 @@ __all__ = [
     "LeadingJsonRecoveredEvent",
     "MarkdownFenceStrippedEvent",
     "MemorySummarizedEvent",
+    "ModelInvocationEvent",
+    "ModelInvocationOutcome",
     "DegenerateOutputTrimmedEvent",
     "PlannerKvFallbackEvent",
     "ToolInputRepairedEvent",
@@ -458,6 +460,9 @@ class ModelStreamEndEvent(FairlibEvent):
         total_chars: Length of the accumulated text; 0 unless COMPLETED.
         step: The agent loop step when known; None otherwise.
         simulated: Mirrors the start event's flag.
+        usage: The provider usage record when the stream's final chunk
+            (or the replayed reply, when simulated) carried one; None for
+            a stream that reports no usage or did not complete.
     """
 
     stream_id: int
@@ -467,6 +472,55 @@ class ModelStreamEndEvent(FairlibEvent):
     total_chars: int
     step: Optional[int] = None
     simulated: bool = False
+    usage: Optional[Usage] = None
+
+
+class ModelInvocationOutcome(str, Enum):
+    """How a one-shot model call ended.
+
+    COMPLETED: the adapter returned a reply. FAILED: an exception left the
+    adapter; error_type on the event names its type.
+    """
+
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class ModelInvocationEvent(FairlibEvent):
+    """One one-shot model call (invoke or ainvoke) finished; carries accounting, never content.
+
+    Every adapter emits exactly one of these per one-shot provider call,
+    wherever the call started: a planner turn, a validator rewrite, a
+    summarizer, a direct call, or the replay behind a simulated stream.
+    The request is represented by a digest so a subscriber can correlate
+    calls without seeing what was sent. The event names the model, not the
+    agent or pipeline stage that called it: the bus is bound per adapter
+    instance, so a subscriber that needs per-stage attribution binds one
+    adapter per stage.
+
+    Attributes:
+        model_name: The model the adapter reports in describe_config.
+        provider: The adapter's provider label (the MAL boundary string).
+        duration_ms: Wall-clock milliseconds fairlib measured around the
+            adapter's transport call, retries included. Distinct from
+            usage.total_duration_ms, which is the provider's own figure.
+        outcome: COMPLETED or FAILED.
+        request_digest: Hex digest of the request messages.
+        message_count: Number of messages in the request.
+        usage: The reply's provider usage record; None on failure or when
+            the provider reports none.
+        error_type: The typed error class name on failure; None otherwise.
+    """
+
+    model_name: str
+    provider: str
+    duration_ms: float
+    outcome: ModelInvocationOutcome
+    request_digest: str
+    message_count: int
+    usage: Optional[Usage] = None
+    error_type: Optional[str] = None
 
 
 @dataclass(frozen=True)

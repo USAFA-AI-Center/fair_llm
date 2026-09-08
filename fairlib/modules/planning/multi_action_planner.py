@@ -148,7 +148,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
                     for a in step.actions
                 ],
             }
-        return self._dump_turn(payload)
+        return self._dump_turn(payload, usage=step.usage)
 
     def format_observation_for_memory(
         self, tool_name: str, observation: str, call_id: Optional[str] = None

@@ -24,6 +24,7 @@ from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.usage_mapping import usage_from_openai_response
 
 logger = get_logger(__name__)
 
@@ -120,18 +121,22 @@ class OpenAIAdapter(AbstractChatModel):
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
         openai_messages = self._prepare_messages(messages)
-        try:
-            response = self.sync_client.chat.completions.create(
-                model=self.model_name, messages=openai_messages, **kwargs
-            )
-            response_message = response.choices[0].message
-            return Message(
-                role="assistant",
-                content=response_message.content,
-                tool_calls=response_message.tool_calls,
-            )
-        except Exception as e:
-            raise DegradedResponse.classify(e, provider="openai") from e
+        with self._invocation(messages) as call:
+            try:
+                response = self.sync_client.chat.completions.create(
+                    model=self.model_name, messages=openai_messages, **kwargs
+                )
+                response_message = response.choices[0].message
+                return call.completed(
+                    Message(
+                        role="assistant",
+                        content=response_message.content,
+                        tool_calls=response_message.tool_calls,
+                        usage=usage_from_openai_response(response),
+                    )
+                )
+            except Exception as e:
+                raise DegradedResponse.classify(e, provider="openai") from e
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
@@ -155,11 +160,13 @@ class OpenAIAdapter(AbstractChatModel):
                     role="assistant",
                     content=response_message.content,
                     tool_calls=response_message.tool_calls,
+                    usage=usage_from_openai_response(response),
                 )
             except Exception as e:
                 raise DegradedResponse.classify(e, provider="openai") from e
 
-        return await self._resilience.invoke_async(_call)
+        with self._invocation(messages) as call:
+            return call.completed(await self._resilience.invoke_async(_call))
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """
@@ -215,6 +222,7 @@ class OpenAIAdapter(AbstractChatModel):
             yield msg
 
     def bind_event_bus(self, bus: AbstractEventBus) -> None:
+        super().bind_event_bus(bus)
         self._resilience.bind_event_bus(bus)
 
     def get_model_capabilities(self) -> Dict[str, Any]:

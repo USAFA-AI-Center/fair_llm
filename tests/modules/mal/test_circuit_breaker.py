@@ -504,13 +504,25 @@ async def test_shared_adapter_same_bus_dedupes_events():
     assert len(open_events) == 1
 
 
-def test_huggingface_bind_event_bus_is_noop():
+def test_huggingface_bind_event_bus_stores_the_bus_without_a_breaker():
+    # No breaker to wire, so the base binding is all that happens: the bus
+    # is kept for the per-call accounting event and the identity is read
+    # once from describe_config.
     from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.interfaces.llm import ModelDescription
     from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
     bus = AgentEventBus()
     adapter = object.__new__(HuggingFaceAdapter)
+    adapter.describe_config = lambda: ModelDescription(
+        adapter="HuggingFaceAdapter",
+        model_name="local",
+        provider="huggingface",
+        adapter_kwargs={},
+    )
     adapter.bind_event_bus(bus)
+    assert adapter._event_bus is bus
+    assert adapter._invocation_identity == ("local", "huggingface")
 
 
 def test_resilience_adapters_override_bind_event_bus():
