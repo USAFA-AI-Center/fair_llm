@@ -7,6 +7,7 @@ Requires the 'google-genai' package to be installed (optional dependency).
 """
 
 import asyncio
+import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -377,3 +378,111 @@ class TestChat:
         adapter, client, _ = _make_adapter()
         client.models.generate_content.return_value = _response(text="hello there")
         assert adapter.chat([Message(role="user", content="hi")]) == "hello there"
+
+
+# Live calls. These run only when a credential is present in the environment
+# and skip on their own otherwise; they are the proof that the adapter
+# speaks to the real service, not to a fake. The public endpoint needs
+# GEMINI_API_KEY (or GOOGLE_API_KEY). A gateway that fronts the API on
+# another host (GenAI.mil) needs GENAI_MIL_BASE_URL and GENAI_MIL_API_KEY,
+# with GENAI_MIL_MODEL naming a model that gateway serves.
+
+_LIVE_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+_LIVE_MODEL = os.environ.get("FAIR_LLM_LIVE_GEMINI_MODEL", "gemini-2.5-flash")
+_GATEWAY_URL = os.environ.get("GENAI_MIL_BASE_URL")
+_GATEWAY_KEY = os.environ.get("GENAI_MIL_API_KEY")
+_GATEWAY_MODEL = os.environ.get("GENAI_MIL_MODEL", _LIVE_MODEL)
+
+
+def _live_checks(adapter):
+    """The one-shot, streaming, LENGTH, and vision paths against a real service."""
+    from fairlib.conformance import (
+        ChatModelConformanceCase,
+        check_chat_model_conformance,
+    )
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ModelInvocationEvent
+
+    bus = AgentEventBus()
+    events = []
+    bus.subscribe(ModelInvocationEvent, events.append)
+    adapter.bind_event_bus(bus)
+    question = [
+        Message(role="system", content="Answer in one short sentence."),
+        Message(role="user", content="Name the planet closest to the sun."),
+    ]
+
+    reply = adapter.invoke(question, temperature=0.0)
+    assert "mercury" in reply.content.lower()
+    assert reply.usage is not None
+    assert reply.usage.prompt_tokens and reply.usage.completion_tokens
+    assert reply.usage.done_reason is DoneReason.STOP
+
+    budgeted = adapter.invoke(question, temperature=0.0, max_tokens=3)
+    assert budgeted.usage is not None
+    assert budgeted.usage.done_reason is DoneReason.LENGTH
+    assert budgeted.usage.raw_done_reason == "MAX_TOKENS"
+
+    chunks = list(adapter.stream([Message(role="user", content="Count to three.")]))
+    assert chunks and "".join(c.content for c in chunks).strip()
+    assert any(c.usage is not None for c in chunks)
+
+    async_reply = asyncio.run(adapter.ainvoke(question, temperature=0.0))
+    assert "mercury" in async_reply.content.lower()
+
+    # Three one-shot calls above (invoke, budgeted invoke, ainvoke) emit
+    # exactly three events; the stream keeps the ModelStream events instead.
+    assert len(events) == 3
+    assert {e.provider for e in events} == {"gemini"}
+
+    picture = Message(
+        role="user",
+        content="What color is the square in this image? One word.",
+        images=(_live_jpeg(),),
+    )
+    seen = adapter.invoke([picture], temperature=0.0)
+    assert "red" in seen.content.lower()
+
+    report = check_chat_model_conformance(
+        ChatModelConformanceCase(
+            model=adapter,
+            vision_sample=picture,
+            deterministic=False,
+            timeout_seconds=90,
+        )
+    )
+    assert report.ok, report.render()
+
+
+def _live_jpeg() -> bytes:
+    import io
+
+    from PIL import Image
+
+    image = Image.new("RGB", (64, 64), "red")
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+@pytest.mark.skipif(not _LIVE_KEY, reason="GEMINI_API_KEY (or GOOGLE_API_KEY) not set")
+def test_live_public_gemini_invocation():
+    _live_checks(GeminiAdapter(model_name=_LIVE_MODEL, timeout=60))
+
+
+@pytest.mark.skipif(
+    not (_GATEWAY_URL and _GATEWAY_KEY),
+    reason="GENAI_MIL_BASE_URL and GENAI_MIL_API_KEY not set",
+)
+def test_live_gateway_gemini_invocation():
+    adapter = GeminiAdapter(
+        api_key=_GATEWAY_KEY,
+        model_name=_GATEWAY_MODEL,
+        timeout=60,
+        base_url=_GATEWAY_URL,
+    )
+    from fairlib.modules.mal.egress_targets import declared_egress_for_llm
+
+    ((host, _port),) = declared_egress_for_llm(adapter)
+    assert host in _GATEWAY_URL
+    _live_checks(adapter)
