@@ -362,6 +362,12 @@ class AgentLimits(BaseModel):
     max_correction_chars: int = Field(default=0, ge=0)
     """Characters of a parse error's wording quoted in the correction message."""
 
+    length_retry_max_tokens_step: int = Field(default=0, ge=0)
+    """Tokens added to the run's max_tokens when a planner turn was cut off on LENGTH and is retried. 0 = the retry keeps its budget."""
+
+    length_retry_max_tokens_ceiling: int = Field(default=0, ge=0)
+    """Largest max_tokens the length retry may reach. 0 = no ceiling."""
+
 
 class ExtractionLimits(BaseModel):
     """Caps on the web data extractor's untrusted text. 0 = unlimited."""

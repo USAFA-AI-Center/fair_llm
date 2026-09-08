@@ -66,7 +66,9 @@ def show_usage(label: str, reply: Message) -> None:
 
 
 def main() -> None:
-    llm = GeminiAdapter(model_name=MODEL_NAME, timeout=60)
+    # Construction-time generation defaults ride with every call; a call's
+    # own options override them key by key, as the budgeted run below shows.
+    llm = GeminiAdapter(model_name=MODEL_NAME, timeout=60, options={"temperature": 0.2})
     bus = AgentEventBus()
     events = []
     bus.subscribe(ModelInvocationEvent, events.append)
@@ -78,12 +80,12 @@ def main() -> None:
     ]
 
     print("=== 1. One question, one reply ===")
-    reply = llm.invoke(question, temperature=0.2)
+    reply = llm.invoke(question)
     print(reply.content)
     show_usage("invoke", reply)
 
     print("\n=== 2. The same question under a budget of 8 output tokens ===")
-    short = llm.invoke(question, temperature=0.2, max_tokens=8)
+    short = llm.invoke(question, max_tokens=8)
     print(
         f"content: {short.content!r} (a thinking model may spend the whole budget on thoughts)"
     )

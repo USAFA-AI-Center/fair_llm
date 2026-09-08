@@ -89,6 +89,32 @@ class TestPreparePayload:
         payload = adapter._prepare_payload(msgs, stream=True)
         assert payload["stream"] is True
 
+    def test_max_tokens_is_aliased_to_num_predict(self):
+        from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+        adapter = OllamaAdapter(model_name="test-model", options={"max_tokens": 9})
+        payload = adapter._prepare_payload(
+            [Message(role="user", content="hi")], stream=False, temperature=0.1
+        )
+        assert payload["options"]["num_predict"] == 9
+        assert "max_tokens" not in payload["options"]
+        per_call = adapter._prepare_payload(
+            [Message(role="user", content="hi")], stream=False, max_tokens=4
+        )
+        assert per_call["options"]["num_predict"] == 4
+
+    def test_an_explicit_num_predict_wins_over_the_alias(self):
+        from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+        adapter = OllamaAdapter(model_name="test-model")
+        payload = adapter._prepare_payload(
+            [Message(role="user", content="hi")],
+            stream=False,
+            max_tokens=4,
+            num_predict=11,
+        )
+        assert payload["options"]["num_predict"] == 11
+
     def test_kwargs_in_options(self):
         adapter, _ = _make_adapter()
         msgs = [Message(role="user", content="hi")]

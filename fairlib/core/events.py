@@ -236,12 +236,20 @@ class PlannerParseErrorEvent(FairlibEvent):
             verbatim model output, so treat as sensitive. None when not supplied.
         will_retry: True when the framework will reprompt and run the planner again.
         step: The agent loop step of the failed plan call; None outside a loop.
+        truncated: True when the model call that produced the text stopped
+            on LENGTH, so the failure is an output budget cut off, not a
+            format the model failed to follow.
+        retry_max_tokens: The max_tokens the retry runs with when the
+            length-retry policy raised the budget; None when the budget is
+            unchanged (policy off, no known budget, or ceiling reached).
     """
 
     attempt: int
     raw_output: Optional[str]
     will_retry: bool
     step: Optional[int] = None
+    truncated: bool = False
+    retry_max_tokens: Optional[int] = None
 
 
 @dataclass(frozen=True)

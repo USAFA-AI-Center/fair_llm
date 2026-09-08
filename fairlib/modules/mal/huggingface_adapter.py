@@ -552,17 +552,30 @@ class HuggingFaceAdapter(AbstractChatModel):
         with self._invocation(messages) as call:
             return call.completed(self._generate(messages, **kwargs))
 
+    def _generation_kwargs(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """The call's generation kwargs over the defaults, shared names aliased.
+
+        max_tokens is the provider-neutral output budget every adapter
+        accepts; transformers calls it max_new_tokens. An explicit
+        max_new_tokens wins over the alias when a caller sets both.
+        """
+        merged = {**self.default_gen_kwargs, **kwargs}
+        if "max_tokens" in merged:
+            budget = merged.pop("max_tokens")
+            if "max_new_tokens" not in kwargs:
+                merged["max_new_tokens"] = budget
+        return merged
+
     def _generate(self, messages: List[Message], **kwargs) -> Message:
         """Run the pipeline once and build the reply with its usage record."""
         try:
             prompt_string = self._format_prompt(messages)
-            budget = {**self.default_gen_kwargs, **kwargs}.get("max_new_tokens")
+            budget = self._generation_kwargs(kwargs).get("max_new_tokens")
             if TRANSFORMERS_V5:
                 from transformers import GenerationConfig
 
                 merged_kwargs = {
-                    **self.default_gen_kwargs,
-                    **kwargs,
+                    **self._generation_kwargs(kwargs),
                     "max_length": None,
                 }
                 if self.timeout is not None:
@@ -573,8 +586,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 )
             else:
                 generation_args = {
-                    **self.default_gen_kwargs,
-                    **kwargs,
+                    **self._generation_kwargs(kwargs),
                     "return_full_text": False,
                 }
                 if self.timeout is not None:
@@ -640,7 +652,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 skip_special_tokens=True,
                 timeout=self.timeout,
             )
-            generation_args = {**self.default_gen_kwargs, **kwargs}
+            generation_args = self._generation_kwargs(kwargs)
             generation_args.pop("return_full_text", None)
             if self.timeout is not None:
                 generation_args.setdefault("max_time", self.timeout)
@@ -693,7 +705,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                     skip_special_tokens=True,
                     timeout=self.timeout,
                 )
-                generation_args = {**self.default_gen_kwargs, **kwargs}
+                generation_args = self._generation_kwargs(kwargs)
                 generation_args.pop("return_full_text", None)
                 if self.timeout is not None:
                     generation_args.setdefault("max_time", self.timeout)

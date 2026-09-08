@@ -327,3 +327,50 @@ def test_direct_parser_call_with_none_raises_typed_error():
     for planner in planners:
         with pytest.raises(PlannerParseError):
             planner._parse_response(None)
+
+
+# Generation options and the usage a parse failure carries.
+
+
+class _RecordingLLM(_EchoLLM):
+    """Records the kwargs of every ainvoke call."""
+
+    def __init__(self, content: str, usage=None):
+        super().__init__(content)
+        self.kwargs_seen = []
+        self.usage = usage
+
+    async def ainvoke(self, messages, **kwargs):
+        self.calls += 1
+        self.kwargs_seen.append(dict(kwargs))
+        return Message(role="assistant", content=self.content, usage=self.usage)
+
+
+def test_generation_options_are_forwarded_to_the_model_call():
+    llm = _RecordingLLM(
+        "Thought: t\nAction:\ntool_name: final_answer\ntool_input: done"
+    )
+    planner = SimpleReActPlanner(llm, _registry(1))
+    asyncio.run(
+        planner.aplan(HISTORY, "q", generation_options={"max_tokens": 32, "seed": 3})
+    )
+    assert llm.kwargs_seen == [{"max_tokens": 32, "seed": 3}]
+
+
+def test_no_generation_options_means_a_bare_model_call():
+    llm = _RecordingLLM("Thought: t\nAction:\ntool_name: final_answer\ntool_input: d")
+    planner = SimpleReActPlanner(llm, _registry(1))
+    asyncio.run(planner.aplan(HISTORY, "q"))
+    assert llm.kwargs_seen == [{}]
+
+
+def test_a_parse_failure_carries_the_usage_of_the_call():
+    from fairlib.core.message import DoneReason, Usage
+
+    usage = Usage(prompt_tokens=9, completion_tokens=4, done_reason=DoneReason.LENGTH)
+    llm = _RecordingLLM("Thought: I was cut", usage=usage)
+    planner = SimpleReActPlanner(llm, _registry(1))
+    with pytest.raises(PlannerParseError) as info:
+        asyncio.run(planner.aplan(HISTORY, "q"))
+    assert info.value.usage == usage
+    assert info.value.raw_output == "Thought: I was cut"

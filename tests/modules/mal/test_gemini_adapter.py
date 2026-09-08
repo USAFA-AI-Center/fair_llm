@@ -121,7 +121,27 @@ class TestConstructor:
         assert described.adapter == "GeminiAdapter"
         assert described.provider == "gemini"
         assert described.model_name == "gemini-test"
-        assert described.adapter_kwargs == {}
+        assert described.adapter_kwargs == {"options": {}}
+
+
+class TestConstructionOptions:
+    def test_options_are_sent_with_every_call_under_the_calls_own(self):
+        adapter, _, _ = _make_adapter(options={"temperature": 0.2, "max_tokens": 50})
+        request = adapter._request(
+            [Message(role="user", content="u")], {"max_tokens": 7}
+        )
+        assert request["config"].temperature == 0.2
+        assert request["config"].max_output_tokens == 7
+
+    def test_options_are_checked_at_construction(self):
+        with pytest.raises(ConfigurationError, match="does not accept"):
+            _make_adapter(options={"http_options": {"base_url": "https://x"}})
+
+    def test_options_appear_in_the_description_aliased(self):
+        adapter, _, _ = _make_adapter(options={"max_tokens": 50})
+        assert adapter.describe_config().adapter_kwargs == {
+            "options": {"max_output_tokens": 50}
+        }
 
 
 class TestPrepareMessages:

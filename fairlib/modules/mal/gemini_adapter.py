@@ -153,6 +153,7 @@ class GeminiAdapter(AbstractChatModel):
         api_key: Optional[str] = None,
         model_name: str = "gemini-3.6-flash",
         timeout: Optional[float] = None,
+        options: Optional[Dict[str, Any]] = None,
     ):
         """
         Args:
@@ -161,12 +162,18 @@ class GeminiAdapter(AbstractChatModel):
             model_name: Gemini model to call.
             timeout: Wall-clock deadline in seconds per call; None means
                 no deadline.
+            options: Generation options sent with every call (for example
+                max_tokens or temperature), the same names a call may pass;
+                a call's own options override them key by key. Expressible
+                in settings.yml like every other adapter kwarg, and checked
+                here so a name outside GENERATION_OPTIONS fails at wiring
+                time.
 
         Raises:
             ImportError: If google-genai is not installed.
             AdapterError: If no API key is available.
             ConfigurationError: If timeout is zero, negative, NaN, or
-                non-numeric.
+                non-numeric, or an option is not a generation option.
         """
         if not GENAI_INSTALLED:
             from fairlib.core.optional_deps import missing_extra_error
@@ -192,6 +199,7 @@ class GeminiAdapter(AbstractChatModel):
         self._resilience = Resilience(provider="gemini", timeout=timeout)
         self.timeout = self._resilience.timeout
         self.model_name = model_name
+        self.options: Dict[str, Any] = self._generation_names(dict(options or {}))
         http_options: Dict[str, Any] = {}
         if self.timeout is not None:
             # The SDK measures its request timeout in milliseconds.
@@ -206,8 +214,27 @@ class GeminiAdapter(AbstractChatModel):
             adapter=type(self).__name__,
             model_name=self.model_name,
             provider="gemini",
-            adapter_kwargs={},
+            adapter_kwargs={"options": dict(self.options)},
         )
+
+    def _generation_names(self, options: Dict[str, Any]) -> Dict[str, Any]:
+        """Alias the shared option names onto the SDK's and refuse the rest.
+
+        Raises:
+            ConfigurationError: When a name is outside GENERATION_OPTIONS.
+        """
+        aliased = {
+            _OPTION_ALIASES.get(key, key): value for key, value in options.items()
+        }
+        refused = sorted(name for name in aliased if name not in GENERATION_OPTIONS)
+        if refused:
+            raise ConfigurationError(
+                f"{type(self).__name__} does not accept the option(s) "
+                f"{', '.join(refused)}; generation options only "
+                f"({', '.join(sorted(GENERATION_OPTIONS))}, plus the max_tokens "
+                "and stop aliases)."
+            )
+        return aliased
 
     def _image_part(self, image: object) -> Any:
         """Build the inline image part, refusing bytes of an unknown format.
@@ -293,17 +320,9 @@ class GeminiAdapter(AbstractChatModel):
                 SDK's transport options) or its value is one the API
                 rejects.
         """
-        options = {
-            _OPTION_ALIASES.get(key, key): value for key, value in kwargs.items()
-        }
-        refused = sorted(name for name in options if name not in GENERATION_OPTIONS)
-        if refused:
-            raise ConfigurationError(
-                f"{type(self).__name__} does not accept the option(s) "
-                f"{', '.join(refused)}; a call may set generation options only "
-                f"({', '.join(sorted(GENERATION_OPTIONS))}, plus the max_tokens "
-                "and stop aliases)."
-            )
+        # The call's options override the construction-time defaults key by
+        # key, after both have been aliased and checked.
+        options = {**self.options, **self._generation_names(dict(kwargs))}
         if system_instruction is not None:
             options["system_instruction"] = system_instruction
         try:

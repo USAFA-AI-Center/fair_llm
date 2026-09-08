@@ -39,7 +39,7 @@ import abc
 import asyncio
 import dataclasses
 import json
-from typing import List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.events import StreamSource
@@ -390,12 +390,16 @@ class BaseTextPlanner(AbstractPlanner):
     ) -> PlanStep:
         """Build the prompt, invoke the LLM, and parse the response.
 
-        messages is the full conversation history. kwargs is accepted for
-        interface conformance; the only entry read is step, the agent loop
-        step, which is stamped onto stream events when streaming is
-        enabled.
+        messages is the full conversation history. Two kwargs are read:
+        step, the agent loop step, which is stamped onto stream events
+        when streaming is enabled, and generation_options, the call's
+        provider-neutral generation options (max_tokens, temperature, ...)
+        forwarded to the model as keyword arguments. A parse failure
+        carries the usage of the call that produced the text, so a caller
+        can tell a truncated turn from a malformed one.
         """
         prepared = self._prepare_and_build_messages(messages, user_input)
+        options: Dict[str, Any] = dict(kwargs.get("generation_options") or {})
         usage: Optional[Usage]
         if self._stream:
             # Deltas are emitted as ModelStream events on the bound bus; the
@@ -406,11 +410,12 @@ class BaseTextPlanner(AbstractPlanner):
                 events=self._event_bus,
                 source=StreamSource.PLANNER,
                 step=kwargs.get("step"),
+                generation_options=options,
             )
             content: object = streamed.text
             usage = streamed.usage
         else:
-            response_message = await self.llm.ainvoke(prepared)
+            response_message = await self.llm.ainvoke(prepared, **options)
             content = response_message.content
             usage = reply_usage(response_message)
         # Every planner rejects a missing or non-string completion
@@ -420,8 +425,14 @@ class BaseTextPlanner(AbstractPlanner):
                 f"{type(self).__name__}: the model returned no usable text "
                 "content to parse.",
                 raw_output=repr(content),
+                usage=usage,
             )
-        step = self._parse_response(content)
+        try:
+            step = self._parse_response(content)
+        except PlannerParseError as exc:
+            if exc.usage is None:
+                exc.usage = usage
+            raise
         if usage is None:
             return step
         # The step carries the usage of the call that produced it, so the

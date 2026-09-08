@@ -194,6 +194,8 @@ limits:
     max_steps_ceiling: 0                 # largest max_steps the agent factory accepts
     max_worker_raw_output_chars: 0       # a worker's rejected answer kept on the error
     max_correction_chars: 0              # parse-error wording quoted in the correction
+    length_retry_max_tokens_step: 0      # added to max_tokens when a LENGTH-cut planner turn is retried; 0 = keep the budget
+    length_retry_max_tokens_ceiling: 0   # largest max_tokens the length retry may reach; 0 = no ceiling
   extraction:
     max_llm_text_chars: 0        # page or document text handed to the extraction model
     max_context_chars: 0         # extraction context in the prompt and result metadata

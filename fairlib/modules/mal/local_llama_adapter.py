@@ -86,6 +86,20 @@ def _parse_ollama_host(host: str) -> str:
     return safe_host
 
 
+def _ollama_options(options: Dict[str, Any]) -> Dict[str, Any]:
+    """Map the shared generation option names onto Ollama's.
+
+    max_tokens is the provider-neutral output budget every adapter accepts;
+    Ollama calls it num_predict. An explicit num_predict wins over the
+    alias when a caller sets both.
+    """
+    mapped = dict(options)
+    if "max_tokens" in mapped:
+        budget = mapped.pop("max_tokens")
+        mapped.setdefault("num_predict", budget)
+    return mapped
+
+
 class OllamaAdapter(AbstractChatModel):
     """Chat adapter for an Ollama server's /api/chat endpoint.
 
@@ -208,7 +222,7 @@ class OllamaAdapter(AbstractChatModel):
             "model": self.model_name,
             "messages": dict_messages,
             "stream": stream,
-            "options": {**self.options, **kwargs},
+            "options": _ollama_options({**self.options, **kwargs}),
         }
 
     async def _ainvoke_impl(

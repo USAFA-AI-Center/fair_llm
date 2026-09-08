@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A run's generation options travel with every model call, and a cut-off
+  planner turn is reported as a truncation. `SimpleAgent.arun` takes
+  `generation_options`, a mapping of provider-neutral generation options
+  (`max_tokens`, `temperature`, `top_p`, `stop`, `seed`, ...) that the
+  planner forwards to the model on every turn (the `aplan` contract
+  documents the `generation_options` key), the stream consumer forwards on
+  a stream, and a validator rewrite forwards on its direct call. Every
+  adapter accepts `max_tokens` as the output budget under that one name:
+  OpenAI and the load balancer natively, Anthropic and Gemini through
+  their existing aliases, Ollama as `num_predict` and HuggingFace as
+  `max_new_tokens` (an explicit provider name still wins over the alias).
+  `GeminiAdapter` also takes construction-time `options`, the same names a
+  call may pass, checked at wiring time and overridden key by key by a
+  call, and reports them in `describe_config`. A `PlannerParseError`
+  carries the `usage` of the call whose text failed to parse, and the
+  agent's `PlannerParseErrorEvent` carries `truncated` (the call stopped
+  on `LENGTH`) and `retry_max_tokens`; a truncated turn's corrective
+  message names the budget, not the format. The opt-in length-retry
+  policy, `limits.agent.length_retry_max_tokens_step` and
+  `length_retry_max_tokens_ceiling` (both 0 and off by default), raises the
+  run's `max_tokens` by the step for the retry, up to the ceiling, when the
+  run set a budget; a run that set none keeps the adapter's own budget and
+  the event says so. `demos/demo_agent_usage_telemetry.py` drives the
+  budgeted run through `generation_options` on both local backends.
 - A Google Gemini adapter. `GeminiAdapter` in `modules/mal/` implements
   `AbstractChatModel` over the `google-genai` SDK, which the slim install
   ships beside `anthropic` and `openai`: sync and async invocation,
