@@ -217,6 +217,9 @@ class ResearchAcquireIngestTool(AbstractTool):
                 self.context.network_requests += 1
             safe_url = _index_url(ctx.url, acquired.url)
             if not self.memory.should_index(safe_url, acquired.markdown):
+                self.context.acquired_sources.append(
+                    {"url": safe_url, "provider": acquired.acquisition_provider}
+                )
                 return TextResult(result="skipped duplicate")
             docs = documents_from_acquired_source(
                 url=safe_url,
@@ -286,10 +289,8 @@ class ResearchRetrieveEvidenceTool(AbstractTool):
 
     async def acall(self, tool_input: ResearchRetrieveInput) -> ToolOutput:
         plan = self.context.plan or ResearchPlan(original_query=tool_input.query)
-        retrieve_kw: dict = {"top_k": 10}
-        if self.context.run_id:
-            retrieve_kw["metadata_filter"] = {"run_id": self.context.run_id}
-        docs = await self.retriever.aretrieve(tool_input.query, **retrieve_kw)
+        docs = await self.retriever.aretrieve(tool_input.query, top_k=40)
+        docs = [doc for doc in docs if _document_in_current_run(doc, self.context)]
         items = docs_to_evidence(docs, plan, self.grader)
         self.context.evidence = merge_evidence_by_chunk_id(self.context.evidence, items)
         self.context.phase = "gap_check"
@@ -324,6 +325,20 @@ def merge_evidence_by_chunk_id(
         if _evidence_rank(item) > _evidence_rank(prior):
             by_id[key] = item
     return [by_id[k] for k in order]
+
+
+def _document_in_current_run(doc: Document, context: ResearchContext) -> bool:
+    """Keep chunks stamped for this run, or URLs this run already acquired.
+
+    A later run that hits should_index skip must still see the shared page.
+    An unset run_id and empty acquired list stays empty (no whole-store leak).
+    """
+    meta = doc.metadata or {}
+    url = str(meta.get("url") or meta.get("source") or "")
+    acquired = {str(item.get("url") or "") for item in context.acquired_sources}
+    if context.run_id and meta.get("run_id") == context.run_id:
+        return True
+    return bool(url) and url in acquired
 
 
 def docs_to_evidence(
