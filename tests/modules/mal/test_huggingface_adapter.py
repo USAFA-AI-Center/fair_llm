@@ -539,6 +539,9 @@ class TestGetModelCapabilities:
             "function_calling": False,
             "streaming": False,
             "tool_calling": False,
+            "generation_options": frozenset(
+                {"max_tokens", "temperature", "top_k", "top_p"}
+            ),
         }
 
     def test_capabilities_with_streaming(self):

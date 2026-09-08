@@ -17,10 +17,13 @@ from typing import (
     Generator,
     Iterator,
     List,
+    Mapping,
     Optional,
 )
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
+from fairlib.core.limits import exact_isinstance
 from fairlib.core.log import get_logger
 from fairlib.core.model_invocation import (
     ModelIdentity,
@@ -95,6 +98,11 @@ class AbstractChatModel(abc.ABC):
         Args:
             messages: A list of Message objects representing the conversation.
             **kwargs: Provider-specific options, e.g., temperature, top_p.
+                max_tokens is the provider-neutral output budget:
+                every implementation honors it under that one name,
+                aliasing it onto its own request where the provider
+                spells it differently. An implementation that ignores
+                it silently breaks the agent's length-retry policy.
 
         Returns:
             A single Message object containing the assistant's complete response.
@@ -114,7 +122,12 @@ class AbstractChatModel(abc.ABC):
 
         Args:
             messages: A list of Message objects representing the conversation.
-            **kwargs: Provider-specific options.
+            **kwargs: Provider-specific options, e.g., temperature, top_p.
+                max_tokens is the provider-neutral output budget:
+                every implementation honors it under that one name,
+                aliasing it onto its own request where the provider
+                spells it differently. An implementation that ignores
+                it silently breaks the agent's length-retry policy.
 
         Returns:
             A single Message object containing the assistant's complete response.
@@ -136,7 +149,12 @@ class AbstractChatModel(abc.ABC):
 
         Args:
             messages: A list of Message objects representing the conversation.
-            **kwargs: Provider-specific options.
+            **kwargs: Provider-specific options, e.g., temperature, top_p.
+                max_tokens is the provider-neutral output budget:
+                every implementation honors it under that one name,
+                aliasing it onto its own request where the provider
+                spells it differently. An implementation that ignores
+                it silently breaks the agent's length-retry policy.
 
         Yields:
             Message objects representing chunks of the response.
@@ -157,7 +175,12 @@ class AbstractChatModel(abc.ABC):
 
         Args:
             messages: A list of Message objects representing the conversation.
-            **kwargs: Provider-specific options.
+            **kwargs: Provider-specific options, e.g., temperature, top_p.
+                max_tokens is the provider-neutral output budget:
+                every implementation honors it under that one name,
+                aliasing it onto its own request where the provider
+                spells it differently. An implementation that ignores
+                it silently breaks the agent's length-retry policy.
 
         Yields:
             Message objects representing chunks of the response.
@@ -225,6 +248,45 @@ class AbstractChatModel(abc.ABC):
                 f"{type(self).__name__} received a message carrying images "
                 "but does not declare the vision capability; use a "
                 "vision-capable model or send messages without images."
+            )
+
+    def _refuse_unsupported_generation_options(self, kwargs: Mapping[str, Any]) -> None:
+        """Raise when a call names a neutral generation option this model drops.
+
+        A model declares the provider-neutral generation options it
+        carries under the generation_options key of its capability dict,
+        the way it declares vision. An option the provider has no field
+        for is refused on the typed channel here, so it is a wiring error
+        the caller can fix rather than a raw error out of the SDK, a
+        provider degradation for a local mistake, or a value the provider
+        quietly ignores. A model that declares nothing is left alone; the
+        conformance suite is what makes the declaration mandatory.
+
+        Only the neutral vocabulary is policed. An explicit provider name
+        a caller passes on purpose (max_output_tokens, num_predict,
+        max_new_tokens) is not this helper's business and still wins.
+
+        Raises:
+            ConfigurationError: When the call names a neutral generation
+                option the model does not declare. The caller fixes the
+                setup: drop the option, or bind a model that carries it.
+        """
+        declared = self.get_model_capabilities().get("generation_options")
+        if declared is None:
+            return
+        carried = {name for name in declared if exact_isinstance(name, str)}
+        refused = sorted(
+            name
+            for name in kwargs
+            if exact_isinstance(name, str)
+            and name in GENERATION_OPTION_NAMES
+            and name not in carried
+        )
+        if refused:
+            raise ConfigurationError(
+                f"{type(self).__name__} does not carry the generation "
+                f"option(s) {', '.join(refused)}; it carries "
+                f"{', '.join(sorted(carried)) or 'none'}."
             )
 
     def _check_context_window_usage(

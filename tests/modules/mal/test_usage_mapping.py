@@ -133,6 +133,33 @@ class TestGemini:
         usage = usage_from_gemini_response(self._response(thoughts=None))
         assert usage.completion_tokens == 1
 
+    def test_a_hostile_token_count_subclass_never_runs_its_operators(self):
+        """An int subclass reaching the mapper is summed from its base value."""
+
+        class _Exploding(int):
+            def __add__(self, other):
+                raise RuntimeError("hostile add")
+
+            def __radd__(self, other):
+                raise RuntimeError("hostile radd")
+
+            def __bool__(self):
+                raise RuntimeError("hostile bool")
+
+        response = self._response()
+        response.usage_metadata.candidates_token_count = _Exploding(1)
+        response.usage_metadata.thoughts_token_count = _Exploding(4)
+        assert usage_from_gemini_response(response).completion_tokens == 5
+
+    def test_a_token_count_subclass_lying_about_addition_is_not_believed(self):
+        class _Lying(int):
+            def __add__(self, other):
+                return "not a number"
+
+        response = self._response()
+        response.usage_metadata.candidates_token_count = _Lying(1)
+        assert usage_from_gemini_response(response).completion_tokens == 5
+
     def test_a_plain_string_finish_reason_is_read_as_it_is(self):
         response = self._response()
         response.candidates[0].finish_reason = "STOP"

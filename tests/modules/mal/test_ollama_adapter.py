@@ -855,3 +855,15 @@ class TestDefaultOptions:
             adapter = OllamaAdapter(model_name="llama3", options={"num_predict": 2})
         assert adapter.describe_config().adapter_kwargs["options"] == {"num_predict": 2}
         assert OllamaAdapter(model_name="llama3").options == {}
+
+
+def test_a_non_serializable_option_value_is_refused_before_the_post():
+    """The body travels as JSON, so a value the adapter cannot encode is typed."""
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, mocks = _make_adapter()
+    with pytest.raises(ConfigurationError, match="JSON-serializable"):
+        asyncio.run(
+            adapter.ainvoke([Message(role="user", content="hi")], stop={"a", "b"})
+        )
+    assert not mocks["client"].post.called

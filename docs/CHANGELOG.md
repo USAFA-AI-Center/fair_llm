@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Generation options are carried or refused, never silently dropped. Every
+  chat model declares the provider-neutral generation options it carries
+  under the `generation_options` key of `get_model_capabilities()`, and
+  `AbstractChatModel` refuses a name the bound model does not declare with a
+  `ConfigurationError` before any transport call, so an option a provider
+  has no field for is a typed wiring error rather than a raw error out of
+  the SDK, a provider `DegradedResponse` for a local mistake, or a value the
+  provider quietly ignores. `max_tokens` is declared by every shipped
+  adapter, the agent's length-retry policy depending on it; the rest vary
+  with the provider - Ollama carries the whole vocabulary, Gemini all but
+  the two penalties (the API answers 400 for those on the flash models),
+  OpenAI all but `top_k` (not a Chat Completions parameter), Anthropic
+  sampling, budget and `stop` under the API's own `stop_sequences`, and
+  HuggingFace sampling and budget. The load balancer fronts an arbitrary
+  OpenAI-compatible server, so the wirer declares what their backend takes
+  through its `generation_options` argument, defaulting to the portable set.
+  An option value the Ollama endpoint cannot receive as JSON is refused the
+  same typed way. The chat-model conformance suite's
+  `generation_option_handling` check proves each declaration on the wire: a
+  declared name reaches the recorded request payload, an undeclared name is
+  refused with a `FairlibError`, and a model that declares nothing fails.
+
 - A run's generation options travel with every model call, and a cut-off
   planner turn is reported as a truncation. `SimpleAgent.arun` takes
   `generation_options`, a mapping of provider-neutral generation options
@@ -25,12 +47,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before any model call, so the agent channel cannot carry a credential or
   a destination on any adapter. Every
   adapter accepts `max_tokens` as the output budget under that one name:
-  OpenAI and the load balancer natively, Anthropic and Gemini through
-  their existing aliases, Ollama as `num_predict` and HuggingFace as
-  `max_new_tokens`. Each layer is aliased before it is merged, so a
-  call's `max_tokens` outranks a construction-time provider name (a length
-  retry's raised budget is never discarded by a stale default) while an
-  explicit provider name in the same call still wins over its alias.
+  OpenAI, Anthropic and the load balancer natively, Gemini as
+  `max_output_tokens`, Ollama as `num_predict` and HuggingFace as
+  `max_new_tokens`. The output-budget contract is stated on the four
+  `AbstractChatModel` call methods and pinned by the shared chat-model
+  conformance suite: the `output_budget_accepted` check sends a budget
+  and fails a model that does not carry the value into its request, so
+  an adapter cannot pass the suite while dropping it. Each layer is
+  aliased before it is merged, so a call's `max_tokens` outranks a
+  construction-time provider name (a length retry's raised budget is never
+  discarded by a stale default) while an explicit provider name in the same
+  call still wins over its alias.
   `GeminiAdapter` also takes construction-time `options`, the same names a
   call may pass, checked at wiring time and overridden key by key by a
   call, and reports them in `describe_config`. A `PlannerParseError`

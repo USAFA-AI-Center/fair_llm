@@ -82,3 +82,45 @@ def test_a_mapping_whose_iteration_raises_is_refused_typed():
 
     with pytest.raises(ConfigurationError, match="could not be read"):
         checked_generation_options(_Hostile())
+
+
+def test_a_mapping_whose_items_are_not_pairs_is_refused_typed():
+    from collections.abc import Mapping
+
+    class _BadPairs(Mapping):
+        """A mapping whose items() yields entries that are not two-tuples."""
+
+        def __getitem__(self, key):
+            raise KeyError(key)
+
+        def __iter__(self):
+            return iter(())
+
+        def __len__(self):
+            return 1
+
+        def items(self):
+            return [("max_tokens", 1, "extra")]
+
+    with pytest.raises(ConfigurationError, match="could not be read"):
+        checked_generation_options(_BadPairs())
+
+
+def test_a_mapping_whose_items_are_not_iterable_is_refused_typed():
+    from collections.abc import Mapping
+
+    class _NonIterableEntries(Mapping):
+        def __getitem__(self, key):
+            raise KeyError(key)
+
+        def __iter__(self):
+            return iter(())
+
+        def __len__(self):
+            return 1
+
+        def items(self):
+            return [7]
+
+    with pytest.raises(ConfigurationError, match="could not be read"):
+        checked_generation_options(_NonIterableEntries())

@@ -564,7 +564,7 @@ def _paced(call):
 def _live_checks(adapter):
     """The one-shot, streaming, LENGTH, async, and vision paths against a real service.
 
-    The seventeen-call conformance suite is the demo's job: a free-tier
+    The twenty-six-call conformance suite is the demo's job: a free-tier
     key's daily allowance per model cannot carry it beside these calls.
     """
     from fairlib.core.event_bus import AgentEventBus

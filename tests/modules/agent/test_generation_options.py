@@ -13,7 +13,8 @@ import pytest
 import fairlib.core.config as config_mod
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.events import PlannerParseErrorEvent
-from fairlib.core.message import DoneReason, FinalAnswer, Usage
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.message import DoneReason, FinalAnswer, Message, Usage
 
 
 def _final(text="done"):
@@ -223,3 +224,186 @@ def test_a_non_int_budget_leaves_the_policy_inert(
     agent.events.subscribe(PlannerParseErrorEvent, events.append)
     asyncio.run(agent.arun("hi", generation_options={"max_tokens": "5"}))
     assert events[0].retry_max_tokens is None
+
+
+class _RecordingStreamLLM:
+    """A chat model that records the kwargs of its stream and one-shot calls."""
+
+    def __init__(self, native_stream=True):
+        self.native_stream = native_stream
+        self.astream_kwargs = None
+        self.ainvoke_kwargs = None
+
+    def bind_event_bus(self, bus):
+        return None
+
+    async def astream(self, messages, **kwargs):
+        self.astream_kwargs = kwargs
+        if not self.native_stream:
+            raise NotImplementedError("no native stream")
+        yield Message(role="assistant", content="hello")
+
+    async def ainvoke(self, messages, **kwargs):
+        self.ainvoke_kwargs = kwargs
+        return Message(role="assistant", content="hello")
+
+
+def test_generation_options_reach_the_stream():
+    from fairlib.core.events import StreamSource
+    from fairlib.core.streaming import consume_model_stream
+
+    llm = _RecordingStreamLLM()
+    asyncio.run(
+        consume_model_stream(
+            llm,
+            [Message(role="user", content="hi")],
+            events=None,
+            source=StreamSource.PLANNER,
+            generation_options={"max_tokens": 64, "seed": 7},
+        )
+    )
+    assert llm.astream_kwargs == {"max_tokens": 64, "seed": 7}
+
+
+def test_generation_options_reach_a_simulated_stream_replay():
+    """An adapter with no native stream replays through ainvoke with the options."""
+    from fairlib.core.events import StreamSource
+    from fairlib.core.streaming import consume_model_stream
+
+    llm = _RecordingStreamLLM(native_stream=False)
+    asyncio.run(
+        consume_model_stream(
+            llm,
+            [Message(role="user", content="hi")],
+            events=None,
+            source=StreamSource.PLANNER,
+            generation_options={"max_tokens": 64},
+        )
+    )
+    assert llm.ainvoke_kwargs == {"max_tokens": 64}
+
+
+def _rejects_once():
+    """A validator that rejects the first answer and approves the rewrite."""
+    from fairlib.core.events import Verdict
+
+    verdicts = iter([Verdict.reject("say it plainly"), Verdict.approve()])
+
+    async def _validate(_answer):
+        return next(verdicts)
+
+    return _validate
+
+
+def test_generation_options_reach_a_validator_rewrite(mock_components, build_agent):
+    """The rewrite bypasses the planner, so it carries the run's options itself."""
+    planner = mock_components["planner"]
+    planner.aplan = AsyncMock(return_value=_final("first"))
+    llm = mock_components["llm"]
+    llm.ainvoke = AsyncMock(return_value=Message(role="assistant", content="rewritten"))
+    agent = _agent(mock_components, build_agent)
+
+    asyncio.run(
+        agent.arun(
+            "hi",
+            validator=_rejects_once(),
+            max_retries=1,
+            generation_options={"max_tokens": 64, "seed": 7},
+        )
+    )
+
+    assert llm.ainvoke.await_args.kwargs == {"max_tokens": 64, "seed": 7}
+
+
+def test_generation_options_reach_a_streaming_validator_rewrite(
+    mock_components, build_agent
+):
+    planner = mock_components["planner"]
+    planner.aplan = AsyncMock(return_value=_final("first"))
+    llm = _RecordingStreamLLM()
+    mock_components["llm"] = llm
+    mock_components["memory"].aget_history = AsyncMock(return_value=[])
+    agent = build_agent(mock_components, stream=True)
+
+    asyncio.run(
+        agent.arun(
+            "hi",
+            validator=_rejects_once(),
+            max_retries=1,
+            generation_options={"max_tokens": 64},
+        )
+    )
+
+    assert llm.astream_kwargs == {"max_tokens": 64}
+
+
+class _LimitedModel(AbstractChatModel):
+    """A chat model that carries the budget only, refusing the rest typed."""
+
+    def get_model_capabilities(self):
+        return {"generation_options": frozenset({"max_tokens"})}
+
+    def describe_config(self):
+        return ModelDescription(
+            adapter=type(self).__name__,
+            model_name="limited",
+            provider="fake",
+            adapter_kwargs={},
+        )
+
+    def invoke(self, messages, **kwargs):
+        self._refuse_unsupported_generation_options(kwargs)
+        return Message(role="assistant", content="ok")
+
+    async def ainvoke(self, messages, **kwargs):
+        self._refuse_unsupported_generation_options(kwargs)
+        return Message(role="assistant", content="ok")
+
+    def stream(self, messages, **kwargs):
+        self._refuse_unsupported_generation_options(kwargs)
+        yield Message(role="assistant", content="ok")
+
+    async def astream(self, messages, **kwargs):
+        self._refuse_unsupported_generation_options(kwargs)
+        yield Message(role="assistant", content="ok")
+
+
+def test_an_option_the_bound_model_does_not_carry_fails_the_run_typed(
+    mock_components, build_agent
+):
+    """The refusal names the model and the option, so the wiring is fixable."""
+    planner = mock_components["planner"]
+    planner.aplan = AsyncMock(return_value=_final("first"))
+    mock_components["llm"] = _LimitedModel()
+    mock_components["memory"].aget_history = AsyncMock(return_value=[])
+    agent = build_agent(mock_components)
+
+    with pytest.raises(ConfigurationError, match="seed"):
+        asyncio.run(
+            agent.arun(
+                "hi",
+                validator=_rejects_once(),
+                max_retries=1,
+                generation_options={"seed": 7},
+            )
+        )
+
+
+def test_an_option_the_bound_model_carries_reaches_the_rewrite(
+    mock_components, build_agent
+):
+    planner = mock_components["planner"]
+    planner.aplan = AsyncMock(return_value=_final("first"))
+    mock_components["llm"] = _LimitedModel()
+    mock_components["memory"].aget_history = AsyncMock(return_value=[])
+    agent = build_agent(mock_components)
+
+    answer = asyncio.run(
+        agent.arun(
+            "hi",
+            validator=_rejects_once(),
+            max_retries=1,
+            generation_options={"max_tokens": 64},
+        )
+    )
+    assert answer == "ok"

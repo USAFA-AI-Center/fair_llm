@@ -11,6 +11,7 @@ from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.limits import exception_text, exception_type_name
@@ -220,7 +221,7 @@ class OllamaAdapter(AbstractChatModel):
                 ]
             dict_messages.append(entry)
 
-        return {
+        payload = {
             "model": self.model_name,
             "messages": dict_messages,
             "stream": stream,
@@ -229,6 +230,17 @@ class OllamaAdapter(AbstractChatModel):
             # num_predict in the same call still wins over its own alias.
             "options": {**_ollama_options(self.options), **_ollama_options(kwargs)},
         }
+        # The body goes to the endpoint as JSON, so a value this adapter
+        # cannot serialize is a wiring error the caller fixes, not a raw
+        # error out of the transport.
+        try:
+            json.dumps(payload["options"])
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError(
+                "generation options must be JSON-serializable for the Ollama "
+                f"endpoint: {exception_text(exc)}"
+            ) from exc
+        return payload
 
     async def _ainvoke_impl(
         self, messages: List[Message], client: Any, **kwargs: Any
@@ -268,6 +280,7 @@ class OllamaAdapter(AbstractChatModel):
                 a non-2xx response; the original exception is chained.
         """
         self._enforce_model_capability()
+        self._refuse_unsupported_generation_options(kwargs)
         return await self._ainvoke_impl(messages, self._live_client(), **kwargs)
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
@@ -282,6 +295,7 @@ class OllamaAdapter(AbstractChatModel):
         async path and is not consulted here.
         """
         self._enforce_model_capability()
+        self._refuse_unsupported_generation_options(kwargs)
 
         async def _bridged() -> Message:
             if not isinstance(self.client, httpx.AsyncClient):
@@ -358,6 +372,7 @@ class OllamaAdapter(AbstractChatModel):
                 a non-2xx response, rather than yielding an error chunk.
         """
         self._enforce_model_capability()
+        self._refuse_unsupported_generation_options(kwargs)
         async for msg in self._astream_impl(messages, self._live_client(), **kwargs):
             yield msg
 
@@ -373,6 +388,7 @@ class OllamaAdapter(AbstractChatModel):
         threads. As in astream, the final chunk carries the usage record.
         """
         self._enforce_model_capability()
+        self._refuse_unsupported_generation_options(kwargs)
         ephemeral = isinstance(self.client, httpx.AsyncClient)
         client = httpx.AsyncClient(timeout=self.timeout) if ephemeral else self.client
 
@@ -425,4 +441,5 @@ class OllamaAdapter(AbstractChatModel):
             "supports_streaming": True,
             "supports_async": True,
             "vision": self.vision,
+            "generation_options": frozenset(GENERATION_OPTION_NAMES),
         }

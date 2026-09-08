@@ -223,7 +223,11 @@ def usage_from_gemini_response(response: object) -> Optional[Usage]:
     thought_tokens = optional_int(_attr(usage, "thoughts_token_count"))
     completion: Optional[int] = None
     if candidate_tokens is not None or thought_tokens is not None:
-        completion = (candidate_tokens or 0) + (thought_tokens or 0)
+        # optional_int admits an int subclass, whose own operators must not
+        # run here; the sum is computed on the base ints.
+        candidates = 0 if candidate_tokens is None else int.__index__(candidate_tokens)
+        thoughts = 0 if thought_tokens is None else int.__index__(thought_tokens)
+        completion = candidates + thoughts
     return build_usage(
         prompt_tokens=_attr(usage, "prompt_token_count"),
         completion_tokens=completion,

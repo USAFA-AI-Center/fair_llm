@@ -312,21 +312,20 @@ class SimpleAgent(BaseAgent):
                 detected across validator retries, a ResponseRepeatEvent
                 is emitted on the agent's event bus. Ignored when validator
                 is None.
-
-        Raises:
-            InvalidAgentInputError: when user_input is a Message whose
-                role is not "user", or when validator is set and
-                max_retries < 0. max_retries is not validated when
-                validator is None.
             generation_options: Provider-neutral generation options for
                 every model call of this run (max_tokens, temperature,
                 top_p, stop, seed, ...), forwarded to the planner's model
                 call and to a validator rewrite; each adapter aliases the
                 names onto its own request. max_tokens is the output
                 budget the length-retry policy (limits.agent) may raise when
-                a planner turn is cut off on LENGTH.
+                a planner turn is cut off on LENGTH. A name outside that
+                vocabulary is refused before any model call.
 
         Raises:
+            InvalidAgentInputError: when user_input is a Message whose
+                role is not "user", or when validator is set and
+                max_retries < 0. max_retries is not validated when
+                validator is None.
             PlannerParseError: when the planner fails to produce a
                 parsable response on two consecutive attempts during
                 the first ReAct cycle. Not raised from validator
@@ -335,11 +334,14 @@ class SimpleAgent(BaseAgent):
                 quota, malformed response) on any attempt.
             MaxStepsExceeded: when the first ReAct cycle reaches
                 max_steps without the planner producing a FinalAnswer.
-            ConfigurationError: when the wired tool executor breaks the
-                batch contract - it returned a result list not aligned
-                1:1 with the turn's actions, or raised from
-                aexecute_batch (a tool's own failure never raises here;
-                it becomes a failure observation on the typed result).
+            ConfigurationError: when generation_options carries a name
+                outside the provider-neutral vocabulary, raised at the
+                run's entry before any model call; or when the wired tool
+                executor breaks the batch contract - it returned a result
+                list not aligned 1:1 with the turn's actions, or raised
+                from aexecute_batch (a tool's own failure never raises
+                here; it becomes a failure observation on the typed
+                result).
             ValidatorRejectedError: when every attempt under validator=
                 was rejected. Carries last_response, last_feedback,
                 attempt_count.

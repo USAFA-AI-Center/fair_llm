@@ -49,9 +49,11 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import (
+    Any,
     Awaitable,
     Callable,
     ContextManager,
+    Dict,
     List,
     Optional,
     Tuple,
@@ -70,6 +72,7 @@ from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import AdapterError, CapabilityDeniedError, FairlibError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.limits import (
     bounded,
@@ -103,11 +106,13 @@ def default_sample_messages() -> List[Message]:
 class ChatModelConformanceCase:
     """What the suite needs to know about one chat model.
 
-    The behavioral checks call the model up to seventeen times per report
-    (fifteen one-shot calls plus one sync and one async stream when the
+    The behavioral checks call the model up to twenty-six times per report
+    (twenty-four one-shot calls plus one sync and one async stream when the
     case supplies a recorded request, a failure mode, and a vision
     sample; the deny path of model_capability_gating is one of the
-    fifteen and never reaches the wire), so the sample must be safe to
+    twenty-four and never reaches the wire, and generation_option_handling
+    spends one call per name of the neutral vocabulary), so the sample
+    must be safe to
     repeat; a case pointed at a paid live endpoint spends real money per
     report. The suite's own tests pin the count.
 
@@ -560,6 +565,113 @@ async def _check_vision_handling(case: ChatModelConformanceCase) -> ConformanceF
     return _passed(check, "every sample image reaches the provider payload")
 
 
+# A distinctive value per option name, so a match in the recorded payload
+# is this check's own value and not an unrelated field.
+_OPTION_SENTINELS: Dict[str, Any] = {
+    "frequency_penalty": 0.4242,
+    "max_tokens": 4242,
+    "presence_penalty": 0.4242,
+    "seed": 424242,
+    "stop": ["fairlib-conformance-stop"],
+    "temperature": 0.4242,
+    "top_k": 4242,
+    "top_p": 0.9242,
+}
+
+
+def _sentinel_reaches(payload: str, sentinel: Any) -> bool:
+    """Whether the option's value shows in the payload, however it is rendered.
+
+    A provider payload renders a sequence its own way (a pydantic repr
+    breaks it across lines), so a sequence is looked for element by
+    element rather than as one literal.
+    """
+    if isinstance(sentinel, (list, tuple)):
+        return all(str(item) in payload for item in sentinel)
+    return str(sentinel) in payload or repr(sentinel) in payload
+
+
+async def _check_generation_option_handling(
+    case: ChatModelConformanceCase,
+) -> ConformanceFinding:
+    """Pin the generation-option contract: carried or refused, never dropped.
+
+    A model declares the provider-neutral generation options it carries
+    under the generation_options key of its capability dict. A declared
+    name must reach the request; an undeclared one must be refused on the
+    typed channel. Silently accepting a name the provider has no field
+    for is the failure this check exists to catch.
+    """
+    check = "generation_option_handling"
+
+    def _declared() -> Optional[object]:
+        return case.model.get_model_capabilities().get("generation_options")
+
+    declared = await _off_loop(case, _declared)
+    if declared is None:
+        return _failed(
+            check,
+            "the capability dict declares no generation_options; every chat "
+            "model states the provider-neutral options it carries",
+        )
+    try:
+        carried = {name for name in declared if exact_isinstance(name, str)}
+    except Exception as exc:
+        return _failed(check, f"reading the declaration raised {_failure_text(exc)}")
+
+    hook = case.recorded_request
+    for name in sorted(GENERATION_OPTION_NAMES):
+        sentinel = _OPTION_SENTINELS[name]
+        caught: Optional[BaseException] = None
+        try:
+            await _acall(
+                case,
+                lambda n=name, v=sentinel: case.model.ainvoke(case.messages, **{n: v}),
+            )
+        except BaseException as exc:  # noqa: BLE001 - classified below
+            caught = exc
+        if name in carried:
+            if caught is not None:
+                if exact_isinstance(caught, Exception):
+                    return _failed(
+                        check,
+                        f"{name} is declared but the call raised "
+                        f"{_failure_text(caught)}",
+                    )
+                raise caught
+            if hook is None:
+                continue
+            payload = await _off_loop(case, lambda: exact_str(repr(hook())))
+            if not _sentinel_reaches(payload, sentinel):
+                return _failed(
+                    check,
+                    f"{name} is declared but {sentinel!r} does not reach the "
+                    "request payload; a declared option is carried, aliased "
+                    "onto the provider's own name where it differs",
+                )
+            continue
+        if caught is None:
+            return _failed(
+                check,
+                f"{name} is not declared but the call accepted it; an option "
+                "the provider has no field for is refused, never dropped",
+            )
+        if exact_isinstance(caught, FairlibError):
+            continue
+        if exact_isinstance(caught, Exception):
+            return _failed(
+                check,
+                f"the refusal of {name} escaped as {_failure_text(caught)}; "
+                "the contract is a FairlibError subclass",
+            )
+        raise caught
+    return _passed(
+        check,
+        f"carries {', '.join(sorted(carried)) or 'none'}; "
+        "every other neutral option is refused typed",
+    )
+
+
 async def _check_sync_async_parity(
     case: ChatModelConformanceCase,
 ) -> ConformanceFinding:
@@ -814,6 +926,37 @@ async def _check_cooperates_with_loop(
     )
 
 
+async def _check_output_budget(case: ChatModelConformanceCase) -> ConformanceFinding:
+    """Pin the output-budget contract: max_tokens reaches the request.
+
+    max_tokens is the one provider-neutral name for the output budget.
+    An implementation aliases it onto whatever its own provider calls the
+    field, so the check looks for the value in the recorded payload rather
+    than for a name, and stays provider-agnostic. An implementation that
+    drops the budget silently breaks the agent's length-retry policy.
+    """
+    check = "output_budget_accepted"
+    hook = case.recorded_request
+    if hook is None:
+        return _skipped(check, "no recorded_request hook to observe the payload")
+    # An unusual value so a match in the payload is the budget and not
+    # some unrelated field that happens to carry a round number.
+    budget = 4242
+    try:
+        await _acall(case, lambda: case.model.ainvoke(case.messages, max_tokens=budget))
+    except Exception as exc:
+        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+    payload = await _off_loop(case, lambda: exact_str(repr(hook())))
+    if str(budget) not in payload:
+        return _failed(
+            check,
+            f"max_tokens={budget} did not reach the request; every "
+            "implementation honors the output budget under that one "
+            "name, aliasing it onto its own request",
+        )
+    return _passed(check, f"max_tokens={budget} reaches the request")
+
+
 async def _check_usage_reporting(case: ChatModelConformanceCase) -> ConformanceFinding:
     """Pin the usage contract: every one-shot reply carries the provider's Usage."""
     check = "usage_reporting"
@@ -946,6 +1089,8 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("stateless_calls", _check_stateless_calls),
     ("vision_image_handling", _check_vision_handling),
     ("usage_reporting", _check_usage_reporting),
+    ("output_budget_accepted", _check_output_budget),
+    ("generation_option_handling", _check_generation_option_handling),
     ("model_invocation_event", _check_model_invocation_event),
     ("sync_async_parity", _check_sync_async_parity),
     ("streaming_consistency", _check_streaming),

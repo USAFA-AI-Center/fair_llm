@@ -74,7 +74,7 @@ _OPTION_ALIASES: Dict[str, str] = {
 # is refused, because some of them (http_options, and whatever a later SDK
 # adds) change where or how the request travels rather than what the model
 # generates, and the destination is fixed by this class, not by a call.
-GENERATION_OPTIONS: frozenset = frozenset(
+GENERATION_OPTIONS: frozenset[str] = frozenset(
     {
         "candidate_count",
         "frequency_penalty",
@@ -395,6 +395,7 @@ class GeminiAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
+        self._refuse_unsupported_generation_options(kwargs)
         request = self._request(messages, kwargs)
         with self._invocation(messages) as call:
             try:
@@ -413,6 +414,7 @@ class GeminiAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
+        self._refuse_unsupported_generation_options(kwargs)
         request = self._request(messages, kwargs)
 
         async def _call() -> Message:
@@ -448,6 +450,7 @@ class GeminiAdapter(AbstractChatModel):
                 yielding an error chunk.
         """
         self._enforce_model_capability()
+        self._refuse_unsupported_generation_options(kwargs)
         request = self._request(messages, kwargs)
         try:
             for chunk in self.client.models.generate_content_stream(**request):
@@ -466,6 +469,7 @@ class GeminiAdapter(AbstractChatModel):
                 yielding an error chunk.
         """
         self._enforce_model_capability()
+        self._refuse_unsupported_generation_options(kwargs)
         request = self._request(messages, kwargs)
 
         async def _call() -> AsyncIterator[Message]:
@@ -494,4 +498,10 @@ class GeminiAdapter(AbstractChatModel):
             "supports_async": True,
             "vision": True,
             "max_context_window": 1048576,
+            # The API answers 400 "Penalty is not enabled for this model"
+            # for the two penalties, so they are refused before the call
+            # rather than reported as a provider failure.
+            "generation_options": frozenset(
+                {"max_tokens", "seed", "stop", "temperature", "top_k", "top_p"}
+            ),
         }

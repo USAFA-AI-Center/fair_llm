@@ -546,6 +546,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
+        self._refuse_unsupported_generation_options(kwargs)
 
         # Local inference has no transport to cancel, so the wall-clock bound
         # is transformers' cooperative max_time deadline.
@@ -635,6 +636,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             raise NotImplementedError("Streaming not enabled for this instance")
 
         self._enforce_model_capability()
+        self._refuse_unsupported_generation_options(kwargs)
 
         # Two cooperative deadlines bound this path: max_time stops generate
         # from inside its loop, and the streamer's queue timeout raises
@@ -688,6 +690,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             raise NotImplementedError("Streaming not enabled for this instance")
 
         self._enforce_model_capability()
+        self._refuse_unsupported_generation_options(kwargs)
 
         try:
             if TRANSFORMERS_V5:
@@ -738,10 +741,16 @@ class HuggingFaceAdapter(AbstractChatModel):
         return len(self.tokenizer.encode(text))
 
     def get_model_capabilities(self) -> Dict[str, Any]:
-        capabilities = {
+        capabilities: Dict[str, Any] = {
             "function_calling": False,
             "streaming": self.enable_streaming,
             "tool_calling": False,
+            # transformers has no stop, seed or penalty field on the
+            # generation config; the sampling names are honored when
+            # do_sample is on.
+            "generation_options": frozenset(
+                {"max_tokens", "temperature", "top_k", "top_p"}
+            ),
         }
         # Some tokenizers advertise a scaled context (such as YaRN) that is
         # not active by default; max_position_embeddings is the hard limit,

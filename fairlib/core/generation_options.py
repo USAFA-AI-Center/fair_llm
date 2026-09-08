@@ -21,7 +21,7 @@ from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 
 __all__ = ["GENERATION_OPTION_NAMES", "checked_generation_options"]
 
-GENERATION_OPTION_NAMES: frozenset = frozenset(
+GENERATION_OPTION_NAMES: frozenset[str] = frozenset(
     {
         "frequency_penalty",
         "max_tokens",
@@ -42,8 +42,8 @@ def checked_generation_options(
 
     Raises:
         ConfigurationError: When options is not a mapping, its iteration
-            raises, a key is not a str, or a name is outside
-            GENERATION_OPTION_NAMES.
+            raises or yields something that is not a name and a value, a
+            key is not a str, or a name is outside GENERATION_OPTION_NAMES.
     """
     if options is None:
         return {}
@@ -52,10 +52,11 @@ def checked_generation_options(
             "generation_options must be a mapping of option names to values; "
             f"got {type(options).__name__}."
         )
-    # The mapping is the caller's object: its own iteration may raise, and a
-    # raw exception must not cross this boundary.
+    # The mapping is the caller's object: its own iteration may raise and
+    # the entries it yields may not be pairs, and a raw exception must not
+    # cross this boundary, so the unpacking happens inside the guard too.
     try:
-        items = list(options.items())
+        items = [(key, value) for key, value in options.items()]
     except Exception as exc:  # noqa: BLE001 - the mapping is caller data
         raise ConfigurationError(
             f"generation_options could not be read: {exception_text(exc)}"
