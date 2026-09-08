@@ -1,5 +1,6 @@
 # tests/modules/memory/test_vector_faiss.py
 import importlib
+import json
 import os
 import pickle
 import sys
@@ -280,6 +281,22 @@ def test_load_refuses_pickle_only_mapping(tmp_path, monkeypatch):
 
     store2 = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
     assert store2.load() is False
+    assert store2.ntotal == 0
+
+
+def test_load_corrupt_mapping_leaves_empty_index(tmp_path, monkeypatch):
+    _install_fake_faiss()
+    _install_no_torch(monkeypatch)
+    _patch_document(monkeypatch)
+
+    emb = _DummyEmbedder()
+    store = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
+    store.add_documents([_Doc("alpha", {"i": 1})])
+    (tmp_path / "mapping.json").write_text("{not-json", encoding="utf-8")
+
+    store2 = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
+    with pytest.raises(json.JSONDecodeError):
+        store2.load()
     assert store2.ntotal == 0
 
 

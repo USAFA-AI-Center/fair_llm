@@ -99,7 +99,7 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
         for chunk_id in ordered:
             text = evidence_texts.get(chunk_id) or ""
             text_lower = text.lower()
-            overlap = sum(1 for term in claim_terms if term in text_lower)
+            overlap = sum(1 for term in claim_terms if _term_in_text(term, text_lower))
             if overlap < 2:
                 continue
             ev_neg = bool(NEGATION_RE.search(text_lower))
@@ -121,14 +121,7 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
                 support_status=ClaimSupportStatus.CONTRADICTED,
                 confidence=0.6,
             )
-        if len(matched) >= 2:
-            return ResearchClaim(
-                claim=claim,
-                evidence_ids=matched,
-                support_status=ClaimSupportStatus.SUPPORTED,
-                confidence=0.9,
-            )
-        if len(matched) == 1:
+        if matched:
             return ResearchClaim(
                 claim=claim,
                 evidence_ids=matched,
@@ -373,6 +366,10 @@ def render_verified_answer(
     return "\n".join(lines)
 
 
+def _term_in_text(term: str, text_lower: str) -> bool:
+    return bool(re.search(rf"\b{re.escape(term)}\b", text_lower))
+
+
 def _content_terms_overlap(claim_terms: list[str], text_lower: str) -> bool:
     content = [t for t in claim_terms if t not in {"that", "this", "with", "from"}]
-    return sum(1 for t in content if t in text_lower) >= 2
+    return sum(1 for t in content if _term_in_text(t, text_lower)) >= 2

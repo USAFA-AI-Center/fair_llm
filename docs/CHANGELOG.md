@@ -34,7 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   FAISS mappings load from JSON only (no pickle fallback). Hostile
   evidence `quality` values no longer crash `docs_to_evidence`. Citation
   URLs follow marker order. Search unexpected-error logs no longer attach
-  a traceback.
+  a traceback. Lexical claim overlap is word-bounded and never reports
+  terminal support. Fetch-error logs and metadata run through
+  `scrub_provider_text`.
 
 ### Added
 

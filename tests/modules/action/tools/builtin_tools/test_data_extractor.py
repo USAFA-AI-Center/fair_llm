@@ -122,6 +122,19 @@ def test_contentfetcher_size_limit(monkeypatch):
     assert "Content too large" in meta["error"]
 
 
+def test_contentfetcher_error_metadata_scrubs_query_secrets(monkeypatch, caplog):
+    cf = de_mod.ContentFetcher(tool_name="test_fetch")
+
+    def boom(*_a, **_k):
+        raise RuntimeError("GET https://example.com/x?api_key=SECRET99 failed")
+
+    monkeypatch.setattr(cf.session, "get", boom)
+    content, ctype, meta = cf.fetch("https://example.com/x?api_key=SECRET99")
+    assert content is None and ctype is None
+    assert "SECRET99" not in meta["error"]
+    assert "SECRET99" not in caplog.text
+
+
 def test_contentfetcher_http_error(monkeypatch):
     cf = de_mod.ContentFetcher(tool_name="test_fetch")
     resp = FakeResp(b"oops", status=500, raise_for_status_ok=False)

@@ -48,6 +48,29 @@ def test_lexical_assessor_detects_contradiction():
     assert result.support_status == ClaimSupportStatus.CONTRADICTED
 
 
+def test_lexical_assessor_does_not_treat_substring_as_support():
+    assessor = LexicalClaimAssessor()
+    result = assessor.assess(
+        "The form data must be complete",
+        {"e1": "This information is useful and formatted."},
+    )
+    assert result.support_status == ClaimSupportStatus.NO_EVIDENCE
+
+
+def test_lexical_assessor_overlap_is_not_terminal_support():
+    assessor = LexicalClaimAssessor()
+    result = assessor.assess(
+        "Hybrid retrieval improves hallucination resistance",
+        {
+            "e1": (
+                "Hybrid retrieval improves document retrieval performance "
+                "and hallucination resistance in controlled studies."
+            )
+        },
+    )
+    assert result.support_status == ClaimSupportStatus.PARTIALLY_SUPPORTED
+
+
 @pytest.mark.asyncio
 async def test_llm_assessor_aassess_hygienizes_evidence():
     """aassess frames evidence with escaper-covered delimiters."""

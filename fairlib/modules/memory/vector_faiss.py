@@ -154,12 +154,12 @@ class FaissVectorStore(AbstractVectorStore):
         if not (os.path.exists(self._index_path) and has_json_mapping):
             return False
 
+        with open(self._mapping_json_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+
         cpu_index = faiss.read_index(self._index_path)
         self.index = cpu_index
         self.index_dim = cpu_index.d
-
-        with open(self._mapping_json_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
 
         texts: List[str] = list(data.get("page_contents", []))
         metas: List[Dict[str, Any]] = list(data.get("metadatas", [{} for _ in texts]))

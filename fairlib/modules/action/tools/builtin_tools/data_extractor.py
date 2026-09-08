@@ -37,7 +37,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.limits import bounded, exception_text, limit
+from fairlib.core.limits import bounded, exception_text, limit, scrub_provider_text
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import DateContextMixin
 
@@ -254,8 +254,10 @@ class ContentFetcher:
         except ToolInvocationError:
             raise
         except Exception as e:
-            logger.error(f"Failed to fetch {url}: {str(e)}")
-            return None, None, {"error": str(e)}
+            safe_url = scrub_provider_text(url)
+            safe_err = scrub_provider_text(str(e))
+            logger.error("Failed to fetch %s: %s", safe_url, safe_err)
+            return None, None, {"error": safe_err}
 
 
 class GenericAPIConstructor:
