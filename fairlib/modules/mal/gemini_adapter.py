@@ -7,7 +7,17 @@ parts typed by their own bytes.
 """
 
 import os
-from typing import Any, AsyncIterator, Dict, Iterator, List, Optional, Tuple
+from typing import (
+    Any,
+    AsyncIterator,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+    Union,
+    cast,
+)
 
 try:
     from google import genai
@@ -20,7 +30,13 @@ except ImportError:
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
-from fairlib.core.limits import bounded, exception_text, optional_int
+from fairlib.core.limits import (
+    bounded,
+    exact_bytes,
+    exact_isinstance,
+    exception_text,
+    optional_int,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -52,11 +68,47 @@ _OPTION_ALIASES: Dict[str, str] = {
     "stop": "stop_sequences",
 }
 
+# The request options a call may set: sampling, budget, stop, seed, output
+# shape, thinking, and safety. Every other field of the SDK's request config
+# is refused, because some of them (http_options, and whatever a later SDK
+# adds) change where or how the request travels rather than what the model
+# generates, and the destination is fixed by this class, not by a call.
+GENERATION_OPTIONS: frozenset = frozenset(
+    {
+        "candidate_count",
+        "frequency_penalty",
+        "max_output_tokens",
+        "presence_penalty",
+        "response_json_schema",
+        "response_mime_type",
+        "response_schema",
+        "safety_settings",
+        "seed",
+        "stop_sequences",
+        "temperature",
+        "thinking_config",
+        "top_k",
+        "top_p",
+    }
+)
+
 _RAW_OUTPUT_CHARS = 2000
 
+# The real types an image entry may have; exact_isinstance verifies one of
+# them before the buffer is read.
+_ImageBytes = Union[bytes, bytearray, memoryview]
 
-def image_mime_type(data: bytes) -> Optional[str]:
-    """Return the MIME type the image bytes declare, or None when unknown."""
+
+def image_mime_type(data: object) -> Optional[str]:
+    """Return the MIME type the image bytes declare, or None when unknown.
+
+    The bytes are read through the base type, so a subclass with its own
+    reading hooks cannot misreport the format; a value that is not bytes at
+    all is unknown.
+    """
+    if not exact_isinstance(data, (bytes, bytearray, memoryview)):
+        return None
+    data = exact_bytes(cast(_ImageBytes, data))
     for signature, mime in _IMAGE_SIGNATURES:
         if data.startswith(signature):
             return mime
@@ -85,7 +137,7 @@ def _text_of(response: object) -> Optional[str]:
         text = response.text  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001 - the response is provider data
         return None
-    return text if isinstance(text, str) else None
+    return text if exact_isinstance(text, str) else None
 
 
 class GeminiAdapter(AbstractChatModel):
@@ -157,42 +209,66 @@ class GeminiAdapter(AbstractChatModel):
             adapter_kwargs={},
         )
 
-    def _image_part(self, image: bytes) -> Any:
+    def _image_part(self, image: object) -> Any:
         """Build the inline image part, refusing bytes of an unknown format.
 
+        The image is read through the base bytes type first, so a subclass
+        with its own reading hooks can neither raise out of the adapter nor
+        report one format while carrying another; the sniff and the request
+        both see the same materialized bytes.
+
         Raises:
-            ConfigurationError: When the image bytes are not a format the
-                API accepts; the image is refused on the typed channel
-                rather than sent under a guessed type or dropped.
+            ConfigurationError: When the image is not bytes at all, or its
+                bytes are not a format the API accepts; the image is
+                refused on the typed channel rather than sent under a
+                guessed type or dropped.
         """
-        mime = image_mime_type(image)
+        if not exact_isinstance(image, (bytes, bytearray, memoryview)):
+            raise ConfigurationError(
+                f"{type(self).__name__} received an image that is not bytes "
+                f"({type(image).__name__}); Message.images carries raw image bytes."
+            )
+        data = exact_bytes(cast(_ImageBytes, image))
+        mime = image_mime_type(data)
         if mime is None:
             raise ConfigurationError(
                 f"{type(self).__name__} received an image whose format could "
                 "not be identified from its bytes; send JPEG, PNG, WebP, GIF, "
                 "or HEIC/HEIF image data."
             )
-        return genai_types.Part.from_bytes(data=image, mime_type=mime)
+        return genai_types.Part.from_bytes(data=data, mime_type=mime)
 
     def _prepare_messages(
         self, messages: List[Message]
     ) -> Tuple[Optional[str], List[Any]]:
         """Split messages into the system instruction and the contents list.
 
-        System messages join the top-level system instruction. Assistant
-        turns take the model role. A tool observation is sent as user text
-        in its place in the conversation, since the API pairs a function
-        response only with a function call it issued itself.
+        System messages join the top-level system instruction, which the
+        API takes as text only, so a system message carrying images is
+        refused rather than sent without them. Assistant turns take the
+        model role. A tool observation is sent as user text in its place in
+        the conversation, since the API pairs a function response only with
+        a function call it issued itself.
 
         Returns:
             The system instruction (None when no system message) and the
             list of Content objects in conversation order.
+
+        Raises:
+            ConfigurationError: When a system message carries images, or an
+                image's format cannot be identified.
         """
         self._refuse_images_without_vision(messages)
         system_parts: List[str] = []
         contents: List[Any] = []
         for msg in messages:
             if msg.role == "system":
+                if msg.images:
+                    raise ConfigurationError(
+                        f"{type(self).__name__} cannot carry images on a system "
+                        "message: the API's system instruction is text only. "
+                        "Send the images on a user message."
+                    )
                 system_parts.append(msg.content or "")
                 continue
             role = "model" if msg.role == "assistant" else "user"
@@ -212,11 +288,22 @@ class GeminiAdapter(AbstractChatModel):
         """Build the request config from the call's generation options.
 
         Raises:
-            ConfigurationError: When an option is not one the API accepts.
+            ConfigurationError: When an option is outside GENERATION_OPTIONS
+                (a name the class does not let a call set, such as the
+                SDK's transport options) or its value is one the API
+                rejects.
         """
         options = {
             _OPTION_ALIASES.get(key, key): value for key, value in kwargs.items()
         }
+        refused = sorted(name for name in options if name not in GENERATION_OPTIONS)
+        if refused:
+            raise ConfigurationError(
+                f"{type(self).__name__} does not accept the option(s) "
+                f"{', '.join(refused)}; a call may set generation options only "
+                f"({', '.join(sorted(GENERATION_OPTIONS))}, plus the max_tokens "
+                "and stop aliases)."
+            )
         if system_instruction is not None:
             options["system_instruction"] = system_instruction
         try:

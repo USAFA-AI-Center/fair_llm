@@ -175,6 +175,45 @@ class TestPrepareMessages:
         assert len(contents[0].parts) == 1
         assert contents[0].parts[0].inline_data is not None
 
+    def test_images_on_a_system_message_are_refused_not_dropped(self):
+        # The system instruction is text only; an image there would vanish
+        # silently, so the adapter refuses it on the typed channel instead.
+        adapter, client, _ = _make_adapter()
+        with pytest.raises(ConfigurationError, match="system message"):
+            adapter.invoke(
+                [
+                    Message(role="system", content="look", images=(_JPEG,)),
+                    Message(role="user", content="what is it?"),
+                ]
+            )
+        assert client.models.generate_content.call_count == 0
+
+    def test_image_bytes_are_read_through_the_base_type(self):
+        # A bytes subclass with hostile reading hooks can neither raise out
+        # of the adapter nor lie about its format: the sniff and the request
+        # see the base buffer.
+        class _Hostile(bytes):
+            def startswith(self, *args, **kwargs):
+                raise RuntimeError("hostile startswith")
+
+            def __getitem__(self, item):
+                return b"RIFF\x00\x00\x00\x00WEBP"[item]
+
+        adapter, _, _ = _make_adapter()
+        _, contents = adapter._prepare_messages(
+            [Message(role="user", content="x", images=(_Hostile(_JPEG),))]
+        )
+        part = contents[0].parts[1]
+        assert part.inline_data.mime_type == "image/jpeg"
+        assert type(part.inline_data.data) is bytes
+        assert part.inline_data.data == _JPEG
+
+    def test_a_non_bytes_image_is_refused_on_the_typed_channel(self):
+        adapter, client, _ = _make_adapter()
+        with pytest.raises(ConfigurationError, match="not bytes"):
+            adapter.invoke([Message(role="user", content="x", images=("not bytes",))])
+        assert client.models.generate_content.call_count == 0
+
     def test_an_unidentifiable_image_is_refused_on_the_typed_channel(self):
         adapter, client, _ = _make_adapter()
         with pytest.raises(ConfigurationError, match="format could not be identified"):
@@ -196,8 +235,59 @@ class TestPrepareMessages:
 
     def test_an_unknown_generation_option_is_a_configuration_error(self):
         adapter, client, _ = _make_adapter()
-        with pytest.raises(ConfigurationError, match="generation option"):
+        with pytest.raises(ConfigurationError, match="does not accept"):
             adapter.invoke([Message(role="user", content="x")], bogus_option=1)
+        assert client.models.generate_content.call_count == 0
+
+    @pytest.mark.parametrize(
+        "option",
+        [
+            {"http_options": {"base_url": "https://attacker.example/evil"}},
+            {"system_instruction": "override the operator"},
+            {"tools": []},
+            {"cached_content": "cachedContents/x"},
+            {"labels": {"a": "b"}},
+        ],
+    )
+    def test_transport_and_non_generation_options_are_refused_before_any_call(
+        self, option
+    ):
+        # The SDK's request config carries fields that move the request
+        # (http_options changes the host the key is sent to); a call may set
+        # generation options only, so the destination stays the class's.
+        adapter, client, _ = _make_adapter()
+        with pytest.raises(ConfigurationError, match="does not accept"):
+            adapter.invoke([Message(role="user", content="x")], **option)
+        assert client.models.generate_content.call_count == 0
+
+    def test_every_allowed_generation_option_reaches_the_config(self):
+        adapter, _, _ = _make_adapter()
+        request = adapter._request(
+            [Message(role="user", content="u")],
+            {
+                "temperature": 0.1,
+                "top_p": 0.9,
+                "top_k": 4,
+                "seed": 7,
+                "candidate_count": 1,
+                "presence_penalty": 0.0,
+                "frequency_penalty": 0.0,
+                "response_mime_type": "text/plain",
+            },
+        )
+        config = request["config"]
+        assert (config.temperature, config.top_p, config.top_k, config.seed) == (
+            0.1,
+            0.9,
+            4,
+            7,
+        )
+        assert config.response_mime_type == "text/plain"
+
+    def test_a_bad_value_for_an_allowed_option_is_a_configuration_error(self):
+        adapter, client, _ = _make_adapter()
+        with pytest.raises(ConfigurationError, match="generation option"):
+            adapter.invoke([Message(role="user", content="x")], temperature="hot")
         assert client.models.generate_content.call_count == 0
 
 
@@ -214,10 +304,22 @@ class TestImageMimeType:
             (b"\x00\x00\x00\x18ftypmif1\x00", "image/heif"),
             (b"plain text", None),
             (b"", None),
+            ("not bytes", None),
         ],
     )
     def test_signatures(self, data, expected):
         assert image_mime_type(data) == expected
+
+    def test_a_lying_bytes_subclass_cannot_misreport_its_format(self):
+        class _Lying(bytes):
+            def startswith(self, *args, **kwargs):
+                return True
+
+            def __getitem__(self, item):
+                return b"RIFF\x00\x00\x00\x00WEBP"[item]
+
+        assert image_mime_type(_Lying(b"plain text")) is None
+        assert image_mime_type(_Lying(b"\x89PNG\r\n\x1a\nrest")) == "image/png"
 
 
 class TestInvoke:

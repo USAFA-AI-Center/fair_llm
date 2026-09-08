@@ -194,9 +194,10 @@ def usage_from_anthropic_response(response: object) -> Optional[Usage]:
 def _enum_name(value: object) -> object:
     """The plain string behind an SDK enum member, or the value itself.
 
-    A str-valued Enum member is a str subclass, which the drop-not-coerce
-    primitives refuse; its value attribute is the base str the vocabulary
-    is keyed by. A value with no such attribute is returned as it is.
+    A str-valued Enum member would ride into the Usage record as the member
+    object; its value attribute is the plain str the record carries and
+    the vocabulary is keyed by. A value with no such attribute is returned
+    as it is.
     """
     name = _attr(value, "value")
     return value if name is None else name

@@ -15,8 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming, and images carried as inline data parts typed from the image
   bytes themselves (JPEG, PNG, WebP, GIF, HEIC/HEIF; an image of an
   unidentifiable format is refused with a typed `ConfigurationError`
-  before any bytes move). System messages are hoisted into the request's
-  system instruction, assistant turns take the API's model role, and a
+  before any bytes move, as is an image on a system message, since the
+  API's system instruction is text only). System messages are hoisted
+  into the request's system instruction, assistant turns take the API's
+  model role, and a
   tool observation is sent as user text in its place in the conversation.
   The key comes from the constructor, `GEMINI_API_KEY`, or
   `GOOGLE_API_KEY` (a `gemini_api_key` slot joins `api_keys` in
@@ -31,7 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any text (a thinking model that spent a small budget on its thoughts,
   or a safety stop) is an empty reply whose usage carries the stop
   reason; only a response with no candidate at all is a
-  `MALFORMED_RESPONSE`. The adapter passes the shared
+  `MALFORMED_RESPONSE`. A call may set generation options only
+  (sampling, budget, stop, seed, output shape, thinking, safety); any
+  other field of the SDK's request config, `http_options` among them, is
+  refused with a `ConfigurationError` before any call, so a call cannot
+  move the request off the class's fixed destination. Image bytes are
+  read through the base bytes type, so a subclass with its own reading
+  hooks can neither raise out of the adapter nor misreport its format.
+  The adapter passes the shared
   chat-model conformance suite on a recorded fake transport, joins the
   per-adapter timeout, tool-role, event, and egress test matrices, and
   `demos/demo_gemini_adapter.py` exercises it against the live API.
