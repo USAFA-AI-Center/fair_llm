@@ -188,9 +188,7 @@ class FaissVectorStore(AbstractVectorStore):
 
         cpu_index = faiss.read_index(self._index_path)
         if int(cpu_index.ntotal) != len(texts):
-            raise ConfigurationError(
-                "FAISS index size does not match mapping.json"
-            )
+            raise ConfigurationError("FAISS index size does not match mapping.json")
         self.index = cpu_index
         self.index_dim = cpu_index.d
 
