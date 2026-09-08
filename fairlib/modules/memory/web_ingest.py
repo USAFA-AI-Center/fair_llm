@@ -15,9 +15,10 @@ from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.limits import bounded, scrub_provider_text
+from fairlib.core.limits import bounded, is_sensitive_query_key, scrub_provider_text
 from fairlib.core.log import get_logger
 from fairlib.core.types import Document
+from fairlib.modules.security.url_policy import validate_fetch_egress
 
 logger = get_logger(__name__)
 
@@ -30,16 +31,7 @@ _UTM_PARAMS = frozenset(
         "utm_content",
     }
 )
-# Align with scrub_provider_text query-key shapes (suffix key|token|secret|...);
-# drop rather than redact for stable dedup keys used as stored URLs.
-# Exact alternates alone miss compound names such as access_token / client_secret.
-_SENSITIVE_QUERY_KEY_RE = re.compile(
-    # Suffix key|token|secret|password|signature catches access_token, X-Amz-Signature, ...
-    # Exact awsaccesskeyid / x-amz-* cover AWS signed-URL variants that lack those suffixes.
-    # Exact jwt covers bare JWT query params (does not end in token/key/...).
-    r"(?i)^(?:[a-z0-9_-]{0,64}(?:key|token|secret|password|signature)|sig|jwt|"
-    r"auth[a-z_]{0,64}|awsaccesskeyid|x-amz-[a-z0-9-]{0,64})$"
-)
+# Sensitive query keys come from core.limits.is_sensitive_query_key.
 
 
 def canonicalize_url(url: str) -> str:
@@ -64,7 +56,7 @@ def canonicalize_url(url: str) -> str:
     filtered = [
         (key, value)
         for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-        if key.lower() not in _UTM_PARAMS and not _SENSITIVE_QUERY_KEY_RE.match(key)
+        if key.lower() not in _UTM_PARAMS and not is_sensitive_query_key(key)
     ]
     query = urlencode(filtered)
     path = parsed.path or ""
@@ -144,12 +136,7 @@ class WebRAGIngestor:
                 report.skipped_sources += 1
                 continue
             try:
-                # Same dual-manager egress contract as research acquisition.
-                from fairlib.modules.research.content_acquisition import (
-                    _validate_target_egress,
-                )
-
-                _validate_target_egress(url, tool_name="web_rag_ingest")
+                validate_fetch_egress(url, tool_name="web_rag_ingest")
             except ToolInvocationError as exc:
                 report.failures.append(bounded(scrub_provider_text(exc), 500))
                 report.skipped_sources += 1

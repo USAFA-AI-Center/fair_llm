@@ -23,7 +23,7 @@ def _no_live_dns_for_ingest(monkeypatch):
     from fairlib.modules.security.url_policy import validate_url_syntax
 
     monkeypatch.setattr(
-        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        "fairlib.modules.security.url_policy.validate_fetch_url",
         validate_url_syntax,
     )
 
@@ -99,6 +99,23 @@ def test_canonicalize_strips_aws_signed_query_secrets():
     assert canonical == "https://bucket.s3.amazonaws.com/o?keep=1"
 
 
+def test_canonicalize_keeps_ordinary_query_keys():
+    """Pagination and author keys are not credentials and must survive fetch URL cleanup."""
+    from fairlib.modules.research.content_acquisition import _url_for_fetch
+
+    assert (
+        canonicalize_url("https://example.org/search?author=smith&q=rag")
+        == "https://example.org/search?author=smith&q=rag"
+    )
+    assert "page_token=abc" in canonicalize_url(
+        "https://example.org/search?page_token=abc&q=rag"
+    )
+    assert "pwd=" not in canonicalize_url("https://zoom.us/j/123?pwd=SECRET&q=1")
+    assert "passwd=" not in canonicalize_url("https://example.com/p?passwd=S&q=1")
+    fetched = _url_for_fetch("https://example.org/search?author=smith&q=rag")
+    assert "author=smith" in fetched
+
+
 def test_canonicalize_strips_jwt_query_key():
     """Exact query key jwt must be dropped like other secret-bearing params.
 
@@ -130,6 +147,40 @@ def test_canonicalize_url_preserves_ipv6_brackets():
 
 def test_content_digest_stable():
     assert content_digest("hello  world") == content_digest("hello world")
+
+
+def test_ingest_does_not_import_research_layer(monkeypatch):
+    """Memory ingest must call security egress, not load research at call time."""
+    import sys
+
+    monkeypatch.setattr(
+        "fairlib.modules.security.url_policy.validate_fetch_url",
+        lambda url, tool_name=None: ("example.com", 443),
+    )
+    for name in list(sys.modules):
+        if name.startswith("fairlib.modules.research"):
+            del sys.modules[name]
+
+    class _Searcher:
+        def search_results(self, *a, **k):
+            return [
+                {
+                    "url": "https://example.com/p",
+                    "raw_content": "enough text to index as a page body here",
+                }
+            ]
+
+    class _Store:
+        def add_documents(self, docs):
+            return None
+
+    from fairlib.modules.memory.web_ingest import WebRAGIngestor
+
+    WebRAGIngestor(_Searcher(), _Store(), chunker=_CHUNKER)._ingest_sync(
+        "q", search_type="general"
+    )
+    loaded = [m for m in sys.modules if m.startswith("fairlib.modules.research")]
+    assert loaded == []
 
 
 def test_ingest_indexes_full_pages_with_metadata():

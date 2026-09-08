@@ -260,10 +260,9 @@ def test_indexed_sources_only_after_add_succeeds(monkeypatch):
                 }
             ]
 
-    # Ingest validates via content_acquisition._validate_target_egress
-    # (DNS + dual-manager egress), not a module-level web_ingest symbol.
+    # Ingest validates via url_policy.validate_fetch_egress.
     monkeypatch.setattr(
-        "fairlib.modules.research.content_acquisition._validate_target_egress",
+        "fairlib.modules.security.url_policy.validate_fetch_egress",
         lambda url, tool_name=None, security_manager=None: ("example.com", 443),
     )
     report = asyncio.run(
@@ -377,7 +376,7 @@ def test_firecrawl_wraps_request_errors(monkeypatch):
     from fairlib.modules.research.content_acquisition import FirecrawlContentProvider
 
     monkeypatch.setattr(
-        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        "fairlib.modules.security.url_policy.validate_fetch_url",
         lambda url, tool_name=None: ("example.com", 443),
     )
     provider = FirecrawlContentProvider("key")

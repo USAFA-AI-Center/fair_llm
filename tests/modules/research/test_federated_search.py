@@ -309,6 +309,19 @@ def test_scrub_provider_text_redacts_jwt_query_and_hf_tvly_tokens():
     assert "REDACTED" in scrubbed
 
 
+def test_scrub_provider_text_redacts_firecrawl_key_and_keeps_token_at_cut():
+    from fairlib.core.limits import is_sensitive_query_key, scrub_provider_text
+
+    fc = "fc-" + "ab" * 12
+    assert fc not in scrub_provider_text(f"token {fc} leaked")
+    prefix = "x" * 1990 + "sk-proj-" + "A" * 30
+    assert "sk-proj-AAAA" not in scrub_provider_text(prefix)
+    assert is_sensitive_query_key("pwd")
+    assert is_sensitive_query_key("X-Amz-Signature")
+    assert not is_sensitive_query_key("author")
+    assert not is_sensitive_query_key("page_token")
+
+
 def test_scrub_provider_text_large_body_is_fast():
     """A megabyte error body must scrub in well under a second."""
     import time
@@ -432,6 +445,37 @@ async def test_rrf_dedupes_canonical_urls_within_provider():
     assert dup.rrf_score == pytest.approx(1.0 / 61)
     assert dup.rrf_score != pytest.approx(1.0 / 61 + 1.0 / 62)
     assert list(dup.provider_ranks.values()) == [1]
+
+
+@pytest.mark.asyncio
+async def test_intra_batch_duplicate_keeps_richer_content():
+    """A later canonical duplicate must still donate raw_content and snippet."""
+    only = _StubProvider(
+        "Tavily",
+        [
+            {
+                "title": "short",
+                "url": "https://example.com/path",
+                "snippet": "short",
+                "raw_content": None,
+                "source_provider": "tavily",
+                "relevance_score": 1.0,
+            },
+            {
+                "title": "full",
+                "url": "https://example.com/path/",
+                "snippet": "a much longer snippet",
+                "raw_content": "FULL PAGE BODY",
+                "source_provider": "tavily",
+                "relevance_score": 0.5,
+            },
+        ],
+    )
+    results = await FederatedSearch([only], rrf_k=60).search("q")
+    hit = next(r for r in results if "example.com/path" in r.url)
+    assert hit.raw_content == "FULL PAGE BODY"
+    assert hit.snippet == "a much longer snippet"
+    assert list(hit.provider_ranks.values()) == [1]
 
 
 @pytest.mark.asyncio

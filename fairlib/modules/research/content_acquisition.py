@@ -12,17 +12,17 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import (
-    CapabilityDeniedError,
-    EgressPolicyDeniedError,
     NetworkEgressDeniedError,
     ToolInvocationError,
 )
 from fairlib.core.limits import bounded, scrub_provider_text
 from fairlib.core.log import get_logger
-from fairlib.core.security_context import current_security_manager
 from fairlib.core.text_hygiene import strip_invisible_text
 from fairlib.modules.memory.web_ingest import canonicalize_url
-from fairlib.modules.security.url_policy import validate_fetch_url, validate_url_syntax
+from fairlib.modules.security.url_policy import (
+    validate_fetch_egress,
+    validate_url_syntax,
+)
 
 logger = get_logger(__name__)
 
@@ -45,39 +45,7 @@ def _validate_inline_url(url: str, *, tool_name: str) -> tuple[str, int]:
     return validate_url_syntax(url, tool_name=tool_name)
 
 
-def _validate_target_egress(
-    url: str,
-    *,
-    tool_name: str,
-    security_manager=None,
-) -> tuple[str, int]:
-    host, port = validate_fetch_url(url, tool_name=tool_name)
-    # Both ambient and injected managers must allow when both are set;
-    # a context manager may only tighten, never override a restrictive inject.
-    managers = []
-    ctx = current_security_manager()
-    if ctx is not None:
-        managers.append(ctx)
-    if security_manager is not None and security_manager is not ctx:
-        managers.append(security_manager)
-    for security in managers:
-        try:
-            security.validate_network_egress(host, port)
-        except CapabilityDeniedError as exc:
-            raise NetworkEgressDeniedError(
-                str(exc),
-                host=host,
-                port=port,
-                tool_name=tool_name,
-            ) from exc
-        except EgressPolicyDeniedError as exc:
-            raise NetworkEgressDeniedError(
-                str(exc),
-                host=exc.host,
-                port=exc.port,
-                tool_name=tool_name,
-            ) from exc
-    return host, port
+_validate_target_egress = validate_fetch_egress
 
 
 class AcquiredDocument(BaseModel):
@@ -227,8 +195,8 @@ class FirecrawlContentProvider(ContentAcquisitionProvider):
             )
         try:
             payload = response.json()
-        except ValueError as exc:
-            # JSONDecodeError subclasses ValueError; keep typed for router failover.
+        except (ValueError, RecursionError) as exc:
+            # JSONDecodeError subclasses ValueError; RecursionError is not.
             raise ToolInvocationError(
                 "Firecrawl returned invalid JSON",
                 tool_name="firecrawl",

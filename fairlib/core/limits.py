@@ -30,6 +30,7 @@ __all__ = [
     "exact_str",
     "exception_text",
     "exception_type_name",
+    "is_sensitive_query_key",
     "limit",
     "limit_float",
     "optional_float",
@@ -263,13 +264,48 @@ def bounded(text: object, cap: Optional[int]) -> str:
     return text[:cap]
 
 
-# Secret-bearing substrings that must never appear in observations/events/logs.
-# Prefix quantifiers are finite so long letter runs stay linear-time.
-_KEY_QUERY_RE = re.compile(
-    # Keep in sync with web_ingest._SENSITIVE_QUERY_KEY_RE (suffix + AWS signed-URL keys + jwt).
-    r"(?i)([?&]?(?:[a-z0-9_-]{0,64}(?:key|token|secret|password|signature)|sig|jwt|"
-    r"auth[a-z_]{0,64}|awsaccesskeyid|x-amz-[a-z0-9-]{0,64})=)[^&\s]+"
+# Exact credential query keys (plus signed-URL prefixes). Not open suffix classes.
+_EXACT_SENSITIVE_QUERY_KEYS = frozenset(
+    {
+        "key",
+        "api_key",
+        "apikey",
+        "access_key",
+        "token",
+        "access_token",
+        "auth_token",
+        "secret",
+        "client_secret",
+        "password",
+        "passwd",
+        "pwd",
+        "passcode",
+        "credential",
+        "sig",
+        "signature",
+        "jwt",
+        "auth",
+        "authorization",
+        "awsaccesskeyid",
+    }
 )
+_SENSITIVE_QUERY_PREFIXES = ("x-amz-", "x-goog-")
+_KEY_ALTS = "|".join(
+    sorted((re.escape(k) for k in _EXACT_SENSITIVE_QUERY_KEYS), key=len, reverse=True)
+)
+_KEY_QUERY_RE = re.compile(
+    rf"(?i)([?&]?(?:{_KEY_ALTS}|x-amz-[a-z0-9-]{{0,64}}|x-goog-[a-z0-9-]{{0,64}})=)[^\s&]+"
+)
+
+
+def is_sensitive_query_key(name: str) -> bool:
+    """True when a query parameter name is a credential key, not author/page_token."""
+    key = name.lower()
+    return key in _EXACT_SENSITIVE_QUERY_KEYS or key.startswith(
+        _SENSITIVE_QUERY_PREFIXES
+    )
+
+
 _USERINFO_RE = re.compile(r"(?i)(://)[^/?#@\s]+@")
 # Dict-repr ('X-Goog-Api-Key': '...') and header-line (Name: value) forms only;
 # query ?key=... stays with _KEY_QUERY_RE so we do not re-touch it.
@@ -288,15 +324,20 @@ _OPENAI_API_KEY_RE = re.compile(r"sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}")
 # Hugging Face user access tokens and Tavily API keys as free text.
 _HF_TOKEN_RE = re.compile(r"hf_[A-Za-z0-9]{16,}")
 _TAVILY_API_KEY_RE = re.compile(r"tvly-[A-Za-z0-9_-]{16,}")
+_FIRECRAWL_KEY_RE = re.compile(r"fc-[a-f0-9]{16,}", re.IGNORECASE)
 _SCRUB_INPUT_CAP = 2000
+# ponytail: regex-time ceiling; raise if a provider dumps megabytes of text
+_SCRUB_SCAN_CAP = 100_000
 
 
 def scrub_provider_text(value: object) -> str:
     """Render provider or exception text with credential-like substrings redacted."""
     if isinstance(value, BaseException):
-        text = bounded(exception_text(value), _SCRUB_INPUT_CAP)
+        text = exception_text(value)
     else:
-        text = bounded(exact_str(value), _SCRUB_INPUT_CAP)
+        text = exact_str(value)
+    if len(text) > _SCRUB_SCAN_CAP:
+        text = text[:_SCRUB_SCAN_CAP]
     text = _KEY_QUERY_RE.sub(r"\1[REDACTED]", text)
     text = _USERINFO_RE.sub(r"\1[REDACTED]@", text)
     text = _HEADER_API_KEY_RE.sub(r"\1[REDACTED]", text)
@@ -306,4 +347,5 @@ def scrub_provider_text(value: object) -> str:
     text = _OPENAI_API_KEY_RE.sub("[REDACTED]", text)
     text = _HF_TOKEN_RE.sub("[REDACTED]", text)
     text = _TAVILY_API_KEY_RE.sub("[REDACTED]", text)
+    text = _FIRECRAWL_KEY_RE.sub("[REDACTED]", text)
     return bounded(text, _SCRUB_INPUT_CAP)

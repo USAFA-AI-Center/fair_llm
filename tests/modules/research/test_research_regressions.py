@@ -334,3 +334,30 @@ async def test_llm_plan_bad_list_types_fall_back_to_heuristic():
     assert plan.sub_questions == heuristic.sub_questions
     assert plan.required_evidence == heuristic.required_evidence
     assert plan.preferred_source_types == heuristic.preferred_source_types
+
+
+@pytest.mark.asyncio
+async def test_failed_retrieve_emits_provider_failure_event():
+    """A failed retrieve stop must emit the same provider-failure event as search."""
+    from fairlib.core.events import ResearchProviderFailureEvent
+    from fairlib.core.interfaces.action_verifier import VerificationContext
+    from fairlib.modules.research.gap_verifier import ResearchGapActionVerifier
+
+    ctx = ResearchContext()
+    bus = AgentEventBus()
+    captured: list[ResearchProviderFailureEvent] = []
+    bus.subscribe(ResearchProviderFailureEvent, captured.append)
+    verifier = ResearchGapActionVerifier(ctx, event_bus=bus)
+    await verifier.averify(
+        VerificationContext(
+            step=1,
+            tool_name="research_retrieve_evidence",
+            tool_input={},
+            observation="retrieve failed redis://user:SECRET@cache/0",
+            succeeded=False,
+        )
+    )
+    assert ctx.stop_reason == "PROVIDER_FAILURE"
+    assert len(captured) == 1
+    assert captured[0].tool_name == "research_retrieve_evidence"
+    assert "SECRET" not in captured[0].detail

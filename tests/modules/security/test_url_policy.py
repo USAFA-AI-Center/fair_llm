@@ -116,3 +116,14 @@ def test_validate_url_syntax_rejects_non_ascii_digit_host():
     # Prefer ASCII-only deny message path (bounded host, not raw BMP dump).
     assert "Blocked" in msg
     assert "non-ASCII" in msg
+
+
+def test_validate_url_syntax_rejects_del_and_line_separators():
+    """DEL and Unicode line separators in the path must fail closed."""
+    for url in (
+        "https://example.com/p\x7fath",
+        "https://example.com/p\u2028ath",
+    ):
+        with pytest.raises(ToolInvocationError) as ei:
+            validate_url_syntax(url)
+        assert ei.value.kind == ToolInvocationError.Kind.EGRESS_DENIED

@@ -608,7 +608,6 @@ class WebSearcherTool(AbstractTool):
                     search_type=search_type,
                     extract_content=extract_content,
                 )
-                provider_succeeded = True
                 # Empty or all-uncanonicalizable batches fall through to the next provider.
                 if batch:
                     try:
@@ -620,9 +619,12 @@ class WebSearcherTool(AbstractTool):
                             f"{provider.name}: {bounded(scrub_provider_text(e), 500)}"
                         )
                         continue
+                    provider_succeeded = True
                     if cleaned:
                         ranked = cleaned
                         break
+                else:
+                    provider_succeeded = True
             except Exception as e:
                 errors.append(
                     f"{provider.name}: {bounded(scrub_provider_text(e), 500)}"
@@ -684,7 +686,6 @@ class WebSearcherTool(AbstractTool):
                         search_type=search_type,
                         extract_content=extract_content,
                     )
-                    provider_succeeded = True
                     if batch:
                         try:
                             cleaned = _canonicalize_result_urls(
@@ -698,6 +699,7 @@ class WebSearcherTool(AbstractTool):
                             logger.warning("%s", error_msg)
                             errors.append(error_msg)
                             continue
+                        provider_succeeded = True
                         if cleaned:
                             ranked_results = cleaned
                             logger.info(
@@ -706,6 +708,8 @@ class WebSearcherTool(AbstractTool):
                                 provider.name,
                             )
                             break
+                    else:
+                        provider_succeeded = True
 
                 except Exception as e:
                     error_msg = (
@@ -744,7 +748,11 @@ class WebSearcherTool(AbstractTool):
         except ToolInvocationError:
             raise
         except Exception as e:
-            logger.error("Unexpected error in search: %s", str(e), exc_info=True)
+            logger.error(
+                "Unexpected error in search: %s",
+                scrub_provider_text(e),
+                exc_info=True,
+            )
             raise ToolInvocationError(
                 f"Search failed: {bounded(scrub_provider_text(e), 500)}",
                 tool_name="web_searcher",

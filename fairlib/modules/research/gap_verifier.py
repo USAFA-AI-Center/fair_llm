@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
-from fairlib.core.events import ResearchBudgetExhaustedEvent, ResearchGapDetectedEvent
+from fairlib.core.events import (
+    ResearchBudgetExhaustedEvent,
+    ResearchGapDetectedEvent,
+    ResearchProviderFailureEvent,
+)
 from fairlib.core.interfaces.action_verifier import (
     AbstractActionVerifier,
     VerificationContext,
     VerificationResult,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.limits import bounded, scrub_provider_text
 from fairlib.modules.research.context import ResearchContext
 from fairlib.modules.research.gap_analysis import ResearchGapAnalyzer
 
@@ -36,6 +41,15 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
             # Failed retrieve must not finalize under a continue marker.
             if self.context.stop_reason != "BUDGET_EXHAUSTED":
                 self.context.stop_reason = "PROVIDER_FAILURE"
+                if self._event_bus is not None:
+                    self._event_bus.emit(
+                        ResearchProviderFailureEvent(
+                            tool_name="research_retrieve_evidence",
+                            detail=bounded(
+                                scrub_provider_text(context.observation), 200
+                            ),
+                        )
+                    )
             self.context.phase = "finalize"
             return VerificationResult.approve()
         ctx = self.context

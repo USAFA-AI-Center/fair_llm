@@ -8,8 +8,14 @@ import socket
 import unicodedata
 from urllib.parse import unquote, urlparse
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import (
+    CapabilityDeniedError,
+    EgressPolicyDeniedError,
+    NetworkEgressDeniedError,
+    ToolInvocationError,
+)
 from fairlib.core.limits import bounded
+from fairlib.core.security_context import current_security_manager
 from fairlib.core.text_hygiene import strip_invisible_text
 
 _METADATA_HOSTS = frozenset(
@@ -33,8 +39,10 @@ def validate_url_syntax(url: str, *, tool_name: str = "web_fetch") -> tuple[str,
     Use for inline/provider content that will not trigger an outbound fetch.
     """
     url = strip_invisible_text(url)
-    # Reject raw ASCII whitespace/controls so acquire cannot embed newlines.
-    if any(ord(ch) < 32 for ch in url):
+    # Reject controls/line separators even when text_hygiene is off.
+    if any(
+        ch.isspace() or unicodedata.category(ch) in ("Cc", "Zl", "Zp") for ch in url
+    ):
         raise ToolInvocationError(
             "URL contains control or whitespace characters",
             tool_name=tool_name,
@@ -178,6 +186,42 @@ def validate_fetch_url(url: str, *, tool_name: str = "web_fetch") -> tuple[str, 
     """Validate URL and resolve DNS to reject private/reserved destinations."""
     host, port = validate_url_syntax(url, tool_name=tool_name)
     _reject_private_host(host, tool_name=tool_name)
+    return host, port
+
+
+def validate_fetch_egress(
+    url: str,
+    *,
+    tool_name: str,
+    security_manager=None,
+) -> tuple[str, int]:
+    """Syntax + DNS + dual-manager egress check for a fetch URL."""
+    host, port = validate_fetch_url(url, tool_name=tool_name)
+    # Both ambient and injected managers must allow when both are set;
+    # a context manager may only tighten, never override a restrictive inject.
+    managers = []
+    ctx = current_security_manager()
+    if ctx is not None:
+        managers.append(ctx)
+    if security_manager is not None and security_manager is not ctx:
+        managers.append(security_manager)
+    for security in managers:
+        try:
+            security.validate_network_egress(host, port)
+        except CapabilityDeniedError as exc:
+            raise NetworkEgressDeniedError(
+                str(exc),
+                host=host,
+                port=port,
+                tool_name=tool_name,
+            ) from exc
+        except EgressPolicyDeniedError as exc:
+            raise NetworkEgressDeniedError(
+                str(exc),
+                host=exc.host,
+                port=exc.port,
+                tool_name=tool_name,
+            ) from exc
     return host, port
 
 

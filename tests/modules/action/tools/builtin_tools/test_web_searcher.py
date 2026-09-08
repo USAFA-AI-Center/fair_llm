@@ -655,6 +655,25 @@ def test_search_results_raises_when_all_providers_fail(monkeypatch):
         tool.search_results("fail")
 
 
+def test_search_results_raises_when_rank_raises_on_lone_provider(monkeypatch):
+    """A batch that cannot be ranked is a provider failure, not empty success."""
+    tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})
+    monkeypatch.setattr(tool, "date_context_mix", _FakeDateContext(""))
+    monkeypatch.setattr(
+        tool,
+        "providers",
+        [
+            _FakeProvider(
+                results=[
+                    {"title": None, "url": "https://example.com/x", "snippet": "x"}
+                ]
+            )
+        ],
+    )
+    with pytest.raises(ToolInvocationError, match="All search providers failed"):
+        tool.search_results("fail")
+
+
 def test_search_results_empty_hit_list_is_not_failure(monkeypatch):
     """A successful provider returning [] is empty success, not total failure."""
     tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})

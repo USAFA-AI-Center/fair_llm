@@ -9,20 +9,13 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.search import SearchProvider
-from fairlib.core.limits import (
-    bounded,
-    exception_type_name,
-    scrub_provider_text,
-)
+from fairlib.core.limits import bounded, exception_type_name, scrub_provider_text
 from fairlib.core.log import get_logger
 from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion_scores
 from fairlib.modules.memory.web_ingest import canonicalize_url
 from fairlib.modules.research.source_scoring import score_source
 
 logger = get_logger(__name__)
-
-# Thin alias for callers that still import the private name from this module.
-_scrub_provider_text = scrub_provider_text
 
 
 class FederatedSearchResult(BaseModel):
@@ -128,7 +121,7 @@ class FederatedSearch:
                 logger.warning(
                     "Federated provider failed: %s: %s",
                     exception_type_name(batch),
-                    bounded(_scrub_provider_text(batch), 200),
+                    bounded(scrub_provider_text(batch), 200),
                 )
                 failures.append(batch)
                 continue
@@ -144,13 +137,13 @@ class FederatedSearch:
                 canonical = canonicalize_url(item.get("url") or "")
                 if not canonical:
                     continue
-                # Keep first/best rank only for RRF; skip intra-batch canonical dupes.
-                if canonical in seen_in_batch:
-                    continue
-                seen_in_batch.add(canonical)
-                ranked_urls.append(canonical)
                 score = float(item.get("relevance_score") or 0.0)
                 pname = (item.get("source_provider") or default_pname).lower()
+                # First rank only for RRF; still merge content from later dupes.
+                first_in_batch = canonical not in seen_in_batch
+                if first_in_batch:
+                    seen_in_batch.add(canonical)
+                    ranked_urls.append(canonical)
                 if canonical not in merged:
                     merged[canonical] = FederatedSearchResult(
                         title=item.get("title") or "",
@@ -171,7 +164,8 @@ class FederatedSearch:
                     if pname not in existing.providers:
                         existing.providers.append(pname)
                     existing.provider_scores[pname] = score
-                    existing.provider_ranks[pname] = rank
+                    if first_in_batch:
+                        existing.provider_ranks[pname] = rank
                     if not existing.raw_content and item.get("raw_content"):
                         existing.raw_content = item.get("raw_content")
                     if len(item.get("snippet") or "") > len(existing.snippet):
@@ -183,7 +177,7 @@ class FederatedSearch:
         # All selected providers raised - do not return empty success.
         if selected and len(failures) == len(selected):
             detail = "; ".join(
-                f"{exception_type_name(e)}: {bounded(_scrub_provider_text(e), 200)}"
+                f"{exception_type_name(e)}: {bounded(scrub_provider_text(e), 200)}"
                 for e in failures
             )
             raise ToolInvocationError(

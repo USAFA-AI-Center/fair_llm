@@ -44,7 +44,7 @@ async def test_router_prefers_inline_then_firecrawl(monkeypatch):
     from fairlib.modules.research.content_acquisition import AcquiredDocument
 
     monkeypatch.setattr(
-        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        "fairlib.modules.security.url_policy.validate_fetch_url",
         lambda url, tool_name=None: ("example.com", 443),
     )
     inline = InlineProviderContent()
@@ -143,7 +143,7 @@ def test_firecrawl_network_error_scrubs_api_key(monkeypatch):
     import requests
 
     monkeypatch.setattr(
-        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        "fairlib.modules.security.url_policy.validate_fetch_url",
         lambda url, tool_name=None: ("example.com", 443),
     )
     provider = FirecrawlContentProvider("key")
@@ -168,7 +168,7 @@ def test_egress_requires_both_managers_when_present(monkeypatch):
     from fairlib.modules.research.content_acquisition import _validate_target_egress
 
     monkeypatch.setattr(
-        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        "fairlib.modules.security.url_policy.validate_fetch_url",
         lambda url, tool_name=None: ("example.com", 443),
     )
 
@@ -232,7 +232,7 @@ async def test_crawl4ai_arun_hard_caps_depth_and_pages(monkeypatch):
             )
 
     monkeypatch.setattr(
-        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        "fairlib.modules.security.url_policy.validate_fetch_url",
         lambda url, tool_name=None: ("example.com", 443),
     )
     import types
@@ -278,7 +278,7 @@ async def test_crawl4ai_rejects_cross_domain_final_url(monkeypatch):
         return (host, 443)
 
     monkeypatch.setattr(
-        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        "fairlib.modules.security.url_policy.validate_fetch_url",
         _fake_fetch,
     )
     fake_mod = types.ModuleType("crawl4ai")
@@ -292,7 +292,7 @@ async def test_crawl4ai_rejects_cross_domain_final_url(monkeypatch):
 def test_firecrawl_invalid_json_is_tool_error(monkeypatch):
     """Malformed 200 bodies must be ToolInvocationError so the router can fail over."""
     monkeypatch.setattr(
-        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        "fairlib.modules.security.url_policy.validate_fetch_url",
         lambda url, tool_name=None: ("example.com", 443),
     )
     provider = FirecrawlContentProvider("key")
@@ -312,10 +312,33 @@ def test_firecrawl_invalid_json_is_tool_error(monkeypatch):
         provider._scrape_sync("https://example.com/x")
 
 
+def test_firecrawl_recursion_error_is_tool_error(monkeypatch):
+    """Deeply nested JSON must not escape the Firecrawl parse boundary."""
+    monkeypatch.setattr(
+        "fairlib.modules.security.url_policy.validate_fetch_url",
+        lambda url, tool_name=None: ("example.com", 443),
+    )
+    provider = FirecrawlContentProvider("key")
+
+    class _Session:
+        headers = {}
+
+        def post(self, *args, **kwargs):
+            return SimpleNamespace(
+                status_code=200,
+                content=b"[" * 16,
+                json=lambda: (_ for _ in ()).throw(RecursionError("too deep")),
+            )
+
+    provider._session = _Session()
+    with pytest.raises(ToolInvocationError, match="invalid JSON"):
+        provider._scrape_sync("https://example.com/x")
+
+
 def test_firecrawl_non_object_data_is_tool_error(monkeypatch):
     """Non-object JSON data must be ToolInvocationError so the router can fail over."""
     monkeypatch.setattr(
-        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        "fairlib.modules.security.url_policy.validate_fetch_url",
         lambda url, tool_name=None: ("example.com", 443),
     )
     provider = FirecrawlContentProvider("key")
@@ -337,7 +360,7 @@ def test_firecrawl_non_object_data_is_tool_error(monkeypatch):
 
 def test_firecrawl_non_string_markdown_is_tool_error(monkeypatch):
     monkeypatch.setattr(
-        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        "fairlib.modules.security.url_policy.validate_fetch_url",
         lambda url, tool_name=None: ("example.com", 443),
     )
     provider = FirecrawlContentProvider("key")
@@ -359,7 +382,7 @@ def test_firecrawl_non_string_markdown_is_tool_error(monkeypatch):
 
 def test_firecrawl_non_string_title_is_tool_error(monkeypatch):
     monkeypatch.setattr(
-        "fairlib.modules.research.content_acquisition.validate_fetch_url",
+        "fairlib.modules.security.url_policy.validate_fetch_url",
         lambda url, tool_name=None: ("example.com", 443),
     )
     provider = FirecrawlContentProvider("key")

@@ -39,7 +39,7 @@ async def verify_observation(
 ) -> Tuple[str, bool]:
     """Return (observation, verification_failed) for one tool outcome.
 
-    Verifiers see both successes and failures (``succeeded`` mirrors the
+    Verifiers see both successes and failures (succeeded mirrors the
     outcome). A rejection appends bounded feedback to the observation and
     emits ActionVerificationEvent either way; a verifier that raises emits
     the event before the error propagates.
