@@ -15,7 +15,12 @@ from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.limits import bounded, is_sensitive_query_key, scrub_provider_text
+from fairlib.core.limits import (
+    bounded,
+    is_sensitive_query_key,
+    redact_path_secrets,
+    scrub_provider_text,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.types import Document
 from fairlib.modules.security.url_policy import validate_fetch_egress
@@ -62,7 +67,7 @@ def canonicalize_url(url: str) -> str:
     path = parsed.path or ""
     if path != "/" and path.endswith("/"):
         path = path.rstrip("/")
-    path = scrub_provider_text(path)
+    path = redact_path_secrets(path)
     return urlunparse((parsed.scheme.lower(), netloc, path, "", query, ""))
 
 

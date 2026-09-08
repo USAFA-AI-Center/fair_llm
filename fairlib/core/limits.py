@@ -36,6 +36,7 @@ __all__ = [
     "optional_float",
     "optional_int",
     "optional_str",
+    "redact_path_secrets",
     "scrub_provider_text",
     "switch",
     "unlimited",
@@ -359,6 +360,11 @@ _AWS_ACCESS_KEY_RE = re.compile(r"AKIA[0-9A-Z]{16}")
 _SCRUB_INPUT_CAP = 2000
 # Cap scan length so a huge provider dump cannot dominate regex time.
 _SCRUB_SCAN_CAP = 100_000
+
+
+def redact_path_secrets(path: str) -> str:
+    """Redact /keys/<secret> path segments without bounding or rewriting the rest."""
+    return _PATH_KEY_RE.sub(r"\1[REDACTED]", path)
 
 
 def scrub_provider_text(value: object) -> str:

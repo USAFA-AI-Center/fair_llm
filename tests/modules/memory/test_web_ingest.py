@@ -206,6 +206,10 @@ def test_canonicalize_url_redacts_keys_path_segment():
     canonical = canonicalize_url("https://api.example.com/v1/keys/SEC_PATHKEY/models")
     assert "SEC_PATHKEY" not in canonical
     assert "/keys/[REDACTED]" in canonical
+    long_path = "/docs/" + ("a" * 3000)
+    long_canonical = canonicalize_url("https://example.com" + long_path)
+    assert "a" * 3000 in long_canonical
+    assert "..." not in long_canonical
 
 
 def test_canonicalize_url_preserves_ipv6_brackets():
