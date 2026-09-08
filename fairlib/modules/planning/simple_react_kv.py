@@ -120,6 +120,51 @@ def _locate_kv_fields(
     return text, after_thought, action_at, after_tool_name, tool_input_at
 
 
+SIMPLE_REACT_KV_LABELS: Tuple[str, ...] = (
+    "Thought:",
+    "Action:",
+    "tool_name:",
+    "tool_input:",
+)
+
+
+def missing_simple_react_kv_labels(response_text: str) -> Tuple[str, ...]:
+    """Return the wire-format labels a response omits, in contract order.
+
+    The labels are searched with the same rules the matcher applies
+    (Thought: and Action: begin a line, tool_name: follows Action: across
+    whitespace, tool_input: follows the tool name), each from where the
+    previous one ended, or from where it would have been, so a response
+    that drops one line reports exactly that line. A response with no
+    label at all reports all four; a complete response reports none.
+    """
+    if not isinstance(response_text, str):
+        return SIMPLE_REACT_KV_LABELS
+    missing = []
+    text = response_text
+    thought_at = _find_line_label(text, "Thought:")
+    cursor = 0
+    if thought_at < 0:
+        missing.append("Thought:")
+    else:
+        cursor = thought_at + len("Thought:")
+    action_at = _find_line_label(text, "Action:", cursor)
+    if action_at < 0:
+        missing.append("Action:")
+    else:
+        cursor = action_at + len("Action:")
+    tool_name_at = _find_label_after_ws(text, "tool_name:", cursor)
+    if tool_name_at < 0:
+        missing.append("tool_name:")
+    else:
+        cursor = tool_name_at + len("tool_name:")
+    if _find_tool_input_label(text, cursor) < 0 and (
+        tool_name_at >= 0 or _find_line_label(text, "tool_input:", cursor) < 0
+    ):
+        missing.append("tool_input:")
+    return tuple(missing)
+
+
 def match_simple_react_kv(
     response_text: str,
     *,

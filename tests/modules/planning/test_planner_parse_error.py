@@ -138,3 +138,69 @@ def test_sync_plan_inside_running_loop_raises_typed_error():
             planner.plan([], "q")
 
     asyncio.run(scenario())
+
+
+class TestParseErrorNamesTheMissingLine:
+    """A near-miss response is told which required line it omitted."""
+
+    def _planner(self):
+        return SimpleReActPlanner.__new__(SimpleReActPlanner)
+
+    def test_missing_tool_name_is_named(self):
+        raw = (
+            "Thought: The utterance does not invite action.\n"
+            "Action:\n"
+            'tool_input: {"uid": "u001", "judgments": {}}\n'
+        )
+        with pytest.raises(PlannerParseError) as ei:
+            self._planner()._parse_simplified_response(raw)
+        text = str(ei.value)
+        assert "omitted the 'tool_name:' line" in text
+        assert "present: 'Thought:', 'Action:', 'tool_input:'" in text
+        assert ei.value.raw_output == raw
+
+    def test_missing_thought_is_named(self):
+        raw = "Action:\ntool_name: final_answer\ntool_input: done\n"
+        with pytest.raises(PlannerParseError) as ei:
+            self._planner()._parse_simplified_response(raw)
+        assert "omitted the 'Thought:' line" in str(ei.value)
+
+    def test_two_missing_lines_are_both_named(self):
+        raw = "Thought: only thinking\ntool_input: x\n"
+        with pytest.raises(PlannerParseError) as ei:
+            self._planner()._parse_simplified_response(raw)
+        assert "omitted the 'Action:' and 'tool_name:' lines" in str(ei.value)
+
+    def test_prose_with_no_label_keeps_the_general_wording(self):
+        raw = "I think you should review the chain rule."
+        with pytest.raises(PlannerParseError) as ei:
+            self._planner()._parse_simplified_response(raw)
+        assert "omitted" not in str(ei.value)
+        assert "requires 'Thought:', 'Action:', 'tool_name:', and 'tool_input:'" in str(
+            ei.value
+        )
+
+
+def test_missing_labels_helper_reports_in_contract_order():
+    from fairlib.modules.planning.simple_react_kv import (
+        missing_simple_react_kv_labels,
+    )
+
+    assert (
+        missing_simple_react_kv_labels(
+            "Thought: t\nAction:\ntool_name: x\ntool_input: y"
+        )
+        == ()
+    )
+    assert missing_simple_react_kv_labels("Thought: t\nAction:\ntool_input: y") == (
+        "tool_name:",
+    )
+    assert missing_simple_react_kv_labels("no labels here") == (
+        "Thought:",
+        "Action:",
+        "tool_name:",
+        "tool_input:",
+    )
+    assert missing_simple_react_kv_labels("Thought: t\nAction:\ntool_name: x") == (
+        "tool_input:",
+    )
