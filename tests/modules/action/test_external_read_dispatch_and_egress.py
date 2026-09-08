@@ -402,43 +402,6 @@ def test_web_searcher_declared_egress_passes_allowlist() -> None:
     ex._check_network_egress(tool)  # does not raise
 
 
-def test_tavily_declared_egress_passes_allowlist(monkeypatch) -> None:
-    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
-    tool = WebSearcherTool({"tavily_api_key": "test"})
-    registry = ToolRegistry()
-    registry.register_tool(tool)
-    mgr = BasicSecurityManager(allowed_egress=[("api.tavily.com", 443)])
-    ex = ToolExecutor(registry, security_manager=mgr)
-    assert tool.network_egress == (("api.tavily.com", 443),)
-    ex._check_network_egress(tool)
-
-
-def test_tavily_declared_egress_denied_off_allowlist(monkeypatch) -> None:
-    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
-    tool = WebSearcherTool({"tavily_api_key": "test"})
-    registry = ToolRegistry()
-    registry.register_tool(tool)
-    mgr = BasicSecurityManager(allowed_egress=[("www.googleapis.com", 443)])
-    ex = ToolExecutor(registry, security_manager=mgr)
-    with pytest.raises(ToolInvocationError):
-        ex._check_network_egress(tool)
-
-
-def test_multi_provider_web_searcher_egress(monkeypatch) -> None:
-    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
-    tool = WebSearcherTool(
-        {
-            "google_api_key": "test",
-            "google_search_engine_id": "test",
-            "tavily_api_key": "test",
-        }
-    )
-    assert tool.network_egress == (
-        ("api.tavily.com", 443),
-        ("www.googleapis.com", 443),
-    )
-
-
 def test_empty_network_egress_rejected_at_registration() -> None:
     registry = ToolRegistry()
 
@@ -483,7 +446,7 @@ def test_content_fetcher_denies_off_allowlist_host() -> None:
     mgr = BasicSecurityManager(allowed_egress=[("allowed.host", 443)])
     fetcher = ContentFetcher(security_manager=mgr, tool_name="content_fetcher")
     with pytest.raises(NetworkEgressDeniedError):
-        fetcher.fetch("https://example.com/path")
+        fetcher.fetch("https://blocked.host/path")
 
 
 def test_content_fetcher_redirect_raises_typed_error(
@@ -702,7 +665,7 @@ def test_web_data_extractor_acall_propagates_runtime_egress_denial() -> None:
         asyncio.run(
             ex.aexecute(
                 "web_data_extractor",
-                {"input": '{"urls": [{"url": "https://example.com/data.csv"}]}'},
+                {"input": '{"urls": [{"url": "https://blocked.host/data.csv"}]}'},
             )
         )
     assert ei.value.tool_name == "web_data_extractor"

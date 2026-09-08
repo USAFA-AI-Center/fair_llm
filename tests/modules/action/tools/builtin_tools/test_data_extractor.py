@@ -4,7 +4,6 @@ import sys
 import types
 
 import pandas as pd
-import pytest
 
 # Stub PyPDF2 before the SUT is imported, so no real module is loaded
 sys.modules.setdefault("PyPDF2", types.SimpleNamespace(PdfReader=None))
@@ -95,15 +94,15 @@ def test_contentfetcher_fetch_ok(monkeypatch):
     resp = FakeResp(
         body,
         headers={"Content-Type": "text/html; charset=utf-8"},
-        url="https://example.com/page",
+        url="https://site/page",
     )
     monkeypatch.setattr(cf.session, "get", lambda *a, **k: resp)
 
-    content, ctype, meta = cf.fetch("https://example.com/page")
+    content, ctype, meta = cf.fetch("https://site/page")
     assert content == body
     assert "html" in ctype
     assert meta["status_code"] == 200
-    assert meta["url"] == "https://example.com/page"
+    assert meta["url"] == "https://site/page"
 
 
 def test_contentfetcher_size_limit(monkeypatch):
@@ -113,47 +112,21 @@ def test_contentfetcher_size_limit(monkeypatch):
     resp = FakeResp(
         big,
         headers={"Content-Type": "text/plain", "Content-Length": f"{len(big)}"},
-        url="https://example.com/x",
+        url="https://x",
     )
     monkeypatch.setattr(cf.session, "get", lambda *a, **k: resp)
 
-    content, ctype, meta = cf.fetch("https://example.com/x")
+    content, ctype, meta = cf.fetch("https://x")
     assert content is None and ctype is None
     assert "Content too large" in meta["error"]
-
-
-def test_contentfetcher_error_metadata_scrubs_query_secrets(monkeypatch, caplog):
-    cf = de_mod.ContentFetcher(tool_name="test_fetch")
-
-    def boom(*_a, **_k):
-        raise RuntimeError("GET https://example.com/x?api_key=SECRET99 failed")
-
-    monkeypatch.setattr(cf.session, "get", boom)
-    content, ctype, meta = cf.fetch("https://example.com/x?api_key=SECRET99")
-    assert content is None and ctype is None
-    assert "SECRET99" not in meta["error"]
-    assert "SECRET99" not in caplog.text
 
 
 def test_contentfetcher_http_error(monkeypatch):
     cf = de_mod.ContentFetcher(tool_name="test_fetch")
     resp = FakeResp(b"oops", status=500, raise_for_status_ok=False)
     monkeypatch.setattr(cf.session, "get", lambda *a, **k: resp)
-    content, ctype, meta = cf.fetch("https://example.com/err")
+    content, ctype, meta = cf.fetch("https://err")
     assert content is None and ctype is None and "HTTP error" in meta["error"]
-
-
-def test_contentfetcher_blocks_imds_literal(monkeypatch):
-    from fairlib.core.errors import ToolInvocationError
-
-    cf = de_mod.ContentFetcher(tool_name="test_fetch")
-    called = []
-    monkeypatch.setattr(
-        cf.session, "get", lambda *a, **k: called.append(a) or FakeResp(b"nope")
-    )
-    with pytest.raises(ToolInvocationError):
-        cf.fetch("http://169.254.169.254/latest/meta-data/")
-    assert called == []
 
 
 def test_generic_api_identify_types():

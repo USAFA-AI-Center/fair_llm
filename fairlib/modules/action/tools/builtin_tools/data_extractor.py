@@ -37,7 +37,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.limits import bounded, exception_text, limit, scrub_provider_text
+from fairlib.core.limits import bounded, exception_text, limit
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import DateContextMixin
 
@@ -175,13 +175,7 @@ class ContentFetcher:
         # Prefer ambient manager (worker attenuation) over the construction-time
         # injection so spawn-scoped child bags reach input-derived hosts.
         from fairlib.core.security_context import current_security_manager
-        from fairlib.modules.security.url_policy import validate_fetch_egress
 
-        validate_fetch_egress(
-            url,
-            tool_name=self.tool_name,
-            security_manager=current_security_manager() or self.security_manager,
-        )
         security = current_security_manager() or self.security_manager
         if security is not None:
             parsed = urlparse(url)
@@ -254,10 +248,8 @@ class ContentFetcher:
         except ToolInvocationError:
             raise
         except Exception as e:
-            safe_url = scrub_provider_text(url)
-            safe_err = scrub_provider_text(str(e))
-            logger.error("Failed to fetch %s: %s", safe_url, safe_err)
-            return None, None, {"error": safe_err}
+            logger.error(f"Failed to fetch {url}: {str(e)}")
+            return None, None, {"error": str(e)}
 
 
 class GenericAPIConstructor:

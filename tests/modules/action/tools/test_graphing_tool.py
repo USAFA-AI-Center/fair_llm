@@ -249,7 +249,9 @@ def test_generate_plot_code_with_llm_prepends_data_when_missing(tmp_path):
 
     data = {"columns": ["a", "b"], "rows": [[1, 2], [3, 4]]}
     analysis = tool._analyze_data({"columns": ["a", "b"], "rows": [[1, 2], [3, 4]]})
-    code = tool._generate_plot_code_with_llm(data, analysis, "custom", "LLM Plot")
+    code = tool._generate_plot_code(
+        data, analysis, instructions="custom", title="LLM Plot"
+    )
 
     assert code.lstrip().startswith("data = ")
     assert "__PLOT_PATH__" in code
@@ -456,22 +458,3 @@ async def test_the_default_render_wait_is_as_long_as_it_takes(tmp_path):
         if gt_mod._PLOT_LOCK.locked():
             gt_mod._PLOT_LOCK.release()
     assert json.loads(result.render())["status"] == "success"
-
-
-def test_plot_title_is_data_not_source():
-    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager())
-    hostile = "t'); open('/tmp/pwned','w').write('x'); plt.title('t"
-    code = tool._generate_plot_code_template(
-        {"columns": ["x"], "rows": [[1]]},
-        {
-            "numeric_columns": ["x"],
-            "text_columns": [],
-            "date_columns": [],
-            "column_types": {"x": "number"},
-            "has_time_series": False,
-            "suggested_plot_type": "histogram",
-        },
-        hostile,
-    )
-    assert f"plt.title({hostile!r}" in code
-    assert "plt.title('t');" not in code

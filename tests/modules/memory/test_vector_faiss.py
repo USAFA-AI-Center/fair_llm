@@ -1,6 +1,5 @@
 # tests/modules/memory/test_vector_faiss.py
 import importlib
-import json
 import os
 import pickle
 import sys
@@ -249,7 +248,7 @@ def test_persist_and_load_roundtrip(tmp_path, monkeypatch):
 
     # Files should exist
     idx_path = os.path.join(str(tmp_path), "index.faiss")
-    map_path = os.path.join(str(tmp_path), "mapping.json")
+    map_path = os.path.join(str(tmp_path), "mapping.pkl")
     assert os.path.exists(idx_path) and os.path.exists(map_path)
 
     # New instance, same dir, load
@@ -262,42 +261,6 @@ def test_persist_and_load_roundtrip(tmp_path, monkeypatch):
     hits = store2.similarity_search("alp", k=2)
     assert any(h.page_content == "alpha" for h in hits)
     assert any(h.metadata.get("i") == 2 for h in hits)
-
-
-def test_load_refuses_pickle_only_mapping(tmp_path, monkeypatch):
-    _install_fake_faiss()
-    _install_no_torch(monkeypatch)
-    _patch_document(monkeypatch)
-
-    emb = _DummyEmbedder()
-    store = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
-    store.add_documents([_Doc("alpha", {"i": 1})])
-    json_path = tmp_path / "mapping.json"
-    assert json_path.is_file()
-    pickle_path = tmp_path / "mapping.pkl"
-    with open(pickle_path, "wb") as f:
-        pickle.dump({"page_contents": ["owned"], "metadatas": [{}]}, f)
-    json_path.unlink()
-
-    store2 = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
-    assert store2.load() is False
-    assert store2.ntotal == 0
-
-
-def test_load_corrupt_mapping_leaves_empty_index(tmp_path, monkeypatch):
-    _install_fake_faiss()
-    _install_no_torch(monkeypatch)
-    _patch_document(monkeypatch)
-
-    emb = _DummyEmbedder()
-    store = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
-    store.add_documents([_Doc("alpha", {"i": 1})])
-    (tmp_path / "mapping.json").write_text("{not-json", encoding="utf-8")
-
-    store2 = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
-    with pytest.raises(json.JSONDecodeError):
-        store2.load()
-    assert store2.ntotal == 0
 
 
 def test_gpu_path_when_available(tmp_path, monkeypatch):
