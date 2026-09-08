@@ -4,7 +4,6 @@ import sys
 import types
 
 import pandas as pd
-import pytest
 
 # Stub PyPDF2 before the SUT is imported, so no real module is loaded
 sys.modules.setdefault("PyPDF2", types.SimpleNamespace(PdfReader=None))
