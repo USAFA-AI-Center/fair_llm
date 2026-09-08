@@ -282,7 +282,7 @@ class DeepResearchOrchestrator:
                 raise
         draft = await _synthesize_draft(query, context.evidence, self._llm)
         if not draft.raw_answer and not draft.claims and context.evidence:
-            if not context.stop_reason:
+            if context.stop_reason != "PROVIDER_FAILURE":
                 context.stop_reason = "SYNTHESIS_EMPTY"
         evidence_map = {e.chunk_id: e.text for e in context.evidence if e.chunk_id}
         evidence_urls = {

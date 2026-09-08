@@ -397,6 +397,8 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
                     raise ConfigurationError(
                         "Crawl4AI rejected follow_redirects=False"
                     ) from exc
+                except TimeoutError:
+                    continue
                 markdown = getattr(result, "markdown", None) or getattr(
                     result, "fit_markdown", ""
                 )

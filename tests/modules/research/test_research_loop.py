@@ -156,7 +156,7 @@ async def test_loop_sufficient_first_pass():
         max_iterations=1,
     )
     report = await orch.run("agentic RAG approaches")
-    assert report.stop_reason == "COMPLETED"
+    assert report.stop_reason == "SYNTHESIS_EMPTY"
     assert report.sources_acquired >= 1
     assert report.evidence_items >= 1
 

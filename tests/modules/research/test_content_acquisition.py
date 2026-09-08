@@ -250,6 +250,36 @@ async def test_crawl4ai_arun_hard_caps_depth_and_pages(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_crawl4ai_timeout_is_empty_not_raised(monkeypatch):
+    import sys
+    import types
+
+    from fairlib.core.errors import ToolInvocationError
+
+    provider = Crawl4AIContentProvider(timeout=0.01)
+
+    class _FakeCrawler:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def arun(self, url, **kwargs):
+            raise TimeoutError("slow crawl")
+
+    monkeypatch.setattr(
+        "fairlib.modules.security.url_policy.validate_fetch_url",
+        lambda url, tool_name=None: ("example.com", 443),
+    )
+    fake_mod = types.ModuleType("crawl4ai")
+    fake_mod.AsyncWebCrawler = _FakeCrawler
+    monkeypatch.setitem(sys.modules, "crawl4ai", fake_mod)
+    with pytest.raises(ToolInvocationError, match="empty content"):
+        await provider.fetch("https://example.com/seed")
+
+
+@pytest.mark.asyncio
 async def test_crawl4ai_skips_when_redirect_flag_unsupported(monkeypatch):
     import sys
     import types
