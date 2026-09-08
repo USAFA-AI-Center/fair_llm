@@ -18,7 +18,10 @@ conformance suite on the live wire so the adapter's contract reads as a
 tested one rather than a claim.
 
 Set GEMINI_API_KEY (or GOOGLE_API_KEY) to your key. FAIR_LLM_DEMO_GEMINI
-picks the model; it defaults to gemini-2.5-flash.
+picks the model; it defaults to gemini-3.6-flash. The conformance section
+makes seventeen calls in about a minute, which a free-tier key (five
+requests per minute, twenty per day, per model) cannot carry; run the
+demo with a key on a paid tier.
 """
 
 import io
@@ -35,7 +38,7 @@ from fairlib import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_GEMINI", "gemini-2.5-flash")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")
 
 
 def sample_jpeg() -> bytes:
@@ -81,7 +84,9 @@ def main() -> None:
 
     print("\n=== 2. The same question under a budget of 8 output tokens ===")
     short = llm.invoke(question, temperature=0.2, max_tokens=8)
-    print(short.content)
+    print(
+        f"content: {short.content!r} (a thinking model may spend the whole budget on thoughts)"
+    )
     show_usage("budgeted", short)
 
     print("\n=== 3. Streaming ===")

@@ -46,12 +46,6 @@ def declared_egress_for_llm(
     if isinstance(llm, AnthropicAdapter):
         return (("api.anthropic.com", 443),)
     if isinstance(llm, GeminiAdapter):
-        # A gateway deployment fronts the API on its own host; the public
-        # endpoint is the default.
-        base_url = getattr(llm, "base_url", None)
-        if isinstance(base_url, str) and base_url:
-            target = _host_port_from_url(base_url)
-            return (target,) if target is not None else None
         return (DEFAULT_GEMINI_HOST,)
     if isinstance(llm, OllamaAdapter):
         api_url = getattr(llm, "api_url", None)

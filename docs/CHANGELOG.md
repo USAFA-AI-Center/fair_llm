@@ -21,14 +21,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The key comes from the constructor, `GEMINI_API_KEY`, or
   `GOOGLE_API_KEY` (a `gemini_api_key` slot joins `api_keys` in
   `settings.yml`); `timeout` reaches the SDK's own request deadline and
-  the shared circuit breaker; `base_url` points the same class at a
-  gateway that fronts the API, and the declared network egress follows it
-  (the public endpoint by default) so host grants gate it like every other
-  remote adapter. Usage maps through the shared vocabulary in
+  the shared circuit breaker; the declared network egress is the public
+  endpoint, so host grants gate it like every other remote adapter. Usage
+  maps through the shared vocabulary in
   `modules/mal/usage_mapping.py`: `MAX_TOKENS` is `DoneReason.LENGTH`,
   the safety family is `CONTENT_FILTER`, the raw finish reason rides
   along, and thinking tokens count as completion tokens. Every one-shot
-  call emits one `ModelInvocationEvent`. The adapter passes the shared
+  call emits one `ModelInvocationEvent`. A candidate that stopped before
+  any text (a thinking model that spent a small budget on its thoughts,
+  or a safety stop) is an empty reply whose usage carries the stop
+  reason; only a response with no candidate at all is a
+  `MALFORMED_RESPONSE`. The adapter passes the shared
   chat-model conformance suite on a recorded fake transport, joins the
   per-adapter timeout, tool-role, event, and egress test matrices, and
   `demos/demo_gemini_adapter.py` exercises it against the live API.

@@ -34,10 +34,3 @@ def test_gemini_declares_the_public_endpoint_by_default() -> None:
     assert declared_egress_for_llm(_gemini_adapter()) == (
         ("generativelanguage.googleapis.com", 443),
     )
-
-
-def test_gemini_declares_the_gateway_host_when_base_url_is_set() -> None:
-    from fairlib.modules.mal.egress_targets import declared_egress_for_llm
-
-    adapter = _gemini_adapter(base_url="https://gateway.example.mil:8443/genai")
-    assert declared_egress_for_llm(adapter) == (("gateway.example.mil", 8443),)

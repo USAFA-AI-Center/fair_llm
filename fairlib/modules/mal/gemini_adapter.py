@@ -1,12 +1,9 @@
 """Google Gemini adapter implementing AbstractChatModel.
 
-Reaches the Gemini API through the google-genai SDK. The public endpoint
-is the default; a deployment that fronts the same API on another host
-(a sanctioned enterprise gateway, for example) sets base_url, so the
-provider stays behind this one class and no caller learns which host
-answers. System messages are hoisted into the request's
-system_instruction, assistant turns take the model role the API uses,
-and images ride as inline data parts typed by their own bytes.
+Reaches the public Gemini API through the google-genai SDK. System
+messages are hoisted into the request's system_instruction, assistant
+turns take the model role the API uses, and images ride as inline data
+parts typed by their own bytes.
 """
 
 import os
@@ -31,7 +28,7 @@ from fairlib.modules.mal.usage_mapping import usage_from_gemini_response
 
 logger = get_logger(__name__)
 
-# The public Gemini API host; base_url replaces it for a gateway deployment.
+# The public Gemini API host the adapter declares as its network egress.
 DEFAULT_GEMINI_HOST: Tuple[str, int] = ("generativelanguage.googleapis.com", 443)
 
 # Environment variables consulted, in order, when no api_key is passed.
@@ -102,9 +99,8 @@ class GeminiAdapter(AbstractChatModel):
     def __init__(
         self,
         api_key: Optional[str] = None,
-        model_name: str = "gemini-2.5-flash",
+        model_name: str = "gemini-3.6-flash",
         timeout: Optional[float] = None,
-        base_url: Optional[str] = None,
     ):
         """
         Args:
@@ -113,8 +109,6 @@ class GeminiAdapter(AbstractChatModel):
             model_name: Gemini model to call.
             timeout: Wall-clock deadline in seconds per call; None means
                 no deadline.
-            base_url: Host that fronts the Gemini API when it is not the
-                public endpoint; the declared network egress follows it.
 
         Raises:
             ImportError: If google-genai is not installed.
@@ -145,28 +139,22 @@ class GeminiAdapter(AbstractChatModel):
 
         self._resilience = Resilience(provider="gemini", timeout=timeout)
         self.timeout = self._resilience.timeout
-        self.base_url = base_url
         self.model_name = model_name
         http_options: Dict[str, Any] = {}
         if self.timeout is not None:
             # The SDK measures its request timeout in milliseconds.
             http_options["timeout"] = int(self.timeout * 1000)
-        if base_url:
-            http_options["base_url"] = base_url
         self.client = genai.Client(
             api_key=resolved_api_key,
             http_options=genai_types.HttpOptions(**http_options),
         )
 
     def describe_config(self) -> ModelDescription:
-        adapter_kwargs: Dict[str, Any] = {}
-        if self.base_url:
-            adapter_kwargs["base_url"] = self.base_url
         return ModelDescription(
             adapter=type(self).__name__,
             model_name=self.model_name,
             provider="gemini",
-            adapter_kwargs=adapter_kwargs,
+            adapter_kwargs={},
         )
 
     def _image_part(self, image: bytes) -> Any:
@@ -253,23 +241,29 @@ class GeminiAdapter(AbstractChatModel):
     def _reply(self, response: Any) -> Message:
         """Turn the SDK response into the assistant Message.
 
+        A candidate that stopped before producing any text (a thinking
+        model that spent a small output budget on its thoughts, or a
+        safety stop) is a reply with empty content whose usage carries the
+        stop reason; the caller branches on done_reason, which is the
+        point of the usage contract.
+
         Raises:
-            DegradedResponse: When the response carries no text candidate
-                (a blocked prompt or a candidate stopped before any text).
+            DegradedResponse: When the response carries no candidate with
+                a stop reason at all (a blocked prompt, or a body the SDK
+                could not shape).
         """
         text = _text_of(response)
+        usage = usage_from_gemini_response(response)
         if text is None:
-            raise DegradedResponse.for_kind(
-                DegradedResponse.Kind.MALFORMED_RESPONSE,
-                "Gemini returned a response with no text candidate.",
-                provider="gemini",
-                raw_output=bounded(repr(response), _RAW_OUTPUT_CHARS),
-            )
-        return Message(
-            role="assistant",
-            content=text,
-            usage=usage_from_gemini_response(response),
-        )
+            if usage is None or usage.done_reason is None:
+                raise DegradedResponse.for_kind(
+                    DegradedResponse.Kind.MALFORMED_RESPONSE,
+                    "Gemini returned a response with no candidate.",
+                    provider="gemini",
+                    raw_output=bounded(repr(response), _RAW_OUTPUT_CHARS),
+                )
+            text = ""
+        return Message(role="assistant", content=text, usage=usage)
 
     def _degraded(self, exc: Exception) -> DegradedResponse:
         return DegradedResponse.classify(
