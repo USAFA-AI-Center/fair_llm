@@ -6,7 +6,7 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
-from fairlib.modules.research.claim_support import _term_in_text
+from fairlib.modules.research.claim_support import term_in_text
 
 
 class EvidenceGrade(str, Enum):
@@ -37,7 +37,7 @@ class EvidenceGrader:
             terms = [t for t in question.lower().split() if len(t) > 3]
             if not terms:
                 continue
-            overlap = sum(1 for term in terms if _term_in_text(term, text))
+            overlap = sum(1 for term in terms if term_in_text(term, text))
             if overlap >= max(1, len(terms) // 3):
                 hits += 1
         if hits >= 2:

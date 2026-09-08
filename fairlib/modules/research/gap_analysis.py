@@ -5,7 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from fairlib.modules.memory.sparse_encoder import tokenize
-from fairlib.modules.research.claim_support import NEGATION_RE, _term_in_text
+from fairlib.modules.research.claim_support import NEGATION_RE, term_in_text
 from fairlib.modules.research.evidence_grader import EvidenceGrade, EvidenceItem
 from fairlib.modules.research.query_planner import ResearchPlan
 
@@ -115,7 +115,7 @@ class ResearchGapAnalyzer:
         terms = q_terms or [t for t in tokenize(question) if len(t) > 2]
         if not terms:
             return "unknown"
-        overlap = sum(1 for term in terms if _term_in_text(term, text))
+        overlap = sum(1 for term in terms if term_in_text(term, text))
         if overlap == 0:
             return "unknown"
         q_neg = bool(NEGATION_RE.search(question.lower()))

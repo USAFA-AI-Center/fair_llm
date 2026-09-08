@@ -281,7 +281,13 @@ class DeepResearchOrchestrator:
             ):
                 raise
         draft = await _synthesize_draft(query, context.evidence, self._llm)
+        if not draft.raw_answer and not draft.claims and context.evidence:
+            if not context.stop_reason:
+                context.stop_reason = "SYNTHESIS_EMPTY"
         evidence_map = {e.chunk_id: e.text for e in context.evidence if e.chunk_id}
+        evidence_urls = {
+            e.chunk_id: e.source_url for e in context.evidence if e.chunk_id
+        }
         if self._claim_assessor is not None:
             assessor = self._claim_assessor
         else:
@@ -294,6 +300,7 @@ class DeepResearchOrchestrator:
                 evidence_map,
                 assessor=assessor,
                 preferred_ids=draft_claim.evidence_ids,
+                evidence_urls=evidence_urls,
             )
             claims.append(claim)
             if bus is not None:
@@ -308,7 +315,12 @@ class DeepResearchOrchestrator:
                 )
         if not claims and draft.raw_answer:
             claims = [
-                await aassess_claim_support(sentence, evidence_map, assessor=assessor)
+                await aassess_claim_support(
+                    sentence,
+                    evidence_map,
+                    assessor=assessor,
+                    evidence_urls=evidence_urls,
+                )
                 for sentence in extract_claims_from_text(draft.raw_answer)
             ]
         # Never emit [S#] for IDs absent from evidence (empty docs + skip).
@@ -332,16 +344,6 @@ class DeepResearchOrchestrator:
         if docs:
             grounded = GroundedContextBuilder().build(docs)
             citation_report = CitationVerifier().verify(answer, grounded)
-        used_urls: set[str] = set()
-        for claim in claims:
-            if claim.support_status in (
-                ClaimSupportStatus.SUPPORTED,
-                ClaimSupportStatus.PARTIALLY_SUPPORTED,
-            ):
-                for eid in claim.evidence_ids:
-                    item = by_chunk.get(eid)
-                    if item and item.source_url:
-                        used_urls.add(item.source_url)
         citations: list[str] = []
         seen_cite: set[str] = set()
         for eid in marker_map:
@@ -349,10 +351,6 @@ class DeepResearchOrchestrator:
             if item and item.source_url and item.source_url not in seen_cite:
                 seen_cite.add(item.source_url)
                 citations.append(item.source_url)
-        for url in used_urls:
-            if url not in seen_cite:
-                seen_cite.add(url)
-                citations.append(url)
         context.answer = answer
         context.citations = citations
         supported = [
@@ -382,7 +380,7 @@ class DeepResearchOrchestrator:
             search_queries_run=context.search_queries_run,
             sources_discovered=len(context.discovered_sources),
             sources_acquired=len(context.acquired_sources),
-            sources_used=len(used_urls) if used_urls else 0,
+            sources_used=len(citations),
             evidence_items=len(context.evidence),
             supported_claims=len(supported),
             partially_supported_claims=len(partial),

@@ -254,7 +254,7 @@ async def test_crawl4ai_skips_when_redirect_flag_unsupported(monkeypatch):
     import sys
     import types
 
-    from fairlib.core.errors import ToolInvocationError
+    from fairlib.core.errors import ConfigurationError
 
     provider = Crawl4AIContentProvider()
     calls: list[dict] = []
@@ -279,7 +279,7 @@ async def test_crawl4ai_skips_when_redirect_flag_unsupported(monkeypatch):
     fake_mod = types.ModuleType("crawl4ai")
     fake_mod.AsyncWebCrawler = _FakeCrawler
     monkeypatch.setitem(sys.modules, "crawl4ai", fake_mod)
-    with pytest.raises(ToolInvocationError):
+    with pytest.raises(ConfigurationError, match="follow_redirects"):
         await provider.fetch("https://example.com/seed")
     assert calls and all("follow_redirects" in c for c in calls)
 

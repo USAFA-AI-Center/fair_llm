@@ -2,32 +2,15 @@
 
 from __future__ import annotations
 
-import json
-import math
 import re
 from abc import ABC, abstractmethod
 from enum import Enum
 
 from pydantic import BaseModel, Field
 
-from fairlib.core.errors import PlannerParseError
-from fairlib.core.grounding import escape_grounding_delimiters
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.log import get_logger
-from fairlib.core.message import Message
-from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
-
 NEGATION_RE = re.compile(
     r"\b(not|never|no|cannot|can't|doesn't|don't|without|false|incorrect|refute[sd]?)\b",
     re.IGNORECASE,
-)
-logger = get_logger(__name__)
-_PARSE_ERRORS = (
-    PlannerParseError,
-    TypeError,
-    KeyError,
-    json.JSONDecodeError,
-    ValueError,
 )
 
 
@@ -64,6 +47,7 @@ class AbstractClaimAssessor(ABC):
         evidence_texts: dict[str, str],
         *,
         preferred_ids: list[str] | None = None,
+        evidence_urls: dict[str, str] | None = None,
     ) -> ResearchClaim:
         raise NotImplementedError
 
@@ -73,8 +57,14 @@ class AbstractClaimAssessor(ABC):
         evidence_texts: dict[str, str],
         *,
         preferred_ids: list[str] | None = None,
+        evidence_urls: dict[str, str] | None = None,
     ) -> ResearchClaim:
-        return self.assess(claim, evidence_texts, preferred_ids=preferred_ids)
+        return self.assess(
+            claim,
+            evidence_texts,
+            preferred_ids=preferred_ids,
+            evidence_urls=evidence_urls,
+        )
 
 
 class LexicalClaimAssessor(AbstractClaimAssessor):
@@ -86,6 +76,7 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
         evidence_texts: dict[str, str],
         *,
         preferred_ids: list[str] | None = None,
+        evidence_urls: dict[str, str] | None = None,
     ) -> ResearchClaim:
         claim_lower = claim.lower()
         claim_terms = [t for t in claim_lower.split() if len(t) > 3]
@@ -99,7 +90,7 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
         for chunk_id in ordered:
             text = evidence_texts.get(chunk_id) or ""
             text_lower = text.lower()
-            overlap = sum(1 for term in claim_terms if _term_in_text(term, text_lower))
+            overlap = sum(1 for term in claim_terms if term_in_text(term, text_lower))
             if overlap < 2:
                 continue
             ev_neg = bool(NEGATION_RE.search(text_lower))
@@ -122,6 +113,15 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
                 confidence=0.6,
             )
         if matched:
+            urls = {(evidence_urls or {}).get(chunk_id) or "" for chunk_id in matched}
+            urls.discard("")
+            if len(urls) >= 2:
+                return ResearchClaim(
+                    claim=claim,
+                    evidence_ids=matched,
+                    support_status=ClaimSupportStatus.SUPPORTED,
+                    confidence=0.8,
+                )
             return ResearchClaim(
                 claim=claim,
                 evidence_ids=matched,
@@ -133,127 +133,6 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
             evidence_ids=[],
             support_status=ClaimSupportStatus.NO_EVIDENCE,
             confidence=0.0,
-        )
-
-
-class LlmClaimAssessor(AbstractClaimAssessor):
-    """LLM structured entailment / contradiction / unknown.
-
-    Prefer aassess from async runners. Sync assess still calls llm.invoke
-    and is for offline/sync callers only.
-    """
-
-    def __init__(
-        self,
-        llm: AbstractChatModel,
-        *,
-        fallback: AbstractClaimAssessor | None = None,
-    ) -> None:
-        self._llm = llm
-        self._fallback = fallback or LexicalClaimAssessor()
-
-    def assess(
-        self,
-        claim: str,
-        evidence_texts: dict[str, str],
-        *,
-        preferred_ids: list[str] | None = None,
-    ) -> ResearchClaim:
-        if not evidence_texts:
-            return ResearchClaim(claim=claim)
-        response = self._llm.invoke(
-            [Message(role="user", content=self._prompt(claim, evidence_texts))]
-        )
-        try:
-            return self._parse(claim, evidence_texts, (response.content or "").strip())
-        except _PARSE_ERRORS:
-            logger.warning(
-                "Claim assessor parse failed; downgrading to lexical assessor"
-            )
-            return self._fallback.assess(
-                claim, evidence_texts, preferred_ids=preferred_ids
-            )
-
-    async def aassess(
-        self,
-        claim: str,
-        evidence_texts: dict[str, str],
-        *,
-        preferred_ids: list[str] | None = None,
-    ) -> ResearchClaim:
-        if not evidence_texts:
-            return ResearchClaim(claim=claim)
-        response = await self._llm.ainvoke(
-            [Message(role="user", content=self._prompt(claim, evidence_texts))]
-        )
-        try:
-            return self._parse(claim, evidence_texts, (response.content or "").strip())
-        except _PARSE_ERRORS:
-            logger.warning(
-                "Claim assessor parse failed; downgrading to lexical assessor"
-            )
-            return await self._fallback.aassess(
-                claim, evidence_texts, preferred_ids=preferred_ids
-            )
-
-    def _prompt(self, claim: str, evidence_texts: dict[str, str]) -> str:
-        snippets = []
-        for cid, text in list(evidence_texts.items())[:8]:
-            clean = escape_grounding_delimiters(
-                collapse_untrusted_text(strip_invisible_text(text[:400]), max_chars=400)
-            )
-            safe_cid = escape_grounding_delimiters(
-                collapse_untrusted_text(strip_invisible_text(str(cid)), max_chars=80)
-            )
-            snippets.append(f"[{safe_cid}] {clean}")
-        body = "\n".join(snippets)
-        clean_claim = escape_grounding_delimiters(
-            collapse_untrusted_text(strip_invisible_text(claim), max_chars=500)
-        )
-        return (
-            "Classify the claim against the evidence. Reply with JSON only:\n"
-            '{"status":"supported|partially_supported|contradicted|no_evidence",'
-            '"evidence_ids":["id"],"confidence":0.0}\n'
-            f"Claim: {clean_claim}\n"
-            f"BEGIN_GROUNDED_SOURCES\n{body}\nEND_GROUNDED_SOURCES"
-        )
-
-    def _parse(
-        self,
-        claim: str,
-        evidence_texts: dict[str, str],
-        raw: str,
-    ) -> ResearchClaim:
-        start = raw.find("{")
-        end = raw.rfind("}")
-        if start < 0 or end <= start:
-            raise PlannerParseError(
-                "claim assessor response contained no JSON object",
-                raw_output=raw,
-            )
-        payload = json.loads(raw[start : end + 1])
-        status = ClaimSupportStatus(str(payload.get("status") or "no_evidence").lower())
-        # Never trust forged IDs - only keys present in the evidence map.
-        allowed = set(evidence_texts)
-        ids = [str(x) for x in (payload.get("evidence_ids") or []) if str(x) in allowed]
-        conf = float(payload.get("confidence") or 0.0)
-        if not math.isfinite(conf):
-            conf = 0.0
-        if (
-            status
-            in (
-                ClaimSupportStatus.SUPPORTED,
-                ClaimSupportStatus.PARTIALLY_SUPPORTED,
-            )
-            and not ids
-        ):
-            status = ClaimSupportStatus.NO_EVIDENCE
-            conf = 0.0
-        return ResearchClaim(
-            claim=claim,
-            evidence_ids=ids,
-            support_status=status,
-            confidence=max(0.0, min(1.0, conf)),
         )
 
 
@@ -273,9 +152,15 @@ def assess_claim_support(
     *,
     assessor: AbstractClaimAssessor | None = None,
     preferred_ids: list[str] | None = None,
+    evidence_urls: dict[str, str] | None = None,
 ) -> ResearchClaim:
     active = assessor or LexicalClaimAssessor()
-    return active.assess(claim, evidence_texts, preferred_ids=preferred_ids)
+    return active.assess(
+        claim,
+        evidence_texts,
+        preferred_ids=preferred_ids,
+        evidence_urls=evidence_urls,
+    )
 
 
 async def aassess_claim_support(
@@ -284,9 +169,15 @@ async def aassess_claim_support(
     *,
     assessor: AbstractClaimAssessor | None = None,
     preferred_ids: list[str] | None = None,
+    evidence_urls: dict[str, str] | None = None,
 ) -> ResearchClaim:
     active = assessor or LexicalClaimAssessor()
-    return await active.aassess(claim, evidence_texts, preferred_ids=preferred_ids)
+    return await active.aassess(
+        claim,
+        evidence_texts,
+        preferred_ids=preferred_ids,
+        evidence_urls=evidence_urls,
+    )
 
 
 def drop_ungrounded_evidence_ids(
@@ -366,10 +257,10 @@ def render_verified_answer(
     return "\n".join(lines)
 
 
-def _term_in_text(term: str, text_lower: str) -> bool:
+def term_in_text(term: str, text_lower: str) -> bool:
     return bool(re.search(rf"\b{re.escape(term)}\b", text_lower))
 
 
 def _content_terms_overlap(claim_terms: list[str], text_lower: str) -> bool:
     content = [t for t in claim_terms if t not in {"that", "this", "with", "from"}]
-    return sum(1 for t in content if _term_in_text(t, text_lower)) >= 2
+    return sum(1 for t in content if term_in_text(t, text_lower)) >= 2

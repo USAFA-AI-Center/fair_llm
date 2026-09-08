@@ -23,7 +23,12 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.limits import bounded, optional_float, scrub_provider_text
+from fairlib.core.limits import (
+    bounded,
+    optional_float,
+    optional_str,
+    scrub_provider_text,
+)
 from fairlib.core.types import Document
 from fairlib.modules.memory.research_memory import (
     ResearchMemoryStore,
@@ -40,6 +45,12 @@ from fairlib.modules.research.evidence_grader import (
 from fairlib.modules.research.federated_search import FederatedSearch
 from fairlib.modules.research.query_planner import ResearchPlan
 from fairlib.modules.research.source_scoring import domain_from_url
+
+_RETRIEVE_TOP_K = 40
+
+
+def _retrieve_top_k() -> int:
+    return _RETRIEVE_TOP_K
 
 
 def _index_url(request_url: str, acquired_url: str) -> str:
@@ -203,9 +214,15 @@ class ResearchAcquireIngestTool(AbstractTool):
         self.max_chunk_chars = max_chunk_chars
         self._event_bus = event_bus
 
+    def _record_acquired_source(self, safe_url: str, provider: str) -> None:
+        if any(item.get("url") == safe_url for item in self.context.acquired_sources):
+            return
+        self.context.acquired_sources.append({"url": safe_url, "provider": provider})
+
     async def acall(self, tool_input: ResearchAcquireInput) -> ToolOutput:
         ctx = tool_input
         attempts = 0
+        counted = False
         try:
             acquired = await self.acquisition.acquire(
                 ctx.url,
@@ -214,21 +231,18 @@ class ResearchAcquireIngestTool(AbstractTool):
                 source_provider=ctx.source_provider,
                 seed_url=_index_url(ctx.url, "") or ctx.url,
             )
-            attempts = getattr(self.acquisition, "last_network_attempts", None)
+            attempts = acquired.metadata.get("network_attempts")
+            if attempts is None:
+                attempts = getattr(self.acquisition, "last_network_attempts", None)
             if attempts is None:
                 attempts = (
                     0 if acquired.acquisition_provider == "provider_content" else 1
                 )
             self.context.network_requests += attempts
+            counted = True
             safe_url = _index_url(ctx.url, acquired.url)
             if not self.memory.should_index(safe_url, acquired.markdown):
-                if not any(
-                    item.get("url") == safe_url
-                    for item in self.context.acquired_sources
-                ):
-                    self.context.acquired_sources.append(
-                        {"url": safe_url, "provider": acquired.acquisition_provider}
-                    )
+                self._record_acquired_source(safe_url, acquired.acquisition_provider)
                 return TextResult(result="skipped duplicate")
             docs = documents_from_acquired_source(
                 url=safe_url,
@@ -251,9 +265,7 @@ class ResearchAcquireIngestTool(AbstractTool):
                     doc.metadata["run_id"] = run_id
             self.memory.add_documents(docs)
             self.memory.mark_indexed(safe_url, acquired.markdown)
-            self.context.acquired_sources.append(
-                {"url": safe_url, "provider": acquired.acquisition_provider}
-            )
+            self._record_acquired_source(safe_url, acquired.acquisition_provider)
             if self._event_bus is not None:
                 self._event_bus.emit(
                     ResearchSourceAcquiredEvent(
@@ -268,10 +280,11 @@ class ResearchAcquireIngestTool(AbstractTool):
             )
             return TextResult(result=f"indexed {len(docs)} chunks from {safe_url}")
         except ToolInvocationError:
-            attempts = getattr(self.acquisition, "last_network_attempts", None)
-            if attempts is None:
-                attempts = 0 if (ctx.raw_content or "").strip() else 1
-            self.context.network_requests += attempts
+            if not counted:
+                attempts = getattr(self.acquisition, "last_network_attempts", None)
+                if attempts is None:
+                    attempts = 0 if (ctx.raw_content or "").strip() else 1
+                self.context.network_requests += attempts
             raise
         except (OSError, TimeoutError) as exc:
             raise ToolInvocationError(
@@ -303,11 +316,13 @@ class ResearchRetrieveEvidenceTool(AbstractTool):
     async def acall(self, tool_input: ResearchRetrieveInput) -> ToolOutput:
         plan = self.context.plan or ResearchPlan(original_query=tool_input.query)
         docs: list[Document] = []
-        seen: set[int] = set()
+        seen: set[str] = set()
+        top_k = _retrieve_top_k()
 
         async def _take(batch: list[Document]) -> None:
             for doc in batch:
-                marker = id(doc)
+                meta = doc.metadata or {}
+                marker = optional_str(meta.get("chunk_id")) or f"anon-{id(doc)}"
                 if marker not in seen:
                     seen.add(marker)
                     docs.append(doc)
@@ -316,23 +331,25 @@ class ResearchRetrieveEvidenceTool(AbstractTool):
             await _take(
                 await self.retriever.aretrieve(
                     tool_input.query,
-                    top_k=40,
+                    top_k=top_k,
                     metadata_filter={"run_id": self.context.run_id},
                 )
             )
-            # ponytail: one extra retrieve per visible URL; stores lack $in filters
-            for item in self.context.acquired_sources:
-                url = str(item.get("url") or "")
-                if url:
-                    await _take(
-                        await self.retriever.aretrieve(
-                            tool_input.query,
-                            top_k=40,
-                            metadata_filter={"url": url},
-                        )
+            urls = {
+                optional_str(item.get("url")) or ""
+                for item in self.context.acquired_sources
+            }
+            urls.discard("")
+            if urls:
+                await _take(
+                    await self.retriever.aretrieve(
+                        tool_input.query,
+                        top_k=top_k,
+                        metadata_filter={"url": urls},
                     )
+                )
         else:
-            await _take(await self.retriever.aretrieve(tool_input.query, top_k=40))
+            await _take(await self.retriever.aretrieve(tool_input.query, top_k=top_k))
         docs = [doc for doc in docs if _document_in_current_run(doc, self.context)]
         items = docs_to_evidence(docs, plan, self.grader)
         self.context.evidence = merge_evidence_by_chunk_id(self.context.evidence, items)
@@ -397,12 +414,16 @@ def docs_to_evidence(
         quality = raw_quality if isinstance(raw_quality, dict) else {}
         item = EvidenceItem(
             text=doc.page_content,
-            source_url=str(meta.get("url") or meta.get("source") or ""),
-            source_title=str(meta.get("title") or ""),
+            source_url=optional_str(meta.get("url"))
+            or optional_str(meta.get("source"))
+            or "",
+            source_title=optional_str(meta.get("title")) or "",
             relevance_score=optional_float(quality.get("relevance")) or 0.0,
             source_quality_score=optional_float(quality.get("total")) or 0.0,
-            retrieved_by=[str(meta.get("search_provider") or "")],
-            chunk_id=str(meta.get("chunk_id") or meta.get("id") or f"chunk-{index}"),
+            retrieved_by=[optional_str(meta.get("search_provider")) or ""],
+            chunk_id=optional_str(meta.get("chunk_id"))
+            or optional_str(meta.get("id"))
+            or f"chunk-{index}",
         )
         items.append(grader.grade(item, questions=plan.sub_questions))
     return items

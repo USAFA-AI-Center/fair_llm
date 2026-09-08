@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import threading
 from abc import ABC, abstractmethod
@@ -12,6 +13,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import (
+    ConfigurationError,
     NetworkEgressDeniedError,
     ToolInvocationError,
 )
@@ -46,6 +48,17 @@ def _validate_inline_url(url: str, *, tool_name: str) -> tuple[str, int]:
     return validate_url_syntax(url, tool_name=tool_name)
 
 
+def _signature_has_var_keyword(func: Any) -> bool:
+    try:
+        signature = inspect.signature(func)
+    except (TypeError, ValueError):
+        return False
+    return any(
+        param.kind == inspect.Parameter.VAR_KEYWORD
+        for param in signature.parameters.values()
+    )
+
+
 class AcquiredDocument(BaseModel):
     url: str
     markdown: str
@@ -64,6 +77,14 @@ class ContentAcquisitionProvider(ABC):
     def network_egress(self) -> tuple[tuple[str, int], ...]:
         return ()
 
+    @property
+    def opens_sockets(self) -> bool:
+        return True
+
+    @property
+    def validates_own_egress(self) -> bool:
+        return False
+
     @abstractmethod
     async def fetch(self, url: str, **kwargs: Any) -> AcquiredDocument:
         pass
@@ -78,6 +99,10 @@ class InlineProviderContent(ContentAcquisitionProvider):
     @property
     def name(self) -> str:
         return "provider_content"
+
+    @property
+    def opens_sockets(self) -> bool:
+        return False
 
     async def fetch(self, url: str, **kwargs: Any) -> AcquiredDocument:
         # Inline reuse does not fetch; skip DNS so offline tests stay deterministic.
@@ -141,6 +166,10 @@ class FirecrawlContentProvider(ContentAcquisitionProvider):
     @property
     def name(self) -> str:
         return "firecrawl"
+
+    @property
+    def validates_own_egress(self) -> bool:
+        return True
 
     @property
     def network_egress(self) -> tuple[tuple[str, int], ...]:
@@ -270,6 +299,10 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
     def name(self) -> str:
         return "crawl4ai"
 
+    @property
+    def validates_own_egress(self) -> bool:
+        return True
+
     def _path_allowed(self, url: str) -> bool:
         path = urlparse(url).path or "/"
         for denied in self.path_denylist:
@@ -329,6 +362,11 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
         pages = 1
 
         async with AsyncWebCrawler() as crawler:
+            if not _signature_has_var_keyword(crawler.arun):
+                raise ConfigurationError(
+                    "Installed crawl4ai cannot disable redirects "
+                    "(AsyncWebCrawler.arun has no **kwargs)."
+                )
             for target in targets:
                 try:
                     await asyncio.to_thread(
@@ -355,12 +393,10 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
                         ),
                         timeout=self.timeout,
                     )
-                except TypeError:
-                    logger.warning(
-                        "crawl4ai arun rejected follow_redirects=False; skip %s",
-                        scrub_provider_text(target),
-                    )
-                    continue
+                except TypeError as exc:
+                    raise ConfigurationError(
+                        "Crawl4AI rejected follow_redirects=False"
+                    ) from exc
                 markdown = getattr(result, "markdown", None) or getattr(
                     result, "fit_markdown", ""
                 )
@@ -430,28 +466,30 @@ class ContentAcquisitionRouter:
         return tuple(sorted(targets))
 
     async def acquire(self, url: str, **context: Any) -> AcquiredDocument:
+        self.last_network_attempts = 0
         cleaned = _url_for_fetch(url) or url
         validate_declared_egress(
             cleaned,
             tool_name="content_acquisition",
             security_manager=self.security_manager,
         )
-        self.last_network_attempts = 0
         errors: list[str] = []
         for name in self.order:
             provider = self._providers.get(name)
             if provider is None:
                 continue
-            if provider.name != "provider_content":
+            if getattr(provider, "opens_sockets", True):
                 self.last_network_attempts += 1
-                if provider.name not in ("firecrawl", "crawl4ai"):
+                if not getattr(provider, "validates_own_egress", False):
                     validate_fetch_egress(
                         cleaned,
                         tool_name="content_acquisition",
                         security_manager=self.security_manager,
                     )
             try:
-                return await provider.fetch(cleaned, **context)
+                acquired = await provider.fetch(cleaned, **context)
+                acquired.metadata["network_attempts"] = self.last_network_attempts
+                return acquired
             except ToolInvocationError as exc:
                 if (
                     isinstance(exc, NetworkEgressDeniedError)

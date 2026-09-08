@@ -66,55 +66,6 @@ def test_scrub_provider_text_redacts_dict_repr_and_path_keys():
     assert "bare-secret-99" not in bare
 
 
-def test_llm_assessor_adapter_valueerror_propagates():
-    """ValueError/TypeError from invoke must not become lexical claims."""
-    from fairlib.modules.research.claim_support import LlmClaimAssessor
-
-    class _ValueBoom:
-        def invoke(self, messages, **kwargs):
-            del messages, kwargs
-            raise ValueError("adapter misconfigured")
-
-        async def ainvoke(self, messages, **kwargs):
-            del messages, kwargs
-            raise ValueError("adapter misconfigured")
-
-    class _TypeBoom:
-        def invoke(self, messages, **kwargs):
-            del messages, kwargs
-            raise TypeError("bad adapter return")
-
-        async def ainvoke(self, messages, **kwargs):
-            del messages, kwargs
-            raise TypeError("bad adapter return")
-
-    evidence = {"e1": "evidence about claim tokens"}
-    with pytest.raises(ValueError, match="adapter misconfigured"):
-        LlmClaimAssessor(_ValueBoom()).assess("claim", evidence)  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="bad adapter return"):
-        LlmClaimAssessor(_TypeBoom()).assess("claim", evidence)  # type: ignore[arg-type]
-
-
-@pytest.mark.asyncio
-async def test_llm_assessor_adapter_valueerror_propagates_async():
-    """ainvoke ValueError must propagate from the claim assessor."""
-    from fairlib.modules.research.claim_support import LlmClaimAssessor
-
-    class _ValueBoom:
-        def invoke(self, messages, **kwargs):
-            del messages, kwargs
-            raise ValueError("adapter misconfigured")
-
-        async def ainvoke(self, messages, **kwargs):
-            del messages, kwargs
-            raise ValueError("adapter misconfigured")
-
-    with pytest.raises(ValueError, match="adapter misconfigured"):
-        await LlmClaimAssessor(_ValueBoom()).aassess(  # type: ignore[arg-type]
-            "claim", {"e1": "evidence about claim tokens"}
-        )
-
-
 def test_qdrant_embedder_valueerror_not_wrapped_as_qdrant_client_error(monkeypatch):
     """Embedder ValueError must not be labeled Qdrant client error."""
     import enum

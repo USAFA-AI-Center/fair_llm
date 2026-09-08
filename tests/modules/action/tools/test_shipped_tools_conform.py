@@ -626,6 +626,8 @@ def _shipped_tool_classes():
         for cls in descend(AbstractTool)
         if cls.__module__.startswith("fairlib.")
         and not inspect.isabstract(cls)
+        # Identity filter: drop stale class objects left if a test deleted
+        # and reimported a module without restoring sys.modules.
         and getattr(sys.modules.get(cls.__module__), cls.__name__, None) is cls
     }
 

@@ -307,7 +307,9 @@ _EXACT_SENSITIVE_FOLDED = frozenset(
     }
 )
 _SENSITIVE_QUERY_PREFIXES = ("x-amz-", "x-goog-", "oauth")
-_QUERY_PAIR_RE = re.compile(r"(?i)(^|[?&\s])([^=\s&?]{1,128})=([^\s&]+)")
+_QUERY_PAIR_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_])([^=\s&?#;,/:@]{1,128})=([^\s&?#;,]+)"
+)
 
 
 def _fold_query_key(name: str) -> str:
@@ -327,8 +329,8 @@ def is_sensitive_query_key(name: str) -> bool:
 
 def _redact_sensitive_query_pairs(text: str) -> str:
     def repl(match: re.Match[str]) -> str:
-        if is_sensitive_query_key(match.group(2)):
-            return f"{match.group(1)}{match.group(2)}=[REDACTED]"
+        if is_sensitive_query_key(match.group(1)):
+            return f"{match.group(1)}=[REDACTED]"
         return match.group(0)
 
     return _QUERY_PAIR_RE.sub(repl, text)
@@ -354,7 +356,7 @@ _HF_TOKEN_RE = re.compile(r"hf_[A-Za-z0-9]{16,}")
 _TAVILY_API_KEY_RE = re.compile(r"tvly-[A-Za-z0-9_-]{16,}")
 _FIRECRAWL_KEY_RE = re.compile(r"fc-[a-f0-9]{16,}", re.IGNORECASE)
 _SCRUB_INPUT_CAP = 2000
-# ponytail: regex-time ceiling; raise if a provider dumps megabytes of text
+# Cap scan length so a huge provider dump cannot dominate regex time.
 _SCRUB_SCAN_CAP = 100_000
 
 

@@ -133,6 +133,10 @@ class FederatedSearch:
                 failures.append(batch)
                 continue
             if not isinstance(batch, (list, tuple)):
+                logger.warning(
+                    "Federated provider returned a non-list batch: %s",
+                    type(batch).__name__,
+                )
                 failures.append(
                     TypeError(f"{type(batch).__name__} is not a result list")
                 )
@@ -153,10 +157,18 @@ class FederatedSearch:
                     continue
                 canonical = canonicalize_url(optional_str(item.get("url")) or "")
                 if not canonical:
+                    logger.warning(
+                        "Federated merge dropped a non-http URL from %s",
+                        default_pname,
+                    )
                     continue
                 try:
                     validate_url_syntax(canonical, tool_name="federated_search")
                 except ToolInvocationError:
+                    logger.warning(
+                        "Federated merge dropped a denied URL from %s",
+                        default_pname,
+                    )
                     continue
                 usable_rank += 1
                 rank = usable_rank

@@ -152,6 +152,38 @@ def test_canonicalize_strips_camelcase_and_hyphen_credential_keys():
     assert is_sensitive_query_key("x-api-key")
 
 
+def test_scrub_and_canonicalize_walk_full_credential_vocab():
+    """Every folded secret name and prefix must redact on both paths."""
+    from fairlib.core.limits import (
+        _EXACT_SENSITIVE_FOLDED,
+        _SENSITIVE_QUERY_PREFIXES,
+        scrub_provider_text,
+    )
+
+    for name in sorted(_EXACT_SENSITIVE_FOLDED):
+        raw = f"https://example.com/x?{name}=SECRETVALUE&keep=1"
+        assert "SECRETVALUE" not in canonicalize_url(raw), name
+        assert "SECRETVALUE" not in scrub_provider_text(raw), name
+    for prefix in _SENSITIVE_QUERY_PREFIXES:
+        raw = f"https://example.com/x?{prefix}extra=SECRETVALUE&keep=1"
+        assert "SECRETVALUE" not in canonicalize_url(raw), prefix
+        assert "SECRETVALUE" not in scrub_provider_text(raw), prefix
+    for raw in (
+        "https://h/cb#access_token=SECRETVALUE",
+        "https://search/?q=https://h/p?api_key=SECRETVALUE",
+        "?q=1&amp;api_key=SECRETVALUE",
+        "?q=1;token=SECRETVALUE",
+        "https://h/token=SECRETVALUE/x",
+    ):
+        assert "SECRETVALUE" not in scrub_provider_text(raw), raw
+    kept = scrub_provider_text(
+        "https://example.com/x?author=smith&page_token=abc&monkey=1&q=1"
+    )
+    assert "smith" in kept
+    assert "abc" in kept
+    assert "monkey=1" in kept
+
+
 def test_canonicalize_strips_jwt_query_key():
     """Exact query key jwt must be dropped like other secret-bearing params.
 
@@ -195,7 +227,7 @@ def test_ingest_does_not_import_research_layer(monkeypatch):
     )
     for name in list(sys.modules):
         if name.startswith("fairlib.modules.research"):
-            del sys.modules[name]
+            monkeypatch.delitem(sys.modules, name, raising=False)
 
     class _Searcher:
         def search_results(self, *a, **k):

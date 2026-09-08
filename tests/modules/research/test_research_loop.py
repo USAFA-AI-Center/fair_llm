@@ -618,11 +618,34 @@ async def test_report_unresolved_questions_from_gap_not_all_subquestions():
     assert report.unresolved_questions != list(plan.sub_questions)
 
 
-def test_iteration_override_clamps_to_configured_budget():
+@pytest.mark.asyncio
+async def test_iteration_override_clamps_to_configured_budget(monkeypatch):
+    captured: list[int] = []
+
+    def _capture_build(*args, **kwargs):
+        captured.append(kwargs["max_iterations"])
+        from fairlib.modules.research.context import ResearchContext
+
+        class _Stub:
+            async def arun(self, query):
+                del query
+                return None
+
+        return _Stub(), ResearchContext()
+
+    from fairlib.modules.research import agent_factory
+
+    async def _empty_draft(*_a, **_k):
+        from fairlib.modules.research.claim_support import AnswerDraft
+
+        return AnswerDraft(claims=[], citations=[], raw_answer="")
+
+    monkeypatch.setattr(agent_factory, "build_deep_research_agent", _capture_build)
+    monkeypatch.setattr(agent_factory, "_synthesize_draft", _empty_draft)
     orch = _orchestrator(
         federated=_FakeFederatedSearch([[]]),
         retriever=_FakeRetriever([]),
         max_iterations=4,
     )
-    override = 99
-    assert min(override, orch.max_iterations) == 4
+    await orch.run("q", max_iterations=99)
+    assert captured == [4]
