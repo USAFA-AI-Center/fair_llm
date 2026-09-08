@@ -179,29 +179,36 @@ class ContentFetcher:
         from fairlib.core.security_context import current_security_manager
 
         security = current_security_manager() or self.security_manager
+        parsed = urlparse(url)
+        host = parsed.hostname
+        scheme = (parsed.scheme or "").lower()
+        if scheme not in {"http", "https"} or not host:
+            raise NetworkEgressDeniedError(
+                "URL must be http(s) with a hostname",
+                host=host or "",
+                port=0,
+                tool_name=self.tool_name,
+            )
         if security is not None:
-            parsed = urlparse(url)
-            host = parsed.hostname
-            if host:
-                port = parsed.port
-                if port is None:
-                    port = 443 if parsed.scheme == "https" else 80
-                try:
-                    security.validate_network_egress(host, port)
-                except CapabilityDeniedError as exc:
-                    raise NetworkEgressDeniedError(
-                        str(exc),
-                        host=host,
-                        port=port,
-                        tool_name=self.tool_name,
-                    ) from exc
-                except EgressPolicyDeniedError as exc:
-                    raise NetworkEgressDeniedError(
-                        str(exc),
-                        host=exc.host,
-                        port=exc.port,
-                        tool_name=self.tool_name,
-                    ) from exc
+            port = parsed.port
+            if port is None:
+                port = 443 if scheme == "https" else 80
+            try:
+                security.validate_network_egress(host, port)
+            except CapabilityDeniedError as exc:
+                raise NetworkEgressDeniedError(
+                    str(exc),
+                    host=host,
+                    port=port,
+                    tool_name=self.tool_name,
+                ) from exc
+            except EgressPolicyDeniedError as exc:
+                raise NetworkEgressDeniedError(
+                    str(exc),
+                    host=exc.host,
+                    port=exc.port,
+                    tool_name=self.tool_name,
+                ) from exc
         try:
             response = self.session.get(
                 url, timeout=self.timeout, stream=True, allow_redirects=False

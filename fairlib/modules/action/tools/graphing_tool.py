@@ -15,7 +15,7 @@ import io
 import pandas as pd
 from PIL import Image
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import CapabilityDeniedError, ToolInvocationError
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -26,6 +26,7 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.limits import exception_text, limit
 from fairlib.core.log import get_logger
+from fairlib.core.security_context import current_security_manager
 
 logger = get_logger(__name__)
 
@@ -71,6 +72,7 @@ class GraphingTool(AbstractTool):
         """
         self.security_manager = security_manager
         self.output_dir = Path(output_dir)
+        self._assert_writable_path(self.output_dir)
         self.output_dir.mkdir(exist_ok=True)
 
         self.allowed_libraries = allowed_libraries or [
@@ -97,6 +99,21 @@ class GraphingTool(AbstractTool):
         logger.info(
             f"GraphingTool initialized with output directory: {self.output_dir}"
         )
+
+    def _assert_writable_path(self, path: Path) -> None:
+        security = current_security_manager() or self.security_manager
+        check = getattr(security, "check_path_capability", None)
+        if not callable(check):
+            return
+        try:
+            check(str(path.resolve()))
+        except CapabilityDeniedError as exc:
+            raise ToolInvocationError(
+                str(exc),
+                tool_name=self.name,
+                kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
+                retryable=False,
+            ) from exc
 
     async def acall(self, tool_input: StringInput) -> ToolOutput:
         """Render the plot for the input and return the JSON metadata as a TextResult.
@@ -667,6 +684,7 @@ else:
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             plot_filename = f"plot_{timestamp}_{uuid.uuid4().hex[:8]}.png"
             plot_path = self.output_dir / plot_filename
+            self._assert_writable_path(plot_path)
 
             code = code.replace("__PLOT_PATH__", str(plot_path))
 

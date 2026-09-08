@@ -449,6 +449,19 @@ def test_content_fetcher_denies_off_allowlist_host() -> None:
         fetcher.fetch("https://blocked.host/path")
 
 
+def test_content_fetcher_hostless_and_non_http_schemes_denied() -> None:
+    mgr = BasicSecurityManager(allowed_egress=[("allowed.host", 443)])
+    fetcher = ContentFetcher(security_manager=mgr, tool_name="content_fetcher")
+    got: list[str] = []
+    fetcher.session.get = lambda url, **k: (
+        got.append(url) or (_ for _ in ()).throw(RuntimeError("GET_REACHED:" + url))
+    )
+    for url in ("file:///etc/passwd", "http:///"):
+        with pytest.raises(NetworkEgressDeniedError):
+            fetcher.fetch(url)
+    assert got == []
+
+
 def test_content_fetcher_redirect_raises_typed_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -473,3 +473,21 @@ def test_plot_title_is_data_not_source():
     )
     assert f"plt.title({hostile!r}" in code
     assert "plt.title('t');" not in code
+
+
+def test_graphing_tool_respects_path_capability(tmp_path):
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    out = tmp_path / "plots"
+    ok = tmp_path / "allowed"
+    ok.mkdir()
+    bag = CapabilityBag.from_grants(
+        tools=["graphing_tool", "filesystem_write"],
+        path_prefixes=[str(ok)],
+    )
+    sec = BasicSecurityManager(capability_bag=bag)
+    with pytest.raises(ToolInvocationError) as ei:
+        gt_mod.GraphingTool(security_manager=sec, output_dir=str(out))
+    assert ei.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
+    assert not out.exists()
