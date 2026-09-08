@@ -272,6 +272,8 @@ _EXACT_SENSITIVE_FOLDED = frozenset(
         "accesskey",
         "accesskeyid",
         "awsaccesskeyid",
+        "awssecretaccesskey",
+        "secretaccesskey",
         "token",
         "accesstoken",
         "authtoken",

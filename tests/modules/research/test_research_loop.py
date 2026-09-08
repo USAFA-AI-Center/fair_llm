@@ -330,6 +330,18 @@ def test_evidence_grader_marks_relevant():
     assert graded.supports_question
 
 
+def test_evidence_grader_ignores_substring_tokens():
+    item = EvidenceItem(
+        text="This information is formatted for readers.",
+        source_url="https://example.com",
+    )
+    graded = EvidenceGrader().grade(
+        item, questions=["Is the form complete for submission?"]
+    )
+    assert graded.grade == EvidenceGrade.IRRELEVANT
+    assert graded.supports_question is False
+
+
 def test_gap_analyzer_marks_sufficient_with_relevant_evidence():
 
     plan = ResearchPlan(
@@ -618,6 +630,11 @@ async def test_run_clamps_max_iterations_override(monkeypatch):
         return real(*args, **kwargs)
 
     monkeypatch.setattr(af, "build_deep_research_agent", _capture)
+    monkeypatch.setitem(
+        af.DeepResearchOrchestrator.run.__globals__,
+        "build_deep_research_agent",
+        _capture,
+    )
     orch = _orchestrator(
         federated=_FakeFederatedSearch([[]]),
         retriever=_FakeRetriever([]),

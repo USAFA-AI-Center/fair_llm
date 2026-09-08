@@ -356,14 +356,11 @@ class Crawl4AIContentProvider(ContentAcquisitionProvider):
                         timeout=self.timeout,
                     )
                 except TypeError:
-                    result = await asyncio.wait_for(
-                        crawler.arun(
-                            target,
-                            max_depth=0,
-                            max_pages=1,
-                        ),
-                        timeout=self.timeout,
+                    logger.warning(
+                        "crawl4ai arun rejected follow_redirects=False; skip %s",
+                        scrub_provider_text(target),
                     )
+                    continue
                 markdown = getattr(result, "markdown", None) or getattr(
                     result, "fit_markdown", ""
                 )

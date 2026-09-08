@@ -129,7 +129,8 @@ def test_canonicalize_strips_camelcase_and_hyphen_credential_keys():
     raw = (
         "https://example.com/cb?accessToken=SECRET1&clientSecret=SECRET2"
         "&x-api-key=SECRET3&oauth_token=SECRET4&private_key=SECRET5"
-        "&secret_key=SECRET6&aws_access_key_id=AKIATEST&keep=1"
+        "&secret_key=SECRET6&aws_access_key_id=AKIATEST"
+        "&aws_secret_access_key=SECRET7&keep=1"
     )
     canonical = canonicalize_url(raw)
     for leak in (
@@ -140,6 +141,7 @@ def test_canonicalize_strips_camelcase_and_hyphen_credential_keys():
         "SECRET5",
         "SECRET6",
         "AKIATEST",
+        "SECRET7",
     ):
         assert leak not in canonical
         assert leak not in scrub_provider_text(raw)

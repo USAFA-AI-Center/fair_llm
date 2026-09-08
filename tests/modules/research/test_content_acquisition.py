@@ -250,6 +250,41 @@ async def test_crawl4ai_arun_hard_caps_depth_and_pages(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_crawl4ai_skips_when_redirect_flag_unsupported(monkeypatch):
+    import sys
+    import types
+
+    from fairlib.core.errors import ToolInvocationError
+
+    provider = Crawl4AIContentProvider()
+    calls: list[dict] = []
+
+    class _FakeCrawler:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def arun(self, url, **kwargs):
+            calls.append(dict(kwargs))
+            if "follow_redirects" in kwargs:
+                raise TypeError("unexpected kw")
+            raise AssertionError("must not retry without follow_redirects=False")
+
+    monkeypatch.setattr(
+        "fairlib.modules.security.url_policy.validate_fetch_url",
+        lambda url, tool_name=None: ("example.com", 443),
+    )
+    fake_mod = types.ModuleType("crawl4ai")
+    fake_mod.AsyncWebCrawler = _FakeCrawler
+    monkeypatch.setitem(sys.modules, "crawl4ai", fake_mod)
+    with pytest.raises(ToolInvocationError):
+        await provider.fetch("https://example.com/seed")
+    assert calls and all("follow_redirects" in c for c in calls)
+
+
+@pytest.mark.asyncio
 async def test_crawl4ai_rejects_cross_domain_final_url(monkeypatch):
     """same_domain_only must apply to post-arun result.url, not only the seed.
 
