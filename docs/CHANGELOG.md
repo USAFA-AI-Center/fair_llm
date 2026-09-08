@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- FAISS `load()` no longer reads `mapping.pkl`. An existing `index.faiss`
+  without `mapping.json` raises `ConfigurationError` and must be
+  re-ingested. Tutor and web UI pins at `fair-llm==0.3.3` still write
+  pickle-only stores.
+
+### Removed
+
+- Instruction-driven `GraphingTool` plotting (`llm` constructor argument
+  and `_generate_plot_code_with_llm`). Titles and columns are data
+  embedded at f-string time; there is no post-hoc `{data_json}` replace.
+
+### Fixed
+
+- Content fetch applies capability-bag egress before DNS. Fetch-error
+  metadata runs the exception through `exception_text` without
+  evaluating a hostile `__str__` first. FAISS mapping JSON is validated.
+
 ### Added
 
 - Usage telemetry is a contract on every adapter, and agents can see it.

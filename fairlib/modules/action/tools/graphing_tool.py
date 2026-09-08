@@ -5,7 +5,7 @@ import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 import matplotlib
 
@@ -16,7 +16,6 @@ import pandas as pd
 from PIL import Image
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -54,27 +53,23 @@ class GraphingTool(AbstractTool):
     # Input is a free-text/JSON blob the tool parses itself.
     input_schema = StringInput
     output_schema = TextResult
-    # Writes plot files to the output directory, so local mutation is the
-    # binding class even though it also calls the LLM.
+    # Writes plot files to the output directory.
     side_effect = SideEffect.MUTATING
     required_capability = "filesystem_write"
 
     def __init__(
         self,
         security_manager: AbstractSecurityManager,
-        llm: Optional[AbstractChatModel] = None,
         output_dir: str = "./outputs",
         allowed_libraries: List[str] = None,
     ):
         """
         Args:
             security_manager: Security manager whose sandbox runs the plotting code.
-            llm: Optional LLM for instruction-driven code generation.
             output_dir: Directory to save generated plots.
             allowed_libraries: Python libraries the generated code may use.
         """
         self.security_manager = security_manager
-        self.llm = llm
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(exist_ok=True)
 
@@ -122,7 +117,6 @@ class GraphingTool(AbstractTool):
                 - data: The structured data to plot
                 - plot_type: Optional plot type hint
                 - title: Optional plot title
-                - instructions: Optional specific plotting instructions
 
         Returns:
             JSON string with plot metadata and file path.
@@ -140,7 +134,6 @@ class GraphingTool(AbstractTool):
             plot_code = self._generate_plot_code(
                 input_data["data"],
                 data_analysis,
-                input_data.get("instructions", ""),
                 input_data.get("title", "Data Visualization"),
             )
 
@@ -376,26 +369,15 @@ class GraphingTool(AbstractTool):
         self,
         data: Dict[str, Any],
         analysis: Dict[str, Any],
-        instructions: str,
         title: str,
-    ) -> str:
-        """Generate plotting code: LLM-driven when instructions are given, template otherwise."""
-
-        if self.llm and instructions:
-            return self._generate_plot_code_with_llm(
-                data, analysis, instructions, title
-            )
-        else:
-            return self._generate_plot_code_template(data, analysis, title)
-
-    def _generate_plot_code_template(
-        self, data: Dict[str, Any], analysis: Dict[str, Any], title: str
     ) -> str:
         """Assemble plotting code from the shared preamble, a per-type body, and the save epilogue."""
 
         plot_type = analysis["suggested_plot_type"]
+        payload = json.dumps(json.dumps(data))
 
-        code = """
+        code = f"""
+import json
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -408,7 +390,7 @@ plt.rcParams['figure.figsize'] = (12, 8)
 plt.rcParams['font.size'] = 12
 
 # Create DataFrame
-data = {data_json}
+data = json.loads({payload})
 df = pd.DataFrame(data['rows'], columns=data['columns'])
 
 # Create figure
@@ -431,7 +413,7 @@ fig, ax = plt.subplots(1, 1, figsize=(12, 8))
 
         code += f"""
 # Set title and labels
-plt.title('{title}', fontsize=16, fontweight='bold', pad=20)
+plt.title({title!r}, fontsize=16, fontweight='bold', pad=20)
 plt.xlabel(ax.get_xlabel() or 'X-axis', fontsize=14)
 plt.ylabel(ax.get_ylabel() or 'Y-axis', fontsize=14)
 
@@ -445,8 +427,6 @@ plt.close()
 # Store result
 result = 'Plot saved successfully'
 """
-
-        code = code.replace("{data_json}", json.dumps(data))
 
         return code
 
@@ -467,31 +447,31 @@ month_order = ['January', 'February', 'March', 'April', 'May', 'June',
                'July', 'August', 'September', 'October', 'November', 'December']
 
 # Check if months are in the data
-if df['{date_col}'].iloc[0] in month_order:
+if df[{date_col!r}].iloc[0] in month_order:
     # Create numeric mapping for proper ordering
     month_to_num = {{month: i for i, month in enumerate(month_order)}}
-    df['_month_order'] = df['{date_col}'].map(month_to_num)
+    df['_month_order'] = df[{date_col!r}].map(month_to_num)
     df = df.sort_values('_month_order')
     x_data = range(len(df))
-    x_labels = df['{date_col}']
+    x_labels = df[{date_col!r}]
 else:
     x_data = range(len(df))
-    x_labels = df['{date_col}']
+    x_labels = df[{date_col!r}]
 
 """
             else:
                 code += f"""
 # Convert date column
 try:
-    df['{date_col}'] = pd.to_datetime(df['{date_col}'])
-    df = df.sort_values('{date_col}')
-    x_data = df['{date_col}']
+    df[{date_col!r}] = pd.to_datetime(df[{date_col!r}])
+    df = df.sort_values({date_col!r})
+    x_data = df[{date_col!r}]
     x_labels = None
 except:
     # If date parsing fails, try numeric conversion
-    df['{date_col}'] = pd.to_numeric(df['{date_col}'], errors='coerce')
-    df = df.sort_values('{date_col}')
-    x_data = df['{date_col}']
+    df[{date_col!r}] = pd.to_numeric(df[{date_col!r}], errors='coerce')
+    df = df.sort_values({date_col!r})
+    x_data = df[{date_col!r}]
     x_labels = None
 
 """
@@ -507,22 +487,22 @@ x_labels = None
             if date_col and analysis["column_types"].get(date_col) == "month":
                 code += f"""
 # Single line plot with months
-ax.plot(x_data, df['{y_col}'], marker='o', linewidth=2, markersize=8)
+ax.plot(x_data, df[{y_col!r}], marker='o', linewidth=2, markersize=8)
 ax.set_xticks(x_data)
 ax.set_xticklabels(x_labels, rotation=45, ha='right')
-ax.set_xlabel('{date_col}')
-ax.set_ylabel('{y_col}')
+ax.set_xlabel({date_col!r})
+ax.set_ylabel({y_col!r})
 
 # Add value labels on points
-for i, (x, y) in enumerate(zip(x_data, df['{y_col}'])):
+for i, (x, y) in enumerate(zip(x_data, df[{y_col!r}])):
     ax.annotate(f'{{y:.2f}}', (x, y), textcoords="offset points", xytext=(0,10), ha='center')
 """
             else:
                 code += f"""
 # Single line plot
-ax.plot(x_data, df['{y_col}'], marker='o', linewidth=2, markersize=6)
-ax.set_xlabel('{date_col if date_col else "Index"}')
-ax.set_ylabel('{y_col}')
+ax.plot(x_data, df[{y_col!r}], marker='o', linewidth=2, markersize=6)
+ax.set_xlabel({(date_col if date_col else "Index")!r})
+ax.set_ylabel({y_col!r})
 """
         else:
             x_col = date_col if date_col else "Index"
@@ -531,7 +511,7 @@ ax.set_ylabel('{y_col}')
 for col in {numeric_cols}:
     ax.plot(x_data, df[col], marker='o', linewidth=2, markersize=6, label=col)
 
-ax.set_xlabel('{x_col}')
+ax.set_xlabel({x_col!r})
 ax.legend(loc='best')
 """
 
@@ -569,10 +549,10 @@ ax.grid(True, alpha=0.3, linestyle='--')
 
         return f"""
 # Bar plot
-df_grouped = df.groupby('{cat_col}')['{num_col}'].sum().sort_values(ascending=False)
+df_grouped = df.groupby({cat_col!r})[{num_col!r}].sum().sort_values(ascending=False)
 df_grouped.plot(kind='bar', ax=ax, color='skyblue', edgecolor='black')
-ax.set_xlabel('{cat_col}')
-ax.set_ylabel('{num_col}')
+ax.set_xlabel({cat_col!r})
+ax.set_ylabel({num_col!r})
 
 # Rotate x labels if needed
 if len(df_grouped) > 10:
@@ -587,14 +567,14 @@ if len(df_grouped) > 10:
 
             return f"""
 # Scatter plot
-ax.scatter(df['{x_col}'], df['{y_col}'], alpha=0.6, s=50, edgecolor='black', linewidth=0.5)
-ax.set_xlabel('{x_col}')
-ax.set_ylabel('{y_col}')
+ax.scatter(df[{x_col!r}], df[{y_col!r}], alpha=0.6, s=50, edgecolor='black', linewidth=0.5)
+ax.set_xlabel({x_col!r})
+ax.set_ylabel({y_col!r})
 
 # Add trend line
-z = np.polyfit(df['{x_col}'].dropna(), df['{y_col}'].dropna(), 1)
+z = np.polyfit(df[{x_col!r}].dropna(), df[{y_col!r}].dropna(), 1)
 p = np.poly1d(z)
-ax.plot(df['{x_col}'].sort_values(), p(df['{x_col}'].sort_values()), "r--", alpha=0.8, label='Trend line')
+ax.plot(df[{x_col!r}].sort_values(), p(df[{x_col!r}].sort_values()), "r--", alpha=0.8, label='Trend line')
 ax.legend()
 """
         else:
@@ -610,13 +590,13 @@ ax.legend()
 
         return f"""
 # Histogram
-df['{num_col}'].hist(ax=ax, bins=30, alpha=0.7, color='skyblue', edgecolor='black')
-ax.set_xlabel('{num_col}')
+df[{num_col!r}].hist(ax=ax, bins=30, alpha=0.7, color='skyblue', edgecolor='black')
+ax.set_xlabel({num_col!r})
 ax.set_ylabel('Frequency')
 
 # Add statistics
-mean_val = df['{num_col}'].mean()
-median_val = df['{num_col}'].median()
+mean_val = df[{num_col!r}].mean()
+median_val = df[{num_col!r}].median()
 ax.axvline(mean_val, color='red', linestyle='dashed', linewidth=2, label=f'Mean: {{mean_val:.2f}}')
 ax.axvline(median_val, color='green', linestyle='dashed', linewidth=2, label=f'Median: {{median_val:.2f}}')
 ax.legend()
@@ -630,8 +610,8 @@ ax.legend()
         if cat_col and num_cols:
             return f"""
 # Box plot grouped by category
-df.boxplot(column={num_cols}, by='{cat_col}', ax=ax)
-ax.set_xlabel('{cat_col}')
+df.boxplot(column={num_cols}, by={cat_col!r}, ax=ax)
+ax.set_xlabel({cat_col!r})
 plt.suptitle('')  # Remove default title
 """
         else:
@@ -651,57 +631,6 @@ else:
     # Fallback to value counts
     df.iloc[:, 0].value_counts().plot(kind='bar', ax=ax)
 """
-
-    def _generate_plot_code_with_llm(
-        self,
-        data: Dict[str, Any],
-        analysis: Dict[str, Any],
-        instructions: str,
-        title: str,
-    ) -> str:
-        """Ask the LLM for plotting code that follows the instructions."""
-
-        from fairlib import Message
-
-        prompt = f"""
-Generate Python code to create a data visualization based on the following:
-
-Data structure:
-- Columns: {data["columns"]}
-- Number of rows: {len(data["rows"])}
-- Sample rows: {data["rows"][:3]}
-
-Data analysis:
-{json.dumps(analysis, indent=2)}
-
-User instructions: {instructions}
-Plot title: {title}
-
-Requirements:
-1. Use only these libraries: {self.allowed_libraries}
-2. Create a high-quality, publication-ready plot
-3. Include proper labels, title, and legend
-4. Use appropriate plot type for the data
-5. Save the plot to '__PLOT_PATH__' with 300 DPI
-6. Set result = 'Plot saved successfully' at the end
-
-Generate only the Python code, no explanations:
-"""
-
-        response = self.llm.chat([Message(role="system", content=prompt)])
-
-        code = response.strip()
-        if code.startswith("```python"):
-            code = code[9:]
-        if code.startswith("```"):
-            code = code[3:]
-        if code.endswith("```"):
-            code = code[:-3]
-
-        if "data = " not in code:
-            code = f"data = {json.dumps(data)}\n" + code
-
-        return code
 
     def _execute_plot_code(self, code: str) -> Dict[str, Any]:
         """Run the code in the security manager's sandbox and report whether the plot file appeared.

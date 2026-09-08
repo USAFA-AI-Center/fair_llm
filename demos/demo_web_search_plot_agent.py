@@ -469,11 +469,7 @@ async def main():
 
     grapher = create_worker(
         llm,
-        [
-            GraphingTool(
-                security_manager=BasicSecurityManager(), llm=llm, output_dir="./outputs"
-            )
-        ],
+        [GraphingTool(security_manager=BasicSecurityManager(), output_dir="./outputs")],
     )
 
     # Wrap each worker as a typed tool. The capability-derived description

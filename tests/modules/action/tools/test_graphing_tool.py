@@ -149,7 +149,7 @@ def test_generate_line_code_from_time_series():
     }
     analysis = tool._analyze_data(data)
     assert analysis["suggested_plot_type"] == "line"
-    code = tool._generate_plot_code(data, analysis, instructions="", title="Line")
+    code = tool._generate_plot_code(data, analysis, title="Line")
     _assert_common_plot_elements(code)
     assert "ax.plot(" in code  # line plot path
 
@@ -160,7 +160,7 @@ def test_generate_bar_code_from_small_categorical():
     analysis = tool._analyze_data(data)
     # small row count + categorical -> bar
     assert analysis["suggested_plot_type"] == "bar"
-    code = tool._generate_plot_code(data, analysis, instructions="", title="Bar")
+    code = tool._generate_plot_code(data, analysis, title="Bar")
     _assert_common_plot_elements(code)
     assert "groupby(" in code and "kind='bar'" in code
 
@@ -171,7 +171,7 @@ def test_generate_scatter_code_from_two_numeric():
     analysis = tool._analyze_data(data)
     # two numeric, no time series -> scatter
     assert analysis["suggested_plot_type"] == "scatter"
-    code = tool._generate_plot_code(data, analysis, instructions="", title="Scatter")
+    code = tool._generate_plot_code(data, analysis, title="Scatter")
     _assert_common_plot_elements(code)
     assert "ax.scatter(" in code and "np.polyfit" in code  # trend line added
 
@@ -181,7 +181,7 @@ def test_generate_histogram_code_from_single_numeric():
     data = {"columns": ["value"], "rows": [[1], [2], [2], [3], [5]]}
     analysis = tool._analyze_data(data)
     assert analysis["suggested_plot_type"] == "histogram"
-    code = tool._generate_plot_code(data, analysis, instructions="", title="Hist")
+    code = tool._generate_plot_code(data, analysis, title="Hist")
     _assert_common_plot_elements(code)
     assert ".hist(" in code and "axvline" in code  # mean/median markers
 
@@ -196,7 +196,7 @@ def test_generate_box_code_from_large_categorical():
     data = {"columns": ["group", "score"], "rows": rows}
     analysis = tool._analyze_data(data)
     assert analysis["suggested_plot_type"] == "box"
-    code = tool._generate_plot_code(data, analysis, instructions="", title="Box")
+    code = tool._generate_plot_code(data, analysis, title="Box")
     _assert_common_plot_elements(code)
     assert "boxplot(" in code
 
@@ -210,7 +210,7 @@ def test_generate_default_code_when_heatmap_suggested():
     }
     analysis = tool._analyze_data(data)
     assert analysis["suggested_plot_type"] == "heatmap"
-    code = tool._generate_plot_code(data, analysis, instructions="", title="Default")
+    code = tool._generate_plot_code(data, analysis, title="Default")
     _assert_common_plot_elements(code)
     assert "numeric_cols = df.select_dtypes" in code
 
@@ -239,23 +239,19 @@ def test_execute_plot_code_error_bubbles_as_error(tmp_path):
     assert "Sandbox exploded" in out["error"]
 
 
-def test_generate_plot_code_with_llm_prepends_data_when_missing(tmp_path):
-    # LLM returns fenced code without "data ="
-    fenced = "```python\nimport matplotlib.pyplot as plt\nplt.figure(); plt.savefig('__PLOT_PATH__')\nresult='Plot saved successfully'\n```"
-    llm = FakeLLM(fenced)
+def test_generate_plot_code_does_not_replace_data_json_token(tmp_path):
     tool = gt_mod.GraphingTool(
-        security_manager=FakeSecurityManager(), llm=llm, output_dir=str(tmp_path)
+        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
     )
-
-    data = {"columns": ["a", "b"], "rows": [[1, 2], [3, 4]]}
-    analysis = tool._analyze_data({"columns": ["a", "b"], "rows": [[1, 2], [3, 4]]})
-    code = tool._generate_plot_code(
-        data, analysis, instructions="custom", title="LLM Plot"
-    )
-
-    assert code.lstrip().startswith("data = ")
-    assert "__PLOT_PATH__" in code
-    assert llm.calls, "LLM should have been called"
+    data = {
+        "columns": ["{data_json}", "v"],
+        "rows": [["a", 1], ["b", 2]],
+    }
+    analysis = tool._analyze_data(data)
+    code = tool._generate_plot_code(data, analysis, title="{data_json}")
+    assert 'code.replace("{data_json}"' not in code
+    assert "json.loads(" in code
+    assert "{data_json}" in code
 
 
 def test_save_plot_and_preview(tmp_path):
@@ -458,3 +454,22 @@ async def test_the_default_render_wait_is_as_long_as_it_takes(tmp_path):
         if gt_mod._PLOT_LOCK.locked():
             gt_mod._PLOT_LOCK.release()
     assert json.loads(result.render())["status"] == "success"
+
+
+def test_plot_title_is_data_not_source():
+    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager())
+    hostile = "t'); open('/tmp/pwned','w').write('x'); plt.title('t"
+    code = tool._generate_plot_code(
+        {"columns": ["x"], "rows": [[1]]},
+        {
+            "numeric_columns": ["x"],
+            "text_columns": [],
+            "date_columns": [],
+            "column_types": {"x": "number"},
+            "has_time_series": False,
+            "suggested_plot_type": "histogram",
+        },
+        hostile,
+    )
+    assert f"plt.title({hostile!r}" in code
+    assert "plt.title('t');" not in code

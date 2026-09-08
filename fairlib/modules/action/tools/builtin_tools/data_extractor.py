@@ -22,10 +22,7 @@ from urllib.parse import urlunparse
 
 from fairlib import Message
 from fairlib.core.errors import (
-    CapabilityDeniedError,
     DocumentProcessingError,
-    EgressPolicyDeniedError,
-    NetworkEgressDeniedError,
     ToolInvocationError,
 )
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -174,6 +171,11 @@ class ContentFetcher:
         """
         # Prefer ambient manager (worker attenuation) over the construction-time
         # injection so spawn-scoped child bags reach input-derived hosts.
+        from fairlib.core.errors import (
+            CapabilityDeniedError,
+            EgressPolicyDeniedError,
+            NetworkEgressDeniedError,
+        )
         from fairlib.core.security_context import current_security_manager
 
         security = current_security_manager() or self.security_manager
@@ -187,8 +189,6 @@ class ContentFetcher:
                 try:
                     security.validate_network_egress(host, port)
                 except CapabilityDeniedError as exc:
-                    # Bag host denial: keep local host/port (IPv6-safe); do not
-                    # re-parse exc.resource.
                     raise NetworkEgressDeniedError(
                         str(exc),
                         host=host,
@@ -248,8 +248,10 @@ class ContentFetcher:
         except ToolInvocationError:
             raise
         except Exception as e:
-            logger.error(f"Failed to fetch {url}: {str(e)}")
-            return None, None, {"error": str(e)}
+            safe_url = url
+            safe_err = exception_text(e)
+            logger.error("Failed to fetch %s: %s", safe_url, safe_err)
+            return None, None, {"error": safe_err}
 
 
 class GenericAPIConstructor:

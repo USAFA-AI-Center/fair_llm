@@ -4,11 +4,16 @@ import sys
 import types
 
 import pandas as pd
+import pytest
 
 # Stub PyPDF2 before the SUT is imported, so no real module is loaded
 sys.modules.setdefault("PyPDF2", types.SimpleNamespace(PdfReader=None))
 
 import fairlib.modules.action.tools.builtin_tools.data_extractor as de_mod  # noqa: E402
+
+
+def _stub_fetch_dns(monkeypatch, host="example.com"):
+    del monkeypatch, host
 
 
 class FakeLLM:
@@ -88,44 +93,65 @@ def test_urlcleaner_clean_and_extract():
 
 
 def test_contentfetcher_fetch_ok(monkeypatch):
+    _stub_fetch_dns(monkeypatch)
     cf = de_mod.ContentFetcher(timeout=5, max_size=1024 * 1024, tool_name="test_fetch")
     # Patch the instance session.get
     body = b"<html><body>ok</body></html>"
     resp = FakeResp(
         body,
         headers={"Content-Type": "text/html; charset=utf-8"},
-        url="https://site/page",
+        url="https://example.com/page",
     )
     monkeypatch.setattr(cf.session, "get", lambda *a, **k: resp)
 
-    content, ctype, meta = cf.fetch("https://site/page")
+    content, ctype, meta = cf.fetch("https://example.com/page")
     assert content == body
     assert "html" in ctype
     assert meta["status_code"] == 200
-    assert meta["url"] == "https://site/page"
+    assert meta["url"] == "https://example.com/page"
 
 
 def test_contentfetcher_size_limit(monkeypatch):
+    _stub_fetch_dns(monkeypatch)
     cf = de_mod.ContentFetcher(timeout=5, max_size=10, tool_name="test_fetch")
     big = b"x" * 50
     # stream that exceeds size
     resp = FakeResp(
         big,
         headers={"Content-Type": "text/plain", "Content-Length": f"{len(big)}"},
-        url="https://x",
+        url="https://example.com/x",
     )
     monkeypatch.setattr(cf.session, "get", lambda *a, **k: resp)
 
-    content, ctype, meta = cf.fetch("https://x")
+    content, ctype, meta = cf.fetch("https://example.com/x")
     assert content is None and ctype is None
     assert "Content too large" in meta["error"]
 
 
+def test_contentfetcher_error_metadata_survives_hostile_str(monkeypatch):
+    _stub_fetch_dns(monkeypatch)
+    cf = de_mod.ContentFetcher(tool_name="test_fetch")
+
+    class _Hostile(Exception):
+        def __str__(self):
+            raise RuntimeError("hostile-str")
+
+    def boom(*_a, **_k):
+        raise _Hostile()
+
+    monkeypatch.setattr(cf.session, "get", boom)
+    content, ctype, meta = cf.fetch("https://example.com/x")
+    assert content is None and ctype is None
+    assert "hostile-str" not in meta["error"]
+    assert "unrenderable" in meta["error"] or "_Hostile" in meta["error"]
+
+
 def test_contentfetcher_http_error(monkeypatch):
+    _stub_fetch_dns(monkeypatch)
     cf = de_mod.ContentFetcher(tool_name="test_fetch")
     resp = FakeResp(b"oops", status=500, raise_for_status_ok=False)
     monkeypatch.setattr(cf.session, "get", lambda *a, **k: resp)
-    content, ctype, meta = cf.fetch("https://err")
+    content, ctype, meta = cf.fetch("https://example.com/err")
     assert content is None and ctype is None and "HTTP error" in meta["error"]
 
 

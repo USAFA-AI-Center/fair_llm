@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-import pickle
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, List, Mapping, Optional
 
 import numpy as np
 
@@ -60,7 +59,6 @@ class FaissVectorStore(AbstractVectorStore):
         self.batch_size = batch_size
 
         self._index_path = os.path.join(self.index_dir, "index.faiss")
-        self._mapping_path = os.path.join(self.index_dir, "mapping.pkl")
         self._mapping_json_path = os.path.join(self.index_dir, "mapping.json")
 
         self.index = None  # faiss.Index (wrapped in IndexIDMap)
@@ -152,30 +150,46 @@ class FaissVectorStore(AbstractVectorStore):
 
     def load(self) -> bool:
         """Load index and mapping from disk. Returns True if successful."""
+        has_index = os.path.exists(self._index_path)
         has_json_mapping = os.path.exists(self._mapping_json_path)
-        has_pickle_mapping = os.path.exists(self._mapping_path)
-        if not (
-            os.path.exists(self._index_path)
-            and (has_json_mapping or has_pickle_mapping)
-        ):
+        if has_index and not has_json_mapping:
+            raise ConfigurationError(
+                "FAISS index found without mapping.json; mapping.pkl is no "
+                "longer read. Re-ingest the corpus to rebuild a JSON mapping."
+            )
+        if not (has_index and has_json_mapping):
             return False
+
+        with open(self._mapping_json_path, "r", encoding="utf-8") as f:
+            try:
+                data = json.load(f)
+            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                raise ConfigurationError(
+                    "FAISS mapping.json is not valid JSON"
+                ) from exc
+        if not isinstance(data, dict):
+            raise ConfigurationError("FAISS mapping.json must be a JSON object")
+        texts = data.get("page_contents", [])
+        metas = data.get("metadatas")
+        if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
+            raise ConfigurationError(
+                "FAISS mapping.json page_contents must be a list of strings"
+            )
+        if metas is None:
+            metas = [{} for _ in texts]
+        if not isinstance(metas, list) or len(metas) != len(texts):
+            raise ConfigurationError(
+                "FAISS mapping.json metadatas must be a list matching page_contents"
+            )
+        if not all(isinstance(item, dict) for item in metas):
+            raise ConfigurationError(
+                "FAISS mapping.json metadatas must be a list of objects"
+            )
 
         cpu_index = faiss.read_index(self._index_path)
         self.index = cpu_index
         self.index_dim = cpu_index.d
 
-        if has_json_mapping:
-            with open(self._mapping_json_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        else:
-            # Backward-compatible fallback for indexes produced before the
-            # versioned JSON mapping file existed. Only load trusted local
-            # mappings; pickle can execute code during unpickling.
-            with open(self._mapping_path, "rb") as f:
-                data = pickle.load(f)
-
-        texts: List[str] = list(data.get("page_contents", []))
-        metas: List[Dict[str, Any]] = list(data.get("metadatas", [{} for _ in texts]))
         self._documents = [Document(t, m) for t, m in zip(texts, metas)]
 
         if self.index_dim is None:
@@ -201,10 +215,6 @@ class FaissVectorStore(AbstractVectorStore):
         }
         with open(self._mapping_json_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, sort_keys=True)
-        # Keep the historical filename for existing tests and downstream tools
-        # that still look for mapping.pkl. New code should prefer mapping.json.
-        with open(self._mapping_path, "wb") as f:
-            pickle.dump(payload, f)
 
     def clear(self):
         """Clear in-memory index/mappings (does not delete files)."""
