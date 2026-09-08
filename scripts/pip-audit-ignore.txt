@@ -7,6 +7,11 @@ CVE-2025-3001  # torch==2.7.1
 CVE-2026-45830  # chromadb==1.0.13
 CVE-2026-45831  # chromadb==1.0.13
 CVE-2026-45833  # chromadb==1.0.13
+CVE-2026-69112  # accelerate==1.8.1
+CVE-2026-84379  # httpx2==2.3.0
+CVE-2026-84380  # httpx2==2.3.0
+CVE-2026-84381  # httpcore2==2.3.0
+CVE-2026-84382  # httpx2==2.3.0
 GHSA-jm82-fx9c-mx94  # pypdf==5.6.0
 PYSEC-2025-194  # torch==2.7.1
 PYSEC-2025-203  # torch==2.7.1
