@@ -15,6 +15,7 @@ class ResearchContext:
     """Session state shared by research tools and the workflow planner."""
 
     original_query: str = ""
+    run_id: str = ""
     freshness_required: bool = False
     plan: ResearchPlan | None = None
     phase: str = "init"

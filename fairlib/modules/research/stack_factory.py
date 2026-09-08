@@ -41,11 +41,11 @@ from fairlib.modules.research.query_planner import ResearchQueryPlanner
 
 logger = get_logger(__name__)
 
-_PROVIDER_TOGGLE_KEYS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("tavily", ("tavily",)),
-    ("exa", ("exa",)),
-    ("google", ("google",)),
-)
+_PROVIDER_TOGGLE_ALIASES: dict[str, frozenset[str]] = {
+    "tavily": frozenset({"tavily"}),
+    "exa": frozenset({"exa"}),
+    "google": frozenset({"google", "googlepse"}),
+}
 
 
 def _filter_providers_by_settings(
@@ -60,8 +60,8 @@ def _filter_providers_by_settings(
     for provider in raw:
         key = str(getattr(provider, "name", "")).lower().replace(" ", "")
         matched_toggle: str | None = None
-        for toggle, needles in _PROVIDER_TOGGLE_KEYS:
-            if any(n in key for n in needles):
+        for toggle, aliases in _PROVIDER_TOGGLE_ALIASES.items():
+            if key in aliases:
                 matched_toggle = toggle
                 break
         if matched_toggle is None:

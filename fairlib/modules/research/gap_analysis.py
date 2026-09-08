@@ -74,7 +74,7 @@ class ResearchGapAnalyzer:
         for question in unsupported + weak + contradicted:
             missing = _missing_focus(question, evidence)
             candidate = f"{question} {missing}".strip()
-            if candidate not in previous_queries and question not in previous_queries:
+            if candidate not in previous_queries:
                 new_queries.append(candidate)
 
         total_q = max(1, len(questions))

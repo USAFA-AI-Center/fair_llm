@@ -233,6 +233,10 @@ class ResearchAcquireIngestTool(AbstractTool):
             )
             if not docs:
                 return TextResult(result=f"skipped empty chunks from {safe_url}")
+            run_id = self.context.run_id
+            if run_id:
+                for doc in docs:
+                    doc.metadata["run_id"] = run_id
             self.memory.add_documents(docs)
             self.memory.mark_indexed(safe_url, acquired.markdown)
             self.context.acquired_sources.append(
@@ -282,7 +286,10 @@ class ResearchRetrieveEvidenceTool(AbstractTool):
 
     async def acall(self, tool_input: ResearchRetrieveInput) -> ToolOutput:
         plan = self.context.plan or ResearchPlan(original_query=tool_input.query)
-        docs = await self.retriever.aretrieve(tool_input.query, top_k=10)
+        retrieve_kw: dict = {"top_k": 10}
+        if self.context.run_id:
+            retrieve_kw["metadata_filter"] = {"run_id": self.context.run_id}
+        docs = await self.retriever.aretrieve(tool_input.query, **retrieve_kw)
         items = docs_to_evidence(docs, plan, self.grader)
         self.context.evidence = merge_evidence_by_chunk_id(self.context.evidence, items)
         self.context.phase = "gap_check"

@@ -106,3 +106,28 @@ def test_federated_respects_disabled_provider_toggles(tmp_path):
     names = [p.name.lower() for p in stack.federated_search.providers]
     assert "exa" not in names
     assert "tavily" in names
+
+
+def test_exa_toggle_keeps_unrelated_example_provider(tmp_path):
+    """exa=False must not drop providers whose names only contain those letters."""
+    searcher = _StubSearcher()
+    searcher.providers = [
+        _NamedProvider("Tavily"),
+        _NamedProvider("ExampleSearch"),
+        _NamedProvider("Exa"),
+    ]
+    stack = build_research_stack(
+        _settings(
+            backend="faiss",
+            providers=ResearchProviderSettings(tavily=True, exa=False, google=False),
+        ),
+        searcher=searcher,
+        chunker=_CHUNKER,
+        llm=_LLM,
+        embedder=_StubEmbedder(),
+        index_dir=tmp_path,
+    )
+    names = [p.name for p in stack.federated_search.providers]
+    assert "ExampleSearch" in names
+    assert "Tavily" in names
+    assert "Exa" not in names

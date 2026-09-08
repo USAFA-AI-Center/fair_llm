@@ -7,6 +7,7 @@ import pytest
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.types import Document
 from fairlib.modules.memory.research_memory import ResearchMemoryStore
+from fairlib.modules.memory.retriever import SimpleRetriever
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
 from fairlib.modules.research.content_acquisition import (
     ContentAcquisitionRouter,
@@ -18,6 +19,8 @@ from fairlib.modules.research.query_planner import ResearchPlan
 from fairlib.modules.research.research_tools import (
     ResearchAcquireIngestTool,
     ResearchAcquireInput,
+    ResearchRetrieveEvidenceTool,
+    ResearchRetrieveInput,
     docs_to_evidence,
 )
 from fairlib.utils.chunking import SemanticChunker
@@ -301,3 +304,39 @@ async def test_acquire_counts_network_provider_not_inline():
         )
     )
     assert ctx2.network_requests == 0
+
+
+@pytest.mark.asyncio
+async def test_retrieve_skips_documents_from_other_runs():
+    """Retrieve must not surface chunks stamped for a different research run."""
+    store = InMemoryVectorStore()
+    store.add_documents(
+        [
+            Document(
+                page_content="alpha unique token corpus from the first query",
+                metadata={
+                    "source": "https://a.example/x",
+                    "url": "https://a.example/x",
+                    "run_id": "run-a",
+                    "chunk_id": "c1",
+                },
+            ),
+            Document(
+                page_content="beta unique token corpus from the second query",
+                metadata={
+                    "source": "https://b.example/y",
+                    "url": "https://b.example/y",
+                    "run_id": "run-b",
+                    "chunk_id": "c2",
+                },
+            ),
+        ]
+    )
+    ctx = ResearchContext()
+    ctx.run_id = "run-b"
+    ctx.plan = ResearchPlan(original_query="beta unique token")
+    tool = ResearchRetrieveEvidenceTool(SimpleRetriever(store), ctx)
+    await tool.acall(ResearchRetrieveInput(query="beta unique token"))
+    urls = [item.source_url for item in ctx.evidence]
+    assert "https://b.example/y" in urls
+    assert "https://a.example/x" not in urls

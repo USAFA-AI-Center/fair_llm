@@ -402,3 +402,63 @@ def test_firecrawl_non_string_title_is_tool_error(monkeypatch):
     provider._session = _Session()
     with pytest.raises(ToolInvocationError, match="invalid JSON"):
         provider._scrape_sync("https://example.com/x")
+
+
+@pytest.mark.asyncio
+async def test_router_denies_link_local_metadata_url():
+    """Acquire must deny IMDS-style targets before any provider fetch."""
+    from fairlib.core.errors import NetworkEgressDeniedError
+
+    fetched: list[str] = []
+
+    class _Plugin:
+        name = "custom"
+        network_egress = ()
+
+        async def fetch(self, url, **kwargs):
+            fetched.append(url)
+            from fairlib.modules.research.content_acquisition import AcquiredDocument
+
+            return AcquiredDocument(
+                url=url, markdown="x", acquisition_provider="custom"
+            )
+
+    router = ContentAcquisitionRouter([_Plugin()], order=["custom"])
+    with pytest.raises((NetworkEgressDeniedError, ToolInvocationError)):
+        await router.acquire("http://169.254.169.254/latest/meta-data")
+    assert fetched == []
+
+
+@pytest.mark.asyncio
+async def test_router_honors_injected_egress_manager(monkeypatch):
+    """A bag that only grants one host must deny other acquire URLs."""
+    from fairlib.core.errors import NetworkEgressDeniedError
+
+    monkeypatch.setattr(
+        "fairlib.modules.security.url_policy.validate_fetch_url",
+        lambda url, tool_name=None: ("evil.example", 443),
+    )
+
+    class _Restrict:
+        def validate_network_egress(self, host, port):
+            if host != "api.tavily.com":
+                raise NetworkEgressDeniedError(
+                    "no", host=host, port=port, tool_name="content_acquisition"
+                )
+
+    class _Plugin:
+        name = "custom"
+        network_egress = ()
+
+        async def fetch(self, url, **kwargs):
+            from fairlib.modules.research.content_acquisition import AcquiredDocument
+
+            return AcquiredDocument(
+                url=url, markdown="x", acquisition_provider="custom"
+            )
+
+    router = ContentAcquisitionRouter(
+        [_Plugin()], order=["custom"], security_manager=_Restrict()
+    )
+    with pytest.raises(NetworkEgressDeniedError):
+        await router.acquire("https://evil.example/page", raw_content="body")

@@ -424,6 +424,12 @@ class ContentAcquisitionRouter:
         return tuple(sorted(targets))
 
     async def acquire(self, url: str, **context: Any) -> AcquiredDocument:
+        cleaned = _url_for_fetch(url) or url
+        _validate_target_egress(
+            cleaned,
+            tool_name="content_acquisition",
+            security_manager=self.security_manager,
+        )
         errors: list[str] = []
         for name in self.order:
             provider = self._providers.get(name)

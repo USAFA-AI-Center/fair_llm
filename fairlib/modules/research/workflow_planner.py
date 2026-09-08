@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, List, Optional, Union
+from uuid import uuid4
 
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.limits import scrub_provider_text
@@ -59,6 +60,7 @@ class ResearchWorkflowPlanner(AbstractPlanner):
         freshness = ctx.freshness_required
         ctx.reset()
         ctx.freshness_required = freshness
+        ctx.run_id = uuid4().hex
         ctx.original_query = user_input
         ctx.plan = plan
         ctx.pending_search_queries = list(plan.search_queries)
