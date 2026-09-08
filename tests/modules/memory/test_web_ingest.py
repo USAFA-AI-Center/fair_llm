@@ -74,12 +74,18 @@ def test_canonicalize_strips_url_userinfo():
 
 def test_canonicalize_strips_oauth_compound_query_secrets():
     """Compound OAuth query keys must drop like scrub_provider_text does."""
-    raw = "https://example.com/cb?access_token=SECRET_AT&client_secret=SECRET_CS&keep=1"
+    raw = (
+        "https://example.com/cb?access_token=SECRET_AT&client_secret=SECRET_CS"
+        "&id_token=SECRET_ID&refresh_token=SECRET_RT&session_token=SECRET_ST"
+        "&api-key=HYPHEN_SECRET&keep=1"
+    )
     canonical = canonicalize_url(raw)
     assert "SECRET_AT" not in canonical
     assert "SECRET_CS" not in canonical
-    assert "access_token" not in canonical
-    assert "client_secret" not in canonical
+    assert "SECRET_ID" not in canonical
+    assert "SECRET_RT" not in canonical
+    assert "SECRET_ST" not in canonical
+    assert "HYPHEN_SECRET" not in canonical
     assert canonical == "https://example.com/cb?keep=1"
 
 

@@ -40,6 +40,11 @@ class WebSearchInput(BaseModel):
 logger = get_logger(__name__)
 
 
+def _result_rows(data: Dict[str, Any], key: str) -> List[Any]:
+    rows = data.get(key)
+    return rows if isinstance(rows, list) else []
+
+
 def _usable_http_url(url: str) -> bool:
     """True when url is http(s) with a hostname (rejects scheme shells)."""
     if not url:
@@ -154,8 +159,17 @@ class GooglePSEProvider(SearchProvider):
                 raise ToolInvocationError(
                     "Google PSE rate limit exceeded", tool_name="web_searcher"
                 )
-            error_data = response.json()
-            error_msg = error_data.get("error", {}).get("message", "Unknown error")
+            try:
+                error_data = response.json()
+            except ValueError as exc:
+                raise ToolInvocationError(
+                    "Google PSE search failed",
+                    tool_name="web_searcher",
+                ) from exc
+            error_obj = error_data.get("error") if isinstance(error_data, dict) else {}
+            if not isinstance(error_obj, dict):
+                error_obj = {}
+            error_msg = error_obj.get("message", "Unknown error")
             raise ToolInvocationError(
                 f"Google PSE search failed: {bounded(scrub_provider_text(error_msg), 500)}",
                 tool_name="web_searcher",
@@ -177,7 +191,9 @@ class GooglePSEProvider(SearchProvider):
         search_info = data.get("searchInformation", {})
         total_results = search_info.get("totalResults", "0")
 
-        for item in data.get("items", []):
+        for item in _result_rows(data, "items"):
+            if not isinstance(item, dict):
+                continue
             result = {
                 "title": item.get("title", ""),
                 "url": item.get("link", ""),
@@ -191,15 +207,16 @@ class GooglePSEProvider(SearchProvider):
 
             if "pagemap" in item:
                 pagemap = item["pagemap"]
-                if "metatags" in pagemap and pagemap["metatags"]:
-                    metatags = pagemap["metatags"][0]
+                tags = pagemap.get("metatags") if isinstance(pagemap, dict) else None
+                first = tags[0] if isinstance(tags, list) and tags else None
+                if isinstance(first, dict):
                     result["date_published"] = (
-                        metatags.get("article:published_time")
-                        or metatags.get("published_time")
-                        or metatags.get("publication_date")
+                        first.get("article:published_time")
+                        or first.get("published_time")
+                        or first.get("publication_date")
                     )
-                    result["author"] = metatags.get("author")
-                    result["description"] = metatags.get("og:description")
+                    result["author"] = first.get("author")
+                    result["description"] = first.get("og:description")
 
             results.append(_normalize_result(result, provider="google", query=query))
 
@@ -294,7 +311,9 @@ class TavilySearchProvider(SearchProvider):
 
     def _parse_results(self, data: Dict, query: str) -> List[Dict[str, Any]]:
         results = []
-        for item in data.get("results", []):
+        for item in _result_rows(data, "results"):
+            if not isinstance(item, dict):
+                continue
             result = {
                 "title": item.get("title", ""),
                 "url": item.get("url", ""),
@@ -408,7 +427,9 @@ class ExaSearchProvider(SearchProvider):
         self, data: Dict, query: str, *, mode: str = "text"
     ) -> List[Dict[str, Any]]:
         results = []
-        for item in data.get("results", []):
+        for item in _result_rows(data, "results"):
+            if not isinstance(item, dict):
+                continue
             text = item.get("text") or ""
             highlights = item.get("highlights") or []
             if mode == "highlights" and highlights:
@@ -477,7 +498,7 @@ class SearchCache:
     def _get_cache_key(
         self, query: str, search_type: str, extract_content: bool
     ) -> str:
-        raw = f"{query}|{search_type}|{extract_content}"
+        raw = json.dumps([query, search_type, extract_content], separators=(",", ":"))
         return hashlib.md5(raw.encode()).hexdigest()
 
 
@@ -595,7 +616,13 @@ class WebSearcherTool(AbstractTool):
         if cached is not None:
             return cached
 
-        search_query = self._enhance_query(enhanced_query, search_type)
+        try:
+            search_query = self._enhance_query(enhanced_query, search_type)
+        except (ValueError, OverflowError) as exc:
+            raise ToolInvocationError(
+                "Invalid search query",
+                tool_name="web_searcher",
+            ) from exc
         errors: List[str] = []
         ranked: List[Dict[str, Any]] = []
         provider_succeeded = False
@@ -774,7 +801,7 @@ class WebSearcherTool(AbstractTool):
         if "past" in query_lower or "last" in query_lower:
             import re
 
-            years_match = re.search(r"(\d+)\s*years?", query_lower)
+            years_match = re.search(r"(\d{1,3})\s*years?", query_lower)
             if years_match:
                 years = int(years_match.group(1))
                 enhanced += f" {datetime.now().year - years}-{datetime.now().year}"

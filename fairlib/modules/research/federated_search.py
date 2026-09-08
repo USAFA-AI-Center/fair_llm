@@ -5,11 +5,17 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Sequence
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.search import SearchProvider
-from fairlib.core.limits import bounded, exception_type_name, scrub_provider_text
+from fairlib.core.limits import (
+    bounded,
+    exception_type_name,
+    optional_float,
+    optional_str,
+    scrub_provider_text,
+)
 from fairlib.core.log import get_logger
 from fairlib.modules.memory.retrieval_fusion import reciprocal_rank_fusion_scores
 from fairlib.modules.memory.web_ingest import canonicalize_url
@@ -134,42 +140,51 @@ class FederatedSearch:
             ranked_urls: list[str] = []
             seen_in_batch: set[str] = set()
             for rank, item in enumerate(batch, start=1):
-                canonical = canonicalize_url(item.get("url") or "")
+                if not isinstance(item, dict):
+                    continue
+                canonical = canonicalize_url(optional_str(item.get("url")) or "")
                 if not canonical:
                     continue
-                score = float(item.get("relevance_score") or 0.0)
-                pname = (item.get("source_provider") or default_pname).lower()
-                # First rank only for RRF; still merge content from later dupes.
+                score = optional_float(item.get("relevance_score")) or 0.0
+                pname = (
+                    optional_str(item.get("source_provider")) or default_pname
+                ).lower()
+                title = optional_str(item.get("title")) or ""
+                snippet = optional_str(item.get("snippet")) or ""
+                raw_content = optional_str(item.get("raw_content"))
                 first_in_batch = canonical not in seen_in_batch
+                try:
+                    if canonical not in merged:
+                        merged[canonical] = FederatedSearchResult(
+                            title=title,
+                            url=canonical,
+                            snippet=snippet,
+                            raw_content=raw_content,
+                            date_published=optional_str(item.get("date_published")),
+                            author=optional_str(item.get("author")),
+                            source_provider=pname,
+                            original_query=query,
+                            providers=[pname],
+                            provider_scores={pname: score},
+                            provider_ranks={pname: rank},
+                            relevance_score=score,
+                        )
+                    else:
+                        existing = merged[canonical]
+                        if pname not in existing.providers:
+                            existing.providers.append(pname)
+                        existing.provider_scores[pname] = score
+                        if first_in_batch:
+                            existing.provider_ranks[pname] = rank
+                        if not existing.raw_content and raw_content:
+                            existing.raw_content = raw_content
+                        if len(snippet) > len(existing.snippet):
+                            existing.snippet = snippet
+                except (ValidationError, TypeError, ValueError):
+                    continue
                 if first_in_batch:
                     seen_in_batch.add(canonical)
                     ranked_urls.append(canonical)
-                if canonical not in merged:
-                    merged[canonical] = FederatedSearchResult(
-                        title=item.get("title") or "",
-                        url=canonical,
-                        snippet=item.get("snippet") or "",
-                        raw_content=item.get("raw_content"),
-                        date_published=item.get("date_published"),
-                        author=item.get("author"),
-                        source_provider=pname,
-                        original_query=query,
-                        providers=[pname],
-                        provider_scores={pname: score},
-                        provider_ranks={pname: rank},
-                        relevance_score=score,
-                    )
-                else:
-                    existing = merged[canonical]
-                    if pname not in existing.providers:
-                        existing.providers.append(pname)
-                    existing.provider_scores[pname] = score
-                    if first_in_batch:
-                        existing.provider_ranks[pname] = rank
-                    if not existing.raw_content and item.get("raw_content"):
-                        existing.raw_content = item.get("raw_content")
-                    if len(item.get("snippet") or "") > len(existing.snippet):
-                        existing.snippet = item.get("snippet") or ""
             if ranked_urls:
                 provider_rank_lists.append(ranked_urls)
                 provider_weight_list.append(weight)

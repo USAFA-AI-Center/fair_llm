@@ -13,6 +13,19 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 
 
+def _json_flag(value: object, default: bool) -> bool:
+    """JSON booleans stay bool; the string 'false' is not True."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("true", "1", "yes"):
+            return True
+        if text in ("false", "0", "no", ""):
+            return False
+    return default
+
+
 class ResearchPlan(BaseModel):
     original_query: str
     sub_questions: list[str] = Field(default_factory=list)
@@ -132,23 +145,29 @@ class ResearchQueryPlanner:
                 required_evidence=_coerce_str_list(
                     data.get("required_evidence"), heuristic.required_evidence
                 ),
-                freshness_required=bool(
-                    data.get("freshness_required", freshness_required)
+                freshness_required=_json_flag(
+                    data.get("freshness_required", freshness_required),
+                    freshness_required,
                 ),
                 preferred_source_types=_coerce_str_list(
                     data.get("preferred_source_types"),
                     heuristic.preferred_source_types,
                 ),
-                primary_source_required=bool(
+                primary_source_required=_json_flag(
                     data.get(
                         "primary_source_required", heuristic.primary_source_required
-                    )
+                    ),
+                    heuristic.primary_source_required,
                 ),
-                academic_required=bool(
-                    data.get("academic_required", heuristic.academic_required)
+                academic_required=_json_flag(
+                    data.get("academic_required", heuristic.academic_required),
+                    heuristic.academic_required,
                 ),
-                exact_identifier_query=bool(
-                    data.get("exact_identifier_query", heuristic.exact_identifier_query)
+                exact_identifier_query=_json_flag(
+                    data.get(
+                        "exact_identifier_query", heuristic.exact_identifier_query
+                    ),
+                    heuristic.exact_identifier_query,
                 ),
                 temporal_range=data.get("temporal_range"),
             )

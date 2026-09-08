@@ -384,7 +384,7 @@ class DeepResearchOrchestrator:
             citations=citations,
             unresolved_questions=unresolved,
             stop_reason=context.stop_reason or "COMPLETED",
-            draft=draft,
+            draft=draft.model_dump() if draft is not None else None,
             citation_fabrication_rate=(
                 float(citation_report.fabrication_rate or 0.0)
                 if citation_report

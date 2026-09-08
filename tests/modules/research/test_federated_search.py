@@ -531,3 +531,40 @@ async def test_provider_weights_match_provider_name():
     scores2 = {r.url: r.rrf_score for r in by_source}
     assert scores2["https://example.com/a"] == pytest.approx(10.0 / 61)
     assert scores2["https://example.com/b"] == pytest.approx(1.0 / 61)
+
+
+@pytest.mark.asyncio
+async def test_federated_search_skips_non_numeric_score():
+    """A bad relevance_score must not abort sibling hits from the same batch."""
+    mixed = _StubProvider(
+        "Tavily",
+        [
+            {
+                "title": "bad",
+                "url": "https://example.com/bad",
+                "snippet": "x",
+                "source_provider": "tavily",
+                "relevance_score": "not-a-number",
+            },
+            {
+                "title": "good",
+                "url": "https://example.com/ok",
+                "snippet": "fine",
+                "source_provider": "tavily",
+                "relevance_score": 0.9,
+            },
+            {
+                "title": "dict-body",
+                "url": "https://example.com/dict",
+                "snippet": "s",
+                "raw_content": {"markdown": "x"},
+                "source_provider": "tavily",
+                "relevance_score": 0.1,
+            },
+        ],
+    )
+    results = await FederatedSearch([mixed]).search("topic")
+    urls = {r.url for r in results}
+    assert "https://example.com/ok" in urls
+    assert "https://example.com/bad" in urls
+    assert "https://example.com/dict" in urls

@@ -312,6 +312,10 @@ def test_cache_key_includes_search_type_and_extract_content():
     assert cache.get("q", search_type="general", extract_content=False) == [{"a": 1}]
     assert cache.get("q", search_type="news", extract_content=False) == [{"b": 2}]
     assert cache.get("q", search_type="general", extract_content=True) == [{"c": 3}]
+    cache.set(
+        "foo|bar", [{"secret": "userA"}], search_type="baz", extract_content=False
+    )
+    assert cache.get("foo", search_type="bar|baz", extract_content=False) is None
 
 
 def test_initialize_providers_ok_and_missing(monkeypatch):
@@ -944,3 +948,57 @@ def test_acall_raises_when_cache_set_fails(monkeypatch):
     msg = str(ei.value)
     assert "Search failed" in msg
     assert "LEAKED_KEY" not in msg
+
+
+def test_google_null_items_and_non_json_error_are_typed():
+    prov = ws.GooglePSEProvider("KEY", "CX")
+    assert prov._parse_results({"items": None}, "q") == []
+    rows = prov._parse_results(
+        {
+            "items": [
+                {
+                    "title": "t",
+                    "link": "https://e.com",
+                    "pagemap": {"metatags": [None]},
+                }
+            ]
+        },
+        "q",
+    )
+    assert rows and rows[0]["url"] == "https://e.com"
+    assert ws.TavilySearchProvider("KEY")._parse_results({"results": None}, "q") == []
+    assert ws.ExaSearchProvider("KEY")._parse_results({"results": None}, "q") == []
+
+    class _Html:
+        status_code = 500
+
+        def json(self):
+            raise ValueError("No JSON")
+
+    class _Sess:
+        def get(self, *a, **k):
+            del a, k
+            return _Html()
+
+    prov.session = _Sess()
+    with pytest.raises(ToolInvocationError):
+        prov.search("q")
+
+
+def test_enhance_query_rejects_huge_year_span():
+    tool = ws.WebSearcherTool({"google_api_key": "K", "google_search_engine_id": "CX"})
+    huge = "past " + "9" * 5000 + " years"
+    out = tool._enhance_query(huge, "general")
+    year = str(ws.datetime.now().year)
+    assert f"{int(year) - 3}-{year}" in tool._enhance_query(
+        "inflation past 3 years", "general"
+    )
+    assert isinstance(out, str)
+
+    def _boom(query, search_type):
+        del query, search_type
+        raise ValueError("Exceeds the limit")
+
+    tool._enhance_query = _boom
+    with pytest.raises(ToolInvocationError):
+        tool.search_results("past 3 years")

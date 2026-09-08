@@ -206,8 +206,6 @@ class ResearchAcquireIngestTool(AbstractTool):
     async def acall(self, tool_input: ResearchAcquireInput) -> ToolOutput:
         ctx = tool_input
         try:
-            if not (ctx.raw_content and str(ctx.raw_content).strip()):
-                self.context.network_requests += 1
             acquired = await self.acquisition.acquire(
                 ctx.url,
                 raw_content=ctx.raw_content,
@@ -215,6 +213,8 @@ class ResearchAcquireIngestTool(AbstractTool):
                 source_provider=ctx.source_provider,
                 seed_url=ctx.url,
             )
+            if acquired.acquisition_provider != "provider_content":
+                self.context.network_requests += 1
             safe_url = _index_url(ctx.url, acquired.url)
             if not self.memory.should_index(safe_url, acquired.markdown):
                 return TextResult(result="skipped duplicate")

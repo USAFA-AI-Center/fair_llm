@@ -305,6 +305,37 @@ async def test_llm_plan_string_list_fields_not_character_split():
 
 
 @pytest.mark.asyncio
+async def test_llm_plan_string_false_is_not_true():
+    """JSON string 'false' must not become True via bool()."""
+    import json
+
+    from fairlib.core.message import Message
+
+    class _FalseStringLLM:
+        async def ainvoke(self, messages, **kwargs):
+            del messages, kwargs
+            payload = {
+                "sub_questions": ["q"],
+                "search_queries": ["q"],
+                "required_evidence": ["e"],
+                "preferred_source_types": ["academic"],
+                "freshness_required": "false",
+                "primary_source_required": "false",
+                "academic_required": "true",
+                "exact_identifier_query": "false",
+            }
+            return Message(role="assistant", content=json.dumps(payload))
+
+    plan = await ResearchQueryPlanner(_FalseStringLLM()).plan(  # type: ignore[arg-type]
+        "topic"
+    )
+    assert plan.freshness_required is False
+    assert plan.primary_source_required is False
+    assert plan.academic_required is True
+    assert plan.exact_identifier_query is False
+
+
+@pytest.mark.asyncio
 async def test_llm_plan_bad_list_types_fall_back_to_heuristic():
     """Non-list, non-str list fields fall back to heuristic plan values."""
     import json

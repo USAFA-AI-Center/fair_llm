@@ -42,6 +42,7 @@ def test_validate_fetch_url_accepts_public_https(monkeypatch):
         "http://169.254.169.254/latest/meta-data/",
         "http://168.63.129.16/",
         "http://[::ffff:169.254.169.254]/",
+        "http://[fec0::1]/internal",
         "http://0.0.0.0/",
         "http://100.100.100.200/",
     ],

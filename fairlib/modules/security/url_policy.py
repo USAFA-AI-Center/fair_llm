@@ -265,6 +265,7 @@ def _check_addr(
         or addr.is_reserved
         or addr.is_unspecified
         or addr.is_multicast
+        or (isinstance(addr, ipaddress.IPv6Address) and addr.is_site_local)
         or addr in ipaddress.ip_network("100.64.0.0/10")
     ):
         raise ToolInvocationError(

@@ -252,4 +252,52 @@ async def test_acquire_indexes_final_redirect_url():
     doc = next(iter(store.vector_store.documents.values()))
     assert doc.metadata.get("url") == landed
     assert doc.metadata.get("source") == landed
-    assert doc.metadata.get("url") != seed
+    assert ctx.network_requests == 1
+
+
+@pytest.mark.asyncio
+async def test_acquire_counts_network_provider_not_inline():
+    """Oversized/present inline that failovers to a network provider must count."""
+    from fairlib.modules.research.content_acquisition import AcquiredDocument
+
+    ctx = ResearchContext()
+    store = ResearchMemoryStore(InMemoryVectorStore())
+
+    class _NetRouter:
+        async def acquire(self, url, **kwargs):
+            del url
+            assert kwargs.get("raw_content")
+            return AcquiredDocument(
+                url="https://example.com/page",
+                markdown="Network fetched body with enough text to index as a page.",
+                acquisition_provider="firecrawl",
+            )
+
+    tool = ResearchAcquireIngestTool(
+        _NetRouter(),  # type: ignore[arg-type]
+        store,
+        ctx,
+        chunker=SemanticChunker(),
+    )
+    await tool.acall(
+        ResearchAcquireInput(
+            url="https://example.com/page",
+            raw_content="x" * 50,
+        )
+    )
+    assert ctx.network_requests == 1
+
+    ctx2 = ResearchContext()
+    inline = ResearchAcquireIngestTool(
+        ContentAcquisitionRouter([InlineProviderContent()]),
+        ResearchMemoryStore(InMemoryVectorStore()),
+        ctx2,
+        chunker=SemanticChunker(),
+    )
+    await inline.acall(
+        ResearchAcquireInput(
+            url="https://example.com/ok",
+            raw_content="Inline page body with enough text to chunk into the store.",
+        )
+    )
+    assert ctx2.network_requests == 0
