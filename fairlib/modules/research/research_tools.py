@@ -333,6 +333,8 @@ def _document_in_current_run(doc: Document, context: ResearchContext) -> bool:
     A later run that hits should_index skip must still see the shared page.
     An unset run_id and empty acquired list stays empty (no whole-store leak).
     """
+    if not context.run_id and not context.acquired_sources:
+        return True
     meta = doc.metadata or {}
     url = str(meta.get("url") or meta.get("source") or "")
     acquired = {str(item.get("url") or "") for item in context.acquired_sources}
