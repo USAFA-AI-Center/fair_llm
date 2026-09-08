@@ -36,6 +36,7 @@ def declared_egress_for_llm(
     """
     # Local imports avoid import cycles and keep adapter types in MAL.
     from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
+    from fairlib.modules.mal.gemini_adapter import DEFAULT_GEMINI_HOST, GeminiAdapter
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
     from fairlib.modules.mal.openai_adapter import OpenAIAdapter
@@ -44,6 +45,14 @@ def declared_egress_for_llm(
         return (("api.openai.com", 443),)
     if isinstance(llm, AnthropicAdapter):
         return (("api.anthropic.com", 443),)
+    if isinstance(llm, GeminiAdapter):
+        # A gateway deployment fronts the API on its own host; the public
+        # endpoint is the default.
+        base_url = getattr(llm, "base_url", None)
+        if isinstance(base_url, str) and base_url:
+            target = _host_port_from_url(base_url)
+            return (target,) if target is not None else None
+        return (DEFAULT_GEMINI_HOST,)
     if isinstance(llm, OllamaAdapter):
         api_url = getattr(llm, "api_url", None)
         if isinstance(api_url, str):

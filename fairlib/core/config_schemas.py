@@ -14,6 +14,9 @@ class APIKeys(BaseModel):
     anthropic_api_key: Optional[str] = None
     """The Anthropic API key."""
 
+    gemini_api_key: Optional[str] = None
+    """The Google Gemini API key."""
+
 
 class SearchEngineSettings(BaseModel):
     """Web search credentials and cache knobs."""
@@ -33,7 +36,7 @@ class ModelSettings(BaseModel):
     """One named model entry in the models map."""
 
     provider: str
-    """The provider name, such as openai, anthropic, or ollama."""
+    """The provider name, such as openai, anthropic, gemini, or ollama."""
 
     model_name: str
     """The provider's model identifier."""

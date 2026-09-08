@@ -10,6 +10,7 @@
 api_keys:
   openai_api_key: "YOUR_OPEN_AI_API_KEY"
   anthropic_api_key: "YOUR_ANTHROPIC_API_KEY"
+  gemini_api_key: "YOUR_GEMINI_API_KEY"
 
 # --- Model Definitions ---
 # This section allows you to define aliases and settings for various models.
@@ -31,6 +32,13 @@ models:
   anthropic_claude:
     provider: "anthropic"
     model_name: "claude-3-opus-20240229"
+    temperature: 0.7
+    max_tokens: 2000
+
+  # Google Gemini models
+  gemini_flash:
+    provider: "gemini"
+    model_name: "gemini-2.5-flash"
     temperature: 0.7
     max_tokens: 2000
   

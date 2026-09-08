@@ -6,8 +6,9 @@ Every mapper reads an untrusted provider body with the drop-not-coerce
 primitives from core/limits.py: a field is kept only when it already is
 its slot's type, and a body carrying no usable field maps to None so an
 absent usage block reads as absent. The overflow family (OpenAI "length",
-Anthropic "max_tokens", Ollama "length") maps to the one DoneReason.LENGTH
-sentinel a caller branches on; the raw provider string rides along.
+Anthropic "max_tokens", Gemini "MAX_TOKENS", Ollama "length") maps to the
+one DoneReason.LENGTH sentinel a caller branches on; the raw provider
+string rides along.
 """
 
 from __future__ import annotations
@@ -25,11 +26,13 @@ from fairlib.core.message import DoneReason, Usage
 
 __all__ = [
     "ANTHROPIC_STOP_REASONS",
+    "GEMINI_FINISH_REASONS",
     "LOCAL_DONE_REASONS",
     "OLLAMA_DONE_REASONS",
     "OPENAI_FINISH_REASONS",
     "build_usage",
     "usage_from_anthropic_response",
+    "usage_from_gemini_response",
     "usage_from_local_counts",
     "usage_from_ollama_json",
     "usage_from_openai_json",
@@ -50,6 +53,23 @@ ANTHROPIC_STOP_REASONS: Dict[str, DoneReason] = {
     "max_tokens": DoneReason.LENGTH,
     "tool_use": DoneReason.TOOL_CALLS,
     "refusal": DoneReason.CONTENT_FILTER,
+}
+
+# Gemini reports its finish reason as an upper-case enum name. The safety
+# family (blocked for safety, recitation, a blocklist, prohibited content
+# or sensitive personal information) is the provider filtering content;
+# a tool-call anomaly or any other name maps to OTHER with the raw name kept.
+GEMINI_FINISH_REASONS: Dict[str, DoneReason] = {
+    "STOP": DoneReason.STOP,
+    "MAX_TOKENS": DoneReason.LENGTH,
+    "SAFETY": DoneReason.CONTENT_FILTER,
+    "RECITATION": DoneReason.CONTENT_FILTER,
+    "BLOCKLIST": DoneReason.CONTENT_FILTER,
+    "PROHIBITED_CONTENT": DoneReason.CONTENT_FILTER,
+    "SPII": DoneReason.CONTENT_FILTER,
+    "IMAGE_SAFETY": DoneReason.CONTENT_FILTER,
+    "IMAGE_PROHIBITED_CONTENT": DoneReason.CONTENT_FILTER,
+    "IMAGE_RECITATION": DoneReason.CONTENT_FILTER,
 }
 
 OLLAMA_DONE_REASONS: Dict[str, DoneReason] = {
@@ -168,6 +188,47 @@ def usage_from_anthropic_response(response: object) -> Optional[Usage]:
         model=_attr(response, "model"),
         raw_done_reason=_attr(response, "stop_reason"),
         vocabulary=ANTHROPIC_STOP_REASONS,
+    )
+
+
+def _enum_name(value: object) -> object:
+    """The plain string behind an SDK enum member, or the value itself.
+
+    A str-valued Enum member is a str subclass, which the drop-not-coerce
+    primitives refuse; its value attribute is the base str the vocabulary
+    is keyed by. A value with no such attribute is returned as it is.
+    """
+    name = _attr(value, "value")
+    return value if name is None else name
+
+
+def _first_candidate(response: object) -> object:
+    """Return candidates[0] of a Gemini response, read through the base list."""
+    candidates = _attr(response, "candidates")
+    if exact_isinstance(candidates, list) and list.__len__(candidates) > 0:
+        return list.__getitem__(candidates, 0)
+    return None
+
+
+def usage_from_gemini_response(response: object) -> Optional[Usage]:
+    """Map a google-genai response (usage_metadata, finish_reason, model_version).
+
+    Completion tokens are the candidate tokens plus any thinking tokens
+    the model spent, since both are generated output the provider bills;
+    a response that reports neither maps completion to None.
+    """
+    usage = _attr(response, "usage_metadata")
+    candidate_tokens = optional_int(_attr(usage, "candidates_token_count"))
+    thought_tokens = optional_int(_attr(usage, "thoughts_token_count"))
+    completion: Optional[int] = None
+    if candidate_tokens is not None or thought_tokens is not None:
+        completion = (candidate_tokens or 0) + (thought_tokens or 0)
+    return build_usage(
+        prompt_tokens=_attr(usage, "prompt_token_count"),
+        completion_tokens=completion,
+        model=_attr(response, "model_version"),
+        raw_done_reason=_enum_name(_attr(_first_candidate(response), "finish_reason")),
+        vocabulary=GEMINI_FINISH_REASONS,
     )
 
 

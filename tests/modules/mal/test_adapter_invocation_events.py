@@ -130,6 +130,77 @@ class TestAnthropic:
         assert len(seen) == 1
 
 
+# Gemini
+
+
+def _gemini_adapter():
+    pytest.importorskip("google.genai", reason="google-genai SDK not installed")
+    from google.genai import types as genai_types
+
+    from fairlib.modules.mal.gemini_adapter import GeminiAdapter
+
+    with patch("fairlib.modules.mal.gemini_adapter.genai") as mock_genai:
+        mock_genai.Client.return_value = MagicMock()
+        adapter = GeminiAdapter(api_key="k", model_name="gemini-test")
+    response = genai_types.GenerateContentResponse(
+        candidates=[
+            genai_types.Candidate(
+                content=genai_types.Content(
+                    role="model", parts=[genai_types.Part.from_text(text="ready.")]
+                ),
+                finish_reason=genai_types.FinishReason.MAX_TOKENS,
+            )
+        ],
+        usage_metadata=genai_types.GenerateContentResponseUsageMetadata(
+            prompt_token_count=7, candidates_token_count=3
+        ),
+        model_version="gemini-test",
+    )
+    adapter.client.models.generate_content = MagicMock(return_value=response)
+    adapter.client.aio.models.generate_content = AsyncMock(return_value=response)
+    return adapter
+
+
+class TestGemini:
+    def test_ainvoke_surfaces_usage_and_emits_one_event(self):
+        adapter = _gemini_adapter()
+        bus, seen = _bus()
+        adapter.bind_event_bus(bus)
+        reply = asyncio.run(adapter.ainvoke(_MESSAGES))
+        assert reply.usage.prompt_tokens == 7
+        assert reply.usage.done_reason is DoneReason.LENGTH
+        assert reply.usage.raw_done_reason == "MAX_TOKENS"
+        assert len(seen) == 1
+        assert seen[0].provider == "gemini"
+        assert seen[0].usage == reply.usage
+
+    def test_invoke_is_its_own_provider_call_and_emits_one_event(self):
+        adapter = _gemini_adapter()
+        bus, seen = _bus()
+        adapter.bind_event_bus(bus)
+        reply = adapter.invoke(_MESSAGES)
+        assert reply.usage.completion_tokens == 3
+        assert len(seen) == 1
+        assert seen[0].outcome is ModelInvocationOutcome.COMPLETED
+
+    def test_a_failed_call_emits_one_failed_event(self):
+        from google.genai import errors as genai_errors
+
+        adapter = _gemini_adapter()
+        adapter.client.models.generate_content = MagicMock(
+            side_effect=genai_errors.APIError(
+                503, {"error": {"message": "down", "status": "UNAVAILABLE"}}
+            )
+        )
+        bus, seen = _bus()
+        adapter.bind_event_bus(bus)
+        with pytest.raises(DegradedResponse):
+            adapter.invoke(_MESSAGES)
+        assert len(seen) == 1
+        assert seen[0].outcome is ModelInvocationOutcome.FAILED
+        assert seen[0].error_type == "DegradedResponse"
+
+
 # HuggingFace
 
 _HF = "fairlib.modules.mal.huggingface_adapter"

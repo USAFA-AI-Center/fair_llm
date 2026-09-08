@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A Google Gemini adapter. `GeminiAdapter` in `modules/mal/` implements
+  `AbstractChatModel` over the `google-genai` SDK, which the slim install
+  ships beside `anthropic` and `openai`: sync and async invocation,
+  streaming, and images carried as inline data parts typed from the image
+  bytes themselves (JPEG, PNG, WebP, GIF, HEIC/HEIF; an image of an
+  unidentifiable format is refused with a typed `ConfigurationError`
+  before any bytes move). System messages are hoisted into the request's
+  system instruction, assistant turns take the API's model role, and a
+  tool observation is sent as user text in its place in the conversation.
+  The key comes from the constructor, `GEMINI_API_KEY`, or
+  `GOOGLE_API_KEY` (a `gemini_api_key` slot joins `api_keys` in
+  `settings.yml`); `timeout` reaches the SDK's own request deadline and
+  the shared circuit breaker; `base_url` points the same class at a
+  gateway that fronts the API, and the declared network egress follows it
+  (the public endpoint by default) so host grants gate it like every other
+  remote adapter. Usage maps through the shared vocabulary in
+  `modules/mal/usage_mapping.py`: `MAX_TOKENS` is `DoneReason.LENGTH`,
+  the safety family is `CONTENT_FILTER`, the raw finish reason rides
+  along, and thinking tokens count as completion tokens. Every one-shot
+  call emits one `ModelInvocationEvent`. The adapter passes the shared
+  chat-model conformance suite on a recorded fake transport, joins the
+  per-adapter timeout, tool-role, event, and egress test matrices, and
+  `demos/demo_gemini_adapter.py` exercises it against the live API.
 - Usage telemetry is a contract on every adapter, and agents can see it.
   Each chat model surfaces the provider's `Usage` record on every one-shot
   reply: OpenAI (usage block and `finish_reason`), Anthropic (usage block

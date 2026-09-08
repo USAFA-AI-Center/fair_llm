@@ -1,0 +1,379 @@
+# test_gemini_adapter.py
+
+"""
+Unit tests for the Gemini adapter.
+All tests mock the google-genai client - no real API calls needed.
+Requires the 'google-genai' package to be installed (optional dependency).
+"""
+
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+pytest.importorskip("google.genai", reason="google-genai SDK not installed")
+from google.genai import errors as genai_errors
+from google.genai import types as genai_types
+
+from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
+from fairlib.core.message import DoneReason, Message
+from fairlib.modules.mal.gemini_adapter import (
+    DEFAULT_GEMINI_HOST,
+    GeminiAdapter,
+    image_mime_type,
+)
+
+_MODULE = "fairlib.modules.mal.gemini_adapter"
+_JPEG = b"\xff\xd8\xff\xe0conformance-frame"
+
+
+def _make_adapter(**kwargs):
+    """Construct a GeminiAdapter whose SDK client is a MagicMock."""
+    kwargs.setdefault("api_key", "test-key")
+    kwargs.setdefault("model_name", "gemini-test")
+    with patch(f"{_MODULE}.genai") as mock_genai:
+        client = MagicMock()
+        mock_genai.Client.return_value = client
+        adapter = GeminiAdapter(**kwargs)
+    return adapter, client, mock_genai
+
+
+def _response(
+    text="ready.",
+    finish=genai_types.FinishReason.STOP,
+    prompt_tokens=9,
+    candidate_tokens=1,
+    thought_tokens=None,
+):
+    return genai_types.GenerateContentResponse(
+        candidates=[
+            genai_types.Candidate(
+                content=genai_types.Content(
+                    role="model", parts=[genai_types.Part.from_text(text=text)]
+                ),
+                finish_reason=finish,
+            )
+        ],
+        usage_metadata=genai_types.GenerateContentResponseUsageMetadata(
+            prompt_token_count=prompt_tokens,
+            candidates_token_count=candidate_tokens,
+            thoughts_token_count=thought_tokens,
+        ),
+        model_version="gemini-test",
+    )
+
+
+def _api_error(code=503, status="UNAVAILABLE"):
+    return genai_errors.APIError(
+        code, {"error": {"message": "provider down", "status": status}}
+    )
+
+
+class TestConstructor:
+    def test_import_error_without_sdk(self):
+        with patch(f"{_MODULE}.GENAI_INSTALLED", False):
+            with pytest.raises(ImportError, match="google-genai"):
+                GeminiAdapter(api_key="key")
+
+    def test_missing_api_key_raises(self):
+        with (
+            patch(f"{_MODULE}.genai"),
+            patch.dict("os.environ", {}, clear=True),
+        ):
+            with pytest.raises(AdapterError, match="API key") as info:
+                GeminiAdapter(api_key=None)
+        assert info.value.provider == "gemini"
+
+    @pytest.mark.parametrize("env_name", ["GEMINI_API_KEY", "GOOGLE_API_KEY"])
+    def test_api_key_from_either_env_variable(self, env_name):
+        with (
+            patch.dict("os.environ", {env_name: "env-key"}, clear=True),
+            patch(f"{_MODULE}.genai") as mock_genai,
+        ):
+            GeminiAdapter(api_key=None)
+        assert mock_genai.Client.call_args.kwargs["api_key"] == "env-key"
+
+    def test_explicit_key_wins_over_env(self):
+        with (
+            patch.dict("os.environ", {"GEMINI_API_KEY": "env-key"}, clear=True),
+            patch(f"{_MODULE}.genai") as mock_genai,
+        ):
+            GeminiAdapter(api_key="direct")
+        assert mock_genai.Client.call_args.kwargs["api_key"] == "direct"
+
+    def test_construction_touches_no_network_and_stores_identity(self):
+        adapter, client, mock_genai = _make_adapter(model_name="gemini-2.5-pro")
+        assert adapter.model_name == "gemini-2.5-pro"
+        assert adapter.timeout is None
+        assert adapter.base_url is None
+        assert client.models.generate_content.call_count == 0
+        options = mock_genai.Client.call_args.kwargs["http_options"]
+        assert options.timeout is None and options.base_url is None
+
+    def test_timeout_reaches_the_sdk_in_milliseconds(self):
+        adapter, _, mock_genai = _make_adapter(timeout=7)
+        assert adapter.timeout == 7.0
+        assert mock_genai.Client.call_args.kwargs["http_options"].timeout == 7000
+
+    def test_base_url_reaches_the_sdk_and_the_description(self):
+        adapter, _, mock_genai = _make_adapter(base_url="https://gateway.example/v1")
+        options = mock_genai.Client.call_args.kwargs["http_options"]
+        assert options.base_url == "https://gateway.example/v1"
+        assert adapter.describe_config().adapter_kwargs == {
+            "base_url": "https://gateway.example/v1"
+        }
+
+    def test_describe_config_names_the_provider(self):
+        adapter, _, _ = _make_adapter()
+        described = adapter.describe_config()
+        assert described.adapter == "GeminiAdapter"
+        assert described.provider == "gemini"
+        assert described.model_name == "gemini-test"
+        assert described.adapter_kwargs == {}
+
+
+class TestPrepareMessages:
+    def test_system_messages_become_the_system_instruction(self):
+        adapter, _, _ = _make_adapter()
+        system, contents = adapter._prepare_messages(
+            [
+                Message(role="system", content="be terse"),
+                Message(role="system", content="answer in english"),
+                Message(role="user", content="hi"),
+            ]
+        )
+        assert system == "be terse\n\nanswer in english"
+        assert [c.role for c in contents] == ["user"]
+        assert contents[0].parts[0].text == "hi"
+
+    def test_no_system_message_means_no_system_instruction(self):
+        adapter, _, _ = _make_adapter()
+        system, contents = adapter._prepare_messages(
+            [Message(role="user", content="hi")]
+        )
+        assert system is None
+        assert len(contents) == 1
+
+    def test_assistant_turns_take_the_model_role(self):
+        adapter, _, _ = _make_adapter()
+        _, contents = adapter._prepare_messages(
+            [
+                Message(role="user", content="q"),
+                Message(role="assistant", content="a"),
+                Message(role="user", content="q2"),
+            ]
+        )
+        assert [c.role for c in contents] == ["user", "model", "user"]
+
+    def test_images_ride_as_inline_parts_typed_by_their_bytes(self):
+        adapter, _, _ = _make_adapter()
+        _, contents = adapter._prepare_messages(
+            [Message(role="user", content="what is this?", images=(_JPEG,))]
+        )
+        parts = contents[0].parts
+        assert parts[0].text == "what is this?"
+        assert parts[1].inline_data.data == _JPEG
+        assert parts[1].inline_data.mime_type == "image/jpeg"
+
+    def test_an_image_only_message_sends_no_empty_text_part(self):
+        adapter, _, _ = _make_adapter()
+        _, contents = adapter._prepare_messages(
+            [Message(role="user", content="", images=(_JPEG,))]
+        )
+        assert len(contents[0].parts) == 1
+        assert contents[0].parts[0].inline_data is not None
+
+    def test_an_unidentifiable_image_is_refused_on_the_typed_channel(self):
+        adapter, client, _ = _make_adapter()
+        with pytest.raises(ConfigurationError, match="format could not be identified"):
+            adapter.invoke([Message(role="user", content="x", images=(b"garbage",))])
+        assert client.models.generate_content.call_count == 0
+
+    def test_generation_options_map_onto_the_sdk_names(self):
+        adapter, _, _ = _make_adapter()
+        request = adapter._request(
+            [Message(role="system", content="s"), Message(role="user", content="u")],
+            {"temperature": 0.2, "max_tokens": 12, "stop": ["END"]},
+        )
+        config = request["config"]
+        assert request["model"] == "gemini-test"
+        assert config.temperature == 0.2
+        assert config.max_output_tokens == 12
+        assert config.stop_sequences == ["END"]
+        assert config.system_instruction == "s"
+
+    def test_an_unknown_generation_option_is_a_configuration_error(self):
+        adapter, client, _ = _make_adapter()
+        with pytest.raises(ConfigurationError, match="generation option"):
+            adapter.invoke([Message(role="user", content="x")], bogus_option=1)
+        assert client.models.generate_content.call_count == 0
+
+
+class TestImageMimeType:
+    @pytest.mark.parametrize(
+        "data, expected",
+        [
+            (b"\xff\xd8\xff\xe0rest", "image/jpeg"),
+            (b"\x89PNG\r\n\x1a\nrest", "image/png"),
+            (b"GIF89arest", "image/gif"),
+            (b"GIF87arest", "image/gif"),
+            (b"RIFF\x00\x00\x00\x00WEBPVP8 ", "image/webp"),
+            (b"\x00\x00\x00\x18ftypheic\x00", "image/heic"),
+            (b"\x00\x00\x00\x18ftypmif1\x00", "image/heif"),
+            (b"plain text", None),
+            (b"", None),
+        ],
+    )
+    def test_signatures(self, data, expected):
+        assert image_mime_type(data) == expected
+
+
+class TestInvoke:
+    def test_invoke_returns_the_text_and_usage(self):
+        adapter, client, _ = _make_adapter()
+        client.models.generate_content.return_value = _response()
+        reply = adapter.invoke([Message(role="user", content="hi")], temperature=0.1)
+        assert reply.role == "assistant"
+        assert reply.content == "ready."
+        assert reply.usage.prompt_tokens == 9
+        assert reply.usage.completion_tokens == 1
+        assert reply.usage.done_reason is DoneReason.STOP
+        assert reply.usage.raw_done_reason == "STOP"
+        assert reply.usage.model == "gemini-test"
+        kwargs = client.models.generate_content.call_args.kwargs
+        assert kwargs["config"].temperature == 0.1
+
+    def test_max_tokens_stop_is_length_and_thinking_tokens_count_as_output(self):
+        adapter, client, _ = _make_adapter()
+        client.models.generate_content.return_value = _response(
+            finish=genai_types.FinishReason.MAX_TOKENS,
+            candidate_tokens=2,
+            thought_tokens=5,
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.done_reason is DoneReason.LENGTH
+        assert reply.usage.raw_done_reason == "MAX_TOKENS"
+        assert reply.usage.completion_tokens == 7
+
+    def test_safety_stop_is_a_content_filter(self):
+        adapter, client, _ = _make_adapter()
+        client.models.generate_content.return_value = _response(
+            finish=genai_types.FinishReason.SAFETY
+        )
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.done_reason is DoneReason.CONTENT_FILTER
+
+    def test_api_error_becomes_a_degraded_response_classified_by_status(self):
+        adapter, client, _ = _make_adapter()
+        client.models.generate_content.side_effect = _api_error(
+            429, "RESOURCE_EXHAUSTED"
+        )
+        with pytest.raises(DegradedResponse) as info:
+            adapter.invoke([Message(role="user", content="hi")])
+        assert info.value.kind is DegradedResponse.Kind.RATE_LIMIT
+        assert info.value.status_code == 429
+        assert info.value.provider == "gemini"
+        assert isinstance(info.value.__cause__, genai_errors.APIError)
+
+    def test_server_error_is_a_degraded_response(self):
+        adapter, client, _ = _make_adapter()
+        client.models.generate_content.side_effect = _api_error(503)
+        with pytest.raises(DegradedResponse) as info:
+            adapter.invoke([Message(role="user", content="hi")])
+        assert info.value.kind is DegradedResponse.Kind.SERVER_ERROR
+
+    def test_a_transport_error_is_a_degraded_response_not_raw(self):
+        adapter, client, _ = _make_adapter()
+        client.models.generate_content.side_effect = ConnectionError("no route")
+        with pytest.raises(DegradedResponse) as info:
+            adapter.invoke([Message(role="user", content="hi")])
+        assert info.value.kind is DegradedResponse.Kind.CONNECTION
+
+    def test_a_response_without_text_is_a_malformed_response(self):
+        adapter, client, _ = _make_adapter()
+        client.models.generate_content.return_value = (
+            genai_types.GenerateContentResponse(candidates=[])
+        )
+        with pytest.raises(DegradedResponse) as info:
+            adapter.invoke([Message(role="user", content="hi")])
+        assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+
+
+class TestAInvoke:
+    def test_ainvoke_uses_the_async_client(self):
+        adapter, client, _ = _make_adapter()
+        client.aio.models.generate_content = AsyncMock(return_value=_response())
+        reply = asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+        assert reply.content == "ready."
+        assert reply.usage.prompt_tokens == 9
+        assert client.models.generate_content.call_count == 0
+
+    def test_ainvoke_api_error_is_degraded(self):
+        adapter, client, _ = _make_adapter()
+        client.aio.models.generate_content = AsyncMock(side_effect=_api_error(401))
+        with pytest.raises(DegradedResponse) as info:
+            asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+        assert info.value.kind is DegradedResponse.Kind.AUTH
+
+
+class TestStream:
+    def _chunks(self):
+        return [
+            _response(
+                text="rea", finish=None, candidate_tokens=None, prompt_tokens=None
+            ),
+            _response(text="dy.", finish=genai_types.FinishReason.STOP),
+        ]
+
+    def test_stream_yields_text_chunks_and_the_terminal_usage(self):
+        adapter, client, _ = _make_adapter()
+        client.models.generate_content_stream.return_value = iter(self._chunks())
+        chunks = list(adapter.stream([Message(role="user", content="hi")]))
+        assert [c.content for c in chunks] == ["rea", "dy."]
+        assert chunks[-1].usage.done_reason is DoneReason.STOP
+        assert chunks[-1].usage.prompt_tokens == 9
+
+    def test_astream_yields_the_same_chunks(self):
+        adapter, client, _ = _make_adapter()
+        chunks = self._chunks()
+
+        async def agen():
+            for chunk in chunks:
+                yield chunk
+
+        client.aio.models.generate_content_stream = AsyncMock(return_value=agen())
+
+        async def collect():
+            return [
+                c async for c in adapter.astream([Message(role="user", content="hi")])
+            ]
+
+        seen = asyncio.run(collect())
+        assert [c.content for c in seen] == ["rea", "dy."]
+        assert seen[-1].usage.done_reason is DoneReason.STOP
+
+    def test_stream_error_raises_rather_than_yielding_a_chunk(self):
+        adapter, client, _ = _make_adapter()
+        client.models.generate_content_stream.side_effect = _api_error(503)
+        with pytest.raises(DegradedResponse):
+            list(adapter.stream([Message(role="user", content="hi")]))
+
+
+class TestCapabilities:
+    def test_capabilities_declare_vision_and_streaming(self):
+        adapter, _, _ = _make_adapter()
+        capabilities = adapter.get_model_capabilities()
+        assert capabilities["vision"] is True
+        assert capabilities["supports_streaming"] is True
+        assert capabilities["supports_async"] is True
+        assert capabilities["max_context_window"] > 0
+
+    def test_default_egress_host_is_the_public_endpoint(self):
+        assert DEFAULT_GEMINI_HOST == ("generativelanguage.googleapis.com", 443)
+
+
+class TestChat:
+    def test_chat_returns_the_text(self):
+        adapter, client, _ = _make_adapter()
+        client.models.generate_content.return_value = _response(text="hello there")
+        assert adapter.chat([Message(role="user", content="hi")]) == "hello there"
