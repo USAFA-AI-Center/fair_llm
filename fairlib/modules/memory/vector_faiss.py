@@ -187,6 +187,10 @@ class FaissVectorStore(AbstractVectorStore):
             )
 
         cpu_index = faiss.read_index(self._index_path)
+        if int(cpu_index.ntotal) != len(texts):
+            raise ConfigurationError(
+                "FAISS index size does not match mapping.json"
+            )
         self.index = cpu_index
         self.index_dim = cpu_index.d
 
@@ -213,8 +217,10 @@ class FaissVectorStore(AbstractVectorStore):
             "metadatas": metas,
             "dim": self.index_dim,
         }
-        with open(self._mapping_json_path, "w", encoding="utf-8") as f:
+        tmp_mapping = self._mapping_json_path + ".tmp"
+        with open(tmp_mapping, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, sort_keys=True)
+        os.replace(tmp_mapping, self._mapping_json_path)
 
     def clear(self):
         """Clear in-memory index/mappings (does not delete files)."""

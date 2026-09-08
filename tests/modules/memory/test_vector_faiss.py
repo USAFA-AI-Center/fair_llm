@@ -300,6 +300,43 @@ def test_load_corrupt_mapping_leaves_empty_index(tmp_path, monkeypatch):
     assert store2.ntotal == 0
 
 
+def test_load_rejects_index_mapping_length_mismatch(tmp_path, monkeypatch):
+    _install_fake_faiss()
+    _install_no_torch(monkeypatch)
+    _patch_document(monkeypatch)
+
+    emb = _DummyEmbedder()
+    store = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
+    store.add_documents([_Doc("alpha"), _Doc("beta")])
+    (tmp_path / "mapping.json").write_text(
+        '{"page_contents":["alpha"],"metadatas":[{}]}',
+        encoding="utf-8",
+    )
+    store2 = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
+    with pytest.raises(ConfigurationError, match="does not match"):
+        store2.load()
+    assert store2.ntotal == 0
+
+
+def test_persist_keeps_prior_mapping_when_dump_fails(tmp_path, monkeypatch):
+    _install_fake_faiss()
+    _install_no_torch(monkeypatch)
+    _patch_document(monkeypatch)
+
+    emb = _DummyEmbedder()
+    store = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
+    store.add_documents([_Doc("alpha")])
+    prior = (tmp_path / "mapping.json").read_text(encoding="utf-8")
+
+    def _boom(*args, **kwargs):
+        raise TypeError("not serializable")
+
+    monkeypatch.setattr(vf_mod.json, "dump", _boom)
+    with pytest.raises(TypeError, match="not serializable"):
+        store.add_documents([_Doc("beta")])
+    assert (tmp_path / "mapping.json").read_text(encoding="utf-8") == prior
+
+
 def test_gpu_path_when_available(tmp_path, monkeypatch):
     _install_fake_faiss()
     _install_torch_cuda_available(monkeypatch, available=True)
