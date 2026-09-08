@@ -132,19 +132,24 @@ class FederatedSearch:
                 failures.append(batch)
                 continue
             default_pname = (provider.name or "unknown").lower()
-            if batch:
-                default_pname = (
-                    batch[0].get("source_provider") or default_pname
-                ).lower()
+            for probe in batch or ():
+                if isinstance(probe, dict):
+                    hinted = optional_str(probe.get("source_provider"))
+                    if hinted:
+                        default_pname = hinted.lower()
+                        break
             weight = self._weight_for(provider, default_pname)
             ranked_urls: list[str] = []
             seen_in_batch: set[str] = set()
-            for rank, item in enumerate(batch, start=1):
+            usable_rank = 0
+            for item in batch:
                 if not isinstance(item, dict):
                     continue
                 canonical = canonicalize_url(optional_str(item.get("url")) or "")
                 if not canonical:
                     continue
+                usable_rank += 1
+                rank = usable_rank
                 score = optional_float(item.get("relevance_score")) or 0.0
                 pname = (
                     optional_str(item.get("source_provider")) or default_pname

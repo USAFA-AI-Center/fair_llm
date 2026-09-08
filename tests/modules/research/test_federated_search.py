@@ -568,3 +568,30 @@ async def test_federated_search_skips_non_numeric_score():
     assert "https://example.com/ok" in urls
     assert "https://example.com/bad" in urls
     assert "https://example.com/dict" in urls
+
+
+@pytest.mark.asyncio
+async def test_federated_search_skips_leading_non_dict_and_blank_url():
+    """A junk first row must not abort merge or consume rank 1."""
+    mixed = _StubProvider(
+        "Tavily",
+        [
+            "not-a-dict",
+            {
+                "title": "blank",
+                "url": "",
+                "snippet": "x",
+                "source_provider": "tavily",
+            },
+            {
+                "title": "Good",
+                "url": "https://example.com/good",
+                "snippet": "topic",
+                "source_provider": "tavily",
+            },
+        ],
+    )
+    results = await FederatedSearch([mixed]).search("topic")
+    assert results
+    assert results[0].url == "https://example.com/good"
+    assert results[0].provider_ranks.get("tavily") == 1
