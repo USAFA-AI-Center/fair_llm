@@ -111,7 +111,8 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
             if self._event_bus is not None:
                 self._event_bus.emit(
                     ResearchIterationStartedEvent(
-                        query=ctx.original_query or (plan.original_query if plan else ""),
+                        query=ctx.original_query
+                        or (plan.original_query if plan else ""),
                         iteration=ctx.iteration,
                     )
                 )

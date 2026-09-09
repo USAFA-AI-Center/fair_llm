@@ -198,8 +198,7 @@ def test_render_strips_orphan_markers_from_contradicted_claims():
     claims = [
         ResearchClaim(
             claim=(
-                "Hybrid retrieval never improves hallucination resistance "
-                "metrics [S3]"
+                "Hybrid retrieval never improves hallucination resistance metrics [S3]"
             ),
             evidence_ids=["e1"],
             support_status=ClaimSupportStatus.CONTRADICTED,
@@ -543,8 +542,7 @@ async def test_contradicted_answer_strips_draft_markers(monkeypatch):
                 )
             ],
             raw_answer=(
-                "Hybrid retrieval never improves hallucination "
-                "resistance metrics [S9]."
+                "Hybrid retrieval never improves hallucination resistance metrics [S9]."
             ),
         )
 
