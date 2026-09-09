@@ -285,7 +285,7 @@ def _content_terms_overlap(claim_terms: list[str], text_lower: str) -> bool:
 def _negation_on_overlap_window(claim_terms: list[str], text_lower: str) -> bool:
     """True when a sentence/window with >=2 claim content terms also negates."""
     content = [t for t in claim_terms if t not in {"that", "this", "with", "from"}]
-    for window in re.split(r"[.!?\n]+", text_lower):
+    for window in re.split(r"[.!?;:\n]+", text_lower):
         window = window.strip()
         if not window:
             continue

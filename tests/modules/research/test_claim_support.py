@@ -54,6 +54,20 @@ def test_lexical_assessor_ignores_unrelated_document_negation():
     assert result.support_status != ClaimSupportStatus.CONTRADICTED
 
 
+def test_lexical_assessor_ignores_negation_after_semicolon():
+    """Clause after ';' with 'do not' must not flip agreeing overlap."""
+    assessor = LexicalClaimAssessor()
+    claim = "Hybrid retrieval improves hallucination resistance metrics"
+    evidence = {
+        "e1": (
+            "Hybrid retrieval improves hallucination resistance metrics; "
+            "the authors do not evaluate latency."
+        )
+    }
+    result = assessor.assess(claim, evidence)
+    assert result.support_status != ClaimSupportStatus.CONTRADICTED
+
+
 def test_lexical_assessor_does_not_treat_substring_as_support():
     assessor = LexicalClaimAssessor()
     result = assessor.assess(

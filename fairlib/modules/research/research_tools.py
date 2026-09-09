@@ -286,8 +286,16 @@ class ResearchAcquireIngestTool(AbstractTool):
                 )
             raise
         except (OSError, TimeoutError) as exc:
+            detail = bounded(scrub_provider_text(exc), 200)
+            if self._event_bus is not None:
+                self._event_bus.emit(
+                    ResearchProviderFailureEvent(
+                        tool_name=self.name,
+                        detail=detail,
+                    )
+                )
             raise ToolInvocationError(
-                bounded(scrub_provider_text(exc), 200),
+                detail,
                 tool_name=self.name,
             ) from exc
 
