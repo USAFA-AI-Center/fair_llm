@@ -122,7 +122,9 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
             urls = {(evidence_urls or {}).get(chunk_id) or "" for chunk_id in matched}
             urls.discard("")
             bodies = {
-                re.sub(r"\s+", " ", (evidence_texts.get(chunk_id) or "").strip().lower())
+                re.sub(
+                    r"\s+", " ", (evidence_texts.get(chunk_id) or "").strip().lower()
+                )
                 for chunk_id in matched
             }
             bodies.discard("")
