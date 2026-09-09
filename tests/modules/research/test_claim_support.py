@@ -94,6 +94,28 @@ def test_lexical_assessor_overlap_is_not_terminal_support():
 
 def test_lexical_assessor_two_urls_is_terminal_support():
     assessor = LexicalClaimAssessor()
+    result = assessor.assess(
+        "Hybrid retrieval improves hallucination resistance",
+        {
+            "e1": (
+                "Hybrid retrieval improves document retrieval performance "
+                "and hallucination resistance in controlled studies."
+            ),
+            "e2": (
+                "Hybrid retrieval improves hallucination resistance metrics "
+                "across benchmark suites in independent replication work."
+            ),
+        },
+        evidence_urls={
+            "e1": "https://one.example/paper",
+            "e2": "https://two.example/paper",
+        },
+    )
+    assert result.support_status == ClaimSupportStatus.SUPPORTED
+
+
+def test_lexical_assessor_identical_bodies_two_urls_stays_partial():
+    assessor = LexicalClaimAssessor()
     body = (
         "Hybrid retrieval improves document retrieval performance "
         "and hallucination resistance in controlled studies."
@@ -106,7 +128,7 @@ def test_lexical_assessor_two_urls_is_terminal_support():
             "e2": "https://two.example/paper",
         },
     )
-    assert result.support_status == ClaimSupportStatus.SUPPORTED
+    assert result.support_status == ClaimSupportStatus.PARTIALLY_SUPPORTED
 
 
 def test_lexical_assessor_two_chunks_one_url_stays_partial():

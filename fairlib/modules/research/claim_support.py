@@ -121,7 +121,12 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
         if matched:
             urls = {(evidence_urls or {}).get(chunk_id) or "" for chunk_id in matched}
             urls.discard("")
-            if len(urls) >= 2:
+            bodies = {
+                re.sub(r"\s+", " ", (evidence_texts.get(chunk_id) or "").strip().lower())
+                for chunk_id in matched
+            }
+            bodies.discard("")
+            if len(urls) >= 2 and len(bodies) >= 2:
                 return ResearchClaim(
                     claim=claim,
                     evidence_ids=matched,

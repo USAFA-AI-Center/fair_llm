@@ -110,7 +110,6 @@ class ResearchFederatedSearchTool(AbstractTool):
 
     async def acall(self, tool_input: ResearchSearchInput) -> ToolOutput:
         selected = self.federated.select_providers(self.provider_names)
-        self.context.network_requests += len(selected)
         self.context.last_search_query = tool_input.query
         if tool_input.query not in self.context.search_queries_run:
             self.context.search_queries_run.append(tool_input.query)
@@ -169,6 +168,7 @@ class ResearchFederatedSearchTool(AbstractTool):
                 tool_name=self.name,
                 raw_output=getattr(exc, "raw_output", None),
             ) from exc
+        self.context.network_requests += len(selected)
         self.context.pending_acquire = list(discovered)
         self.context.acquire_index = 0
         self.context.discovered_sources.extend(

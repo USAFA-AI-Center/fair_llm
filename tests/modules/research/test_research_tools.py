@@ -175,6 +175,59 @@ async def test_contradicted_report_is_not_empty_synthesis():
 
 
 @pytest.mark.asyncio
+async def test_federated_search_failure_does_not_charge_network_budget():
+    from fairlib.modules.research.research_tools import (
+        ResearchFederatedSearchTool,
+        ResearchSearchInput,
+    )
+
+    class _FailFederated:
+        providers = [
+            type("P", (), {"name": str(i), "network_egress": ()})() for i in range(3)
+        ]
+
+        def select_providers(self, names=None):
+            del names
+            return self.providers
+
+        async def search(self, *args, **kwargs):
+            del args, kwargs
+            raise ToolInvocationError("fail", tool_name="stub")
+
+    ctx = ResearchContext()
+    tool = ResearchFederatedSearchTool(_FailFederated(), ctx)  # type: ignore[arg-type]
+    with pytest.raises(ToolInvocationError):
+        await tool.acall(ResearchSearchInput(query="q"))
+    assert ctx.network_requests == 0
+
+
+@pytest.mark.asyncio
+async def test_federated_search_success_charges_selected_providers():
+    from fairlib.modules.research.research_tools import (
+        ResearchFederatedSearchTool,
+        ResearchSearchInput,
+    )
+
+    class _OkFederated:
+        providers = [
+            type("P", (), {"name": str(i), "network_egress": ()})() for i in range(2)
+        ]
+
+        def select_providers(self, names=None):
+            del names
+            return self.providers
+
+        async def search(self, *args, **kwargs):
+            del args, kwargs
+            return []
+
+    ctx = ResearchContext()
+    tool = ResearchFederatedSearchTool(_OkFederated(), ctx)  # type: ignore[arg-type]
+    await tool.acall(ResearchSearchInput(query="q"))
+    assert ctx.network_requests == 2
+
+
+@pytest.mark.asyncio
 async def test_federated_search_tool_scrubs_exception_detail():
     """Provider failure detail must redact api_key= and Google key shapes."""
     from fairlib.core.event_bus import AgentEventBus
