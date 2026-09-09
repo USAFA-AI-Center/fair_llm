@@ -5,6 +5,7 @@ from __future__ import annotations
 from fairlib.core.events import (
     ResearchBudgetExhaustedEvent,
     ResearchGapDetectedEvent,
+    ResearchIterationStartedEvent,
     ResearchProviderFailureEvent,
 )
 from fairlib.core.interfaces.action_verifier import (
@@ -107,6 +108,13 @@ class ResearchGapActionVerifier(AbstractActionVerifier):
             ctx.phase = "search"
             # Never clear stop_reason to None; report construction requires str.
             ctx.stop_reason = gap.stop_reason or "NEED_MORE_EVIDENCE"
+            if self._event_bus is not None:
+                self._event_bus.emit(
+                    ResearchIterationStartedEvent(
+                        query=ctx.original_query or (plan.original_query if plan else ""),
+                        iteration=ctx.iteration,
+                    )
+                )
             return VerificationResult.reject(
                 feedback=f"Need more evidence; follow-up queries: {gap.new_queries}"
             )

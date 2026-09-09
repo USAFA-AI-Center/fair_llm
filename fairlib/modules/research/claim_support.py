@@ -14,6 +14,8 @@ NEGATION_RE = re.compile(
     r"without|false|incorrect|refute[sd]?)\b",
     re.IGNORECASE,
 )
+# Residual synthesis markers; strip before assess/render so they cannot leak.
+_CITATION_MARKER_RE = re.compile(r"\[S-?\d+\]", re.IGNORECASE)
 
 
 class ClaimSupportStatus(str, Enum):
@@ -95,7 +97,9 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
             overlap = sum(1 for term in claim_terms if term_in_text(term, text_lower))
             if overlap < 2:
                 continue
-            ev_neg = bool(NEGATION_RE.search(text_lower))
+            # Polarity only on windows that share claim content terms; an
+            # unrelated "does not" elsewhere in the document is not a conflict.
+            ev_neg = _negation_on_overlap_window(claim_terms, text_lower)
             if claim_neg != ev_neg and _content_terms_overlap(claim_terms, text_lower):
                 contradicted.append(chunk_id)
             else:
@@ -138,11 +142,17 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
         )
 
 
+def strip_citation_markers(text: str) -> str:
+    """Remove residual [S#] / [S-#] markers from claim or answer text."""
+    cleaned = _CITATION_MARKER_RE.sub("", text)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def extract_claims_from_text(text: str) -> list[str]:
     """Split synthesis into atomic claim sentences."""
     parts = []
     for chunk in text.replace("\n", " ").split("."):
-        sentence = chunk.strip()
+        sentence = strip_citation_markers(chunk.strip())
         if len(sentence.split()) >= 4:
             parts.append(sentence)
     return parts
@@ -247,7 +257,9 @@ def render_verified_answer(
         if contradicted:
             return (
                 "Evidence contradicts key claims; no verified answer is available.\n"
-                + "\n".join(f"- {c.claim}" for c in contradicted[:5])
+                + "\n".join(
+                    f"- {strip_citation_markers(c.claim)}" for c in contradicted[:5]
+                )
             )
         return "Insufficient verified evidence."
     id_to_marker = evidence_citation_markers(claims)
@@ -256,7 +268,8 @@ def render_verified_answer(
         markers = " ".join(
             id_to_marker[eid] for eid in claim.evidence_ids[:3] if eid in id_to_marker
         )
-        lines.append(f"{claim.claim}. {markers}".strip())
+        claim_text = strip_citation_markers(claim.claim)
+        lines.append(f"{claim_text}. {markers}".strip())
     return "\n".join(lines)
 
 
@@ -267,3 +280,17 @@ def term_in_text(term: str, text_lower: str) -> bool:
 def _content_terms_overlap(claim_terms: list[str], text_lower: str) -> bool:
     content = [t for t in claim_terms if t not in {"that", "this", "with", "from"}]
     return sum(1 for t in content if term_in_text(t, text_lower)) >= 2
+
+
+def _negation_on_overlap_window(claim_terms: list[str], text_lower: str) -> bool:
+    """True when a sentence/window with >=2 claim content terms also negates."""
+    content = [t for t in claim_terms if t not in {"that", "this", "with", "from"}]
+    for window in re.split(r"[.!?\n]+", text_lower):
+        window = window.strip()
+        if not window:
+            continue
+        if sum(1 for t in content if term_in_text(t, window)) < 2:
+            continue
+        if NEGATION_RE.search(window):
+            return True
+    return False

@@ -303,6 +303,11 @@ _EXACT_SENSITIVE_FOLDED = frozenset(
         "sessionid",
         "phpsessid",
         "jsessionid",
+        "session",
+        "code",
+        "state",
+        "cookie",
+        "sid",
         "xapikey",
     }
 )

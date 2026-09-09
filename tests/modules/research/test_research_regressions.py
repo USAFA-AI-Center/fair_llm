@@ -346,3 +346,46 @@ async def test_failed_retrieve_emits_provider_failure_event():
     assert len(captured) == 1
     assert captured[0].tool_name == "research_retrieve_evidence"
     assert "SECRET" not in captured[0].detail
+
+
+@pytest.mark.asyncio
+async def test_acquire_tool_emits_provider_failure_event():
+    """Acquire ToolInvocationError must emit ResearchProviderFailureEvent."""
+    from fairlib.core.errors import ToolInvocationError
+    from fairlib.core.events import ResearchProviderFailureEvent
+    from fairlib.modules.research.research_tools import (
+        ResearchAcquireIngestTool,
+        ResearchAcquireInput,
+    )
+    from fairlib.utils.chunking import SemanticChunker
+
+    class _BoomAcquire:
+        last_network_attempts = 1
+
+        async def acquire(self, url, **kwargs):
+            del url, kwargs
+            raise ToolInvocationError(
+                "All providers failed: https://x.example/?api_key=SECRET99",
+                tool_name="research_acquire_ingest",
+            )
+
+    ctx = ResearchContext()
+    bus = AgentEventBus()
+    captured: list[ResearchProviderFailureEvent] = []
+    bus.subscribe(ResearchProviderFailureEvent, captured.append)
+    tool = ResearchAcquireIngestTool(
+        _BoomAcquire(),  # type: ignore[arg-type]
+        ResearchMemoryStore(InMemoryVectorStore()),
+        ctx,
+        chunker=SemanticChunker(),
+        event_bus=bus,
+    )
+    with pytest.raises(ToolInvocationError):
+        await tool.acall(
+            ResearchAcquireInput(url="https://example.com/page", raw_content=None)
+        )
+    assert len(captured) == 1
+    assert captured[0].tool_name == "research_acquire_ingest"
+    assert "SECRET99" not in captured[0].detail
+    # Single-URL fail must not force a terminal stop_reason by itself.
+    assert ctx.stop_reason != "PROVIDER_FAILURE"

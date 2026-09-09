@@ -66,6 +66,15 @@ class ResearchWorkflowPlanner(AbstractPlanner):
         ctx.pending_search_queries = list(plan.search_queries)
         ctx.phase = "search"
         ctx.iteration = 1
+        if self._event_bus is not None:
+            from fairlib.core.events import ResearchIterationStartedEvent
+
+            self._event_bus.emit(
+                ResearchIterationStartedEvent(
+                    query=user_input,
+                    iteration=1,
+                )
+            )
         return self._next_step()
 
     async def aplan(

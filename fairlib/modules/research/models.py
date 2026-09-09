@@ -24,4 +24,4 @@ class DeepResearchReport(BaseModel):
     unresolved_questions: list[str] = Field(default_factory=list)
     stop_reason: str = "COMPLETED"
     draft: AnswerDraft | None = None
-    citation_fabrication_rate: float = 0.0
+    citation_fabrication_rate: float | None = None

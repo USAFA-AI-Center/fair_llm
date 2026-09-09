@@ -61,7 +61,8 @@ class ResearchGapAnalyzer:
                 elif cell == "contradict":
                     contradict_hits += 1
             matrix[question] = row
-            if contradict_hits and support_hits == 0:
+            # Any contradiction blocks support / COMPLETED (assessor conservatism).
+            if contradict_hits > 0:
                 contradicted.append(question)
             elif support_hits:
                 supported.append(question)

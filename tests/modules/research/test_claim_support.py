@@ -32,6 +32,28 @@ def test_lexical_assessor_detects_contradiction():
     assert result.support_status == ClaimSupportStatus.CONTRADICTED
 
 
+def test_lexical_assessor_ignores_unrelated_document_negation():
+    """Agreeing evidence must not CONTRADICTED from an unrelated 'does not'."""
+    assessor = LexicalClaimAssessor()
+    claim = (
+        "Hybrid retrieval runs dense vector search and sparse keyword search "
+        "in parallel"
+    )
+    evidence = {
+        "e1": (
+            "Hybrid retrieval runs dense vector search and sparse keyword "
+            "search in parallel across the corpus. Note that this page does "
+            "not cover reranking."
+        )
+    }
+    result = assessor.assess(claim, evidence)
+    assert result.support_status in (
+        ClaimSupportStatus.SUPPORTED,
+        ClaimSupportStatus.PARTIALLY_SUPPORTED,
+    )
+    assert result.support_status != ClaimSupportStatus.CONTRADICTED
+
+
 def test_lexical_assessor_does_not_treat_substring_as_support():
     assessor = LexicalClaimAssessor()
     result = assessor.assess(
@@ -168,6 +190,25 @@ def test_identifier_query_grades_matching_page():
         item, questions=["What is known about: CVE-2024-1234?"]
     )
     assert graded.supports_question is True
+
+
+def test_render_strips_orphan_markers_from_contradicted_claims():
+    """Contradicted answer text must not leak residual [S#] from the draft."""
+    draft = AnswerDraft(raw_answer="ignored")
+    claims = [
+        ResearchClaim(
+            claim=(
+                "Hybrid retrieval never improves hallucination resistance "
+                "metrics [S3]"
+            ),
+            evidence_ids=["e1"],
+            support_status=ClaimSupportStatus.CONTRADICTED,
+            confidence=0.7,
+        )
+    ]
+    rendered = render_verified_answer(draft, claims)
+    assert "[S" not in rendered
+    assert "contradict" in rendered.lower()
 
 
 def test_render_drops_unsupported_claims():
@@ -405,5 +446,126 @@ async def test_contradicted_only_run_is_not_empty_synthesis(monkeypatch):
     )
     report = await runner.run("query")
     assert report.stop_reason != "SYNTHESIS_EMPTY"
+    assert report.stop_reason == "CONTRADICTED_EVIDENCE"
     assert report.contradictions >= 1
     assert "contradict" in (report.answer or "").lower()
+
+
+@pytest.mark.asyncio
+async def test_fabrication_rate_none_when_verifier_skipped(monkeypatch):
+    """No kept citations means CitationVerifier is skipped; rate stays None."""
+    from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
+    from fairlib.modules.research.context import ResearchContext
+
+    ctx = ResearchContext()
+    ctx.stop_reason = "COMPLETED"
+
+    class _StubAgent:
+        async def arun(self, query):
+            del query
+            return None
+
+    def _fake_build(*_a, **_k):
+        return _StubAgent(), ctx
+
+    async def _fake_synth(query, evidence, llm):
+        del query, evidence, llm
+        return AnswerDraft(
+            claims=[
+                DraftClaim(
+                    text="Purple elephants dance on mars tonight alone",
+                    evidence_ids=[],
+                )
+            ],
+            raw_answer="Purple elephants dance on mars tonight alone",
+        )
+
+    monkeypatch.setattr(
+        "fairlib.modules.research.agent_factory.build_deep_research_agent",
+        _fake_build,
+    )
+    monkeypatch.setattr(
+        "fairlib.modules.research.agent_factory._synthesize_draft",
+        _fake_synth,
+    )
+
+    runner = DeepResearchOrchestrator(
+        federated_search=object(),  # type: ignore[arg-type]
+        acquisition_router=object(),  # type: ignore[arg-type]
+        memory_store=object(),  # type: ignore[arg-type]
+        retriever=object(),  # type: ignore[arg-type]
+        chunker=object(),  # type: ignore[arg-type]
+        llm=NullChatModel(),
+    )
+    report = await runner.run("query")
+    assert report.citation_fabrication_rate is None
+    assert report.citations == []
+
+
+@pytest.mark.asyncio
+async def test_contradicted_answer_strips_draft_markers(monkeypatch):
+    from fairlib.modules.research.agent_factory import DeepResearchOrchestrator
+    from fairlib.modules.research.context import ResearchContext
+    from fairlib.modules.research.evidence_grader import EvidenceItem
+
+    ctx = ResearchContext()
+    ctx.stop_reason = "COMPLETED"
+    ctx.evidence = [
+        EvidenceItem(
+            text=(
+                "Hybrid retrieval improves document retrieval performance "
+                "and hallucination resistance in controlled studies."
+            ),
+            source_url="https://one.example/paper",
+            chunk_id="e1",
+            supports_question=True,
+        )
+    ]
+
+    class _StubAgent:
+        async def arun(self, query):
+            del query
+            return None
+
+    def _fake_build(*_a, **_k):
+        return _StubAgent(), ctx
+
+    async def _fake_synth(query, evidence, llm):
+        del query, evidence, llm
+        return AnswerDraft(
+            claims=[
+                DraftClaim(
+                    text=(
+                        "Hybrid retrieval never improves hallucination "
+                        "resistance metrics [S9]"
+                    ),
+                    evidence_ids=["e1"],
+                )
+            ],
+            raw_answer=(
+                "Hybrid retrieval never improves hallucination "
+                "resistance metrics [S9]."
+            ),
+        )
+
+    monkeypatch.setattr(
+        "fairlib.modules.research.agent_factory.build_deep_research_agent",
+        _fake_build,
+    )
+    monkeypatch.setattr(
+        "fairlib.modules.research.agent_factory._synthesize_draft",
+        _fake_synth,
+    )
+
+    runner = DeepResearchOrchestrator(
+        federated_search=object(),  # type: ignore[arg-type]
+        acquisition_router=object(),  # type: ignore[arg-type]
+        memory_store=object(),  # type: ignore[arg-type]
+        retriever=object(),  # type: ignore[arg-type]
+        chunker=object(),  # type: ignore[arg-type]
+        llm=NullChatModel(),
+    )
+    report = await runner.run("query")
+    assert report.contradictions >= 1
+    assert "[S" not in (report.answer or "")
+    assert report.citation_fabrication_rate is None

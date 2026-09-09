@@ -396,8 +396,8 @@ async def test_retrieve_skips_documents_from_other_runs():
 
 
 @pytest.mark.asyncio
-async def test_overlapping_url_skip_is_visible_to_current_run():
-    """A later run that skips a shared URL must still retrieve that page."""
+async def test_overlapping_url_skip_does_not_admit_foreign_run():
+    """Acquired URL must not pull in a chunk stamped for another run."""
     store = InMemoryVectorStore()
     store.add_documents(
         [
@@ -433,6 +433,32 @@ async def test_overlapping_url_skip_is_visible_to_current_run():
         )
     )
     assert "skipped duplicate" in out.result
+    tool = ResearchRetrieveEvidenceTool(SimpleRetriever(store), ctx)
+    await tool.acall(ResearchRetrieveInput(query="shared page"))
+    urls = [item.source_url for item in ctx.evidence]
+    assert "https://example.com/shared" not in urls
+
+
+@pytest.mark.asyncio
+async def test_unstamped_acquired_url_is_visible_to_current_run():
+    """Docs without run_id may be admitted when the URL is on the allowlist."""
+    store = InMemoryVectorStore()
+    store.add_documents(
+        [
+            Document(
+                page_content="shared page body with enough text to retrieve",
+                metadata={
+                    "source": "https://example.com/shared",
+                    "url": "https://example.com/shared",
+                    "chunk_id": "legacy",
+                },
+            )
+        ]
+    )
+    ctx = ResearchContext()
+    ctx.run_id = "run-b"
+    ctx.acquired_sources = [{"url": "https://example.com/shared", "provider": "inline"}]
+    ctx.plan = ResearchPlan(original_query="shared page")
     tool = ResearchRetrieveEvidenceTool(SimpleRetriever(store), ctx)
     await tool.acall(ResearchRetrieveInput(query="shared page"))
     urls = [item.source_url for item in ctx.evidence]

@@ -6,7 +6,6 @@ from typing import Sequence
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.grounding import escape_grounding_delimiters
 from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -60,23 +59,29 @@ async def _synthesize_draft(
         return AnswerDraft(
             raw_answer="Insufficient evidence to answer the research question.",
         )
-    lines = []
-    citations = []
-    for index, item in enumerate(relevant, start=1):
-        marker = f"[S{index}]"
-        clean = escape_grounding_delimiters(
-            collapse_untrusted_text(
-                strip_invisible_text(item.text[:500]), max_chars=500
+    docs: list[Document] = []
+    citations: list[str] = []
+    for item in relevant:
+        clean = collapse_untrusted_text(
+            strip_invisible_text(item.text[:500]), max_chars=500
+        )
+        docs.append(
+            Document(
+                page_content=clean,
+                metadata={
+                    "url": item.source_url,
+                    "title": item.source_title,
+                },
             )
         )
-        lines.append(f"{marker} {clean}")
         citations.append(item.source_url)
-    body = "\n\n".join(lines)
+    # One numbering scheme shared with citation verification.
+    grounded = GroundedContextBuilder().build(docs)
+    body = grounded.prompt_block
     if llm is not None:
         prompt = (
-            "Answer the question using only the numbered untrusted sources below. "
-            "Cite sources as [S#]. Keep claims atomic.\n"
-            f"Question: {query}\n\n--- UNTRUSTED SOURCES ---\n{body}\n--- END SOURCES ---"
+            f"Answer the question using only the numbered untrusted sources below. "
+            f"Keep claims atomic.\nQuestion: {query}\n\n{body}"
         )
         response = await llm.ainvoke([Message(role="user", content=prompt)])
         raw = (response.content or "").strip()
@@ -367,6 +372,14 @@ class DeepResearchOrchestrator:
         if (
             not supported
             and not partial
+            and contradicted
+            and context.stop_reason
+            not in {"PROVIDER_FAILURE", "BUDGET_EXHAUSTED", "NO_NEW_EVIDENCE"}
+        ):
+            context.stop_reason = "CONTRADICTED_EVIDENCE"
+        elif (
+            not supported
+            and not partial
             and not contradicted
             and context.stop_reason
             not in {"PROVIDER_FAILURE", "BUDGET_EXHAUSTED", "NO_NEW_EVIDENCE"}
@@ -398,7 +411,7 @@ class DeepResearchOrchestrator:
             draft=draft.model_dump() if draft is not None else None,
             citation_fabrication_rate=(
                 float(citation_report.fabrication_rate or 0.0)
-                if citation_report
-                else 0.0
+                if citation_report is not None
+                else None
             ),
         )

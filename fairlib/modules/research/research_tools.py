@@ -8,7 +8,6 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.events import (
-    ResearchIterationStartedEvent,
     ResearchProviderFailureEvent,
     ResearchSearchFusedEvent,
     ResearchSearchQueryIssuedEvent,
@@ -176,13 +175,6 @@ class ResearchFederatedSearchTool(AbstractTool):
             [item.model_dump() for item in discovered]
         )
         self.context.phase = "acquire"
-        if self._event_bus is not None:
-            self._event_bus.emit(
-                ResearchIterationStartedEvent(
-                    query=tool_input.query,
-                    iteration=self.context.iteration,
-                )
-            )
         return TextResult(result=f"discovered {len(discovered)} sources")
 
 
@@ -279,12 +271,19 @@ class ResearchAcquireIngestTool(AbstractTool):
                 self.context.domain_counts.get(domain, 0) + 1
             )
             return TextResult(result=f"indexed {len(docs)} chunks from {safe_url}")
-        except ToolInvocationError:
+        except ToolInvocationError as exc:
             if not counted:
                 attempts = getattr(self.acquisition, "last_network_attempts", None)
                 if attempts is None:
                     attempts = 0 if (ctx.raw_content or "").strip() else 1
                 self.context.network_requests += attempts
+            if self._event_bus is not None:
+                self._event_bus.emit(
+                    ResearchProviderFailureEvent(
+                        tool_name=self.name,
+                        detail=bounded(scrub_provider_text(exc), 200),
+                    )
+                )
             raise
         except (OSError, TimeoutError) as exc:
             raise ToolInvocationError(
@@ -388,19 +387,24 @@ def merge_evidence_by_chunk_id(
 
 
 def _document_in_current_run(doc: Document, context: ResearchContext) -> bool:
-    """Keep chunks stamped for this run, or URLs this run already acquired.
+    """Keep chunks stamped for this run, or unstamped URLs this run acquired.
 
-    A later run that hits should_index skip must still see the shared page.
-    An unset run_id and empty acquired list keeps the whole store visible
-    (unscoped retrieve for callers that do not stamp run_id).
+    Foreign run_id values are never admitted, even when the URL is on the
+    acquired allowlist. Unscoped retrieve (no run_id, empty acquired) keeps
+    the whole store visible.
     """
     if not context.run_id and not context.acquired_sources:
         return True
     meta = doc.metadata or {}
     url = str(meta.get("url") or meta.get("source") or "")
     acquired = {str(item.get("url") or "") for item in context.acquired_sources}
-    if context.run_id and meta.get("run_id") == context.run_id:
-        return True
+    doc_run = meta.get("run_id")
+    if context.run_id:
+        if doc_run == context.run_id:
+            return True
+        if doc_run:
+            return False
+        return bool(url) and url in acquired
     return bool(url) and url in acquired
 
 

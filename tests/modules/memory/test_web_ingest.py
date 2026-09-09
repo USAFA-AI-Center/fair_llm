@@ -122,6 +122,24 @@ def test_canonicalize_keeps_ordinary_query_keys():
     assert "author=smith" in fetched
 
 
+def test_canonicalize_strips_session_query_secret():
+    """Exact folded 'session' key must drop like other credential params."""
+    from fairlib.core.limits import is_sensitive_query_key
+
+    assert is_sensitive_query_key("session")
+    assert is_sensitive_query_key("code")
+    assert is_sensitive_query_key("state")
+    assert is_sensitive_query_key("cookie")
+    assert is_sensitive_query_key("sid")
+    assert not is_sensitive_query_key("page_token")
+    assert not is_sensitive_query_key("author")
+    raw = "https://example.com/cb?session=secret&keep=1"
+    canonical = canonicalize_url(raw)
+    assert "secret" not in canonical
+    assert "session=" not in canonical
+    assert "keep=1" in canonical
+
+
 def test_canonicalize_strips_camelcase_and_hyphen_credential_keys():
     """Folded credential names must drop; author/page_token must survive."""
     from fairlib.core.limits import is_sensitive_query_key, scrub_provider_text
