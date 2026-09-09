@@ -56,3 +56,32 @@ def test_gap_mixed_support_and_contradict_is_not_sufficient():
     assert question not in report.supported_questions
     assert report.evidence_sufficient is False
     assert report.stop_reason != "COMPLETED"
+
+
+def test_gap_analyzer_ignores_unrelated_document_negation():
+    """Agreeing evidence must not contradict from an unrelated 'does not'."""
+    from fairlib.modules.research.evidence_grader import EvidenceGrade, EvidenceItem
+
+    question = "What are hybrid dense-sparse retrieval approaches?"
+    plan = ResearchPlan(
+        original_query=question,
+        required_evidence=[question],
+        search_queries=[question],
+    )
+    evidence = [
+        EvidenceItem(
+            text=(
+                "Hybrid retrieval runs dense vector search and sparse keyword "
+                "search in parallel across the corpus. Note that this page does "
+                "not cover reranking."
+            ),
+            source_url="https://example.com/hybrid",
+            grade=EvidenceGrade.RELEVANT,
+            supports_question=True,
+            chunk_id="e1",
+        ),
+    ]
+    report = ResearchGapAnalyzer().analyze(plan, evidence)
+    cell = report.evidence_matrix[question]["e1"]
+    assert cell in ("support", "partial")
+    assert question not in report.contradicted_questions

@@ -5,7 +5,12 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from fairlib.modules.memory.sparse_encoder import tokenize
-from fairlib.modules.research.claim_support import NEGATION_RE, term_in_text
+from fairlib.modules.research.claim_support import (
+    NEGATION_RE,
+    _content_terms_overlap,
+    _negation_on_overlap_window,
+    term_in_text,
+)
 from fairlib.modules.research.evidence_grader import EvidenceGrade, EvidenceItem
 from fairlib.modules.research.query_planner import ResearchPlan
 
@@ -120,8 +125,8 @@ class ResearchGapAnalyzer:
         if overlap == 0:
             return "unknown"
         q_neg = bool(NEGATION_RE.search(question.lower()))
-        e_neg = bool(NEGATION_RE.search(text))
-        if q_neg != e_neg and overlap >= 2:
+        e_neg = _negation_on_overlap_window(terms, text)
+        if q_neg != e_neg and overlap >= 2 and _content_terms_overlap(terms, text):
             return "contradict"
         # no RELEVANT+overlap>=1 shortcut (interrogatives falsely support).
         if overlap >= max(2, len(terms) // 3):
