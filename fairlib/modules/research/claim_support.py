@@ -87,6 +87,7 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
         claim_neg = bool(NEGATION_RE.search(claim_lower))
         matched: list[str] = []
         contradicted: list[str] = []
+        ambiguous: list[str] = []
         preferred = set(preferred_ids or [])
         ordered = list(preferred) + [
             cid for cid in evidence_texts if cid not in preferred
@@ -101,7 +102,14 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
             # unrelated "does not" elsewhere in the document is not a conflict.
             ev_neg = _negation_on_overlap_window(claim_terms, text_lower)
             if claim_neg != ev_neg and _content_terms_overlap(claim_terms, text_lower):
-                contradicted.append(chunk_id)
+                # Claim denies while evidence affirms: hard contradiction.
+                # Claim affirms while evidence has a negation token: lexical
+                # scope is unreliable ("ensures that no X is left behind"), so
+                # treat as ambiguous rather than decisive CONTRADICTED.
+                if claim_neg and not ev_neg:
+                    contradicted.append(chunk_id)
+                else:
+                    ambiguous.append(chunk_id)
             else:
                 matched.append(chunk_id)
         if contradicted and not matched:
@@ -112,11 +120,27 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
                 confidence=0.7,
             )
         if contradicted and matched:
+            # Contradiction must clear a bar comparable to SUPPORTED (two
+            # independent URLs, or a strict majority of polarity-classed
+            # chunks) before overriding corroboration.
+            c_urls = {
+                (evidence_urls or {}).get(cid) or "" for cid in contradicted
+            }
+            c_urls.discard("")
+            if len(c_urls) >= 2 or len(contradicted) > len(matched):
+                return ResearchClaim(
+                    claim=claim,
+                    evidence_ids=matched + contradicted,
+                    support_status=ClaimSupportStatus.CONTRADICTED,
+                    confidence=0.6,
+                )
+            # Weak dissent: fall through and grade on corroborating chunks.
+        if not matched and ambiguous:
             return ResearchClaim(
                 claim=claim,
-                evidence_ids=matched + contradicted,
-                support_status=ClaimSupportStatus.CONTRADICTED,
-                confidence=0.6,
+                evidence_ids=ambiguous,
+                support_status=ClaimSupportStatus.PARTIALLY_SUPPORTED,
+                confidence=0.4,
             )
         if matched:
             urls = {(evidence_urls or {}).get(chunk_id) or "" for chunk_id in matched}
@@ -152,6 +176,10 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
 def strip_citation_markers(text: str) -> str:
     """Remove residual [S#] / [S-#] markers from claim or answer text."""
     cleaned = _CITATION_MARKER_RE.sub("", text)
+    # Drop empty paren groups left by "([S1])" / "([S1], [S2])".
+    cleaned = re.sub(r"\(\s*(?:,\s*)*\)", "", cleaned)
+    # Drop space left before terminal punctuation ("recall [S2]." -> "recall .").
+    cleaned = re.sub(r"\s+([.,;:!?])", r"\1", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
 
 

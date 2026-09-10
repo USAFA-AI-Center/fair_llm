@@ -214,6 +214,57 @@ def test_lexical_assessor_treats_nt_contraction_as_negation():
     assert result.support_status == ClaimSupportStatus.CONTRADICTED
 
 
+def test_lexical_assessor_emphatic_no_does_not_override_corroboration():
+    """One emphatic 'no' chunk must not override many corroborating sources."""
+    assessor = LexicalClaimAssessor()
+    claim = (
+        "This method leverages the strengths of both sparse (keyword-based) "
+        "and dense (vector-based) retrieval techniques to enhance precision "
+        "and recall"
+    )
+    bodies = [
+        "Sparse keyword and dense vector retrieval together enhance precision and recall in hybrid systems.",
+        "Hybrid retrieval leverages sparse keyword-based search with dense vector-based retrieval for better recall.",
+        "Combining sparse and dense retrieval techniques improves precision versus either method alone.",
+        "Keyword-based sparse retrieval fused with dense vectors raises both precision and recall.",
+        "Dense vector search plus sparse keyword search is used to enhance retrieval precision and recall.",
+        "The method uses sparse keyword retrieval alongside dense embeddings to improve precision.",
+        "Vector-based dense retrieval and keyword sparse retrieval strengthen precision and recall jointly.",
+        "Hybrid systems leverage sparse and dense techniques to enhance precision across corpora.",
+        "Both sparse keyword-based and dense vector-based retrieval improve recall when fused.",
+    ]
+    dissent = (
+        "compared to single-method systems, hybrid rag's ability to orchestrate "
+        "multiple retrieval strategies ensures that no relevant information is "
+        "left behind - whether it resides in unstructured text, structured "
+        "databases, or knowledge bases."
+    )
+    texts = {f"m{i}": bodies[i] for i in range(9)}
+    texts["d0"] = dissent
+    urls = {f"m{i}": f"https://ex{i % 5}.example.com/p" for i in range(9)}
+    urls["d0"] = "https://ex0.example.com/p"
+    mixed = assessor.assess(claim, texts, evidence_urls=urls)
+    assert mixed.support_status == ClaimSupportStatus.SUPPORTED
+    alone = assessor.assess(
+        claim, {"d0": dissent}, evidence_urls={"d0": "https://x.example/1"}
+    )
+    assert alone.support_status == ClaimSupportStatus.PARTIALLY_SUPPORTED
+
+
+def test_strip_citation_markers_drops_wrapping_punctuation():
+    from fairlib.modules.research.claim_support import strip_citation_markers
+
+    assert (
+        strip_citation_markers("merging results with a fusion algorithm ([S1])")
+        == "merging results with a fusion algorithm"
+    )
+    assert strip_citation_markers("improves recall [S2].") == "improves recall."
+    assert (
+        strip_citation_markers("see sources ([S1], [S2]) for detail")
+        == "see sources for detail"
+    )
+
+
 def test_identifier_query_grades_matching_page():
     from fairlib.modules.research.evidence_grader import EvidenceGrader, EvidenceItem
 
