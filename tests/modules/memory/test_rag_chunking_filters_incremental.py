@@ -158,3 +158,15 @@ def test_faiss_store_incremental_add_filter_and_json_mapping(tmp_path, monkeypat
         ].metadata["topic"]
         == "z"
     )
+
+
+def test_metadata_matches_compares_an_enum_member_as_its_value():
+    from fairlib.core.interfaces.tools import SideEffect
+    from fairlib.modules.memory.filters import metadata_matches
+
+    member = SideEffect.READ_ONLY
+    assert metadata_matches({"effect": member}, {"effect": "read_only"})
+    assert metadata_matches({"effect": "read_only"}, {"effect": member})
+    assert metadata_matches({"effect": "read_only"}, {"effect": [member]})
+    assert metadata_matches({"effect": member}, {"effect": {"read_only"}})
+    assert not metadata_matches({"effect": "mutating"}, {"effect": member})

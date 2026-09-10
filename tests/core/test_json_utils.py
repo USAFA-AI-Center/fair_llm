@@ -373,3 +373,59 @@ def test_plain_data_keeps_container_subclass_types():
     grouped = plain_data(defaultdict(list, {"a": [1]}))
     assert type(grouped) is defaultdict and grouped.default_factory is list
     assert type(plain_data(Pair((1, 2)))) is Pair
+
+
+def test_plain_data_rebuilds_a_defaultdict_the_way_asdict_does():
+    from collections import defaultdict
+
+    from fairlib.core.json_utils import plain_data
+
+    class FactoryOnly(defaultdict):
+        def __init__(self, factory):
+            super().__init__(factory)
+
+    class CountingWrites(defaultdict):
+        writes = 0
+
+        def __setitem__(self, key, item):
+            type(self).writes += 1
+            super().__setitem__(key, item)
+
+    grouped = FactoryOnly(list)
+    grouped["a"].append(1)
+    copied = plain_data(grouped)
+    assert type(copied) is FactoryOnly and copied == {"a": [1]}
+
+    counted = CountingWrites(list, {"a": [1], "b": [2]})
+    CountingWrites.writes = 0
+    plain_data(counted)
+    assert CountingWrites.writes == 2
+
+
+def test_plain_data_refuses_a_value_it_cannot_copy_typed():
+    import threading
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.json_utils import plain_data
+
+    class BrokenItems(dict):
+        def items(self):
+            raise RuntimeError("broken items")
+
+    for value in ({"nested": BrokenItems(a=1)}, {"lock": threading.Lock()}):
+        with pytest.raises(ConfigurationError, match="converted to plain data"):
+            plain_data(value)
+
+
+def test_a_message_that_cannot_be_copied_is_refused_typed_at_save(tmp_path):
+    import threading
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.message import Message
+    from fairlib.core.session import JsonSessionStore
+
+    message = Message(role="user", content="x", metadata={"lock": threading.Lock()})
+    with pytest.raises(ConfigurationError):
+        message.to_dict()
+    with pytest.raises(ConfigurationError):
+        JsonSessionStore(tmp_path).save("s1", [message])

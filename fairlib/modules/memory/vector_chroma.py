@@ -12,6 +12,7 @@ and metadata dicts are mapped to and from Document objects at the boundary.
 from typing import Any, List, Mapping, Optional
 
 from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
+from fairlib.core.json_utils import plain_data
 from fairlib.core.optional_deps import missing_extra_error
 from fairlib.core.types import Document
 
@@ -73,8 +74,13 @@ class ChromaDBVectorStore(AbstractVectorStore):
         texts = [doc.page_content for doc in documents]
         embeddings = self.embedder.embed_documents(texts)
         ids = [str(hash(text)) for text in texts]
+        # An enum member in caller metadata is written as its value, which
+        # ChromaDB's metadata type check accepts.
         metadatas = [
-            doc.metadata if doc.metadata else {"source": f"chunk_{i}"}
+            plain_data(
+                doc.metadata if doc.metadata else {"source": f"chunk_{i}"},
+                copy_leaves=False,
+            )
             for i, doc in enumerate(documents)
         ]
 
@@ -101,7 +107,8 @@ class ChromaDBVectorStore(AbstractVectorStore):
             query: Search text to embed and query against the collection.
             k: Maximum number of matching documents to return.
             metadata_filter: Optional Chroma-compatible where filter used to
-                scope results by metadata.
+                scope results by metadata; an enum member in it is sent as
+                its value.
             **kwargs: Reserved for backend-specific search options accepted by
                 future vector-store implementations.
         """
@@ -113,7 +120,7 @@ class ChromaDBVectorStore(AbstractVectorStore):
         if metadata_filter:
             # Chroma calls metadata filters where filters. Keep the public
             # fairlib interface backend-neutral while delegating to Chroma's API.
-            query_kwargs["where"] = dict(metadata_filter)
+            query_kwargs["where"] = plain_data(dict(metadata_filter), copy_leaves=False)
         results = self.collection.query(**query_kwargs)
 
         docs = results["documents"][0] if results and results.get("documents") else []

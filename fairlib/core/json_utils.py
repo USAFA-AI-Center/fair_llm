@@ -15,8 +15,8 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Set
 
-from fairlib.core.errors import PlannerParseError
-from fairlib.core.limits import exact_isinstance
+from fairlib.core.errors import ConfigurationError, PlannerParseError
+from fairlib.core.limits import exact_isinstance, exception_text
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
@@ -56,19 +56,28 @@ def sanitize_json_string(text: str) -> str:
 def plain_data(value: Any, *, copy_leaves: bool = True) -> Any:
     """Return value as plain data for a JSON writer.
 
-    This is the dataclasses.asdict expansion, container for container: a
-    dataclass instance becomes a dict of its fields; a dict, list or tuple
-    is rebuilt as its own type (a defaultdict keeps its factory, a named
-    tuple its fields), all walked recursively. It adds two things asdict
-    lacks: a read-only mapping proxy, such as Message metadata, becomes a
-    dict, and an enum member becomes its value, keys included. Anything
-    else - any other mapping included - is deep-copied whole, as asdict
-    does, or passed through when copy_leaves is False, so its own methods
-    are never walked and a value JSON cannot write still fails where it
-    did. A container that holds itself is returned as it is rather than
+    It follows the dataclasses.asdict walk: a dataclass instance becomes a
+    dict of its fields, and a dict, list or tuple is rebuilt as its own
+    type (a defaultdict from its factory and then item by item, a named
+    tuple from its fields), all walked recursively. It adds two things
+    asdict lacks: a read-only mapping proxy, such as Message metadata,
+    becomes a dict, and an enum member becomes its value, keys included.
+    Anything else - any other mapping included - is deep-copied whole, or
+    passed through when copy_leaves is False, so its own methods are never
+    walked. A container that holds itself is returned as it is rather than
     walked forever.
+
+    Raises:
+        ConfigurationError: When a value cannot be copied - a container
+            whose own methods fail while it is read or rebuilt, a leaf that
+            cannot be deep-copied, or nesting too deep to walk.
     """
-    return _plain(value, copy_leaves, set())
+    try:
+        return _plain(value, copy_leaves, set())
+    except Exception as exc:
+        raise ConfigurationError(
+            f"A value could not be converted to plain data: {exception_text(exc)}"
+        ) from exc
 
 
 def _plain(value: Any, copy_leaves: bool, active: Set[int]) -> Any:
@@ -97,7 +106,10 @@ def _plain(value: Any, copy_leaves: bool, active: Set[int]) -> Any:
             if exact_isinstance(value, MappingProxyType):
                 return dict(pairs)
             if hasattr(type(value), "default_factory"):
-                return type(value)(value.default_factory, pairs)
+                result = type(value)(value.default_factory)
+                for key, item in pairs:
+                    result[key] = item
+                return result
             return type(value)(pairs)
         items = [_plain(item, copy_leaves, active) for item in value]
         if exact_isinstance(value, tuple) and hasattr(type(value), "_fields"):

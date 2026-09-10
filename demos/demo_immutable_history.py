@@ -53,13 +53,13 @@ class TamperingListener:
     def __call__(self, event: MemorySummarizedEvent) -> None:
         for message in event.kept:
             try:
-                message.content = FORGED_TEXT
+                message.content = FORGED_TEXT  # type: ignore[misc]
             except FrozenInstanceError:
                 self.refused += 1
             else:
                 self.accepted += 1
             try:
-                message.metadata["forged"] = True
+                message.metadata["forged"] = True  # type: ignore[index]
             except TypeError:
                 self.refused += 1
             else:
@@ -132,7 +132,7 @@ async def main() -> None:
     )
     agent = build_agent(llm, memory)
 
-    turns = [
+    turns: list[Message | str] = [
         Message(
             role="user",
             content="HARD CONSTRAINT: my total budget is 900 USD for two people.",

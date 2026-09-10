@@ -26,7 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mapping, or `tool_calls` that are not a list or tuple, or a container
   whose own methods fail while it is copied, is refused with a
   `ConfigurationError`, and so is an `AgentCapability` sequence field that
-  is not a list or tuple.
+  is not a list or tuple. `Message.to_dict()` and the session, checkpoint,
+  run-trace and vector-store saves built on it refuse a value they cannot
+  copy - a container whose own methods fail, or an object that cannot be
+  deep-copied - with a `ConfigurationError`.
 
 - Breaking: fairlib's enums are plain `Enum` classes (`SideEffect`,
   `SessionStatus`, `DoneReason`, `GuardType`, `SummarizationReason`,
@@ -37,13 +40,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ToolInvocationError.Kind`). A member no longer equals its string value.
   Migration: compare against the member (`event.reason is
   SummarizationReason.CAPABILITY_DENIED`), and read `.value` for the
-  string. An enum member is written as its value wherever fairlib writes
-  JSON: a message's, a session's, a checkpoint's or a run trace's
-  metadata, a FAISS vector store's document metadata, the run trace's
-  event payloads (keys included), the hook audit text, and request
-  digests. `plain_data` in `fairlib.core.json_utils` is that one
-  conversion: the `dataclasses.asdict` expansion extended to read-only
-  mappings and enum members.
+  string. An enum member is written as its value wherever fairlib hands
+  data on for storage or the wire: a message's, a session's, a
+  checkpoint's or a run trace's metadata, a FAISS or ChromaDB vector
+  store's document metadata, the run trace's event payloads (keys
+  included), the hook audit text, and request digests; a ChromaDB
+  metadata filter sends a member as its value too. Vector-store metadata
+  filters compare a member by its value, so a filter written with a member
+  matches metadata stored as the member or as its value (the form a
+  persisted store holds), and the reverse. `plain_data` in
+  `fairlib.core.json_utils` is that one conversion: it follows the
+  `dataclasses.asdict` walk, adds read-only mappings and enum members, and
+  refuses a value it cannot copy with a `ConfigurationError`.
 
 ## [0.6.3] - 2026-09-10
 
