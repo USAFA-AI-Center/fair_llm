@@ -8,7 +8,28 @@ from typing import Dict, Iterable, List, Optional
 
 from pydantic import BaseModel
 
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.prompts.schema_render import render_schema_fields
+
+
+def entry_name(item: object) -> Optional[str]:
+    """The name a format instruction or example carries as a plain str, or None.
+
+    Every comparison and report of a name reads it through here, so a str
+    subclass's own hash, equality, or repr never runs.
+
+    Raises:
+        ConfigurationError: When the name is neither None nor a string.
+    """
+    name = getattr(item, "name", None)
+    if name is None:
+        return None
+    if not exact_isinstance(name, str):
+        raise ConfigurationError(
+            f"A prompt entry name must be a string; got {type_name(name)}."
+        )
+    return exact_str(name)
 
 
 def repeated_names(names: Iterable[Optional[str]]) -> List[str]:

@@ -13,6 +13,7 @@ from fairlib.core.prompts.items import (
     FormatInstruction,
     RoleDefinition,
     WorkerInstruction,
+    entry_name,
     repeated_names,
 )
 
@@ -55,9 +56,10 @@ class PromptEntry(BaseModel):
 
 def _entry_for(item: Union[FormatInstruction, Example]) -> Union[str, PromptEntry]:
     """The wire form of an item: its text, or a named entry when it has a name."""
-    if item.name is None:
+    name = entry_name(item)
+    if name is None:
         return item.text
-    return PromptEntry(name=item.name, text=item.text)
+    return PromptEntry(name=name, text=item.text)
 
 
 class PromptContent(BaseModel):

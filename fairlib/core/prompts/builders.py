@@ -7,6 +7,7 @@ from typing import Iterable, List, Optional, Type, Union
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.message import Message
 from fairlib.core.prompts.items import (
     DateContextMixin,
@@ -16,6 +17,7 @@ from fairlib.core.prompts.items import (
     ToolCatalogEntry,
     ToolInstruction,
     WorkerInstruction,
+    entry_name,
     repeated_names,
 )
 
@@ -23,19 +25,24 @@ _NamedItem = Union[FormatInstruction, Example]
 
 
 def _checked_name(name: object) -> str:
-    """Return name when it is a non-empty str, else refuse it."""
-    if not isinstance(name, str) or not name:
-        raise ConfigurationError(
-            f"A prompt entry name must be a non-empty string; got {name!r}."
-        )
-    return name
+    """Return name as a plain str when it is a non-empty string, else refuse it."""
+    if exact_isinstance(name, str):
+        key = exact_str(name)
+        if key:
+            return key
+        shown = repr(key)
+    else:
+        shown = type_name(name)
+    raise ConfigurationError(
+        f"A prompt entry name must be a non-empty string; got {shown}."
+    )
 
 
 def _set_named(items: List, factory: Type[_NamedItem], name: object, text: str) -> None:
     """Replace the entry carrying name in place, or append a new one."""
     key = _checked_name(name)
     for index, item in enumerate(items):
-        if item.name == key:
+        if entry_name(item) == key:
             items[index] = factory(text, name=key)
             return
     items.append(factory(text, name=key))
@@ -45,7 +52,7 @@ def _remove_named(items: List, name: object, kind: str) -> None:
     """Remove the entry carrying name, refusing a name no entry carries."""
     key = _checked_name(name)
     for index, item in enumerate(items):
-        if item.name == key:
+        if entry_name(item) == key:
             del items[index]
             return
     raise ConfigurationError(f"No {kind} is named {key!r}.")
@@ -121,14 +128,16 @@ class PromptBuilder:
             ("format instruction", self.format_instructions),
             ("example", self.examples),
         ):
-            repeated = repeated_names(item.name for item in items)
+            repeated = repeated_names(entry_name(item) for item in items)
             if repeated:
                 raise ConfigurationError(
                     f"More than one {kind} is named {', '.join(map(repr, repeated))}; "
                     "an entry name must be unique within its section."
                 )
         named = {
-            item.name for item in self.format_instructions if item.name is not None
+            name
+            for name in map(entry_name, self.format_instructions)
+            if name is not None
         }
         taken = sorted(named & set(reserved))
         if taken:

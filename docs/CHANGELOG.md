@@ -333,6 +333,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry count, in both the agent config loader and `PromptBuilder`,
   which share one implementation.
 
+- A format instruction or example name given as a `str` subclass is
+  read as plain text wherever `PromptBuilder`, the agent config export,
+  and example validation compare or report it, so the subclass's own
+  hash, equality, or repr never runs; a name that is not a string is
+  refused with a `ConfigurationError`.
+
 - `SimpleReActPlanner`'s mandatory format instructions demonstrate the
   complete Action block. Both worked examples (the packed-fields WRONG
   case and the JSON RIGHT case) show the `tool_name:` line above the

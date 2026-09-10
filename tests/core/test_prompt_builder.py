@@ -420,3 +420,55 @@ def test_a_subclass_that_never_sets_a_name_reads_as_unnamed() -> None:
     content = PromptContent.from_builder(b)
     assert content.format_instructions == ["rule"]
     assert content.examples == ["sample"]
+
+
+class _HostileName(str):
+    """A str subclass whose own hash, equality, ordering, and repr raise."""
+
+    def __hash__(self):
+        raise RuntimeError("hostile hash")
+
+    def __eq__(self, other):
+        raise RuntimeError("hostile eq")
+
+    def __ne__(self, other):
+        raise RuntimeError("hostile ne")
+
+    def __lt__(self, other):
+        raise RuntimeError("hostile lt")
+
+    def __repr__(self):
+        raise RuntimeError("hostile repr")
+
+
+def test_a_str_subclass_name_is_read_as_plain_text() -> None:
+    from fairlib.core.prompts.models import PromptContent
+
+    b = PromptBuilder()
+    b.format_instructions.append(FormatInstruction("a", name=_HostileName("tone")))
+    b.examples.append(Example("x", name=_HostileName("sample")))
+    b.check_names()
+    with pytest.raises(ConfigurationError, match="'tone'"):
+        b.check_names(reserved={"tone"})
+    b.set_format_instruction(_HostileName("tone"), "b")
+    assert [(fi.name, fi.text) for fi in b.format_instructions] == [("tone", "b")]
+    assert type(PromptContent.from_builder(b).examples[0].name) is str
+    b.remove_example(_HostileName("sample"))
+    assert b.examples == []
+
+
+def test_repeated_str_subclass_names_are_refused_typed() -> None:
+    b = PromptBuilder()
+    b.examples.append(Example("x", name=_HostileName("sample")))
+    b.examples.append(Example("y", name=_HostileName("sample")))
+    with pytest.raises(ConfigurationError, match="'sample'"):
+        b.check_names()
+
+
+def test_a_name_that_is_not_a_string_is_refused_typed() -> None:
+    b = PromptBuilder()
+    b.format_instructions.append(FormatInstruction("a", name=5))
+    with pytest.raises(ConfigurationError, match="must be a string; got int"):
+        b.check_names()
+    with pytest.raises(ConfigurationError, match="non-empty string; got int"):
+        b.set_example(5, "x")

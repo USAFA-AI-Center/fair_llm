@@ -69,6 +69,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.model_invocation import reply_usage
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
+from fairlib.core.prompts.items import entry_name
 from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.streaming import consume_model_stream
 from fairlib.modules.planning.example_turns import json_example_turns
@@ -211,8 +212,9 @@ class BaseTextPlanner(AbstractPlanner):
         planner_name = type(self).__name__
         for index, example in enumerate(builder.examples, start=1):
             label = f"example {index}"
-            if example.name is not None:
-                label += f" ({example.name!r})"
+            name = entry_name(example)
+            if name is not None:
+                label += f" ({name!r})"
             if not exact_isinstance(example.text, str):
                 raise ConfigurationError(
                     f"{planner_name}: {label} is not text; an example is the "

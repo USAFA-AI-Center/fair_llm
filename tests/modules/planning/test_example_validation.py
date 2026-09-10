@@ -441,3 +441,32 @@ def test_the_linear_finders_keep_the_line_rules(text):
         assert kv._find_tool_input_label(text, start) == _reference_tool_input(
             text, start
         )
+
+
+class _HostileName(str):
+    """A str subclass whose own hash, equality, and repr raise."""
+
+    def __hash__(self):
+        raise RuntimeError("hostile hash")
+
+    def __eq__(self, other):
+        raise RuntimeError("hostile eq")
+
+    def __repr__(self):
+        raise RuntimeError("hostile repr")
+
+
+@pytest.mark.parametrize(
+    "cls, text",
+    [(ReActPlanner, REACT_TRANSCRIPT), (SimpleReActPlanner, SIMPLE_TRANSCRIPT)],
+)
+def test_a_str_subclass_example_name_is_read_as_plain_text(cls, text):
+    planner = _planner(cls, Example(text, name=_HostileName("worked")))
+    planner.validate_examples()
+    planner.render_system_prompt()
+
+
+def test_a_refused_example_is_reported_by_its_plain_name():
+    planner = _planner(ReActPlanner, Example("no turn here", name=_HostileName("bad")))
+    with pytest.raises(ConfigurationError, match=r"example 1 \('bad'\)"):
+        planner.validate_examples()
