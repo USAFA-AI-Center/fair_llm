@@ -91,9 +91,7 @@ def _locate_kv_fields(
     """
     if not isinstance(response_text, str):
         return None
-    # Bound KV matching so repeated Thought: tokens cannot stall the event loop.
-    cap = limit("limits", "planner", "max_kv_response_chars")
-    if cap > 0 and len(response_text) > cap:
+    if not _within_kv_cap(response_text):
         return None
 
     text = response_text
@@ -102,22 +100,79 @@ def _locate_kv_fields(
         if not text.lower().startswith("thought:"):
             return None
 
-    thought_at = 0 if anchored else _find_line_label(text, "Thought:")
-    if thought_at < 0:
+    offsets = _kv_label_offsets(text, thought_at=0 if anchored else None)
+    if min(offsets) < 0:
         return None
+    thought_at, action_at, tool_name_at, tool_input_at = offsets
     after_thought = thought_at + len("Thought:")
-    action_at = _find_line_label(text, "Action:", after_thought)
-    if action_at < 0:
-        return None
-    after_action = action_at + len("Action:")
-    tool_name_at = _find_label_after_ws(text, "tool_name:", after_action)
-    if tool_name_at < 0:
-        return None
     after_tool_name = tool_name_at + len("tool_name:")
-    tool_input_at = _find_tool_input_label(text, after_tool_name)
-    if tool_input_at < 0:
-        return None
     return text, after_thought, action_at, after_tool_name, tool_input_at
+
+
+def _within_kv_cap(response_text: str) -> bool:
+    """Whether the KV label walk may search this response at all.
+
+    The finders rescan on every near-miss label, so repeated labels in a
+    long response cost quadratic time; the opt-in cap bounds the text
+    that any reader of the labels searches, so repeated Thought: tokens
+    cannot stall the event loop.
+    """
+    cap = limit("limits", "planner", "max_kv_response_chars")
+    return not (cap > 0 and len(response_text) > cap)
+
+
+def _kv_label_offsets(
+    text: str, *, thought_at: Optional[int] = None
+) -> Tuple[int, int, int, int]:
+    """Offsets of the Thought:, Action:, tool_name:, and tool_input: labels.
+
+    This is the one walk over the labels, shared by the matcher and the
+    near-miss diagnosis. Each label is searched from where the previous
+    one ended, with the matcher's rules: Thought: and Action: begin a
+    line, tool_name: follows Action: across whitespace, and tool_input:
+    follows the tool name. An absent label reads as -1 and leaves the
+    cursor where it was; tool_name: then has no Action: to follow, so it
+    is searched as a line label instead. A thought_at the caller already
+    knows (the anchored form) is taken as found.
+    """
+    if thought_at is None:
+        thought_at = _find_line_label(text, "Thought:")
+    cursor = 0 if thought_at < 0 else thought_at + len("Thought:")
+    action_at = _find_line_label(text, "Action:", cursor)
+    if action_at >= 0:
+        cursor = action_at + len("Action:")
+        tool_name_at = _find_label_after_ws(text, "tool_name:", cursor)
+    else:
+        tool_name_at = _find_line_label(text, "tool_name:", cursor)
+    if tool_name_at >= 0:
+        cursor = tool_name_at + len("tool_name:")
+    tool_input_at = _find_tool_input_label(text, cursor)
+    return thought_at, action_at, tool_name_at, tool_input_at
+
+
+SIMPLE_REACT_KV_LABELS: Tuple[str, ...] = (
+    "Thought:",
+    "Action:",
+    "tool_name:",
+    "tool_input:",
+)
+
+
+def missing_simple_react_kv_labels(response_text: str) -> Tuple[str, ...]:
+    """Return the wire-format labels a response omits, in contract order.
+
+    The labels are found by the same walk the matcher uses, so a response
+    that drops one line reports exactly that line. A response with no
+    label at all reports all four; a response the matcher accepts reports
+    none. A response over the KV matching cap is not searched and reports
+    none, the same bound under which the matcher declines it.
+    """
+    if not isinstance(response_text, str):
+        return SIMPLE_REACT_KV_LABELS
+    if not _within_kv_cap(response_text):
+        return ()
+    offsets = _kv_label_offsets(response_text)
+    return tuple(label for label, at in zip(SIMPLE_REACT_KV_LABELS, offsets) if at < 0)
 
 
 def match_simple_react_kv(

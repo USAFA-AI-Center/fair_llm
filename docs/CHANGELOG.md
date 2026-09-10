@@ -300,6 +300,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   disk fails when a tool appears without a case. Demo:
   `demos/demo_tool_conformance.py`.
 
+### Fixed
+
+- `SimpleReActPlanner`'s mandatory format instructions demonstrate the
+  complete Action block. Both worked examples (the packed-fields WRONG
+  case and the JSON RIGHT case) show the `tool_name:` line above the
+  `tool_input:` line, carrying a bracketed placeholder rather than a
+  plausible tool name (a named example tool is imitated as a real call
+  by some models), and the closing instruction names the two-line
+  block instead of the `tool_input:` line alone, so a model that imitates
+  the demonstrated shape emits the line the parser requires. Measured on
+  a coder-shaped prompt before the change, `qwen2.5:14b` omitted
+  `tool_name:` on every first attempt (2.00 model calls per turn) while
+  `llama3.1:8b` did not (1.00); the same prompt is meant to cost one call
+  regardless of the model behind the adapter. When a response still omits
+  a required line, the `PlannerParseError` names the missing line and the
+  lines that were present, and, on a turn the output budget did not cut
+  off, that wording is what the agent's corrective retry message carries
+  back to the model. The omitted labels also travel as data:
+  `PlannerParseError.missing_labels` and
+  `PlannerParseErrorEvent.missing_labels` hold them in contract order,
+  empty when the planner made no line-level diagnosis. The diagnosis is
+  bounded by `limits.planner.max_kv_response_chars` like the matcher, so
+  a response over the cap is not searched a second time. A test renders each
+  text planner's prompt and asserts every demonstrated `tool_input:` line
+  sits under a `tool_name:` line and that the closing instruction names
+  the block; the two SimpleReActPlanner prompt snapshots are regenerated
+  for the new text.
+
 ### Changed
 
 - The conformance and chaos suites are top-level packages:

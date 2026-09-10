@@ -40,9 +40,21 @@ from fairlib.modules.planning.kv_repair import (
     repair_mangled_kv_tool_input,
     should_repair_kv_tool_input,
 )
-from fairlib.modules.planning.simple_react_kv import match_simple_react_kv
+from fairlib.modules.planning.simple_react_kv import (
+    SIMPLE_REACT_KV_LABELS,
+    match_simple_react_kv,
+    missing_simple_react_kv_labels,
+)
 
 logger = get_logger(__name__)
+
+
+def _quoted_list(labels: tuple[str, ...]) -> str:
+    """Join quoted labels as an English list, with a serial comma for three."""
+    quoted = [f"'{label}'" for label in labels]
+    if len(quoted) <= 2:
+        return " and ".join(quoted)
+    return ", ".join(quoted[:-1]) + ", and " + quoted[-1]
 
 
 class SimpleReActPlanner(BaseTextPlanner):
@@ -104,10 +116,14 @@ class SimpleReActPlanner(BaseTextPlanner):
                 "name and its input together on one line, and never add extra lines "
                 "inside the Action block.\n\n"
                 "WRONG (packed schema fields on one line):\n"
+                "tool_name: [the name of the tool]\n"
                 "tool_input: host=ok-plc, port=502\n"
                 "RIGHT (one scalar value, or use JSON for structured tools):\n"
+                "tool_name: [the name of the tool]\n"
                 'tool_input: {"host": "ok-plc", "port": 502}\n\n'
-                "==> IMPORTANT: Your response MUST end immediately after the 'tool_input:' line."
+                "==> IMPORTANT: Every Action block carries BOTH lines, 'tool_name:' "
+                "and then 'tool_input:'. Your response MUST end immediately after "
+                "that two-line Action block."
             )
         ]
 
@@ -229,6 +245,34 @@ class SimpleReActPlanner(BaseTextPlanner):
             ),
         )
 
+    @staticmethod
+    def _kv_shape_error_text(missing: tuple[str, ...]) -> str:
+        """The parse error's wording, naming the exact lines a near-miss omitted.
+
+        The agent's corrective retry message carries this text back to the
+        model, so a response that had every line but one is told which one
+        rather than re-reading the whole contract.
+        """
+        base = (
+            "SimpleReActPlanner: LLM response did not match the required "
+            "key-value format and was not parsable as JSON. The planner "
+            "contract requires 'Thought:', 'Action:', 'tool_name:', and "
+            "'tool_input:' lines, or a JSON object with 'thought' and "
+            "'action' keys."
+        )
+        if not missing or len(missing) == len(SIMPLE_REACT_KV_LABELS):
+            return base
+        present = [label for label in SIMPLE_REACT_KV_LABELS if label not in missing]
+        return (
+            f"{base} The response omitted the "
+            + _quoted_list(missing)
+            + " line"
+            + ("s" if len(missing) > 1 else "")
+            + " (present: "
+            + ", ".join(f"'{label}'" for label in present)
+            + ")."
+        )
+
     def _parse_simplified_response(
         self, response_text: str
     ) -> Union[FinalAnswer, ToolCallBatch]:
@@ -314,13 +358,11 @@ class SimpleReActPlanner(BaseTextPlanner):
                     logger.warning(
                         "SimpleReActPlanner: response did not match KV or JSON shape."
                     )
+                    missing = missing_simple_react_kv_labels(response_text)
                     raise PlannerParseError(
-                        "SimpleReActPlanner: LLM response did not match the "
-                        "required key-value format and was not parsable as "
-                        "JSON. The planner contract requires 'Thought:', "
-                        "'Action:', 'tool_name:', and 'tool_input:' lines, or "
-                        "a JSON object with 'thought' and 'action' keys.",
+                        self._kv_shape_error_text(missing),
                         raw_output=response_text,
+                        missing_labels=missing,
                     ) from e
 
         # The KV path yields strings, but the JSON path may carry a numeric

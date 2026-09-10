@@ -214,3 +214,45 @@ def test_continuation_nudge_triggers_on_none_not_empty_string():
 
     resolved_empty = planner._resolve_user_input(history, "")
     assert resolved_empty == ""
+
+
+def _system_prompts():
+    from fairlib.modules.planning.multi_action_planner import (
+        MultiActionReActPlanner,
+    )
+    from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+
+    planners = (
+        ReActPlanner(llm=None, tool_registry=_registry()),
+        SimpleReActPlanner(llm=None, tool_registry=_registry()),
+        MultiActionReActPlanner(
+            llm=None, tool_registry=_registry(), max_actions_per_turn=16
+        ),
+    )
+    for planner in planners:
+        messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+        yield type(planner).__name__, messages[0].content
+
+
+def test_every_demonstrated_action_block_carries_the_tool_name_line():
+    """Every tool_input line a planner prompt shows sits under a tool_name line.
+
+    A model that imitates the demonstrated shape over the stated rule
+    reproduces what the examples show; a prompt whose examples show a
+    tool_input line alone teaches the parser's failure. The check reads
+    the rendered prompt, so it covers the template, every example, and
+    the closing instruction of each text planner.
+    """
+    for name, system_prompt in _system_prompts():
+        lines = system_prompt.splitlines()
+        for index, line in enumerate(lines):
+            if not line.startswith("tool_input:"):
+                continue
+            assert index > 0 and lines[index - 1].startswith("tool_name:"), (
+                f"{name}: a demonstrated tool_input line has no tool_name line "
+                f"above it: {line!r}"
+            )
+        assert "after the 'tool_input:' line" not in system_prompt, (
+            f"{name}: the closing instruction names tool_input alone"
+        )

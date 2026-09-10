@@ -636,6 +636,7 @@ class SimpleAgent(BaseAgent):
                         step=step,
                         truncated=truncated,
                         retry_max_tokens=retry_max_tokens,
+                        missing_labels=getattr(exc, "missing_labels", ()),
                     )
                 )
                 if retry_budget_remaining:
