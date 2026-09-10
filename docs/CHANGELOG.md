@@ -329,7 +329,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   label finders check a label's line start without rescanning the line,
   so a large or malformed example, or a long key-value response, cannot
   stall the event loop at any `limits.planner.max_kv_response_chars`
-  setting.
+  setting. The repeated-entry-name check runs in time linear in the
+  entry count, in both the agent config loader and `PromptBuilder`,
+  which share one implementation.
 
 - `SimpleReActPlanner`'s mandatory format instructions demonstrate the
   complete Action block. Both worked examples (the packed-fields WRONG

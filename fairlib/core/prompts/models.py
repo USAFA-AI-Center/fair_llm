@@ -13,6 +13,7 @@ from fairlib.core.prompts.items import (
     FormatInstruction,
     RoleDefinition,
     WorkerInstruction,
+    repeated_names,
 )
 
 
@@ -78,12 +79,11 @@ class PromptContent(BaseModel):
     def _reject_repeated_entry_names(self) -> PromptContent:
         """Refuse a name two entries of one section share."""
         for field_name in ("format_instructions", "examples"):
-            names = [
+            repeated = repeated_names(
                 entry.name
                 for entry in getattr(self, field_name)
                 if isinstance(entry, PromptEntry)
-            ]
-            repeated = sorted({name for name in names if names.count(name) > 1})
+            )
             if repeated:
                 raise PydanticCustomError(
                     "prompt_entry_name_repeated",

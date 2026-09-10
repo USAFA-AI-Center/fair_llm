@@ -1957,3 +1957,25 @@ def test_a_repeated_entry_name_in_a_config_file_is_refused_typed(tmp_path):
     )
     with pytest.raises(ConfigurationError, match="unique within its section"):
         AgentFactory.read_document(str(path))
+
+
+def test_checking_entry_names_in_a_large_config_is_linear():
+    import time
+
+    from fairlib.core.agent_config import parse_agent_document
+
+    document = {
+        "version": "1.2",
+        "type": "agent",
+        "prompts": {
+            "content": {
+                "examples": [
+                    {"name": f"example_{index}", "text": "x"} for index in range(40000)
+                ]
+            }
+        },
+        "agent": {"tools": []},
+    }
+    started = time.perf_counter()
+    parse_agent_document(document)
+    assert time.perf_counter() - started < 2.0

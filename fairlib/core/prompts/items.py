@@ -4,11 +4,27 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Dict, Optional
+from typing import Dict, Iterable, List, Optional
 
 from pydantic import BaseModel
 
 from fairlib.core.prompts.schema_render import render_schema_fields
+
+
+def repeated_names(names: Iterable[Optional[str]]) -> List[str]:
+    """The names that occur more than once in names, sorted; None is skipped.
+
+    One pass over names, so the check costs linear time in the entry count.
+    """
+    seen: set = set()
+    repeated: set = set()
+    for name in names:
+        if name is None:
+            continue
+        if name in seen:
+            repeated.add(name)
+        seen.add(name)
+    return sorted(repeated)
 
 
 class PromptItem(ABC):

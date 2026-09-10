@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from typing import Iterable, List, Optional, Sequence, Type, Union
+from typing import Iterable, List, Optional, Type, Union
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractToolRegistry
@@ -16,6 +16,7 @@ from fairlib.core.prompts.items import (
     ToolCatalogEntry,
     ToolInstruction,
     WorkerInstruction,
+    repeated_names,
 )
 
 _NamedItem = Union[FormatInstruction, Example]
@@ -48,19 +49,6 @@ def _remove_named(items: List, name: object, kind: str) -> None:
             del items[index]
             return
     raise ConfigurationError(f"No {kind} is named {key!r}.")
-
-
-def _duplicate_names(items: Sequence[_NamedItem]) -> List[str]:
-    """The names more than one entry in items carries, sorted."""
-    seen: set = set()
-    repeated: set = set()
-    for item in items:
-        if item.name is None:
-            continue
-        if item.name in seen:
-            repeated.add(item.name)
-        seen.add(item.name)
-    return sorted(repeated)
 
 
 class PromptBuilder:
@@ -133,7 +121,7 @@ class PromptBuilder:
             ("format instruction", self.format_instructions),
             ("example", self.examples),
         ):
-            repeated = _duplicate_names(items)
+            repeated = repeated_names(item.name for item in items)
             if repeated:
                 raise ConfigurationError(
                     f"More than one {kind} is named {', '.join(map(repr, repeated))}; "
