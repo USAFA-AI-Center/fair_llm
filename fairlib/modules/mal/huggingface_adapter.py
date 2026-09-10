@@ -546,7 +546,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
 
         # Local inference has no transport to cancel, so the wall-clock bound
         # is transformers' cooperative max_time deadline.
@@ -636,7 +636,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             raise NotImplementedError("Streaming not enabled for this instance")
 
         self._enforce_model_capability()
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
 
         # Two cooperative deadlines bound this path: max_time stops generate
         # from inside its loop, and the streamer's queue timeout raises
@@ -690,7 +690,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             raise NotImplementedError("Streaming not enabled for this instance")
 
         self._enforce_model_capability()
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
 
         try:
             if TRANSFORMERS_V5:

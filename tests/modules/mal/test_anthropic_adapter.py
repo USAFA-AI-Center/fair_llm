@@ -445,6 +445,86 @@ def test_stop_reaches_the_api_as_stop_sequences():
     assert "stop" not in seen["body"]
 
 
+class _DeniesEquality(str):
+    """A str whose own equality denies every other string."""
+
+    def __eq__(self, other):
+        return False
+
+    def __ne__(self, other):
+        return True
+
+    __hash__ = str.__hash__
+
+
+def _anthropic_request_body(**kwargs):
+    """Run one ainvoke over a mock transport and return the request body."""
+    import json
+
+    import httpx2
+    from anthropic import Anthropic, AsyncAnthropic
+
+    from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
+
+    seen: dict = {}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen["body"] = json.loads(request.content.decode())
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_test",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-3-opus-20240229",
+                "content": [{"type": "text", "text": "ok"}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        )
+
+    transport = httpx2.MockTransport(handler)
+    sync_client = Anthropic(
+        api_key="sk-test", http_client=httpx2.Client(transport=transport)
+    )
+    async_client = AsyncAnthropic(
+        api_key="sk-test", http_client=httpx2.AsyncClient(transport=transport)
+    )
+    with (
+        patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
+        patch(
+            "fairlib.modules.mal.anthropic_adapter.Anthropic", return_value=sync_client
+        ),
+        patch(
+            "fairlib.modules.mal.anthropic_adapter.AsyncAnthropic",
+            return_value=async_client,
+        ),
+    ):
+        adapter = AnthropicAdapter(api_key="sk-test")
+        adapter.sync_client = sync_client
+        adapter.async_client = async_client
+        asyncio.run(adapter.ainvoke([Message(role="user", content="hi")], **kwargs))
+    return seen["body"]
+
+
+@pytest.mark.parametrize(
+    "name, value, field",
+    [("stop", ["STOP"], "stop_sequences"), ("max_tokens", 77, "max_tokens")],
+)
+def test_a_key_whose_equality_lies_lands_under_the_apis_name(name, value, field):
+    """Option names are read as plain str at the entry, so the alias sees them."""
+    body = _anthropic_request_body(**{_DeniesEquality(name): value})
+    assert body[field] == value
+    assert "stop" not in body
+
+
+def test_a_key_whose_equality_lies_cannot_send_an_undeclared_option():
+    from fairlib.core.errors import ConfigurationError
+
+    with pytest.raises(ConfigurationError, match="seed"):
+        _anthropic_request_body(**{_DeniesEquality("seed"): 1})
+
+
 @pytest.mark.parametrize("option", ["seed", "frequency_penalty", "presence_penalty"])
 def test_an_option_the_messages_api_lacks_is_refused_typed(option):
     """An option with no field on this provider is a wiring error, not a crash."""

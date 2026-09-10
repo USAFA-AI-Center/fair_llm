@@ -604,7 +604,7 @@ async def _check_generation_option_handling(
     """
     check = "generation_option_handling"
 
-    def _declared() -> Optional[object]:
+    def _declared() -> Any:
         return case.model.get_model_capabilities().get("generation_options")
 
     declared = await _off_loop(case, _declared)
@@ -623,11 +623,12 @@ async def _check_generation_option_handling(
     for name in sorted(GENERATION_OPTION_NAMES):
         sentinel = _OPTION_SENTINELS[name]
         caught: Optional[BaseException] = None
+
+        def _call(n: str = name, v: Any = sentinel) -> Awaitable[Message]:
+            return case.model.ainvoke(case.messages, **{n: v})
+
         try:
-            await _acall(
-                case,
-                lambda n=name, v=sentinel: case.model.ainvoke(case.messages, **{n: v}),
-            )
+            await _acall(case, _call)
         except BaseException as exc:  # noqa: BLE001 - classified below
             caught = exc
         if name in carried:

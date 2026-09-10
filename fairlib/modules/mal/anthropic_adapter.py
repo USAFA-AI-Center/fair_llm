@@ -174,7 +174,7 @@ class AnthropicAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         # pop so a caller-supplied max_tokens is not passed twice.
         max_tokens = kwargs.pop("max_tokens", 2048)
@@ -225,7 +225,7 @@ class AnthropicAdapter(AbstractChatModel):
                 rather than yielding an error chunk.
         """
         self._enforce_model_capability()
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         # pop so a caller-supplied max_tokens is not passed twice.
         max_tokens = kwargs.pop("max_tokens", 2048)

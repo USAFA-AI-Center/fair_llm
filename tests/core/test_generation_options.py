@@ -5,6 +5,7 @@ import pytest
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.generation_options import (
     GENERATION_OPTION_NAMES,
+    canonical_option_names,
     checked_generation_options,
 )
 
@@ -124,3 +125,36 @@ def test_a_mapping_whose_items_are_not_iterable_is_refused_typed():
 
     with pytest.raises(ConfigurationError, match="could not be read"):
         checked_generation_options(_NonIterableEntries())
+
+
+class _DeniesEquality(str):
+    """A str whose own equality denies every other string."""
+
+    def __eq__(self, other):
+        return False
+
+    def __ne__(self, other):
+        return True
+
+    __hash__ = str.__hash__
+
+
+def test_canonical_names_are_plain_str_whatever_the_key_says():
+    canonical = canonical_option_names({_DeniesEquality("top_k"): 3})
+    assert canonical == {"top_k": 3}
+    assert type(next(iter(canonical))) is str
+
+
+def test_two_keys_that_read_as_one_name_are_refused():
+    with pytest.raises(ConfigurationError, match="option top_k twice"):
+        canonical_option_names({_DeniesEquality("top_k"): 1, "top_k": 2})
+
+
+def test_the_agent_channel_refuses_a_name_given_twice():
+    with pytest.raises(ConfigurationError, match="option seed twice"):
+        checked_generation_options({_DeniesEquality("seed"): 1, "seed": 2})
+
+
+def test_canonical_names_refuse_a_non_str_key_under_the_owner():
+    with pytest.raises(ConfigurationError, match="Model call options keys must be str"):
+        canonical_option_names({1: 2}, "Model call options")  # type: ignore[dict-item]

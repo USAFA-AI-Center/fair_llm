@@ -246,6 +246,28 @@ class TestInvoke:
         assert payload["messages"] == [{"role": "user", "content": "hi"}]
         assert payload["max_tokens"] == 9
 
+    def test_a_model_key_whose_equality_lies_is_still_kept_off_the_payload(
+        self, adapter_and_mocks
+    ):
+        class _DeniesEquality(str):
+            def __eq__(self, other):
+                return False
+
+            def __ne__(self, other):
+                return True
+
+            __hash__ = str.__hash__
+
+        adapter, mock_requests = adapter_and_mocks
+        mock_requests.post.return_value = _success_response()
+        adapter.invoke(
+            [Message(role="user", content="hi")],
+            **{_DeniesEquality("model"): "other-model"},
+        )
+        payload = mock_requests.post.call_args.kwargs["json"]
+        assert all(type(key) is str for key in payload)
+        assert payload["model"] == "mistralai/Mistral-7B-Instruct-v0.3"
+
 
 # TestAInvoke
 

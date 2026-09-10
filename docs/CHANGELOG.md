@@ -30,6 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `generation_option_handling` check proves each declaration on the wire: a
   declared name reaches the recorded request payload, an undeclared name is
   refused with a `FairlibError`, and a model that declares nothing fails.
+  Every chat model reads a call's option names through the base `str` once
+  at its entry (`canonical_option_names` in `core/generation_options.py`,
+  shared with the agent channel's check), so a `str`-subclass key is
+  checked, aliased and sent under the same name on every adapter, and a
+  call naming one option under two keys is refused with a
+  `ConfigurationError`.
 
 - A run's generation options travel with every model call, and a cut-off
   planner turn is reported as a truncation. `SimpleAgent.arun` takes

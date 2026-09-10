@@ -28,13 +28,13 @@ except ImportError:
     GENAI_INSTALLED = False
 
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
+from fairlib.core.generation_options import canonical_option_names
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.limits import (
     bounded,
     exact_bytes,
     exact_isinstance,
-    exact_str,
     exception_text,
     optional_int,
 )
@@ -225,15 +225,10 @@ class GeminiAdapter(AbstractChatModel):
             ConfigurationError: When a name is outside GENERATION_OPTIONS.
         """
         aliased: Dict[str, Any] = {}
-        for key, value in options.items():
-            # The name is read through the base str, so a subclass cannot pass
-            # the check under one name and reach the SDK under another.
-            if not exact_isinstance(key, str):
-                raise ConfigurationError(
-                    f"{type(self).__name__} option names must be str; got "
-                    f"{type(key).__name__}."
-                )
-            name = exact_str(key)
+        # Names are read through the base str, so a subclass cannot pass the
+        # check under one name and reach the SDK under another.
+        names = canonical_option_names(options, f"{type(self).__name__} options")
+        for name, value in names.items():
             aliased[_OPTION_ALIASES.get(name, name)] = value
         refused = sorted(name for name in aliased if name not in GENERATION_OPTIONS)
         if refused:
@@ -395,7 +390,7 @@ class GeminiAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
         request = self._request(messages, kwargs)
         with self._invocation(messages) as call:
             try:
@@ -414,7 +409,7 @@ class GeminiAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
         request = self._request(messages, kwargs)
 
         async def _call() -> Message:
@@ -450,7 +445,7 @@ class GeminiAdapter(AbstractChatModel):
                 yielding an error chunk.
         """
         self._enforce_model_capability()
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
         request = self._request(messages, kwargs)
         try:
             for chunk in self.client.models.generate_content_stream(**request):
@@ -469,7 +464,7 @@ class GeminiAdapter(AbstractChatModel):
                 yielding an error chunk.
         """
         self._enforce_model_capability()
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
         request = self._request(messages, kwargs)
 
         async def _call() -> AsyncIterator[Message]:

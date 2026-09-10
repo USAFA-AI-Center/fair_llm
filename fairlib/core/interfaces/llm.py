@@ -22,8 +22,11 @@ from typing import (
 )
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.limits import exact_isinstance
+from fairlib.core.generation_options import (
+    GENERATION_OPTION_NAMES,
+    canonical_option_names,
+)
+from fairlib.core.limits import exact_isinstance, exact_str
 from fairlib.core.log import get_logger
 from fairlib.core.model_invocation import (
     ModelIdentity,
@@ -250,8 +253,13 @@ class AbstractChatModel(abc.ABC):
                 "vision-capable model or send messages without images."
             )
 
-    def _refuse_unsupported_generation_options(self, kwargs: Mapping[str, Any]) -> None:
-        """Raise when a call names a neutral generation option this model drops.
+    def _checked_call_options(self, kwargs: Mapping[str, Any]) -> Dict[str, Any]:
+        """Return a call's options keyed by base str names, or refuse them.
+
+        Every call entry rebinds its keyword arguments to this result
+        before reading them, so each alias, lookup, and SDK argument that
+        follows sees the name the check saw, whatever the caller's key
+        object says about its own equality.
 
         A model declares the provider-neutral generation options it
         carries under the generation_options key of its capability dict,
@@ -267,20 +275,20 @@ class AbstractChatModel(abc.ABC):
         max_new_tokens) is not this helper's business and still wins.
 
         Raises:
-            ConfigurationError: When the call names a neutral generation
+            ConfigurationError: When a key is not a str, two keys read as
+                the same name, or the call names a neutral generation
                 option the model does not declare. The caller fixes the
                 setup: drop the option, or bind a model that carries it.
         """
+        options = canonical_option_names(kwargs, f"{type(self).__name__} call options")
         declared = self.get_model_capabilities().get("generation_options")
         if declared is None:
-            return
-        carried = {name for name in declared if exact_isinstance(name, str)}
+            return options
+        carried = {exact_str(name) for name in declared if exact_isinstance(name, str)}
         refused = sorted(
             name
-            for name in kwargs
-            if exact_isinstance(name, str)
-            and name in GENERATION_OPTION_NAMES
-            and name not in carried
+            for name in options
+            if name in GENERATION_OPTION_NAMES and name not in carried
         )
         if refused:
             raise ConfigurationError(
@@ -288,6 +296,7 @@ class AbstractChatModel(abc.ABC):
                 f"option(s) {', '.join(refused)}; it carries "
                 f"{', '.join(sorted(carried)) or 'none'}."
             )
+        return options
 
     def _check_context_window_usage(
         self, messages: List[Message], threshold: float = 0.5

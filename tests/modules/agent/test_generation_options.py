@@ -352,19 +352,19 @@ class _LimitedModel(AbstractChatModel):
         )
 
     def invoke(self, messages, **kwargs):
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
         return Message(role="assistant", content="ok")
 
     async def ainvoke(self, messages, **kwargs):
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
         return Message(role="assistant", content="ok")
 
     def stream(self, messages, **kwargs):
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
         yield Message(role="assistant", content="ok")
 
     async def astream(self, messages, **kwargs):
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
         yield Message(role="assistant", content="ok")
 
 
@@ -407,3 +407,29 @@ def test_an_option_the_bound_model_carries_reaches_the_rewrite(
         )
     )
     assert answer == "ok"
+
+
+class _DeniesEquality(str):
+    """A str whose own equality denies every other string."""
+
+    def __eq__(self, other):
+        return False
+
+    def __ne__(self, other):
+        return True
+
+    __hash__ = str.__hash__
+
+
+def test_a_direct_call_cannot_slip_an_undeclared_option_past_the_model():
+    """A key whose equality lies is checked under the name it reads as."""
+    with pytest.raises(ConfigurationError, match="seed"):
+        _LimitedModel().invoke(
+            [Message(role="user", content="hi")], **{_DeniesEquality("seed"): 7}
+        )
+
+
+def test_a_declared_option_travels_under_its_plain_name():
+    options = _LimitedModel()._checked_call_options({_DeniesEquality("max_tokens"): 5})
+    assert options == {"max_tokens": 5}
+    assert type(next(iter(options))) is str

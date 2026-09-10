@@ -229,6 +229,33 @@ class TestAInvoke:
         call_args = mocks["client"].post.call_args
         assert call_args[0][0] == "http://localhost:11434/api/chat"
 
+    def test_a_budget_key_whose_equality_lies_is_still_aliased(self):
+        class _DeniesEquality(str):
+            def __eq__(self, other):
+                return False
+
+            def __ne__(self, other):
+                return True
+
+            __hash__ = str.__hash__
+
+        adapter, mocks = _make_adapter()
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "message": {"role": "assistant", "content": "ok"}
+        }
+        mock_response.raise_for_status = MagicMock()
+        mocks["client"].post = AsyncMock(return_value=mock_response)
+
+        asyncio.run(
+            adapter.ainvoke(
+                [Message(role="user", content="hi")],
+                **{_DeniesEquality("max_tokens"): 5},
+            )
+        )
+        options = mocks["client"].post.call_args.kwargs["json"]["options"]
+        assert options == {"num_predict": 5}
+
     def test_ainvoke_missing_message_field(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()

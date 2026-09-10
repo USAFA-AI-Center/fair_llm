@@ -120,7 +120,7 @@ class OpenAIAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
         openai_messages = self._prepare_messages(messages)
         with self._invocation(messages) as call:
             try:
@@ -149,7 +149,7 @@ class OpenAIAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
 
         async def _call() -> Message:
             openai_messages = self._prepare_messages(messages)
@@ -180,7 +180,7 @@ class OpenAIAdapter(AbstractChatModel):
                 yielding an error chunk.
         """
         self._enforce_model_capability()
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
         openai_messages = self._prepare_messages(messages)
         try:
             stream = self.sync_client.chat.completions.create(
@@ -204,7 +204,7 @@ class OpenAIAdapter(AbstractChatModel):
                 yielding an error chunk.
         """
         self._enforce_model_capability()
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
 
         async def _call() -> AsyncIterator[Message]:
             openai_messages = self._prepare_messages(messages)

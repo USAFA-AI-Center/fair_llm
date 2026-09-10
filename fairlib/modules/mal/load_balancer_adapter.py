@@ -350,7 +350,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                 response with no choices; any request exception is chained.
         """
         self._enforce_model_capability()
-        self._refuse_unsupported_generation_options(kwargs)
+        kwargs = self._checked_call_options(kwargs)
         api_messages = self._messages_to_api_format(messages)
 
         # The per-attempt requests timeout is the wall-clock bound, so one
