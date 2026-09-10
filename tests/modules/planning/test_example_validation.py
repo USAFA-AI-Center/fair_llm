@@ -5,11 +5,12 @@ and a retry on every call the model imitates it. The planner checks each
 example when it prepares the prompt, so that mistake fails once, loudly.
 """
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic import BaseModel, Field
 
+import fairlib.modules.planning.simple_react_kv as kv
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -250,3 +251,168 @@ def test_a_repeated_example_name_is_refused_at_preparation():
     planner = _planner(ReActPlanner, builder=builder)
     with pytest.raises(ConfigurationError, match="More than one example is named"):
         planner.render_system_prompt()
+
+
+TWO_KV_TURNS = (
+    "Thought: first\nAction:\ntool_name: calc\ntool_input: 1\n"
+    "Observation: 1\n"
+    "Thought: second\nAction:\ntool_name: final_answer\ntool_input: done\n"
+)
+
+
+def test_a_two_turn_key_value_transcript_splits_into_two_turns():
+    blocks = kv.simple_react_kv_blocks(TWO_KV_TURNS)
+    assert len(blocks) == 2
+    assert blocks[1].startswith("Thought: second")
+    _planner(SimpleReActPlanner, Example(TWO_KV_TURNS)).validate_examples()
+
+
+def test_a_second_thought_line_before_the_action_stays_in_the_turn():
+    # The matcher reads everything up to Action: as the thought, so the
+    # splitter must not cut the turn at the second Thought: line.
+    text = (
+        "Thought: Let me reconsider.\n"
+        "Thought: actually I should search instead.\n"
+        "Action:\ntool_name: calc\ntool_input: weather today\n"
+    )
+    assert len(kv.simple_react_kv_blocks(text)) == 1
+    _planner(SimpleReActPlanner, Example(text)).validate_examples()
+
+
+def test_an_incomplete_last_key_value_turn_is_reported():
+    text = TWO_KV_TURNS.split("Action:\ntool_name: final_answer")[0]
+    with pytest.raises(ConfigurationError, match="turn 2 of example 1"):
+        _planner(SimpleReActPlanner, Example(text)).validate_examples()
+
+
+def test_key_value_splitting_stays_within_the_kv_cap():
+    assert len(kv.simple_react_kv_blocks(TWO_KV_TURNS)) == 2
+    with patch.object(kv, "limit", lambda *path: 50):
+        assert kv.simple_react_kv_blocks(TWO_KV_TURNS) == [TWO_KV_TURNS]
+
+
+PRETTY_BATCH = (
+    "{\n"
+    '    "thought": "t",\n'
+    '    "actions": [\n'
+    "        {\n"
+    '            "tool_name": "calc",\n'
+    '            "tool_input": "1"\n'
+    "        }\n"
+    "    ]\n"
+    "}"
+)
+
+
+def test_a_pretty_printed_object_with_nested_objects_is_one_turn():
+    assert json_example_turns(PRETTY_BATCH + "\nObservation: 1\n") == [PRETTY_BATCH]
+
+
+def test_braces_and_escaped_quotes_inside_strings_do_not_end_the_turn():
+    line = (
+        '{"thought": "a {b} \\"c\\"", '
+        '"action": {"tool_name": "calc", "tool_input": "}"}}'
+    )
+    assert json_example_turns(line + "\n") == [line]
+
+
+def test_an_unterminated_string_is_reported_as_its_own_line():
+    turn = '{"thought": "t", "action": {"tool_name": "calc", "tool_input": "1"}}'
+    assert json_example_turns('{"thought": "open\n' + turn) == [
+        '{"thought": "open',
+        turn,
+    ]
+
+
+def test_an_unclosed_object_is_reported_by_its_first_line():
+    assert json_example_turns('{\n  "thought": "t",\n') == ["{"]
+
+
+def test_a_stray_brace_line_before_a_valid_turn_is_still_refused():
+    planner = _planner(ReActPlanner, Example("{\n" + REACT_TRANSCRIPT))
+    with pytest.raises(ConfigurationError, match="turn 1 of example 1"):
+        planner.validate_examples()
+
+
+def _within(seconds, fn, *args):
+    import time
+
+    started = time.perf_counter()
+    fn(*args)
+    return time.perf_counter() - started < seconds
+
+
+def test_splitting_a_flood_of_unterminated_lines_is_linear():
+    assert _within(2.0, json_example_turns, '{"unterminated\n' * 80_000)
+
+
+def test_splitting_a_staircase_of_unclosed_braces_is_linear():
+    text = "".join(" " * (i % 200) + "{\n" for i in range(40_000))
+    assert _within(2.0, json_example_turns, text)
+
+
+def test_finding_a_label_behind_a_flood_of_near_misses_is_linear():
+    text = ("x" + " " * 40 + "Thought:") * 40_000
+    assert _within(1.0, kv._find_line_label, text, "Thought:")
+
+
+def _reference_line_label(text, label, start=0):
+    lower, needle, pos = text.lower(), label.lower(), start
+    while True:
+        idx = lower.find(needle, pos)
+        if idx < 0:
+            return -1
+        if text[text.rfind("\n", 0, idx) + 1 : idx].strip() == "":
+            return idx
+        pos = idx + 1
+
+
+def _reference_after_ws(text, label, start):
+    lower, needle, pos = text.lower(), label.lower(), start
+    while True:
+        idx = lower.find(needle, pos)
+        if idx < 0:
+            return -1
+        if text[start:idx].strip() == "":
+            return idx
+        pos = idx + 1
+
+
+def _reference_tool_input(text, start):
+    lower, pos = text.lower(), start
+    while True:
+        idx = lower.find("tool_input:", pos)
+        if idx < 0:
+            return -1
+        if text[text.rfind("\n", 0, idx) + 1 : idx].strip() == "":
+            return idx
+        if "\n" not in text[start:idx]:
+            return idx
+        pos = idx + 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Thought: a",
+        "  \tThought: a",
+        "x Thought: a\n Thought: b",
+        "a\r\n  THOUGHT: b",
+        "tool_name: n tool_input: same line",
+        "tool_name: n\n  tool_input: next line",
+        "tool_name: n\nx tool_input: embedded\ntool_input: later",
+        "Action:   \n\t tool_name: n",
+        "",
+    ],
+)
+def test_the_linear_finders_keep_the_line_rules(text):
+    for start in range(len(text) + 1):
+        assert kv._find_line_label(text, "Thought:", start) == _reference_line_label(
+            text, "Thought:", start
+        )
+        assert kv._find_label_after_ws(text, "tool_name:", start) == (
+            _reference_after_ws(text, "tool_name:", start)
+        )
+        assert kv._find_tool_input_label(text, start) == _reference_tool_input(
+            text, start
+        )

@@ -81,6 +81,9 @@ class FormatInstruction(PromptItem):
     the agent config export. The name is never rendered.
     """
 
+    # A subclass whose __init__ does not call this one still reads as unnamed.
+    name: Optional[str] = None
+
     def __init__(self, text: str, name: Optional[str] = None):
         self.text = text
         self.name = name
@@ -94,6 +97,9 @@ class Example(PromptItem):
 
     A name makes the example addressable, as it does a FormatInstruction.
     """
+
+    # A subclass whose __init__ does not call this one still reads as unnamed.
+    name: Optional[str] = None
 
     def __init__(self, text: str, name: Optional[str] = None):
         self.text = text

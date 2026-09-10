@@ -400,3 +400,23 @@ def test_check_names_refuses_a_reserved_name() -> None:
     with pytest.raises(ConfigurationError, match="mandatory format rules"):
         b.check_names(reserved={"response_format"})
     b.check_names(reserved={"json_rules"})
+
+
+def test_a_subclass_that_never_sets_a_name_reads_as_unnamed() -> None:
+    from fairlib.core.prompts import PromptContent
+
+    class _LegacyInstruction(FormatInstruction):
+        def __init__(self, text):
+            self.text = text
+
+    class _LegacyExample(Example):
+        def __init__(self, text):
+            self.text = text
+
+    b = PromptBuilder()
+    b.format_instructions.append(_LegacyInstruction("rule"))
+    b.examples.append(_LegacyExample("sample"))
+    b.check_names()
+    content = PromptContent.from_builder(b)
+    assert content.format_instructions == ["rule"]
+    assert content.examples == ["sample"]

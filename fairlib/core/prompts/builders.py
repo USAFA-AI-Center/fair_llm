@@ -139,7 +139,10 @@ class PromptBuilder:
                     f"More than one {kind} is named {', '.join(map(repr, repeated))}; "
                     "an entry name must be unique within its section."
                 )
-        taken = sorted({item.name for item in self.format_instructions} & set(reserved))
+        named = {
+            item.name for item in self.format_instructions if item.name is not None
+        }
+        taken = sorted(named & set(reserved))
         if taken:
             raise ConfigurationError(
                 f"The format instruction name(s) {', '.join(map(repr, taken))} "

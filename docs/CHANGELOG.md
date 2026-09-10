@@ -323,6 +323,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Worked-example validation and the key-value response matcher run in
+  time linear in the text's length. The JSON turn splitter scans each
+  candidate object once and decodes only that object, and the key-value
+  label finders check a label's line start without rescanning the line,
+  so a large or malformed example, or a long key-value response, cannot
+  stall the event loop at any `limits.planner.max_kv_response_chars`
+  setting.
+
 - `SimpleReActPlanner`'s mandatory format instructions demonstrate the
   complete Action block. Both worked examples (the packed-fields WRONG
   case and the JSON RIGHT case) show the `tool_name:` line above the

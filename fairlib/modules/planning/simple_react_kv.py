@@ -23,6 +23,24 @@ def strip_chat_role_prefix(text: str) -> str:
     return stripped[match.end() :]
 
 
+def _only_whitespace_to_line_start(text: str, idx: int) -> bool:
+    """Whether only whitespace sits between the previous newline and idx.
+
+    The scan walks back from idx and stops at the first newline or the
+    first other character, so it never re-reads more than the whitespace
+    in front of one candidate.
+    """
+    position = idx - 1
+    while position >= 0:
+        char = text[position]
+        if char == "\n":
+            return True
+        if not char.isspace():
+            return False
+        position -= 1
+    return True
+
+
 def _find_line_label(text: str, label: str, start: int = 0) -> int:
     """Find label at start-of-line with optional indent, case-insensitive.
 
@@ -37,8 +55,7 @@ def _find_line_label(text: str, label: str, start: int = 0) -> int:
         idx = lower.find(needle, pos)
         if idx < 0:
             return -1
-        line_start = text.rfind("\n", 0, idx) + 1
-        if text[line_start:idx].strip() == "":
+        if _only_whitespace_to_line_start(text, idx):
             return idx
         pos = idx + 1
 
@@ -52,7 +69,10 @@ def _find_label_after_ws(text: str, label: str, start: int) -> int:
         idx = lower.find(needle, pos)
         if idx < 0:
             return -1
-        if text[start:idx].strip() == "":
+        back = idx - 1
+        while back >= start and text[back].isspace():
+            back -= 1
+        if back < start:
             return idx
         pos = idx + 1
 
@@ -66,15 +86,16 @@ def _find_tool_input_label(text: str, start: int) -> int:
     """
     lower = text.lower()
     needle = "tool_input:"
+    # A candidate before the first newline after start is on the same line.
+    first_newline = text.find("\n", start)
     pos = start
     while True:
         idx = lower.find(needle, pos)
         if idx < 0:
             return -1
-        line_start = text.rfind("\n", 0, idx) + 1
-        if text[line_start:idx].strip() == "":
+        if _only_whitespace_to_line_start(text, idx):
             return idx
-        if "\n" not in text[start:idx]:
+        if first_newline < 0 or first_newline >= idx:
             return idx
         pos = idx + 1
 
@@ -112,10 +133,8 @@ def _locate_kv_fields(
 def _within_kv_cap(response_text: str) -> bool:
     """Whether the KV label walk may search this response at all.
 
-    The finders rescan on every near-miss label, so repeated labels in a
-    long response cost quadratic time; the opt-in cap bounds the text
-    that any reader of the labels searches, so repeated Thought: tokens
-    cannot stall the event loop.
+    The opt-in cap bounds how much text any reader of the labels searches;
+    every reader goes through this one check.
     """
     cap = limit("limits", "planner", "max_kv_response_chars")
     return not (cap > 0 and len(response_text) > cap)
@@ -176,18 +195,31 @@ def missing_simple_react_kv_labels(response_text: str) -> Tuple[str, ...]:
 
 
 def simple_react_kv_blocks(text: str) -> List[str]:
-    """Split text into the Thought-led blocks SimpleReAct responses are made of.
+    """Split text into the response turns a SimpleReAct transcript demonstrates.
 
-    Each block runs from a line that starts with Thought: to the next such
-    line, found with the same line rule the matcher applies.
+    Each turn starts at a line that begins with Thought: and is read with
+    the matcher's own walk, so its Action:, tool_name:, and tool_input:
+    are found exactly as a live response's are, and a further Thought:
+    line before the Action: stays inside the turn's thought. A turn ends at
+    the next line-start Thought: after its tool_input: line; a turn missing
+    a label runs to the end of the text, so the parser can say what is
+    wrong with it. Text over the KV matching cap is not searched and comes
+    back whole, and the parser declines it under the same bound.
     """
-    starts: List[int] = []
-    position = _find_line_label(text, "Thought:")
-    while position >= 0:
-        starts.append(position)
-        position = _find_line_label(text, "Thought:", position + len("Thought:"))
-    ends = starts[1:] + [len(text)]
-    return [text[start:end] for start, end in zip(starts, ends)]
+    if not _within_kv_cap(text):
+        return [text]
+    blocks: List[str] = []
+    start = _find_line_label(text, "Thought:")
+    while start >= 0:
+        offsets = _kv_label_offsets(text, thought_at=start)
+        line_end = text.find("\n", offsets[3]) if min(offsets) >= 0 else -1
+        if line_end < 0:
+            blocks.append(text[start:])
+            break
+        following = _find_line_label(text, "Thought:", line_end)
+        blocks.append(text[start:] if following < 0 else text[start:following])
+        start = following
+    return blocks
 
 
 def match_simple_react_kv(

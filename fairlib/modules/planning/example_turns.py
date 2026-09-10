@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Iterator, List
+from typing import Iterator, List, Tuple
 
 # An assistant role label at the start of a line, as transcripts write it.
 _ASSISTANT_LABEL = re.compile(r"[ \t]*(?:assistant|ai)[ \t]*:[ \t]*", re.IGNORECASE)
@@ -38,27 +38,75 @@ def strip_assistant_labels(text: str) -> str:
     )
 
 
+# The characters that matter while scanning an object, and inside a string.
+_OBJECT_TOKENS = re.compile(r'[{}"]')
+_STRING_TOKENS = re.compile(r'["\\\n]')
+
+
+def _object_extent(text: str, start: int) -> Tuple[int, bool]:
+    """Where the brace-balanced object opening at start ends, and whether it closed.
+
+    Braces inside strings do not count, and an escaped character inside a
+    string is skipped. JSON strings cannot hold a raw newline, so an
+    unterminated string stops the scan at its line. An object whose braces
+    never balance runs to the end of the text. Each character is visited
+    once, which keeps splitting linear however the example is shaped.
+    """
+    depth = 0
+    position = start
+    while True:
+        token = _OBJECT_TOKENS.search(text, position)
+        if token is None:
+            return len(text), False
+        position = token.end()
+        if token.group() == "{":
+            depth += 1
+        elif token.group() == "}":
+            depth -= 1
+            if depth == 0:
+                return position, True
+        else:
+            while True:
+                inner = _STRING_TOKENS.search(text, position)
+                if inner is None:
+                    return len(text), False
+                position = inner.end()
+                if inner.group() == "\\":
+                    position += 1
+                    continue
+                if inner.group() == "\n":
+                    return inner.start(), False
+                break
+
+
 def json_example_turns(text: str) -> List[str]:
     """The JSON objects in text that start a line, each one response turn.
 
     An object that starts a line, after optional indentation or an
     assistant label, is a turn. An object later on a line, such as an
-    observation's payload, is not. A line that starts with an opening
-    brace but does not decode is still returned, so the parser can say
-    what is wrong with it rather than the turn being skipped.
+    observation's payload, is not. A candidate whose object closes and
+    decodes is returned whole; any other candidate is returned as its first
+    line, so the parser can say what is wrong with it rather than the turn
+    being skipped. Scanning resumes where the candidate's scan ended, and
+    only a closed candidate's own text is decoded, so the split takes time
+    linear in the length of the example.
     """
-    decoder = json.JSONDecoder()
     turns: List[str] = []
     resume = 0
     for start in _line_content_starts(text):
         if start < resume or not text.startswith("{", start):
             continue
-        try:
-            _, end = decoder.raw_decode(text, start)
-        except (ValueError, RecursionError):
+        end, closed = _object_extent(text, start)
+        if closed:
+            try:
+                json.loads(text[start:end])
+            except (ValueError, RecursionError):
+                closed = False
+        if closed:
+            turns.append(text[start:end])
+        else:
             line_end = text.find("\n", start)
-            end = len(text) if line_end < 0 else line_end
-        turns.append(text[start:end])
+            turns.append(text[start:] if line_end < 0 else text[start:line_end])
         resume = end
     return turns
 
