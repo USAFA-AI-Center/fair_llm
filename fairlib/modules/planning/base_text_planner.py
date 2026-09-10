@@ -58,7 +58,7 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
-from fairlib.core.limits import exact_isinstance, exception_text
+from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
@@ -218,7 +218,8 @@ class BaseTextPlanner(AbstractPlanner):
                     f"{planner_name}: {label} is not text; an example is the "
                     "transcript string the prompt shows the model."
                 )
-            turns = self._example_turns(example.text)
+            # Read as plain text, so a str subclass's own methods never run.
+            turns = self._example_turns(exact_str(example.text))
             if not turns:
                 raise ConfigurationError(
                     f"{planner_name}: {label} demonstrates no response turn in "

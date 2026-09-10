@@ -41,14 +41,20 @@ def _only_whitespace_to_line_start(text: str, idx: int) -> bool:
     return True
 
 
-def _find_line_label(text: str, label: str, start: int = 0) -> int:
+def _find_line_label(
+    text: str, label: str, start: int = 0, *, lower: Optional[str] = None
+) -> int:
     """Find label at start-of-line with optional indent, case-insensitive.
 
     Only whitespace may sit between the previous newline and the label,
     which accepts indented Action blocks and rejects JSON lines where a
-    quote precedes the key name.
+    quote precedes the key name. lower, when given, is text.lower(): a
+    caller that searches the same text many times passes it, so the text
+    is lowercased once and each search costs only the distance it covers.
+    The other finders take lower the same way.
     """
-    lower = text.lower()
+    if lower is None:
+        lower = text.lower()
     needle = label.lower()
     pos = start
     while True:
@@ -60,9 +66,12 @@ def _find_line_label(text: str, label: str, start: int = 0) -> int:
         pos = idx + 1
 
 
-def _find_label_after_ws(text: str, label: str, start: int) -> int:
+def _find_label_after_ws(
+    text: str, label: str, start: int, *, lower: Optional[str] = None
+) -> int:
     """Find label when only whitespace separates start from the label."""
-    lower = text.lower()
+    if lower is None:
+        lower = text.lower()
     needle = label.lower()
     pos = start
     while True:
@@ -77,14 +86,17 @@ def _find_label_after_ws(text: str, label: str, start: int) -> int:
         pos = idx + 1
 
 
-def _find_tool_input_label(text: str, start: int) -> int:
+def _find_tool_input_label(
+    text: str, start: int, *, lower: Optional[str] = None
+) -> int:
     """Find tool_input: after a tool_name: value.
 
     Accepts a new line with optional indent or the same-line form
     'tool_name: NAME tool_input: ...'; other mid-line embeddings are
     rejected.
     """
-    lower = text.lower()
+    if lower is None:
+        lower = text.lower()
     needle = "tool_input:"
     # A candidate before the first newline after start is on the same line.
     first_newline = text.find("\n", start)
@@ -141,7 +153,7 @@ def _within_kv_cap(response_text: str) -> bool:
 
 
 def _kv_label_offsets(
-    text: str, *, thought_at: Optional[int] = None
+    text: str, *, thought_at: Optional[int] = None, lower: Optional[str] = None
 ) -> Tuple[int, int, int, int]:
     """Offsets of the Thought:, Action:, tool_name:, and tool_input: labels.
 
@@ -152,20 +164,23 @@ def _kv_label_offsets(
     follows the tool name. An absent label reads as -1 and leaves the
     cursor where it was; tool_name: then has no Action: to follow, so it
     is searched as a line label instead. A thought_at the caller already
-    knows (the anchored form) is taken as found.
+    knows (the anchored form) is taken as found. lower is text.lower() when
+    the caller walks the same text more than once.
     """
+    if lower is None:
+        lower = text.lower()
     if thought_at is None:
-        thought_at = _find_line_label(text, "Thought:")
+        thought_at = _find_line_label(text, "Thought:", lower=lower)
     cursor = 0 if thought_at < 0 else thought_at + len("Thought:")
-    action_at = _find_line_label(text, "Action:", cursor)
+    action_at = _find_line_label(text, "Action:", cursor, lower=lower)
     if action_at >= 0:
         cursor = action_at + len("Action:")
-        tool_name_at = _find_label_after_ws(text, "tool_name:", cursor)
+        tool_name_at = _find_label_after_ws(text, "tool_name:", cursor, lower=lower)
     else:
-        tool_name_at = _find_line_label(text, "tool_name:", cursor)
+        tool_name_at = _find_line_label(text, "tool_name:", cursor, lower=lower)
     if tool_name_at >= 0:
         cursor = tool_name_at + len("tool_name:")
-    tool_input_at = _find_tool_input_label(text, cursor)
+    tool_input_at = _find_tool_input_label(text, cursor, lower=lower)
     return thought_at, action_at, tool_name_at, tool_input_at
 
 
@@ -208,15 +223,18 @@ def simple_react_kv_blocks(text: str) -> List[str]:
     """
     if not _within_kv_cap(text):
         return [text]
+    # Lowercased once for the whole walk, so each turn costs only its own
+    # search distance and many turns stay linear in the text's length.
+    lower = text.lower()
     blocks: List[str] = []
-    start = _find_line_label(text, "Thought:")
+    start = _find_line_label(text, "Thought:", lower=lower)
     while start >= 0:
-        offsets = _kv_label_offsets(text, thought_at=start)
+        offsets = _kv_label_offsets(text, thought_at=start, lower=lower)
         line_end = text.find("\n", offsets[3]) if min(offsets) >= 0 else -1
         if line_end < 0:
             blocks.append(text[start:])
             break
-        following = _find_line_label(text, "Thought:", line_end)
+        following = _find_line_label(text, "Thought:", line_end, lower=lower)
         blocks.append(text[start:] if following < 0 else text[start:following])
         start = following
     return blocks

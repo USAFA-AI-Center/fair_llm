@@ -356,6 +356,31 @@ def test_finding_a_label_behind_a_flood_of_near_misses_is_linear():
     assert _within(1.0, kv._find_line_label, text, "Thought:")
 
 
+def test_splitting_a_many_turn_key_value_transcript_is_linear():
+    # Every turn is walked against the same text, so a per-call cost that
+    # scales with the whole text would make this quadratic.
+    turn = "Thought: t\nAction:\ntool_name: calc\ntool_input: 1\nObservation: 1\n"
+    assert _within(2.0, kv.simple_react_kv_blocks, turn * 16_000)
+
+
+class _HostileText(str):
+    """A str subclass whose own string methods raise."""
+
+    def splitlines(self, *args, **kwargs):
+        raise RuntimeError("hostile splitlines")
+
+    def lower(self):
+        raise RuntimeError("hostile lower")
+
+
+@pytest.mark.parametrize(
+    "cls, text",
+    [(ReActPlanner, REACT_TRANSCRIPT), (SimpleReActPlanner, SIMPLE_TRANSCRIPT)],
+)
+def test_a_str_subclass_example_is_read_as_plain_text(cls, text):
+    _planner(cls, Example(_HostileText(text))).validate_examples()
+
+
 def _reference_line_label(text, label, start=0):
     lower, needle, pos = text.lower(), label.lower(), start
     while True:
