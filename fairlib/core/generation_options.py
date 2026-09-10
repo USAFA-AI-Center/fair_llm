@@ -17,7 +17,12 @@ from __future__ import annotations
 from typing import Any, Dict, Mapping, Optional
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.limits import exact_isinstance, exact_str, exception_text
+from fairlib.core.limits import (
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    type_name,
+)
 
 __all__ = [
     "GENERATION_OPTION_NAMES",
@@ -71,9 +76,7 @@ def canonical_option_names(
     canonical: Dict[str, Any] = {}
     for key, value in items:
         if not exact_isinstance(key, str):
-            raise ConfigurationError(
-                f"{owner} keys must be str; got {type(key).__name__}."
-            )
+            raise ConfigurationError(f"{owner} keys must be str; got {type_name(key)}.")
         name = exact_str(key)
         if name in canonical:
             raise ConfigurationError(f"{owner} name the option {name} twice.")
@@ -97,7 +100,7 @@ def checked_generation_options(
     if not isinstance(options, Mapping):
         raise ConfigurationError(
             "generation_options must be a mapping of option names to values; "
-            f"got {type(options).__name__}."
+            f"got {type_name(options)}."
         )
     checked = canonical_option_names(options, "generation_options")
     refused = [name for name in checked if name not in GENERATION_OPTION_NAMES]

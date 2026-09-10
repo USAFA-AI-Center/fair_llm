@@ -155,6 +155,29 @@ def test_the_agent_channel_refuses_a_name_given_twice():
         checked_generation_options({_DeniesEquality("seed"): 1, "seed": 2})
 
 
+class _NameRaises(type):
+    """A metaclass whose __name__ raises when read."""
+
+    @property
+    def __name__(cls):
+        raise RuntimeError("hostile __name__")
+
+
+class _HostileKey(metaclass=_NameRaises):
+    def __hash__(self):
+        return 0
+
+
+def test_a_key_whose_type_name_raises_is_refused_typed():
+    with pytest.raises(ConfigurationError, match="keys must be str; got object"):
+        checked_generation_options({_HostileKey(): 5})
+
+
+def test_a_non_mapping_whose_type_name_raises_is_refused_typed():
+    with pytest.raises(ConfigurationError, match="must be a mapping"):
+        checked_generation_options(_HostileKey())  # type: ignore[arg-type]
+
+
 def test_canonical_names_refuse_a_non_str_key_under_the_owner():
     with pytest.raises(ConfigurationError, match="Model call options keys must be str"):
         canonical_option_names({1: 2}, "Model call options")  # type: ignore[dict-item]

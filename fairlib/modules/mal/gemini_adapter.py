@@ -37,6 +37,7 @@ from fairlib.core.limits import (
     exact_isinstance,
     exception_text,
     optional_int,
+    type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
@@ -257,7 +258,7 @@ class GeminiAdapter(AbstractChatModel):
         if not exact_isinstance(image, (bytes, bytearray, memoryview)):
             raise ConfigurationError(
                 f"{type(self).__name__} received an image that is not bytes "
-                f"({type(image).__name__}); Message.images carries raw image bytes."
+                f"({type_name(image)}); Message.images carries raw image bytes."
             )
         data = exact_bytes(cast(_ImageBytes, image))
         mime = image_mime_type(data)

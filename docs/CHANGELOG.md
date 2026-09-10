@@ -35,7 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shared with the agent channel's check), so a `str`-subclass key is
   checked, aliased and sent under the same name on every adapter, and a
   call naming one option under two keys is refused with a
-  `ConfigurationError`.
+  `ConfigurationError`. A refusal names the offending object's type through
+  `core/limits.py`'s `type_name`, which reads a type whose metaclass
+  `__name__` raises as a fixed word, so the refusal stays a
+  `ConfigurationError` whatever the caller handed in.
 
 - A run's generation options travel with every model call, and a cut-off
   planner turn is reported as a truncation. `SimpleAgent.arun` takes

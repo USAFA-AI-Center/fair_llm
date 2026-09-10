@@ -250,6 +250,22 @@ class TestPrepareMessages:
             adapter.invoke([Message(role="user", content="x", images=("not bytes",))])
         assert client.models.generate_content.call_count == 0
 
+    def test_an_image_whose_type_name_raises_is_still_refused_typed(self):
+        class _NameRaises(type):
+            @property
+            def __name__(cls):
+                raise RuntimeError("hostile __name__")
+
+        class _HostileImage(metaclass=_NameRaises):
+            pass
+
+        adapter, client, _ = _make_adapter()
+        with pytest.raises(ConfigurationError, match="not bytes"):
+            adapter.invoke(
+                [Message(role="user", content="x", images=(_HostileImage(),))]
+            )
+        assert client.models.generate_content.call_count == 0
+
     def test_an_unidentifiable_image_is_refused_on_the_typed_channel(self):
         adapter, client, _ = _make_adapter()
         with pytest.raises(ConfigurationError, match="format could not be identified"):
