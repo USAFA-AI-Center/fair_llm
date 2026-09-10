@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import uuid
 from pathlib import Path
@@ -23,6 +24,18 @@ from fairlib.core.interfaces.orchestration import (
 from fairlib.core.limits import exact_isinstance, exact_str
 
 __all__ = ["FileWorkQueue"]
+
+_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _safe_job_id(job_id: str) -> str:
+    jid = exact_str(job_id)
+    if not jid or not _JOB_ID_RE.fullmatch(jid):
+        raise ConfigurationError(
+            "job_id must be a non-empty string of letters, digits, "
+            "underscore, or hyphen."
+        )
+    return jid
 
 
 class FileWorkQueue(AbstractWorkQueue):
@@ -42,9 +55,7 @@ class FileWorkQueue(AbstractWorkQueue):
     ) -> JobRecord:
         if not exact_isinstance(payload, dict) and not hasattr(payload, "items"):
             raise ConfigurationError("enqueue payload must be a mapping.")
-        jid = exact_str(job_id) if job_id else uuid.uuid4().hex
-        if not jid:
-            raise ConfigurationError("job_id must be a non-empty string.")
+        jid = _safe_job_id(job_id) if job_id else uuid.uuid4().hex
         record = JobRecord(
             job_id=jid,
             payload=dict(payload),
@@ -53,9 +64,7 @@ class FileWorkQueue(AbstractWorkQueue):
             lineage=(),
         )
         path = self._pending / f"{jid}.json"
-        if path.exists() or (self._claimed / f"{jid}.json").exists():
-            raise ConfigurationError(f"job_id '{jid}' already exists in the queue.")
-        self._write(path, record)
+        self._write_exclusive(path, record)
         return record
 
     def claim(self, *, worker_id: str) -> Optional[JobRecord]:
@@ -73,29 +82,34 @@ class FileWorkQueue(AbstractWorkQueue):
                 except FileExistsError:
                     continue
                 try:
-                    os.write(fd, worker.encode("utf-8"))
-                finally:
-                    os.close(fd)
-                record = self._read(path)
-                claimed = JobRecord(
-                    job_id=record.job_id,
-                    payload=dict(record.payload),
-                    status=JobStatus.CLAIMED,
-                    attempt=record.attempt + 1,
-                    worker_id=worker,
-                    last_error=record.last_error,
-                    lineage=record.lineage + (worker,),
-                )
-                claimed_path = self._claimed / f"{record.job_id}.json"
-                self._write(claimed_path, claimed)
-                path.unlink(missing_ok=True)
-                return claimed
+                    try:
+                        os.write(fd, worker.encode("utf-8"))
+                    finally:
+                        os.close(fd)
+                    record = self._read(path)
+                    claimed = JobRecord(
+                        job_id=record.job_id,
+                        payload=dict(record.payload),
+                        status=JobStatus.CLAIMED,
+                        attempt=record.attempt + 1,
+                        worker_id=worker,
+                        last_error=record.last_error,
+                        lineage=record.lineage + (worker,),
+                    )
+                    claimed_path = self._claimed / f"{record.job_id}.json"
+                    self._write(claimed_path, claimed)
+                    path.unlink(missing_ok=True)
+                    return claimed
+                except Exception:
+                    claim_marker.unlink(missing_ok=True)
+                    (self._claimed / f"{path.stem}.json").unlink(missing_ok=True)
+                    raise
             return None
 
     def complete(
         self, job_id: str, *, succeeded: bool, error: Optional[str] = None
     ) -> JobRecord:
-        jid = exact_str(job_id)
+        jid = _safe_job_id(job_id)
         claimed_path = self._claimed / f"{jid}.json"
         pending_path = self._pending / f"{jid}.json"
         if claimed_path.is_file():
@@ -122,7 +136,7 @@ class FileWorkQueue(AbstractWorkQueue):
         return finished
 
     def get(self, job_id: str) -> Optional[JobRecord]:
-        jid = exact_str(job_id)
+        jid = _safe_job_id(job_id)
         for folder in (self._pending, self._claimed, self._done):
             path = folder / f"{jid}.json"
             if path.is_file():
@@ -138,8 +152,31 @@ class FileWorkQueue(AbstractWorkQueue):
                     records.append(record)
         return records
 
+    def _write_exclusive(self, path: Path, record: JobRecord) -> None:
+        data = self._to_dict(record)
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        try:
+            fd = os.open(path, flags, 0o644)
+        except FileExistsError as exc:
+            raise ConfigurationError(
+                f"job_id '{record.job_id}' already exists in the queue."
+            ) from exc
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(data, sort_keys=True))
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+
     def _write(self, path: Path, record: JobRecord) -> None:
-        data = {
+        data = self._to_dict(record)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+        tmp.replace(path)
+
+    @staticmethod
+    def _to_dict(record: JobRecord) -> dict:
+        return {
             "job_id": record.job_id,
             "payload": dict(record.payload),
             "status": record.status.value,
@@ -148,9 +185,6 @@ class FileWorkQueue(AbstractWorkQueue):
             "last_error": record.last_error,
             "lineage": list(record.lineage),
         }
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
-        tmp.replace(path)
 
     def _read(self, path: Path) -> JobRecord:
         try:

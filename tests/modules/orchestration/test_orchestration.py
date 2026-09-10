@@ -5,14 +5,17 @@ from pathlib import Path
 
 import pytest
 
-from fairlib.core.errors import BudgetExceededError
+from fairlib.core.errors import (
+    BudgetExceededError,
+    ConfigurationError,
+    RestartBudgetExceeded,
+)
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ResourceLimitCrossedEvent
 from fairlib.core.interfaces.orchestration import JobStatus, RunLimits
 from fairlib.modules.orchestration import (
     CrashRestartSupervisor,
     FileWorkQueue,
-    RestartBudgetExceeded,
     RunResourceLedger,
 )
 
@@ -35,6 +38,14 @@ def test_file_queue_atomic_claim(tmp_path: Path):
         thread.join()
     assert sorted(claimed) == ["a", "b"]
     assert queue.claim(worker_id="late") is None
+
+
+def test_file_queue_rejects_unsafe_job_id(tmp_path: Path):
+    queue = FileWorkQueue(tmp_path / "q")
+    with pytest.raises(ConfigurationError):
+        queue.enqueue({"n": 1}, job_id="../escape")
+    with pytest.raises(ConfigurationError):
+        queue.enqueue({"n": 1}, job_id="has spaces")
 
 
 def test_file_queue_complete_and_list(tmp_path: Path):
@@ -71,7 +82,7 @@ def test_ledger_external_calls():
     ledger.record_external_call()
     with pytest.raises(BudgetExceededError):
         ledger.record_external_call()
-    assert ledger.crossed() == "external_calls"
+    assert ledger.crossed() == "external_tool"
 
 
 def test_supervisor_backoff_and_cap():

@@ -320,10 +320,14 @@ class CostBudget:
             return 0.0
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return 0.0
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ConfigurationError(
+                f"day ledger at {path} is unreadable or corrupt: {exc}"
+            ) from exc
         if not exact_isinstance(data, dict):
-            return 0.0
+            raise ConfigurationError(
+                f"day ledger at {path} must be a JSON object of day to USD."
+            )
         return float(optional_float(data.get(day_key)) or 0.0)
 
     def _persist_day_spent(self) -> None:

@@ -4,23 +4,14 @@ from __future__ import annotations
 
 from typing import List, Sequence
 
-from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.errors import ConfigurationError, RestartBudgetExceeded
 from fairlib.core.interfaces.orchestration import (
     AbstractSupervisor,
     RestartRecord,
     RunLimits,
 )
 
-__all__ = ["CrashRestartSupervisor", "RestartBudgetExceeded"]
-
-
-class RestartBudgetExceeded(FairlibError):
-    """Raised when a supervised run exhausts its restart cap (a crash loop)."""
-
-    def __init__(self, message: str, *, max_restarts: int, attempts: int) -> None:
-        super().__init__(message)
-        self.max_restarts = max_restarts
-        self.attempts = attempts
+__all__ = ["CrashRestartSupervisor"]
 
 
 class CrashRestartSupervisor(AbstractSupervisor):

@@ -6,14 +6,10 @@ store in place of FileWorkQueue.
 
 from fairlib.modules.orchestration.ledger import RunResourceLedger
 from fairlib.modules.orchestration.queue import FileWorkQueue
-from fairlib.modules.orchestration.supervisor import (
-    CrashRestartSupervisor,
-    RestartBudgetExceeded,
-)
+from fairlib.modules.orchestration.supervisor import CrashRestartSupervisor
 
 __all__ = [
     "CrashRestartSupervisor",
     "FileWorkQueue",
-    "RestartBudgetExceeded",
     "RunResourceLedger",
 ]

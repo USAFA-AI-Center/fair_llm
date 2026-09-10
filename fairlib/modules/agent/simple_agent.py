@@ -251,10 +251,13 @@ class SimpleAgent(BaseAgent):
             # has an unlimited EXTERNAL ceiling, apply the multi-tool default.
             security = getattr(self.tool_executor, "security_manager", None)
             if security is not None:
-                get_count = getattr(security, "get_external_tool_count", None)
+                get_ceiling = getattr(security, "get_external_tool_ceiling", None)
                 set_ceiling = getattr(security, "set_external_tool_ceiling", None)
-                ceiling_attr = getattr(security, "_external_call_ceiling", None)
-                if callable(set_ceiling) and ceiling_attr == 0 and callable(get_count):
+                if (
+                    callable(set_ceiling)
+                    and callable(get_ceiling)
+                    and get_ceiling() == 0
+                ):
                     set_ceiling(
                         default_external_call_ceiling(
                             self.max_steps, self._max_actions_per_turn
@@ -263,8 +266,6 @@ class SimpleAgent(BaseAgent):
                     bind = getattr(security, "bind_event_bus", None)
                     if callable(bind):
                         bind(self.events)
-                    elif getattr(security, "_events", None) is None:
-                        security._events = self.events
 
     @property
     def max_actions_per_turn(self) -> int:
@@ -395,6 +396,9 @@ class SimpleAgent(BaseAgent):
             placeholder or apology copy on failure; failures raise.
         """
         _sec_token = set_security_manager(self.tool_executor.security_manager)
+        begin = getattr(self.tool_executor.security_manager, "begin_run", None)
+        if callable(begin):
+            begin()
         try:
             return await self._arun_with_security_bound(
                 user_input,

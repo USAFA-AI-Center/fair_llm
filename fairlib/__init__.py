@@ -33,6 +33,7 @@ from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.errors import (
     AdapterError,
     BudgetExceededError,
+    RestartBudgetExceeded,
     CapabilityAttenuationError,
     CapabilityDeniedError,
     CitationVerificationError,
@@ -267,7 +268,6 @@ _LAZY_LOAD_MAP = {
     "FileWorkQueue": "fairlib.modules.orchestration.queue",
     "RunResourceLedger": "fairlib.modules.orchestration.ledger",
     "CrashRestartSupervisor": "fairlib.modules.orchestration.supervisor",
-    "RestartBudgetExceeded": "fairlib.modules.orchestration.supervisor",
     "JobRecord": "fairlib.core.interfaces.orchestration",
     "JobStatus": "fairlib.core.interfaces.orchestration",
     "RunLimits": "fairlib.core.interfaces.orchestration",
@@ -340,6 +340,7 @@ __all__ = [
     "CapabilityAttenuationError",
     "MaxStepsExceeded",
     "BudgetExceededError",
+    "RestartBudgetExceeded",
     "InvalidAgentInputError",
     "ValidatorRejectedError",
     "ValidatorError",
@@ -546,7 +547,6 @@ __all__ = [
     "FileWorkQueue",
     "RunResourceLedger",
     "CrashRestartSupervisor",
-    "RestartBudgetExceeded",
     "JobRecord",
     "JobStatus",
     "RunLimits",
@@ -793,10 +793,7 @@ if TYPE_CHECKING:
     )
     from fairlib.modules.orchestration.ledger import RunResourceLedger
     from fairlib.modules.orchestration.queue import FileWorkQueue
-    from fairlib.modules.orchestration.supervisor import (
-        CrashRestartSupervisor,
-        RestartBudgetExceeded,
-    )
+    from fairlib.modules.orchestration.supervisor import CrashRestartSupervisor
 
     # MCP (Model Context Protocol) Components
     from fairlib.modules.mcp.client.mcp_client import MCPClient

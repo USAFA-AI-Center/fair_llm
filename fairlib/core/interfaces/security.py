@@ -129,9 +129,21 @@ class AbstractSecurityManager(abc.ABC):
         """Set the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
         return
 
+    def begin_run(self) -> None:
+        """Reset per-run EXTERNAL counters; default is a no-op."""
+        return
+
+    def get_external_tool_ceiling(self) -> int:
+        """Return the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
+        return 0
+
     def get_external_tool_count(self) -> int:
         """Return EXTERNAL tool calls recorded this run; default 0."""
         return 0
+
+    def bind_event_bus(self, events: object) -> None:
+        """Optional bus for BudgetExceededEvent; default ignores."""
+        return
 
     def with_capability_bag(
         self, bag: Optional["CapabilityBag"]

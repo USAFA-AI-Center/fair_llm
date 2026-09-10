@@ -73,7 +73,7 @@ class RunResourceLedger(AbstractResourceLedger):
         with self._lock:
             self._external_calls += n
             self._check_locked(
-                "external_calls",
+                "external_tool",
                 float(self._external_calls),
                 float(self._limits.external_call_ceiling),
             )
@@ -87,18 +87,18 @@ class RunResourceLedger(AbstractResourceLedger):
             return
         if observed <= limit:
             return
-        if self._first_crossed is not None:
-            return
-        self._first_crossed = resource
-        if self._events is not None:
-            self._events.emit(
-                ResourceLimitCrossedEvent(
-                    run_id=self._run_id,
-                    resource=resource,
-                    limit=limit,
-                    observed=observed,
+        first = self._first_crossed is None
+        if first:
+            self._first_crossed = resource
+            if self._events is not None:
+                self._events.emit(
+                    ResourceLimitCrossedEvent(
+                        run_id=self._run_id,
+                        resource=resource,
+                        limit=limit,
+                        observed=observed,
+                    )
                 )
-            )
         raise BudgetExceededError(
             (
                 f"run {self._run_id} crossed {resource} limit: "

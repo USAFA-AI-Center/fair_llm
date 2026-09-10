@@ -103,6 +103,13 @@ def test_day_ledger_persists(tmp_path: Path):
     assert exc_info.value.scope == "day"
 
 
+def test_corrupt_day_ledger_fails_closed(tmp_path: Path):
+    ledger = tmp_path / "day.json"
+    ledger.write_text("{not-json", encoding="utf-8")
+    with pytest.raises(ConfigurationError):
+        CostBudget(day_usd_ceiling=5.0, day_ledger_path=ledger)
+
+
 def test_negative_ceiling_rejected():
     with pytest.raises(ConfigurationError):
         CostBudget(session_usd_ceiling=-1.0)

@@ -117,7 +117,17 @@ class BasicSecurityManager(AbstractSecurityManager):
     def set_external_tool_ceiling(self, ceiling: int) -> None:
         """Set the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
         self._external_call_ceiling = max(0, int(ceiling))
+        self._external_call_count = 0
         self._external_crossed = False
+
+    def begin_run(self) -> None:
+        """Reset per-run EXTERNAL counters at the start of an agent run."""
+        self._external_call_count = 0
+        self._external_crossed = False
+
+    def get_external_tool_ceiling(self) -> int:
+        """Return the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
+        return self._external_call_ceiling
 
     def bind_event_bus(self, events: Optional[AbstractEventBus]) -> None:
         """Attach a bus for BudgetExceededEvent on EXTERNAL ceiling crosses."""

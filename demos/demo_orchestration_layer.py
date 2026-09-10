@@ -9,14 +9,13 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from fairlib.core.errors import BudgetExceededError
+from fairlib.core.errors import BudgetExceededError, RestartBudgetExceeded
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ResourceLimitCrossedEvent
 from fairlib.core.interfaces.orchestration import RunLimits
 from fairlib.modules.orchestration import (
     CrashRestartSupervisor,
     FileWorkQueue,
-    RestartBudgetExceeded,
     RunResourceLedger,
 )
 

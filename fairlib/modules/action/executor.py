@@ -254,16 +254,13 @@ class ToolExecutor(AbstractToolExecutor):
                     ) from exc
 
         # Per-run EXTERNAL side-effect budget (issue 53 / PR 109 follow-up).
+        # Checked before input scan so a spent ceiling never runs the tool;
+        # recorded only after pre-dispatch checks pass so a failed scan does
+        # not burn the counter.
         side_effect = getattr(tool, "side_effect", SideEffect.MUTATING)
-        if side_effect is SideEffect.EXTERNAL and self.security_manager is not None:
-            check_budget = getattr(
-                self.security_manager, "check_external_tool_budget", None
-            )
-            if callable(check_budget):
-                check_budget(tool_name=tool_name)
-            record = getattr(self.security_manager, "record_external_tool_call", None)
-            if callable(record):
-                record()
+        external_budgeted = side_effect is SideEffect.EXTERNAL
+        if external_budgeted and self.security_manager is not None:
+            self.security_manager.check_external_tool_budget(tool_name=tool_name)
 
         # The security scanner inspects strings, so scan the normalized model's
         # serialized form, which carries every field's text.
@@ -282,6 +279,9 @@ class ToolExecutor(AbstractToolExecutor):
                 )
 
         self._check_network_egress(tool)
+
+        if external_budgeted and self.security_manager is not None:
+            self.security_manager.record_external_tool_call()
 
         security_token = set_security_manager(self.security_manager)
         try:
