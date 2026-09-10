@@ -30,6 +30,7 @@ _LAZY_LOAD_MAP = {
     "PromptBuilder": "fairlib.core.prompts.builders",
     # Wire models
     "PromptContent": "fairlib.core.prompts.models",
+    "PromptEntry": "fairlib.core.prompts.models",
     "PromptRendered": "fairlib.core.prompts.models",
     "PromptsSection": "fairlib.core.prompts.models",
     "PromptCapture": "fairlib.core.prompts.models",
@@ -52,6 +53,7 @@ __all__ = [
     "render_schema_hint",
     "PromptBuilder",
     "PromptContent",
+    "PromptEntry",
     "PromptRendered",
     "PromptsSection",
     "PromptCapture",
@@ -92,6 +94,7 @@ if TYPE_CHECKING:
     from fairlib.core.prompts.models import (
         PromptCapture,
         PromptContent,
+        PromptEntry,
         PromptRendered,
         PromptsSection,
     )

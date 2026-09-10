@@ -1,6 +1,6 @@
 """Tests for PromptBuilder assembly of the system prompt.
 
-These replace the ad-hoc ``if __name__ == "__main__"`` demonstration that used to live at
+These replace the ad-hoc main-guard demonstration that used to live at
 the bottom of fairlib/core/prompts.py. The demo built a prompt from a role, a tool registry,
 and some hand-added items and printed it; here we build the same shape and assert on the
 rendered string, so the behaviour runs in CI instead of only when someone runs the module.
@@ -9,6 +9,7 @@ rendered string, so the behaviour runs in CI instead of only when someone runs t
 import pytest
 from pydantic import BaseModel, Field
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -317,3 +318,157 @@ def test_system_prompt_bytes_stable_across_renders(builder: PromptBuilder) -> No
 def test_date_context_none_disables_the_section(builder: PromptBuilder) -> None:
     builder.date_context = None
     assert "Current Date Information" not in builder.build_system_prompt_string()
+
+
+def test_setting_a_named_instruction_replaces_it_in_place() -> None:
+    b = PromptBuilder()
+    b.format_instructions.append(FormatInstruction("first"))
+    b.set_format_instruction("tone", "Be brief.")
+    b.format_instructions.append(FormatInstruction("last"))
+    b.set_format_instruction("tone", "Be thorough.")
+    assert [fi.text for fi in b.format_instructions] == [
+        "first",
+        "Be thorough.",
+        "last",
+    ]
+    assert [fi.name for fi in b.format_instructions] == [None, "tone", None]
+
+
+def test_setting_a_name_no_entry_carries_appends_it() -> None:
+    b = PromptBuilder()
+    b.set_example("add", "one")
+    b.set_example("multiply", "two")
+    assert [(ex.name, ex.text) for ex in b.examples] == [
+        ("add", "one"),
+        ("multiply", "two"),
+    ]
+
+
+def test_removing_a_named_entry_drops_only_that_entry() -> None:
+    b = PromptBuilder()
+    b.set_example("add", "one")
+    b.set_example("multiply", "two")
+    b.set_format_instruction("tone", "Be brief.")
+    b.remove_example("add")
+    b.remove_format_instruction("tone")
+    assert [ex.text for ex in b.examples] == ["two"]
+    assert b.format_instructions == []
+
+
+def test_removing_a_name_no_entry_carries_is_refused() -> None:
+    b = PromptBuilder()
+    with pytest.raises(ConfigurationError, match="No example is named 'missing'"):
+        b.remove_example("missing")
+    with pytest.raises(ConfigurationError, match="No format instruction is named"):
+        b.remove_format_instruction("missing")
+
+
+@pytest.mark.parametrize("name", ["", None, 3])
+def test_an_entry_name_must_be_a_non_empty_string(name) -> None:
+    b = PromptBuilder()
+    with pytest.raises(ConfigurationError, match="non-empty string"):
+        b.set_format_instruction(name, "text")
+    with pytest.raises(ConfigurationError, match="non-empty string"):
+        b.set_example(name, "text")
+
+
+def test_names_never_render() -> None:
+    plain, named = PromptBuilder(), PromptBuilder()
+    plain.format_instructions.append(FormatInstruction("Be brief."))
+    plain.examples.append(Example("an example"))
+    named.set_format_instruction("tone", "Be brief.")
+    named.set_example("sample", "an example")
+    assert named.build_system_prompt_string(
+        include_date_context=False
+    ) == plain.build_system_prompt_string(include_date_context=False)
+
+
+def test_check_names_refuses_a_name_two_entries_share() -> None:
+    b = PromptBuilder()
+    b.format_instructions.extend(
+        [FormatInstruction("a", name="tone"), FormatInstruction("b", name="tone")]
+    )
+    with pytest.raises(
+        ConfigurationError, match="More than one format instruction is named 'tone'"
+    ):
+        b.check_names()
+
+
+def test_check_names_refuses_a_reserved_name() -> None:
+    b = PromptBuilder()
+    b.set_format_instruction("response_format", "my own format")
+    with pytest.raises(ConfigurationError, match="mandatory format rules"):
+        b.check_names(reserved={"response_format"})
+    b.check_names(reserved={"json_rules"})
+
+
+def test_a_subclass_that_never_sets_a_name_reads_as_unnamed() -> None:
+    from fairlib.core.prompts import PromptContent
+
+    class _LegacyInstruction(FormatInstruction):
+        def __init__(self, text):
+            self.text = text
+
+    class _LegacyExample(Example):
+        def __init__(self, text):
+            self.text = text
+
+    b = PromptBuilder()
+    b.format_instructions.append(_LegacyInstruction("rule"))
+    b.examples.append(_LegacyExample("sample"))
+    b.check_names()
+    content = PromptContent.from_builder(b)
+    assert content.format_instructions == ["rule"]
+    assert content.examples == ["sample"]
+
+
+class _HostileName(str):
+    """A str subclass whose own hash, equality, ordering, and repr raise."""
+
+    def __hash__(self):
+        raise RuntimeError("hostile hash")
+
+    def __eq__(self, other):
+        raise RuntimeError("hostile eq")
+
+    def __ne__(self, other):
+        raise RuntimeError("hostile ne")
+
+    def __lt__(self, other):
+        raise RuntimeError("hostile lt")
+
+    def __repr__(self):
+        raise RuntimeError("hostile repr")
+
+
+def test_a_str_subclass_name_is_read_as_plain_text() -> None:
+    from fairlib.core.prompts.models import PromptContent
+
+    b = PromptBuilder()
+    b.format_instructions.append(FormatInstruction("a", name=_HostileName("tone")))
+    b.examples.append(Example("x", name=_HostileName("sample")))
+    b.check_names()
+    with pytest.raises(ConfigurationError, match="'tone'"):
+        b.check_names(reserved={"tone"})
+    b.set_format_instruction(_HostileName("tone"), "b")
+    assert [(fi.name, fi.text) for fi in b.format_instructions] == [("tone", "b")]
+    assert type(PromptContent.from_builder(b).examples[0].name) is str
+    b.remove_example(_HostileName("sample"))
+    assert b.examples == []
+
+
+def test_repeated_str_subclass_names_are_refused_typed() -> None:
+    b = PromptBuilder()
+    b.examples.append(Example("x", name=_HostileName("sample")))
+    b.examples.append(Example("y", name=_HostileName("sample")))
+    with pytest.raises(ConfigurationError, match="'sample'"):
+        b.check_names()
+
+
+def test_a_name_that_is_not_a_string_is_refused_typed() -> None:
+    b = PromptBuilder()
+    b.format_instructions.append(FormatInstruction("a", name=5))
+    with pytest.raises(ConfigurationError, match="must be a string; got int"):
+        b.check_names()
+    with pytest.raises(ConfigurationError, match="non-empty string; got int"):
+        b.set_example(5, "x")

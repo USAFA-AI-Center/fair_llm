@@ -4,11 +4,48 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Dict
+from typing import Dict, Iterable, List, Optional
 
 from pydantic import BaseModel
 
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.prompts.schema_render import render_schema_fields
+
+
+def entry_name(item: object) -> Optional[str]:
+    """The name a format instruction or example carries as a plain str, or None.
+
+    Every comparison and report of a name reads it through here, so a str
+    subclass's own hash, equality, or repr never runs.
+
+    Raises:
+        ConfigurationError: When the name is neither None nor a string.
+    """
+    name = getattr(item, "name", None)
+    if name is None:
+        return None
+    if not exact_isinstance(name, str):
+        raise ConfigurationError(
+            f"A prompt entry name must be a string; got {type_name(name)}."
+        )
+    return exact_str(name)
+
+
+def repeated_names(names: Iterable[Optional[str]]) -> List[str]:
+    """The names that occur more than once in names, sorted; None is skipped.
+
+    One pass over names, so the check costs linear time in the entry count.
+    """
+    seen: set = set()
+    repeated: set = set()
+    for name in names:
+        if name is None:
+            continue
+        if name in seen:
+            repeated.add(name)
+        seen.add(name)
+    return sorted(repeated)
 
 
 class PromptItem(ABC):
@@ -74,20 +111,36 @@ class WorkerInstruction(PromptItem):
 
 
 class FormatInstruction(PromptItem):
-    """One instruction on how the model should format its response."""
+    """One instruction on how the model should format its response.
 
-    def __init__(self, text: str):
+    A name makes the instruction addressable: PromptBuilder replaces or
+    removes it by that name, and the name travels with the text through
+    the agent config export. The name is never rendered.
+    """
+
+    # A subclass whose __init__ does not call this one still reads as unnamed.
+    name: Optional[str] = None
+
+    def __init__(self, text: str, name: Optional[str] = None):
         self.text = text
+        self.name = name
 
     def render(self) -> str:
         return self.text
 
 
 class Example(PromptItem):
-    """One few-shot example."""
+    """One few-shot example.
 
-    def __init__(self, text: str):
+    A name makes the example addressable, as it does a FormatInstruction.
+    """
+
+    # A subclass whose __init__ does not call this one still reads as unnamed.
+    name: Optional[str] = None
+
+    def __init__(self, text: str, name: Optional[str] = None):
         self.text = text
+        self.name = name
 
     def render(self) -> str:
         return self.text
