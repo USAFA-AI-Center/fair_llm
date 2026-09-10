@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import copy
-from typing import List, Optional
+from typing import Iterable, List, Optional, Type, Union
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.message import Message
 from fairlib.core.prompts.items import (
     DateContextMixin,
@@ -15,11 +17,55 @@ from fairlib.core.prompts.items import (
     ToolCatalogEntry,
     ToolInstruction,
     WorkerInstruction,
+    entry_name,
+    repeated_names,
 )
+
+_NamedItem = Union[FormatInstruction, Example]
+
+
+def _checked_name(name: object) -> str:
+    """Return name as a plain str when it is a non-empty string, else refuse it."""
+    if exact_isinstance(name, str):
+        key = exact_str(name)
+        if key:
+            return key
+        shown = repr(key)
+    else:
+        shown = type_name(name)
+    raise ConfigurationError(
+        f"A prompt entry name must be a non-empty string; got {shown}."
+    )
+
+
+def _set_named(items: List, factory: Type[_NamedItem], name: object, text: str) -> None:
+    """Replace the entry carrying name in place, or append a new one."""
+    key = _checked_name(name)
+    for index, item in enumerate(items):
+        if entry_name(item) == key:
+            items[index] = factory(text, name=key)
+            return
+    items.append(factory(text, name=key))
+
+
+def _remove_named(items: List, name: object, kind: str) -> None:
+    """Remove the entry carrying name, refusing a name no entry carries."""
+    key = _checked_name(name)
+    for index, item in enumerate(items):
+        if entry_name(item) == key:
+            del items[index]
+            return
+    raise ConfigurationError(f"No {kind} is named {key!r}.")
 
 
 class PromptBuilder:
-    """Assembles a system prompt from its items and combines it with history into a message list."""
+    """Assembles a system prompt from its items and combines it with history into a message list.
+
+    Format instructions and examples may carry a name. A named entry is
+    replaced or removed by that name, so a consumer customizes one
+    instruction without rewriting the section; unnamed entries are plain
+    list items as before.
+    """
 
     def __init__(self):
         self.role_definition: Optional[RoleDefinition] = None
@@ -32,6 +78,74 @@ class PromptBuilder:
     def clone(self) -> "PromptBuilder":
         """Return a deep copy of this builder."""
         return copy.deepcopy(self)
+
+    def set_format_instruction(self, name: str, text: str) -> None:
+        """Replace the text of the format instruction with this name, or add one.
+
+        A replaced instruction keeps its position, so overriding one
+        instruction leaves the rest of the section in order.
+
+        Raises:
+            ConfigurationError: When name is not a non-empty string.
+        """
+        _set_named(self.format_instructions, FormatInstruction, name, text)
+
+    def remove_format_instruction(self, name: str) -> None:
+        """Remove the format instruction with this name.
+
+        Raises:
+            ConfigurationError: When no format instruction carries the name.
+        """
+        _remove_named(self.format_instructions, name, "format instruction")
+
+    def set_example(self, name: str, text: str) -> None:
+        """Replace the text of the example with this name, or add one.
+
+        Raises:
+            ConfigurationError: When name is not a non-empty string.
+        """
+        _set_named(self.examples, Example, name, text)
+
+    def remove_example(self, name: str) -> None:
+        """Remove the example with this name.
+
+        Raises:
+            ConfigurationError: When no example carries the name.
+        """
+        _remove_named(self.examples, name, "example")
+
+    def check_names(self, reserved: Iterable[str] = ()) -> None:
+        """Refuse a name two entries of one section share, or a reserved name.
+
+        A planner reserves the names of its mandatory format instructions,
+        so an application entry cannot pose as part of the parser contract.
+
+        Raises:
+            ConfigurationError: When a section repeats a name, or a format
+                instruction carries a reserved name.
+        """
+        for kind, items in (
+            ("format instruction", self.format_instructions),
+            ("example", self.examples),
+        ):
+            repeated = repeated_names(entry_name(item) for item in items)
+            if repeated:
+                raise ConfigurationError(
+                    f"More than one {kind} is named {', '.join(map(repr, repeated))}; "
+                    "an entry name must be unique within its section."
+                )
+        named = {
+            name
+            for name in map(entry_name, self.format_instructions)
+            if name is not None
+        }
+        taken = sorted(named & set(reserved))
+        if taken:
+            raise ConfigurationError(
+                f"The format instruction name(s) {', '.join(map(repr, taken))} "
+                "belong to the planner's mandatory format rules, which cannot "
+                "be overridden; choose another name."
+            )
 
     def add_tool_registry(self, tool_registry: AbstractToolRegistry) -> None:
         """Add a ToolCatalogEntry for every registered tool, derived from its input schema."""

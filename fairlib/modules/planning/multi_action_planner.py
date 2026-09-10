@@ -115,13 +115,15 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 f"its Observation. Never issue more than {self._max_actions_per_turn} "
                 "actions in one turn; split larger work across turns. To finish, "
                 "emit a single action whose tool_name is 'final_answer' and whose "
-                "tool_input is the complete answer."
+                "tool_input is the complete answer.",
+                name="response_format",
             ),
             FormatInstruction(
                 "# --- JSON RULES ---\n"
                 "- ALWAYS use double quotes for all keys and string values.\n"
                 "- Do NOT include any text or markdown (like ```json) outside the JSON object.\n"
-                "- 'final_answer' must be the only action in the array when you use it."
+                "- 'final_answer' must be the only action in the array when you use it.",
+                name="json_rules",
             ),
         ]
 

@@ -18,13 +18,22 @@ application content supplied through the prompt_builder parameter or
 property.
 
 Hooks a subclass provides:
-    _mandatory_instructions: the format rules the parser depends on.
+    _mandatory_instructions: the format rules the parser depends on, each
+        named, so no application entry can take one of those names.
     _parse_response: text -> FinalAnswer or ToolCallBatch, raising
         PlannerParseError on any deviation.
+    _example_turns: optional; splits a worked example into the response
+        turns it demonstrates. The default takes the JSON objects that
+        start a line.
     _attach_catalog: optional; the default renders the tool registry plus
         the final_answer instruction.
     _resolve_user_input: optional; transforms the incoming user input
         before the build.
+
+Every example in the builder must parse through the planner's own parser.
+The check runs when the prompt is prepared and raises ConfigurationError
+naming the example, so an example that teaches a shape the parser rejects
+fails once, loudly, instead of costing a retry on every call.
 
 The prepared builder is cached per (source builder, catalog snapshot) so a
 long run does not re-render every tool schema per step. Re-assigning
@@ -37,6 +46,7 @@ the shape the parser expects and keeps reinforcing the response format.
 
 import abc
 import asyncio
+import copy
 import dataclasses
 import json
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -48,6 +58,7 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
@@ -58,8 +69,10 @@ from fairlib.core.message import (
 )
 from fairlib.core.model_invocation import reply_usage
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
+from fairlib.core.prompts.items import entry_name
 from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.streaming import consume_model_stream
+from fairlib.modules.planning.example_turns import json_example_turns
 from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
     sanitizer_enabled_from_settings,
@@ -158,6 +171,71 @@ class BaseTextPlanner(AbstractPlanner):
         single-action turn is a batch of one) or a FinalAnswer, and raises
         PlannerParseError on any deviation.
         """
+
+    def _example_turns(self, text: str) -> List[str]:
+        """The response turns a worked example demonstrates, in this planner's format.
+
+        The default finds the JSON objects that start a line; an object
+        later on a line, such as an observation's payload, is not a turn.
+        """
+        return json_example_turns(text)
+
+    def validate_examples(self) -> None:
+        """Check that every example in the prompt parses through this planner.
+
+        Each example is split into the response turns it demonstrates, and
+        every turn goes through the parser a live response goes through.
+        Planning runs this check itself when it prepares the prompt; call
+        it directly to check a builder before any model call.
+
+        Raises:
+            ConfigurationError: When an example demonstrates no response
+                turn in this planner's format, or one of its turns does not
+                parse.
+        """
+        self._check_examples(self.prompt_builder)
+
+    def _mandatory_names(self) -> frozenset:
+        """The names of the mandatory format instructions, reserved to the planner."""
+        return frozenset(
+            instruction.name
+            for instruction in self._mandatory_instructions()
+            if instruction.name is not None
+        )
+
+    def _check_examples(self, builder: PromptBuilder) -> None:
+        """Parse every turn of every example in builder, or refuse the builder."""
+        # The parse runs on a copy with no bus bound, so checking an example
+        # emits none of the recovery events a live response would.
+        probe = copy.copy(self)
+        probe._event_bus = None
+        planner_name = type(self).__name__
+        for index, example in enumerate(builder.examples, start=1):
+            label = f"example {index}"
+            name = entry_name(example)
+            if name is not None:
+                label += f" ({name!r})"
+            if not exact_isinstance(example.text, str):
+                raise ConfigurationError(
+                    f"{planner_name}: {label} is not text; an example is the "
+                    "transcript string the prompt shows the model."
+                )
+            # Read as plain text, so a str subclass's own methods never run.
+            turns = self._example_turns(exact_str(example.text))
+            if not turns:
+                raise ConfigurationError(
+                    f"{planner_name}: {label} demonstrates no response turn in "
+                    "this planner's format, so it teaches the model a shape the "
+                    "parser does not accept."
+                )
+            for number, turn in enumerate(turns, start=1):
+                try:
+                    probe._parse_response(turn)
+                except PlannerParseError as exc:
+                    raise ConfigurationError(
+                        f"{planner_name}: turn {number} of {label} does not "
+                        f"parse: {exception_text(exc)}"
+                    ) from exc
 
     def _final_answer_instruction(self) -> Optional[ToolInstruction]:
         """The catalog line advertising the final_answer sentinel, or None.
@@ -313,6 +391,8 @@ class BaseTextPlanner(AbstractPlanner):
         if cached is not None and self._cache_is_fresh(source, snapshot):
             return cached[2]
 
+        source.check_names(reserved=self._mandatory_names())
+        self._check_examples(source)
         local_builder = source.clone()
         local_builder.format_instructions = (
             self._mandatory_instructions() + local_builder.format_instructions

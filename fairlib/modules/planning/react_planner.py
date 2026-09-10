@@ -130,18 +130,21 @@ class ReActPlanner(BaseTextPlanner):
                 "1.  `thought`: A string explaining your reasoning for the current step.\n"
                 "2.  `action`: An object containing the tool you will use, with two keys:\n"
                 "    -   `tool_name`: The string name of the tool to use (e.g., 'safe_calculator' or 'final_answer').\n"
-                "    -   `tool_input`: The string input for that tool."
+                "    -   `tool_input`: The string input for that tool.",
+                name="response_format",
             ),
             FormatInstruction(
                 "# --- JSON RULES ---\n"
                 "- ALWAYS use double quotes for all keys and string values.\n"
                 "- Do NOT include any text or markdown formatting (like ```json) outside of the main JSON object.\n"
                 "- The FIRST character of your response is '{' and the LAST character is '}'. "
-                "No introduction, no explanation, no 'Here is the JSON' - the JSON object is the entire response."
+                "No introduction, no explanation, no 'Here is the JSON' - the JSON object is the entire response.",
+                name="json_rules",
             ),
             FormatInstruction(
                 "# --- ABSOLUTE RULE ---\n"
-                "Under NO circumstances should you ever respond with anything other than the JSON object described above. Your adherence to this format is non-negotiable."
+                "Under NO circumstances should you ever respond with anything other than the JSON object described above. Your adherence to this format is non-negotiable.",
+                name="absolute_rule",
             ),
         ]
 
