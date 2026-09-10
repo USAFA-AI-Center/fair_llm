@@ -7,7 +7,7 @@ FAIR-LLM is a Python framework designed to accelerate the development of powerfu
 The FAIR framework is built on four core principles that guide its architecture and empower developers:
 
   * **Flexible**: The framework is highly modular. Every core component is built upon an abstract interface, allowing developers to easily swap implementations (e.g., swapping a simple memory system for a summarizing one) without altering the agent's core logic.
-  * **Agnostic**: You are not locked into a single LLM provider. The Model Abstraction Layer (MAL) enables seamless switching between different models - from OpenAI and Anthropic to local models via HuggingFace or Ollama - ensuring you can always use the best tool for the job.
+  * **Agnostic**: You are not locked into a single LLM provider. The Model Abstraction Layer (MAL) enables seamless switching between different models - from OpenAI, Anthropic, and Google Gemini to local models via HuggingFace or Ollama - ensuring you can always use the best tool for the job.
   * **Interoperable**: Components are designed to work together seamlessly. A standardized set of data structures, like the `Message` and `Document` types, ensures that data flows consistently between the agent's memory, planner, and tools.
   * **Reasoning**: At its heart, the framework is built to support sophisticated reasoning patterns. The default `ReActPlanner` allows agents to "think" step-by-step to solve complex problems, and the architecture is extensible enough to support more advanced paradigms like "Plan-and-Execute".
 
@@ -16,7 +16,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **Advanced Agent Patterns**: Built-in support for the powerful **ReAct (Reason+Act)** cognitive cycle. Two planner variants are provided: `ReActPlanner` (JSON-based, for powerful models like GPT-4 and Claude) and `SimpleReActPlanner` (key-value format, for smaller or local models that may struggle with strict JSON).
   * **Multi-Agent Collaboration**: Orchestrate teams of specialized agents with workers-as-tools fan-out. `WorkerAgentTool` wraps any agent as a typed tool and `build_worker_manager` wires a manager that delegates independent sub-tasks concurrently in a single turn, enabling the system to tackle complex, multi-faceted problems.
   * **Retrieval-Augmented Generation (RAG)**: Easily ground agents in your own documents and data. The framework includes all necessary components for a robust RAG pipeline, including document loaders, text splitters, embedders (`SentenceTransformerEmbedder`), and two queryable vector store backends (`FaissVectorStore` and `ChromaDBVectorStore`) made available to the agent through the `RAGQueryTool`. Retrieved hits are numbered `[S1]..[Sn]` with a cite-only instruction; the tool accumulates a session-scoped `grounded_context` so answers can be verified after multiple retrieves. `CitationVerifier` then checks generated citations and reports a fabrication rate that distinguishes `not_found` from `could_not_check` and `source_unreachable`. External locator lookup is an optional `AbstractSourceLookup` extension point. See `demos/demo_two_sided_grounding.py`. FAISS is the recommended default backend.
-  * **Pluggable Model Support**: The **Model Abstraction Layer (MAL)** features concrete adapters for **OpenAI**, **Anthropic**, **HuggingFace Transformers**, **Ollama** (local models), and **LoadBalancerAdapter** (distributed vLLM inference clusters), allowing for unparalleled flexibility in model selection and deployment topology.
+  * **Pluggable Model Support**: The **Model Abstraction Layer (MAL)** features concrete adapters for **OpenAI**, **Anthropic**, **Google Gemini**, **HuggingFace Transformers**, **Ollama** (local models), and **LoadBalancerAdapter** (distributed vLLM inference clusters), allowing for unparalleled flexibility in model selection and deployment topology.
   * **Modular & Extensible by Design**: Every core component (LLM, Memory, Tools, Planner) is defined by an `Abstract` base class in the `core/interfaces/` directory. This interface-driven design makes the framework easy to extend and customize.
   * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, `WorkerInstruction`, and more. Planners merge their own mandatory format instructions with the application content these blocks provide, so prompt content and parse format cannot drift apart.
   * **MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) using `MCPToolRegistry`, `CompositeToolRegistry`, and `create_mcp_enhanced_registry`. Configure MCP connections via `MCPServerConfig` in `settings.yml`.
@@ -40,14 +40,14 @@ Follow these steps to get your first agent running.
 
 **Package name vs import name:** install with `pip install fair-llm` (hyphen). Import in Python as `import fairlib`. The unrelated PyPI package `fairlib` (0.1.0) is not this framework; pin `fair-llm==0.6.1` in `constraints.txt` to avoid the footgun.
 
-The slim core install ships `anthropic` and `httpx` as first-class dependencies so OpenAI, Anthropic, and Ollama adapters work without optional extras. Use a virtual environment either way.
+The slim core install ships `anthropic`, `openai`, `google-genai`, and `httpx` as first-class dependencies so the OpenAI, Anthropic, Gemini, and Ollama adapters work without optional extras. Use a virtual environment either way.
 
 #### Use fairlib in a project
 
 You want to build on the framework: install the published package, no clone needed.
 
 ```bash
-pip install fair-llm                # slim: OpenAI, Anthropic, Ollama adapters
+pip install fair-llm                # slim: OpenAI, Anthropic, Gemini, Ollama adapters
 pip install "fair-llm[local]"       # + local HuggingFace models (torch, transformers)
 pip install "fair-llm[rag]"         # + RAG (chromadb, sentence-transformers, faiss)
 pip install "fair-llm[documents]"   # + document ingestion (pdfplumber, pdf2image, pytesseract)
@@ -113,7 +113,7 @@ Downstream apps (for example the [2026 fall capstone templates](https://github.c
 The framework uses a centralized YAML configuration file for API keys and model settings.
 
 1.  Either edit the packaged file at `fairlib/config/settings.yml`, **or** set `FAIR_LLM_SETTINGS` to a consumer-owned YAML path, **or** call `configure_settings(path=...)` to replace the module singleton, **or** pass explicit kwargs when constructing adapters. Whoever controls the process environment controls which YAML is loaded (including security-related fields); parsing uses `yaml.safe_load` only.
-2.  Add your API keys (e.g., for OpenAI or Anthropic).
+2.  Add your API keys (e.g., for OpenAI, Anthropic, or Gemini).
 3.  Review the model definitions and other settings (RAG paths, cache, security, MCP) to suit your environment.
 
 #### Local Ollama + SimpleReActPlanner
@@ -270,7 +270,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `base_agent.py`: The abstract `BaseAgent` class all agents inherit from.
       * `config.py` / `config_schemas.py`: Pydantic-validated configuration loading, including `MCPServerConfig` and `MCPSettings` schemas.
   * `modules/`: Contains the concrete implementations of the interfaces.
-      * `mal/`: The **Model Abstraction Layer**, with adapters for `OpenAIAdapter`, `AnthropicAdapter`, `OllamaAdapter`, `HuggingFaceAdapter`, and `LoadBalancerAdapter` (distributed vLLM inference).
+      * `mal/`: The **Model Abstraction Layer**, with adapters for `OpenAIAdapter`, `AnthropicAdapter`, `GeminiAdapter`, `OllamaAdapter`, `HuggingFaceAdapter`, and `LoadBalancerAdapter` (distributed vLLM inference).
       * `agent/`: Agent definitions (`SimpleAgent`), the workers-as-tools fan-out path (`WorkerAgentTool`, `build_worker_manager`), and the agent factory (`factory` - build agents from config files, save them back).
       * `planning/`: Reasoning engines - `ReActPlanner` (JSON-based, for powerful models), `SimpleReActPlanner` (key-value format, for smaller/local models), and `MultiActionReActPlanner` (several tool calls per turn), all sharing `BaseTextPlanner`. Planners contribute only their mandatory format rules and the live tool/worker catalog to the prompt - all other content (role, examples) is supplied by your application.
       * `mcp/`: Full **Model Context Protocol** support - `MCPClient`, `MCPToolAdapter`, `MCPToolRegistry`, `MCPServer`, and `create_mcp_enhanced_registry`. Supports both `stdio` and `SSE` transports.
@@ -338,6 +338,7 @@ fair_llm/
 |   |   |   `-- model_selector.py
 |   |   |-- mal/
 |   |   |   |-- anthropic_adapter.py
+|   |   |   |-- gemini_adapter.py
 |   |   |   |-- huggingface_adapter.py
 |   |   |   |-- load_balancer_adapter.py   (LoadBalancerAdapter - vLLM)
 |   |   |   |-- local_llama_adapter.py     (OllamaAdapter)

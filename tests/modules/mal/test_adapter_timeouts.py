@@ -119,6 +119,55 @@ class TestAnthropicTimeout:
 
 
 # ---------------------------------------------------------------------------
+# Gemini
+# ---------------------------------------------------------------------------
+
+
+class TestGeminiTimeout:
+    @pytest.fixture(autouse=True)
+    def _require_sdk(self):
+        pytest.importorskip("google.genai", reason="google-genai SDK not installed")
+
+    def _adapter(self, **init_kwargs):
+        with patch("fairlib.modules.mal.gemini_adapter.genai") as mock_genai:
+            mock_genai.Client.return_value = MagicMock()
+            from fairlib.modules.mal.gemini_adapter import GeminiAdapter
+
+            adapter = GeminiAdapter(api_key="test-key", **init_kwargs)
+            return adapter, mock_genai
+
+    def test_timeout_forwarded_to_the_sdk_client_in_milliseconds(self):
+        adapter, mock_genai = self._adapter(timeout=7)
+        assert adapter.timeout == 7.0
+        options = mock_genai.Client.call_args.kwargs["http_options"]
+        assert options.timeout == 7000
+
+    def test_timeout_off_by_default(self):
+        adapter, mock_genai = self._adapter()
+        assert adapter.timeout is None
+        assert mock_genai.Client.call_args.kwargs["http_options"].timeout is None
+
+    @pytest.mark.parametrize("bad", [0, -5])
+    def test_invalid_timeout_rejected_at_construction(self, bad):
+        with pytest.raises(ConfigurationError):
+            self._adapter(timeout=bad)
+
+    def test_stalled_async_call_surfaces_typed_timeout_near_deadline(self):
+        adapter, _ = self._adapter(timeout=0.2)
+
+        async def _hang(**kwargs):
+            await asyncio.sleep(5)
+
+        adapter.client.aio.models.generate_content = _hang
+        start = time.monotonic()
+        with pytest.raises(DegradedResponse) as info:
+            asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+        elapsed = time.monotonic() - start
+        assert info.value.kind is DegradedResponse.Kind.TIMEOUT
+        assert elapsed < 2.0
+
+
+# ---------------------------------------------------------------------------
 # Ollama
 # ---------------------------------------------------------------------------
 

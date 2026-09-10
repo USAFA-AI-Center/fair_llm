@@ -42,7 +42,12 @@ class AbstractPlanner(abc.ABC):
                       continuation turn - a mid-run step driven by an
                       observation already in history. None is the one
                       continuation signal; an empty string is never used.
-            **kwargs: Implementation-specific arguments.
+            **kwargs: Implementation-specific arguments. Two keys are part of
+                the agent contract: step, the agent loop step, and
+                generation_options, a mapping of provider-neutral generation
+                options for this call (temperature, top_p, max_tokens, stop,
+                seed, ...) that the planner forwards to the model, each
+                adapter aliasing the names onto its own request.
 
         Returns:
             A FinalAnswer if the task is complete, or a ToolCallBatch carrying
@@ -66,7 +71,12 @@ class AbstractPlanner(abc.ABC):
                       continuation turn - a mid-run step driven by an
                       observation already in history. None is the one
                       continuation signal; an empty string is never used.
-            **kwargs: Implementation-specific arguments.
+            **kwargs: Implementation-specific arguments. Two keys are part of
+                the agent contract: step, the agent loop step, and
+                generation_options, a mapping of provider-neutral generation
+                options for this call (temperature, top_p, max_tokens, stop,
+                seed, ...) that the planner forwards to the model, each
+                adapter aliasing the names onto its own request.
 
         Returns:
             A FinalAnswer if the task is complete, or a ToolCallBatch carrying

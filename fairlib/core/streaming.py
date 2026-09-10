@@ -7,7 +7,7 @@ start, contiguous chunk deltas, and exactly one end is written once.
 
 import asyncio
 import itertools
-from typing import List, NamedTuple, Optional
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional
 
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.events import (
@@ -49,8 +49,14 @@ async def consume_model_stream(
     events: Optional[AbstractEventBus],
     source: StreamSource,
     step: Optional[int] = None,
+    generation_options: Optional[Mapping[str, Any]] = None,
 ) -> StreamResult:
     """Consume llm.astream to exhaustion, emitting typed stream events, and return the result.
+
+    generation_options are the call's provider-neutral generation options
+    (max_tokens, temperature, ...), forwarded to the adapter as keyword
+    arguments on the stream, or on the one-shot call a simulated stream
+    replays.
 
     When events is None the model is still consumed via astream but nothing
     is emitted. The start event fires once the first chunk attempt resolves
@@ -65,6 +71,7 @@ async def consume_model_stream(
     partial text, and propagates. Cancellation emits end(CANCELLED) and
     re-raises; any other exception emits end(ERROR) and propagates unwrapped.
     """
+    options: Dict[str, Any] = dict(generation_options or {})
     stream_id = next(_STREAM_IDS)
 
     def _emit(event: FairlibEvent) -> None:
@@ -72,7 +79,7 @@ async def consume_model_stream(
             events.emit(event)
 
     try:
-        iterator = llm.astream(messages)
+        iterator = llm.astream(messages, **options)
         first_chunk: Optional[Message] = await iterator.__anext__()
     except NotImplementedError:
         # Simulated mode: the start precedes the replay call so a replay
@@ -83,7 +90,7 @@ async def consume_model_stream(
             )
         )
         try:
-            response = await llm.ainvoke(messages)
+            response = await llm.ainvoke(messages, **options)
         except asyncio.CancelledError:
             _emit(
                 ModelStreamEndEvent(

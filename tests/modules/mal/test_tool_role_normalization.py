@@ -113,6 +113,28 @@ def test_anthropic_unkeyed_tool_message_hoists_into_system():
     assert all(m["role"] in ("user", "assistant") for m in messages)
 
 
+# --- Gemini ----------------------------------------------------------------------
+
+
+def _gemini_adapter():
+    pytest.importorskip("google.genai", reason="google-genai SDK not installed")
+    with patch("fairlib.modules.mal.gemini_adapter.genai") as mock_genai:
+        mock_genai.Client.return_value = MagicMock()
+        from fairlib.modules.mal.gemini_adapter import GeminiAdapter
+
+        return GeminiAdapter(api_key="test-key", model_name="gemini-test")
+
+
+@pytest.mark.parametrize("keyed", [True, False])
+def test_gemini_tool_message_is_sent_as_user_text_in_place(keyed):
+    system_instruction, contents = _gemini_adapter()._prepare_messages(
+        _history_with_tool(keyed=keyed)
+    )
+    assert "result text" not in (system_instruction or "")
+    assert [c.role for c in contents] == ["user", "model", "user"]
+    assert contents[-1].parts[0].text == "result text"
+
+
 # --- Ollama ----------------------------------------------------------------------
 
 

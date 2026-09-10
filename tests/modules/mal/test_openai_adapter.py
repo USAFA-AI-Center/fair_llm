@@ -388,3 +388,13 @@ def test_images_are_refused_on_the_typed_channel():
         adapter._prepare_messages(
             [Message(role="user", content="look", images=(b"img",))]
         )
+
+
+def test_top_k_is_refused_typed_not_reported_as_a_provider_degradation():
+    """top_k is not a Chat Completions parameter, so it is a wiring error."""
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, mocks = _make_adapter()
+    with pytest.raises(ConfigurationError, match="top_k"):
+        asyncio.run(adapter.ainvoke([Message(role="user", content="hi")], top_k=40))
+    assert not mocks["async_client"].chat.completions.create.called

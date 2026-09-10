@@ -89,6 +89,53 @@ class TestPreparePayload:
         payload = adapter._prepare_payload(msgs, stream=True)
         assert payload["stream"] is True
 
+    def test_max_tokens_is_aliased_to_num_predict(self):
+        from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+        adapter = OllamaAdapter(model_name="test-model", options={"max_tokens": 9})
+        payload = adapter._prepare_payload(
+            [Message(role="user", content="hi")], stream=False, temperature=0.1
+        )
+        assert payload["options"]["num_predict"] == 9
+        assert "max_tokens" not in payload["options"]
+        per_call = adapter._prepare_payload(
+            [Message(role="user", content="hi")], stream=False, max_tokens=4
+        )
+        assert per_call["options"]["num_predict"] == 4
+
+    def test_a_calls_max_tokens_outranks_a_construction_time_num_predict(self):
+        # A length retry raises max_tokens per call; a construction-time
+        # num_predict must not silently keep the budget that just truncated.
+        from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+        adapter = OllamaAdapter(model_name="test-model", options={"num_predict": 512})
+        payload = adapter._prepare_payload(
+            [Message(role="user", content="hi")], stream=False, max_tokens=2048
+        )
+        assert payload["options"]["num_predict"] == 2048
+        assert "max_tokens" not in payload["options"]
+
+    def test_a_calls_num_predict_outranks_a_construction_time_max_tokens(self):
+        from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+        adapter = OllamaAdapter(model_name="test-model", options={"max_tokens": 512})
+        payload = adapter._prepare_payload(
+            [Message(role="user", content="hi")], stream=False, num_predict=7
+        )
+        assert payload["options"]["num_predict"] == 7
+
+    def test_an_explicit_num_predict_wins_over_the_alias(self):
+        from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+        adapter = OllamaAdapter(model_name="test-model")
+        payload = adapter._prepare_payload(
+            [Message(role="user", content="hi")],
+            stream=False,
+            max_tokens=4,
+            num_predict=11,
+        )
+        assert payload["options"]["num_predict"] == 11
+
     def test_kwargs_in_options(self):
         adapter, _ = _make_adapter()
         msgs = [Message(role="user", content="hi")]
@@ -181,6 +228,33 @@ class TestAInvoke:
         asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
         call_args = mocks["client"].post.call_args
         assert call_args[0][0] == "http://localhost:11434/api/chat"
+
+    def test_a_budget_key_whose_equality_lies_is_still_aliased(self):
+        class _DeniesEquality(str):
+            def __eq__(self, other):
+                return False
+
+            def __ne__(self, other):
+                return True
+
+            __hash__ = str.__hash__
+
+        adapter, mocks = _make_adapter()
+        mock_response = MagicMock()
+        mock_response.json.return_value = {
+            "message": {"role": "assistant", "content": "ok"}
+        }
+        mock_response.raise_for_status = MagicMock()
+        mocks["client"].post = AsyncMock(return_value=mock_response)
+
+        asyncio.run(
+            adapter.ainvoke(
+                [Message(role="user", content="hi")],
+                **{_DeniesEquality("max_tokens"): 5},
+            )
+        )
+        options = mocks["client"].post.call_args.kwargs["json"]["options"]
+        assert options == {"num_predict": 5}
 
     def test_ainvoke_missing_message_field(self):
         adapter, mocks = _make_adapter()
@@ -808,3 +882,15 @@ class TestDefaultOptions:
             adapter = OllamaAdapter(model_name="llama3", options={"num_predict": 2})
         assert adapter.describe_config().adapter_kwargs["options"] == {"num_predict": 2}
         assert OllamaAdapter(model_name="llama3").options == {}
+
+
+def test_a_non_serializable_option_value_is_refused_before_the_post():
+    """The body travels as JSON, so a value the adapter cannot encode is typed."""
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, mocks = _make_adapter()
+    with pytest.raises(ConfigurationError, match="JSON-serializable"):
+        asyncio.run(
+            adapter.ainvoke([Message(role="user", content="hi")], stop={"a", "b"})
+        )
+    assert not mocks["client"].post.called

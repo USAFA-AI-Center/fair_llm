@@ -215,6 +215,7 @@ _LAZY_LOAD_MAP = {
     # Model Adapters (MAL)
     "OpenAIAdapter": "fairlib.modules.mal.openai_adapter",
     "AnthropicAdapter": "fairlib.modules.mal.anthropic_adapter",
+    "GeminiAdapter": "fairlib.modules.mal.gemini_adapter",
     "OllamaAdapter": "fairlib.modules.mal.local_llama_adapter",
     "HuggingFaceAdapter": "fairlib.modules.mal.huggingface_adapter",
     "LoadBalancerAdapter": "fairlib.modules.mal.load_balancer_adapter",
@@ -484,6 +485,7 @@ __all__ = [
     # Model Adapters (MAL)
     "OpenAIAdapter",
     "AnthropicAdapter",
+    "GeminiAdapter",
     "OllamaAdapter",
     "HuggingFaceAdapter",
     "LoadBalancerAdapter",
@@ -704,6 +706,7 @@ if TYPE_CHECKING:
 
     # Model Adapters (MAL)
     from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
+    from fairlib.modules.mal.gemini_adapter import GeminiAdapter
     from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
     from fairlib.modules.mal.openai_adapter import OpenAIAdapter

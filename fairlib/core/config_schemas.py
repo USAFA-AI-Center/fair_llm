@@ -14,6 +14,9 @@ class APIKeys(BaseModel):
     anthropic_api_key: Optional[str] = None
     """The Anthropic API key."""
 
+    gemini_api_key: Optional[str] = None
+    """The Google Gemini API key."""
+
 
 class SearchEngineSettings(BaseModel):
     """Web search credentials and cache knobs."""
@@ -33,7 +36,7 @@ class ModelSettings(BaseModel):
     """One named model entry in the models map."""
 
     provider: str
-    """The provider name, such as openai, anthropic, or ollama."""
+    """The provider name, such as openai, anthropic, gemini, or ollama."""
 
     model_name: str
     """The provider's model identifier."""
@@ -358,6 +361,12 @@ class AgentLimits(BaseModel):
 
     max_correction_chars: int = Field(default=0, ge=0)
     """Characters of a parse error's wording quoted in the correction message."""
+
+    length_retry_max_tokens_step: int = Field(default=0, ge=0)
+    """Tokens added to the run's max_tokens when a planner turn was cut off on LENGTH and is retried. 0 = the retry keeps its budget."""
+
+    length_retry_max_tokens_ceiling: int = Field(default=0, ge=0)
+    """Largest max_tokens the length retry may reach. 0 = no ceiling."""
 
 
 class ExtractionLimits(BaseModel):
