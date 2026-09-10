@@ -30,7 +30,7 @@ def _warn_threshold(restore_settings_singleton):
     )
 
 
-from fairlib.core.events import MemorySummarizedEvent
+from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.message import Message
 
@@ -340,11 +340,11 @@ class TestExistingEventsAreFairlibEvents:
             dropped=(),
             kept=(),
             summary=Message(role="system", content="s"),
-            reason="max_history_length_exceeded",
+            reason=SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED,
         )
         assert event.dropped == ()
         assert event.summary.content == "s"
-        assert event.reason == "max_history_length_exceeded"
+        assert event.reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
 
 
 class TestPublicAPIExports:

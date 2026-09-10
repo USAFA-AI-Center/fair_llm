@@ -5,9 +5,11 @@ objects the planner and agent loop exchange before a Message is committed.
 """
 
 import base64
-from dataclasses import asdict, dataclass, field
+import copy
+from dataclasses import dataclass, field, fields
 from enum import Enum
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from types import MappingProxyType
+from typing import Any, Dict, Literal, Mapping, Optional, Tuple
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.limits import (
@@ -18,6 +20,7 @@ from fairlib.core.limits import (
     optional_float,
     optional_int,
     optional_str,
+    type_name,
 )
 
 # Conversation roles, matching the major provider APIs.
@@ -92,7 +95,7 @@ def _image_bytes(entry: Any) -> bytes:
     )
 
 
-class DoneReason(str, Enum):
+class DoneReason(Enum):
     """Why a provider stopped generating, normalized across providers.
 
     This is the success-path stop reason on a returned message, distinct
@@ -187,9 +190,16 @@ class Usage:
         )
 
 
-@dataclass
+@dataclass(frozen=True)
 class Message:
-    """One conversation turn; the unit stored in an agent's memory."""
+    """One conversation turn; the unit stored in an agent's memory.
+
+    A Message is immutable: build a changed copy with
+    dataclasses.replace(message, content=...). metadata is a read-only
+    mapping over a private copy and tool_calls a tuple, so no holder of a
+    message (an event subscriber, a lifecycle hook, a memory reader) can
+    change what memory stores. Values nested inside them are not copied.
+    """
 
     role: Role
     """Who produced the message: system, user, assistant, or tool."""
@@ -197,7 +207,7 @@ class Message:
     content: str
     """The message text; for a tool message, the tool's output."""
 
-    tool_calls: Optional[List[Dict[str, Any]]] = None
+    tool_calls: Optional[Tuple[Any, ...]] = None
     """The tool calls the model requested, for native tool-calling APIs."""
 
     name: Optional[str] = None
@@ -216,8 +226,12 @@ class Message:
     that renders the message.
     """
 
-    metadata: Dict[str, Any] = field(default_factory=dict)
-    """Extra data such as timestamps, sources, or framework marker keys."""
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+    """Extra data such as timestamps, sources, or framework marker keys.
+
+    Read-only; build a changed copy with
+    dataclasses.replace(message, metadata={**message.metadata, key: value}).
+    """
 
     importance: Literal["pinned", "normal"] = "normal"
     """Pinned messages survive summarization verbatim in SummarizingMemory.
@@ -238,18 +252,60 @@ class Message:
     and downstream cost accounting can observe it.
     """
 
+    def __post_init__(self) -> None:
+        metadata = {} if self.metadata is None else self.metadata
+        if not exact_isinstance(metadata, (Mapping,)):
+            raise ConfigurationError(
+                f"Message metadata is {type_name(metadata)}; expected a mapping."
+            )
+        object.__setattr__(self, "metadata", MappingProxyType(dict(metadata)))
+        if self.tool_calls is not None:
+            if not exact_isinstance(self.tool_calls, (list, tuple)):
+                raise ConfigurationError(
+                    f"Message tool_calls is {type_name(self.tool_calls)}; "
+                    "expected a list."
+                )
+            object.__setattr__(self, "tool_calls", tuple(self.tool_calls))
+        if exact_isinstance(self.images, list):
+            object.__setattr__(self, "images", tuple(self.images))
+
+    def __reduce__(self) -> Tuple[Any, ...]:
+        # A read-only mapping cannot be pickled or deep-copied, so a message
+        # reduces to its constructor arguments with metadata as a plain dict.
+        return (
+            type(self),
+            tuple(
+                dict(self.metadata)
+                if item.name == "metadata"
+                else getattr(self, item.name)
+                for item in fields(self)
+            ),
+        )
+
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to a plain dict; also the stable JSON shape for session storage.
 
+        metadata and tool_calls come out as a deep-copied dict and list.
         Image bytes are encoded to base64 ASCII strings so the dict stays
         JSON-serializable; from_dict decodes them back to bytes.
         """
-        data = asdict(self)
-        data["images"] = [
-            base64.b64encode(image).decode("ascii") for image in self.images
-        ]
-        data["usage"] = self.usage.to_dict() if self.usage is not None else None
-        return data
+        return {
+            "role": self.role,
+            "content": self.content,
+            "tool_calls": (
+                copy.deepcopy(list(self.tool_calls))
+                if self.tool_calls is not None
+                else None
+            ),
+            "name": self.name,
+            "tool_call_id": self.tool_call_id,
+            "images": [
+                base64.b64encode(image).decode("ascii") for image in self.images
+            ],
+            "metadata": copy.deepcopy(dict(self.metadata)),
+            "importance": self.importance,
+            "usage": self.usage.to_dict() if self.usage is not None else None,
+        }
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Message":
@@ -298,14 +354,14 @@ class Message:
 # ReAct loop value types, exchanged between the planner and the agent loop.
 
 
-@dataclass
+@dataclass(frozen=True)
 class Thought:
     """The planner's reasoning before it acts."""
 
     text: str
 
 
-@dataclass
+@dataclass(frozen=True)
 class Action:
     """A planner's decision to call one tool."""
 
@@ -320,7 +376,7 @@ class Action:
     call_id: Optional[str] = None
 
 
-@dataclass
+@dataclass(frozen=True)
 class Observation:
     """The result of executing one tool."""
 
@@ -328,7 +384,7 @@ class Observation:
     tool_output: str
 
 
-@dataclass
+@dataclass(frozen=True)
 class FinalAnswer:
     """The agent's final response, ending the reasoning loop.
 

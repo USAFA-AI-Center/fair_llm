@@ -81,7 +81,7 @@ _SNIPPET_CHARS = 80
 _R = TypeVar("_R")
 
 
-class CheckStatus(str, Enum):
+class CheckStatus(Enum):
     """The verdict of one check on one tool."""
 
     PASSED = "passed"

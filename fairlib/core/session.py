@@ -27,7 +27,7 @@ from fairlib.core.message import Message
 SESSION_RECORD_VERSION = 2
 
 
-class SessionStatus(str, Enum):
+class SessionStatus(Enum):
     """Lifecycle status for a persisted session."""
 
     IDLE = "idle"

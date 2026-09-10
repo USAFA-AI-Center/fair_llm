@@ -5,6 +5,38 @@ All notable changes to `fair-llm` will be documented in this file.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Breaking: the core data types are immutable. `Message`, `Thought`,
+  `Action`, `Observation`, `FinalAnswer` and `AgentCapability` are frozen
+  dataclasses, so an event subscriber, a lifecycle hook, or any other
+  holder of a message cannot change what memory stores. `Message.metadata`
+  is a read-only mapping over a private copy and `Message.tool_calls` a
+  tuple; `AgentCapability`'s list fields are tuples. Values nested inside
+  metadata or a tool call are not copied. Migration: build a changed copy
+  with `dataclasses.replace(message, content=...)`, and pass metadata at
+  construction or through `replace(message, metadata={**message.metadata,
+  key: value})`; compare `tool_calls` against a tuple. `Message.to_dict()`
+  returns the same plain dict and list as before, so stored sessions and
+  request digests are unchanged, and a message still pickles and
+  deep-copies. A `Message` given metadata that is not a mapping, or
+  `tool_calls` that are not a list or tuple, is refused with a
+  `ConfigurationError`.
+
+- Breaking: fairlib's enums are plain `Enum` classes (`SideEffect`,
+  `SessionStatus`, `DoneReason`, `GuardType`, `SummarizationReason`,
+  `LifecycleHookPoint`, `LifecycleHookAction`, `StreamSource`,
+  `StreamFinishReason`, `ModelInvocationOutcome`, `CitationCheckStatus`,
+  `SourceLookupStatus`, `CitationKind`, `GrantKind`, `BreakerState`,
+  `CheckStatus`, `FaultKind`, and `DegradedResponse.Kind` and
+  `ToolInvocationError.Kind`). A member no longer equals its string value.
+  Migration: compare against the member (`event.reason is
+  SummarizationReason.CAPABILITY_DENIED`), and read `.value` for the
+  string. The run trace, the hook audit text, and request digests write
+  a member as its value.
+
 ## [0.6.3] - 2026-09-10
 
 ### Added

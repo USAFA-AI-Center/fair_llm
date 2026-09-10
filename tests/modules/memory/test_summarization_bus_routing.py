@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from fairlib import AgentEventBus, MemorySummarizedEvent
+from fairlib import AgentEventBus, MemorySummarizedEvent, SummarizationReason
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 from fairlib.modules.memory.summarization import SummarizingMemory
@@ -52,7 +52,7 @@ class TestBusRouting:
         await memory.aget_history()
 
         assert len(received) == 1
-        assert received[0].reason == "max_history_length_exceeded"
+        assert received[0].reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
 
     @pytest.mark.asyncio
     async def test_no_bus_means_no_event_emission(self):

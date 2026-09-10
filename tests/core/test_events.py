@@ -13,6 +13,7 @@ from fairlib.core.events import (
     MemorySummarizedEvent,
     ResponseRepeatEvent,
     ScheduledGroup,
+    SummarizationReason,
     ToolBatchScheduledEvent,
     Verdict,
 )
@@ -80,16 +81,16 @@ class TestMemorySummarizedEventConstruction:
             kept=(),
             summary=Message(role="system", content="s"),
         )
-        assert event.reason == "max_history_length_exceeded"
+        assert event.reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
 
     def test_explicit_reason_is_preserved(self):
         event = MemorySummarizedEvent(
             dropped=(),
             kept=(),
             summary=Message(role="system", content="s"),
-            reason="adapter_failure_fallback",
+            reason=SummarizationReason.ADAPTER_FAILURE_FALLBACK,
         )
-        assert event.reason == "adapter_failure_fallback"
+        assert event.reason is SummarizationReason.ADAPTER_FAILURE_FALLBACK
 
 
 class TestMemorySummarizedEventImmutability:
@@ -150,7 +151,7 @@ class TestMemorySummarizedEventPayload:
             dropped=(),
             kept=(_msg(),),
             summary=Message(role="system", content="<summary unavailable>"),
-            reason="adapter_failure_fallback",
+            reason=SummarizationReason.ADAPTER_FAILURE_FALLBACK,
         )
         assert event.dropped == ()
 

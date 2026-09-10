@@ -49,7 +49,7 @@ class TestMessageImportancePinned:
         assert msg.importance == "pinned"
         assert msg.role == "assistant"
         assert msg.content == "reasoning"
-        assert msg.tool_calls == [{"name": "calc", "args": {"x": 1}}]
+        assert msg.tool_calls == ({"name": "calc", "args": {"x": 1}},)
         assert msg.name == "calculator"
         assert msg.tool_call_id == "call-123"
         assert msg.metadata == {"source": "test"}
@@ -549,3 +549,109 @@ class TestUsageFromDictScalarCoercion:
         assert restored.total_duration_ms == 2.5
         assert restored.model == "m"
         assert restored.raw_done_reason == "stop"
+
+
+class TestMessageImmutability:
+    """Message and the loop value types are frozen; metadata is read-only."""
+
+    def test_a_field_cannot_be_reassigned(self):
+        import dataclasses
+
+        msg = Message(role="user", content="hi")
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            msg.content = "changed"
+
+    def test_the_loop_value_types_are_frozen(self):
+        import dataclasses
+
+        from fairlib.core.message import Action, FinalAnswer, Observation, Thought
+
+        values = [
+            (Thought(text="t"), "text"),
+            (Action(tool_name="calc", tool_input="1"), "tool_name"),
+            (Observation(tool_name="calc", tool_output="1"), "tool_output"),
+            (FinalAnswer(text="done"), "text"),
+        ]
+        for value, field_name in values:
+            with pytest.raises(dataclasses.FrozenInstanceError):
+                setattr(value, field_name, "changed")
+
+    def test_metadata_is_a_read_only_copy(self):
+        source = {"source": "test"}
+        msg = Message(role="user", content="hi", metadata=source)
+        source["source"] = "changed"
+        assert msg.metadata == {"source": "test"}
+        with pytest.raises(TypeError):
+            msg.metadata["source"] = "changed"
+
+    def test_a_changed_copy_is_built_with_replace(self):
+        import dataclasses
+
+        msg = Message(role="user", content="hi", metadata={"a": 1})
+        changed = dataclasses.replace(
+            msg, content="bye", metadata={**msg.metadata, "b": 2}
+        )
+        assert (msg.content, dict(msg.metadata)) == ("hi", {"a": 1})
+        assert (changed.content, dict(changed.metadata)) == ("bye", {"a": 1, "b": 2})
+        with pytest.raises(TypeError):
+            changed.metadata["c"] = 3
+
+    def test_list_fields_are_stored_as_tuples(self):
+        msg = Message(
+            role="assistant", content="", tool_calls=[{"id": "c1"}], images=[b"png"]
+        )
+        assert msg.tool_calls == ({"id": "c1"},)
+        assert msg.images == (b"png",)
+
+    def test_missing_metadata_reads_as_empty(self):
+        assert dict(Message(role="user", content="hi", metadata=None).metadata) == {}
+
+    @pytest.mark.parametrize("metadata", [["a"], "text", 5])
+    def test_metadata_that_is_not_a_mapping_is_refused(self, metadata):
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="expected a mapping"):
+            Message(role="user", content="hi", metadata=metadata)
+
+    def test_tool_calls_that_are_not_a_list_are_refused(self):
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="expected a list"):
+            Message(role="assistant", content="", tool_calls={"id": "c1"})
+
+    def test_to_dict_returns_a_plain_deep_copied_dict_and_list(self):
+        msg = Message(
+            role="assistant",
+            content="x",
+            tool_calls=[{"id": "c1"}],
+            metadata={"k": [1]},
+        )
+        data = msg.to_dict()
+        assert type(data["metadata"]) is dict
+        assert type(data["tool_calls"]) is list
+        data["metadata"]["k"].append(2)
+        data["tool_calls"][0]["id"] = "other"
+        assert msg.metadata["k"] == [1]
+        assert msg.tool_calls == ({"id": "c1"},)
+        assert Message.from_dict(msg.to_dict()) == msg
+
+    def test_a_message_pickles_and_copies(self):
+        import copy
+        import pickle
+
+        from fairlib.core.message import Usage
+
+        msg = Message(
+            role="user",
+            content="hi",
+            metadata={"k": [1]},
+            usage=Usage(prompt_tokens=3),
+        )
+        for clone in (
+            pickle.loads(pickle.dumps(msg)),
+            copy.deepcopy(msg),
+            copy.copy(msg),
+        ):
+            assert clone == msg
+            with pytest.raises(TypeError):
+                clone.metadata["k"] = 2

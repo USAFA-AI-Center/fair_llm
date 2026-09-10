@@ -71,3 +71,14 @@ def test_trace_records_the_model_invocation_event_without_content():
     assert payload["usage"]["done_reason"] == "length"
     assert payload["request_digest"] == "ab" * 16
     assert "content" not in payload
+
+
+def test_an_enum_member_is_traced_as_its_value():
+    from fairlib.core.events import SummarizationReason
+    from fairlib.core.message import DoneReason
+    from fairlib.core.trace import _to_trace_payload
+
+    assert (
+        _to_trace_payload(SummarizationReason.CAPABILITY_DENIED) == "capability_denied"
+    )
+    assert _to_trace_payload({"reason": DoneReason.LENGTH}) == {"reason": "length"}

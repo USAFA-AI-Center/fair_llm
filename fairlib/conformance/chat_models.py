@@ -48,6 +48,7 @@ import contextlib
 import threading
 import time
 from dataclasses import dataclass
+from enum import Enum
 from typing import (
     Any,
     Awaitable,
@@ -782,6 +783,8 @@ async def _check_typed_failure(case: ChatModelConformanceCase) -> ConformanceFin
         # Any AdapterError subclass, DegradedResponse included, travels on
         # the typed channel the load balancer fails over on.
         kind = getattr(caught, "kind", None)
+        if exact_isinstance(kind, Enum):
+            kind = kind.value
         detail = f"{exception_type_name(caught)}"
         if kind is not None:
             detail = f"{detail} kind={exact_str(str(kind))}"

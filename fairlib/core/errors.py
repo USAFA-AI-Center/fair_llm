@@ -176,10 +176,10 @@ class DegradedResponse(AdapterError):
         status_code: The HTTP status behind the failure, when available.
     """
 
-    class Kind(str, Enum):
+    class Kind(Enum):
         """What went wrong; the recovery policy is looked up from it.
 
-        Subclasses str so a kind compares equal to its plain string value.
+        Compare against the member; .value is the plain string for the wire.
         """
 
         RATE_LIMIT = "rate_limit"  # HTTP 429
@@ -398,7 +398,7 @@ class ToolInvocationError(FairlibError):
         retry_after: Suggested back-off in seconds before retrying, when known.
     """
 
-    class Kind(str, Enum):
+    class Kind(Enum):
         """What kind of tool failure occurred."""
 
         TIMEOUT = "timeout"
@@ -557,7 +557,7 @@ class EgressPolicyDeniedError(FairlibError):
         self.port = port
 
 
-class GrantKind(str, Enum):
+class GrantKind(Enum):
     """Closed taxonomy for capability-bag denial axes."""
 
     TOOL = "tool"

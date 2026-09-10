@@ -475,3 +475,11 @@ class TestIdentityBoundary:
 
         with pytest.raises(ConfigurationError):
             _NoDescribe().bind_event_bus(AgentEventBus())
+
+
+def test_an_enum_in_metadata_digests_as_its_value():
+    with_member = Message(
+        role="user", content="hi", metadata={"reason": DoneReason.LENGTH}
+    )
+    with_value = Message(role="user", content="hi", metadata={"reason": "length"})
+    assert request_digest([with_member]) == request_digest([with_value])

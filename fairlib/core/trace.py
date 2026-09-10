@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from datetime import datetime, timezone
+from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Optional
 from uuid import uuid4
@@ -226,6 +227,9 @@ def _to_trace_payload(value: Any) -> Any:
         return {str(k): _to_trace_payload(v) for k, v in value.items()}
     if hasattr(value, "to_dict") and callable(value.to_dict):
         return _to_trace_payload(value.to_dict())
+    if isinstance(value, Enum):
+        # An enum member is written as its value, the stable wire form.
+        return _to_trace_payload(value.value)
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
     return repr(value)
