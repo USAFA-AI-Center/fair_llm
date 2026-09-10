@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Prompt instructions and examples can be named, and every worked example
+  is checked against the planner that will read it. `FormatInstruction`
+  and `Example` take an optional `name`; `PromptBuilder` replaces or
+  removes one by name (`set_format_instruction`,
+  `remove_format_instruction`, `set_example`, `remove_example`), so a
+  consumer customizes one instruction without rewriting the section, and
+  names never render into the prompt. A name is unique within its
+  section, and each planner's mandatory format instructions carry
+  reserved names (`response_format`, `json_rules`, `absolute_rule`) that
+  an application entry cannot take. Names travel through the agent config
+  as `{"name": ..., "text": ...}` entries (`PromptEntry`) beside plain
+  strings, round-tripping through `save_agent_config`, `load_agent` and
+  `load_prompts_into_agent`. When a planner prepares its prompt it splits
+  each example into the response turns it demonstrates (JSON objects that
+  start a line, and key-value blocks for `SimpleReActPlanner`, with
+  assistant labels and observation payloads left out) and parses every
+  turn through its own parser without emitting events;
+  `validate_examples()` runs the same check on demand. The
+  `prompt_builder` property stays the whole-builder customization surface.
+  Demo: `demos/demo_named_prompt_instructions.py`.
+
 - Generation options are carried or refused, never silently dropped. Every
   chat model declares the provider-neutral generation options it carries
   under the `generation_options` key of `get_model_capabilities()`, and
@@ -329,6 +350,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the new text.
 
 ### Changed
+
+- Breaking: a planner refuses an example its own parser cannot read. The
+  first plan call, `render_system_prompt` or config capture after a new or
+  edited builder raises `ConfigurationError` naming the example and the
+  failing turn, where the example used to be sent to the model and
+  imitated into a failed parse on every call. Agent config documents are
+  written as version `1.2`, since a named entry is an object older
+  readers reject; versions `1.0`, `1.1` and `1.2` all load. Migration:
+  fix or remove an example the error names, and read `1.2` files with
+  this release or later.
 
 - The conformance and chaos suites are top-level packages:
   `fairlib.conformance` and `fairlib.chaos`. A shipped proving

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
@@ -43,15 +43,55 @@ class WorkerInstructionEntry(BaseModel):
     role_description: str
 
 
+class PromptEntry(BaseModel):
+    """One named format instruction or example in prompt content."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1)
+    text: str
+
+
+def _entry_for(item: Union[FormatInstruction, Example]) -> Union[str, PromptEntry]:
+    """The wire form of an item: its text, or a named entry when it has a name."""
+    if item.name is None:
+        return item.text
+    return PromptEntry(name=item.name, text=item.text)
+
+
 class PromptContent(BaseModel):
-    """Loadable prompt builder fields (no hand-written tool catalog)."""
+    """Loadable prompt builder fields (no hand-written tool catalog).
+
+    A format instruction or example is either a plain string or a named
+    entry ({"name": ..., "text": ...}); both load, and a builder entry
+    exports in the named form only when it carries a name.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     role_definition: Optional[str] = None
     worker_instructions: List[WorkerInstructionEntry] = Field(default_factory=list)
-    format_instructions: List[str] = Field(default_factory=list)
-    examples: List[str] = Field(default_factory=list)
+    format_instructions: List[Union[str, PromptEntry]] = Field(default_factory=list)
+    examples: List[Union[str, PromptEntry]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _reject_repeated_entry_names(self) -> PromptContent:
+        """Refuse a name two entries of one section share."""
+        for field_name in ("format_instructions", "examples"):
+            names = [
+                entry.name
+                for entry in getattr(self, field_name)
+                if isinstance(entry, PromptEntry)
+            ]
+            repeated = sorted({name for name in names if names.count(name) > 1})
+            if repeated:
+                raise PydanticCustomError(
+                    "prompt_entry_name_repeated",
+                    "'{field}' names more than one entry {names}; an entry "
+                    "name must be unique within its section.",
+                    {"field": field_name, "names": ", ".join(repeated)},
+                )
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -91,8 +131,8 @@ class PromptContent(BaseModel):
                 )
                 for wi in builder.worker_instructions
             ],
-            format_instructions=[fi.text for fi in builder.format_instructions],
-            examples=[ex.text for ex in builder.examples],
+            format_instructions=[_entry_for(fi) for fi in builder.format_instructions],
+            examples=[_entry_for(ex) for ex in builder.examples],
         )
 
     def apply_to(self, builder: PromptBuilder) -> PromptBuilder:
@@ -108,10 +148,18 @@ class PromptContent(BaseModel):
         )
         builder.format_instructions.clear()
         builder.format_instructions.extend(
-            FormatInstruction(text) for text in self.format_instructions
+            FormatInstruction(entry)
+            if isinstance(entry, str)
+            else FormatInstruction(entry.text, name=entry.name)
+            for entry in self.format_instructions
         )
         builder.examples.clear()
-        builder.examples.extend(Example(text) for text in self.examples)
+        builder.examples.extend(
+            Example(entry)
+            if isinstance(entry, str)
+            else Example(entry.text, name=entry.name)
+            for entry in self.examples
+        )
         return builder
 
 

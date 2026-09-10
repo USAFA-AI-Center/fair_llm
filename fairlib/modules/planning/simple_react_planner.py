@@ -29,6 +29,10 @@ from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstructi
 from fairlib.modules.planning.base_text_planner import (
     BaseTextPlanner,
 )
+from fairlib.modules.planning.example_turns import (
+    json_example_turns,
+    strip_assistant_labels,
+)
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
     load_json_with_degenerate_fallback,
@@ -44,6 +48,7 @@ from fairlib.modules.planning.simple_react_kv import (
     SIMPLE_REACT_KV_LABELS,
     match_simple_react_kv,
     missing_simple_react_kv_labels,
+    simple_react_kv_blocks,
 )
 
 logger = get_logger(__name__)
@@ -123,7 +128,8 @@ class SimpleReActPlanner(BaseTextPlanner):
                 'tool_input: {"host": "ok-plc", "port": 502}\n\n'
                 "==> IMPORTANT: Every Action block carries BOTH lines, 'tool_name:' "
                 "and then 'tool_input:'. Your response MUST end immediately after "
-                "that two-line Action block."
+                "that two-line Action block.",
+                name="response_format",
             )
         ]
 
@@ -151,6 +157,16 @@ class SimpleReActPlanner(BaseTextPlanner):
 
     def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         return self._parse_simplified_response(response_text)
+
+    def _example_turns(self, text: str) -> List[str]:
+        """Key-value blocks, plus the JSON objects this planner also accepts.
+
+        A transcript's assistant labels are dropped first, so an example
+        written as "assistant: Thought: ..." splits like a bare response.
+        """
+        return simple_react_kv_blocks(
+            strip_assistant_labels(text)
+        ) + json_example_turns(text)
 
     def _fields_from_react_json_dict(
         self,

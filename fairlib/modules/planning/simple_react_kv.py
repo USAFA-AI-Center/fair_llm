@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 from fairlib.core.limits import limit
 
@@ -173,6 +173,21 @@ def missing_simple_react_kv_labels(response_text: str) -> Tuple[str, ...]:
         return ()
     offsets = _kv_label_offsets(response_text)
     return tuple(label for label, at in zip(SIMPLE_REACT_KV_LABELS, offsets) if at < 0)
+
+
+def simple_react_kv_blocks(text: str) -> List[str]:
+    """Split text into the Thought-led blocks SimpleReAct responses are made of.
+
+    Each block runs from a line that starts with Thought: to the next such
+    line, found with the same line rule the matcher applies.
+    """
+    starts: List[int] = []
+    position = _find_line_label(text, "Thought:")
+    while position >= 0:
+        starts.append(position)
+        position = _find_line_label(text, "Thought:", position + len("Thought:"))
+    ends = starts[1:] + [len(text)]
+    return [text[start:end] for start, end in zip(starts, ends)]
 
 
 def match_simple_react_kv(

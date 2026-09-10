@@ -24,7 +24,7 @@ from fairlib.core.limits import exact_isinstance
 from fairlib.core.prompts.models import PromptsSection
 from fairlib.core.version import __version__ as fairlib_version
 
-_SUPPORTED_VERSIONS = frozenset({"1.0", "1.1"})
+_SUPPORTED_VERSIONS = frozenset({"1.0", "1.1", "1.2"})
 CONFIG_RECURSION_MSG = "config nesting exceeds the interpreter's recursion limit"
 # Reject version values whose string form would be pathological to compare.
 _MAX_VERSION_INT = 10**6
@@ -169,7 +169,7 @@ class AgentConfigDocument(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal["1.0", "1.1"] = "1.1"
+    version: Literal["1.0", "1.1", "1.2"] = "1.2"
     type: Literal["agent"] = "agent"
     snapshot_id: Optional[str] = None
     description: Optional[str] = Field(
@@ -230,7 +230,7 @@ class MultiAgentConfigDocument(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal["1.0", "1.1"] = "1.1"
+    version: Literal["1.0", "1.1", "1.2"] = "1.2"
     type: Literal["multi_agent"] = "multi_agent"
     manager: AgentConfigDocument
     max_delegation_steps: int = Field(default=15, ge=1)

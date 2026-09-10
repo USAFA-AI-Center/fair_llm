@@ -271,7 +271,7 @@ class AgentFactory:
             )
             manager_doc.workers = workers
             return MultiAgentConfigDocument(
-                version="1.1",
+                version="1.2",
                 type="multi_agent",
                 manager=manager_doc,
                 max_delegation_steps=manager.max_steps,
@@ -473,7 +473,7 @@ class AgentFactory:
                             is_worker=True,
                         )
             return AgentConfigDocument(
-                version="1.1",
+                version="1.2",
                 type="agent",
                 snapshot_id=new_snapshot_id(),
                 description=description,

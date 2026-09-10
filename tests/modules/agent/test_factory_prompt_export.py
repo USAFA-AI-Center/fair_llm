@@ -1864,3 +1864,96 @@ def test_composite_and_mcp_registries_reject_final_answer_name():
     mcp = MCPToolRegistry()
     with pytest.raises(ConfigurationError, match="reserved"):
         mcp.register_tool(tool)
+
+
+def _named_builder():
+    from fairlib.core.prompts import FormatInstruction, PromptBuilder
+
+    builder = PromptBuilder()
+    builder.format_instructions.append(FormatInstruction("A plain rule."))
+    builder.set_format_instruction("tone", "Be brief.")
+    builder.set_example(
+        "lookup",
+        "Thought: look it up\nAction:\ntool_name: lookup\ntool_input: x\n",
+    )
+    return builder
+
+
+def test_named_entries_export_in_the_named_form_and_plain_ones_as_strings():
+    from fairlib.core.prompts import PromptEntry
+
+    content = PromptContent.from_builder(_named_builder())
+    assert content.format_instructions == [
+        "A plain rule.",
+        PromptEntry(name="tone", text="Be brief."),
+    ]
+    assert content.examples[0] == PromptEntry(
+        name="lookup",
+        text="Thought: look it up\nAction:\ntool_name: lookup\ntool_input: x\n",
+    )
+
+
+def test_named_entries_round_trip_through_a_config_file(tmp_path):
+    from fairlib.core.prompts import PromptBuilder
+
+    content = PromptContent.from_builder(_named_builder())
+    path = tmp_path / "agent.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.2",
+                "type": "agent",
+                "prompts": {"content": content.model_dump(mode="json")},
+                "agent": {"tools": []},
+            }
+        )
+    )
+    restored = AgentFactory.read_document(str(path)).prompts.content.apply_to(
+        PromptBuilder()
+    )
+    assert [(fi.name, fi.text) for fi in restored.format_instructions] == [
+        (None, "A plain rule."),
+        ("tone", "Be brief."),
+    ]
+    assert [ex.name for ex in restored.examples] == ["lookup"]
+
+
+def test_saved_agents_are_version_1_2_and_keep_entry_names(tmp_path):
+    agent = _build_agent()
+    agent.planner.prompt_builder.set_format_instruction("tone", "Be brief.")
+    agent.planner.invalidate_prompt_cache()
+    path = tmp_path / "agent.json"
+    save_agent_config(agent, str(path))
+    raw = json.loads(path.read_text())
+    assert raw["version"] == "1.2"
+    assert {"name": "tone", "text": "Be brief."} in raw["prompts"]["content"][
+        "format_instructions"
+    ]
+    fresh = _build_agent()
+    load_prompts_into_agent(str(path), fresh)
+    assert [
+        (fi.name, fi.text) for fi in fresh.planner.prompt_builder.format_instructions
+    ] == [("tone", "Be brief.")]
+
+
+def test_a_repeated_entry_name_in_a_config_file_is_refused_typed(tmp_path):
+    path = tmp_path / "agent.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.2",
+                "type": "agent",
+                "prompts": {
+                    "content": {
+                        "format_instructions": [
+                            {"name": "tone", "text": "a"},
+                            {"name": "tone", "text": "b"},
+                        ]
+                    }
+                },
+                "agent": {"tools": []},
+            }
+        )
+    )
+    with pytest.raises(ConfigurationError, match="unique within its section"):
+        AgentFactory.read_document(str(path))

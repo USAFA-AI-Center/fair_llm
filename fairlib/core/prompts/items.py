@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import Dict
+from typing import Dict, Optional
 
 from pydantic import BaseModel
 
@@ -74,20 +74,30 @@ class WorkerInstruction(PromptItem):
 
 
 class FormatInstruction(PromptItem):
-    """One instruction on how the model should format its response."""
+    """One instruction on how the model should format its response.
 
-    def __init__(self, text: str):
+    A name makes the instruction addressable: PromptBuilder replaces or
+    removes it by that name, and the name travels with the text through
+    the agent config export. The name is never rendered.
+    """
+
+    def __init__(self, text: str, name: Optional[str] = None):
         self.text = text
+        self.name = name
 
     def render(self) -> str:
         return self.text
 
 
 class Example(PromptItem):
-    """One few-shot example."""
+    """One few-shot example.
 
-    def __init__(self, text: str):
+    A name makes the example addressable, as it does a FormatInstruction.
+    """
+
+    def __init__(self, text: str, name: Optional[str] = None):
         self.text = text
+        self.name = name
 
     def render(self) -> str:
         return self.text
