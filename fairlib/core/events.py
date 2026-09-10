@@ -242,6 +242,9 @@ class PlannerParseErrorEvent(FairlibEvent):
         retry_max_tokens: The max_tokens the retry runs with when the
             length-retry policy raised the budget; None when the budget is
             unchanged (policy off, no known budget, or ceiling reached).
+        missing_labels: The wire-format labels the planner found the
+            response omitted, in contract order; empty when the planner
+            made no line-level diagnosis.
     """
 
     attempt: int
@@ -250,6 +253,7 @@ class PlannerParseErrorEvent(FairlibEvent):
     step: Optional[int] = None
     truncated: bool = False
     retry_max_tokens: Optional[int] = None
+    missing_labels: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

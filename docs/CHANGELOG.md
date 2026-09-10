@@ -315,8 +315,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `llama3.1:8b` did not (1.00); the same prompt is meant to cost one call
   regardless of the model behind the adapter. When a response still omits
   a required line, the `PlannerParseError` names the missing line and the
-  lines that were present, and that wording is what the agent's
-  corrective retry message carries back to the model. A test renders each
+  lines that were present, and, on a turn the output budget did not cut
+  off, that wording is what the agent's corrective retry message carries
+  back to the model. The omitted labels also travel as data:
+  `PlannerParseError.missing_labels` and
+  `PlannerParseErrorEvent.missing_labels` hold them in contract order,
+  empty when the planner made no line-level diagnosis. The diagnosis is
+  bounded by `limits.planner.max_kv_response_chars` like the matcher, so
+  a response over the cap is not searched a second time. A test renders each
   text planner's prompt and asserts every demonstrated `tool_input:` line
   sits under a `tool_name:` line and that the closing instruction names
   the block; the two SimpleReActPlanner prompt snapshots are regenerated

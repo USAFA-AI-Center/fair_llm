@@ -49,6 +49,14 @@ from fairlib.modules.planning.simple_react_kv import (
 logger = get_logger(__name__)
 
 
+def _quoted_list(labels: tuple[str, ...]) -> str:
+    """Join quoted labels as an English list, with a serial comma for three."""
+    quoted = [f"'{label}'" for label in labels]
+    if len(quoted) <= 2:
+        return " and ".join(quoted)
+    return ", ".join(quoted[:-1]) + ", and " + quoted[-1]
+
+
 class SimpleReActPlanner(BaseTextPlanner):
     """A simplified ReAct planner for smaller models, using key-value format.
 
@@ -238,8 +246,8 @@ class SimpleReActPlanner(BaseTextPlanner):
         )
 
     @staticmethod
-    def _kv_shape_error_text(response_text: str) -> str:
-        """The parse error's wording, naming the exact line a near-miss omitted.
+    def _kv_shape_error_text(missing: tuple[str, ...]) -> str:
+        """The parse error's wording, naming the exact lines a near-miss omitted.
 
         The agent's corrective retry message carries this text back to the
         model, so a response that had every line but one is told which one
@@ -252,13 +260,12 @@ class SimpleReActPlanner(BaseTextPlanner):
             "'tool_input:' lines, or a JSON object with 'thought' and "
             "'action' keys."
         )
-        missing = missing_simple_react_kv_labels(response_text)
         if not missing or len(missing) == len(SIMPLE_REACT_KV_LABELS):
             return base
         present = [label for label in SIMPLE_REACT_KV_LABELS if label not in missing]
         return (
             f"{base} The response omitted the "
-            + " and ".join(f"'{label}'" for label in missing)
+            + _quoted_list(missing)
             + " line"
             + ("s" if len(missing) > 1 else "")
             + " (present: "
@@ -351,9 +358,11 @@ class SimpleReActPlanner(BaseTextPlanner):
                     logger.warning(
                         "SimpleReActPlanner: response did not match KV or JSON shape."
                     )
+                    missing = missing_simple_react_kv_labels(response_text)
                     raise PlannerParseError(
-                        self._kv_shape_error_text(response_text),
+                        self._kv_shape_error_text(missing),
                         raw_output=response_text,
+                        missing_labels=missing,
                     ) from e
 
         # The KV path yields strings, but the JSON path may carry a numeric

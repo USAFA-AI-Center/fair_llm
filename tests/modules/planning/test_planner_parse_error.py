@@ -204,3 +204,79 @@ def test_missing_labels_helper_reports_in_contract_order():
     assert missing_simple_react_kv_labels("Thought: t\nAction:\ntool_name: x") == (
         "tool_input:",
     )
+
+
+class TestMissingLabelsAsData:
+    """The omitted labels ride on the error as data, not only as prose."""
+
+    def _planner(self):
+        return SimpleReActPlanner.__new__(SimpleReActPlanner)
+
+    def test_the_error_carries_the_omitted_label(self):
+        raw = "Thought: t\nAction:\ntool_input: {}\n"
+        with pytest.raises(PlannerParseError) as ei:
+            self._planner()._parse_simplified_response(raw)
+        assert ei.value.missing_labels == ("tool_name:",)
+
+    def test_a_response_with_no_label_carries_all_four(self):
+        with pytest.raises(PlannerParseError) as ei:
+            self._planner()._parse_simplified_response("plain prose, no labels")
+        assert ei.value.missing_labels == (
+            "Thought:",
+            "Action:",
+            "tool_name:",
+            "tool_input:",
+        )
+
+    def test_a_raiser_that_makes_no_diagnosis_leaves_it_empty(self):
+        assert PlannerParseError("x").missing_labels == ()
+
+    def test_a_response_over_the_kv_cap_is_not_searched_again(self):
+        from unittest.mock import patch
+
+        import fairlib.modules.planning.simple_react_kv as kv
+
+        raw = "x Thought: " * 50_000 + "\nAction:\ntool_input: {}\n"
+        with patch.object(kv, "limit", lambda *path: 1000):
+            assert kv.missing_simple_react_kv_labels(raw) == ()
+            with pytest.raises(PlannerParseError) as ei:
+                self._planner()._parse_simplified_response(raw)
+        assert ei.value.missing_labels == ()
+        assert "omitted" not in str(ei.value)
+
+    @pytest.mark.parametrize("dropped", range(16))
+    def test_dropping_any_lines_reports_exactly_those_lines(self, dropped):
+        from fairlib.modules.planning.simple_react_kv import (
+            SIMPLE_REACT_KV_LABELS,
+            missing_simple_react_kv_labels,
+        )
+
+        lines = (
+            "Thought: the reasoning runs long here",
+            "Action:",
+            "tool_name: calc",
+            "tool_input: 2+2",
+        )
+        kept = [line for i, line in enumerate(lines) if not dropped & (1 << i)]
+        expected = tuple(
+            label
+            for i, label in enumerate(SIMPLE_REACT_KV_LABELS)
+            if dropped & (1 << i)
+        )
+        assert missing_simple_react_kv_labels("\n".join(kept)) == expected
+
+    def test_dropping_only_action_reports_only_action(self):
+        # With no Action: to follow, tool_name: is found as a line label,
+        # so the model is not told to add a line it already wrote.
+        raw = "Thought: the reasoning\ntool_name: calc\ntool_input: 2+2\n"
+        with pytest.raises(PlannerParseError) as ei:
+            self._planner()._parse_simplified_response(raw)
+        assert ei.value.missing_labels == ("Action:",)
+        assert "omitted the 'Action:' line (present:" in str(ei.value)
+
+    def test_three_omitted_lines_read_as_an_english_list(self):
+        with pytest.raises(PlannerParseError) as ei:
+            self._planner()._parse_simplified_response("Thought: only this\n")
+        assert "omitted the 'Action:', 'tool_name:', and 'tool_input:' lines" in str(
+            ei.value
+        )

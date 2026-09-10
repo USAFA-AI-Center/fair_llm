@@ -112,6 +112,10 @@ class PlannerParseError(FairlibError):
             typed signal that the text was cut off by the output budget,
             which the agent's retry treats as a truncation rather than a
             format failure. None when the raiser did not pass one.
+        missing_labels: The wire-format labels a near-miss response was
+            found to omit, in contract order, so a caller can tell which
+            line was missing without reading the message. Empty when the
+            raiser made no line-level diagnosis.
     """
 
     def __init__(
@@ -120,6 +124,7 @@ class PlannerParseError(FairlibError):
         *,
         raw_output: Optional[str] = None,
         usage: Optional["Usage"] = None,
+        missing_labels: tuple[str, ...] = (),
     ) -> None:
         super().__init__(message)
         self.raw_output = (
@@ -128,6 +133,7 @@ class PlannerParseError(FairlibError):
             else None
         )
         self.usage = usage
+        self.missing_labels = tuple(missing_labels)
 
 
 class AdapterError(FairlibError):
