@@ -123,9 +123,7 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
             # Contradiction must clear a bar comparable to SUPPORTED (two
             # independent URLs, or a strict majority of polarity-classed
             # chunks) before overriding corroboration.
-            c_urls = {
-                (evidence_urls or {}).get(cid) or "" for cid in contradicted
-            }
+            c_urls = {(evidence_urls or {}).get(cid) or "" for cid in contradicted}
             c_urls.discard("")
             if len(c_urls) >= 2 or len(contradicted) > len(matched):
                 return ResearchClaim(
