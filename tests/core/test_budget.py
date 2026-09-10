@@ -1,0 +1,108 @@
+"""Unit tests for CostBudget pre-call gate and settlement."""
+
+from pathlib import Path
+
+import pytest
+
+from fairlib.core.budget import CostBudget, CostRates, default_external_call_ceiling
+from fairlib.core.errors import BudgetExceededError, ConfigurationError
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import (
+    BudgetExceededEvent,
+    ModelInvocationEvent,
+    ModelInvocationOutcome,
+)
+from fairlib.core.message import Message, Usage
+
+
+class _StubLLM:
+    def estimate_token_count(self, text: str) -> int:
+        return len(text) // 4
+
+
+def test_default_external_call_ceiling():
+    assert default_external_call_ceiling(5, 4) == 20
+    assert default_external_call_ceiling(0, 0) == 1
+
+
+def test_unlimited_ceilings_never_refuse():
+    budget = CostBudget(
+        session_usd_ceiling=0.0,
+        day_usd_ceiling=0.0,
+        rates=CostRates(usd_per_prompt_token=1.0, usd_per_completion_token=1.0),
+    )
+    budget.gate_before_call(1_000_000.0)
+    budget.settle_usd(50.0)
+    assert budget.session_spent_usd == 50.0
+
+
+def test_session_gate_refuses_before_call_and_emits_once():
+    bus = AgentEventBus()
+    events = []
+    bus.subscribe(BudgetExceededEvent, events.append)
+    budget = CostBudget(
+        session_usd_ceiling=1.0,
+        rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.02),
+        estimated_completion_tokens=0,
+        events=bus,
+    )
+    llm = _StubLLM()
+    # 400 chars -> 100 prompt tokens -> 1.0 USD estimate; ceiling is 1.0 so
+    # projected == ceiling is allowed; one more token tips it.
+    messages = [Message(role="user", content="x" * 404)]
+    with pytest.raises(BudgetExceededError) as exc_info:
+        budget.gate_before_model(llm, messages)
+    err = exc_info.value
+    assert err.scope == "session"
+    assert err.limit == 1.0
+    assert len(events) == 1
+    assert events[0].scope == "session"
+    # Second refusal does not re-emit.
+    with pytest.raises(BudgetExceededError):
+        budget.gate_before_model(llm, messages)
+    assert len(events) == 1
+
+
+def test_settle_from_model_invocation_event():
+    bus = AgentEventBus()
+    budget = CostBudget(
+        session_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002),
+        events=bus,
+    )
+    bus.emit(
+        ModelInvocationEvent(
+            model_name="stub",
+            provider="test",
+            duration_ms=1.0,
+            outcome=ModelInvocationOutcome.COMPLETED,
+            request_digest="abc",
+            message_count=1,
+            usage=Usage(prompt_tokens=100, completion_tokens=50),
+        )
+    )
+    assert budget.session_spent_usd == pytest.approx(0.2)
+
+
+def test_day_ledger_persists(tmp_path: Path):
+    ledger = tmp_path / "day.json"
+    first = CostBudget(
+        day_usd_ceiling=5.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        day_ledger_path=ledger,
+    )
+    first.settle_usd(1.5)
+    second = CostBudget(
+        day_usd_ceiling=5.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        day_ledger_path=ledger,
+    )
+    assert second.day_spent_usd == pytest.approx(1.5)
+    with pytest.raises(BudgetExceededError) as exc_info:
+        second.gate_before_call(4.0)
+    assert exc_info.value.scope == "day"
+
+
+def test_negative_ceiling_rejected():
+    with pytest.raises(ConfigurationError):
+        CostBudget(session_usd_ceiling=-1.0)

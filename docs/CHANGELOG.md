@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Token and cost budgeting (issue 53): typed `BudgetExceededError`, `CostBudget`
+  with per-session and per-day USD ceilings (0 = unlimited), a pre-call gate
+  that estimates cost from `estimate_token_count` before a billable model
+  request, settlement from `ModelInvocationEvent` / `Usage`, and a per-run
+  EXTERNAL side-effect tool-call budget enforced through
+  `BasicSecurityManager` (default when a budget is attached:
+  `max_steps * max_actions_per_turn`). Demo: `demos/demo_token_cost_budgeting.py`.
+- Orchestration layer (issue 70), single-node reference design: durable
+  `FileWorkQueue` with atomic claim, `RunResourceLedger` that emits
+  `ResourceLimitCrossedEvent` on the first crossed limit, and
+  `CrashRestartSupervisor` with capped exponential backoff and restart
+  lineage. True distributed use needs a networked store in place of the
+  local queue. Demo: `demos/demo_orchestration_layer.py`.
+
 - Generation options are carried or refused, never silently dropped. Every
   chat model declares the provider-neutral generation options it carries
   under the `generation_options` key of `get_model_capabilities()`, and

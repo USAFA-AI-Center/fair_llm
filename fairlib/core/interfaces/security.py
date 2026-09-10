@@ -113,6 +113,26 @@ class AbstractSecurityManager(abc.ABC):
         """Raise CapabilityDeniedError when the model is not granted. Default: permit."""
         return
 
+    def check_external_tool_budget(self, *, tool_name: str = "") -> None:
+        """Raise BudgetExceededError when the EXTERNAL tool-call ceiling is spent.
+
+        Default: permit (0 / unset means unlimited). Concrete managers that
+        track a per-run EXTERNAL call counter override this.
+        """
+        return
+
+    def record_external_tool_call(self) -> None:
+        """Count one EXTERNAL side-effect dispatch toward the per-run ceiling."""
+        return
+
+    def set_external_tool_ceiling(self, ceiling: int) -> None:
+        """Set the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
+        return
+
+    def get_external_tool_count(self) -> int:
+        """Return EXTERNAL tool calls recorded this run; default 0."""
+        return 0
+
     def with_capability_bag(
         self, bag: Optional["CapabilityBag"]
     ) -> "AbstractSecurityManager":

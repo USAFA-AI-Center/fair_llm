@@ -21,6 +21,7 @@ __all__ = [
     "CitationVerificationEvent",
     "GroundingAppliedEvent",
     "BreakerStateChangeEvent",
+    "BudgetExceededEvent",
     "DegradedResponseEvent",
     "FairlibEvent",
     "GuardType",
@@ -35,6 +36,7 @@ __all__ = [
     "ModelInvocationOutcome",
     "DegenerateOutputTrimmedEvent",
     "PlannerKvFallbackEvent",
+    "ResourceLimitCrossedEvent",
     "ToolInputRepairedEvent",
     "ModelStreamChunkEvent",
     "ModelStreamEndEvent",
@@ -484,6 +486,38 @@ class ModelInvocationOutcome(str, Enum):
 
     COMPLETED = "completed"
     FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class BudgetExceededEvent(FairlibEvent):
+    """Fired the first time a spend or EXTERNAL tool-call ceiling is crossed.
+
+    Attributes:
+        scope: session, day, or external_tool.
+        limit: The configured ceiling.
+        observed: Spend or call count already recorded.
+        estimate: Pre-call estimate that would cross the ceiling; None for
+            hard EXTERNAL call counts.
+    """
+
+    scope: str
+    limit: float
+    observed: float
+    estimate: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class ResourceLimitCrossedEvent(FairlibEvent):
+    """Fired the first time an orchestration resource ledger crosses a limit.
+
+    Distinct from BudgetExceededEvent: the ledger may track several resources
+    (USD, EXTERNAL calls, wall time) for one supervised run.
+    """
+
+    run_id: str
+    resource: str
+    limit: float
+    observed: float
 
 
 @dataclass(frozen=True)

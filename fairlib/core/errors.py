@@ -17,6 +17,7 @@ Hierarchy:
         EgressPolicyDeniedError
         CapabilityDeniedError
         MaxStepsExceeded
+        BudgetExceededError
         InvalidAgentInputError
         ValidatorRejectedError
         ValidatorError
@@ -64,6 +65,7 @@ __all__ = [
     "GrantKind",
     "CapabilityAttenuationError",
     "MaxStepsExceeded",
+    "BudgetExceededError",
     "InvalidAgentInputError",
     "ValidatorRejectedError",
     "ValidatorError",
@@ -728,6 +730,33 @@ class MaxStepsExceeded(FairlibError):
         )
         self.max_steps = max_steps
         self.partial_history = partial_history
+
+
+class BudgetExceededError(FairlibError):
+    """Raised when a spend or EXTERNAL tool-call ceiling would be crossed.
+
+    Attributes:
+        scope: Which ceiling failed (session, day, or external_tool).
+        limit: The configured ceiling that was reached.
+        observed: Spend or call count already recorded before this refusal.
+        estimate: The pre-call estimate that would have crossed the ceiling;
+            None when the refusal is a hard count (EXTERNAL tools).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        scope: str,
+        limit: float,
+        observed: float,
+        estimate: Optional[float] = None,
+    ) -> None:
+        super().__init__(message)
+        self.scope = scope
+        self.limit = limit
+        self.observed = observed
+        self.estimate = estimate
 
 
 class ValidatorRejectedError(FairlibError):

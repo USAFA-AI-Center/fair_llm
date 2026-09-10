@@ -7,6 +7,7 @@ from typing import List, Optional, Sequence, Tuple
 from pydantic import BaseModel, ValidationError
 
 from fairlib.core.errors import (
+    BudgetExceededError,
     CapabilityDeniedError,
     ConfigurationError,
     EgressPolicyDeniedError,
@@ -252,6 +253,18 @@ class ToolExecutor(AbstractToolExecutor):
                         retryable=False,
                     ) from exc
 
+        # Per-run EXTERNAL side-effect budget (issue 53 / PR 109 follow-up).
+        side_effect = getattr(tool, "side_effect", SideEffect.MUTATING)
+        if side_effect is SideEffect.EXTERNAL and self.security_manager is not None:
+            check_budget = getattr(
+                self.security_manager, "check_external_tool_budget", None
+            )
+            if callable(check_budget):
+                check_budget(tool_name=tool_name)
+            record = getattr(self.security_manager, "record_external_tool_call", None)
+            if callable(record):
+                record()
+
         # The security scanner inspects strings, so scan the normalized model's
         # serialized form, which carries every field's text.
         if self.security_manager:
@@ -469,6 +482,8 @@ class ToolExecutor(AbstractToolExecutor):
                 side_effect=side_effect,
                 call_id=action.call_id,
             )
+        except BudgetExceededError:
+            raise
         except ToolInvocationError as exc:
             return ToolCallResult(
                 tool_name=action.tool_name,

@@ -224,6 +224,13 @@ limits:
     render_wait_seconds: 0       # wait for the plot serialization point; 0 = as long as it takes
   events:
     subscriber_warn_threshold: 0 # subscribers on one event type before a warning
+  budget:
+    session_usd_ceiling: 0       # USD a session may spend; 0 = unlimited
+    day_usd_ceiling: 0           # USD a UTC day may spend; 0 = unlimited
+    usd_per_prompt_token: 0      # USD per prompt token for estimate and settle
+    usd_per_completion_token: 0  # USD per completion token for estimate and settle
+    estimated_completion_tokens: 0  # completion tokens assumed in the pre-call estimate
+    max_external_calls: 0        # EXTERNAL tool calls per run; 0 = unlimited
 
 # --- Logging ---
 # When safe_logs is true every fairlib log record, including any exception

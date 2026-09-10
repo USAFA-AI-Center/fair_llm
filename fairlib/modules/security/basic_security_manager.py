@@ -9,11 +9,14 @@ from typing import Any, List, Optional, Pattern, Sequence, Tuple
 
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
+    BudgetExceededError,
     CapabilityDeniedError,
     ConfigurationError,
     EgressPolicyDeniedError,
     GrantKind,
 )
+from fairlib.core.events import BudgetExceededEvent
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
@@ -74,6 +77,8 @@ class BasicSecurityManager(AbstractSecurityManager):
         *,
         allowed_egress: Optional[Sequence[Tuple[str, int]]] = None,
         capability_bag: Optional[CapabilityBag] = None,
+        external_call_ceiling: int = 0,
+        events: Optional[AbstractEventBus] = None,
     ) -> None:
         """
         Args:
@@ -84,10 +89,18 @@ class BasicSecurityManager(AbstractSecurityManager):
             capability_bag: Optional default-deny grant bag. None means
                 capability checks are not enforced (back-compat). An empty
                 bag denies every tool, path, host, and model.
+            external_call_ceiling: Per-run ceiling on SideEffect.EXTERNAL
+                dispatches; 0 means unlimited.
+            events: Optional bus for BudgetExceededEvent on first EXTERNAL
+                ceiling cross.
         """
         self.validation_patterns = patterns or DEFAULT_PROMPT_INJECTION_PATTERNS
         self._allowed_egress = _normalize_allowed_egress(allowed_egress)
         self._capability_bag = capability_bag
+        self._external_call_ceiling = max(0, int(external_call_ceiling))
+        self._external_call_count = 0
+        self._external_crossed = False
+        self._events = events
         logger.info("BasicSecurityManager initialized.")
 
     @classmethod
@@ -97,7 +110,56 @@ class BasicSecurityManager(AbstractSecurityManager):
         allowed = (
             getattr(security, "allowed_egress", None) if security is not None else None
         )
-        return cls(allowed_egress=allowed)
+        budget = getattr(getattr(settings, "limits", None), "budget", None)
+        ceiling = int(getattr(budget, "max_external_calls", 0) or 0) if budget else 0
+        return cls(allowed_egress=allowed, external_call_ceiling=ceiling)
+
+    def set_external_tool_ceiling(self, ceiling: int) -> None:
+        """Set the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
+        self._external_call_ceiling = max(0, int(ceiling))
+        self._external_crossed = False
+
+    def bind_event_bus(self, events: Optional[AbstractEventBus]) -> None:
+        """Attach a bus for BudgetExceededEvent on EXTERNAL ceiling crosses."""
+        self._events = events
+
+    def get_external_tool_count(self) -> int:
+        """Return EXTERNAL tool calls recorded this run."""
+        return self._external_call_count
+
+    def check_external_tool_budget(self, *, tool_name: str = "") -> None:
+        """Refuse when the EXTERNAL call count has reached a finite ceiling."""
+        ceiling = self._external_call_ceiling
+        if ceiling <= 0:
+            return
+        if self._external_call_count < ceiling:
+            return
+        if not self._external_crossed:
+            self._external_crossed = True
+            if self._events is not None:
+                self._events.emit(
+                    BudgetExceededEvent(
+                        scope="external_tool",
+                        limit=float(ceiling),
+                        observed=float(self._external_call_count),
+                        estimate=None,
+                    )
+                )
+        label = f" for tool '{tool_name}'" if tool_name else ""
+        raise BudgetExceededError(
+            (
+                f"EXTERNAL tool-call budget exceeded{label}: "
+                f"{self._external_call_count} calls, ceiling {ceiling}."
+            ),
+            scope="external_tool",
+            limit=float(ceiling),
+            observed=float(self._external_call_count),
+            estimate=None,
+        )
+
+    def record_external_tool_call(self) -> None:
+        """Count one EXTERNAL side-effect dispatch toward the per-run ceiling."""
+        self._external_call_count += 1
 
     def get_capability_bag(self) -> Optional[CapabilityBag]:
         """Return the attached capability bag, or None when grants are not enforced."""

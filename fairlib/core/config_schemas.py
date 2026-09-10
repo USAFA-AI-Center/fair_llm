@@ -464,6 +464,28 @@ class EventLimits(BaseModel):
     """Subscriber count on one event type that triggers a warning."""
 
 
+class BudgetLimits(BaseModel):
+    """Spend and EXTERNAL tool-call ceilings. 0 = unlimited on each field."""
+
+    session_usd_ceiling: float = Field(default=0.0, ge=0)
+    """USD a single session may spend before BudgetExceededError."""
+
+    day_usd_ceiling: float = Field(default=0.0, ge=0)
+    """USD a UTC calendar day may spend before BudgetExceededError."""
+
+    usd_per_prompt_token: float = Field(default=0.0, ge=0)
+    """USD charged per prompt token for estimates and settlement."""
+
+    usd_per_completion_token: float = Field(default=0.0, ge=0)
+    """USD charged per completion token for estimates and settlement."""
+
+    estimated_completion_tokens: int = Field(default=0, ge=0)
+    """Completion tokens assumed in the pre-call cost estimate."""
+
+    max_external_calls: int = Field(default=0, ge=0)
+    """Per-run EXTERNAL side-effect tool calls; 0 means unlimited."""
+
+
 class LimitsSettings(BaseModel):
     """Every cap in fairlib, grouped by the component that reads it.
 
@@ -484,6 +506,7 @@ class LimitsSettings(BaseModel):
     shell: ShellLimits = Field(default_factory=ShellLimits)
     graphing: GraphingLimits = Field(default_factory=GraphingLimits)
     events: EventLimits = Field(default_factory=EventLimits)
+    budget: BudgetLimits = Field(default_factory=BudgetLimits)
 
 
 class LoggingSettings(BaseModel):
