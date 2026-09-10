@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from enum import Enum
+from types import MappingProxyType
 from typing import Any, Mapping
 
 from fairlib.core.json_utils import plain_data
+from fairlib.core.limits import exact_isinstance
 
 MetadataFilter = Mapping[str, Any]
 
@@ -19,10 +22,11 @@ def metadata_matches(
     - list/tuple/set/frozenset: metadata value must be a member
     - callable: called with the actual metadata value and must return truthy
 
-    Equality and membership compare values as plain data, so an enum member
-    on either side compares as its value: a filter written with a member
-    matches metadata stored as the member or as its value (the form a
-    persisted store holds), and the reverse.
+    Equality and membership see an enum member as its value, at any depth
+    inside a dict, list or tuple, so a filter written with a member matches
+    metadata stored as the member or as its value (the form a persisted
+    store holds), and the reverse. Every other value, a dataclass included,
+    compares with its own equality.
     """
 
     if not filters:
@@ -42,8 +46,16 @@ def metadata_matches(
     return True
 
 
+# Only an enum member, or a container that may hold one, is converted; any
+# other value keeps its own equality and skips the walk.
+_CONVERTED = (Enum, dict, MappingProxyType, list, tuple)
+_SCALARS = frozenset({str, int, float, bool, type(None)})
+
+
 def _plain(value: Any) -> Any:
-    return plain_data(value, copy_leaves=False)
+    if type(value) in _SCALARS or not exact_isinstance(value, _CONVERTED):
+        return value
+    return plain_data(value, copy_leaves=False, expand_dataclasses=False)
 
 
 __all__ = ["MetadataFilter", "metadata_matches"]

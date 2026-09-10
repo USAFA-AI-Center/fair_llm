@@ -53,7 +53,9 @@ def sanitize_json_string(text: str) -> str:
     return "".join(result)
 
 
-def plain_data(value: Any, *, copy_leaves: bool = True) -> Any:
+def plain_data(
+    value: Any, *, copy_leaves: bool = True, expand_dataclasses: bool = True
+) -> Any:
     """Return value as plain data for a JSON writer.
 
     It follows the dataclasses.asdict walk: a dataclass instance becomes a
@@ -64,7 +66,9 @@ def plain_data(value: Any, *, copy_leaves: bool = True) -> Any:
     becomes a dict, and an enum member becomes its value, keys included.
     Anything else - any other mapping included - is deep-copied whole, or
     passed through when copy_leaves is False, so its own methods are never
-    walked. A container that holds itself is returned as it is rather than
+    walked. With expand_dataclasses False a dataclass instance is kept as it
+    is, as a leaf, so a caller comparing values keeps the dataclass's own
+    equality. A container that holds itself is returned as it is rather than
     walked forever.
 
     Raises:
@@ -73,17 +77,21 @@ def plain_data(value: Any, *, copy_leaves: bool = True) -> Any:
             cannot be deep-copied, or nesting too deep to walk.
     """
     try:
-        return _plain(value, copy_leaves, set())
+        return _plain(value, copy_leaves, expand_dataclasses, set())
     except Exception as exc:
         raise ConfigurationError(
             f"A value could not be converted to plain data: {exception_text(exc)}"
         ) from exc
 
 
-def _plain(value: Any, copy_leaves: bool, active: Set[int]) -> Any:
+def _plain(
+    value: Any, copy_leaves: bool, expand_dataclasses: bool, active: Set[int]
+) -> Any:
     if exact_isinstance(value, Enum):
         return value.value
-    is_instance = is_dataclass(value) and not exact_isinstance(value, type)
+    is_instance = (
+        expand_dataclasses and is_dataclass(value) and not exact_isinstance(value, type)
+    )
     if not (
         is_instance or exact_isinstance(value, (dict, MappingProxyType, list, tuple))
     ):
@@ -95,12 +103,17 @@ def _plain(value: Any, copy_leaves: bool, active: Set[int]) -> Any:
     try:
         if is_instance:
             return {
-                item.name: _plain(getattr(value, item.name), copy_leaves, active)
+                item.name: _plain(
+                    getattr(value, item.name), copy_leaves, expand_dataclasses, active
+                )
                 for item in fields(value)
             }
         if exact_isinstance(value, (dict, MappingProxyType)):
             pairs = [
-                (_plain(key, copy_leaves, active), _plain(item, copy_leaves, active))
+                (
+                    _plain(key, copy_leaves, expand_dataclasses, active),
+                    _plain(item, copy_leaves, expand_dataclasses, active),
+                )
                 for key, item in value.items()
             ]
             if exact_isinstance(value, MappingProxyType):
@@ -111,7 +124,9 @@ def _plain(value: Any, copy_leaves: bool, active: Set[int]) -> Any:
                     result[key] = item
                 return result
             return type(value)(pairs)
-        items = [_plain(item, copy_leaves, active) for item in value]
+        items = [
+            _plain(item, copy_leaves, expand_dataclasses, active) for item in value
+        ]
         if exact_isinstance(value, tuple) and hasattr(type(value), "_fields"):
             return type(value)(*items)
         return type(value)(items)

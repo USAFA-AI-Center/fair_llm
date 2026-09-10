@@ -429,3 +429,23 @@ def test_a_message_that_cannot_be_copied_is_refused_typed_at_save(tmp_path):
         message.to_dict()
     with pytest.raises(ConfigurationError):
         JsonSessionStore(tmp_path).save("s1", [message])
+
+
+def test_plain_data_can_keep_a_dataclass_as_a_leaf():
+    from dataclasses import dataclass
+
+    from fairlib.core.events import SummarizationReason
+    from fairlib.core.json_utils import plain_data
+
+    @dataclass
+    class Point:
+        x: int
+
+    point = Point(1)
+    kept = plain_data(
+        {"p": point, "r": SummarizationReason.CAPABILITY_DENIED},
+        copy_leaves=False,
+        expand_dataclasses=False,
+    )
+    assert kept == {"p": point, "r": "capability_denied"}
+    assert kept["p"] is point

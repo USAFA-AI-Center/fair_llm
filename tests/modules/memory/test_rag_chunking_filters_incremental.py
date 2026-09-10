@@ -170,3 +170,26 @@ def test_metadata_matches_compares_an_enum_member_as_its_value():
     assert metadata_matches({"effect": "read_only"}, {"effect": [member]})
     assert metadata_matches({"effect": member}, {"effect": {"read_only"}})
     assert not metadata_matches({"effect": "mutating"}, {"effect": member})
+
+
+def test_metadata_matches_keeps_each_other_value_on_its_own_equality():
+    from dataclasses import dataclass
+
+    from fairlib.core.interfaces.tools import SideEffect
+    from fairlib.modules.memory.filters import metadata_matches
+
+    @dataclass
+    class First:
+        x: int
+
+    @dataclass
+    class Second:
+        x: int
+
+    assert not metadata_matches({"k": First(1)}, {"k": Second(1)})
+    assert not metadata_matches({"k": First(1)}, {"k": [Second(1)]})
+    assert not metadata_matches({"k": {"d": First(1)}}, {"k": {"d": Second(1)}})
+    assert metadata_matches({"k": First(1)}, {"k": First(1)})
+    assert metadata_matches(
+        {"k": {"effect": "read_only"}}, {"k": {"effect": SideEffect.READ_ONLY}}
+    )
