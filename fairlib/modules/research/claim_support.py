@@ -14,6 +14,14 @@ NEGATION_RE = re.compile(
     r"without|false|incorrect|refute[sd]?)\b",
     re.IGNORECASE,
 )
+# Bare "no" is often emphatic ("ensures that no X is left behind"), not a
+# denial of an affirmative claim. Stronger cues stay hard contradictions.
+_HARD_NEGATION_RE = re.compile(
+    r"\b(not|never|cannot|can't|doesn't|don't|isn't|wasn't|weren't|"
+    r"hasn't|haven't|hadn't|won't|wouldn't|shouldn't|couldn't|aren't|"
+    r"without|false|incorrect|refute[sd]?)\b",
+    re.IGNORECASE,
+)
 # Residual synthesis markers; strip before assess/render so they cannot leak.
 _CITATION_MARKER_RE = re.compile(r"\[S-?\d+\]", re.IGNORECASE)
 
@@ -103,10 +111,12 @@ class LexicalClaimAssessor(AbstractClaimAssessor):
             ev_neg = _negation_on_overlap_window(claim_terms, text_lower)
             if claim_neg != ev_neg and _content_terms_overlap(claim_terms, text_lower):
                 # Claim denies while evidence affirms: hard contradiction.
-                # Claim affirms while evidence has a negation token: lexical
-                # scope is unreliable ("ensures that no X is left behind"), so
-                # treat as ambiguous rather than decisive CONTRADICTED.
+                # Affirmative claim vs evidence with only bare "no" is ambiguous
+                # (marketing "ensures that no X is left behind"). Stronger
+                # evidence negation (not/never/doesn't/...) stays hard.
                 if claim_neg and not ev_neg:
+                    contradicted.append(chunk_id)
+                elif _hard_negation_on_overlap_window(claim_terms, text_lower):
                     contradicted.append(chunk_id)
                 else:
                     ambiguous.append(chunk_id)
@@ -317,6 +327,17 @@ def _content_terms_overlap(claim_terms: list[str], text_lower: str) -> bool:
 
 def _negation_on_overlap_window(claim_terms: list[str], text_lower: str) -> bool:
     """True when a sentence/window with >=2 claim content terms also negates."""
+    return _negation_on_overlap_window_with(claim_terms, text_lower, NEGATION_RE)
+
+
+def _hard_negation_on_overlap_window(claim_terms: list[str], text_lower: str) -> bool:
+    """Like _negation_on_overlap_window but ignores bare 'no'."""
+    return _negation_on_overlap_window_with(claim_terms, text_lower, _HARD_NEGATION_RE)
+
+
+def _negation_on_overlap_window_with(
+    claim_terms: list[str], text_lower: str, pattern: re.Pattern[str]
+) -> bool:
     content = [t for t in claim_terms if t not in {"that", "this", "with", "from"}]
     for window in re.split(r"[.!?;:\n]+", text_lower):
         window = window.strip()
@@ -324,6 +345,6 @@ def _negation_on_overlap_window(claim_terms: list[str], text_lower: str) -> bool
             continue
         if sum(1 for t in content if term_in_text(t, window)) < 2:
             continue
-        if NEGATION_RE.search(window):
+        if pattern.search(window):
             return True
     return False

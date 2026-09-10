@@ -8,6 +8,7 @@ from fairlib.modules.memory.sparse_encoder import tokenize
 from fairlib.modules.research.claim_support import (
     NEGATION_RE,
     _content_terms_overlap,
+    _hard_negation_on_overlap_window,
     _negation_on_overlap_window,
     term_in_text,
 )
@@ -127,7 +128,13 @@ class ResearchGapAnalyzer:
         q_neg = bool(NEGATION_RE.search(question.lower()))
         e_neg = _negation_on_overlap_window(terms, text)
         if q_neg != e_neg and overlap >= 2 and _content_terms_overlap(terms, text):
-            return "contradict"
+            # Align with LexicalClaimAssessor: bare "no" vs affirmative query
+            # is not a hard contradiction (false marketing negations).
+            if q_neg and not e_neg:
+                return "contradict"
+            if _hard_negation_on_overlap_window(terms, text):
+                return "contradict"
+            return "partial"
         # no RELEVANT+overlap>=1 shortcut (interrogatives falsely support).
         if overlap >= max(2, len(terms) // 3):
             return "support"

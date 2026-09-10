@@ -251,6 +251,22 @@ def test_lexical_assessor_emphatic_no_does_not_override_corroboration():
     assert alone.support_status == ClaimSupportStatus.PARTIALLY_SUPPORTED
 
 
+def test_lexical_assessor_does_not_improve_still_contradicts():
+    """Strong evidence negation against an affirmative claim stays CONTRADICTED."""
+    assessor = LexicalClaimAssessor()
+    result = assessor.assess(
+        "Hybrid retrieval improves hallucination resistance",
+        {
+            "e1": (
+                "Hybrid retrieval does not improve hallucination resistance "
+                "in controlled studies."
+            )
+        },
+        evidence_urls={"e1": "https://a.example/1"},
+    )
+    assert result.support_status == ClaimSupportStatus.CONTRADICTED
+
+
 def test_strip_citation_markers_drops_wrapping_punctuation():
     from fairlib.modules.research.claim_support import strip_citation_markers
 
