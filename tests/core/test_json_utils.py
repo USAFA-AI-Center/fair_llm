@@ -270,3 +270,54 @@ class TestSafeJsonLoadsDeepNesting:
         with pytest.raises(PlannerParseError) as excinfo:
             safe_json_loads(deep)
         assert excinfo.value.raw_output is not None
+
+
+def test_plain_data_writes_enum_members_as_values_keys_included():
+    from fairlib.core.events import SummarizationReason
+    from fairlib.core.json_utils import plain_data
+
+    value = {
+        SummarizationReason.CAPABILITY_DENIED: [SummarizationReason.PLUGIN_DEGRADED]
+    }
+    assert plain_data(value) == {"capability_denied": ["plugin_degraded"]}
+    assert json.dumps(plain_data(value)) == '{"capability_denied": ["plugin_degraded"]}'
+
+
+def test_plain_data_expands_dataclasses_and_read_only_mappings():
+    from dataclasses import dataclass
+    from types import MappingProxyType
+
+    from fairlib.core.json_utils import plain_data
+
+    @dataclass
+    class Inner:
+        x: int
+        y: str
+
+    value = MappingProxyType({"inner": Inner(1, "a"), "pair": (1, 2)})
+    assert plain_data(value) == {"inner": {"x": 1, "y": "a"}, "pair": (1, 2)}
+    assert type(plain_data(value)) is dict
+
+
+def test_plain_data_keeps_named_tuples_and_copies_leaves():
+    from collections import namedtuple
+
+    from fairlib.core.json_utils import plain_data
+
+    Point = namedtuple("Point", "x y")
+    assert plain_data(Point(1, 2)) == Point(1, 2)
+    assert type(plain_data(Point(1, 2))) is Point
+
+    leaf = bytearray(b"ab")
+    copied = plain_data({"k": leaf})
+    assert copied["k"] == leaf and copied["k"] is not leaf
+    assert plain_data({"k": leaf}, copy_leaves=False)["k"] is leaf
+
+
+def test_plain_data_stops_at_a_container_that_holds_itself():
+    from fairlib.core.json_utils import plain_data
+
+    cycle = []
+    cycle.append(cycle)
+    result = plain_data(cycle)
+    assert result[0] is cycle

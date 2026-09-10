@@ -15,8 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from enum import Enum
-from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
@@ -50,13 +49,6 @@ DIGEST_UNAVAILABLE = "unavailable"
 """The request_digest of a request that cannot be serialized."""
 
 
-def _digest_json_default(value: Any) -> Any:
-    """JSON fallback for digested metadata: an enum member as its value, else repr."""
-    if isinstance(value, Enum):
-        return value.value
-    return repr(value)
-
-
 def request_digest(messages: Sequence[Message]) -> str:
     """Return a stable hex digest of the request messages, never their text.
 
@@ -72,7 +64,7 @@ def request_digest(messages: Sequence[Message]) -> str:
             [message.to_dict() for message in messages],
             sort_keys=True,
             ensure_ascii=True,
-            default=_digest_json_default,
+            default=repr,
         )
         return hashlib.blake2b(
             exact_str(payload).encode("utf-8"), digest_size=_DIGEST_BYTES

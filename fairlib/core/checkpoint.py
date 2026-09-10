@@ -8,7 +8,7 @@ needs message copies lives in the session store.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Self
@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
+from fairlib.core.json_utils import plain_data
 
 CHECKPOINT_VERSION = 1
 
@@ -35,9 +36,9 @@ class AgentCheckpoint(AbstractCheckpoint):
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-serializable representation."""
+        """Return a JSON-serializable representation; an enum member is written as its value."""
 
-        return asdict(self)
+        return plain_data(self)
 
     def save(self, path: str | Path) -> Path:
         """Write this checkpoint as stable JSON and return the path."""

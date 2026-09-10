@@ -11,6 +11,7 @@ import numpy as np
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
+from fairlib.core.json_utils import plain_data
 from fairlib.core.types import Document
 from fairlib.modules.memory.filters import metadata_matches
 
@@ -192,7 +193,8 @@ class FaissVectorStore(AbstractVectorStore):
         faiss.write_index(self.index, self._index_path)
 
         texts = [d.page_content for d in self._documents]
-        metas = [d.metadata for d in self._documents]
+        # An enum member in caller metadata is written as its value.
+        metas = [plain_data(d.metadata, copy_leaves=False) for d in self._documents]
         payload = {
             "version": 1,
             "page_contents": texts,

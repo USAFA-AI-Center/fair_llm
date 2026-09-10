@@ -5,13 +5,13 @@ objects the planner and agent loop exchange before a Message is committed.
 """
 
 import base64
-import copy
 from dataclasses import dataclass, field, fields
 from enum import Enum
 from types import MappingProxyType
 from typing import Any, Dict, Literal, Mapping, Optional, Tuple
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
+from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
     exact_bytes,
     exact_isinstance,
@@ -93,6 +93,20 @@ def _image_bytes(entry: Any) -> bytes:
         f"Message.from_dict: an images entry is {type(entry).__name__}; "
         "expected base64 text or bytes."
     )
+
+
+def _materialized(factory: Any, value: Any, field_name: str) -> Any:
+    """Copy a caller container with factory, refusing any failure on the typed channel.
+
+    The copy runs the container's own iteration methods, so a subclass
+    that overrides them cannot raise past the Message boundary raw.
+    """
+    try:
+        return factory(value)
+    except Exception as exc:
+        raise ConfigurationError(
+            f"Message {field_name} could not be read: {exception_text(exc)}"
+        ) from exc
 
 
 class DoneReason(Enum):
@@ -258,16 +272,24 @@ class Message:
             raise ConfigurationError(
                 f"Message metadata is {type_name(metadata)}; expected a mapping."
             )
-        object.__setattr__(self, "metadata", MappingProxyType(dict(metadata)))
+        object.__setattr__(
+            self,
+            "metadata",
+            MappingProxyType(_materialized(dict, metadata, "metadata")),
+        )
         if self.tool_calls is not None:
             if not exact_isinstance(self.tool_calls, (list, tuple)):
                 raise ConfigurationError(
                     f"Message tool_calls is {type_name(self.tool_calls)}; "
                     "expected a list."
                 )
-            object.__setattr__(self, "tool_calls", tuple(self.tool_calls))
-        if exact_isinstance(self.images, list):
-            object.__setattr__(self, "images", tuple(self.images))
+            object.__setattr__(
+                self, "tool_calls", _materialized(tuple, self.tool_calls, "tool_calls")
+            )
+        if exact_isinstance(self.images, (list, tuple)):
+            object.__setattr__(
+                self, "images", _materialized(tuple, self.images, "images")
+            )
 
     def __reduce__(self) -> Tuple[Any, ...]:
         # A read-only mapping cannot be pickled or deep-copied, so a message
@@ -285,27 +307,22 @@ class Message:
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to a plain dict; also the stable JSON shape for session storage.
 
-        metadata and tool_calls come out as a deep-copied dict and list.
-        Image bytes are encoded to base64 ASCII strings so the dict stays
-        JSON-serializable; from_dict decodes them back to bytes.
+        Every field goes through plain_data, the dataclasses.asdict expansion
+        that also reads the read-only metadata and writes an enum member as
+        its value; tool_calls comes out as a list. Image bytes are encoded to
+        base64 ASCII strings so the dict stays JSON-serializable; from_dict
+        decodes them back to bytes.
         """
-        return {
-            "role": self.role,
-            "content": self.content,
-            "tool_calls": (
-                copy.deepcopy(list(self.tool_calls))
-                if self.tool_calls is not None
-                else None
-            ),
-            "name": self.name,
-            "tool_call_id": self.tool_call_id,
-            "images": [
-                base64.b64encode(image).decode("ascii") for image in self.images
-            ],
-            "metadata": copy.deepcopy(dict(self.metadata)),
-            "importance": self.importance,
-            "usage": self.usage.to_dict() if self.usage is not None else None,
+        data = {
+            item.name: plain_data(getattr(self, item.name)) for item in fields(self)
         }
+        if self.tool_calls is not None:
+            data["tool_calls"] = list(data["tool_calls"])
+        data["images"] = [
+            base64.b64encode(image).decode("ascii") for image in self.images
+        ]
+        data["usage"] = self.usage.to_dict() if self.usage is not None else None
+        return data
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Message":

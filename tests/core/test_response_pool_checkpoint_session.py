@@ -96,3 +96,31 @@ def test_json_session_store_search_and_interrupt_recovery(tmp_path):
     assert recovered[0].session_id == "math-session"
     assert recovered[0].status == SessionStatus.INTERRUPTED
     assert store.load("math-session").status == SessionStatus.INTERRUPTED
+
+
+def test_an_enum_in_session_and_message_metadata_saves_as_its_value(tmp_path):
+    from fairlib.core.events import SummarizationReason
+    from fairlib.core.message import DoneReason
+
+    store = JsonSessionStore(tmp_path)
+    store.save(
+        "s1",
+        [Message(role="assistant", content="hi", metadata={"why": DoneReason.LENGTH})],
+        metadata={"last": SummarizationReason.TOKEN_BUDGET_EXCEEDED},
+    )
+    record = store.load("s1")
+    assert record.metadata == {"last": "token_budget_exceeded"}
+    assert record.messages[0].metadata == {"why": "length"}
+    assert [r.session_id for r in store.search("token_budget")] == ["s1"]
+
+
+def test_an_enum_in_checkpoint_metadata_saves_as_its_value(tmp_path):
+    import json
+
+    from fairlib.core.events import SummarizationReason
+
+    path = AgentCheckpoint(
+        history_length=2,
+        metadata={"reason": SummarizationReason.CAPABILITY_DENIED},
+    ).save(tmp_path / "checkpoint.json")
+    assert json.loads(path.read_text())["metadata"] == {"reason": "capability_denied"}

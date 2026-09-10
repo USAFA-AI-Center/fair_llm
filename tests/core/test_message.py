@@ -655,3 +655,74 @@ class TestMessageImmutability:
             assert clone == msg
             with pytest.raises(TypeError):
                 clone.metadata["k"] = 2
+
+
+class TestMessageContainerRefusals:
+    """A caller container whose own methods fail is refused on the typed channel."""
+
+    def test_a_mapping_whose_iteration_fails_is_refused(self):
+        from collections.abc import Mapping
+
+        from fairlib.core.errors import ConfigurationError
+
+        class _BrokenMapping(Mapping):
+            def __iter__(self):
+                raise RuntimeError("broken iteration")
+
+            def __len__(self):
+                return 1
+
+            def __getitem__(self, key):
+                raise RuntimeError("broken item")
+
+        with pytest.raises(ConfigurationError, match="metadata could not be read"):
+            Message(role="user", content="hi", metadata=_BrokenMapping())
+
+    @pytest.mark.parametrize("field_name", ["tool_calls", "images"])
+    def test_a_list_whose_iteration_fails_is_refused(self, field_name):
+        from fairlib.core.errors import ConfigurationError
+
+        class _BrokenList(list):
+            def __iter__(self):
+                raise RuntimeError("broken iteration")
+
+        with pytest.raises(ConfigurationError, match=f"{field_name} could not be read"):
+            Message(role="assistant", content="", **{field_name: _BrokenList([b"x"])})
+
+
+class TestMessageToDictExpansion:
+    """to_dict expands nested dataclasses and enum members like asdict did."""
+
+    def test_a_dataclass_nested_in_metadata_or_tool_calls_expands(self):
+        import json
+        from dataclasses import dataclass
+
+        @dataclass
+        class Citation:
+            span: str
+            verified: bool
+
+        msg = Message(
+            role="assistant",
+            content="Paris",
+            metadata={"citation": Citation("Paris", True)},
+            tool_calls=[Citation("call", False)],
+        )
+        data = msg.to_dict()
+        assert data["metadata"] == {"citation": {"span": "Paris", "verified": True}}
+        assert data["tool_calls"] == [{"span": "call", "verified": False}]
+        json.dumps(data)
+
+    def test_an_enum_in_metadata_is_written_as_its_value(self):
+        import json
+
+        from fairlib.core.message import DoneReason
+
+        msg = Message(
+            role="assistant", content="x", metadata={"why": DoneReason.LENGTH}
+        )
+        data = msg.to_dict()
+        assert data["metadata"] == {"why": "length"}
+        assert Message.from_dict(json.loads(json.dumps(data))).metadata == {
+            "why": "length"
+        }

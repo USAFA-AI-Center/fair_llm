@@ -19,11 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `dataclasses.replace(message, content=...)`, and pass metadata at
   construction or through `replace(message, metadata={**message.metadata,
   key: value})`; compare `tool_calls` against a tuple. `Message.to_dict()`
-  returns the same plain dict and list as before, so stored sessions and
-  request digests are unchanged, and a message still pickles and
-  deep-copies. A `Message` given metadata that is not a mapping, or
-  `tool_calls` that are not a list or tuple, is refused with a
-  `ConfigurationError`.
+  returns the same plain dict and list as before (a dataclass nested in
+  metadata or a tool call still expands to a dict of its fields), so
+  stored sessions and request digests are unchanged, and a message still
+  pickles and deep-copies. A `Message` given metadata that is not a
+  mapping, or `tool_calls` that are not a list or tuple, or a container
+  whose own methods fail while it is copied, is refused with a
+  `ConfigurationError`, and so is an `AgentCapability` sequence field that
+  is not a list or tuple.
 
 - Breaking: fairlib's enums are plain `Enum` classes (`SideEffect`,
   `SessionStatus`, `DoneReason`, `GuardType`, `SummarizationReason`,
@@ -34,8 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ToolInvocationError.Kind`). A member no longer equals its string value.
   Migration: compare against the member (`event.reason is
   SummarizationReason.CAPABILITY_DENIED`), and read `.value` for the
-  string. The run trace, the hook audit text, and request digests write
-  a member as its value.
+  string. An enum member is written as its value wherever fairlib writes
+  JSON: a message's, a session's, a checkpoint's or a run trace's
+  metadata, a FAISS vector store's document metadata, the run trace's
+  event payloads (keys included), the hook audit text, and request
+  digests. `plain_data` in `fairlib.core.json_utils` is that one
+  conversion: the `dataclasses.asdict` expansion extended to read-only
+  mappings and enum members.
 
 ## [0.6.3] - 2026-09-10
 

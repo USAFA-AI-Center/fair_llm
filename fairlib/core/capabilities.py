@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Tuple
 
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import exact_isinstance, exception_text, type_name
 from fairlib.core.prompts.items import WorkerInstruction
 
 _SEQUENCE_FIELDS = (
@@ -35,9 +37,23 @@ class AgentCapability:
 
     def __post_init__(self) -> None:
         # Coerce to tuples so a list argument cannot be mutated after
-        # construction, the way ToolCallBatch stores its actions.
+        # construction, the way ToolCallBatch stores its actions. Only a list
+        # or tuple is accepted, so a string is never split into characters,
+        # and a failure in the caller's own iteration is refused typed.
         for name in _SEQUENCE_FIELDS:
-            object.__setattr__(self, name, tuple(getattr(self, name)))
+            value = getattr(self, name)
+            if not exact_isinstance(value, (list, tuple)):
+                raise ConfigurationError(
+                    f"AgentCapability {name} is {type_name(value)}; "
+                    "expected a list of strings."
+                )
+            try:
+                items = tuple(value)
+            except Exception as exc:
+                raise ConfigurationError(
+                    f"AgentCapability {name} could not be read: {exception_text(exc)}"
+                ) from exc
+            object.__setattr__(self, name, items)
 
     def to_worker_instruction(self) -> WorkerInstruction:
         """Convert to a WorkerInstruction for use in prompts."""

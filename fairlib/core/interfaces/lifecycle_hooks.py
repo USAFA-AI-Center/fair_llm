@@ -18,7 +18,6 @@ from __future__ import annotations
 import abc
 import json
 from dataclasses import dataclass
-from enum import Enum
 from operator import attrgetter
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
@@ -28,15 +27,9 @@ from fairlib.core.events import (
     LifecycleHookEvent,
     LifecycleHookPoint,
 )
+from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import bounded, exception_text, exception_type_name
 from fairlib.core.message import Message
-
-
-def _audit_json_default(value: Any) -> Any:
-    """JSON fallback for audit values: an enum member as its value, else str."""
-    if isinstance(value, Enum):
-        return value.value
-    return str(value)
 
 
 def serialize_hook_audit_value(value: Any, *, max_len: int = 0) -> str:
@@ -44,7 +37,7 @@ def serialize_hook_audit_value(value: Any, *, max_len: int = 0) -> str:
     if isinstance(value, str):
         return bounded(value, max_len)
     try:
-        serialized = json.dumps(value, default=_audit_json_default)
+        serialized = json.dumps(plain_data(value, copy_leaves=False), default=str)
     except Exception:
         try:
             serialized = repr(value)

@@ -1,15 +1,22 @@
-"""JSON parsing with recovery from the invalid backslash escapes LLM output often contains.
+"""JSON helpers: parsing that recovers from invalid backslash escapes, and plain_data.
 
 LaTeX such as \\(x\\) or \\log_2 is not a valid JSON escape, so json.loads
 rejects it. The sanitizer doubles those backslashes before a retry so the
-structure is recovered without losing content.
+structure is recovered without losing content. plain_data is the one
+conversion fairlib's JSON writers use to turn dataclasses, mappings and
+enum members into plain data.
 """
 
+import copy
 import json
 import re
-from typing import Any
+from collections.abc import Mapping
+from dataclasses import fields, is_dataclass
+from enum import Enum
+from typing import Any, Set
 
 from fairlib.core.errors import PlannerParseError
+from fairlib.core.limits import exact_isinstance
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
@@ -44,6 +51,52 @@ def sanitize_json_string(text: str) -> str:
             i += 1
 
     return "".join(result)
+
+
+def plain_data(value: Any, *, copy_leaves: bool = True) -> Any:
+    """Return value as plain data for a JSON writer.
+
+    This is the dataclasses.asdict expansion extended to every mapping and
+    to enum members: a dataclass instance becomes a dict of its fields, a
+    mapping a dict (keys included), a list a list and a tuple a tuple (a
+    named tuple keeps its type), all walked recursively, and an enum member
+    becomes its value. Anything else is deep-copied, as asdict does, or
+    passed through when copy_leaves is False, so a value JSON cannot write
+    still fails where it did. A container that holds itself is returned
+    as it is rather than walked forever.
+    """
+    return _plain(value, copy_leaves, set())
+
+
+def _plain(value: Any, copy_leaves: bool, active: Set[int]) -> Any:
+    if exact_isinstance(value, Enum):
+        return value.value
+    is_instance = is_dataclass(value) and not exact_isinstance(value, type)
+    if not (is_instance or exact_isinstance(value, (Mapping, list, tuple))):
+        return copy.deepcopy(value) if copy_leaves else value
+    marker = id(value)
+    if marker in active:
+        return value
+    active.add(marker)
+    try:
+        if is_instance:
+            return {
+                item.name: _plain(getattr(value, item.name), copy_leaves, active)
+                for item in fields(value)
+            }
+        if exact_isinstance(value, (Mapping,)):
+            return {
+                _plain(key, copy_leaves, active): _plain(item, copy_leaves, active)
+                for key, item in value.items()
+            }
+        items = [_plain(item, copy_leaves, active) for item in value]
+        if exact_isinstance(value, list):
+            return items
+        if hasattr(type(value), "_fields"):
+            return type(value)(*items)
+        return tuple(items)
+    finally:
+        active.discard(marker)
 
 
 def safe_json_loads(text: str) -> Any:
