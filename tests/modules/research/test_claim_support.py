@@ -279,6 +279,37 @@ def test_strip_citation_markers_drops_wrapping_punctuation():
         strip_citation_markers("see sources ([S1], [S2]) for detail")
         == "see sources for detail"
     )
+    assert strip_citation_markers("see [S1, S2] here") == "see here"
+    assert strip_citation_markers("see [ S1 ] here") == "see here"
+    assert strip_citation_markers("see [S1-S3] here") == "see here"
+
+
+def test_lexical_assessor_ignores_not_only_and_without_idioms():
+    """Supportive idioms must not hard-CONTRADICT an affirmative claim."""
+    assessor = LexicalClaimAssessor()
+    claim = "Climate policy reduces carbon emissions globally"
+    not_only = assessor.assess(
+        claim,
+        {
+            "e1": (
+                "Climate policy not only reduces carbon emissions globally "
+                "but also creates jobs."
+            )
+        },
+        evidence_urls={"e1": "https://a.example/1"},
+    )
+    assert not_only.support_status != ClaimSupportStatus.CONTRADICTED
+    without = assessor.assess(
+        claim,
+        {
+            "e1": (
+                "Climate policy reduces carbon emissions globally without "
+                "mentioning dosage."
+            )
+        },
+        evidence_urls={"e1": "https://a.example/1"},
+    )
+    assert without.support_status != ClaimSupportStatus.CONTRADICTED
 
 
 def test_identifier_query_grades_matching_page():

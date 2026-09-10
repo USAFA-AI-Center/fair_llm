@@ -14,16 +14,22 @@ NEGATION_RE = re.compile(
     r"without|false|incorrect|refute[sd]?)\b",
     re.IGNORECASE,
 )
-# Bare "no" is often emphatic ("ensures that no X is left behind"), not a
-# denial of an affirmative claim. Stronger cues stay hard contradictions.
+# Bare "no" / "without" are often non-denials ("ensures that no X", "without
+# sacrificing Y"). Stronger cues stay hard contradictions. "not only" is
+# masked before matching so the embedded "not" does not fire.
 _HARD_NEGATION_RE = re.compile(
     r"\b(not|never|cannot|can't|doesn't|don't|isn't|wasn't|weren't|"
     r"hasn't|haven't|hadn't|won't|wouldn't|shouldn't|couldn't|aren't|"
-    r"without|false|incorrect|refute[sd]?)\b",
+    r"false|incorrect|refute[sd]?)\b",
     re.IGNORECASE,
 )
+_NON_DENIAL_NEGATION_RE = re.compile(r"\bnot\s+only\b", re.IGNORECASE)
 # Residual synthesis markers; strip before assess/render so they cannot leak.
-_CITATION_MARKER_RE = re.compile(r"\[S-?\d+\]", re.IGNORECASE)
+# Grounding may emit lists/ranges/spaced forms: [S1, S2], [ S1 ], [S1-S3].
+_CITATION_MARKER_RE = re.compile(
+    r"\[\s*S-?\d+(?:\s*[,–-]\s*S-?\d+)*\s*\]",
+    re.IGNORECASE,
+)
 
 
 class ClaimSupportStatus(str, Enum):
@@ -345,6 +351,7 @@ def _negation_on_overlap_window_with(
             continue
         if sum(1 for t in content if term_in_text(t, window)) < 2:
             continue
-        if pattern.search(window):
+        masked = _NON_DENIAL_NEGATION_RE.sub(" ", window)
+        if pattern.search(masked):
             return True
     return False
