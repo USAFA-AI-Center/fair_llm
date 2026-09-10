@@ -7,7 +7,7 @@ import base64
 import contextlib
 import threading
 import time
-from typing import Any, AsyncIterator, Dict, Iterator, List
+from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
 import pytest
 
@@ -19,6 +19,7 @@ from fairlib.conformance import (
     check_chat_model_conformance,
 )
 from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import DoneReason, Message, Usage
 
@@ -47,7 +48,9 @@ class ConformingFakeModel(AbstractChatModel):
         finally:
             self.failing = False
 
-    def _record(self, messages: List[Message]) -> None:
+    def _record(
+        self, messages: List[Message], options: Optional[Dict[str, Any]] = None
+    ) -> None:
         if self.failing:
             raise DegradedResponse.classify(
                 ConnectionError("transport down"), provider="fake"
@@ -66,7 +69,8 @@ class ConformingFakeModel(AbstractChatModel):
                         ),
                     )
                     for m in messages
-                ]
+                ],
+                "generation": dict(options or {}),
             }
         )
 
@@ -86,19 +90,19 @@ class ConformingFakeModel(AbstractChatModel):
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self._enforce_model_capability()
         with self._invocation(messages) as call:
-            self._record(messages)
+            self._record(messages, kwargs)
             return call.completed(self._reply())
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self._enforce_model_capability()
         with self._invocation(messages) as call:
             await asyncio.sleep(0.06)
-            self._record(messages)
+            self._record(messages, kwargs)
             return call.completed(self._reply())
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         self._enforce_model_capability()
-        self._record(messages)
+        self._record(messages, kwargs)
         for piece in (self.reply_text[:3], self.reply_text[3:]):
             yield Message(role="assistant", content=piece)
 
@@ -106,13 +110,17 @@ class ConformingFakeModel(AbstractChatModel):
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
         self._enforce_model_capability()
-        self._record(messages)
+        self._record(messages, kwargs)
         for piece in (self.reply_text[:3], self.reply_text[3:]):
             await asyncio.sleep(0)
             yield Message(role="assistant", content=piece)
 
     def get_model_capabilities(self) -> Dict[str, Any]:
-        return {"function_calling": False, "vision": True}
+        return {
+            "function_calling": False,
+            "vision": True,
+            "generation_options": frozenset(GENERATION_OPTION_NAMES),
+        }
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
@@ -191,7 +199,9 @@ def test_delivery_skips_when_the_sample_has_no_system_turn():
 
 
 class _DropsSystemModel(ConformingFakeModel):
-    def _record(self, messages: List[Message]) -> None:
+    def _record(
+        self, messages: List[Message], options: Optional[Dict[str, Any]] = None
+    ) -> None:
         super()._record([m for m in messages if m.role != "system"])
 
 
@@ -208,7 +218,9 @@ class _StatefulModel(ConformingFakeModel):
         super().__init__()
         self._history: List[Message] = []
 
-    def _record(self, messages: List[Message]) -> None:
+    def _record(
+        self, messages: List[Message], options: Optional[Dict[str, Any]] = None
+    ) -> None:
         self._history.extend(messages)
         super()._record(list(self._history))
 
@@ -223,7 +235,7 @@ class _StrReplyModel(ConformingFakeModel):
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         with self._invocation(messages):
             await asyncio.sleep(0)
-            self._record(messages)
+            self._record(messages, kwargs)
             return self.reply_text  # type: ignore[return-value]
 
 
@@ -234,7 +246,9 @@ def test_a_reply_that_is_not_a_message_is_a_finding():
 
 
 class _RawErrorModel(ConformingFakeModel):
-    def _record(self, messages: List[Message]) -> None:
+    def _record(
+        self, messages: List[Message], options: Optional[Dict[str, Any]] = None
+    ) -> None:
         if self.failing:
             raise ConnectionError("raw escape")
         super()._record(messages)
@@ -257,7 +271,7 @@ class _DivergentStreamModel(ConformingFakeModel):
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
-        self._record(messages)
+        self._record(messages, kwargs)
         await asyncio.sleep(0)
         yield Message(role="assistant", content="something else entirely")
 
@@ -271,7 +285,7 @@ def test_a_stream_that_diverges_from_ainvoke_is_a_finding():
 class _MismatchedSyncModel(ConformingFakeModel):
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         with self._invocation(messages) as call:
-            self._record(messages)
+            self._record(messages, kwargs)
             return call.completed(
                 Message(role="assistant", content="a different answer")
             )
@@ -295,7 +309,7 @@ class _BlockingModel(ConformingFakeModel):
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         with self._invocation(messages) as call:
             time.sleep(0.12)
-            self._record(messages)
+            self._record(messages, kwargs)
             return call.completed(self._reply())
 
 
@@ -500,7 +514,7 @@ class _BlockingReplyModel(ConformingFakeModel):
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         with self._invocation(messages) as call:
             await asyncio.sleep(0)
-            self._record(messages)
+            self._record(messages, kwargs)
             return call.completed(_BlockingContentMessage(role="assistant"))
 
 
@@ -633,21 +647,27 @@ class _RefusingTextModel(_TextOnlyModel):
     """No vision declared, and images are refused on the typed channel,
     the way every shipped adapter refuses via the interface helper."""
 
-    def _record(self, messages: List[Message]) -> None:
+    def _record(
+        self, messages: List[Message], options: Optional[Dict[str, Any]] = None
+    ) -> None:
         if any(m.images for m in messages):
             raise ConfigurationError("no vision capability on this model")
         super()._record(messages)
 
 
 class _UntypedRefusingModel(_TextOnlyModel):
-    def _record(self, messages: List[Message]) -> None:
+    def _record(
+        self, messages: List[Message], options: Optional[Dict[str, Any]] = None
+    ) -> None:
         if any(m.images for m in messages):
             raise ValueError("images not supported")
         super()._record(messages)
 
 
 class _DropsImagesModel(ConformingFakeModel):
-    def _record(self, messages: List[Message]) -> None:
+    def _record(
+        self, messages: List[Message], options: Optional[Dict[str, Any]] = None
+    ) -> None:
         super()._record([Message(role=m.role, content=m.content) for m in messages])
 
 
@@ -719,7 +739,7 @@ class _NoUsageModel(ConformingFakeModel):
         self._enforce_model_capability()
         with self._invocation(messages) as call:
             await asyncio.sleep(0.06)
-            self._record(messages)
+            self._record(messages, kwargs)
             return call.completed(Message(role="assistant", content=self.reply_text))
 
 
@@ -741,13 +761,110 @@ def test_usage_check_fails_when_a_model_drops_usage():
     assert [f.check for f in report.failures] == ["usage_reporting"]
 
 
+class _DropsBudgetModel(ConformingFakeModel):
+    """A model that ignores the output budget instead of carrying it."""
+
+    def _record(
+        self, messages: List[Message], options: Optional[Dict[str, Any]] = None
+    ) -> None:
+        dropped = {k: v for k, v in (options or {}).items() if k != "max_tokens"}
+        super()._record(messages, dropped)
+
+
+def test_output_budget_check_passes_when_the_budget_reaches_the_request():
+    report = check_chat_model_conformance(_case(ConformingFakeModel()))
+    assert _status(report, "output_budget_accepted") is CheckStatus.PASSED
+
+
+def test_output_budget_check_fails_when_a_model_drops_max_tokens():
+    report = check_chat_model_conformance(_case(_DropsBudgetModel()))
+    assert _status(report, "output_budget_accepted") is CheckStatus.FAILED
+    assert not report.ok
+    # The fixture declares max_tokens and drops it, so both the budget
+    # check and the vocabulary check catch it and nothing else fails.
+    assert [f.check for f in report.failures] == [
+        "output_budget_accepted",
+        "generation_option_handling",
+    ]
+
+
+class _DeclaresNothingModel(ConformingFakeModel):
+    """A model that declares no generation options but accepts every one."""
+
+    def get_model_capabilities(self) -> Dict[str, Any]:
+        caps = dict(super().get_model_capabilities())
+        caps["generation_options"] = frozenset()
+        return caps
+
+
+class _NoDeclarationModel(ConformingFakeModel):
+    """A model whose capability dict omits the declaration entirely."""
+
+    def get_model_capabilities(self) -> Dict[str, Any]:
+        caps = dict(super().get_model_capabilities())
+        caps.pop("generation_options")
+        return caps
+
+
+class _RawRefusalModel(ConformingFakeModel):
+    """A model that refuses an option with a raw builtin instead of a typed error."""
+
+    def get_model_capabilities(self) -> Dict[str, Any]:
+        caps = dict(super().get_model_capabilities())
+        caps["generation_options"] = frozenset({"max_tokens"})
+        return caps
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        for name in kwargs:
+            if name != "max_tokens":
+                raise TypeError(f"unexpected keyword argument {name!r}")
+        return await super().ainvoke(messages, **kwargs)
+
+
+class _TypedRefusalModel(_RawRefusalModel):
+    """A model that refuses an option it does not carry on the typed channel."""
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        for name in kwargs:
+            if name != "max_tokens":
+                raise ConfigurationError(f"this model does not carry {name}")
+        return await ConformingFakeModel.ainvoke(self, messages, **kwargs)
+
+
+def test_generation_option_check_fails_a_model_that_declares_nothing_and_accepts_all():
+    report = check_chat_model_conformance(_case(_DeclaresNothingModel()))
+    assert _status(report, "generation_option_handling") is CheckStatus.FAILED
+    assert "refused, never dropped" in _detail(report, "generation_option_handling")
+
+
+def test_generation_option_check_fails_a_model_with_no_declaration():
+    report = check_chat_model_conformance(_case(_NoDeclarationModel()))
+    assert _status(report, "generation_option_handling") is CheckStatus.FAILED
+    assert "declares no generation_options" in _detail(
+        report, "generation_option_handling"
+    )
+
+
+def test_generation_option_check_fails_a_raw_refusal():
+    report = check_chat_model_conformance(_case(_RawRefusalModel()))
+    assert _status(report, "generation_option_handling") is CheckStatus.FAILED
+    assert "the contract is a FairlibError subclass" in _detail(
+        report, "generation_option_handling"
+    )
+
+
+def test_generation_option_check_passes_a_typed_refusal():
+    report = check_chat_model_conformance(_case(_TypedRefusalModel()))
+    assert _status(report, "generation_option_handling") is CheckStatus.PASSED
+
+
 class _SilentModel(ConformingFakeModel):
     """Conforming in every way except that its one-shot calls emit no event."""
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self._enforce_model_capability()
         await asyncio.sleep(0.06)
-        self._record(messages)
+        self._record(messages, kwargs)
         return self._reply()
 
 
@@ -767,7 +884,7 @@ class _SilentFailureModel(ConformingFakeModel):
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self._enforce_model_capability()
         await asyncio.sleep(0.06)
-        self._record(messages)
+        self._record(messages, kwargs)
         with self._invocation(messages) as call:
             return call.completed(self._reply())
 
@@ -844,8 +961,8 @@ def test_a_full_report_spends_the_documented_number_of_calls():
     model = _CountingModel()
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert model.calls == {"invoke": 1, "ainvoke": 14, "stream": 1, "astream": 1}
-    assert sum(model.calls.values()) == 17
+    assert model.calls == {"invoke": 1, "ainvoke": 23, "stream": 1, "astream": 1}
+    assert sum(model.calls.values()) == 26
 
 
 class _HostileReplyMessage(Message):

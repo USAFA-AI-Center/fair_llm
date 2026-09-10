@@ -64,8 +64,14 @@ def test_huggingface_adapter_conforms():
         adapter = HuggingFaceAdapter(verbose=False, stream=True)
 
         def recorded_request() -> object:
+            # The prompt and the generation call are two halves of one
+            # request here: the template call carries the messages, the
+            # generator call carries the budget and the sampling options.
             call = tokenizer.apply_chat_template.call_args
-            return call.args[0] if call and call.args else call.kwargs if call else None
+            prompt = (
+                call.args[0] if call and call.args else call.kwargs if call else None
+            )
+            return {"prompt": prompt, "generation": generator.call_args}
 
         @contextlib.contextmanager
         def failure_mode():

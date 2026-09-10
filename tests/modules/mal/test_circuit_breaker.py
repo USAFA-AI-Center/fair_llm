@@ -536,6 +536,11 @@ def test_resilience_adapters_override_bind_event_bus():
     for cls in (OpenAIAdapter, AnthropicAdapter, OllamaAdapter):
         assert cls.bind_event_bus is not AbstractChatModel.bind_event_bus
 
+    if pytest.importorskip("google.genai", reason="google-genai SDK not installed"):
+        from fairlib.modules.mal.gemini_adapter import GeminiAdapter
+
+        assert GeminiAdapter.bind_event_bus is not AbstractChatModel.bind_event_bus
+
     for cls in (HuggingFaceAdapter, LoadBalancerAdapter):
         assert cls.bind_event_bus is AbstractChatModel.bind_event_bus
 

@@ -30,12 +30,20 @@ _SAMPLING_KWARGS = frozenset({"temperature", "top_p", "top_k"})
 
 
 def _sdk_request_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
-    """Move sampling params into extra_body for anthropic SDK 1.x+."""
+    """Move sampling params into extra_body for anthropic SDK 1.x+.
+
+    The neutral stop name is carried under the API's own spelling,
+    stop_sequences; an explicit stop_sequences in the same call wins.
+    """
     out = dict(kwargs)
     extra = dict(out.pop("extra_body", None) or {})
     for key in _SAMPLING_KWARGS:
         if key in out:
             extra[key] = out.pop(key)
+    if "stop" in out:
+        stop = out.pop("stop")
+        if "stop_sequences" not in out:
+            out["stop_sequences"] = stop
     if extra:
         out["extra_body"] = extra
     return out
@@ -166,6 +174,7 @@ class AnthropicAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
+        kwargs = self._checked_call_options(kwargs)
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         # pop so a caller-supplied max_tokens is not passed twice.
         max_tokens = kwargs.pop("max_tokens", 2048)
@@ -216,6 +225,7 @@ class AnthropicAdapter(AbstractChatModel):
                 rather than yielding an error chunk.
         """
         self._enforce_model_capability()
+        kwargs = self._checked_call_options(kwargs)
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         # pop so a caller-supplied max_tokens is not passed twice.
         max_tokens = kwargs.pop("max_tokens", 2048)
@@ -281,6 +291,11 @@ class AnthropicAdapter(AbstractChatModel):
             "supports_async": True,
             "supports_system_prompt": True,
             "max_context_window": 200000,  # Example for claude-3-opus
+            # The Messages API has no seed or penalty fields; stop is
+            # carried under the API's own name, stop_sequences.
+            "generation_options": frozenset(
+                {"max_tokens", "stop", "temperature", "top_k", "top_p"}
+            ),
         }
 
     def chat(self, messages: List[Message], temperature: float = 0.7) -> str:

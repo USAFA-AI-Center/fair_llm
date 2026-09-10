@@ -260,6 +260,45 @@ class TestInvoke:
         _, kwargs = mocks["generator"].call_args
         assert kwargs["return_full_text"] is False
 
+    def test_max_tokens_is_aliased_to_max_new_tokens(self):
+        adapter, mocks = _make_adapter()
+        mocks["generator"].return_value = [{"generated_text": "reply"}]
+        adapter.invoke([Message(role="user", content="hi")], max_tokens=33)
+        _, kwargs = mocks["generator"].call_args
+        gen_config = kwargs.get("generation_config")
+        budget = (
+            gen_config.max_new_tokens
+            if gen_config is not None
+            else kwargs["max_new_tokens"]
+        )
+        assert budget == 33
+        if gen_config is None:
+            assert "max_tokens" not in kwargs
+
+    def test_a_budget_key_whose_equality_lies_is_still_aliased(self):
+        class _DeniesEquality(str):
+            def __eq__(self, other):
+                return False
+
+            def __ne__(self, other):
+                return True
+
+            __hash__ = str.__hash__
+
+        adapter, mocks = _make_adapter()
+        mocks["generator"].return_value = [{"generated_text": "reply"}]
+        adapter.invoke(
+            [Message(role="user", content="hi")], **{_DeniesEquality("max_tokens"): 33}
+        )
+        _, kwargs = mocks["generator"].call_args
+        gen_config = kwargs.get("generation_config")
+        budget = (
+            gen_config.max_new_tokens
+            if gen_config is not None
+            else kwargs.get("max_new_tokens")
+        )
+        assert budget == 33
+
     def test_invoke_merges_kwargs(self):
         adapter, mocks = _make_adapter()
         mocks["generator"].return_value = [{"generated_text": "reply"}]
@@ -524,6 +563,9 @@ class TestGetModelCapabilities:
             "function_calling": False,
             "streaming": False,
             "tool_calling": False,
+            "generation_options": frozenset(
+                {"max_tokens", "temperature", "top_k", "top_p"}
+            ),
         }
 
     def test_capabilities_with_streaming(self):

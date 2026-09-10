@@ -7,7 +7,7 @@ optionally sends a warm-up request, and retries once on timeout or 503.
 
 import asyncio
 import time
-from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
+from typing import Any, AsyncIterator, Dict, Iterable, Iterator, List, Optional
 
 import requests
 
@@ -62,6 +62,12 @@ def _model_list(data: Dict[str, Any]) -> List[str]:
     return [exact_str(name) for name in models]
 
 
+# The provider-neutral generation options an OpenAI-compatible server
+# accepts in practice; a deployment that takes more is declared by the
+# wirer through the constructor.
+_DEFAULT_GENERATION_OPTIONS = frozenset({"max_tokens", "temperature", "top_p"})
+
+
 class LoadBalancerAdapter(AbstractChatModel):
     """Adapter for a vLLM load manager service.
 
@@ -78,6 +84,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         timeout: Optional[float] = None,
         verbose: bool = True,
         preload_model: bool = True,
+        generation_options: Optional[Iterable[str]] = None,
         **kwargs,
     ):
         """
@@ -90,6 +97,11 @@ class LoadBalancerAdapter(AbstractChatModel):
                 2x timeout plus a short back-off sleep.
             verbose: Whether to log status messages.
             preload_model: Whether to send a warm-up request at construction.
+            generation_options: The provider-neutral generation options the
+                fronted server carries. The adapter fronts an arbitrary
+                OpenAI-compatible server, so the wirer declares what their
+                backend takes; the default is the portable set every such
+                server accepts.
             **kwargs: Default generation parameters such as temperature and
                 max_tokens.
 
@@ -104,6 +116,11 @@ class LoadBalancerAdapter(AbstractChatModel):
         self.verbose = verbose
 
         self.base_url = f"http://{manager_ip}:{port}"
+        self.generation_options = frozenset(
+            _DEFAULT_GENERATION_OPTIONS
+            if generation_options is None
+            else generation_options
+        )
 
         self.default_gen_kwargs = {
             "temperature": kwargs.pop("temperature", 0.7),
@@ -204,6 +221,11 @@ class LoadBalancerAdapter(AbstractChatModel):
             DegradedResponse: If the request fails after any retry.
         """
         gen_kwargs = {**self.default_gen_kwargs, **kwargs}
+        # The model and the messages are the adapter's, never a call's: a
+        # per-call "model" would bypass the manager's supported-models check
+        # and desync the trace from the model that served the run.
+        gen_kwargs.pop("model", None)
+        gen_kwargs.pop("messages", None)
 
         payload = {"model": self.model, "messages": messages, **gen_kwargs}
 
@@ -328,6 +350,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                 response with no choices; any request exception is chained.
         """
         self._enforce_model_capability()
+        kwargs = self._checked_call_options(kwargs)
         api_messages = self._messages_to_api_format(messages)
 
         # The per-attempt requests timeout is the wall-clock bound, so one
@@ -378,6 +401,7 @@ class LoadBalancerAdapter(AbstractChatModel):
             "tool_calling": False,
             "distributed": True,
             "model": self.model,
+            "generation_options": self.generation_options,
         }
 
     def get_health_status(self) -> Dict[str, Any]:

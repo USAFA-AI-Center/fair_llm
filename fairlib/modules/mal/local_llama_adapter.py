@@ -11,6 +11,7 @@ from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.limits import exception_text, exception_type_name
@@ -84,6 +85,22 @@ def _parse_ollama_host(host: str) -> str:
             f"Ollama host URL is invalid: {_redact_host_userinfo(host)!r}"
         )
     return safe_host
+
+
+def _ollama_options(options: Dict[str, Any]) -> Dict[str, Any]:
+    """Map the shared generation option names onto Ollama's.
+
+    max_tokens is the provider-neutral output budget every adapter accepts;
+    Ollama calls it num_predict. An explicit num_predict wins over the
+    alias when the same mapping carries both; the caller aliases each layer
+    (construction options, call options) before merging them so a later
+    layer's budget is never outranked by an earlier layer's provider name.
+    """
+    mapped = dict(options)
+    if "max_tokens" in mapped:
+        budget = mapped.pop("max_tokens")
+        mapped.setdefault("num_predict", budget)
+    return mapped
 
 
 class OllamaAdapter(AbstractChatModel):
@@ -204,12 +221,26 @@ class OllamaAdapter(AbstractChatModel):
                 ]
             dict_messages.append(entry)
 
-        return {
+        payload = {
             "model": self.model_name,
             "messages": dict_messages,
             "stream": stream,
-            "options": {**self.options, **kwargs},
+            # Each layer is aliased before the merge, so a call's max_tokens
+            # outranks a construction-time num_predict while an explicit
+            # num_predict in the same call still wins over its own alias.
+            "options": {**_ollama_options(self.options), **_ollama_options(kwargs)},
         }
+        # The body goes to the endpoint as JSON, so a value this adapter
+        # cannot serialize is a wiring error the caller fixes, not a raw
+        # error out of the transport.
+        try:
+            json.dumps(payload["options"])
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError(
+                "generation options must be JSON-serializable for the Ollama "
+                f"endpoint: {exception_text(exc)}"
+            ) from exc
+        return payload
 
     async def _ainvoke_impl(
         self, messages: List[Message], client: Any, **kwargs: Any
@@ -249,6 +280,7 @@ class OllamaAdapter(AbstractChatModel):
                 a non-2xx response; the original exception is chained.
         """
         self._enforce_model_capability()
+        kwargs = self._checked_call_options(kwargs)
         return await self._ainvoke_impl(messages, self._live_client(), **kwargs)
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
@@ -263,6 +295,7 @@ class OllamaAdapter(AbstractChatModel):
         async path and is not consulted here.
         """
         self._enforce_model_capability()
+        kwargs = self._checked_call_options(kwargs)
 
         async def _bridged() -> Message:
             if not isinstance(self.client, httpx.AsyncClient):
@@ -339,6 +372,7 @@ class OllamaAdapter(AbstractChatModel):
                 a non-2xx response, rather than yielding an error chunk.
         """
         self._enforce_model_capability()
+        kwargs = self._checked_call_options(kwargs)
         async for msg in self._astream_impl(messages, self._live_client(), **kwargs):
             yield msg
 
@@ -354,6 +388,7 @@ class OllamaAdapter(AbstractChatModel):
         threads. As in astream, the final chunk carries the usage record.
         """
         self._enforce_model_capability()
+        kwargs = self._checked_call_options(kwargs)
         ephemeral = isinstance(self.client, httpx.AsyncClient)
         client = httpx.AsyncClient(timeout=self.timeout) if ephemeral else self.client
 
@@ -406,4 +441,5 @@ class OllamaAdapter(AbstractChatModel):
             "supports_streaming": True,
             "supports_async": True,
             "vision": self.vision,
+            "generation_options": frozenset(GENERATION_OPTION_NAMES),
         }

@@ -546,23 +546,37 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
+        kwargs = self._checked_call_options(kwargs)
 
         # Local inference has no transport to cancel, so the wall-clock bound
         # is transformers' cooperative max_time deadline.
         with self._invocation(messages) as call:
             return call.completed(self._generate(messages, **kwargs))
 
+    def _generation_kwargs(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """The call's generation kwargs over the defaults, shared names aliased.
+
+        max_tokens is the provider-neutral output budget every adapter
+        accepts; transformers calls it max_new_tokens. An explicit
+        max_new_tokens wins over the alias when a caller sets both.
+        """
+        merged = {**self.default_gen_kwargs, **kwargs}
+        if "max_tokens" in merged:
+            budget = merged.pop("max_tokens")
+            if "max_new_tokens" not in kwargs:
+                merged["max_new_tokens"] = budget
+        return merged
+
     def _generate(self, messages: List[Message], **kwargs) -> Message:
         """Run the pipeline once and build the reply with its usage record."""
         try:
             prompt_string = self._format_prompt(messages)
-            budget = {**self.default_gen_kwargs, **kwargs}.get("max_new_tokens")
+            budget = self._generation_kwargs(kwargs).get("max_new_tokens")
             if TRANSFORMERS_V5:
                 from transformers import GenerationConfig
 
                 merged_kwargs = {
-                    **self.default_gen_kwargs,
-                    **kwargs,
+                    **self._generation_kwargs(kwargs),
                     "max_length": None,
                 }
                 if self.timeout is not None:
@@ -573,8 +587,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 )
             else:
                 generation_args = {
-                    **self.default_gen_kwargs,
-                    **kwargs,
+                    **self._generation_kwargs(kwargs),
                     "return_full_text": False,
                 }
                 if self.timeout is not None:
@@ -623,6 +636,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             raise NotImplementedError("Streaming not enabled for this instance")
 
         self._enforce_model_capability()
+        kwargs = self._checked_call_options(kwargs)
 
         # Two cooperative deadlines bound this path: max_time stops generate
         # from inside its loop, and the streamer's queue timeout raises
@@ -640,7 +654,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 skip_special_tokens=True,
                 timeout=self.timeout,
             )
-            generation_args = {**self.default_gen_kwargs, **kwargs}
+            generation_args = self._generation_kwargs(kwargs)
             generation_args.pop("return_full_text", None)
             if self.timeout is not None:
                 generation_args.setdefault("max_time", self.timeout)
@@ -676,6 +690,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             raise NotImplementedError("Streaming not enabled for this instance")
 
         self._enforce_model_capability()
+        kwargs = self._checked_call_options(kwargs)
 
         try:
             if TRANSFORMERS_V5:
@@ -693,7 +708,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                     skip_special_tokens=True,
                     timeout=self.timeout,
                 )
-                generation_args = {**self.default_gen_kwargs, **kwargs}
+                generation_args = self._generation_kwargs(kwargs)
                 generation_args.pop("return_full_text", None)
                 if self.timeout is not None:
                     generation_args.setdefault("max_time", self.timeout)
@@ -726,10 +741,16 @@ class HuggingFaceAdapter(AbstractChatModel):
         return len(self.tokenizer.encode(text))
 
     def get_model_capabilities(self) -> Dict[str, Any]:
-        capabilities = {
+        capabilities: Dict[str, Any] = {
             "function_calling": False,
             "streaming": self.enable_streaming,
             "tool_calling": False,
+            # transformers has no stop, seed or penalty field on the
+            # generation config; the sampling names are honored when
+            # do_sample is on.
+            "generation_options": frozenset(
+                {"max_tokens", "temperature", "top_k", "top_p"}
+            ),
         }
         # Some tokenizers advertise a scaled context (such as YaRN) that is
         # not active by default; max_position_embeddings is the hard limit,

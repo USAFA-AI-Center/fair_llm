@@ -12,7 +12,8 @@ override keep using resolve_setting instead.
 It also holds the small helpers a boundary depends on, kept here because
 they import nothing: exact_str and exact_bytes materialize text and
 buffers from objects a tool, a plugin, or a provider handed in, bounded,
-exception_text, and exception_type_name render such objects for display,
+exception_text, exception_type_name, and type_name render such objects for
+display,
 exact_isinstance classifies them, and optional_int, optional_float, and
 optional_str keep an untrusted scalar only when it already is that type,
 dropping it to None otherwise, all without trusting the object to
@@ -35,6 +36,7 @@ __all__ = [
     "optional_int",
     "optional_str",
     "switch",
+    "type_name",
     "unlimited",
 ]
 
@@ -211,16 +213,25 @@ def exact_isinstance(value: object, types: "type | tuple[type, ...]") -> bool:
         return False
 
 
+def type_name(value: object, fallback: str = "object") -> str:
+    """Return the name of value's type as an exact str, never raising an Exception.
+
+    The type belongs to whoever built the object: a metaclass whose
+    __name__ raises reads as the fallback word.
+    """
+    try:
+        return exact_str(type(value).__name__)
+    except Exception:  # a hostile metaclass must not break the caller's error path
+        return fallback
+
+
 def exception_type_name(exc: BaseException) -> str:
     """Return the type name of exc as an exact str, never raising an Exception.
 
     The type is the raiser's too: a metaclass whose __name__ raises reads
     as the fixed word "exception".
     """
-    try:
-        return exact_str(type(exc).__name__)
-    except Exception:  # a hostile metaclass must not break the caller's error path
-        return "exception"
+    return type_name(exc, "exception")
 
 
 def exception_text(exc: BaseException) -> str:

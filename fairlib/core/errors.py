@@ -34,7 +34,7 @@ Hierarchy:
 """
 
 from enum import Enum
-from typing import Any, List, Optional, Union
+from typing import TYPE_CHECKING, Any, List, Optional, Union
 
 from pydantic import ValidationError
 
@@ -46,6 +46,9 @@ from fairlib.core.limits import (
     limit,
 )
 from fairlib.core.text_hygiene import collapse_untrusted_text
+
+if TYPE_CHECKING:
+    from fairlib.core.message import Usage
 
 __all__ = [
     "FairlibError",
@@ -104,15 +107,27 @@ class PlannerParseError(FairlibError):
             log it or feed it back as context on retry. Bounded by
             limits.planner.max_raw_output_chars when set. None when the
             raiser did not pass one.
+        usage: The Usage record of the model call whose text failed to
+            parse, when the raiser had one. A done_reason of LENGTH is the
+            typed signal that the text was cut off by the output budget,
+            which the agent's retry treats as a truncation rather than a
+            format failure. None when the raiser did not pass one.
     """
 
-    def __init__(self, message: str = "", *, raw_output: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        raw_output: Optional[str] = None,
+        usage: Optional["Usage"] = None,
+    ) -> None:
         super().__init__(message)
         self.raw_output = (
             bounded(raw_output, limit("limits", "planner", "max_raw_output_chars"))
             if raw_output is not None
             else None
         )
+        self.usage = usage
 
 
 class AdapterError(FairlibError):

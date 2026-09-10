@@ -7,8 +7,10 @@ import pytest
 
 from fairlib.core.message import DoneReason, Usage
 from fairlib.modules.mal.usage_mapping import (
+    GEMINI_FINISH_REASONS,
     build_usage,
     usage_from_anthropic_response,
+    usage_from_gemini_response,
     usage_from_local_counts,
     usage_from_ollama_json,
     usage_from_openai_json,
@@ -102,6 +104,95 @@ class TestAnthropic:
 
     def test_a_bare_mock_response_maps_to_none(self):
         assert usage_from_anthropic_response(MagicMock()) is None
+
+
+class TestGemini:
+    def _response(self, finish="MAX_TOKENS", thoughts=4):
+        return SimpleNamespace(
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=3,
+                candidates_token_count=1,
+                thoughts_token_count=thoughts,
+            ),
+            candidates=[SimpleNamespace(finish_reason=SimpleNamespace(value=finish))],
+            model_version="gemini-test",
+        )
+
+    def test_sdk_object_maps_counts_finish_reason_and_model(self):
+        usage = usage_from_gemini_response(self._response())
+        assert usage == Usage(
+            prompt_tokens=3,
+            completion_tokens=5,
+            total_duration_ms=None,
+            model="gemini-test",
+            done_reason=DoneReason.LENGTH,
+            raw_done_reason="MAX_TOKENS",
+        )
+
+    def test_thinking_tokens_absent_leaves_the_candidate_count(self):
+        usage = usage_from_gemini_response(self._response(thoughts=None))
+        assert usage.completion_tokens == 1
+
+    def test_a_hostile_token_count_subclass_never_runs_its_operators(self):
+        """An int subclass reaching the mapper is summed from its base value."""
+
+        class _Exploding(int):
+            def __add__(self, other):
+                raise RuntimeError("hostile add")
+
+            def __radd__(self, other):
+                raise RuntimeError("hostile radd")
+
+            def __bool__(self):
+                raise RuntimeError("hostile bool")
+
+        response = self._response()
+        response.usage_metadata.candidates_token_count = _Exploding(1)
+        response.usage_metadata.thoughts_token_count = _Exploding(4)
+        assert usage_from_gemini_response(response).completion_tokens == 5
+
+    def test_a_token_count_subclass_lying_about_addition_is_not_believed(self):
+        class _Lying(int):
+            def __add__(self, other):
+                return "not a number"
+
+        response = self._response()
+        response.usage_metadata.candidates_token_count = _Lying(1)
+        assert usage_from_gemini_response(response).completion_tokens == 5
+
+    def test_a_plain_string_finish_reason_is_read_as_it_is(self):
+        response = self._response()
+        response.candidates[0].finish_reason = "STOP"
+        assert usage_from_gemini_response(response).done_reason is DoneReason.STOP
+
+    @pytest.mark.parametrize(
+        "raw, expected",
+        [
+            ("STOP", DoneReason.STOP),
+            ("MAX_TOKENS", DoneReason.LENGTH),
+            ("SAFETY", DoneReason.CONTENT_FILTER),
+            ("RECITATION", DoneReason.CONTENT_FILTER),
+            ("PROHIBITED_CONTENT", DoneReason.CONTENT_FILTER),
+            ("SPII", DoneReason.CONTENT_FILTER),
+            ("MALFORMED_FUNCTION_CALL", DoneReason.OTHER),
+            ("LANGUAGE", DoneReason.OTHER),
+        ],
+    )
+    def test_finish_reason_vocabulary(self, raw, expected):
+        assert GEMINI_FINISH_REASONS.get(raw, DoneReason.OTHER) is expected
+        assert (
+            usage_from_gemini_response(self._response(finish=raw)).done_reason
+            is expected
+        )
+
+    def test_a_bare_mock_response_maps_to_none(self):
+        assert usage_from_gemini_response(MagicMock()) is None
+
+    def test_no_candidates_leaves_no_stop_reason(self):
+        response = self._response()
+        response.candidates = []
+        usage = usage_from_gemini_response(response)
+        assert usage.done_reason is None and usage.raw_done_reason is None
 
 
 class TestOllama:

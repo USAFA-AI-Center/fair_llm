@@ -723,6 +723,16 @@ class TestHostileTypeNameAtBoundaries:
         assert exception_text(_HostileNameException()) == "<unrenderable exception>"
         assert exception_type_name(ValueError("x")) == "ValueError"
 
+    def test_type_name_falls_back_for_any_object(self):
+        from fairlib.core.limits import type_name
+
+        class _HostileNameObject(metaclass=_HostileMeta):
+            pass
+
+        assert type_name(_HostileNameObject()) == "object"
+        assert type_name(_HostileNameObject(), "image") == "image"
+        assert type_name(b"x") == "bytes"
+
     def test_degraded_response_classifies_a_hostile_type_name(self):
         from fairlib.core.errors import DegradedResponse
 

@@ -9,6 +9,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Generation options are carried or refused, never silently dropped. Every
+  chat model declares the provider-neutral generation options it carries
+  under the `generation_options` key of `get_model_capabilities()`, and
+  `AbstractChatModel` refuses a name the bound model does not declare with a
+  `ConfigurationError` before any transport call, so an option a provider
+  has no field for is a typed wiring error rather than a raw error out of
+  the SDK, a provider `DegradedResponse` for a local mistake, or a value the
+  provider quietly ignores. `max_tokens` is declared by every shipped
+  adapter, the agent's length-retry policy depending on it; the rest vary
+  with the provider - Ollama carries the whole vocabulary, Gemini all but
+  the two penalties (the API answers 400 for those on the flash models),
+  OpenAI all but `top_k` (not a Chat Completions parameter), Anthropic
+  sampling, budget and `stop` under the API's own `stop_sequences`, and
+  HuggingFace sampling and budget. The load balancer fronts an arbitrary
+  OpenAI-compatible server, so the wirer declares what their backend takes
+  through its `generation_options` argument, defaulting to the portable set.
+  An option value the Ollama endpoint cannot receive as JSON is refused the
+  same typed way. The chat-model conformance suite's
+  `generation_option_handling` check proves each declaration on the wire: a
+  declared name reaches the recorded request payload, an undeclared name is
+  refused with a `FairlibError`, and a model that declares nothing fails.
+  Every chat model reads a call's option names through the base `str` once
+  at its entry (`canonical_option_names` in `core/generation_options.py`,
+  shared with the agent channel's check), so a `str`-subclass key is
+  checked, aliased and sent under the same name on every adapter, and a
+  call naming one option under two keys is refused with a
+  `ConfigurationError`. A refusal names the offending object's type through
+  `core/limits.py`'s `type_name`, which reads a type whose metaclass
+  `__name__` raises as a fixed word, so the refusal stays a
+  `ConfigurationError` whatever the caller handed in.
+
+- A run's generation options travel with every model call, and a cut-off
+  planner turn is reported as a truncation. `SimpleAgent.arun` takes
+  `generation_options`, a mapping of provider-neutral generation options
+  (`max_tokens`, `temperature`, `top_p`, `stop`, `seed`, ...) that the
+  planner forwards to the model on every turn (the `aplan` contract
+  documents the `generation_options` key), the stream consumer forwards on
+  a stream, and a validator rewrite forwards on its direct call. The names
+  that may travel are the provider-neutral vocabulary in
+  `core/generation_options.py` (`frequency_penalty`, `max_tokens`,
+  `presence_penalty`, `seed`, `stop`, `temperature`, `top_k`, `top_p`),
+  checked at the run's entry and again where the planner forwards, with
+  keys read through the base str type; any other name, an SDK's header or
+  transport parameters among them, is refused with a `ConfigurationError`
+  before any model call, so the agent channel cannot carry a credential or
+  a destination on any adapter. Every
+  adapter accepts `max_tokens` as the output budget under that one name:
+  OpenAI, Anthropic and the load balancer natively, Gemini as
+  `max_output_tokens`, Ollama as `num_predict` and HuggingFace as
+  `max_new_tokens`. The output-budget contract is stated on the four
+  `AbstractChatModel` call methods and pinned by the shared chat-model
+  conformance suite: the `output_budget_accepted` check sends a budget
+  and fails a model that does not carry the value into its request, so
+  an adapter cannot pass the suite while dropping it. Each layer is
+  aliased before it is merged, so a call's `max_tokens` outranks a
+  construction-time provider name (a length retry's raised budget is never
+  discarded by a stale default) while an explicit provider name in the same
+  call still wins over its alias.
+  `GeminiAdapter` also takes construction-time `options`, the same names a
+  call may pass, checked at wiring time and overridden key by key by a
+  call, and reports them in `describe_config`. A `PlannerParseError`
+  carries the `usage` of the call whose text failed to parse, and the
+  agent's `PlannerParseErrorEvent` carries `truncated` (the call stopped
+  on `LENGTH`) and `retry_max_tokens`; a truncated turn's corrective
+  message names the budget, not the format. The opt-in length-retry
+  policy, `limits.agent.length_retry_max_tokens_step` and
+  `length_retry_max_tokens_ceiling` (both 0 and off by default), raises the
+  run's `max_tokens` by the step for the retry, up to the ceiling, when the
+  run set a budget; a run that set none keeps the adapter's own budget and
+  the event says so. `demos/demo_agent_usage_telemetry.py` drives the
+  budgeted run through `generation_options` on both local backends.
+- A Google Gemini adapter. `GeminiAdapter` in `modules/mal/` implements
+  `AbstractChatModel` over the `google-genai` SDK, which the slim install
+  ships beside `anthropic` and `openai`: sync and async invocation,
+  streaming, and images carried as inline data parts typed from the image
+  bytes themselves (JPEG, PNG, WebP, GIF, HEIC/HEIF; an image of an
+  unidentifiable format is refused with a typed `ConfigurationError`
+  before any bytes move, as is an image on a system message, since the
+  API's system instruction is text only). System messages are hoisted
+  into the request's system instruction, assistant turns take the API's
+  model role, and a
+  tool observation is sent as user text in its place in the conversation.
+  The key comes from the constructor, `GEMINI_API_KEY`, or
+  `GOOGLE_API_KEY` (a `gemini_api_key` slot joins `api_keys` in
+  `settings.yml`); `timeout` reaches the SDK's own request deadline and
+  the shared circuit breaker; the declared network egress is the public
+  endpoint, so host grants gate it like every other remote adapter. Usage
+  maps through the shared vocabulary in
+  `modules/mal/usage_mapping.py`: `MAX_TOKENS` is `DoneReason.LENGTH`,
+  the safety family is `CONTENT_FILTER`, the raw finish reason rides
+  along, and thinking tokens count as completion tokens. Every one-shot
+  call emits one `ModelInvocationEvent`. A candidate that stopped before
+  any text (a thinking model that spent a small budget on its thoughts,
+  or a safety stop) is an empty reply whose usage carries the stop
+  reason; only a response with no candidate at all is a
+  `MALFORMED_RESPONSE`. A call may set generation options only
+  (sampling, budget, stop, seed, output shape, thinking, safety); any
+  other field of the SDK's request config, `http_options` among them, is
+  refused with a `ConfigurationError` before any call, so a call cannot
+  move the request off the class's fixed destination. Image bytes are
+  read through the base bytes type, so a subclass with its own reading
+  hooks can neither raise out of the adapter nor misreport its format.
+  The adapter passes the shared
+  chat-model conformance suite on a recorded fake transport, joins the
+  per-adapter timeout, tool-role, event, and egress test matrices, and
+  `demos/demo_gemini_adapter.py` exercises it against the live API.
 - Usage telemetry is a contract on every adapter, and agents can see it.
   Each chat model surfaces the provider's `Usage` record on every one-shot
   reply: OpenAI (usage block and `finish_reason`), Anthropic (usage block

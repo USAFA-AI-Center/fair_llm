@@ -16,7 +16,7 @@ verification (post-action checks), and screening (the shared outcome shape).
 
 import dataclasses
 import difflib
-from typing import List, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.capabilities import AgentCapability
@@ -47,6 +47,7 @@ from fairlib.core.events import (
     Validator,
     Verdict,
 )
+from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.action_verifier import (
     AbstractActionVerifier,
     ActionVerifier,
@@ -69,9 +70,10 @@ from fairlib.core.limits import (
     exception_text,
     exception_type_name,
     limit,
+    optional_int,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Action, FinalAnswer, Message
+from fairlib.core.message import Action, DoneReason, FinalAnswer, Message
 from fairlib.core.security_context import (
     reset_security_manager,
     set_security_manager,
@@ -254,6 +256,7 @@ class SimpleAgent(BaseAgent):
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         max_retries: int = 2,
         similarity_threshold: float = 0.95,
+        generation_options: Optional[Mapping[str, Any]] = None,
     ) -> str:
         """Run the agent and return the final answer.
 
@@ -309,6 +312,14 @@ class SimpleAgent(BaseAgent):
                 detected across validator retries, a ResponseRepeatEvent
                 is emitted on the agent's event bus. Ignored when validator
                 is None.
+            generation_options: Provider-neutral generation options for
+                every model call of this run (max_tokens, temperature,
+                top_p, stop, seed, ...), forwarded to the planner's model
+                call and to a validator rewrite; each adapter aliases the
+                names onto its own request. max_tokens is the output
+                budget the length-retry policy (limits.agent) may raise when
+                a planner turn is cut off on LENGTH. A name outside that
+                vocabulary is refused before any model call.
 
         Raises:
             InvalidAgentInputError: when user_input is a Message whose
@@ -323,11 +334,14 @@ class SimpleAgent(BaseAgent):
                 quota, malformed response) on any attempt.
             MaxStepsExceeded: when the first ReAct cycle reaches
                 max_steps without the planner producing a FinalAnswer.
-            ConfigurationError: when the wired tool executor breaks the
-                batch contract - it returned a result list not aligned
-                1:1 with the turn's actions, or raised from
-                aexecute_batch (a tool's own failure never raises here;
-                it becomes a failure observation on the typed result).
+            ConfigurationError: when generation_options carries a name
+                outside the provider-neutral vocabulary, raised at the
+                run's entry before any model call; or when the wired tool
+                executor breaks the batch contract - it returned a result
+                list not aligned 1:1 with the turn's actions, or raised
+                from aexecute_batch (a tool's own failure never raises
+                here; it becomes a failure observation on the typed
+                result).
             ValidatorRejectedError: when every attempt under validator=
                 was rejected. Carries last_response, last_feedback,
                 attempt_count.
@@ -363,6 +377,7 @@ class SimpleAgent(BaseAgent):
                 lifecycle_hooks=lifecycle_hooks,
                 max_retries=max_retries,
                 similarity_threshold=similarity_threshold,
+                generation_options=generation_options,
             )
         finally:
             reset_security_manager(_sec_token)
@@ -376,7 +391,11 @@ class SimpleAgent(BaseAgent):
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         max_retries: int = 2,
         similarity_threshold: float = 0.95,
+        generation_options: Optional[Mapping[str, Any]] = None,
     ) -> str:
+        # The run's generation options are a provider-neutral contract of the
+        # agent channel; a name outside it is refused here, before any call.
+        generation_options = checked_generation_options(generation_options)
         # For stateless worker agents, clear memory at the start of each task.
         if self.stateless:
             self.memory.clear()
@@ -397,6 +416,7 @@ class SimpleAgent(BaseAgent):
                 initial_turn_messages=[user_msg],
                 initial_request=current_request,
                 commit_final_answer=True,
+                generation_options=generation_options,
                 action_verifier=active_verifier,
                 lifecycle_hooks=active_hooks,
             )
@@ -417,6 +437,7 @@ class SimpleAgent(BaseAgent):
             initial_turn_messages=[],
             initial_request=current_request,
             commit_final_answer=False,
+            generation_options=generation_options,
             action_verifier=active_verifier,
             lifecycle_hooks=active_hooks,
         )
@@ -436,6 +457,7 @@ class SimpleAgent(BaseAgent):
             retry_response = await self._retry_via_direct_llm(
                 previous_response=last_response,
                 feedback=last_feedback,
+                generation_options=generation_options,
             )
 
             self._maybe_emit_response_repeat(
@@ -475,6 +497,7 @@ class SimpleAgent(BaseAgent):
         initial_turn_messages: List[Message],
         initial_request: str,
         commit_final_answer: bool,
+        generation_options: Optional[Mapping[str, Any]] = None,
         action_verifier: Optional[AbstractActionVerifier] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
     ) -> Tuple[str, Optional[Message]]:
@@ -514,6 +537,9 @@ class SimpleAgent(BaseAgent):
         )
 
         _consecutive_parse_failures = 0
+        # The run's generation options; the length-retry policy may raise
+        # max_tokens here when a planner turn is cut off on LENGTH.
+        run_options: Dict[str, Any] = dict(generation_options or {})
 
         # Loop-guard state (detection only; max_steps is the hard ceiling).
         # A turn's signature is the tuple of its (tool_name, tool_input) pairs.
@@ -563,7 +589,10 @@ class SimpleAgent(BaseAgent):
             # takes the same re-prompt path as unparseable text.
             try:
                 plan_result = await self.planner.aplan(
-                    history, current_request, step=step
+                    history,
+                    current_request,
+                    step=step,
+                    generation_options=run_options,
                 )
                 if isinstance(plan_result, FinalAnswer):
                     normalized_step = None
@@ -592,34 +621,64 @@ class SimpleAgent(BaseAgent):
                         raw_output,
                         limit("limits", "agent", "max_event_raw_output_chars"),
                     )
+                # A turn cut off on LENGTH is a budget failure, not a format
+                # failure: the event says so, the correction says so, and
+                # the opt-in policy raises the budget for the retry.
+                truncated = self._turn_was_truncated(exc)
+                retry_max_tokens: Optional[int] = None
+                if truncated and will_retry:
+                    retry_max_tokens = self._raise_length_budget(run_options)
                 self.events.emit(
                     PlannerParseErrorEvent(
                         attempt=_consecutive_parse_failures,
                         raw_output=raw_output,
                         will_retry=will_retry,
                         step=step,
+                        truncated=truncated,
+                        retry_max_tokens=retry_max_tokens,
                     )
                 )
                 if retry_budget_remaining:
-                    logger.warning(
-                        "Planner returned empty/unparseable response "
-                        "(attempt %d). Retrying.",
-                        _consecutive_parse_failures,
-                    )
-                    # The correction carries the parse error's wording so the
-                    # model can fix the specific problem; the raw response is
-                    # not replayed.
-                    wording = bounded(
-                        str(exc), limit("limits", "agent", "max_correction_chars")
-                    )
-                    retry_msg = Message(
-                        role="system",
-                        content=(
-                            f"Your previous response could not be used: {wording} "
-                            "Restate your thought process and try again. You MUST "
-                            "adhere to formatting instructions!"
-                        ),
-                    )
+                    if truncated:
+                        logger.warning(
+                            "Planner turn was cut off by the output budget "
+                            "(attempt %d). Retrying%s.",
+                            _consecutive_parse_failures,
+                            (
+                                f" with max_tokens={retry_max_tokens}"
+                                if retry_max_tokens is not None
+                                else " with the same budget"
+                            ),
+                        )
+                        retry_msg = Message(
+                            role="system",
+                            content=(
+                                "Your previous response was cut off by the "
+                                "output budget before it was complete. Restate "
+                                "your thought process concisely and finish the "
+                                "Action block."
+                            ),
+                        )
+                    else:
+                        logger.warning(
+                            "Planner returned empty/unparseable response "
+                            "(attempt %d). Retrying.",
+                            _consecutive_parse_failures,
+                        )
+                        # The correction carries the parse error's wording so
+                        # the model can fix the specific problem; the raw
+                        # response is not replayed.
+                        wording = bounded(
+                            str(exc), limit("limits", "agent", "max_correction_chars")
+                        )
+                        retry_msg = Message(
+                            role="system",
+                            content=(
+                                f"Your previous response could not be used: {wording} "
+                                "Restate your thought process and try again. You MUST "
+                                "adhere to formatting instructions!"
+                            ),
+                        )
                     # Commit the pending user turn before the correction so
                     # history keeps conversational order; the retry then runs
                     # as a continuation step.
@@ -959,8 +1018,65 @@ class SimpleAgent(BaseAgent):
                 attempt=attempt,
             ) from exc
 
+    @staticmethod
+    def _turn_was_truncated(exc: PlannerParseError) -> bool:
+        """True when the failed turn's model call stopped on LENGTH.
+
+        The planner attaches the usage of the call that produced the text
+        it could not parse; the typed done_reason is the signal, never the
+        text.
+        """
+        # exc is fairlib's own typed error and Usage is fairlib's own record;
+        # both are trusted to carry their fields.
+        usage = exc.usage
+        return usage is not None and usage.done_reason is DoneReason.LENGTH
+
+    @staticmethod
+    def _raise_length_budget(run_options: Dict[str, Any]) -> Optional[int]:
+        """Raise the run's max_tokens for a length retry under the configured policy.
+
+        The policy is off unless limits.agent.length_retry_max_tokens_step
+        is set; it acts only on a budget the run set itself (an adapter's
+        own default is not known here), and never past
+        limits.agent.length_retry_max_tokens_ceiling when that is set.
+        Returns the new budget, or None when the budget is unchanged.
+        """
+        step = limit("limits", "agent", "length_retry_max_tokens_step")
+        if step <= 0:
+            return None
+        # The budget is caller data: read it drop-not-coerce, so a value that
+        # is not a plain positive int leaves the retry's budget unchanged.
+        current = optional_int(run_options.get("max_tokens"))
+        if current is None or current <= 0:
+            logger.warning(
+                "length-retry policy is on but the run set no max_tokens; "
+                "the retry keeps the adapter's own budget."
+            )
+            return None
+        # The arithmetic runs on the base int value: optional_int admits an
+        # int subclass, whose own operators must never run here.
+        current = int.__index__(current)
+        raised = current + step
+        ceiling = limit("limits", "agent", "length_retry_max_tokens_ceiling")
+        if ceiling > 0:
+            raised = min(raised, ceiling)
+        if raised <= current:
+            logger.warning(
+                "length-retry policy has reached its ceiling of %d tokens; "
+                "the retry keeps max_tokens=%d.",
+                ceiling,
+                current,
+            )
+            return None
+        run_options["max_tokens"] = raised
+        return raised
+
     async def _retry_via_direct_llm(
-        self, *, previous_response: str, feedback: str
+        self,
+        *,
+        previous_response: str,
+        feedback: str,
+        generation_options: Optional[Mapping[str, Any]] = None,
     ) -> str:
         """Direct LLM rewrite of a rejected final answer.
 
@@ -1002,9 +1118,12 @@ class SimpleAgent(BaseAgent):
                     rewrite_messages,
                     events=self.events,
                     source=StreamSource.VALIDATOR_REWRITE,
+                    generation_options=generation_options,
                 )
                 return streamed.text
-            response_msg = await self.llm.ainvoke(rewrite_messages)
+            response_msg = await self.llm.ainvoke(
+                rewrite_messages, **dict(generation_options or {})
+            )
         except CapabilityDeniedError as exc:
             self._emit_capability_denied(exc)
             raise
