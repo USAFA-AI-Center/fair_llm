@@ -321,3 +321,55 @@ def test_plain_data_stops_at_a_container_that_holds_itself():
     cycle.append(cycle)
     result = plain_data(cycle)
     assert result[0] is cycle
+
+
+def _raising_mapping():
+    from collections.abc import Mapping
+
+    class RaisingItems(Mapping):
+        def __getitem__(self, key):
+            return {"k": 1}[key]
+
+        def __iter__(self):
+            return iter(["k"])
+
+        def __len__(self):
+            return 1
+
+        def items(self):
+            raise RuntimeError("items() must not be walked")
+
+    return RaisingItems()
+
+
+def test_plain_data_copies_a_non_dict_mapping_whole_as_asdict_does():
+    from fairlib.core.json_utils import plain_data
+
+    mapping = _raising_mapping()
+    copied = plain_data({"nested": mapping})["nested"]
+    assert type(copied) is type(mapping)
+    assert copied is not mapping
+
+
+def test_a_message_with_a_non_dict_mapping_in_metadata_still_serializes():
+    from fairlib.core.message import Message
+    from fairlib.core.model_invocation import DIGEST_UNAVAILABLE, request_digest
+
+    message = Message(role="user", content="x", metadata={"nested": _raising_mapping()})
+    message.to_dict()
+    assert request_digest([message]) != DIGEST_UNAVAILABLE
+
+
+def test_plain_data_keeps_container_subclass_types():
+    from collections import OrderedDict, defaultdict
+
+    from fairlib.core.json_utils import plain_data
+
+    class Pair(tuple):
+        pass
+
+    ordered = plain_data(OrderedDict([("b", 1), ("a", 2)]))
+    assert type(ordered) is OrderedDict and list(ordered) == ["b", "a"]
+    grouped = plain_data(defaultdict(list, {"a": [1]}))
+    assert type(grouped) is defaultdict and grouped.default_factory is list
+    assert type(plain_data(Pair((1, 2)))) is Pair

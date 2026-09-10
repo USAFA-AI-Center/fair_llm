@@ -10,9 +10,9 @@ enum members into plain data.
 import copy
 import json
 import re
-from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
 from enum import Enum
+from types import MappingProxyType
 from typing import Any, Set
 
 from fairlib.core.errors import PlannerParseError
@@ -56,14 +56,17 @@ def sanitize_json_string(text: str) -> str:
 def plain_data(value: Any, *, copy_leaves: bool = True) -> Any:
     """Return value as plain data for a JSON writer.
 
-    This is the dataclasses.asdict expansion extended to every mapping and
-    to enum members: a dataclass instance becomes a dict of its fields, a
-    mapping a dict (keys included), a list a list and a tuple a tuple (a
-    named tuple keeps its type), all walked recursively, and an enum member
-    becomes its value. Anything else is deep-copied, as asdict does, or
-    passed through when copy_leaves is False, so a value JSON cannot write
-    still fails where it did. A container that holds itself is returned
-    as it is rather than walked forever.
+    This is the dataclasses.asdict expansion, container for container: a
+    dataclass instance becomes a dict of its fields; a dict, list or tuple
+    is rebuilt as its own type (a defaultdict keeps its factory, a named
+    tuple its fields), all walked recursively. It adds two things asdict
+    lacks: a read-only mapping proxy, such as Message metadata, becomes a
+    dict, and an enum member becomes its value, keys included. Anything
+    else - any other mapping included - is deep-copied whole, as asdict
+    does, or passed through when copy_leaves is False, so its own methods
+    are never walked and a value JSON cannot write still fails where it
+    did. A container that holds itself is returned as it is rather than
+    walked forever.
     """
     return _plain(value, copy_leaves, set())
 
@@ -72,7 +75,9 @@ def _plain(value: Any, copy_leaves: bool, active: Set[int]) -> Any:
     if exact_isinstance(value, Enum):
         return value.value
     is_instance = is_dataclass(value) and not exact_isinstance(value, type)
-    if not (is_instance or exact_isinstance(value, (Mapping, list, tuple))):
+    if not (
+        is_instance or exact_isinstance(value, (dict, MappingProxyType, list, tuple))
+    ):
         return copy.deepcopy(value) if copy_leaves else value
     marker = id(value)
     if marker in active:
@@ -84,17 +89,20 @@ def _plain(value: Any, copy_leaves: bool, active: Set[int]) -> Any:
                 item.name: _plain(getattr(value, item.name), copy_leaves, active)
                 for item in fields(value)
             }
-        if exact_isinstance(value, (Mapping,)):
-            return {
-                _plain(key, copy_leaves, active): _plain(item, copy_leaves, active)
+        if exact_isinstance(value, (dict, MappingProxyType)):
+            pairs = [
+                (_plain(key, copy_leaves, active), _plain(item, copy_leaves, active))
                 for key, item in value.items()
-            }
+            ]
+            if exact_isinstance(value, MappingProxyType):
+                return dict(pairs)
+            if hasattr(type(value), "default_factory"):
+                return type(value)(value.default_factory, pairs)
+            return type(value)(pairs)
         items = [_plain(item, copy_leaves, active) for item in value]
-        if exact_isinstance(value, list):
-            return items
-        if hasattr(type(value), "_fields"):
+        if exact_isinstance(value, tuple) and hasattr(type(value), "_fields"):
             return type(value)(*items)
-        return tuple(items)
+        return type(value)(items)
     finally:
         active.discard(marker)
 
