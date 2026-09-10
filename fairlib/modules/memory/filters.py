@@ -6,8 +6,9 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.json_utils import plain_data
-from fairlib.core.limits import exact_isinstance
+from fairlib.core.limits import exact_isinstance, exception_text
 
 MetadataFilter = Mapping[str, Any]
 
@@ -23,7 +24,7 @@ def metadata_matches(
     - callable: called with the actual metadata value and must return truthy
 
     Equality and membership see an enum member as its value, at any depth
-    inside a dict, list or tuple, so a filter written with a member matches
+    inside a dict, a read-only mapping proxy, a list or a tuple, so a filter written with a member matches
     metadata stored as the member or as its value (the form a persisted
     store holds), and the reverse. Every other value, a dataclass included,
     compares with its own equality.
@@ -38,7 +39,7 @@ def metadata_matches(
             if not expected(actual):
                 return False
         elif isinstance(expected, (set, frozenset, list, tuple)):
-            if _plain(actual) not in [_plain(item) for item in expected]:
+            if not _is_member(actual, expected):
                 return False
         else:
             if _plain(actual) != _plain(expected):
@@ -56,6 +57,26 @@ def _plain(value: Any) -> Any:
     if type(value) in _SCALARS or not exact_isinstance(value, _CONVERTED):
         return value
     return plain_data(value, copy_leaves=False, expand_dataclasses=False)
+
+
+def _is_member(actual: Any, expected: Any) -> bool:
+    """Whether actual is in the membership filter expected, an enum member seen as its value.
+
+    The plain membership test runs first, as it always has; only a miss
+    reads the filter's items, and a filter whose own methods fail while it
+    is read is refused with ConfigurationError rather than raising raw.
+    """
+    try:
+        if actual in expected:
+            return True
+        candidates = [_plain(item) for item in expected]
+    except ConfigurationError:
+        raise
+    except Exception as exc:
+        raise ConfigurationError(
+            f"A membership filter could not be read: {exception_text(exc)}"
+        ) from exc
+    return _plain(actual) in candidates
 
 
 __all__ = ["MetadataFilter", "metadata_matches"]

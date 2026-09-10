@@ -193,3 +193,20 @@ def test_metadata_matches_keeps_each_other_value_on_its_own_equality():
     assert metadata_matches(
         {"k": {"effect": "read_only"}}, {"k": {"effect": SideEffect.READ_ONLY}}
     )
+
+
+def _raise_on_iteration(self):
+    raise RuntimeError("the filter cannot be iterated")
+
+
+def test_a_membership_filter_that_cannot_be_read_is_refused_typed():
+    import pytest
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.memory.filters import metadata_matches
+
+    for kind in (list, tuple, set, frozenset):
+        broken = type("Broken", (kind,), {"__iter__": _raise_on_iteration})
+        assert metadata_matches({"status": "active"}, {"status": broken(["active"])})
+        with pytest.raises(ConfigurationError, match="membership filter"):
+            metadata_matches({"status": "open"}, {"status": broken(["active"])})
