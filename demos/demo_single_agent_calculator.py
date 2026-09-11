@@ -1,6 +1,5 @@
 # single_agent_calculator_demo.py
 import asyncio
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 """
 This script serves as a foundational tutorial for the FAIR-LLM framework.
@@ -54,7 +53,7 @@ async def main():
 
     # c) The "Hands": The Tool Executor
     # This component is responsible for actually running the tool that the agent decides to use.
-    executor = ToolExecutor(tool_registry, BasicSecurityManager())
+    executor = ToolExecutor(tool_registry)
 
     # d) The "Memory": The Agent's Short-Term Memory
     # We use WorkingMemory to keep track of the current conversation.

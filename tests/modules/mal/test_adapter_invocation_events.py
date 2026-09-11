@@ -295,7 +295,7 @@ def _lb_adapter():
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
         yield LoadBalancerAdapter(
-            manager_ip="8.8.8.8",
+            manager_ip="10.0.0.1",
             model="lb-model",
             preload_model=False,
             verbose=False,

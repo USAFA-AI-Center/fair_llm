@@ -60,13 +60,7 @@ class SecuritySettings(BaseModel):
     """Maximum allowed length for user inputs."""
 
     allowed_egress: Optional[List[Tuple[str, int]]] = None
-    """Allowlist of (host, port) pairs. When None, BasicSecurityManager still
-    denies loopback/link-local/metadata; when set (including empty), only
-    listed pairs are allowed."""
-
-    allow_loopback_egress: bool = False
-    """When True, an allowlisted loopback host (e.g. localhost:11434 for Ollama)
-    may pass the default denylist; private and metadata targets stay denied."""
+    """Allowlist of (host, port) pairs; when set, BasicSecurityManager rejects other egress."""
 
 
 # RAG system configuration
@@ -356,8 +350,8 @@ class AgentLimits(BaseModel):
     max_verification_feedback_chars: int = Field(default=0, ge=0)
     """Characters of action-verifier feedback appended to an observation."""
 
-    max_tool_retry_after_seconds: float = Field(default=60.0, ge=0)
-    """Ceiling on a tool-supplied retry_after delay. 0 = unlimited (not recommended)."""
+    max_tool_retry_after_seconds: float = Field(default=0.0, ge=0)
+    """Ceiling on a tool-supplied retry_after delay."""
 
     max_steps_ceiling: int = Field(default=0, ge=0)
     """Largest max_steps the agent factory accepts."""
@@ -446,17 +440,13 @@ class FileLimits(BaseModel):
 
 
 class ShellLimits(BaseModel):
-    """Timeouts for the built-in shell tool.
+    """Timeouts for the built-in shell tool. 0 = no timeout."""
 
-    default_timeout_seconds must be > 0 so ShellTool always has a wall clock.
-    max_timeout_seconds 0 means no ceiling on the requested timeout.
-    """
-
-    default_timeout_seconds: int = Field(default=30, ge=1)
+    default_timeout_seconds: int = Field(default=0, ge=0)
     """Timeout applied when a call does not pass one."""
 
-    max_timeout_seconds: int = Field(default=300, ge=0)
-    """Largest timeout a call may request; 0 = no ceiling."""
+    max_timeout_seconds: int = Field(default=0, ge=0)
+    """Largest timeout a call may request."""
 
 
 class GraphingLimits(BaseModel):
@@ -535,7 +525,7 @@ class TextHygieneSettings(BaseModel):
     strip_invisible: bool = False
     """If True, control, format, and other invisible characters are removed."""
 
-    collapse_untrusted: bool = True
+    collapse_untrusted: bool = False
     """If True, untrusted text bound for a prompt line is collapsed to one visible line."""
 
 

@@ -50,7 +50,6 @@ from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 def _format_turn_for_memory(step):
@@ -179,7 +178,7 @@ async def test_session_restore_preserves_agent_checkpoints(
     registry = ToolRegistry()
     registry.register_tool(_make_ok_tool())
     bus = ChaosEventBus()
-    executor = ToolExecutor(registry, BasicSecurityManager(), events=bus)
+    executor = ToolExecutor(registry, events=bus)
     real_memory_components["tool_executor"] = executor
     agent = build_agent(real_memory_components, events=bus)
 
@@ -225,7 +224,7 @@ async def test_chaos_abort_tool_isolated_by_executor(
     registry.register_tool(_make_ok_tool())
     registry.register_tool(_make_abort_tool())
     bus = ChaosEventBus()
-    executor = ToolExecutor(registry, BasicSecurityManager(), events=bus)
+    executor = ToolExecutor(registry, events=bus)
     real_memory_components["tool_executor"] = executor
     agent = build_agent(real_memory_components, events=bus)
 
@@ -254,7 +253,7 @@ async def test_session_restore_then_arun_kill_via_max_steps(
     registry = ToolRegistry()
     registry.register_tool(_make_ok_tool())
     bus = ChaosEventBus()
-    executor = ToolExecutor(registry, BasicSecurityManager(), events=bus)
+    executor = ToolExecutor(registry, events=bus)
     real_memory_components["tool_executor"] = executor
     agent = build_agent(real_memory_components, events=bus)
 
@@ -316,7 +315,7 @@ async def test_drop_event_hides_executor_tool_post_event(
     bus.subscribe(ToolCallPreEvent, _arm_drop_on_pre)
     bus.subscribe(ToolCallPostEvent, lambda event: seen_posts.append(event.tool_name))
 
-    executor = ToolExecutor(registry, BasicSecurityManager(), events=bus)
+    executor = ToolExecutor(registry, events=bus)
     real_memory_components["tool_executor"] = executor
     agent = build_agent(real_memory_components, events=bus)
     action = Action(tool_name="chaos_ok", tool_input="x")

@@ -23,7 +23,7 @@ worker's internal transcript cannot pollute the parent's context.
 import asyncio
 import uuid
 from contextvars import ContextVar
-from typing import Any, FrozenSet, Optional, Sequence, Tuple, Type, Union
+from typing import FrozenSet, Optional, Sequence, Tuple, Type, Union
 from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, Field
@@ -333,8 +333,8 @@ class WorkerAgentTool(AbstractTool):
             return self.worker_bag
         if self.parent_bag is None:
             return None
-        # Default request: parent tools intersect worker registry tool names,
-        # plus the worker's own LLM model id. Capability tags are not grants.
+        # Default request: parent tools intersect worker registry tool names
+        # (and required_capability tags), plus the worker's own LLM model id.
         # Paths and hosts stay empty (least privilege) unless worker_bag is set.
         names: set[str] = set()
         executor = getattr(self.worker, "tool_executor", None)
@@ -354,6 +354,9 @@ class WorkerAgentTool(AbstractTool):
                 tname = getattr(tool, "name", None)
                 if isinstance(tname, str) and tname:
                     names.add(tname)
+                cap = getattr(tool, "required_capability", None)
+                if isinstance(cap, str) and cap:
+                    names.add(cap)
         model_id = self._worker_model_id()
         models = frozenset({model_id}) if model_id else frozenset()
         return CapabilityBag(
@@ -395,23 +398,14 @@ class WorkerAgentTool(AbstractTool):
             ambient = current_security_manager()
             if ambient is not None:
                 return _NO_BAG_RESTORE, ambient.with_capability_bag(child)
-            from fairlib.core.config import settings
-
-            return (
-                _NO_BAG_RESTORE,
-                BasicSecurityManager.from_settings(settings).with_capability_bag(child),
-            )
+            return _NO_BAG_RESTORE, BasicSecurityManager(capability_bag=child)
         previous: Optional[AbstractSecurityManager] = executor.security_manager
         if previous is None:
             ambient = current_security_manager()
             if ambient is not None:
                 child_manager = ambient.with_capability_bag(child)
             else:
-                from fairlib.core.config import settings
-
-                child_manager = BasicSecurityManager.from_settings(
-                    settings
-                ).with_capability_bag(child)
+                child_manager = BasicSecurityManager(capability_bag=child)
             executor.security_manager = child_manager
             return previous, child_manager
         child_manager = previous.with_capability_bag(child)
@@ -452,24 +446,6 @@ class WorkerAgentTool(AbstractTool):
         memory = getattr(self.worker, "memory", None)
         if memory is not None and hasattr(memory, "clear"):
             memory.clear()
-
-    def _inherited_action_verifier(self):
-        """Worker verifier, else parent verifier stamped by build_worker_manager."""
-        worker_verifier = getattr(self.worker, "_action_verifier", None)
-        if worker_verifier is not None:
-            return worker_verifier
-        return getattr(self, "_parent_action_verifier", None)
-
-    async def _arun_worker(self, subtask: str) -> Any:
-        """Delegate to worker.arun, propagating an inherited action verifier."""
-        verifier = self._inherited_action_verifier()
-        if verifier is None:
-            return await self.worker.arun(subtask)
-        try:
-            return await self.worker.arun(subtask, action_verifier=verifier)
-        except TypeError:
-            # Bare BaseAgent.arun may not accept action_verifier.
-            return await self.worker.arun(subtask)
 
     async def _post_summary(self, result: WorkerSummaryResult) -> None:
         """Deliver the condensed summary on the communicator, if wired."""
@@ -528,9 +504,9 @@ class WorkerAgentTool(AbstractTool):
                 # worker has no tool_executor to install onto.
                 if child_manager is not None:
                     with security_manager_scope(child_manager):
-                        answer = await self._arun_worker(subtask)
+                        answer = await self.worker.arun(subtask)
                 else:
-                    answer = await self._arun_worker(subtask)
+                    answer = await self.worker.arun(subtask)
                 if not isinstance(answer, str):
                     raise ToolInvocationError(
                         f"Worker '{self.name}' returned "

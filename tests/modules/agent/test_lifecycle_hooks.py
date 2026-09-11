@@ -33,7 +33,6 @@ from fairlib.core.interfaces.lifecycle_hooks import (
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 def test_hook_result_defaults():
@@ -775,7 +774,7 @@ async def test_batch_partial_veto_preserves_original_step_indices(agent_componen
 
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
-    executor = ToolExecutor(registry, BasicSecurityManager(), events=bus)
+    executor = ToolExecutor(registry, events=bus)
     agent_components["tool_executor"] = executor
 
     hooks = CallableLifecycleHooks(pre_tool=block_first)
@@ -1138,3 +1137,10 @@ async def test_hook_raising_a_hostile_exception_is_a_typed_error():
         )
     assert "_HostileReprException: payload" in str(info.value)
     assert len(events) == 1
+
+
+def test_serialize_hook_audit_value_writes_an_enum_as_its_value():
+    from fairlib.core.events import LifecycleHookAction
+
+    result = serialize_hook_audit_value({"action": LifecycleHookAction.VETO})
+    assert result == '{"action": "veto"}'

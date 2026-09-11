@@ -149,8 +149,7 @@ from fairlib import (
     ToolExecutor,
     WorkingMemory,
     ReActPlanner,
-    SimpleAgent,
-    BasicSecurityManager,
+    SimpleAgent
 )
 
 async def main():
@@ -167,9 +166,7 @@ async def main():
     tool_registry.register_tool(SafeCalculatorTool())
 
     # 3. The "Hands": Create an executor that uses the toolbelt
-    # ToolExecutor requires an explicit security manager (fail-closed).
-    security = BasicSecurityManager()
-    executor = ToolExecutor(tool_registry, security)
+    executor = ToolExecutor(tool_registry)
 
     # 4. The "Memory": Set up short-term memory for the conversation
     memory = WorkingMemory()

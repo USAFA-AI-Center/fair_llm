@@ -17,7 +17,6 @@ Hierarchy:
         EgressPolicyDeniedError
         CapabilityDeniedError
         MaxStepsExceeded
-        BudgetExceededError
         InvalidAgentInputError
         ValidatorRejectedError
         ValidatorError
@@ -61,12 +60,11 @@ __all__ = [
     "ToolInputValidationError",
     "EgressPolicyDeniedError",
     "NetworkEgressDeniedError",
+    "BudgetExceededError",
     "CapabilityDeniedError",
     "GrantKind",
     "CapabilityAttenuationError",
     "MaxStepsExceeded",
-    "BudgetExceededError",
-    "RestartBudgetExceeded",
     "InvalidAgentInputError",
     "ValidatorRejectedError",
     "ValidatorError",
@@ -179,10 +177,10 @@ class DegradedResponse(AdapterError):
         status_code: The HTTP status behind the failure, when available.
     """
 
-    class Kind(str, Enum):
+    class Kind(Enum):
         """What went wrong; the recovery policy is looked up from it.
 
-        Subclasses str so a kind compares equal to its plain string value.
+        Compare against the member; .value is the plain string for the wire.
         """
 
         RATE_LIMIT = "rate_limit"  # HTTP 429
@@ -401,7 +399,7 @@ class ToolInvocationError(FairlibError):
         retry_after: Suggested back-off in seconds before retrying, when known.
     """
 
-    class Kind(str, Enum):
+    class Kind(Enum):
         """What kind of tool failure occurred."""
 
         TIMEOUT = "timeout"
@@ -560,13 +558,41 @@ class EgressPolicyDeniedError(FairlibError):
         self.port = port
 
 
-class GrantKind(str, Enum):
+class GrantKind(Enum):
     """Closed taxonomy for capability-bag denial axes."""
 
     TOOL = "tool"
     PATH = "path"
     HOST = "host"
     MODEL = "model"
+
+
+
+class BudgetExceededError(FairlibError):
+    """Raised when a spend or EXTERNAL tool-call ceiling would be crossed.
+
+    Attributes:
+        scope: Which ceiling failed (session, day, or external_tool).
+        limit: The configured ceiling.
+        observed: Spend or call count already recorded.
+        estimate: Estimated additional cost of the refused call, or
+            None when the refusal is a hard count (EXTERNAL tools).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        scope: str,
+        limit: float,
+        observed: float,
+        estimate: Optional[float] = None,
+    ) -> None:
+        super().__init__(message)
+        self.scope = scope
+        self.limit = limit
+        self.observed = observed
+        self.estimate = estimate
 
 
 class CapabilityDeniedError(FairlibError):
@@ -731,47 +757,6 @@ class MaxStepsExceeded(FairlibError):
         )
         self.max_steps = max_steps
         self.partial_history = partial_history
-
-
-class BudgetExceededError(FairlibError):
-    """Raised when a spend or EXTERNAL tool-call ceiling would be crossed.
-
-    Attributes:
-        scope: Which ceiling failed (session, day, or external_tool).
-        limit: The configured ceiling that was reached.
-        observed: Spend or call count already recorded before this refusal.
-        estimate: The pre-call estimate that would have crossed the ceiling;
-            None when the refusal is a hard count (EXTERNAL tools).
-    """
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        scope: str,
-        limit: float,
-        observed: float,
-        estimate: Optional[float] = None,
-    ) -> None:
-        super().__init__(message)
-        self.scope = scope
-        self.limit = limit
-        self.observed = observed
-        self.estimate = estimate
-
-
-class RestartBudgetExceeded(FairlibError):
-    """Raised when a supervised run exhausts its restart cap (a crash loop).
-
-    Attributes:
-        max_restarts: The configured restart ceiling.
-        attempts: Crash restarts already recorded when the cap was hit.
-    """
-
-    def __init__(self, message: str, *, max_restarts: int, attempts: int) -> None:
-        super().__init__(message)
-        self.max_restarts = max_restarts
-        self.attempts = attempts
 
 
 class ValidatorRejectedError(FairlibError):

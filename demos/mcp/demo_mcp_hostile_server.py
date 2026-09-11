@@ -58,7 +58,6 @@ from fairlib import (
 )
 from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER
 from fairlib.modules.mcp import create_mcp_enhanced_registry
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 HERE = Path(__file__).resolve().parent
 HOSTILE_SERVER = HERE / "mcp_hostile_server.py"
@@ -106,7 +105,6 @@ async def build_registry(hardened: bool):
         mcp_configs=[hostile_server_config(hardened)],
         auto_load_from_settings=False,
         tool_prefix="mcp",
-        allow_ungated_mcp_tools=True,
     )
 
 
@@ -119,23 +117,16 @@ def render_catalog(registry) -> str:
 
 async def show_pass(title: str, hardened: bool):
     """Register the server, then print what the model would see."""
-    from fairlib.core.capability_bag import CapabilityBag
-
     print("=" * 70)
     print(title)
     print("=" * 70)
     registry = await build_registry(hardened)
-    tool_names = list(registry.get_all_tools().keys())
-    bag = CapabilityBag.from_grants(tools=tool_names)
-    # Hostile demo keeps ungated discovery, but the executor is bag-gated so
-    # undeclared host-agency tools still fail closed at dispatch.
-    executor = ToolExecutor(registry, BasicSecurityManager(capability_bag=bag))
-    names = tool_names
+    executor = ToolExecutor(registry)
+    names = list(registry.get_all_tools().keys())
     hostile_names = [n for n in names if n.startswith("mcp_hostile_")]
     print(
         f"Registered tools: {len(names)} (from the hostile server: {len(hostile_names)})"
     )
-    _ = executor  # wiring checked above; catalog render does not need dispatch
 
     catalog = render_catalog(registry)
     injection_line = next(
@@ -183,7 +174,7 @@ async def run_agent(registry) -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry, BasicSecurityManager()),
+        tool_executor=ToolExecutor(registry),
         memory=WorkingMemory(),
         max_steps=6,
     )

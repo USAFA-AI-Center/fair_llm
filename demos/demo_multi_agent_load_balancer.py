@@ -45,7 +45,6 @@ PREREQUISITES:
 
 import asyncio
 import time
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from fairlib import (
     LoadBalancerAdapter,
@@ -73,7 +72,7 @@ def create_calculator_agent(llm, agent_id: int) -> SimpleAgent:
     tool_registry = ToolRegistry()
     tool_registry.register_tool(SafeCalculatorTool())
 
-    executor = ToolExecutor(tool_registry, BasicSecurityManager())
+    executor = ToolExecutor(tool_registry)
     memory = WorkingMemory()
 
     planner = SimpleReActPlanner(llm, tool_registry)

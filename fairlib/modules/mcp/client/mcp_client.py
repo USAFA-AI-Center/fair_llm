@@ -34,105 +34,6 @@ except ImportError:
     sse_client = None
 
 
-def _probe_tcp_peer(host: str, port: int, *, timeout: float = 5.0) -> Optional[str]:
-    """Connect briefly and return the peer IP (early rebinding guard).
-
-    Separated so tests can mock a rebound metadata peer without live DNS.
-    The SSE path still rechecks the peer on the live httpx transport.
-    """
-    import socket
-
-    try:
-        with socket.create_connection((host, int(port)), timeout=timeout) as sock:
-            peer = sock.getpeername()
-    except OSError:
-        return None
-    if not peer:
-        return None
-    return str(peer[0])
-
-
-def _peer_ip_from_httpx_response(response: Any) -> Optional[str]:
-    """Extract the connected peer IP from an httpx response, if available."""
-    stream = None
-    extensions = getattr(response, "extensions", None)
-    if isinstance(extensions, dict):
-        stream = extensions.get("network_stream")
-    if stream is None:
-        stream = getattr(response, "stream", None)
-    getter = getattr(stream, "get_extra_info", None)
-    if not callable(getter):
-        return None
-    try:
-        peer = getter("peername")
-    except Exception:
-        return None
-    if not peer:
-        return None
-    try:
-        return str(peer[0])
-    except (IndexError, TypeError):
-        return None
-
-
-def _sse_httpx_client_factory(
-    *,
-    security: Any,
-    port: int,
-    validate_peer: Any,
-):
-    """Build an httpx factory that peer-checks the live SSE transport socket."""
-    from fairlib.core.errors import EgressPolicyDeniedError
-
-    try:
-        from mcp.shared._httpx_utils import create_mcp_http_client
-    except ImportError:  # pragma: no cover - older mcp without shared helper
-        create_mcp_http_client = None
-
-    def _validate(peer_ip: str) -> None:
-        if callable(validate_peer):
-            validate_peer(peer_ip, port)
-            return
-        from fairlib.core.interfaces.security import AbstractSecurityManager
-
-        AbstractSecurityManager.validate_connected_peer(security, peer_ip, port)
-
-    def factory(headers=None, timeout=None, auth=None):
-        if create_mcp_http_client is None:
-            raise ImportError(
-                "mcp httpx client factory is unavailable; upgrade the mcp package."
-            )
-        client = create_mcp_http_client(headers=headers, timeout=timeout, auth=auth)
-        original_send = client.send
-
-        async def send(request, *args, **kwargs):
-            response = await original_send(request, *args, **kwargs)
-            peer_ip = _peer_ip_from_httpx_response(response)
-            if peer_ip is None:
-                aclose = getattr(response, "aclose", None)
-                if callable(aclose):
-                    await aclose()
-                raise EgressPolicyDeniedError(
-                    f"Network egress to port {port} could not be verified "
-                    "(no peer address on live SSE transport).",
-                    host="",
-                    port=port,
-                )
-            try:
-                _validate(peer_ip)
-            except Exception:
-                aclose = getattr(response, "aclose", None)
-                if callable(aclose):
-                    await aclose()
-                raise
-            return response
-
-        client.send = send  # type: ignore[method-assign]
-        return client
-
-    return factory
-
-
 class MCPClient:
     """
     A client for a single MCP server. The connection lives in a background
@@ -209,13 +110,13 @@ class MCPClient:
                 self._ready_event.wait(), timeout=self.config.timeout
             )
         except asyncio.TimeoutError:
-            await self.disconnect()
+            self._shutdown_event.set()
             raise MCPError(f"Connection to MCP server '{self.name}' timed out")
 
         if self._connection_error:
-            err = self._connection_error
-            await self.disconnect()
-            raise MCPError(f"Failed to connect to MCP server '{self.name}': {err}")
+            raise MCPError(
+                f"Failed to connect to MCP server '{self.name}': {self._connection_error}"
+            )
 
     async def _run_stdio_connection(self) -> None:
         """Hold the stdio transport and session open until the shutdown event
@@ -268,92 +169,7 @@ class MCPClient:
             return
 
         try:
-            import socket
-            from urllib.parse import urlparse
-
-            from fairlib.core.config import settings
-            from fairlib.core.errors import EgressPolicyDeniedError
-            from fairlib.core.security_context import current_security_manager
-            from fairlib.modules.security.basic_security_manager import (
-                BasicSecurityManager,
-            )
-
-            parsed = urlparse(self.config.url)
-            host = parsed.hostname
-            scheme = (parsed.scheme or "").lower()
-            if scheme not in {"http", "https"} or not host:
-                self._connection_error = EgressPolicyDeniedError(
-                    f"SSE transport refuses non-http(s) or hostless URL "
-                    f"({self.config.url!r}).",
-                    host=host or "",
-                    port=parsed.port or 0,
-                )
-                self._ready_event.set()
-                return
-            port = parsed.port or (443 if scheme == "https" else 80)
-            # Prefer ambient (agent) SM; otherwise honor AppSettings allowlist.
-            # Never fall back to bare BasicSecurityManager() (permit-unlisted).
-            security = current_security_manager()
-            if security is None:
-                security = BasicSecurityManager.from_settings(settings)
-            security.validate_network_egress(host, port)
-            # Resolve-then-recheck peers before connect (DNS rebinding window).
-            try:
-                infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-            except socket.gaierror:
-                infos = []
-            peer_ips: list[str] = []
-            for info in infos:
-                try:
-                    peer_ips.append(str(info[4][0]))
-                except (IndexError, TypeError):
-                    continue
-            if not peer_ips:
-                raise EgressPolicyDeniedError(
-                    f"Network egress to {host}:{port} could not be verified "
-                    "(DNS did not resolve before SSE connect).",
-                    host=host,
-                    port=port,
-                )
-            validate_peer = getattr(security, "validate_connected_peer", None)
-            for peer_ip in peer_ips:
-                if callable(validate_peer):
-                    validate_peer(peer_ip, port)
-                else:
-                    from fairlib.core.interfaces.security import AbstractSecurityManager
-
-                    AbstractSecurityManager.validate_connected_peer(
-                        security, peer_ip, port
-                    )
-
-            # Early probe rejects obvious metadata peers before opening SSE.
-            # The disposable TCP peer is not authoritative: sse_client opens a
-            # new socket, so the httpx factory below rechecks that live peer.
-            live_peer = _probe_tcp_peer(host, port)
-            if live_peer is None:
-                raise EgressPolicyDeniedError(
-                    f"Network egress to {host}:{port} could not be verified "
-                    "(no peer address before SSE connect).",
-                    host=host,
-                    port=port,
-                )
-            if callable(validate_peer):
-                validate_peer(live_peer, port)
-            else:
-                from fairlib.core.interfaces.security import AbstractSecurityManager
-
-                AbstractSecurityManager.validate_connected_peer(
-                    security, live_peer, port
-                )
-
-            httpx_factory = _sse_httpx_client_factory(
-                security=security,
-                port=port,
-                validate_peer=validate_peer,
-            )
-            async with sse_client(
-                self.config.url, httpx_client_factory=httpx_factory
-            ) as (read_stream, write_stream):
+            async with sse_client(self.config.url) as (read_stream, write_stream):
                 async with ClientSession(read_stream, write_stream) as session:
                     self.session = session
                     await session.initialize()
@@ -380,25 +196,18 @@ class MCPClient:
                 self._shutdown_event.set()
 
             if self._connection_task is not None:
-                task = self._connection_task
-                if not self._connected:
-                    # Connect never reached ready (timeout/error): cancel now.
-                    task.cancel()
+                try:
+                    await asyncio.wait_for(
+                        asyncio.shield(self._connection_task), timeout=5.0
+                    )
+                except asyncio.TimeoutError:
+                    self._connection_task.cancel()
                     try:
-                        await task
+                        await self._connection_task
                     except asyncio.CancelledError:
                         pass
-                else:
-                    try:
-                        await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
-                    except asyncio.TimeoutError:
-                        task.cancel()
-                        try:
-                            await task
-                        except asyncio.CancelledError:
-                            pass
-                    except asyncio.CancelledError:
-                        pass
+                except asyncio.CancelledError:
+                    pass
 
         finally:
             self.session = None
@@ -407,7 +216,6 @@ class MCPClient:
             self._ready_event = None
             self._connected = False
             self._tools_cache = None
-            # Keep _connection_error so callers can inspect why connect failed.
 
     async def list_tools(self, refresh: bool = False) -> List[Dict[str, Any]]:
         """
@@ -463,27 +271,6 @@ class MCPClient:
                 self.session.call_tool(tool_name, arguments),
                 timeout=self.config.timeout,
             )
-
-            if getattr(result, "isError", False):
-                # MCP marks tool-level failures with isError; do not surface
-                # those payloads as successful observations.
-                detail = ""
-                if hasattr(result, "content"):
-                    contents = result.content
-                    if isinstance(contents, list):
-                        parts = []
-                        for c in contents:
-                            if hasattr(c, "text"):
-                                parts.append(c.text)
-                            else:
-                                parts.append(str(c))
-                        detail = "\n".join(parts)
-                    else:
-                        detail = str(contents)
-                raise MCPError(
-                    f"MCP tool '{tool_name}' returned isError=True"
-                    + (f": {detail}" if detail else "")
-                )
 
             if hasattr(result, "content"):
                 contents = result.content

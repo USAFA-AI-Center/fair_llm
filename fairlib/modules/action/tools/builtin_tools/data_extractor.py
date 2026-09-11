@@ -23,7 +23,6 @@ from urllib.parse import urlunparse
 from fairlib import Message
 from fairlib.core.errors import (
     CapabilityDeniedError,
-    ConfigurationError,
     DocumentProcessingError,
     EgressPolicyDeniedError,
     NetworkEgressDeniedError,
@@ -43,24 +42,6 @@ from fairlib.core.log import get_logger
 from fairlib.core.prompts import DateContextMixin
 
 logger = get_logger(__name__)
-
-
-def _peer_ip_from_response(response: Any) -> Optional[str]:
-    """Return the connected peer IP from a requests response, if available."""
-    raw = getattr(response, "raw", None)
-    conn = getattr(raw, "connection", None) if raw is not None else None
-    sock = getattr(conn, "sock", None) if conn is not None else None
-    if sock is None and conn is not None:
-        sock = getattr(conn, "socket", None)
-    if sock is None:
-        return None
-    try:
-        peer = sock.getpeername()
-    except OSError:
-        return None
-    if not peer:
-        return None
-    return peer[0]
 
 
 def _prompt_text(text: str) -> str:
@@ -196,79 +177,35 @@ class ContentFetcher:
         from fairlib.core.security_context import current_security_manager
 
         security = current_security_manager() or self.security_manager
-        if security is None:
-            raise ConfigurationError(
-                f"ContentFetcher '{self.tool_name}' refuses to fetch without a "
-                "bound security manager; bind one at construction or via "
-                "security context."
-            )
-        parsed = urlparse(url)
-        host = parsed.hostname
-        port = parsed.port
-        scheme = (parsed.scheme or "").lower()
-        if port is None:
-            port = 443 if scheme == "https" else 80
-        # Fail closed: hostless / non-http(s) schemes must not skip egress.
-        if scheme not in {"http", "https"} or not host:
-            raise NetworkEgressDeniedError(
-                f"Network fetch refuses non-http(s) or hostless URL ({url!r}).",
-                host=host or "",
-                port=port,
-                tool_name=self.tool_name,
-            )
-        try:
-            security.validate_network_egress(host, port)
-        except CapabilityDeniedError as exc:
-            # Bag host denial: keep local host/port (IPv6-safe); do not
-            # re-parse exc.resource.
-            raise NetworkEgressDeniedError(
-                str(exc),
-                host=host,
-                port=port,
-                tool_name=self.tool_name,
-            ) from exc
-        except EgressPolicyDeniedError as exc:
-            raise NetworkEgressDeniedError(
-                str(exc),
-                host=exc.host,
-                port=exc.port,
-                tool_name=self.tool_name,
-            ) from exc
+        if security is not None:
+            parsed = urlparse(url)
+            host = parsed.hostname
+            if host:
+                port = parsed.port
+                if port is None:
+                    port = 443 if parsed.scheme == "https" else 80
+                try:
+                    security.validate_network_egress(host, port)
+                except CapabilityDeniedError as exc:
+                    # Bag host denial: keep local host/port (IPv6-safe); do not
+                    # re-parse exc.resource.
+                    raise NetworkEgressDeniedError(
+                        str(exc),
+                        host=host,
+                        port=port,
+                        tool_name=self.tool_name,
+                    ) from exc
+                except EgressPolicyDeniedError as exc:
+                    raise NetworkEgressDeniedError(
+                        str(exc),
+                        host=exc.host,
+                        port=exc.port,
+                        tool_name=self.tool_name,
+                    ) from exc
         try:
             response = self.session.get(
                 url, timeout=self.timeout, stream=True, allow_redirects=False
             )
-            # Connect-then-recheck: DNS may rebind between validate and connect.
-            # Refuse the body when the peer is missing or blocked.
-            peer_ip = _peer_ip_from_response(response)
-            if peer_ip is None:
-                response.close()
-                raise NetworkEgressDeniedError(
-                    f"Network egress to {host}:{port} could not be verified "
-                    "(no peer address after connect).",
-                    host=host or "",
-                    port=port,
-                    tool_name=self.tool_name,
-                )
-            validate_peer = getattr(security, "validate_connected_peer", None)
-            try:
-                if callable(validate_peer):
-                    validate_peer(peer_ip, port)
-                else:
-                    # Duck managers without the hook still get denylist recheck.
-                    from fairlib.core.interfaces.security import AbstractSecurityManager
-
-                    AbstractSecurityManager.validate_connected_peer(
-                        security, peer_ip, port
-                    )
-            except (CapabilityDeniedError, EgressPolicyDeniedError) as exc:
-                response.close()
-                raise NetworkEgressDeniedError(
-                    str(exc),
-                    host=peer_ip,
-                    port=port,
-                    tool_name=self.tool_name,
-                ) from exc
             if 300 <= response.status_code < 400:
                 raise ToolInvocationError(
                     f"Redirect response ({response.status_code}) from {url}; "
@@ -308,7 +245,7 @@ class ContentFetcher:
 
             return content_bytes, content_type, metadata
 
-        except (ToolInvocationError, NetworkEgressDeniedError, ConfigurationError):
+        except ToolInvocationError:
             raise
         except Exception as e:
             logger.error(f"Failed to fetch {url}: {str(e)}")

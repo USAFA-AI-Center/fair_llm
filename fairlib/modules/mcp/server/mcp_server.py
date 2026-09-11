@@ -100,8 +100,7 @@ class MCPServer:
     Usage:
         registry = ToolRegistry()
         registry.register_tool(SafeCalculatorTool())
-        bag = CapabilityBag.from_grants(tools=["safe_calculator"])
-        MCPServer(registry, capability_bag=bag, name="fair_llm_tools").run()
+        MCPServer(registry, name="fair_llm_tools").run()
     """
 
     def __init__(
@@ -111,10 +110,6 @@ class MCPServer:
         version: str = "1.0.0",
         prompts: Optional[Sequence[MCPPromptSpec]] = None,
         resources: Optional[Sequence[MCPResourceSpec]] = None,
-        *,
-        capability_bag: Optional[Any] = None,
-        allow_ungated_export: bool = False,
-        security_manager: Optional[Any] = None,
     ):
         """
         Args:
@@ -123,16 +118,9 @@ class MCPServer:
             version: Server version.
             prompts: Prompts to expose via prompts/list and prompts/get.
             resources: Resources to expose via resources/list and resources/read.
-            capability_bag: Grants that gate exported tools and attach to the
-                executor security manager. Required unless allow_ungated_export.
-            allow_ungated_export: Explicit opt-in to export every registry tool
-                without a bag (demos only).
-            security_manager: Optional security manager; defaults to
-                BasicSecurityManager.from_settings with the bag attached.
 
         Raises:
             ImportError: If the mcp library is not installed.
-            ConfigurationError: If neither a bag nor ungated export is provided.
         """
         if not MCP_INSTALLED:
             raise ImportError(
@@ -140,29 +128,8 @@ class MCPServer:
                 "Please install it with `pip install mcp` to run an MCP server."
             )
 
-        from fairlib.core.capability_bag import CapabilityBag
-        from fairlib.core.config import settings
-        from fairlib.core.errors import ConfigurationError
-        from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-
-        if capability_bag is None and not allow_ungated_export:
-            raise ConfigurationError(
-                "MCPServer requires capability_bag to gate exported tools, "
-                "or allow_ungated_export=True for an explicit ungated demo/opt-in."
-            )
-        if capability_bag is not None and not isinstance(capability_bag, CapabilityBag):
-            raise ConfigurationError(
-                "capability_bag must be a CapabilityBag instance when provided."
-            )
-
         self._registry = tool_registry
-        self._capability_bag = capability_bag
-        if security_manager is None:
-            security = BasicSecurityManager.from_settings(settings)
-            if capability_bag is not None:
-                security.set_capability_bag(capability_bag)
-            security_manager = security
-        self._executor = ToolExecutor(tool_registry, security_manager=security_manager)
+        self._executor = ToolExecutor(tool_registry)
         self._name = name
         self._version = version
         self._prompts: Dict[str, MCPPromptSpec] = {p.name: p for p in (prompts or [])}
@@ -186,7 +153,7 @@ class MCPServer:
     def _setup_tool_handlers(self) -> None:
         @self._server.list_tools()
         async def handle_list_tools() -> List[Tool]:
-            tools = self._exported_tools()
+            tools = self._registry.get_all_tools()
             return [
                 Tool(
                     name=tool.name,
@@ -203,16 +170,6 @@ class MCPServer:
             """Run the tool through ToolExecutor, which validates the arguments
             and renders the output. A ToolInvocationError is reported back to
             the client as text."""
-            if name not in self._exported_tools():
-                return [
-                    TextContent(
-                        type="text",
-                        text=(
-                            f"Error executing tool '{name}': tool is not granted "
-                            "by the capability bag."
-                        ),
-                    )
-                ]
             try:
                 result = await self._executor.aexecute(name, arguments)
                 return [TextContent(type="text", text=result)]
@@ -222,14 +179,6 @@ class MCPServer:
                         type="text", text=f"Error executing tool '{name}': {exc}"
                     )
                 ]
-
-    def _exported_tools(self) -> Dict[str, Any]:
-        """Return registry tools allowed by the export bag (or all when ungated)."""
-        tools = self._registry.get_all_tools()
-        bag = self._capability_bag
-        if bag is None:
-            return tools
-        return {name: tool for name, tool in tools.items() if bag.allows_tool(name)}
 
     def _setup_prompt_handlers(self) -> None:
         @self._server.list_prompts()

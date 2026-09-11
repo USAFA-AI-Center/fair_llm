@@ -21,7 +21,6 @@ __all__ = [
     "CitationVerificationEvent",
     "GroundingAppliedEvent",
     "BreakerStateChangeEvent",
-    "BudgetExceededEvent",
     "DegradedResponseEvent",
     "FairlibEvent",
     "GuardType",
@@ -36,7 +35,6 @@ __all__ = [
     "ModelInvocationOutcome",
     "DegenerateOutputTrimmedEvent",
     "PlannerKvFallbackEvent",
-    "ResourceLimitCrossedEvent",
     "ToolInputRepairedEvent",
     "ModelStreamChunkEvent",
     "ModelStreamEndEvent",
@@ -50,6 +48,7 @@ __all__ = [
     "SummarizationReason",
     "ToolBatchScheduledEvent",
     "NetworkEgressDeniedEvent",
+    "BudgetExceededEvent",
     "CapabilityDeniedEvent",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
@@ -68,14 +67,14 @@ def defensive_copy(value: object) -> object:
         return value
 
 
-class GuardType(str, Enum):
-    """Which SimpleAgent loop guard tripped; subclasses str so it compares equal to its value."""
+class GuardType(Enum):
+    """Which SimpleAgent loop guard tripped; compare against the member, read .value for the string."""
 
     REPEAT_SIGNATURE = "repeat_signature"
     CONSECUTIVE_ERROR = "consecutive_error"
 
 
-class SummarizationReason(str, Enum):
+class SummarizationReason(Enum):
     """Why a MemorySummarizedEvent fired."""
 
     MAX_HISTORY_LENGTH_EXCEEDED = "max_history_length_exceeded"
@@ -87,7 +86,7 @@ class SummarizationReason(str, Enum):
     PLUGIN_DEGRADED = "plugin_degraded"
 
 
-class LifecycleHookPoint(str, Enum):
+class LifecycleHookPoint(Enum):
     """Which lifecycle transition a hook ran on."""
 
     PRE_MODEL = "pre_model"
@@ -95,7 +94,7 @@ class LifecycleHookPoint(str, Enum):
     POST_TOOL = "post_tool"
 
 
-class LifecycleHookAction(str, Enum):
+class LifecycleHookAction(Enum):
     """What a lifecycle hook decided to do."""
 
     PROCEED = "proceed"
@@ -383,7 +382,7 @@ class BreakerStateChangeEvent(FairlibEvent):
     failure_count: int
 
 
-class StreamSource(str, Enum):
+class StreamSource(Enum):
     """Which model call produced a stream.
 
     PLANNER streams carry the planner's raw wire format and need a format
@@ -395,7 +394,7 @@ class StreamSource(str, Enum):
     VALIDATOR_REWRITE = "validator_rewrite"
 
 
-class StreamFinishReason(str, Enum):
+class StreamFinishReason(Enum):
     """How a model stream terminated.
 
     COMPLETED: consumed to exhaustion. DEGRADED: DegradedResponse raised
@@ -477,7 +476,7 @@ class ModelStreamEndEvent(FairlibEvent):
     usage: Optional[Usage] = None
 
 
-class ModelInvocationOutcome(str, Enum):
+class ModelInvocationOutcome(Enum):
     """How a one-shot model call ended.
 
     COMPLETED: the adapter returned a reply. FAILED: an exception left the
@@ -486,38 +485,6 @@ class ModelInvocationOutcome(str, Enum):
 
     COMPLETED = "completed"
     FAILED = "failed"
-
-
-@dataclass(frozen=True)
-class BudgetExceededEvent(FairlibEvent):
-    """Fired the first time a spend or EXTERNAL tool-call ceiling is crossed.
-
-    Attributes:
-        scope: session, day, or external_tool.
-        limit: The configured ceiling.
-        observed: Spend or call count already recorded.
-        estimate: Pre-call estimate that would cross the ceiling; None for
-            hard EXTERNAL call counts.
-    """
-
-    scope: str
-    limit: float
-    observed: float
-    estimate: Optional[float] = None
-
-
-@dataclass(frozen=True)
-class ResourceLimitCrossedEvent(FairlibEvent):
-    """Fired the first time an orchestration resource ledger crosses a limit.
-
-    Distinct from BudgetExceededEvent: the ledger may track several resources
-    (USD, EXTERNAL calls, wall time) for one supervised run.
-    """
-
-    run_id: str
-    resource: str
-    limit: float
-    observed: float
 
 
 @dataclass(frozen=True)
@@ -572,6 +539,24 @@ class NetworkEgressDeniedEvent(FairlibEvent):
     host: Optional[str] = None
     port: Optional[int] = None
     reason: str = ""
+
+
+@dataclass(frozen=True)
+class BudgetExceededEvent(FairlibEvent):
+    """Fired the first time a spend or EXTERNAL tool-call ceiling is crossed.
+
+    Attributes:
+        scope: session, day, or external_tool.
+        limit: The configured ceiling.
+        observed: Spend or call count already recorded.
+        estimate: Estimated additional cost of the refused call, or None for
+            hard EXTERNAL call counts.
+    """
+
+    scope: str
+    limit: float
+    observed: float
+    estimate: Optional[float] = None
 
 
 @dataclass(frozen=True)

@@ -17,10 +17,6 @@ from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
-from fairlib.modules.mal.egress_targets import (
-    _host_port_from_url,
-    assert_adapter_egress_allowed,
-)
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_ollama_json
 
@@ -153,17 +149,6 @@ class OllamaAdapter(AbstractChatModel):
         self.vision = bool(vision)
         self.options: Dict[str, Any] = dict(options or {})
         self.host = _parse_ollama_host(host)
-        target = _host_port_from_url(self.host, 11434)
-        if target is None:
-            raise ConfigurationError(
-                f"Ollama host URL is invalid after parse: {self.host!r}."
-            )
-        assert_adapter_egress_allowed(
-            target[0],
-            target[1],
-            allow_loopback=True,
-            what="OllamaAdapter host",
-        )
         self.api_url = f"{self.host}/api/chat"
         self._resilience = Resilience(provider="ollama", timeout=timeout)
         self.timeout = self._resilience.timeout

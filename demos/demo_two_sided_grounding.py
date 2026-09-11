@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import os
 from typing import List, Optional
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from fairlib import (
     AbstractRetriever,
@@ -103,7 +102,7 @@ async def main() -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(tool_registry, BasicSecurityManager()),
+        tool_executor=ToolExecutor(tool_registry),
         memory=WorkingMemory(),
         max_steps=6,
     )

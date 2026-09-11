@@ -20,7 +20,6 @@ from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
     RootedFileTool,
     is_binary_file,
-    iter_text_lines_nofollow,
 )
 
 
@@ -160,19 +159,14 @@ class GrepTool(RootedFileTool):
         """Yield one-based line numbers and stripped text for matching lines.
 
         A file that cannot be read or that sniffs as binary yields nothing
-        rather than failing the whole search. Reads use O_NOFOLLOW + fd
-        recheck so a post-resolve symlink swap cannot leak outside-root bytes.
+        rather than failing the whole search.
         """
-        candidate = self._relative(path) or str(path)
         try:
-            if is_binary_file(path, root=self._root, tool_name=self.name):
+            if is_binary_file(path):
                 return
-            for number, line in iter_text_lines_nofollow(
-                self._root, path, self.name, candidate=candidate
-            ):
-                if regex.search(line):
-                    yield number, line
-        except ToolInvocationError:
-            raise
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                for number, line in enumerate(handle, start=1):
+                    if regex.search(line):
+                        yield number, line.rstrip("\n")
         except OSError:
             return

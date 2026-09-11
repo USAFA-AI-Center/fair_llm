@@ -6,10 +6,7 @@ fair_llm tools to external MCP clients.
 
 Client usage:
     configs = [MCPServerConfig(name="filesystem", command="npx", args=[...])]
-    bag = CapabilityBag.from_grants(tools=["mcp_filesystem_read_file"])
-    registry = await create_mcp_enhanced_registry(
-        local, mcp_configs=configs, capability_bag=bag
-    )
+    registry = await create_mcp_enhanced_registry(local, mcp_configs=configs)
 
 Server usage:
     MCPServer(registry).run()
@@ -17,13 +14,11 @@ Server usage:
 
 from typing import TYPE_CHECKING, List, Optional
 
-from fairlib.core.errors import ConfigurationError
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
 
 if TYPE_CHECKING:
-    from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.config_schemas import MCPServerConfig
     from fairlib.core.interfaces.tools import AbstractToolRegistry
 
@@ -36,9 +31,6 @@ async def create_mcp_enhanced_registry(
     mcp_configs: Optional[List["MCPServerConfig"]] = None,
     auto_load_from_settings: bool = True,
     tool_prefix: str = "mcp",
-    *,
-    capability_bag: Optional["CapabilityBag"] = None,
-    allow_ungated_mcp_tools: bool = False,
 ) -> "CompositeToolRegistry":
     """
     Build a CompositeToolRegistry holding the local tools plus the tools
@@ -51,30 +43,12 @@ async def create_mcp_enhanced_registry(
             is True, the enabled servers from settings.yml are used.
         auto_load_from_settings: Whether to read MCP config from settings.
         tool_prefix: Prefix for MCP tool names.
-        capability_bag: Grants that gate which discovered MCP tools may be
-            registered (by exact catalog name). Required unless
-            allow_ungated_mcp_tools is True.
-        allow_ungated_mcp_tools: Explicit opt-in to register every discovered
-            MCP tool without a bag (demos only).
 
     Returns:
         CompositeToolRegistry with both local and MCP tools.
     """
-    from fairlib.core.capability_bag import CapabilityBag
-
     from ..action.tools.composite_registry import CompositeToolRegistry
     from .client.mcp_tool_registry import MCPToolRegistry
-
-    if capability_bag is None and not allow_ungated_mcp_tools:
-        raise ConfigurationError(
-            "create_mcp_enhanced_registry requires capability_bag to gate "
-            "discovered MCP tools, or allow_ungated_mcp_tools=True for an "
-            "explicit ungated demo/opt-in."
-        )
-    if capability_bag is not None and not isinstance(capability_bag, CapabilityBag):
-        raise ConfigurationError(
-            "capability_bag must be a CapabilityBag instance when provided."
-        )
 
     composite = CompositeToolRegistry([local_registry])
 
@@ -91,11 +65,7 @@ async def create_mcp_enhanced_registry(
             pass
 
     if mcp_configs:
-        mcp_registry = MCPToolRegistry(
-            tool_prefix=tool_prefix,
-            capability_bag=capability_bag,
-            allow_ungated_mcp_tools=allow_ungated_mcp_tools,
-        )
+        mcp_registry = MCPToolRegistry(tool_prefix=tool_prefix)
 
         for config in mcp_configs:
             try:

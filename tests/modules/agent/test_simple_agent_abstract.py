@@ -19,7 +19,6 @@ from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 class _DummyLLM(AbstractChatModel):
@@ -111,7 +110,7 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
         agent = SimpleAgent(
             llm=_DummyLLM(),
             planner=planner,
-            tool_executor=ToolExecutor(ToolRegistry(), BasicSecurityManager()),
+            tool_executor=ToolExecutor(ToolRegistry()),
             memory=WorkingMemory(),
         )
         result = await agent.arun("hi")
@@ -161,7 +160,7 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
         agent = SimpleAgent(
             llm=_DummyLLM(),
             planner=planner,
-            tool_executor=ToolExecutor(registry, BasicSecurityManager()),
+            tool_executor=ToolExecutor(registry),
             memory=WorkingMemory(),
         )
         result = await agent.arun("hi")

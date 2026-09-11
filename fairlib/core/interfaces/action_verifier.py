@@ -1,4 +1,4 @@
-"""Post-action and pre-MUTATING verification interface for the agent ReAct loop."""
+"""Post-action verification interface for the agent ReAct loop."""
 
 from __future__ import annotations
 
@@ -11,12 +11,7 @@ ActionVerifier = Callable[["VerificationContext"], Awaitable["VerificationResult
 
 @dataclass(frozen=True)
 class VerificationContext:
-    """Inputs for verifying one tool call.
-
-    Post-dispatch checks see the tool observation. Pre-dispatch checks for
-    MUTATING tools run before side effects with ``observation=""`` so a
-    reject cannot land after disk/network effects.
-    """
+    """Inputs for verifying one tool outcome before it is committed to memory."""
 
     step: int
     tool_name: str
@@ -24,12 +19,11 @@ class VerificationContext:
     observation: str
     succeeded: bool
     call_id: Optional[str] = None
-    pre_dispatch: bool = False
 
 
 @dataclass(frozen=True)
 class VerificationResult:
-    """Outcome of a verification check."""
+    """Outcome of a post-action verification check."""
 
     passed: bool
     feedback: str = ""
@@ -44,16 +38,11 @@ class VerificationResult:
 
 
 class AbstractActionVerifier(abc.ABC):
-    """Verify MUTATING intent before dispatch and observations before memory commit.
-
-    For ``pre_dispatch=True`` contexts (MUTATING tools), approve or reject based
-    on tool_name/tool_input only; ``observation`` is empty. Post-dispatch
-    contexts still carry the observation string.
-    """
+    """Verify tool work after dispatch and before the observation is committed."""
 
     @abc.abstractmethod
     async def averify(self, context: VerificationContext) -> VerificationResult:
-        """Run one verification check against a tool intent or observation."""
+        """Run one verification check against a succeeded tool observation."""
 
 
 class CallableActionVerifier(AbstractActionVerifier):

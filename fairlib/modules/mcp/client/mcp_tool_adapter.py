@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from fairlib.core.errors import MCPError, ToolInvocationError
 from fairlib.core.interfaces.tools import (
+    VERIFIED_NO_AGENT_SIDE_EGRESS,
     AbstractTool,
     SideEffect,
     TextResult,
@@ -41,24 +42,6 @@ _JSON_TYPE_MAP: Dict[str, type] = {
     "array": list,
     "object": dict,
 }
-
-
-def _json_schema_type(type_decl: Any) -> type:
-    """Map a JSON Schema type (string or union array) to a Python type.
-
-    Type arrays such as ``["string", "null"]`` used to raise TypeError
-    (unhashable list) and collapse the whole model to empty ``extra=allow``.
-    Prefer the first non-null mapped type; fall back to Any.
-    """
-    if isinstance(type_decl, list):
-        for entry in type_decl:
-            if entry == "null":
-                continue
-            mapped = _JSON_TYPE_MAP.get(entry)
-            if mapped is not None:
-                return mapped
-        return Any
-    return _JSON_TYPE_MAP.get(type_decl, Any)
 
 
 def _schema_text_cap() -> int:
@@ -158,7 +141,7 @@ def _model_from_json_schema(
         for index, (prop_name, prop_def) in enumerate(properties.items()):
             if not isinstance(prop_def, dict):
                 prop_def = {}
-            py_type = _json_schema_type(prop_def.get("type"))
+            py_type = _JSON_TYPE_MAP.get(prop_def.get("type"), Any)
             # Server-declared text renders into the tool catalog; one line,
             # bounded by limits.mcp.max_schema_text_chars.
             raw_description = prop_def.get("description")
@@ -183,17 +166,12 @@ def _model_from_json_schema(
 
 
 def _mcp_static_egress(mcp_client: "MCPClient") -> object:
-    """Return the tool's static egress declaration.
-
-    SSE names the remote host/port when the URL has a hostname. Stdio is
-    *not* verified-no-egress: the child process keeps host agency (filesystem,
-    network, env), so undeclared egress must not skip agent policy. Unknown
-    transports return None.
-    """
+    """Return the tool's static egress: the SSE host and port when the URL names
+    one, the verified-no-egress sentinel for stdio, and None when unknown."""
     config = mcp_client.config
     transport = getattr(config, "transport", None)
     if transport == "stdio":
-        return None
+        return VERIFIED_NO_AGENT_SIDE_EGRESS
     if transport == "sse" and config.url:
         parsed = urlparse(config.url)
         if parsed.hostname:
@@ -213,7 +191,6 @@ class MCPToolAdapter(AbstractTool):
     # An MCP tool runs on a remote server, so it is external from the agent's
     # point of view; the conservative class keeps it sequential and uncached.
     side_effect = SideEffect.EXTERNAL
-    required_capability = "mcp.call"
 
     def __init__(
         self,
@@ -271,15 +248,7 @@ class MCPToolAdapter(AbstractTool):
             max_properties=self._max_schema_properties,
         )
         self.network_egress = _mcp_static_egress(mcp_client)
-        # Stdio MCP children retain host agency; treat as network-reaching so
-        # restrictive allowlists cannot skip them via a no-egress label.
-        transport = getattr(mcp_client.config, "transport", None)
-        if transport == "stdio":
-            self.reaches_network = True
-        else:
-            self.reaches_network = not is_verified_no_agent_side_egress(
-                self.network_egress
-            )
+        self.reaches_network = not is_verified_no_agent_side_egress(self.network_egress)
 
     def _build_description(self, tool_definition: Dict[str, Any]) -> str:
         """Build the tool description shown in the catalog.

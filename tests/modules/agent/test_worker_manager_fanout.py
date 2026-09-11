@@ -315,7 +315,7 @@ def test_security_manager_forwarded_to_worker_executors():
     worker = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(ToolRegistry(), BasicSecurityManager()),
+        tool_executor=ToolExecutor(ToolRegistry()),
         memory=WorkingMemory(),
         stateless=True,
     )
@@ -346,7 +346,7 @@ def test_helper_owned_kwargs_rejected_with_typed_error():
         build_worker_manager(llm, [_ro_tool("alpha")], tool_executor=object())
 
 
-def test_propagate_security_manager_refuses_existing_manager() -> None:
+def test_propagate_security_manager_skips_existing_manager() -> None:
     from fairlib.modules.agent.worker_manager import _propagate_security_manager
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
@@ -362,8 +362,7 @@ def test_propagate_security_manager_refuses_existing_manager() -> None:
         stateless=True,
     )
     tool = WorkerAgentTool(leaf, name="leaf", description="leaf worker")
-    with pytest.raises(ConfigurationError, match="fail-closed"):
-        _propagate_security_manager([tool], permissive)
+    _propagate_security_manager([tool], permissive)
     assert leaf_executor.security_manager is restrictive
 
 
@@ -377,14 +376,14 @@ def test_propagate_security_manager_cycle_guard() -> None:
     worker_a = SimpleAgent(
         llm=_mock_llm(),
         planner=MagicMock(tool_registry=reg_b),
-        tool_executor=ToolExecutor(reg_a, BasicSecurityManager()),
+        tool_executor=ToolExecutor(reg_a),
         memory=WorkingMemory(),
         stateless=True,
     )
     worker_b = SimpleAgent(
         llm=_mock_llm(),
         planner=MagicMock(tool_registry=reg_a),
-        tool_executor=ToolExecutor(reg_b, BasicSecurityManager()),
+        tool_executor=ToolExecutor(reg_b),
         memory=WorkingMemory(),
         stateless=True,
     )

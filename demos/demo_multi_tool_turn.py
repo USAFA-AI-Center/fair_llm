@@ -42,7 +42,6 @@ from fairlib import (
     WorkingMemory,
 )
 from fairlib.core.events import ToolBatchScheduledEvent, ToolCallPostEvent
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -134,7 +133,7 @@ async def show_scheduling_contract() -> None:
     )
     registry.register_tool(_ReportWriterTool(write_log))
 
-    executor = ToolExecutor(registry, BasicSecurityManager())
+    executor = ToolExecutor(registry)
     calls = [
         Action("get_capital", "France"),
         Action("get_population", "Japan"),
@@ -189,7 +188,7 @@ async def main() -> None:
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
-    executor = ToolExecutor(registry, BasicSecurityManager(), events=bus)
+    executor = ToolExecutor(registry, events=bus)
     planner = MultiActionReActPlanner(llm, registry)
     memory = WorkingMemory()
     agent = SimpleAgent(llm, planner, executor, memory, events=bus)

@@ -212,7 +212,3 @@ cython_debug/
 /outputs/
 /demos/outputs/
 .local-review/
-
-# Local actor-critic harness and run evidence (not part of the package)
-.actor-critic/
-.actor-critic-runs/

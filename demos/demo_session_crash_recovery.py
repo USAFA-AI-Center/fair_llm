@@ -21,7 +21,6 @@ Requires a GPU. Set FAIR_LLM_DEMO_MODEL to override the default model.
 import asyncio
 import os
 import tempfile
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from fairlib import (
     HuggingFaceAdapter,
@@ -45,7 +44,7 @@ def build_calculator_agent() -> SimpleAgent:
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=256)
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
-    executor = ToolExecutor(registry, BasicSecurityManager())
+    executor = ToolExecutor(registry)
     planner = SimpleReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a helpful calculator assistant. Use safe_calculator for math."

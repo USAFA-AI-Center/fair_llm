@@ -106,7 +106,7 @@ async def main():
         print(f"Tools: {list(registry.get_all_tools())}")
         print(f"Project root: {root}\n")
 
-        executor = ToolExecutor(registry, security_manager=security)
+        executor = ToolExecutor(registry)
 
         planner = SimpleReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(

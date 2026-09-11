@@ -318,7 +318,7 @@ def _lb_adapter(**init_kwargs):
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
         adapter = LoadBalancerAdapter(
-            manager_ip="8.8.8.8",
+            manager_ip="10.0.0.1",
             model="m",
             preload_model=False,
             verbose=False,

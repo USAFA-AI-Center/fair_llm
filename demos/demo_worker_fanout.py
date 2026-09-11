@@ -50,7 +50,6 @@ import asyncio
 import os
 import time
 from typing import List
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from fairlib import (
     OBSERVATION_PREFIX,
@@ -128,7 +127,7 @@ def create_worker(llm: AbstractChatModel, tools: List[AbstractTool]) -> SimpleAg
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        ToolExecutor(registry, BasicSecurityManager()),
+        ToolExecutor(registry),
         WorkingMemory(),
         stateless=True,
     )

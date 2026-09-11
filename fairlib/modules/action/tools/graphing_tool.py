@@ -57,7 +57,7 @@ class GraphingTool(AbstractTool):
     # Writes plot files to the output directory, so local mutation is the
     # binding class even though it also calls the LLM.
     side_effect = SideEffect.MUTATING
-    required_capability = "filesystem.write"
+    required_capability = "filesystem_write"
 
     def __init__(
         self,

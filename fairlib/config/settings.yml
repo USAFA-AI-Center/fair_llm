@@ -80,9 +80,6 @@ default_model: "openai_gpt4"
 security:
   enable_input_validation: true
   max_input_length: 10000
-  # Allow allowlisted loopback (e.g. localhost:11434) for local LLMs / Ollama.
-  # Private, link-local, and cloud-metadata stay denied even on the allowlist.
-  allow_loopback_egress: false
 
 # --- Web Search Settings ---
 search_engine:
@@ -193,7 +190,7 @@ limits:
   agent:
     max_event_raw_output_chars: 0        # raw output carried on agent events
     max_verification_feedback_chars: 0   # verifier feedback appended to an observation
-    max_tool_retry_after_seconds: 60     # ceiling on a tool-supplied retry_after
+    max_tool_retry_after_seconds: 0      # ceiling on a tool-supplied retry_after
     max_steps_ceiling: 0                 # largest max_steps the agent factory accepts
     max_worker_raw_output_chars: 0       # a worker's rejected answer kept on the error
     max_correction_chars: 0              # parse-error wording quoted in the correction
@@ -221,8 +218,8 @@ limits:
     max_read_bytes: 0            # file read tool result
     max_write_bytes: 0           # file write tool input
   shell:
-    default_timeout_seconds: 30  # applied when a call passes no timeout; must be > 0
-    max_timeout_seconds: 300     # largest timeout a call may request; 0 = no ceiling
+    default_timeout_seconds: 0   # applied when a call passes no timeout; 0 = none
+    max_timeout_seconds: 0       # largest timeout a call may request
   graphing:
     render_wait_seconds: 0       # wait for the plot serialization point; 0 = as long as it takes
   events:
@@ -246,8 +243,8 @@ logging:
 
 # --- Text Hygiene ---
 # Cleaning applied to untrusted text before it reaches a prompt or log.
-# collapse_untrusted defaults on so MCP/tool catalog text cannot open a new
-# instruction block via newlines. strip_invisible stays opt-in.
+# Off by default; turn on to strip invisible characters and collapse
+# server- or document-authored text to one visible line.
 text_hygiene:
   strip_invisible: false
-  collapse_untrusted: true
+  collapse_untrusted: false

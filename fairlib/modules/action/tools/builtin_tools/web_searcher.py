@@ -6,18 +6,11 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
 
 import requests
 from pydantic import BaseModel, Field
 
-from fairlib.core.errors import (
-    CapabilityDeniedError,
-    ConfigurationError,
-    EgressPolicyDeniedError,
-    NetworkEgressDeniedError,
-    ToolInvocationError,
-)
+from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -26,25 +19,6 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import DateContextMixin
-from fairlib.core.security_context import current_security_manager
-
-
-def _peer_ip_from_response(response: Any) -> Optional[str]:
-    """Return the connected peer IP from a requests response, if available."""
-    raw = getattr(response, "raw", None)
-    conn = getattr(raw, "connection", None) if raw is not None else None
-    sock = getattr(conn, "sock", None) if conn is not None else None
-    if sock is None and conn is not None:
-        sock = getattr(conn, "socket", None)
-    if sock is None:
-        return None
-    try:
-        peer = sock.getpeername()
-    except OSError:
-        return None
-    if not peer:
-        return None
-    return peer[0]
 
 
 class WebSearchInput(BaseModel):
@@ -91,76 +65,6 @@ class GooglePSEProvider(SearchProvider):
     def name(self) -> str:
         return "Google PSE"
 
-    def _validate_egress(self, url: str) -> None:
-        """Construct-time host allow + connect-time peer recheck helpers."""
-        security = current_security_manager()
-        if security is None:
-            raise ConfigurationError(
-                "GooglePSEProvider refuses to search without a bound security "
-                "manager; bind one via ToolExecutor / security context."
-            )
-        parsed = urlparse(url)
-        host = parsed.hostname
-        port = parsed.port or (443 if (parsed.scheme or "").lower() == "https" else 80)
-        if not host:
-            raise NetworkEgressDeniedError(
-                f"Network search refuses hostless URL ({url!r}).",
-                host="",
-                port=port,
-                tool_name="web_searcher",
-            )
-        try:
-            security.validate_network_egress(host, port)
-        except CapabilityDeniedError as exc:
-            raise NetworkEgressDeniedError(
-                str(exc),
-                host=host,
-                port=port,
-                tool_name="web_searcher",
-            ) from exc
-        except EgressPolicyDeniedError as exc:
-            raise NetworkEgressDeniedError(
-                str(exc),
-                host=exc.host,
-                port=exc.port,
-                tool_name="web_searcher",
-            ) from exc
-
-    def _recheck_peer(self, response: Any, *, host: str, port: int) -> None:
-        security = current_security_manager()
-        if security is None:
-            raise ConfigurationError(
-                "GooglePSEProvider refuses peer recheck without a security manager."
-            )
-        peer_ip = _peer_ip_from_response(response)
-        if peer_ip is None:
-            response.close()
-            raise NetworkEgressDeniedError(
-                f"Network egress to {host}:{port} could not be verified "
-                "(no peer address after connect).",
-                host=host,
-                port=port,
-                tool_name="web_searcher",
-            )
-        validate_peer = getattr(security, "validate_connected_peer", None)
-        try:
-            if callable(validate_peer):
-                validate_peer(peer_ip, port)
-            else:
-                from fairlib.core.interfaces.security import AbstractSecurityManager
-
-                AbstractSecurityManager.validate_connected_peer(
-                    security, peer_ip, port
-                )
-        except (CapabilityDeniedError, EgressPolicyDeniedError) as exc:
-            response.close()
-            raise NetworkEgressDeniedError(
-                str(exc),
-                host=peer_ip,
-                port=port,
-                tool_name="web_searcher",
-            ) from exc
-
     def search(self, query: str, count: int = 10, **kwargs) -> List[Dict[str, Any]]:
         params = {
             "key": self.api_key,
@@ -176,49 +80,27 @@ class GooglePSEProvider(SearchProvider):
             params["siteSearch"] = kwargs["site"]
             params["siteSearchFilter"] = "i"
 
-        self._validate_egress(self.base_url)
-        parsed = urlparse(self.base_url)
-        host = parsed.hostname or ""
-        port = parsed.port or 443
         try:
             with self._session_lock:
                 response = self.session.get(
                     self.base_url,
                     params=params,
                     timeout=10,
-                    allow_redirects=False,
                 )
-            try:
-                self._recheck_peer(response, host=host, port=port)
-                if 300 <= response.status_code < 400:
-                    raise ToolInvocationError(
-                        f"Redirect response ({response.status_code}) from "
-                        f"{self.base_url}; redirects are disabled for egress safety.",
-                        tool_name="web_searcher",
-                        kind=ToolInvocationError.Kind.EGRESS_DENIED,
-                        retryable=False,
-                    )
 
-                if response.status_code == 200:
-                    return self._parse_results(response.json(), query)
-                elif response.status_code == 429:
-                    raise ToolInvocationError(
-                        "Google PSE rate limit exceeded", tool_name="web_searcher"
-                    )
-                else:
-                    error_data = response.json()
-                    error_msg = error_data.get("error", {}).get(
-                        "message", "Unknown error"
-                    )
-                    raise ToolInvocationError(
-                        f"Google PSE search failed: {error_msg}",
-                        tool_name="web_searcher",
-                    )
-            finally:
-                response.close()
+            if response.status_code == 200:
+                return self._parse_results(response.json(), query)
+            elif response.status_code == 429:
+                raise ToolInvocationError(
+                    "Google PSE rate limit exceeded", tool_name="web_searcher"
+                )
+            else:
+                error_data = response.json()
+                error_msg = error_data.get("error", {}).get("message", "Unknown error")
+                raise ToolInvocationError(
+                    f"Google PSE search failed: {error_msg}", tool_name="web_searcher"
+                )
 
-        except (NetworkEgressDeniedError, ToolInvocationError, ConfigurationError):
-            raise
         except requests.Timeout:
             raise ToolInvocationError(
                 "Google PSE search timed out", tool_name="web_searcher"

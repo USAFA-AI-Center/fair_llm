@@ -28,7 +28,6 @@ from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 KV_COMPLETION = (
     "Thought: I know the answer.\n"
@@ -87,7 +86,7 @@ def make_agent(llm, *, planner_stream=False, agent_stream=None, bus=None):
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry, BasicSecurityManager()),
+        tool_executor=ToolExecutor(registry),
         memory=WorkingMemory(),
         events=bus,
         stream=agent_stream,

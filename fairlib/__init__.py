@@ -31,39 +31,36 @@ from fairlib.core.message import (
 )
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.errors import (
-    AdapterError,
-    BudgetExceededError,
-    RestartBudgetExceeded,
-    CapabilityAttenuationError,
-    CapabilityDeniedError,
-    CitationVerificationError,
-    ConfigurationError,
-    DegradedResponse,
-    DocumentProcessingError,
-    EgressPolicyDeniedError,
-    EventBusError,
     FairlibError,
-    InvalidAgentInputError,
-    LifecycleHookError,
-    MaxStepsExceeded,
-    MCPError,
-    NetworkEgressDeniedError,
     PlannerParseError,
-    ToolInputValidationError,
+    AdapterError,
+    DegradedResponse,
+    MCPError,
     ToolInvocationError,
+    ToolInputValidationError,
+    NetworkEgressDeniedError,
+    EgressPolicyDeniedError,
+    CapabilityDeniedError,
+    CapabilityAttenuationError,
+    MaxStepsExceeded,
+    InvalidAgentInputError,
+    ValidatorRejectedError,
+    ValidatorError,
+    ActionVerificationError,
+    LifecycleHookError,
+    EventBusError,
+    ConfigurationError,
+    DocumentProcessingError,
+    CitationVerificationError,
     ToolLookupError,
     ToolNotFoundError,
     AmbiguousToolError,
     ToolGroupNotFoundError,
-    ValidatorError,
-    ValidatorRejectedError,
-    ActionVerificationError,
+    BudgetExceededError,
 )
 from fairlib.core.events import (
     ActionVerificationEvent,
     AgentStepEvent,
-    BudgetExceededEvent,
-    CapabilityDeniedEvent,
     CitationVerificationEvent,
     DegradedResponseEvent,
     FairlibEvent,
@@ -79,16 +76,17 @@ from fairlib.core.events import (
     ModelStreamChunkEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
-    NetworkEgressDeniedEvent,
     PlannerParseErrorEvent,
     PromptsReloadedEvent,
-    ResourceLimitCrossedEvent,
     ResponseRepeatEvent,
     ScheduledGroup,
     StreamFinishReason,
     StreamSource,
     SummarizationReason,
     ToolBatchScheduledEvent,
+    NetworkEgressDeniedEvent,
+    CapabilityDeniedEvent,
+    BudgetExceededEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
     ToolCallRetryEvent,
@@ -96,11 +94,7 @@ from fairlib.core.events import (
     Validator,
     Verdict,
 )
-from fairlib.core.budget import (
-    BudgetScope,
-    CostBudget,
-    CostRates,
-)
+from fairlib.core.budget import BudgetScope, CostBudget, CostRates
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
 # isort: on
@@ -264,13 +258,6 @@ _LAZY_LOAD_MAP = {
     # Perception & Security
     "TextParser": "fairlib.modules.perception.text_parser",
     "EchoPreprocessor": "fairlib.modules.perception.echo_preprocessor",
-    "FileWorkQueue": "fairlib.modules.orchestration.queue",
-    "RunResourceLedger": "fairlib.modules.orchestration.ledger",
-    "CrashRestartSupervisor": "fairlib.modules.orchestration.supervisor",
-    "JobRecord": "fairlib.core.interfaces.orchestration",
-    "JobStatus": "fairlib.core.interfaces.orchestration",
-    "RunLimits": "fairlib.core.interfaces.orchestration",
-    "RestartRecord": "fairlib.core.interfaces.orchestration",
     "BasicSecurityManager": "fairlib.modules.security.basic_security_manager",
     # MCP (Model Context Protocol) Components
     "MCPClient": "fairlib.modules.mcp.client.mcp_client",
@@ -325,6 +312,9 @@ __all__ = [
     "WorkerSummaryResult",
     "StringInput",
     "CapabilityBag",
+    "BudgetScope",
+    "CostBudget",
+    "CostRates",
     "attenuate",
     "FairlibError",
     "PlannerParseError",
@@ -336,10 +326,9 @@ __all__ = [
     "NetworkEgressDeniedError",
     "EgressPolicyDeniedError",
     "CapabilityDeniedError",
+    "BudgetExceededError",
     "CapabilityAttenuationError",
     "MaxStepsExceeded",
-    "BudgetExceededError",
-    "RestartBudgetExceeded",
     "InvalidAgentInputError",
     "ValidatorRejectedError",
     "ValidatorError",
@@ -355,7 +344,6 @@ __all__ = [
     "ToolGroupNotFoundError",
     "ActionVerificationEvent",
     "AgentStepEvent",
-    "BudgetExceededEvent",
     "CitationVerificationEvent",
     "FairlibEvent",
     "GuardType",
@@ -373,7 +361,6 @@ __all__ = [
     "ModelStreamStartEvent",
     "PlannerParseErrorEvent",
     "PromptsReloadedEvent",
-    "ResourceLimitCrossedEvent",
     "ResponseRepeatEvent",
     "ScheduledGroup",
     "StreamFinishReason",
@@ -383,14 +370,12 @@ __all__ = [
     "ToolCallPostEvent",
     "NetworkEgressDeniedEvent",
     "CapabilityDeniedEvent",
+    "BudgetExceededEvent",
     "ToolCallPreEvent",
     "ToolCallRetryEvent",
     "UnverifiedCompletionEvent",
     "Validator",
     "Verdict",
-    "BudgetScope",
-    "CostBudget",
-    "CostRates",
     "AbstractActionVerifier",
     "ActionVerifier",
     "VerificationContext",
@@ -542,13 +527,6 @@ __all__ = [
     # Perception & Security
     "TextParser",
     "EchoPreprocessor",
-    "FileWorkQueue",
-    "RunResourceLedger",
-    "CrashRestartSupervisor",
-    "JobRecord",
-    "JobStatus",
-    "RunLimits",
-    "RestartRecord",
     "BasicSecurityManager",
     # MCP (Model Context Protocol) Components
     "MCPClient",
@@ -625,9 +603,11 @@ if TYPE_CHECKING:
         WorkerSummaryResult,
     )
     from fairlib.core.capability_bag import CapabilityBag, attenuate
+    from fairlib.core.budget import BudgetScope, CostBudget, CostRates
     from fairlib.core.errors import (
         CapabilityAttenuationError,
         CapabilityDeniedError,
+        BudgetExceededError,
     )
     from fairlib.core.interfaces.memory import (
         AbstractMemory,
@@ -781,17 +761,6 @@ if TYPE_CHECKING:
     from fairlib.modules.perception.text_parser import TextParser
     from fairlib.modules.perception.echo_preprocessor import EchoPreprocessor
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-
-    # Orchestration (single-node queue, ledger, supervisor)
-    from fairlib.core.interfaces.orchestration import (
-        JobRecord,
-        JobStatus,
-        RestartRecord,
-        RunLimits,
-    )
-    from fairlib.modules.orchestration.ledger import RunResourceLedger
-    from fairlib.modules.orchestration.queue import FileWorkQueue
-    from fairlib.modules.orchestration.supervisor import CrashRestartSupervisor
 
     # MCP (Model Context Protocol) Components
     from fairlib.modules.mcp.client.mcp_client import MCPClient

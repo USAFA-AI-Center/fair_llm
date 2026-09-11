@@ -88,10 +88,9 @@ class ToolExecutor(AbstractToolExecutor):
             tool_registry: An object that holds all the tools available to the
                            agent. This is how the executor finds the correct
                            tool to run.
-            security_manager: An explicit security component that validates
-                              inputs, capabilities, and egress before tools
-                              run. Required (fail-closed); omission raises
-                              ConfigurationError.
+            security_manager: An optional security component that can validate
+                              inputs before they are passed to a tool, providing
+                              a layer of protection.
             events: An optional event bus. When present, batch dispatch emits a
                     ToolBatchScheduledEvent and a ToolCallPreEvent/ToolCallPostEvent
                     pair per call, so scheduling and per-call outcomes are
@@ -106,13 +105,6 @@ class ToolExecutor(AbstractToolExecutor):
                     agent. Defaults to limits.observation.max_result_chars;
                     0 means unlimited.
         """
-        if security_manager is None:
-            # Fail closed: omission used to skip capability and egress gates.
-            raise ConfigurationError(
-                "ToolExecutor requires an explicit security_manager; "
-                "omission is fail-closed. Pass BasicSecurityManager(...) "
-                "or another AbstractSecurityManager."
-            )
         self._tool_registry = tool_registry
         self.security_manager = security_manager
         self._events = events
@@ -271,9 +263,6 @@ class ToolExecutor(AbstractToolExecutor):
         # Checked before input scan so a spent ceiling never runs the tool;
         # recorded only after pre-dispatch checks pass so a failed scan does
         # not burn the counter. Duck-typed managers omit the hooks safely.
-        # MUTATING tools (e.g. shell) are intentionally not EXTERNAL-metered:
-        # they are gated by capability / argv allowlist / path confinement
-        # instead of the EXTERNAL call ceiling (do not invent a second USD ledger).
         side_effect = getattr(tool, "side_effect", SideEffect.MUTATING)
         external_budgeted = side_effect in (
             SideEffect.EXTERNAL,
@@ -617,8 +606,8 @@ class ToolExecutor(AbstractToolExecutor):
         if duck_manager:
             logger.warning(
                 "security_manager %s does not inherit AbstractSecurityManager; "
-                "declared targets are still validated; undeclared reaches_network "
-                "tools are denied (fail-closed).",
+                "undeclared-egress policy checks are skipped; declared targets "
+                "are still validated.",
                 type(self.security_manager).__name__,
             )
         reaches_network = getattr(tool, "reaches_network", False)
@@ -630,25 +619,24 @@ class ToolExecutor(AbstractToolExecutor):
             )
             return
         if egress is None:
-            # Host agency / undeclared network is deny-by-default even when
-            # allowed_egress is None (permit-unlisted for *declared* targets
-            # only). Bag attach and duck managers share this fail-closed rule.
-            if reaches_network:
-                logger.warning(
-                    "Network egress denied: tool '%s' reaches the network but "
-                    "declares no network_egress (host agency must be explicit).",
-                    tool.name,
-                )
-                self._emit_egress_denied(
-                    tool,
-                    reason="undeclared network_egress (deny-by-default)",
-                )
-                raise ToolInvocationError(
-                    f"Tool '{tool.name}' reaches the network but declares no "
-                    "network_egress targets; undeclared host agency is denied.",
-                    tool_name=tool.name,
-                    kind=ToolInvocationError.Kind.EGRESS_DENIED,
-                )
+            if not duck_manager:
+                requires_declared = self.security_manager.requires_declared_egress()
+                if requires_declared and reaches_network:
+                    logger.warning(
+                        "Network egress denied: tool '%s' reaches the network but "
+                        "declares no network_egress while egress policy is restrictive.",
+                        tool.name,
+                    )
+                    self._emit_egress_denied(
+                        tool,
+                        reason="undeclared network_egress under restrictive policy",
+                    )
+                    raise ToolInvocationError(
+                        f"Tool '{tool.name}' reaches the network but declares no "
+                        "network_egress targets while egress policy is restrictive.",
+                        tool_name=tool.name,
+                        kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                    )
             return
         if isinstance(egress, (list, tuple)) and len(egress) == 0:
             self._emit_egress_denied(tool, reason="empty network_egress declaration")

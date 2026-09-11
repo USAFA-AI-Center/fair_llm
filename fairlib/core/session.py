@@ -7,15 +7,12 @@ can be rehydrated after a restart; checkpoints only record history positions.
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Mapping, MutableMapping, Optional, Self
-from urllib.parse import quote, unquote
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
@@ -25,12 +22,13 @@ from fairlib.core.interfaces.session import (
     AbstractSessionRegistry,
     AbstractSessionStore,
 )
+from fairlib.core.json_utils import plain_data
 from fairlib.core.message import Message
 
 SESSION_RECORD_VERSION = 2
 
 
-class SessionStatus(str, Enum):
+class SessionStatus(Enum):
     """Lifecycle status for a persisted session."""
 
     IDLE = "idle"
@@ -64,7 +62,7 @@ class SessionRecord(AbstractSessionRecord):
             "status": self.status.value,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
-            "metadata": dict(self.metadata),
+            "metadata": plain_data(self.metadata),
             "messages": [m.to_dict() for m in self.messages],
             "checkpoints": [c.to_dict() for c in self.checkpoints],
         }
@@ -110,38 +108,14 @@ class JsonSessionStore(AbstractSessionStore):
         self.directory.mkdir(parents=True, exist_ok=True)
 
     def _path(self, session_id: str) -> Path:
-        # Percent-encode so distinct ids (e.g. userA/secret vs userA_secret)
-        # never collapse onto one filename.
-        if not session_id or not str(session_id).strip():
+        safe = "".join(
+            ch if ch.isalnum() or ch in {"-", "_", "."} else "_" for ch in session_id
+        )
+        if not safe:
             raise ConfigurationError(
                 "session_id must contain at least one safe character."
             )
-        safe = quote(str(session_id), safe="")
-        if not safe or safe in {".", ".."} or "/" in safe or "\\" in safe:
-            raise ConfigurationError(
-                "session_id must encode to a safe single path segment."
-            )
         return self.directory / f"{safe}.json"
-
-    def _atomic_write(self, path: Path, text: str) -> None:
-        """Replace path via temp file + os.replace (crash-safe)."""
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            dir=self.directory,
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(text)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp_name, path)
-        except Exception:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
 
     def save(
         self,
@@ -173,9 +147,8 @@ class JsonSessionStore(AbstractSessionStore):
             updated_at=_utc_now(),
         )
         path = self._path(session_id)
-        self._atomic_write(
-            path,
-            json.dumps(record.to_dict(), indent=2, sort_keys=True),
+        path.write_text(
+            json.dumps(record.to_dict(), indent=2, sort_keys=True), encoding="utf-8"
         )
         return record
 
@@ -199,7 +172,7 @@ class JsonSessionStore(AbstractSessionStore):
             pass
 
     def list_sessions(self) -> list[str]:
-        return sorted(unquote(path.stem) for path in self.directory.glob("*.json"))
+        return sorted(path.stem for path in self.directory.glob("*.json"))
 
     def save_agent(
         self,
@@ -240,7 +213,8 @@ class JsonSessionStore(AbstractSessionStore):
             haystack = " ".join(m.content for m in record.messages).lower()
             if (
                 needle in haystack
-                or needle in json.dumps(record.metadata, sort_keys=True).lower()
+                or needle
+                in json.dumps(plain_data(record.metadata), sort_keys=True).lower()
             ):
                 matches.append(record)
         if limit is not None:
@@ -264,9 +238,9 @@ class JsonSessionStore(AbstractSessionStore):
                 created_at=record.created_at,
                 updated_at=_utc_now(),
             )
-            self._atomic_write(
-                self._path(session_id),
+            self._path(session_id).write_text(
                 json.dumps(updated.to_dict(), indent=2, sort_keys=True),
+                encoding="utf-8",
             )
             recovered.append(updated)
         return recovered

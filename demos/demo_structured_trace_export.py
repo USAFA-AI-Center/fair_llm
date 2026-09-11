@@ -21,7 +21,6 @@ override the default model.
 import asyncio
 import os
 from pprint import pprint
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from fairlib import (
     HuggingFaceAdapter,
@@ -44,7 +43,7 @@ async def main() -> None:
     # --- Assemble a minimal calculator agent (same pieces as demo_single_agent_calculator) ---
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
-    executor = ToolExecutor(registry, BasicSecurityManager())
+    executor = ToolExecutor(registry)
     planner = SimpleReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a helpful calculator assistant. Use the safe_calculator tool for "

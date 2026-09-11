@@ -24,7 +24,6 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 class _StringOnlyManager(AbstractSecurityManager):
@@ -300,14 +299,14 @@ def _cap_registry() -> ToolRegistry:
 
 
 def test_observation_is_unbounded_by_default() -> None:
-    executor = ToolExecutor(_cap_registry(), BasicSecurityManager())
+    executor = ToolExecutor(_cap_registry())
     assert len(asyncio.run(executor.aexecute("big", "go"))) == 1_000_000
 
 
 def test_observation_cap_bounds_success_and_failure_with_one_marker() -> None:
     from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER
 
-    executor = ToolExecutor(_cap_registry(), BasicSecurityManager(), max_observation_chars=100)
+    executor = ToolExecutor(_cap_registry(), max_observation_chars=100)
     out = asyncio.run(executor.aexecute("big", "go"))
     assert len(out) == 100
     assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
@@ -328,13 +327,13 @@ def test_observation_cap_reads_settings(restore_settings_singleton) -> None:
     import fairlib.core.config as config_mod
 
     config_mod.settings.limits.observation.max_result_chars = 64
-    executor = ToolExecutor(_cap_registry(), BasicSecurityManager())
+    executor = ToolExecutor(_cap_registry())
     assert len(asyncio.run(executor.aexecute("big", "go"))) == 64
 
 
 @pytest.mark.parametrize("cap", [1, 10, 27, 28, 29, 40])
 def test_observation_cap_never_exceeds_a_small_cap(cap) -> None:
-    executor = ToolExecutor(_cap_registry(), BasicSecurityManager(), max_observation_chars=cap)
+    executor = ToolExecutor(_cap_registry(), max_observation_chars=cap)
     out = asyncio.run(executor.aexecute("big", "go"))
     assert len(out) == cap
     if cap > len(OBSERVATION_TRUNCATION_MARKER):
@@ -378,7 +377,7 @@ class _LyingLengthTool(AbstractTool):
 def test_observation_cap_holds_against_a_str_subclass_that_lies_about_len() -> None:
     registry = ToolRegistry()
     registry.register_tool(_LyingLengthTool())
-    executor = ToolExecutor(registry, BasicSecurityManager(), max_observation_chars=50)
+    executor = ToolExecutor(registry, max_observation_chars=50)
     out = asyncio.run(executor.aexecute("lying", "go"))
     assert type(out) is str
     assert str.__len__(out) == 50
@@ -446,7 +445,7 @@ def _tool_rendering(value):
 def test_observation_cap_invariant_exact_str_within_cap(value) -> None:
     registry = ToolRegistry()
     registry.register_tool(_tool_rendering(value))
-    executor = ToolExecutor(registry, BasicSecurityManager(), max_observation_chars=20)
+    executor = ToolExecutor(registry, max_observation_chars=20)
     out = asyncio.run(executor.aexecute("hostile_render", "go"))
     assert type(out) is str
     assert str.__len__(out) <= 20
@@ -455,7 +454,7 @@ def test_observation_cap_invariant_exact_str_within_cap(value) -> None:
 def test_none_rendering_is_a_typed_tool_failure() -> None:
     registry = ToolRegistry()
     registry.register_tool(_tool_rendering(None))
-    executor = ToolExecutor(registry, BasicSecurityManager(), max_observation_chars=20)
+    executor = ToolExecutor(registry, max_observation_chars=20)
     with pytest.raises(ToolInvocationError):
         asyncio.run(executor.aexecute("hostile_render", "go"))
 
@@ -490,7 +489,7 @@ class _HostileMessageTool(AbstractTool):
 def test_typed_error_with_a_hostile_message_renders_on_both_paths() -> None:
     registry = ToolRegistry()
     registry.register_tool(_HostileMessageTool())
-    executor = ToolExecutor(registry, BasicSecurityManager())
+    executor = ToolExecutor(registry)
     from fairlib.core.message import Action
 
     with pytest.raises(ToolInvocationError) as info:

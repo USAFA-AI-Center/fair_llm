@@ -18,7 +18,6 @@ from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCall
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 def test_synthetic_observation_format():
@@ -48,7 +47,7 @@ def _executor_with(*tools) -> ToolExecutor:
     registry = ToolRegistry()
     for tool in tools:
         registry.register_tool(tool)
-    return ToolExecutor(registry, BasicSecurityManager())
+    return ToolExecutor(registry)
 
 
 def test_executor_none_render_raises_typed_failure():

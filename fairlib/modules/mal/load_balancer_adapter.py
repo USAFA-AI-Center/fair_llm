@@ -16,7 +16,6 @@ from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
-from fairlib.modules.mal.egress_targets import assert_adapter_egress_allowed
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_openai_json
 
@@ -108,21 +107,13 @@ class LoadBalancerAdapter(AbstractChatModel):
 
         Raises:
             ConfigurationError: If timeout is zero, negative, NaN, or
-                non-numeric, or if manager_ip is on the default egress
-                denylist (metadata / private / multicast).
+                non-numeric.
         """
         self.manager_ip = manager_ip
         self.port = port
         self.model = model
         self.timeout = Resilience.normalize_timeout(timeout)
         self.verbose = verbose
-
-        assert_adapter_egress_allowed(
-            manager_ip,
-            port,
-            allow_loopback=False,
-            what="LoadBalancerAdapter manager_ip",
-        )
 
         self.base_url = f"http://{manager_ip}:{port}"
         self.generation_options = frozenset(

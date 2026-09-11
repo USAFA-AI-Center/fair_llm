@@ -24,7 +24,6 @@ Run:
 
 import asyncio
 import os
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from fairlib import (
     ActionVerificationEvent,
@@ -83,7 +82,7 @@ async def main() -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(tool_registry, BasicSecurityManager()),
+        tool_executor=ToolExecutor(tool_registry),
         memory=WorkingMemory(max_size=30),
         max_steps=8,
         action_verifier=require_numeric_observation,

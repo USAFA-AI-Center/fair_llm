@@ -16,15 +16,14 @@ repetitive aspects of code review, such as running tests and checking for
 style, while also getting a high-level analysis of the student's approach.
 
 CRITICAL SECURITY WARNING: CODE EXECUTION
-This tool can include a code_runner agent that would execute student-submitted
-code against unit tests. Executing untrusted code from any source is EXTREMELY
+This tool includes a code_runner agent that executes student-submitted code
+to run unit tests. Executing untrusted code from any source is EXTREMELY
 DANGEROUS and poses a significant security risk.
 
-The shipped CodeExecutionTool refuses host execution by design (no isolated
-sandbox is configured). Prefer ``--no-run`` for static review. Enabling test
-execution without a real sandbox fails closed rather than scoring
-"Correctness / unit tests" without runnable results. For any real-world
-application, replace the runner with a robust secure sandbox such as:
+The code execution path in this demo is a NON-SECURE PLACEHOLDER. It uses a
+simple Python subprocess, which DOES NOT provide adequate isolation. For any
+real-world application, it MUST be replaced with a robust, secure sandboxing
+technology like:
   - Docker Containers: Running each submission in an isolated container.
   - gVisor or Firecracker: Providing a secure kernel-level sandbox.
   - A dedicated, secure third-party code execution service.
@@ -480,25 +479,6 @@ if __name__ == "__main__":
 
     run_tests_flag = not args.no_run
 
-    # Fail closed: do not claim unit-test Correctness when execution refuses.
-    if run_tests_flag:
-        from fairlib.core.errors import ConfigurationError
-        from fairlib.modules.action.tools.code_execution_tool import (
-            sandbox_code_execution,
-        )
-
-        try:
-            sandbox_code_execution(
-                "def add(a, b):\n    return a + b\n",
-                "def test_add():\n    assert add(2, 3) == 5\n",
-            )
-        except ConfigurationError as exc:
-            raise SystemExit(
-                "Code execution is refused without a real isolation boundary; "
-                "re-run with --no-run for static review, or configure a sandbox "
-                f"backend. ({exc})"
-            ) from exc
-
     # Create dummy files and folders for demonstration if they don't exist
     Path(args.submissions).mkdir(exist_ok=True)
     Path(args.output).mkdir(exist_ok=True)
@@ -514,10 +494,8 @@ if __name__ == "__main__":
         )
 
     if not Path(args.rubric).exists():
-        # Honest default: no "Passes all unit tests" when execution may refuse.
         (Path(args.rubric)).write_text(
-            "- Static review (10 pts): Structure, clarity, and logical soundness.\n"
-            "- Style (5 pts): Follows PEP 8.\n"
+            "- Correctness (10 pts): Passes all unit tests.\n- Style (5 pts): Follows PEP 8."
         )
 
     asyncio.run(

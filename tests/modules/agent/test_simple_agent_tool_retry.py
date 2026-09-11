@@ -20,7 +20,6 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 _MAX_TOOL_RETRY_AFTER_SECONDS = 60.0
 
@@ -430,7 +429,7 @@ async def test_retry_scheduled_event_reports_turn_batch_size_single_action(
 
     registry = ToolRegistry()
     registry.register_tool(_make_flaky_tool("flaky", attempts))
-    executor = ToolExecutor(registry, BasicSecurityManager())
+    executor = ToolExecutor(registry)
     real_memory_components["tool_executor"] = executor
 
     agent = build_agent(real_memory_components, max_tool_retries=1, events=bus)
@@ -460,7 +459,7 @@ async def test_retry_scheduled_event_reports_turn_batch_size_partial_retry(
     registry = ToolRegistry()
     registry.register_tool(_make_ok_tool("lookup"))
     registry.register_tool(_make_flaky_tool("flaky", attempts))
-    executor = ToolExecutor(registry, BasicSecurityManager())
+    executor = ToolExecutor(registry)
     real_memory_components["tool_executor"] = executor
 
     agent = build_agent(real_memory_components, max_tool_retries=1, events=bus)

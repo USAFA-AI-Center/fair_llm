@@ -42,7 +42,6 @@ def _split_host_port(host: str) -> Tuple[str, Optional[int]]:
 
     Accepts bare names, name:port, bracketed IPv6 ([::1]), and [ipv6]:port.
     Returns the bare address (brackets stripped) and an optional port.
-    Trailing FQDN dots are stripped so bag grants match egress normalization.
     A bracketed name with a non-numeric :suffix raises ConfigurationError
     (fail-closed).
     """
@@ -51,7 +50,7 @@ def _split_host_port(host: str) -> Tuple[str, Optional[int]]:
         end = host.find("]")
         if end == -1:
             raise ConfigurationError(f"unclosed bracket in host grant: {host!r}")
-        name = host[1:end].rstrip(".")
+        name = host[1:end]
         rest = host[end + 1 :]
         if not rest:
             return name, None
@@ -67,8 +66,8 @@ def _split_host_port(host: str) -> Tuple[str, Optional[int]]:
     if host.count(":") == 1:
         name, _, port_s = host.rpartition(":")
         if port_s.isdigit():
-            return name.rstrip("."), int(port_s)
-    return host.rstrip("."), None
+            return name, int(port_s)
+    return host, None
 
 
 def _format_host_grant(name: str, port: Optional[int]) -> str:
@@ -147,14 +146,12 @@ class CapabilityBag:
     def allows_tool(
         self, tool_name: str, required_capability: Optional[str] = None
     ) -> bool:
-        """True when the tool name is explicitly granted.
-
-        ``required_capability`` is accepted for call-site compatibility but is
-        not a wildcard grant: a bag that only lists a tag must not authorize
-        arbitrary tool names that present that tag.
-        """
-        del required_capability  # tags are not wildcard grants
-        return tool_name in self.tools
+        """True when the tool name or its required_capability tag is granted."""
+        if tool_name in self.tools:
+            return True
+        if required_capability and required_capability in self.tools:
+            return True
+        return False
 
     def allows_path(self, path: str) -> bool:
         """True when the normalized path is under a granted prefix."""

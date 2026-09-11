@@ -7,42 +7,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- CostBudget: missing `Usage` charges the reserved estimate floor; settle past a
-  ceiling hard-stops and surfaces to the `ModelInvocation` caller (not only a
-  bus subscriber); reserve holds until `consume_reservation` (closes the
-  release-before-settle race); day-ledger releases undo the provisional's day;
-  NaN ceilings are rejected. No-bus paths record `Usage` for settle.
-- `BasicSecurityManager.sandbox_code_execution` and `CodeExecutionTool` fail
-  closed (no host `exec` / host pytest). `ShellTool` runs argv-only under an
-  allowlist with a mandatory timeout and rejects absolute/`..` path operands
-  outside the granted root. Default egress denies loopback/link-local/metadata
-  even when no allowlist is set.
-- Factory / MCP server / autograder use `BasicSecurityManager.from_settings`;
-  multi-agent factory shares one `CostBudget` (+ SM) across manager and workers
-  on the shared LLM; `EXTERNAL_READ` meters like `EXTERNAL`; graphing
-  capability is `filesystem.write`; worker security-manager conflicts fail closed.
-- `FileWorkQueue` requires a claim to complete, reclaims expired leases, and
-  keys claim markers by `job_id`; supervisor backoff no longer overflows.
-
 ### Added
 
-- Token and cost budgeting (issue 53): typed `BudgetExceededError`, `CostBudget`
-  with per-session and per-day USD ceilings (0 = unlimited), a pre-call gate
-  bound at `ModelInvocation` over the exact transported messages (reserve
-  until settle), settlement from `ModelInvocationEvent` / `Usage`, and a
-  per-run EXTERNAL side-effect tool-call budget enforced through
-  `BasicSecurityManager` (shared across capability-bag clones; ceiling from
-  `limits.budget.max_external_calls` or the constructor). Demo:
-  `demos/demo_token_cost_budgeting.py`.
-- Orchestration primitives (issue 70 deferred as a full runner): durable
-  `FileWorkQueue` with atomic claim, `RunResourceLedger` that emits
-  `ResourceLimitCrossedEvent` on the first crossed limit (observe-only vs
-  `CostBudget`), and `CrashRestartSupervisor` backoff bookkeeping. These are
-  not crash-resume: a future runner must reclaim leases, resume from
-  `AgentCheckpoint`, and charge one budget. Demo:
-  `demos/demo_orchestration_layer.py`.
+- Token/cost budgeting for issue 53: `CostBudget` reserves and settles USD
+  ceilings on the model-invocation seam (exact transported messages, including
+  streams and re-prompts), with optional shared day ledger; `SimpleAgent` and
+  `AgentFactory` bind one budget per model; `BasicSecurityManager` meters
+  EXTERNAL / EXTERNAL_READ tool calls via `limits.budget.max_external_calls`
+  (0 = unlimited). Demo: `demos/demo_token_cost_budgeting.py`.
+
+### Changed
+
+- Breaking: the core data types are immutable. `Message`, `Thought`,
+  `Action`, `Observation`, `FinalAnswer` and `AgentCapability` are frozen
+  dataclasses, so an event subscriber, a lifecycle hook, or any other
+  holder of a message cannot change what memory stores. `Message.metadata`
+  is a read-only mapping over a private copy and `Message.tool_calls` a
+  tuple; `AgentCapability`'s list fields are tuples. Values nested inside
+  metadata or a tool call are not copied. Migration: build a changed copy
+  with `dataclasses.replace(message, content=...)`, and pass metadata at
+  construction or through `replace(message, metadata={**message.metadata,
+  key: value})`; compare `tool_calls` against a tuple. `Message.to_dict()`
+  returns the same plain dict and list as before (a dataclass nested in
+  metadata or a tool call still expands to a dict of its fields), so
+  stored sessions and request digests are unchanged, and a message still
+  pickles and deep-copies. A `Message` given metadata that is not a
+  mapping, or `tool_calls` that are not a list or tuple, or a container
+  whose own methods fail while it is copied, is refused with a
+  `ConfigurationError`, and so is an `AgentCapability` sequence field that
+  is not a list or tuple. `Message.to_dict()` and the session, checkpoint,
+  run-trace and vector-store saves built on it refuse a value they cannot
+  copy - a container whose own methods fail, or an object that cannot be
+  deep-copied - with a `ConfigurationError`.
+
+- Breaking: fairlib's enums are plain `Enum` classes (`SideEffect`,
+  `SessionStatus`, `DoneReason`, `GuardType`, `SummarizationReason`,
+  `LifecycleHookPoint`, `LifecycleHookAction`, `StreamSource`,
+  `StreamFinishReason`, `ModelInvocationOutcome`, `CitationCheckStatus`,
+  `SourceLookupStatus`, `CitationKind`, `GrantKind`, `BreakerState`,
+  `CheckStatus`, `FaultKind`, and `DegradedResponse.Kind` and
+  `ToolInvocationError.Kind`). A member no longer equals its string value.
+  Migration: compare against the member (`event.reason is
+  SummarizationReason.CAPABILITY_DENIED`), and read `.value` for the
+  string. An enum member is written as its value wherever fairlib hands
+  data on for storage or the wire: a message's, a session's, a
+  checkpoint's or a run trace's metadata, a FAISS or ChromaDB vector
+  store's document metadata, the run trace's event payloads (keys
+  included), the hook audit text, and request digests; a ChromaDB
+  metadata filter sends a member as its value too. Vector-store metadata
+  filters compare a member by its value, so a filter written with a member
+  matches metadata stored as the member or as its value (the form a
+  persisted store holds), and the reverse; every other value, a dataclass
+  included, compares with its own equality, and a metadata value or filter
+  whose own methods fail while the filter compares them is refused with a
+  `ConfigurationError`.
+  `plain_data` in
+  `fairlib.core.json_utils` is that one conversion: it follows the
+  `dataclasses.asdict` walk, adds read-only mappings and enum members, and
+  refuses a value it cannot copy with a `ConfigurationError`.
+
+## [0.6.3] - 2026-09-10
+
+### Added
 
 - Prompt instructions and examples can be named, and every worked example
   is checked against the planner that will read it. `FormatInstruction`

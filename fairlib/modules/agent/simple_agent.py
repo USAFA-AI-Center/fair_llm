@@ -11,9 +11,7 @@ not re-run, and rejected answers never reach memory.
 
 The per-step machinery lives in sibling modules: turn_normalize (input and
 plan shapes), hooks (lifecycle interception), tool_retry (re-dispatch),
-verification (pre-MUTATING approval and post-action checks), and screening
-(the shared outcome shape). Checkpoints record memory history positions only;
-they do not reverse tool side effects.
+verification (post-action checks), and screening (the shared outcome shape).
 """
 
 import dataclasses
@@ -21,8 +19,8 @@ import difflib
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
-from fairlib.core.budget import CostBudget
 from fairlib.core.capabilities import AgentCapability
+from fairlib.core.budget import CostBudget
 from fairlib.core.errors import (
     CapabilityDeniedError,
     ConfigurationError,
@@ -54,7 +52,6 @@ from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.action_verifier import (
     AbstractActionVerifier,
     ActionVerifier,
-    VerificationContext,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import (
@@ -68,7 +65,6 @@ from fairlib.core.interfaces.lifecycle_hooks import (
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -96,7 +92,6 @@ from fairlib.modules.agent.tool_retry import retry_retryable_tool_failures
 from fairlib.modules.agent.turn_normalize import normalize_step, normalize_user_input
 from fairlib.modules.agent.verification import (
     coerce_action_verifier,
-    safe_action_verify,
     verify_observation,
 )
 
@@ -168,13 +163,11 @@ class SimpleAgent(BaseAgent):
                 calls are never retried, and nothing before a later barrier
                 is either. Retries emit ToolCallRetryEvent and skip pre-tool
                 hooks.
-            action_verifier: Pre-dispatch check for MUTATING tools (empty
-                observation; reject leaves no side effect) and post-action
-                check on each successful observation. Accepts an
-                AbstractActionVerifier or an async callable from
-                VerificationContext to VerificationResult. Rejections append
-                feedback and emit ActionVerificationEvent. Pre-MUTATING runs
-                before dispatch; post checks run after the post-tool hook.
+            action_verifier: Post-action check on each successful
+                observation, an AbstractActionVerifier or an async callable
+                from VerificationContext to VerificationResult. Rejections
+                append feedback to the observation and emit
+                ActionVerificationEvent. Runs after the post-tool hook.
             lifecycle_hooks: Intercept, rewrite, or veto at the pre-model,
                 pre-tool, and post-tool points. Runs before the verifier.
             stream: Whether the validator rewrite consumes the model via
@@ -184,10 +177,9 @@ class SimpleAgent(BaseAgent):
                 the rewrite streams its replacement.
             budget: Optional CostBudget bound to this agent's LLM via
                 bind_cost_budget so every billable ModelInvocation /
-                stream reserves against the exact transported messages.
-                Agents that share one model must share one CostBudget;
-                attaching a second budget to the same model raises
-                ConfigurationError.
+                stream call is reserved and settled. Agents that share one
+                model must share one CostBudget; attaching a second budget
+                to the same model raises ConfigurationError.
         """
         # A toolless agent still needs an executor over an empty registry.
         if tool_executor is None:
@@ -229,6 +221,21 @@ class SimpleAgent(BaseAgent):
         if exec_bus is not self.events:
             self.tool_executor.bind_event_bus(self.events)
         self.llm.bind_event_bus(self.events)
+
+        self.budget = budget
+        if self.budget is not None:
+            self.budget.attach(self.events)
+            bind_budget = getattr(self.llm, "bind_cost_budget", None)
+            if callable(bind_budget):
+                bind_budget(self.budget)
+            # EXTERNAL ceilings come from limits.budget.max_external_calls or
+            # the security manager constructor; spend budgets do not invent one.
+        security = getattr(self.tool_executor, "security_manager", None)
+        if security is not None:
+            bind_sm = getattr(security, "bind_event_bus", None)
+            if callable(bind_sm):
+                bind_sm(self.events)
+
         self.planner.bind_event_bus(self.events)
 
         # Loop guards are always on; they detect repetition and runs of
@@ -254,19 +261,6 @@ class SimpleAgent(BaseAgent):
         warn_if_hooks_register_no_points(lifecycle_hooks)
         self._lifecycle_hooks = lifecycle_hooks
         self._checkpoints = []
-        self.budget = budget
-        if self.budget is not None:
-            self.budget.attach(self.events)
-            bind_budget = getattr(self.llm, "bind_cost_budget", None)
-            if callable(bind_budget):
-                bind_budget(self.budget)
-            # EXTERNAL ceilings come from limits.budget.max_external_calls or
-            # the security manager constructor; spend budgets do not invent one.
-            security = getattr(self.tool_executor, "security_manager", None)
-            if security is not None:
-                bind = getattr(security, "bind_event_bus", None)
-                if callable(bind):
-                    bind(self.events)
 
     @property
     def max_actions_per_turn(self) -> int:
@@ -274,21 +268,6 @@ class SimpleAgent(BaseAgent):
         return self._max_actions_per_turn
 
     # Public API - the single entry point
-
-    def _reset_rag_grounding(self) -> None:
-        """Clear RAG session sources so each arun starts at [S1]."""
-        registry = getattr(self.tool_executor, "tool_registry", None)
-        if registry is None:
-            return
-        getter = getattr(registry, "get_all_tools", None)
-        if not callable(getter):
-            return
-        tools = getter()
-        items = tools.values() if isinstance(tools, dict) else tools
-        for tool in items:
-            reset = getattr(tool, "reset_grounding", None)
-            if callable(reset):
-                reset()
 
     async def arun(
         self,
@@ -412,10 +391,6 @@ class SimpleAgent(BaseAgent):
             placeholder or apology copy on failure; failures raise.
         """
         _sec_token = set_security_manager(self.tool_executor.security_manager)
-        begin = getattr(self.tool_executor.security_manager, "begin_run", None)
-        if callable(begin):
-            begin()
-        self._reset_rag_grounding()
         try:
             return await self._arun_with_security_bound(
                 user_input,
@@ -444,6 +419,10 @@ class SimpleAgent(BaseAgent):
         # agent channel; a name outside it is refused here, before any call.
         generation_options = checked_generation_options(generation_options)
         # For stateless worker agents, clear memory at the start of each task.
+        security_manager = getattr(self.tool_executor, "security_manager", None)
+        begin = getattr(security_manager, "begin_run", None) if security_manager else None
+        if callable(begin):
+            begin()
         if self.stateless:
             self.memory.clear()
 
@@ -807,61 +786,6 @@ class SimpleAgent(BaseAgent):
                 resolved_actions.append(resolved)
                 if veto_observation is not None:
                     veto_by_index[idx] = veto_observation
-
-            # MUTATING and EXTERNAL(/_READ): approve intent before dispatch so
-            # a reject cannot land after disk/network side effects (AF-08).
-            if action_verifier is not None:
-                from fairlib.core.errors import ToolNotFoundError
-                from fairlib.core.events import ActionVerificationEvent, defensive_copy
-                from fairlib.modules.agent.screening import bound_feedback
-
-                _PRE_DISPATCH_SIDE_EFFECTS = {
-                    SideEffect.MUTATING,
-                    SideEffect.EXTERNAL,
-                    SideEffect.EXTERNAL_READ,
-                }
-                for idx, act in enumerate(resolved_actions):
-                    if idx in veto_by_index:
-                        continue
-                    try:
-                        tool = self.tool_executor.tool_registry.get_by_name(
-                            act.tool_name
-                        )
-                        side_effect = getattr(
-                            tool, "side_effect", SideEffect.MUTATING
-                        )
-                    except ToolNotFoundError:
-                        side_effect = SideEffect.MUTATING
-                    if side_effect not in _PRE_DISPATCH_SIDE_EFFECTS:
-                        continue
-                    context = VerificationContext(
-                        step=step,
-                        tool_name=act.tool_name,
-                        tool_input=defensive_copy(act.tool_input),
-                        observation="",
-                        succeeded=True,
-                        call_id=getattr(act, "call_id", None),
-                        pre_dispatch=True,
-                    )
-                    result = await safe_action_verify(
-                        action_verifier, context, step=step
-                    )
-                    feedback = bound_feedback(result.feedback)
-                    self.events.emit(
-                        ActionVerificationEvent(
-                            step=step,
-                            tool_name=act.tool_name,
-                            passed=result.passed,
-                            feedback=feedback,
-                            call_id=getattr(act, "call_id", None),
-                        )
-                    )
-                    if not result.passed:
-                        veto_by_index[idx] = (
-                            f"Verification failed: {feedback}"
-                            if feedback
-                            else "Verification failed."
-                        )
 
             dispatch_indices = [
                 idx for idx in range(len(resolved_actions)) if idx not in veto_by_index

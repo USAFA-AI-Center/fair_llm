@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 from typing import Any, Dict, List, Mapping, Optional
 
 import numpy as np
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
+from fairlib.core.json_utils import plain_data
 from fairlib.core.types import Document
 from fairlib.modules.memory.filters import metadata_matches
 
@@ -150,28 +152,28 @@ class FaissVectorStore(AbstractVectorStore):
         return int(self.index.ntotal) if self.index is not None else 0
 
     def load(self) -> bool:
-        """Load index and JSON mapping from disk. Returns True if successful.
-
-        Legacy ``mapping.pkl`` alone is refused: pickle can execute code on
-        load. Re-persist under a trusted process to produce ``mapping.json``.
-        """
+        """Load index and mapping from disk. Returns True if successful."""
         has_json_mapping = os.path.exists(self._mapping_json_path)
-        has_pickle_only = os.path.exists(self._mapping_path) and not has_json_mapping
-        if not (os.path.exists(self._index_path) and has_json_mapping):
-            if has_pickle_only:
-                raise ConfigurationError(
-                    f"FaissVectorStore refuses to load legacy pickle mapping at "
-                    f"{self._mapping_path}; provide mapping.json (re-persist the "
-                    "index under a trusted process)."
-                )
+        has_pickle_mapping = os.path.exists(self._mapping_path)
+        if not (
+            os.path.exists(self._index_path)
+            and (has_json_mapping or has_pickle_mapping)
+        ):
             return False
 
         cpu_index = faiss.read_index(self._index_path)
         self.index = cpu_index
         self.index_dim = cpu_index.d
 
-        with open(self._mapping_json_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        if has_json_mapping:
+            with open(self._mapping_json_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        else:
+            # Backward-compatible fallback for indexes produced before the
+            # versioned JSON mapping file existed. Only load trusted local
+            # mappings; pickle can execute code during unpickling.
+            with open(self._mapping_path, "rb") as f:
+                data = pickle.load(f)
 
         texts: List[str] = list(data.get("page_contents", []))
         metas: List[Dict[str, Any]] = list(data.get("metadatas", [{} for _ in texts]))
@@ -184,14 +186,15 @@ class FaissVectorStore(AbstractVectorStore):
         return True
 
     def persist(self):
-        """Persist CPU index and JSON mapping to disk (no pickle)."""
+        """Persist CPU index and mappings to disk."""
         if self.index is None:
             return
         os.makedirs(self.index_dir, exist_ok=True)
         faiss.write_index(self.index, self._index_path)
 
         texts = [d.page_content for d in self._documents]
-        metas = [d.metadata for d in self._documents]
+        # An enum member in caller metadata is written as its value.
+        metas = [plain_data(d.metadata, copy_leaves=False) for d in self._documents]
         payload = {
             "version": 1,
             "page_contents": texts,
@@ -200,6 +203,10 @@ class FaissVectorStore(AbstractVectorStore):
         }
         with open(self._mapping_json_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, sort_keys=True)
+        # Keep the historical filename for existing tests and downstream tools
+        # that still look for mapping.pkl. New code should prefer mapping.json.
+        with open(self._mapping_path, "wb") as f:
+            pickle.dump(payload, f)
 
     def clear(self):
         """Clear in-memory index/mappings (does not delete files)."""

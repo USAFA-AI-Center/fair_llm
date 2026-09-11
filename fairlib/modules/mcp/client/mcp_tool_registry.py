@@ -5,21 +5,17 @@ AbstractToolRegistry so ToolExecutor can use it directly.
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Dict, List, Optional, Set
+from typing import Dict, List, Set
 
 from fairlib.core.config_schemas import MCPServerConfig
 from fairlib.core.errors import ConfigurationError, MCPError
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from fairlib.core.log import get_logger
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from .mcp_client import MCPClient
 from .mcp_tool_adapter import MCPToolAdapter
 
 logger = get_logger(__name__)
-
-if TYPE_CHECKING:
-    from fairlib.core.capability_bag import CapabilityBag
 
 
 class MCPToolRegistry(AbstractToolRegistry):
@@ -28,40 +24,17 @@ class MCPToolRegistry(AbstractToolRegistry):
     discovered on each server as AbstractTool instances.
 
     Usage:
-        bag = CapabilityBag.from_grants(tools=["mcp_fs_read_file"])
-        registry = MCPToolRegistry(capability_bag=bag)
+        registry = MCPToolRegistry()
         await registry.add_server(config)
-        executor = ToolExecutor(registry, BasicSecurityManager(capability_bag=bag))
+        executor = ToolExecutor(registry)
     """
 
-    def __init__(
-        self,
-        tool_prefix: str = "mcp",
-        *,
-        capability_bag: Optional["CapabilityBag"] = None,
-        allow_ungated_mcp_tools: bool = False,
-    ):
+    def __init__(self, tool_prefix: str = "mcp"):
         """
         Args:
             tool_prefix: Prefix added to every MCP tool name so it cannot
                 collide with a local tool. An empty string disables it.
-            capability_bag: Grants that gate which discovered MCP tools may be
-                registered. Required unless allow_ungated_mcp_tools is True.
-            allow_ungated_mcp_tools: Explicit opt-in to register every discovered
-                MCP tool without a bag (demos/tests only).
         """
-        from fairlib.core.capability_bag import CapabilityBag
-
-        if capability_bag is None and not allow_ungated_mcp_tools:
-            raise ConfigurationError(
-                "MCPToolRegistry requires capability_bag to gate discovered "
-                "MCP tools, or allow_ungated_mcp_tools=True for an explicit "
-                "ungated demo/opt-in."
-            )
-        if capability_bag is not None and not isinstance(capability_bag, CapabilityBag):
-            raise ConfigurationError(
-                "capability_bag must be a CapabilityBag instance when provided."
-            )
         self._clients: Dict[str, MCPClient] = {}
         self._tools: Dict[str, MCPToolAdapter] = {}
         # Catalog names owned by each server, keyed by exact server name.
@@ -73,8 +46,6 @@ class MCPToolRegistry(AbstractToolRegistry):
         self._server_tools: Dict[str, Set[str]] = {}
         self._prefix = tool_prefix
         self._discovered = False
-        self._capability_bag = capability_bag
-        self._allow_ungated_mcp_tools = bool(allow_ungated_mcp_tools)
 
     async def add_server(self, config: "MCPServerConfig") -> None:
         """
@@ -211,18 +182,6 @@ class MCPToolRegistry(AbstractToolRegistry):
             new_tools[adapter.name] = adapter
             logger.info(f"Registered MCP tool: {adapter.name}")
 
-        if self._capability_bag is not None:
-            gated: Dict[str, MCPToolAdapter] = {}
-            for name, adapter in new_tools.items():
-                if self._capability_bag.allows_tool(name):
-                    gated[name] = adapter
-                else:
-                    logger.warning(
-                        "MCP tool '%s' omitted: not granted by capability_bag.",
-                        name,
-                    )
-            new_tools = gated
-
         # Atomic swap: drop exactly the names this server registered last
         # time, then install the new batch and record ownership.
         for name in owned:
@@ -293,12 +252,6 @@ class MCPToolRegistry(AbstractToolRegistry):
             )
         logger.info(f"Registering tool: {tool.name}")
         self._tools[tool.name] = tool
-
-    def discard_tool(self, name: str) -> None:
-        """Remove a discovered tool from the catalog (capability-bag gate)."""
-        self._tools.pop(name, None)
-        for owned in self._server_tools.values():
-            owned.discard(name)
 
     def get_all_tools(self) -> Dict[str, AbstractTool]:
         """Get all registered tools."""

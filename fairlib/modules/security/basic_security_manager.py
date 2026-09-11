@@ -4,14 +4,14 @@ This module provides a basic implementation of the AbstractSecurityManager.
 """
 
 import copy
-import ipaddress
 import re
-import socket
 import threading
 from dataclasses import dataclass, field
-from typing import Any, List, Optional, Pattern, Sequence, Tuple, Union
+from typing import Any, List, Optional, Pattern, Sequence, Tuple
 
 from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.events import BudgetExceededEvent
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.errors import (
     BudgetExceededError,
     CapabilityDeniedError,
@@ -19,127 +19,11 @@ from fairlib.core.errors import (
     EgressPolicyDeniedError,
     GrantKind,
 )
-from fairlib.core.events import BudgetExceededEvent
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
-
-# Denied even when allowed_egress is None (permit-unlisted). Loopback may be
-# allowlisted only when allow_loopback_egress is True (local LLM / Ollama).
-# Private, link-local, and metadata stay denied even on an allowlist.
-_DEFAULT_BLOCKED_EGRESS_HOSTS = frozenset(
-    {
-        "localhost",
-        "127.0.0.1",
-        "::1",
-        "0.0.0.0",
-        "169.254.169.254",
-        "168.63.129.16",
-        "metadata.google.internal",
-        "metadata.goog",
-    }
-)
-
-# Azure IMDS / wire-server; not private under ipaddress but cloud-internal.
-_AZURE_IMDS_IP = ipaddress.ip_address("168.63.129.16")
-# Carrier-grade NAT (RFC 6598); often fronts cloud-internal services.
-_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
-
-_IPAddress = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
-
-
-def _canonicalize_ip(ip: _IPAddress) -> _IPAddress:
-    """Map IPv4-mapped IPv6 (::ffff:x.x.x.x) to the embedded IPv4 address."""
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        return ip.ipv4_mapped
-    return ip
-
-
-def _ip_is_blocked_default(ip: _IPAddress) -> bool:
-    """True for loopback, link-local, private, multicast, CGNAT, unspecified, metadata."""
-    ip = _canonicalize_ip(ip)
-    if (
-        ip.is_loopback
-        or ip.is_link_local
-        or ip.is_private
-        or ip.is_multicast
-        or ip.is_unspecified
-        or ip.is_reserved
-        or ip == _AZURE_IMDS_IP
-        or ip in _CGNAT_NETWORK
-    ):
-        return True
-    return str(ip) == "169.254.169.254"
-
-
-def _ip_is_loopback(ip: _IPAddress) -> bool:
-    """True when the address is loopback after IPv4-mapped canonicalize."""
-    return _canonicalize_ip(ip).is_loopback
-
-
-def _normalize_egress_host(host: str) -> str:
-    """Lowercase, strip, drop FQDN trailing dot, and unwrap bracketed IPv6."""
-    normalized = host.strip().lower().rstrip(".")
-    if normalized.startswith("[") and normalized.endswith("]"):
-        normalized = normalized[1:-1]
-    return normalized
-
-
-def _resolved_addrs(host: str) -> list[_IPAddress]:
-    """Resolve host via getaddrinfo; empty list when DNS fails."""
-    try:
-        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    except socket.gaierror:
-        return []
-    addrs: list[_IPAddress] = []
-    for info in infos:
-        try:
-            addrs.append(ipaddress.ip_address(info[4][0]))
-        except (ValueError, IndexError):
-            continue
-    return addrs
-
-
-def _is_blocked_default_egress_host(
-    host: str, *, fail_closed_unresolved: bool = True
-) -> bool:
-    """True for loopback / private / link-local / cloud-metadata after normalize.
-
-    String denylist and ipaddress cover literals (including IPv4-mapped forms).
-    DNS names are resolved and rechecked so names that land on RFC1918,
-    loopback, link-local, CGNAT, or metadata cannot bypass the denylist.
-    When fail_closed_unresolved is True (permit-unlisted), an empty resolve
-    is treated as blocked. Under an explicit allowlist, callers pass False so
-    membership remains the gate and connect-time peer checks catch rebinding.
-    """
-    normalized = _normalize_egress_host(host)
-    if normalized in _DEFAULT_BLOCKED_EGRESS_HOSTS:
-        return True
-    if normalized.startswith("127.") or normalized.startswith("169.254."):
-        return True
-    try:
-        return _ip_is_blocked_default(ipaddress.ip_address(normalized))
-    except ValueError:
-        pass
-    addrs = _resolved_addrs(normalized)
-    if not addrs:
-        return fail_closed_unresolved
-    return any(_ip_is_blocked_default(addr) for addr in addrs)
-
-
-def _host_is_loopback_only(host: str) -> bool:
-    """True when every literal or resolved address for host is loopback."""
-    normalized = _normalize_egress_host(host)
-    if normalized in {"localhost", "127.0.0.1", "::1"} or normalized.startswith("127."):
-        return True
-    try:
-        return _ip_is_loopback(ipaddress.ip_address(normalized))
-    except ValueError:
-        pass
-    addrs = _resolved_addrs(normalized)
-    return bool(addrs) and all(_ip_is_loopback(addr) for addr in addrs)
 
 
 def _normalize_allowed_egress(
@@ -167,7 +51,7 @@ def _normalize_allowed_egress(
             raise ConfigurationError(
                 f"allowed_egress[{idx}] port must be in 0..65535; got {port}"
             )
-        normalized.append((_normalize_egress_host(host), port))
+        normalized.append((host.lower(), port))
     return frozenset(normalized)
 
 
@@ -180,6 +64,7 @@ DEFAULT_PROMPT_INJECTION_PATTERNS: List[Pattern] = [
         re.IGNORECASE,
     ),
 ]
+
 
 
 @dataclass
@@ -201,7 +86,7 @@ class BasicSecurityManager(AbstractSecurityManager):
     """
     Validates text input against regular-expression patterns to catch simple
     prompt-injection attempts, and enforces an optional network-egress
-    allowlist. Its code-execution path fails closed (no host exec).
+    allowlist. Its code-execution path is a non-secure placeholder.
     """
 
     def __init__(
@@ -212,37 +97,22 @@ class BasicSecurityManager(AbstractSecurityManager):
         capability_bag: Optional[CapabilityBag] = None,
         external_call_ceiling: int = 0,
         events: Optional[AbstractEventBus] = None,
-        allow_loopback_egress: bool = False,
     ) -> None:
         """
         Args:
             patterns: Compiled patterns to screen for. None uses the default
                 list.
             allowed_egress: Allowlist of (host, port) tuples tools may reach.
-                None permits hosts that are not on the default denylist
-                (loopback / link-local / private / metadata stay denied). An
-                empty list denies all egress. An allowlist hit cannot override
-                the default denylist except for loopback when
-                allow_loopback_egress is True (local LLM / Ollama).
+                None permits all egress.
             capability_bag: Optional default-deny grant bag. None means
                 capability checks are not enforced (back-compat). An empty
-                bag denies every tool, path, host, and model. When a bag is
-                supplied and allowed_egress is omitted, egress defaults to
-                deny-all (empty allowlist) so bag-only construction cannot
-                widen to permit-unlisted; use with_capability_bag / an
-                explicit allowlist to authorize hosts.
+                bag denies every tool, path, host, and model.
             external_call_ceiling: Per-run ceiling on SideEffect.EXTERNAL
                 dispatches; 0 means unlimited.
             events: Optional bus for BudgetExceededEvent on first EXTERNAL
                 ceiling cross.
-            allow_loopback_egress: When True, an allowlisted loopback host
-                (e.g. localhost:11434 for Ollama) may pass; private and
-                metadata targets stay denied.
         """
         self.validation_patterns = patterns or DEFAULT_PROMPT_INJECTION_PATTERNS
-        # Bag without an explicit allowlist must not widen to permit-unlisted.
-        if capability_bag is not None and allowed_egress is None:
-            allowed_egress = ()
         self._allowed_egress = _normalize_allowed_egress(allowed_egress)
         self._capability_bag = capability_bag
         self._external_run = _ExternalRunBudget(
@@ -251,7 +121,6 @@ class BasicSecurityManager(AbstractSecurityManager):
         # Clones from with_capability_bag share _external_run but must not
         # reset it when a worker agent begins its own arun().
         self._owns_external_run = True
-        self._allow_loopback_egress = bool(allow_loopback_egress)
         self._events = events
         logger.info("BasicSecurityManager initialized.")
 
@@ -262,18 +131,10 @@ class BasicSecurityManager(AbstractSecurityManager):
         allowed = (
             getattr(security, "allowed_egress", None) if security is not None else None
         )
-        allow_loopback = (
-            bool(getattr(security, "allow_loopback_egress", False))
-            if security is not None
-            else False
-        )
         budget = getattr(getattr(settings, "limits", None), "budget", None)
         ceiling = int(getattr(budget, "max_external_calls", 0) or 0) if budget else 0
-        return cls(
-            allowed_egress=allowed,
-            external_call_ceiling=ceiling,
-            allow_loopback_egress=allow_loopback,
-        )
+        return cls(allowed_egress=allowed, external_call_ceiling=ceiling)
+
 
     def set_external_tool_ceiling(self, ceiling: int) -> None:
         """Set the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
@@ -362,17 +223,8 @@ class BasicSecurityManager(AbstractSecurityManager):
         return self._capability_bag
 
     def set_capability_bag(self, bag: Optional[CapabilityBag]) -> None:
-        """Attach or clear the capability bag for this manager.
-
-        Attaching a bag enables deny-all undeclared egress (empty allowlist)
-        when this manager still has permit-unlisted egress (``None``), matching
-        constructor-with-bag posture. Clearing the bag does not widen egress.
-        """
+        """Attach or clear the capability bag for this manager."""
         self._capability_bag = bag
-        # Bag attach must not leave permit-unlisted egress (ctor-with-bag sets
-        # allowed_egress=()). Explicit allowlists already present are kept.
-        if bag is not None and self._allowed_egress is None:
-            self._allowed_egress = frozenset()
 
     def with_capability_bag(
         self, bag: Optional[CapabilityBag]
@@ -380,8 +232,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         """Copy this manager (preserving subclass) carrying bag.
 
         The EXTERNAL run budget object is shared by reference so worker clones
-        cannot multiply the parent ceiling. Attaching a bag on the clone also
-        enables deny-all undeclared egress when the parent was permit-unlisted.
+        cannot multiply the parent ceiling.
         """
         derived = copy.copy(self)
         # Shallow copy shares the patterns list; duplicate it so a child
@@ -475,33 +326,12 @@ class BasicSecurityManager(AbstractSecurityManager):
         Capability bag denials raise CapabilityDeniedError (grant_kind=host).
         Allowlist denials raise EgressPolicyDeniedError. Callers that only
         catch EgressPolicyDeniedError should also catch CapabilityDeniedError.
-        Default denylist (loopback/private/metadata) applies even when the
-        host appears on an explicit allowlist, except allowlisted loopback
-        when allow_loopback_egress is True.
         """
         self.check_host_capability(host, port)
-        normalized_host = _normalize_egress_host(host)
-        # Permit-unlisted: empty DNS must not slip past the denylist.
-        # Allowlist mode: membership is required; peer recheck covers rebinding.
-        blocked = _is_blocked_default_egress_host(
-            normalized_host,
-            fail_closed_unresolved=self._allowed_egress is None,
-        )
         if self._allowed_egress is None:
-            if blocked:
-                logger.warning(
-                    "Network egress denied: %s:%d is blocked by default "
-                    "(loopback/link-local/private/metadata).",
-                    host,
-                    port,
-                )
-                raise EgressPolicyDeniedError(
-                    f"Network egress to {host}:{port} is not allowed.",
-                    host=host,
-                    port=port,
-                )
             return
-        if (normalized_host, port) not in self._allowed_egress:
+        normalized = (host.lower(), port)
+        if normalized not in self._allowed_egress:
             logger.warning(
                 "Network egress denied: %s:%d is not on the configured allowlist.",
                 host,
@@ -512,71 +342,33 @@ class BasicSecurityManager(AbstractSecurityManager):
                 host=host,
                 port=port,
             )
-        if blocked:
-            if self._allow_loopback_egress and _host_is_loopback_only(normalized_host):
-                return
-            logger.warning(
-                "Network egress denied: %s:%d is on the allowlist but blocked by "
-                "the default denylist (loopback/link-local/private/metadata).",
-                host,
-                port,
-            )
-            raise EgressPolicyDeniedError(
-                f"Network egress to {host}:{port} is not allowed.",
-                host=host,
-                port=port,
-            )
-
-    def validate_connected_peer(self, peer_ip: str, port: int) -> None:
-        """Deny a connected peer address on the default denylist (rebinding guard).
-
-        Unlike validate_network_egress, this does not require the peer IP to
-        appear on a hostname allowlist or capability-bag host grant: the
-        hostname was already authorized, and the peer check only blocks
-        private/metadata/CGNAT rebound targets. When ``allow_loopback_egress``
-        is True, loopback-only peers are permitted so local LLM / MCP / Ollama
-        paths that already passed hostname allowlisting can complete.
-        """
-        normalized = _normalize_egress_host(peer_ip)
-        try:
-            addr = ipaddress.ip_address(normalized)
-        except ValueError as exc:
-            raise EgressPolicyDeniedError(
-                f"Network egress peer {peer_ip!r} is not a usable IP address.",
-                host=peer_ip,
-                port=port,
-            ) from exc
-        if _ip_is_blocked_default(addr):
-            if self._allow_loopback_egress and _ip_is_loopback(addr):
-                return
-            logger.warning(
-                "Network egress denied: connected peer %s:%d is blocked by default "
-                "(loopback/link-local/private/metadata).",
-                peer_ip,
-                port,
-            )
-            raise EgressPolicyDeniedError(
-                f"Network egress to {peer_ip}:{port} is not allowed.",
-                host=peer_ip,
-                port=port,
-            )
 
     def requires_declared_egress(self) -> bool:
         """True when an allowlist is configured, so external tools must declare targets."""
         return self._allowed_egress is not None
 
     def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        """Refuse host exec: this manager has no isolated code sandbox.
-
-        A production subclass runs code in a container, gVisor, or equivalent.
-        In-process ``exec`` is never offered here.
         """
-        raise ConfigurationError(
-            "BasicSecurityManager has no isolated code sandbox; "
-            "sandbox_code_execution refuses to exec on the host. "
-            "Supply a manager that runs code under real isolation."
-        )
+        Execute code with Python's built-in exec.
+
+        Not a sandbox: this runs arbitrary code and exists only to satisfy
+        the interface for demonstrations. A production implementation uses
+        real isolation such as a container or gVisor.
+        """
+        logger.warning("Executing code in a non-secure environment.")
+        if language.lower() == "python":
+            try:
+                local_scope = {}
+                exec(code, globals(), local_scope)
+                return local_scope.get(
+                    "result", 'Execution finished without a "result" variable.'
+                )
+            except Exception as e:
+                # The code is the model's; so is the exception it raised.
+                return f"Error during execution: {exception_text(e)}"
+        else:
+            return f"Unsupported language: {language}"
 
     async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        """Async form of sandbox_code_execution; the same fail-closed rule applies."""
+        """Async form of sandbox_code_execution; the same warning applies."""
         return self.sandbox_code_execution(code, language)

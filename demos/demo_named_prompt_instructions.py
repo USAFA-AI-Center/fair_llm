@@ -43,7 +43,6 @@ from fairlib import (
     save_agent_config,
 )
 from fairlib.core.errors import ConfigurationError
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 # Every file the demo writes lands in a scratch directory removed at exit.
@@ -97,7 +96,7 @@ def build_agent(llm) -> SimpleAgent:
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry, BasicSecurityManager()),
+        tool_executor=ToolExecutor(registry),
         memory=WorkingMemory(),
         max_steps=5,
     )

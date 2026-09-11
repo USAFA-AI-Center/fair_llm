@@ -33,7 +33,6 @@ from fairlib.modules.agent.factory import (
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 def _read_config(path: str) -> dict:
@@ -72,7 +71,7 @@ def _real_executor(*tools, planner=None) -> ToolExecutor:
         registry = ToolRegistry()
     for tool in tools:
         registry.register_tool(tool)
-    return ToolExecutor(registry, BasicSecurityManager())
+    return ToolExecutor(registry)
 
 
 class _QueryInput(BaseModel):
@@ -276,7 +275,7 @@ def test_extract_config_cycle_raises_configuration_error():
     dummy_worker = SimpleAgent(
         llm,
         SimpleReActPlanner(llm, registry),
-        ToolExecutor(registry, BasicSecurityManager()),
+        ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
     )
@@ -303,7 +302,7 @@ def test_extract_config_allows_shared_worker_aliases():
     shared_worker = SimpleAgent(
         llm,
         SimpleReActPlanner(llm, registry),
-        ToolExecutor(registry, BasicSecurityManager()),
+        ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
     )
@@ -870,7 +869,7 @@ def test_load_agent_round_trips_nested_workers(tmp_path):
     dummy_worker = SimpleAgent(
         llm,
         SimpleReActPlanner(llm, registry),
-        ToolExecutor(registry, BasicSecurityManager()),
+        ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
         role_description="alpha worker",
@@ -893,7 +892,7 @@ def test_save_multi_agent_config_round_trips_nested_workers(tmp_path):
     dummy_worker = SimpleAgent(
         llm,
         SimpleReActPlanner(llm, registry),
-        ToolExecutor(registry, BasicSecurityManager()),
+        ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
         role_description="alpha worker",
@@ -948,7 +947,7 @@ def test_multi_agent_manager_non_worker_tool_round_trip(tmp_path):
     worker = SimpleAgent(
         llm,
         SimpleReActPlanner(llm, registry),
-        ToolExecutor(registry, BasicSecurityManager()),
+        ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
     )
@@ -1038,7 +1037,7 @@ async def test_agent_run_with_saved_config_preserves_prompt_surface():
     agent = SimpleAgent(
         llm,
         planner,
-        ToolExecutor(registry, BasicSecurityManager()),
+        ToolExecutor(registry),
         _ListMemory(),
         max_steps=1,
     )
@@ -1098,7 +1097,7 @@ def test_export_subclass_agent_succeeds():
     agent = MyAgent(
         llm,
         SimpleReActPlanner(llm, registry),
-        ToolExecutor(registry, BasicSecurityManager()),
+        ToolExecutor(registry),
         _ListMemory(),
     )
     config = extract_config(agent)
@@ -1111,7 +1110,7 @@ def test_export_large_max_steps_succeeds():
     agent = SimpleAgent(
         llm,
         SimpleReActPlanner(llm, registry),
-        ToolExecutor(registry, BasicSecurityManager()),
+        ToolExecutor(registry),
         _ListMemory(),
         max_steps=1001,
     )
@@ -1193,7 +1192,7 @@ def test_save_multi_agent_three_level_nested_round_trip(tmp_path):
     inner = SimpleAgent(
         llm,
         SimpleReActPlanner(llm, inner_registry),
-        ToolExecutor(inner_registry, BasicSecurityManager()),
+        ToolExecutor(inner_registry),
         _ListMemory(),
         stateless=True,
     )
@@ -1202,7 +1201,7 @@ def test_save_multi_agent_three_level_nested_round_trip(tmp_path):
     outer_worker = SimpleAgent(
         llm,
         outer_planner,
-        ToolExecutor(outer_registry, BasicSecurityManager()),
+        ToolExecutor(outer_registry),
         _ListMemory(),
         stateless=True,
     )
@@ -1246,7 +1245,7 @@ def _build_manager_with_max_steps(llm, max_steps: int):
     worker = SimpleAgent(
         llm,
         SimpleReActPlanner(llm, worker_registry),
-        ToolExecutor(worker_registry, BasicSecurityManager()),
+        ToolExecutor(worker_registry),
         _ListMemory(),
         stateless=True,
     )
@@ -1353,7 +1352,7 @@ def test_worker_description_empty_string_round_trips(tmp_path):
     worker = SimpleAgent(
         llm,
         SimpleReActPlanner(llm, registry),
-        ToolExecutor(registry, BasicSecurityManager()),
+        ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
         role_description="A helpful AI assistant.",
@@ -1712,7 +1711,7 @@ def test_export_bare_planner_raises_typed_not_attribute_error():
     agent = SimpleAgent(
         llm,
         MinimalPlanner(),
-        ToolExecutor(registry, BasicSecurityManager()),
+        ToolExecutor(registry),
         _ListMemory(),
     )
     with pytest.raises(ConfigurationError, match="prompt configuration capture"):
@@ -1818,7 +1817,7 @@ def test_load_ignores_resolved_settings_edits(tmp_path):
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     planner = SimpleReActPlanner(llm, registry)
-    agent = SimpleAgent(llm, planner, ToolExecutor(registry, BasicSecurityManager()), _ListMemory())
+    agent = SimpleAgent(llm, planner, ToolExecutor(registry), _ListMemory())
     factory = AgentFactory(llm)
     path = tmp_path / "agent.json"
     factory.save(agent, str(path))
@@ -1862,7 +1861,7 @@ def test_composite_and_mcp_registries_reject_final_answer_name():
         ToolRegistry().register_tool(tool)
     with pytest.raises(ConfigurationError, match="reserved"):
         CompositeToolRegistry(ToolRegistry()).register_tool(tool)
-    mcp = MCPToolRegistry(allow_ungated_mcp_tools=True)
+    mcp = MCPToolRegistry()
     with pytest.raises(ConfigurationError, match="reserved"):
         mcp.register_tool(tool)
 

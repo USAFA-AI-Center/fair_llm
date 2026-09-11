@@ -26,7 +26,6 @@ This is an end-to-end agent run on a local model. Run:
 import asyncio
 import tempfile
 from pathlib import Path
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from fairlib import (
     GlobTool,
@@ -120,7 +119,7 @@ async def main() -> None:
         print(f"Agent toolset (file_search group): {list(toolset.get_all_tools())}")
         print(f"Search root: {root}\n")
 
-        executor = ToolExecutor(toolset, BasicSecurityManager())
+        executor = ToolExecutor(toolset)
         planner = SimpleReActPlanner(llm, toolset)
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a codebase navigator. You answer questions about a project "

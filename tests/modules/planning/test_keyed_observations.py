@@ -27,7 +27,6 @@ from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.memory.summarization import _is_observation, _sanitize_history
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 class _MinimalPlanner(AbstractPlanner):
@@ -118,7 +117,7 @@ def test_multi_action_override_keeps_tag_and_marker_no_id_leak():
 
 @pytest.mark.asyncio
 async def test_batch_threads_call_id_through_success_and_failure():
-    executor = ToolExecutor(_registry(), BasicSecurityManager())
+    executor = ToolExecutor(_registry())
     results = await executor.aexecute_batch(
         [
             Action("echo_tool", "hi", call_id="call_1"),

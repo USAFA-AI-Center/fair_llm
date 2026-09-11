@@ -22,6 +22,22 @@ class AbstractSecurityManager(abc.ABC):
     """
 
     @abc.abstractmethod
+
+    def check_external_tool_budget(self, *, tool_name: str = "") -> None:
+        """Refuse when a per-run EXTERNAL tool-call ceiling is exhausted.
+
+        Default no-op so duck-typed and legacy managers stay valid. Concrete
+        managers that meter EXTERNAL calls override this.
+        """
+        return
+
+    def record_external_tool_call(self) -> None:
+        """Record one authorized EXTERNAL / EXTERNAL_READ dispatch.
+
+        Default no-op. Concrete managers that meter EXTERNAL calls override this.
+        """
+        return
+
     def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
         """
         Synchronously executes a string of code in a sandboxed environment.
@@ -83,57 +99,6 @@ class AbstractSecurityManager(abc.ABC):
         """
         return
 
-    def validate_connected_peer(self, peer_ip: str, port: int) -> None:
-        """Deny connected peers on the default denylist (DNS-rebinding guard).
-
-        Hostname allowlist membership is not required: the name was already
-        authorized before connect. The default blocks loopback, private,
-        link-local, CGNAT, and cloud-metadata peer addresses so duck/abstract
-        managers cannot skip rebinding checks.
-        """
-        import ipaddress
-
-        from fairlib.core.errors import EgressPolicyDeniedError
-
-        normalized = peer_ip.strip().lower().rstrip(".")
-        if normalized.startswith("[") and normalized.endswith("]"):
-            normalized = normalized[1:-1]
-        try:
-            addr = ipaddress.ip_address(normalized)
-        except ValueError as exc:
-            raise EgressPolicyDeniedError(
-                f"Network egress peer {peer_ip!r} is not a usable IP address.",
-                host=peer_ip,
-                port=port,
-            ) from exc
-        # IPv4-mapped IPv6 must be judged as the embedded IPv4.
-        if getattr(addr, "ipv4_mapped", None) is not None:
-            addr = addr.ipv4_mapped
-        blocked = (
-            addr.is_private
-            or addr.is_loopback
-            or addr.is_link_local
-            or addr.is_multicast
-            or addr.is_reserved
-            or addr.is_unspecified
-        )
-        # CGNAT 100.64/10 is is_private=False on some Python builds; cover it.
-        if not blocked and addr.version == 4:
-            blocked = ipaddress.ip_network("100.64.0.0/10").overlaps(
-                ipaddress.ip_network(f"{addr}/32")
-            )
-        if not blocked and addr.version == 4 and str(addr).startswith("169.254."):
-            blocked = True
-        # Azure IMDS / wire-server: not private under ipaddress, but cloud-internal.
-        if not blocked and addr == ipaddress.ip_address("168.63.129.16"):
-            blocked = True
-        if blocked:
-            raise EgressPolicyDeniedError(
-                f"Network egress to {peer_ip}:{port} is not allowed.",
-                host=peer_ip,
-                port=port,
-            )
-
     def requires_declared_egress(self) -> bool:
         """True when EXTERNAL tools must declare network_egress before dispatch."""
         return False
@@ -162,38 +127,6 @@ class AbstractSecurityManager(abc.ABC):
 
     def check_model_capability(self, model: str) -> None:
         """Raise CapabilityDeniedError when the model is not granted. Default: permit."""
-        return
-
-    def check_external_tool_budget(self, *, tool_name: str = "") -> None:
-        """Raise BudgetExceededError when the EXTERNAL tool-call ceiling is spent.
-
-        Default: permit (0 / unset means unlimited). Concrete managers that
-        track a per-run EXTERNAL call counter override this.
-        """
-        return
-
-    def record_external_tool_call(self) -> None:
-        """Count one EXTERNAL side-effect dispatch toward the per-run ceiling."""
-        return
-
-    def set_external_tool_ceiling(self, ceiling: int) -> None:
-        """Set the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
-        return
-
-    def begin_run(self) -> None:
-        """Reset per-run EXTERNAL counters; default is a no-op."""
-        return
-
-    def get_external_tool_ceiling(self) -> int:
-        """Return the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
-        return 0
-
-    def get_external_tool_count(self) -> int:
-        """Return EXTERNAL tool calls recorded this run; default 0."""
-        return 0
-
-    def bind_event_bus(self, events: object) -> None:
-        """Optional bus for BudgetExceededEvent; default ignores."""
         return
 
     def with_capability_bag(

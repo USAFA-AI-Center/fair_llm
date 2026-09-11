@@ -26,7 +26,6 @@ Run:
 import asyncio
 import os
 import sys
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -63,7 +62,7 @@ def build_agent(llm, bus: AgentEventBus) -> SimpleAgent:
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(tools, BasicSecurityManager()),
+        tool_executor=ToolExecutor(tools),
         memory=WorkingMemory(),
         events=bus,
         stream=True,

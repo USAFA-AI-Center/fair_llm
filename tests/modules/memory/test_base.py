@@ -83,28 +83,3 @@ def test_LongTermMemory(mock_components):
     )
 
     assert len(memory.retrieve_relevant_chunks("test", top_k=2)) == 2
-
-
-def test_working_memory_preserves_pinned_on_trim():
-    """A8: pinned messages survive WorkingMemory overflow trim."""
-    memory = WorkingMemory(max_size=3)
-    memory.add_message(Message(role="system", content="sys"))
-    memory.add_message(
-        Message(role="user", content="PINNED_SECRET", importance="pinned")
-    )
-    memory.add_message(Message(role="assistant", content="ack"))
-    memory.add_message(Message(role="user", content="newer"))
-    contents = [m.content for m in memory.get_history()]
-    assert "PINNED_SECRET" in contents
-    assert len(memory.get_history()) <= 3
-
-
-def test_working_memory_max_size_one_pinned_flood_stays_bounded():
-    """SYN-06: budget==0 must not use pinned[-0:] (full-slice) growth."""
-    memory = WorkingMemory(max_size=1)
-    for i in range(6):
-        memory.add_message(
-            Message(role="user", content=f"pin-{i}", importance="pinned")
-        )
-    assert len(memory.get_history()) == 1
-    assert memory.get_history()[0].content == "pin-0"

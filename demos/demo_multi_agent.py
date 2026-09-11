@@ -55,7 +55,6 @@ from fairlib import (
     settings,
 )
 from fairlib.core.interfaces.tools import SideEffect
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 def create_worker(llm, tools):
@@ -71,7 +70,7 @@ def create_worker(llm, tools):
         tool_registry.register_tool(tool)
 
     planner = ReActPlanner(llm, tool_registry)
-    executor = ToolExecutor(tool_registry, BasicSecurityManager())
+    executor = ToolExecutor(tool_registry)
     memory = WorkingMemory()
 
     # Stateless: each delegation is planned fresh, not against the

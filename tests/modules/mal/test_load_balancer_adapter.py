@@ -45,7 +45,7 @@ def adapter_and_mocks():
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
         adapter = LoadBalancerAdapter(
-            manager_ip="8.8.8.8",
+            manager_ip="10.0.0.1",
             model="mistralai/Mistral-7B-Instruct-v0.3",
             port=8123,
             preload_model=False,
@@ -71,7 +71,7 @@ class TestConstructor:
     def test_basic_init(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
         assert adapter.model == "mistralai/Mistral-7B-Instruct-v0.3"
-        assert adapter.base_url == "http://8.8.8.8:8123"
+        assert adapter.base_url == "http://10.0.0.1:8123"
 
     def test_custom_port(self):
         with patch(f"{MODULE}.requests") as mock_requests:
@@ -84,13 +84,13 @@ class TestConstructor:
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
             adapter = LoadBalancerAdapter(
-                manager_ip="8.8.8.8",
+                manager_ip="10.0.0.1",
                 model="m",
                 port=9999,
                 preload_model=False,
                 verbose=False,
             )
-            assert adapter.base_url == "http://8.8.8.8:9999"
+            assert adapter.base_url == "http://10.0.0.1:9999"
 
     def test_default_gen_kwargs(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
@@ -108,7 +108,7 @@ class TestConstructor:
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
             adapter = LoadBalancerAdapter(
-                manager_ip="8.8.8.8",
+                manager_ip="10.0.0.1",
                 model="m",
                 preload_model=False,
                 verbose=False,
@@ -130,7 +130,7 @@ class TestConstructor:
 
             with pytest.raises(AdapterError, match="not in the supported models"):
                 LoadBalancerAdapter(
-                    manager_ip="8.8.8.8",
+                    manager_ip="10.0.0.1",
                     model="unsupported-model",
                     verbose=False,
                     preload_model=False,
@@ -147,7 +147,7 @@ class TestConstructor:
 
             with pytest.raises(DegradedResponse):
                 LoadBalancerAdapter(
-                    manager_ip="8.8.8.8",
+                    manager_ip="10.0.0.1",
                     model="any",
                     verbose=False,
                     preload_model=False,
@@ -443,7 +443,7 @@ def test_describe_config_exports_endpoint_and_generation_kwargs(adapter_and_mock
     assert described.adapter == "LoadBalancerAdapter"
     assert described.provider == "load_balancer"
     kwargs = described.adapter_kwargs
-    assert kwargs["manager_ip"] == "8.8.8.8"
+    assert kwargs["manager_ip"] == "10.0.0.1"
     assert kwargs["port"] == 8123
     assert "temperature" in kwargs
     assert "max_tokens" in kwargs

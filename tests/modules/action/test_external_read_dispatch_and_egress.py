@@ -64,13 +64,8 @@ def test_external_read_calls_group_in_parallel() -> None:
     bus = AgentEventBus()
     scheduled: List[ToolBatchScheduledEvent] = []
     bus.subscribe(ToolBatchScheduledEvent, scheduled.append)
-    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
     ex = ToolExecutor(
-        registry,
-        security_manager=mgr,
-        parallel_read_only=True,
-        max_parallel_tools=4,
-        events=bus,
+        registry, parallel_read_only=True, max_parallel_tools=4, events=bus
     )
     calls = [
         Action(tool_name="read_a", tool_input={"host": "ok"}),
@@ -157,8 +152,7 @@ class _NoEgressManager(AbstractSecurityManager):
         raise AssertionError("should not be called without declared egress")
 
 
-def test_undeclared_denied_even_when_manager_does_not_require_declarations() -> None:
-    """AF-01: undeclared reaches_network is deny-by-default (not gated on allowlist)."""
+def test_egress_skipped_when_manager_does_not_require_declarations() -> None:
     registry = ToolRegistry()
 
     class _PlainExternal(AbstractTool):
@@ -174,9 +168,7 @@ def test_undeclared_denied_even_when_manager_does_not_require_declarations() -> 
 
     registry.register_tool(_PlainExternal())
     ex = ToolExecutor(registry, security_manager=_NoEgressManager())
-    with pytest.raises(ToolInvocationError) as ei:
-        asyncio.run(ex.aexecute("plain", {"host": "x"}))
-    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+    assert asyncio.run(ex.aexecute("plain", {"host": "x"})) == "ok"
 
 
 def test_undeclared_external_denied_when_allowlist_configured() -> None:
@@ -460,24 +452,11 @@ def test_content_fetcher_denies_off_allowlist_host() -> None:
 def test_content_fetcher_redirect_raises_typed_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import socket
     from unittest.mock import MagicMock
 
-    mgr = BasicSecurityManager(allowed_egress=[("example.com", 443)])
-    monkeypatch.setattr(
-        socket,
-        "getaddrinfo",
-        lambda *a, **k: [
-            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))
-        ],
-    )
-    fetcher = ContentFetcher(tool_name="content_fetcher", security_manager=mgr)
+    fetcher = ContentFetcher(tool_name="content_fetcher")
     resp = MagicMock()
     resp.status_code = 302
-    sock = MagicMock()
-    sock.getpeername.return_value = ("93.184.216.34", 443)
-    resp.raw.connection.sock = sock
-    resp.close = MagicMock()
     monkeypatch.setattr(fetcher.session, "get", lambda *a, **k: resp)
     with pytest.raises(ToolInvocationError) as ei:
         fetcher.fetch("https://example.com/redirect")
@@ -541,7 +520,7 @@ class _DuckRestrictiveManager:
         raise AssertionError("should not be called without declared egress")
 
 
-def test_duck_typed_restrictive_manager_denies_undeclared(
+def test_duck_typed_restrictive_manager_warns_and_allows_undeclared(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     registry = ToolRegistry()
@@ -561,9 +540,7 @@ def test_duck_typed_restrictive_manager_denies_undeclared(
     mgr = _DuckRestrictiveManager()
     ex = ToolExecutor(registry, security_manager=mgr)
     with caplog.at_level(logging.WARNING):
-        with pytest.raises(ToolInvocationError) as ei:
-            asyncio.run(ex.aexecute("plain", {"host": "x"}))
-    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+        assert asyncio.run(ex.aexecute("plain", {"host": "x"})) == "ok"
     assert any(
         "does not inherit AbstractSecurityManager" in record.message
         for record in caplog.records

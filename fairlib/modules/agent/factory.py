@@ -48,6 +48,7 @@ from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
@@ -61,7 +62,6 @@ from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanne
 from fairlib.modules.planning.parse_helpers import provider_from_llm
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 logger = get_logger(__name__)
 
@@ -373,7 +373,6 @@ class AgentFactory:
         tool_registry = self._build_tool_registry(doc.manager.agent.tools)
         for worker_tool in worker_tools:
             tool_registry.register_tool(worker_tool)
-        self._ensure_registry_capability_bag(worker_security, tool_registry)
         prompt_builder = doc.manager.prompts.content.apply_to(PromptBuilder())
         manager = build_worker_manager(
             self._require_llm(),
@@ -383,7 +382,6 @@ class AgentFactory:
                 doc.max_delegation_steps, "max_delegation_steps"
             ),
             security_manager=worker_security,
-            capability_bag=worker_security.get_capability_bag(),
             budget=worker_budget,
         )
         self._sync_role_description_from_content(manager, doc.manager.prompts.content)
@@ -507,7 +505,6 @@ class AgentFactory:
         *,
         budget: Optional[CostBudget] = None,
         security: Optional[BasicSecurityManager] = None,
-        attach_capability_bag: bool = True,
     ) -> SimpleAgent:
         """Construct a SimpleAgent (and nested workers) from one document.
 
@@ -532,11 +529,8 @@ class AgentFactory:
             security = self._build_security_manager()
         tool_registry = self._build_tool_registry(agent_spec.tools)
         for worker_name, worker_doc in doc.workers.items():
-            # Nested single-agent workers share the EXTERNAL budget via a
-            # non-owning clone so their arun() begin_run() cannot reset the
-            # parent counter. Multi-agent load_multi keeps the same object
-            # through _build_worker_tools so build_worker_manager can
-            # propagate and install its own empty-bag clones.
+            # Nested workers share EXTERNAL via a non-owning clone so begin_run
+            # cannot reset the parent counter.
             worker = self._build_from_document(
                 worker_doc,
                 budget=budget,
@@ -545,8 +539,6 @@ class AgentFactory:
             tool_registry.register_tool(
                 self._wrap_worker_tool(worker_name, worker, worker_doc)
             )
-        if attach_capability_bag:
-            self._ensure_registry_capability_bag(security, tool_registry)
         planner = self._build_planner(planner_type, tool_registry)
         planner.apply_prompt_configuration(doc.prompts.content)
         agent = SimpleAgent(
@@ -569,139 +561,6 @@ class AgentFactory:
 
         return BasicSecurityManager.from_settings(settings)
 
-    def _ensure_registry_capability_bag(
-        self,
-        security: BasicSecurityManager,
-        tool_registry: ToolRegistry,
-    ) -> None:
-        """Install a non-None bag granting tools, model, and declared hosts.
-
-        Factory defaults previously left capability_bag=None so every
-        check_tool_capability was a no-op. A tools-only bag then default-denied
-        models/hosts/paths. When the caller did not attach a bag, grant every
-        registered tool name (not capability tags), nested worker tools,
-        the factory LLM model id, and static network_egress / LLM egress hosts
-        so checks are enforced without denying the configured agent.
-        """
-        if security.get_capability_bag() is not None:
-            return
-        from fairlib.core.capability_bag import CapabilityBag
-
-        tools: set[str] = set()
-        hosts: set[str] = set()
-        models: set[str] = set()
-        path_prefixes: set[str] = set()
-        self._collect_registry_grants(
-            tool_registry,
-            tools=tools,
-            hosts=hosts,
-            models=models,
-            path_prefixes=path_prefixes,
-        )
-        model_id = self._factory_model_id()
-        if model_id:
-            models.add(model_id)
-        for host, port in self._factory_llm_hosts():
-            hosts.add(f"{host}:{int(port)}")
-        security.set_capability_bag(
-            CapabilityBag.from_grants(
-                tools=tools,
-                hosts=hosts,
-                models=models,
-                path_prefixes=path_prefixes,
-            )
-        )
-
-    def _factory_model_id(self) -> Optional[str]:
-        """Resolve the factory LLM model id for default bag grants."""
-        llm = self.llm
-        if llm is None:
-            return None
-        model = getattr(llm, "model_name", None)
-        if isinstance(model, str) and model:
-            return model
-        describe = getattr(llm, "describe_config", None)
-        if not callable(describe):
-            return None
-        try:
-            name = describe().model_name
-        except Exception:
-            return None
-        return name if isinstance(name, str) and name else None
-
-    def _factory_llm_hosts(self) -> list[tuple[str, int]]:
-        """Static egress hosts the factory LLM adapter may contact."""
-        llm = self.llm
-        if llm is None:
-            return []
-        from fairlib.modules.mal.egress_targets import declared_egress_for_llm
-
-        declared = declared_egress_for_llm(llm)
-        if not declared:
-            return []
-        return [(str(host), int(port)) for host, port in declared if host]
-
-    def _collect_registry_grants(
-        self,
-        tool_registry: ToolRegistry,
-        *,
-        tools: set[str],
-        hosts: set[str],
-        models: set[str],
-        path_prefixes: set[str],
-        visited: Optional[set[int]] = None,
-    ) -> None:
-        """Accumulate tool/host/model/path grants from a registry (nested workers)."""
-        if visited is None:
-            visited = set()
-        reg_id = id(tool_registry)
-        if reg_id in visited:
-            return
-        visited.add(reg_id)
-        from fairlib.modules.agent.worker_tool import WorkerAgentTool
-
-        for tool in tool_registry.get_all_tools().values():
-            name = getattr(tool, "name", None)
-            if isinstance(name, str) and name:
-                tools.add(name)
-            # Do not insert required_capability tags as tool grants: tags are
-            # not wildcard authorizations for arbitrary tool names.
-            egress = getattr(tool, "network_egress", None)
-            if egress:
-                for item in egress:
-                    if isinstance(item, (tuple, list)) and len(item) == 2 and item[0]:
-                        hosts.add(f"{item[0]}:{int(item[1])}")
-            root = getattr(tool, "root", None)
-            if isinstance(root, str) and root:
-                path_prefixes.add(root)
-            elif root is not None:
-                root_s = str(root)
-                if root_s:
-                    path_prefixes.add(root_s)
-            if isinstance(tool, WorkerAgentTool):
-                worker = tool.worker
-                model_id = tool._worker_model_id()
-                if model_id:
-                    models.add(model_id)
-                executor = getattr(worker, "tool_executor", None)
-                nested_reg = (
-                    getattr(executor, "tool_registry", None)
-                    if executor is not None
-                    else None
-                )
-                if nested_reg is None:
-                    planner = getattr(worker, "planner", None)
-                    nested_reg = getattr(planner, "tool_registry", None)
-                if nested_reg is not None:
-                    self._collect_registry_grants(
-                        nested_reg,
-                        tools=tools,
-                        hosts=hosts,
-                        models=models,
-                        path_prefixes=path_prefixes,
-                        visited=visited,
-                    )
-
     def _build_worker_tools(
         self,
         workers: Dict[str, AgentConfigDocument],
@@ -710,19 +569,16 @@ class AgentFactory:
         security: Optional[BasicSecurityManager] = None,
     ) -> list[WorkerAgentTool]:
         """Build WorkerAgentTool wrappers for every nested worker document."""
-        worker_tools: list[WorkerAgentTool] = []
         shared_budget = budget if budget is not None else CostBudget.from_settings()
         shared_security = (
             security if security is not None else self._build_security_manager()
         )
+        worker_tools: list[WorkerAgentTool] = []
         for worker_name, worker_doc in workers.items():
-            # Shared SM object (EXTERNAL ceiling); bag is attached once on the
-            # manager registry after all workers are registered.
             worker = self._build_from_document(
                 worker_doc,
                 budget=shared_budget,
                 security=shared_security,
-                attach_capability_bag=False,
             )
             worker_tools.append(self._wrap_worker_tool(worker_name, worker, worker_doc))
         if not worker_tools:
