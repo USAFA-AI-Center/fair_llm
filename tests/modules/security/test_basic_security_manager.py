@@ -106,6 +106,20 @@ def test_validate_network_egress_blocks_metadata_when_no_allowlist():
         mgr.validate_network_egress("127.0.0.1", 443)
 
 
+def test_validate_network_egress_blocks_encoded_loopback_forms():
+    """AF-R3-03 / AF-R3-12: normalize-then-deny for encoded SSRF hosts."""
+    mgr = BasicSecurityManager()
+    for host in (
+        "2130706433",
+        "0x7f000001",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+        "[::1]",
+    ):
+        with pytest.raises(EgressPolicyDeniedError):
+            mgr.validate_network_egress(host, 80)
+
+
 def test_allowed_egress_accepts_yaml_list_shape():
     mgr = BasicSecurityManager(allowed_egress=[["api.openai.com", 443]])
     mgr.validate_network_egress("api.openai.com", 443)

@@ -60,7 +60,9 @@ def main() -> None:
         except RestartBudgetExceeded as exc:
             print(f"crash loop bounded: max_restarts={exc.max_restarts}")
 
-        queue.complete(claimed.job_id, succeeded=False, error="budget")
+        queue.complete(
+            claimed.job_id, succeeded=False, error="budget", worker_id=claimed.worker_id
+        )
         print(f"job final status={queue.get(claimed.job_id).status.value}")
         print("demo_orchestration_layer: ok (primitives only; not crash-resume)")
 

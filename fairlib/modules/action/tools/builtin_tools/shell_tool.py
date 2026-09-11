@@ -5,8 +5,8 @@ The shell tool: run an argv command, confined and security-screened.
 
 Commands are screened by the injected security manager, then executed with
 ``shell=False`` (argv only) under an allowlist and a mandatory wall-clock
-timeout. Path operands must resolve under the granted root (absolute paths
-and ``..`` escapes are refused).
+timeout. argv[0] must be a bare allowlisted basename (no path separators).
+Every non-flag operand is resolved under the granted root (symlink-safe).
 """
 
 import asyncio
@@ -169,11 +169,27 @@ class ShellTool(_RootedTool):
                 )
 
     def _require_allowed(self, argv: Sequence[str], command: str) -> None:
-        basename = os.path.basename(argv[0])
-        if basename not in self._allowed:
+        # Bare basename only: path-qualified argv[0] (./tools/true, /bin/echo)
+        # would still execute under shell=False while bypassing the allowlist.
+        cmd = argv[0]
+        if (
+            os.path.isabs(cmd)
+            or os.path.sep in cmd
+            or (os.path.altsep is not None and os.path.altsep in cmd)
+            or cmd in (".", "..")
+        ):
             raise ToolInvocationError(
                 (
-                    f"Command '{basename}' is not on the shell argv allowlist "
+                    f"Command '{cmd}' must be a bare allowlisted basename "
+                    f"(no path separators); got a path-qualified argv[0]."
+                ),
+                tool_name=self.name,
+                raw_output=command,
+            )
+        if cmd not in self._allowed:
+            raise ToolInvocationError(
+                (
+                    f"Command '{cmd}' is not on the shell argv allowlist "
                     f"({sorted(self._allowed)})."
                 ),
                 tool_name=self.name,
@@ -181,17 +197,9 @@ class ShellTool(_RootedTool):
             )
 
     def _require_paths_within_root(self, argv: Sequence[str], command: str) -> None:
-        """Refuse absolute / ``..`` path operands that escape the granted root."""
+        """Resolve every non-flag operand under the granted root (symlink-safe)."""
         for arg in argv[1:]:
             if not arg or arg.startswith("-"):
-                continue
-            looks_like_path = (
-                os.path.isabs(arg)
-                or "/" in arg
-                or arg in (".", "..")
-                or ".." in Path(arg).parts
-            )
-            if not looks_like_path:
                 continue
             resolve_within_root(self._root, arg, self.name)
 

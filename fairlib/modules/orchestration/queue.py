@@ -136,34 +136,69 @@ class FileWorkQueue(AbstractWorkQueue):
                 self._reclaim_stale(marker.stem)
 
     def complete(
-        self, job_id: str, *, succeeded: bool, error: Optional[str] = None
+        self,
+        job_id: str,
+        *,
+        succeeded: bool,
+        error: Optional[str] = None,
+        worker_id: str,
     ) -> JobRecord:
+        """Mark a claimed job finished; only the claiming worker may complete."""
         jid = _safe_job_id(job_id)
-        claimed_path = self._claimed / f"{jid}.json"
-        claim_marker = self._claimed / f"{jid}.claim"
-        if not claimed_path.is_file() or not claim_marker.is_file():
-            raise ConfigurationError(
-                f"job_id '{jid}' is not claimed; complete() requires an active claim."
+        worker = exact_str(worker_id)
+        if not worker:
+            raise ConfigurationError("worker_id must be a non-empty string.")
+        with self._lock:
+            claimed_path = self._claimed / f"{jid}.json"
+            claim_marker = self._claimed / f"{jid}.claim"
+            if not claimed_path.is_file() or not claim_marker.is_file():
+                raise ConfigurationError(
+                    f"job_id '{jid}' is not claimed; complete() requires an active claim."
+                )
+            claim_owner = self._claim_worker_id(claim_marker)
+            record = self._read(claimed_path)
+            owner = claim_owner or record.worker_id
+            if owner != worker:
+                raise ConfigurationError(
+                    f"job_id '{jid}' is claimed by {owner!r}; "
+                    f"complete() requires the claiming worker_id."
+                )
+            if record.job_id != jid:
+                raise ConfigurationError(
+                    f"corrupt claimed job {claimed_path}: job_id mismatch."
+                )
+            finished = JobRecord(
+                job_id=record.job_id,
+                payload=dict(record.payload),
+                status=JobStatus.SUCCEEDED if succeeded else JobStatus.FAILED,
+                attempt=record.attempt,
+                worker_id=record.worker_id,
+                last_error=error,
+                lineage=record.lineage,
             )
-        record = self._read(claimed_path)
-        if record.job_id != jid:
-            raise ConfigurationError(
-                f"corrupt claimed job {claimed_path}: job_id mismatch."
-            )
-        finished = JobRecord(
-            job_id=record.job_id,
-            payload=dict(record.payload),
-            status=JobStatus.SUCCEEDED if succeeded else JobStatus.FAILED,
-            attempt=record.attempt,
-            worker_id=record.worker_id,
-            last_error=error,
-            lineage=record.lineage,
-        )
-        done_path = self._done / f"{jid}.json"
-        self._write(done_path, finished)
-        claimed_path.unlink(missing_ok=True)
-        claim_marker.unlink(missing_ok=True)
-        return finished
+            done_path = self._done / f"{jid}.json"
+            self._write(done_path, finished)
+            claimed_path.unlink(missing_ok=True)
+            claim_marker.unlink(missing_ok=True)
+            return finished
+
+    def _claim_worker_id(self, claim_marker: Path) -> Optional[str]:
+        """Read the claiming worker_id from a claim marker, if present."""
+        try:
+            raw = claim_marker.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            # Legacy plain-text worker_id markers.
+            text = raw.strip()
+            return text or None
+        if exact_isinstance(data, dict):
+            owner = data.get("worker_id")
+            if owner is not None:
+                return exact_str(owner)
+        return None
 
     def get(self, job_id: str) -> Optional[JobRecord]:
         jid = _safe_job_id(job_id)

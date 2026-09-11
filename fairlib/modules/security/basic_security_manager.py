@@ -4,10 +4,12 @@ This module provides a basic implementation of the AbstractSecurityManager.
 """
 
 import copy
+import ipaddress
 import re
+import socket
 import threading
 from dataclasses import dataclass, field
-from typing import Any, List, Optional, Pattern, Sequence, Tuple
+from typing import Any, List, Optional, Pattern, Sequence, Tuple, Union
 
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -38,16 +40,53 @@ _DEFAULT_BLOCKED_EGRESS_HOSTS = frozenset(
     }
 )
 
+_IPAddress = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
+
+
+def _canonicalize_ip(ip: _IPAddress) -> _IPAddress:
+    """Map IPv4-mapped IPv6 (::ffff:x.x.x.x) to the embedded IPv4 address."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
+def _ip_is_blocked_default(ip: _IPAddress) -> bool:
+    """True for loopback, link-local, unspecified, and cloud-metadata addresses."""
+    ip = _canonicalize_ip(ip)
+    if ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+        return True
+    return str(ip) == "169.254.169.254"
+
 
 def _is_blocked_default_egress_host(host: str) -> bool:
-    """True for loopback / link-local / cloud-metadata hosts."""
+    """True for loopback / link-local / cloud-metadata after normalize+resolve.
+
+    String literals alone are not enough: decimal/hex/octal IPv4 forms and
+    IPv4-mapped IPv6 must be checked after getaddrinfo / ipaddress canonicalization.
+    RFC1918 private ranges are intentionally not default-denied (product decision).
+    """
     normalized = host.strip().lower().rstrip(".")
+    if normalized.startswith("[") and normalized.endswith("]"):
+        normalized = normalized[1:-1]
     if normalized in _DEFAULT_BLOCKED_EGRESS_HOSTS:
         return True
-    if normalized.startswith("127."):
+    if normalized.startswith("127.") or normalized.startswith("169.254."):
         return True
-    if normalized.startswith("169.254."):
-        return True
+    try:
+        if _ip_is_blocked_default(ipaddress.ip_address(normalized)):
+            return True
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(normalized, None, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return False
+    for info in infos:
+        try:
+            if _ip_is_blocked_default(ipaddress.ip_address(info[4][0])):
+                return True
+        except (ValueError, IndexError):
+            continue
     return False
 
 

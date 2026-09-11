@@ -18,9 +18,13 @@ __all__ = ["RunResourceLedger"]
 class RunResourceLedger(AbstractResourceLedger):
     """Watches USD and EXTERNAL call counts for one supervised run.
 
-    Observe-only relative to CostBudget: this ledger does not accept a
-    budget= hook and never settles USD. Spend truth lives on CostBudget;
-    this counter is for orchestration demos and local run caps only.
+    Observe-only relative to CostBudget and BasicSecurityManager: this ledger
+    does not accept a budget= hook, never settles USD, and is not the
+    dispatch-time EXTERNAL authority. Spend truth lives on CostBudget;
+    EXTERNAL tool-call ceilings at dispatch are enforced by
+    BasicSecurityManager.check_external_tool_budget. This counter is for
+    orchestration demos and local run caps only - operators must not treat it
+    as a second synchronized EXTERNAL meter.
     """
 
     def __init__(

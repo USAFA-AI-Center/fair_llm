@@ -75,9 +75,14 @@ class AbstractWorkQueue(abc.ABC):
 
     @abc.abstractmethod
     def complete(
-        self, job_id: str, *, succeeded: bool, error: Optional[str] = None
+        self,
+        job_id: str,
+        *,
+        succeeded: bool,
+        error: Optional[str] = None,
+        worker_id: str,
     ) -> JobRecord:
-        """Mark a claimed job finished."""
+        """Mark a claimed job finished; only the claiming worker may complete."""
         ...
 
     @abc.abstractmethod

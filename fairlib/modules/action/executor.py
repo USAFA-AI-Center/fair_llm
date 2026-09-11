@@ -263,6 +263,9 @@ class ToolExecutor(AbstractToolExecutor):
         # Checked before input scan so a spent ceiling never runs the tool;
         # recorded only after pre-dispatch checks pass so a failed scan does
         # not burn the counter. Duck-typed managers omit the hooks safely.
+        # MUTATING tools (e.g. shell) are intentionally not EXTERNAL-metered:
+        # they are gated by capability / argv allowlist / path confinement
+        # instead of the EXTERNAL call ceiling (do not invent a second USD ledger).
         side_effect = getattr(tool, "side_effect", SideEffect.MUTATING)
         external_budgeted = side_effect in (
             SideEffect.EXTERNAL,

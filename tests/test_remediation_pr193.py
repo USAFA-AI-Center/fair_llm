@@ -293,13 +293,13 @@ def test_settle_while_reserved_does_not_false_refuse():
         rates=CostRates(usd_per_prompt_token=1.0),
     )
     budget.reserve_before_call(0.6)
+    # Zero-token Usage is unusable accounting: charge the reserve floor.
     budget.consume_reservation(0.6, Usage(prompt_tokens=0, completion_tokens=0))
     assert budget.reserved_usd == 0.0
-    assert budget.session_spent_usd == 0.0
-    budget.settle_usd(0.5)
+    assert budget.session_spent_usd == pytest.approx(0.6)
     budget.reserve_before_call(0.4)
     assert budget.reserved_usd == pytest.approx(0.4)
-    assert budget.session_spent_usd == pytest.approx(0.5)
+    assert budget.session_spent_usd == pytest.approx(0.6)
 
 
 def test_budget_exceeded_emit_does_not_deadlock():
@@ -618,21 +618,24 @@ def test_sandbox_and_code_execution_fail_closed():
 
 
 def test_file_work_queue_complete_requires_claim_and_lease_reclaims(tmp_path: Path):
-    """AF-08: unclaimed complete fails; stale lease can be reclaimed."""
+    """AF-08 / AF-R3-04: unclaimed complete fails; stale complete after reclaim fails."""
     from fairlib.modules.orchestration.queue import FileWorkQueue
 
     queue = FileWorkQueue(tmp_path, claim_lease_seconds=0.05)
     queue.enqueue({"x": 1}, job_id="job1")
     with pytest.raises(ConfigurationError, match="not claimed"):
-        queue.complete("job1", succeeded=True)
+        queue.complete("job1", succeeded=True, worker_id="w1")
     claimed = queue.claim(worker_id="w1")
     assert claimed is not None
     time.sleep(0.06)
     reclaimed = queue.claim(worker_id="w2")
     assert reclaimed is not None
     assert reclaimed.worker_id == "w2"
-    finished = queue.complete("job1", succeeded=True)
+    with pytest.raises(ConfigurationError, match="claiming worker"):
+        queue.complete("job1", succeeded=True, worker_id="w1")
+    finished = queue.complete("job1", succeeded=True, worker_id="w2")
     assert finished.status.value == "succeeded"
+    assert finished.worker_id == "w2"
 
 
 def test_supervisor_backoff_no_overflow():
@@ -833,4 +836,189 @@ def test_from_settings_security_manager_blocks_metadata():
     mgr = BasicSecurityManager.from_settings(settings)
     with pytest.raises(EgressPolicyDeniedError):
         mgr.validate_network_egress("169.254.169.254", 80)
+    mgr.validate_network_egress("api.openai.com", 443)
+
+
+def test_empty_usage_consume_charges_reserve_floor():
+    """AF-R3-06: Usage()/zero tokens settle at the reserve floor, not $0."""
+    budget = CostBudget(
+        session_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+    )
+    budget.reserve_before_call(0.05)
+    budget.consume_reservation(0.05, Usage())
+    assert budget.session_spent_usd == pytest.approx(0.05)
+
+    budget2 = CostBudget(
+        session_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+    )
+    budget2.reserve_before_call(0.07)
+    budget2.consume_reservation(
+        0.07, Usage(done_reason=None, prompt_tokens=None, completion_tokens=None)
+    )
+    assert budget2.session_spent_usd == pytest.approx(0.07)
+
+    budget3 = CostBudget(
+        session_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=0.01),
+    )
+    budget3.settle_usage(Usage(prompt_tokens=0, completion_tokens=0), floor_usd=0.12)
+    assert budget3.session_spent_usd == pytest.approx(0.12)
+
+    # Positive token counts remain trusted.
+    budget4 = CostBudget(
+        session_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+    )
+    budget4.reserve_before_call(0.5)
+    budget4.consume_reservation(0.5, Usage(prompt_tokens=2, completion_tokens=0))
+    assert budget4.session_spent_usd == pytest.approx(2.0)
+
+
+def test_gate_and_reserve_agree_on_day_ledger_refusal(tmp_path: Path):
+    """AF-R3-07: gate_before_call and reserve_before_call share day refuse logic."""
+    ledger = tmp_path / "day.json"
+    budget = CostBudget(
+        day_usd_ceiling=1.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        day_ledger_path=ledger,
+    )
+    budget.settle_usd(0.8)
+    with pytest.raises(BudgetExceededError):
+        budget.gate_before_call(0.3)
+    with pytest.raises(BudgetExceededError):
+        budget.reserve_before_call(0.3)
+    budget.gate_before_call(0.1)
+    reserved = budget.reserve_before_call(0.1)
+    assert reserved == pytest.approx(0.1)
+
+
+def test_build_worker_manager_shares_budget_with_workers():
+    """AF-R3-08: build_worker_manager propagates one CostBudget to workers."""
+    from fairlib.core.interfaces.llm import ModelDescription
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.agent.simple_agent import SimpleAgent
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+    from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+
+    class _LLM(AbstractChatModel):
+        def estimate_token_count(self, text: str) -> int:
+            return max(1, len(text) // 4)
+
+        def describe_config(self) -> ModelDescription:
+            return ModelDescription(
+                adapter="test",
+                model_name="stub",
+                provider="test",
+                adapter_kwargs={},
+            )
+
+        def get_model_capabilities(self) -> dict:
+            return {}
+
+        def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+            return Message(role="assistant", content="ok")
+
+        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+            return Message(role="assistant", content="ok")
+
+        def stream(self, messages: List[Message], **kwargs: Any):
+            yield Message(role="assistant", content="ok")
+
+        async def astream(self, messages: List[Message], **kwargs: Any):
+            yield Message(role="assistant", content="ok")
+
+    def _worker(name: str) -> WorkerAgentTool:
+        llm = _LLM()
+        registry = ToolRegistry()
+        planner = SimpleReActPlanner(llm, registry)
+        agent = SimpleAgent(
+            llm=llm,
+            planner=planner,
+            tool_executor=ToolExecutor(registry),
+            memory=WorkingMemory(),
+            max_steps=2,
+            stateless=True,
+        )
+        return WorkerAgentTool(name=name, description=name, worker=agent)
+
+    shared = CostBudget(
+        session_usd_ceiling=5.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+    )
+    manager = build_worker_manager(
+        _LLM(),
+        [_worker("alpha"), _worker("beta")],
+        budget=shared,
+    )
+    assert manager.budget is shared
+    workers = [
+        t
+        for t in manager.planner.tool_registry.get_all_tools().values()
+        if isinstance(t, WorkerAgentTool)
+    ]
+    assert len(workers) == 2
+    assert workers[0].worker.budget is shared
+    assert workers[1].worker.budget is shared
+    # Spend oracle: worker-bound budget is the live meter.
+    workers[0].worker.budget.settle_usd(1.25)
+    assert manager.budget.session_spent_usd == pytest.approx(1.25)
+
+
+@pytest.mark.asyncio
+async def test_mutating_tools_are_not_external_metered():
+    """AF-R3-07: MUTATING dispatch does not burn the EXTERNAL call ceiling."""
+    from pydantic import BaseModel
+
+    from fairlib.core.message import Action
+
+    class _Empty(BaseModel):
+        pass
+
+    class _Mut(AbstractTool):
+        name = "mut"
+        description = "m"
+        input_schema = _Empty
+        output_schema = TextResult
+        side_effect = SideEffect.MUTATING
+
+        async def acall(self, tool_input: _Empty) -> TextResult:
+            return TextResult(result="ok")
+
+    security = BasicSecurityManager(external_call_ceiling=1)
+    # One EXTERNAL would consume the only slot; MUTATING must not.
+    security.record_external_tool_call()
+    assert security.get_external_tool_count() == 1
+    registry = ToolRegistry()
+    registry.register_tool(_Mut())
+    executor = ToolExecutor(registry, security_manager=security)
+    results = await executor.aexecute_batch([Action("mut", {})])
+    assert results[0].succeeded is True
+    assert security.get_external_tool_count() == 1
+
+
+def test_encoded_loopback_egress_denied_by_default():
+    """AF-R3-03: encoded / mapped loopback and metadata hosts are denied."""
+    from fairlib.core.errors import EgressPolicyDeniedError
+
+    mgr = BasicSecurityManager()
+    blocked = [
+        "2130706433",
+        "0x7f000001",
+        "0177.0.0.1",
+        "::ffff:127.0.0.1",
+        "[::1]",
+        "0:0:0:0:0:0:0:1",
+        "::ffff:169.254.169.254",
+        "127.0.0.1",
+        "localhost",
+    ]
+    for host in blocked:
+        with pytest.raises(EgressPolicyDeniedError):
+            mgr.validate_network_egress(host, 80)
+    # RFC1918 remains allowed under default permit-unlisted (product decision).
+    mgr.validate_network_egress("10.0.0.1", 443)
     mgr.validate_network_egress("api.openai.com", 443)

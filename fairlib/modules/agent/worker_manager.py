@@ -18,6 +18,7 @@ class.
 
 from typing import Any, Optional, Sequence
 
+from fairlib.core.budget import CostBudget
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import CapabilityAttenuationError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
@@ -39,7 +40,7 @@ from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 # Components the helper constructs itself; forwarding one via agent_kwargs
 # would otherwise surface as a raw TypeError from an internal frame.
-_HELPER_OWNED_KWARGS = ("llm", "planner", "tool_executor", "memory")
+_HELPER_OWNED_KWARGS = ("llm", "planner", "tool_executor", "memory", "budget")
 
 logger = get_logger(__name__)
 
@@ -101,6 +102,51 @@ def _propagate_security_manager(
                     nested.append(nested_tool)
         if nested:
             _propagate_security_manager(nested, security_manager, visited=visited)
+
+
+def _propagate_budget(
+    worker_tools: Sequence[AbstractTool],
+    budget: Optional[CostBudget],
+    *,
+    visited: Optional[set[int]] = None,
+) -> None:
+    """Bind one shared CostBudget onto nested worker agents (recursive).
+
+    Matches factory multi-agent wiring so demo/manual fan-out cannot leave
+    workers ungated while the manager is gated.
+    """
+    if budget is None:
+        return
+    if visited is None:
+        visited = set()
+    for tool in worker_tools:
+        if not isinstance(tool, WorkerAgentTool):
+            continue
+        worker = tool.worker
+        worker_id = id(worker)
+        if worker_id in visited:
+            continue
+        visited.add(worker_id)
+        existing = getattr(worker, "budget", None)
+        if existing is not None and existing is not budget:
+            raise ConfigurationError(
+                f"Refusing budget propagation for worker tool '{tool.name}': "
+                f"worker already has a different CostBudget (fail-closed)."
+            )
+        if existing is None:
+            # Mirror SimpleAgent(budget=): attach bus + bind LLM.
+            worker.budget = budget
+            events = getattr(worker, "events", None)
+            if events is not None:
+                budget.attach(events)
+            bind_budget = getattr(
+                getattr(worker, "llm", None), "bind_cost_budget", None
+            )
+            if callable(bind_budget):
+                bind_budget(budget)
+        nested = _nested_worker_tools(tool)
+        if nested:
+            _propagate_budget(nested, budget, visited=visited)
 
 
 def _nested_worker_tools(tool: WorkerAgentTool) -> list[AbstractTool]:
@@ -173,6 +219,7 @@ def build_worker_manager(
     parent_agent_id: str = "manager",
     max_steps: int = 10,
     max_actions_per_turn: Optional[int] = None,
+    budget: Optional[CostBudget] = None,
     **agent_kwargs: Any,
 ) -> SimpleAgent:
     """Build a fan-out manager as a plain SimpleAgent over worker tools.
@@ -228,6 +275,8 @@ def build_worker_manager(
         max_actions_per_turn: Per-turn delegation ceiling, applied to both
             the planner's parser and the agent's dispatch boundary. None
             reads tool_dispatch.max_actions_per_turn from central config.
+        budget: Optional CostBudget shared by the manager and nested workers
+            (same instance), matching AgentFactory multi-agent wiring.
         agent_kwargs: Forwarded to SimpleAgent (for example stateless or
             the loop-guard thresholds).
 
@@ -284,6 +333,7 @@ def build_worker_manager(
     )
     executor = ToolExecutor(registry, security_manager, events=bus)
     _propagate_security_manager(tools, security_manager)
+    _propagate_budget(tools, budget)
     manager_memory = memory if memory is not None else WorkingMemory()
     manager = SimpleAgent(
         llm=llm,
@@ -293,6 +343,7 @@ def build_worker_manager(
         max_steps=max_steps,
         events=bus,
         max_actions_per_turn=max_actions_per_turn,
+        budget=budget,
         **agent_kwargs,
     )
     return manager

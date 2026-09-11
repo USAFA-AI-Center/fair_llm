@@ -54,7 +54,7 @@ def test_file_queue_complete_and_list(tmp_path: Path):
     job = queue.claim(worker_id="w1")
     assert job is not None
     assert job.status is JobStatus.CLAIMED
-    done = queue.complete(job.job_id, succeeded=True)
+    done = queue.complete(job.job_id, succeeded=True, worker_id="w1")
     assert done.status is JobStatus.SUCCEEDED
     assert queue.get("one").status is JobStatus.SUCCEEDED
     assert len(queue.list_jobs(status=JobStatus.SUCCEEDED)) == 1

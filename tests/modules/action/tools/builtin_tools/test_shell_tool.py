@@ -102,9 +102,10 @@ async def test_stderr_is_captured(root):
 @pytest.mark.asyncio
 async def test_rejected_command_never_runs(root):
     marker = root / "should_not_exist.txt"
+    # Mutating reject oracle: a write must not land when security refuses.
     with pytest.raises(ToolInvocationError, match="rejected"):
         await ShellTool(root, RejectAllSecurity()).acall(
-            ShellInput(command=f"echo {marker.name}", timeout=5)
+            ShellInput(command=f"touch {marker.name}", timeout=5)
         )
     assert not marker.exists()
 
@@ -127,6 +128,46 @@ async def test_absolute_and_parent_path_operands_are_rejected(root, tmp_path):
         await tool.acall(ShellInput(command=f"cat {secret}", timeout=5))
     with pytest.raises(ToolInvocationError, match="outside"):
         await tool.acall(ShellInput(command=f"cat ../{secret.name}", timeout=5))
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    __import__("sys").platform == "win32", reason="POSIX symlink semantics"
+)
+async def test_basename_symlink_operand_is_rejected(root, tmp_path):
+    """AF-R3-01: bare basename that symlinks outside the root must not run."""
+    import os
+
+    outside = tmp_path.parent / "outside_symlink_secret.txt"
+    outside.write_text("OUTSIDE_SECRET\n")
+    link = root / "x"
+    try:
+        os.symlink(outside, link)
+    except OSError:
+        pytest.skip("symlinks not permitted in this environment")
+    tool = ShellTool(root, AllowAllSecurity())
+    with pytest.raises(ToolInvocationError, match="outside"):
+        await tool.acall(ShellInput(command="cat x", timeout=5))
+
+
+@pytest.mark.asyncio
+async def test_path_qualified_argv0_is_rejected(root, tmp_path):
+    """AF-R3-02: path-qualified argv[0] cannot bypass the basename allowlist."""
+    tools_dir = root / "tools"
+    tools_dir.mkdir()
+    decoy = tools_dir / "true"
+    decoy.write_text("#!/bin/sh\necho PATH_QUALIFIED\n")
+    decoy.chmod(0o755)
+    tool = ShellTool(root, AllowAllSecurity())
+    with pytest.raises(ToolInvocationError, match="bare allowlisted basename"):
+        await tool.acall(ShellInput(command="./tools/true", timeout=5))
+    with pytest.raises(ToolInvocationError, match="bare allowlisted basename"):
+        await tool.acall(ShellInput(command="tools/true", timeout=5))
+    with pytest.raises(ToolInvocationError, match="bare allowlisted basename"):
+        await tool.acall(ShellInput(command="/bin/echo PATH_ABS", timeout=5))
+    # Bare allowlisted basename still works.
+    out = await tool.acall(ShellInput(command="echo ok", timeout=5))
+    assert "ok" in out.stdout
 
 
 @pytest.mark.asyncio

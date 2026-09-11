@@ -257,62 +257,36 @@ class CostBudget:
         error: Optional[BudgetExceededError] = None
         with self._lock:
             self._roll_day_if_needed()
-            session_observed = self._session_spent + self._reserved
-            if self._would_cross(self._session_ceiling, session_observed, estimate):
-                first = not self._session_crossed
-                self._session_crossed = True
-                event, error = self._exceeded_parts(
-                    scope=BudgetScope.SESSION,
-                    ceiling=self._session_ceiling,
-                    observed=session_observed,
-                    estimate=estimate,
-                    emit=first,
-                )
-            else:
-                if self._day_ledger_path is not None:
-                    path = self._day_ledger_path
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    with self._ledger_file_lock():
-                        data = self._read_ledger_object_unlocked(path)
-                        day_spent = self._require_day_usd(data, self._day_key, path)
-                        if self._would_cross(self._day_ceiling, day_spent, estimate):
-                            first = not self._day_crossed
-                            self._day_crossed = True
-                            event, error = self._exceeded_parts(
-                                scope=BudgetScope.DAY,
-                                ceiling=self._day_ceiling,
-                                observed=day_spent,
-                                estimate=estimate,
-                                emit=first,
-                            )
-                        else:
-                            updated = day_spent + estimate
-                            data[self._day_key] = updated
-                            tmp = path.with_suffix(path.suffix + ".tmp")
-                            tmp.write_text(
-                                json.dumps(data, sort_keys=True), encoding="utf-8"
-                            )
-                            tmp.replace(path)
-                            self._day_spent = updated
-                            self._holds.append((self._day_key, estimate))
-                            self._reserved += estimate
-                            return estimate
-                else:
-                    day_observed = self._day_spent + self._reserved
-                    if self._would_cross(self._day_ceiling, day_observed, estimate):
-                        first = not self._day_crossed
-                        self._day_crossed = True
-                        event, error = self._exceeded_parts(
-                            scope=BudgetScope.DAY,
-                            ceiling=self._day_ceiling,
-                            observed=day_observed,
-                            estimate=estimate,
-                            emit=first,
+            if self._day_ledger_path is not None:
+                path = self._day_ledger_path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with self._ledger_file_lock():
+                    data = self._read_ledger_object_unlocked(path)
+                    day_spent = self._require_day_usd(data, self._day_key, path)
+                    event, error = self._refuse_estimate_locked(
+                        estimate, day_observed=day_spent
+                    )
+                    if error is None:
+                        updated = day_spent + estimate
+                        data[self._day_key] = updated
+                        tmp = path.with_suffix(path.suffix + ".tmp")
+                        tmp.write_text(
+                            json.dumps(data, sort_keys=True), encoding="utf-8"
                         )
-                    else:
+                        tmp.replace(path)
+                        self._day_spent = updated
                         self._holds.append((self._day_key, estimate))
                         self._reserved += estimate
                         return estimate
+            else:
+                day_observed = self._day_spent + self._reserved
+                event, error = self._refuse_estimate_locked(
+                    estimate, day_observed=day_observed
+                )
+                if error is None:
+                    self._holds.append((self._day_key, estimate))
+                    self._reserved += estimate
+                    return estimate
         if event is not None:
             self._publish_exceeded(event)
         if error is not None:
@@ -358,32 +332,23 @@ class CostBudget:
     def settle_usage(self, usage: Optional[Usage], *, floor_usd: float = 0.0) -> None:
         """Add actual provider usage to session and day spend.
 
-        When usage is missing, charge floor_usd (the reserved estimate) so a
-        completed billable call never settles as silent $0.
+        Missing or unusable usage (None, token-less, or zero tokens) charges
+        floor_usd (the reserved estimate) so a completed billable call never
+        settles as silent $0.
         """
-        if usage is None:
-            floor = max(0.0, float(floor_usd))
-            if floor > 0.0:
-                self.settle_usd(floor)
-            return
-        prompt = optional_int(usage.prompt_tokens) or 0
-        completion = optional_int(usage.completion_tokens) or 0
-        self.settle_usd(self.cost_usd(prompt, completion))
+        amount = self._charge_usd_for_usage(usage, floor_usd=floor_usd)
+        if amount > 0.0:
+            self.settle_usd(amount)
 
     def consume_reservation(self, reserved_usd: float, usage: Optional[Usage]) -> None:
         """Atomically convert a prior reserve into spend (closes the race window).
 
-        Missing usage charges the reserved estimate (floor). Day-ledger
+        Missing or unusable usage charges the reserved estimate (floor). Day-ledger
         provisionals are undone on the day that received them; actual spend
         lands on the current UTC day.
         """
         reserve = max(0.0, float(reserved_usd))
-        if usage is None:
-            amount = reserve
-        else:
-            prompt = optional_int(usage.prompt_tokens) or 0
-            completion = optional_int(usage.completion_tokens) or 0
-            amount = self.cost_usd(prompt, completion)
+        amount = self._charge_usd_for_usage(usage, floor_usd=reserve)
         if reserve == 0.0 and amount == 0.0:
             return
         event: Optional[BudgetExceededEvent] = None
@@ -413,6 +378,23 @@ class CostBudget:
             self._publish_exceeded(event)
         if error is not None:
             raise error
+
+    def _charge_usd_for_usage(
+        self, usage: Optional[Usage], *, floor_usd: float
+    ) -> float:
+        """USD to charge for usage; floor when usage is missing or unusable."""
+        floor = max(0.0, float(floor_usd))
+        if usage is None:
+            return floor
+        prompt = optional_int(usage.prompt_tokens)
+        completion = optional_int(usage.completion_tokens)
+        if prompt is None and completion is None:
+            return floor
+        prompt_n = prompt or 0
+        completion_n = completion or 0
+        if prompt_n <= 0 and completion_n <= 0:
+            return floor
+        return self.cost_usd(prompt_n, completion_n)
 
     def settle_usd(self, usd: float) -> None:
         """Add a positive USD amount to the ledgers; hard-stop if a ceiling is crossed."""
@@ -450,36 +432,48 @@ class CostBudget:
         error: Optional[BudgetExceededError] = None
         with self._lock:
             self._roll_day_if_needed()
-            session_observed = self._session_spent + self._reserved
-            if self._would_cross(self._session_ceiling, session_observed, estimate):
-                first = not self._session_crossed
-                self._session_crossed = True
-                event, error = self._exceeded_parts(
-                    scope=BudgetScope.SESSION,
-                    ceiling=self._session_ceiling,
-                    observed=session_observed,
-                    estimate=estimate,
-                    emit=first,
-                )
+            if self._day_ledger_path is not None:
+                day_observed = self._sync_day_spent_locked()
             else:
-                if self._day_ledger_path is not None:
-                    day_observed = self._sync_day_spent_locked()
-                else:
-                    day_observed = self._day_spent + self._reserved
-                if self._would_cross(self._day_ceiling, day_observed, estimate):
-                    first = not self._day_crossed
-                    self._day_crossed = True
-                    event, error = self._exceeded_parts(
-                        scope=BudgetScope.DAY,
-                        ceiling=self._day_ceiling,
-                        observed=day_observed,
-                        estimate=estimate,
-                        emit=first,
-                    )
+                day_observed = self._day_spent + self._reserved
+            event, error = self._refuse_estimate_locked(
+                estimate, day_observed=day_observed
+            )
         if event is not None:
             self._publish_exceeded(event)
         if error is not None:
             raise error
+
+    def _refuse_estimate_locked(
+        self, estimate: float, *, day_observed: float
+    ) -> Tuple[Optional[BudgetExceededEvent], Optional[BudgetExceededError]]:
+        """Shared session/day refuse decision; caller holds self._lock.
+
+        day_observed must already include in-flight provisionals (disk ledger
+        spend, or day_spent + reserved when there is no shared ledger).
+        """
+        session_observed = self._session_spent + self._reserved
+        if self._would_cross(self._session_ceiling, session_observed, estimate):
+            first = not self._session_crossed
+            self._session_crossed = True
+            return self._exceeded_parts(
+                scope=BudgetScope.SESSION,
+                ceiling=self._session_ceiling,
+                observed=session_observed,
+                estimate=estimate,
+                emit=first,
+            )
+        if self._would_cross(self._day_ceiling, day_observed, estimate):
+            first = not self._day_crossed
+            self._day_crossed = True
+            return self._exceeded_parts(
+                scope=BudgetScope.DAY,
+                ceiling=self._day_ceiling,
+                observed=day_observed,
+                estimate=estimate,
+                emit=first,
+            )
+        return None, None
 
     def _on_invocation(self, event: ModelInvocationEvent) -> None:
         # ModelInvocation / consume_model_stream settle via consume_reservation
