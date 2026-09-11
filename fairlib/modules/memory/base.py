@@ -34,8 +34,11 @@ class WorkingMemory(AbstractMemory):
         pinned = [m for m in rest if getattr(m, "importance", "normal") == "pinned"]
         unpinned = [m for m in rest if getattr(m, "importance", "normal") != "pinned"]
         # Keep system + as many pins as fit, then the newest unpinned tail.
+        # budget==0 must keep nothing from rest: pinned[-0:] is the full list.
         budget = max(0, self.max_size - len(system))
-        if len(pinned) >= budget:
+        if budget == 0:
+            kept = []
+        elif len(pinned) >= budget:
             kept = pinned[-budget:]
         else:
             keep_unpinned = budget - len(pinned)

@@ -27,6 +27,7 @@ logging:
   safe_logs: true
 text_hygiene:
   strip_invisible: true
+  collapse_untrusted: false
 """
 
 
@@ -40,21 +41,32 @@ def restore_settings() -> Iterator[None]:
 
 def test_shipped_defaults_are_unlimited_and_off() -> None:
     settings = config_mod.settings
+    # Shell timeouts ship positive by design (ShellTool refuses timeout<=0;
+    # max_timeout_seconds caps requested timeouts). Other numeric caps stay
+    # 0 = unlimited / None = off.
+    allowed_positive = {
+        ("shell", "default_timeout_seconds"),
+        ("shell", "max_timeout_seconds"),
+    }
     for group in type(settings.limits).model_fields:
         section = getattr(settings.limits, group)
         for name in type(section).model_fields:
             value = getattr(section, name)
-            # Numeric caps use 0 = unlimited; optional path fields use None = off.
+            if (group, name) in allowed_positive:
+                assert isinstance(value, int) and value > 0, (
+                    f"limits.{group}.{name} must be a positive default ({value!r})"
+                )
+                continue
             assert value in (0, None), f"limits.{group}.{name} is not off ({value!r})"
     assert settings.logging.safe_logs is False
     assert settings.text_hygiene.strip_invisible is False
-    assert settings.text_hygiene.collapse_untrusted is False
+    assert settings.text_hygiene.collapse_untrusted is True
 
 
 def test_limit_and_switch_read_shipped_defaults() -> None:
     assert limit("limits", "observation", "max_result_chars") == 0
     assert switch("logging", "safe_logs") is False
-    assert switch("text_hygiene", "collapse_untrusted") is False
+    assert switch("text_hygiene", "collapse_untrusted") is True
 
 
 def test_limit_tracks_configure_settings(

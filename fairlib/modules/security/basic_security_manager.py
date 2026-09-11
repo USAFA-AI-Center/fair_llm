@@ -26,8 +26,9 @@ from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
 
-# Denied even when allowed_egress is None (permit-unlisted). Operators that need
-# these targets must put them on an explicit allowlist.
+# Denied even when allowed_egress is None (permit-unlisted). Loopback may be
+# allowlisted only when allow_loopback_egress is True (local LLM / Ollama).
+# Private, link-local, and metadata stay denied even on an allowlist.
 _DEFAULT_BLOCKED_EGRESS_HOSTS = frozenset(
     {
         "localhost",
@@ -64,6 +65,11 @@ def _ip_is_blocked_default(ip: _IPAddress) -> bool:
     return str(ip) == "169.254.169.254"
 
 
+def _ip_is_loopback(ip: _IPAddress) -> bool:
+    """True when the address is loopback after IPv4-mapped canonicalize."""
+    return _canonicalize_ip(ip).is_loopback
+
+
 def _normalize_egress_host(host: str) -> str:
     """Lowercase, strip, drop FQDN trailing dot, and unwrap bracketed IPv6."""
     normalized = host.strip().lower().rstrip(".")
@@ -72,18 +78,28 @@ def _normalize_egress_host(host: str) -> str:
     return normalized
 
 
-# getaddrinfo only for numeric / IP-shaped hosts (no DNS names on the event loop).
-_NUMERIC_HOST_RE = re.compile(r"^[\d.:xXa-fA-F\[\]]+$")
+def _resolved_addrs(host: str) -> list[_IPAddress]:
+    """Resolve host via getaddrinfo; empty list when DNS fails."""
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return []
+    addrs: list[_IPAddress] = []
+    for info in infos:
+        try:
+            addrs.append(ipaddress.ip_address(info[4][0]))
+        except (ValueError, IndexError):
+            continue
+    return addrs
 
 
 def _is_blocked_default_egress_host(host: str) -> bool:
     """True for loopback / private / link-local / cloud-metadata after normalize.
 
     String denylist and ipaddress cover literals (including IPv4-mapped forms).
-    getaddrinfo is used only for numeric-looking hosts so DNS names cannot stall
-    an async event loop. Operators that need private targets must not rely on
-    permit-unlisted; configure an explicit allowlist that still cannot override
-    this denylist for blocked addresses.
+    DNS names are resolved and rechecked so names that land on RFC1918,
+    loopback, link-local, or metadata cannot bypass the denylist. Unresolvable
+    names are not treated as blocked here (connect will fail separately).
     """
     normalized = _normalize_egress_host(host)
     if normalized in _DEFAULT_BLOCKED_EGRESS_HOSTS:
@@ -95,19 +111,25 @@ def _is_blocked_default_egress_host(host: str) -> bool:
             return True
     except ValueError:
         pass
-    if not _NUMERIC_HOST_RE.fullmatch(normalized):
-        return False
-    try:
-        infos = socket.getaddrinfo(normalized, None, type=socket.SOCK_STREAM)
-    except socket.gaierror:
-        return False
-    for info in infos:
-        try:
-            if _ip_is_blocked_default(ipaddress.ip_address(info[4][0])):
-                return True
-        except (ValueError, IndexError):
-            continue
+    for addr in _resolved_addrs(normalized):
+        if _ip_is_blocked_default(addr):
+            return True
     return False
+
+
+def _host_is_loopback_only(host: str) -> bool:
+    """True when every literal or resolved address for host is loopback."""
+    normalized = _normalize_egress_host(host)
+    if normalized in {"localhost", "127.0.0.1", "::1"} or normalized.startswith(
+        "127."
+    ):
+        return True
+    try:
+        return _ip_is_loopback(ipaddress.ip_address(normalized))
+    except ValueError:
+        pass
+    addrs = _resolved_addrs(normalized)
+    return bool(addrs) and all(_ip_is_loopback(addr) for addr in addrs)
 
 
 def _normalize_allowed_egress(
@@ -180,6 +202,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         capability_bag: Optional[CapabilityBag] = None,
         external_call_ceiling: int = 0,
         events: Optional[AbstractEventBus] = None,
+        allow_loopback_egress: bool = False,
     ) -> None:
         """
         Args:
@@ -189,7 +212,8 @@ class BasicSecurityManager(AbstractSecurityManager):
                 None permits hosts that are not on the default denylist
                 (loopback / link-local / private / metadata stay denied). An
                 empty list denies all egress. An allowlist hit cannot override
-                the default denylist.
+                the default denylist except for loopback when
+                allow_loopback_egress is True (local LLM / Ollama).
             capability_bag: Optional default-deny grant bag. None means
                 capability checks are not enforced (back-compat). An empty
                 bag denies every tool, path, host, and model.
@@ -197,6 +221,9 @@ class BasicSecurityManager(AbstractSecurityManager):
                 dispatches; 0 means unlimited.
             events: Optional bus for BudgetExceededEvent on first EXTERNAL
                 ceiling cross.
+            allow_loopback_egress: When True, an allowlisted loopback host
+                (e.g. localhost:11434 for Ollama) may pass; private and
+                metadata targets stay denied.
         """
         self.validation_patterns = patterns or DEFAULT_PROMPT_INJECTION_PATTERNS
         self._allowed_egress = _normalize_allowed_egress(allowed_egress)
@@ -207,6 +234,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         # Clones from with_capability_bag share _external_run but must not
         # reset it when a worker agent begins its own arun().
         self._owns_external_run = True
+        self._allow_loopback_egress = bool(allow_loopback_egress)
         self._events = events
         logger.info("BasicSecurityManager initialized.")
 
@@ -217,9 +245,18 @@ class BasicSecurityManager(AbstractSecurityManager):
         allowed = (
             getattr(security, "allowed_egress", None) if security is not None else None
         )
+        allow_loopback = (
+            bool(getattr(security, "allow_loopback_egress", False))
+            if security is not None
+            else False
+        )
         budget = getattr(getattr(settings, "limits", None), "budget", None)
         ceiling = int(getattr(budget, "max_external_calls", 0) or 0) if budget else 0
-        return cls(allowed_egress=allowed, external_call_ceiling=ceiling)
+        return cls(
+            allowed_egress=allowed,
+            external_call_ceiling=ceiling,
+            allow_loopback_egress=allow_loopback,
+        )
 
     def set_external_tool_ceiling(self, ceiling: int) -> None:
         """Set the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
@@ -412,7 +449,8 @@ class BasicSecurityManager(AbstractSecurityManager):
         Allowlist denials raise EgressPolicyDeniedError. Callers that only
         catch EgressPolicyDeniedError should also catch CapabilityDeniedError.
         Default denylist (loopback/private/metadata) applies even when the
-        host appears on an explicit allowlist.
+        host appears on an explicit allowlist, except allowlisted loopback
+        when allow_loopback_egress is True.
         """
         self.check_host_capability(host, port)
         normalized_host = _normalize_egress_host(host)
@@ -443,6 +481,8 @@ class BasicSecurityManager(AbstractSecurityManager):
                 port=port,
             )
         if blocked:
+            if self._allow_loopback_egress and _host_is_loopback_only(normalized_host):
+                return
             logger.warning(
                 "Network egress denied: %s:%d is on the allowlist but blocked by "
                 "the default denylist (loopback/link-local/private/metadata).",

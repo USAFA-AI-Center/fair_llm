@@ -97,3 +97,14 @@ def test_working_memory_preserves_pinned_on_trim():
     contents = [m.content for m in memory.get_history()]
     assert "PINNED_SECRET" in contents
     assert len(memory.get_history()) <= 3
+
+
+def test_working_memory_max_size_one_pinned_flood_stays_bounded():
+    """SYN-06: budget==0 must not use pinned[-0:] (full-slice) growth."""
+    memory = WorkingMemory(max_size=1)
+    for i in range(6):
+        memory.add_message(
+            Message(role="user", content=f"pin-{i}", importance="pinned")
+        )
+    assert len(memory.get_history()) == 1
+    assert memory.get_history()[0].content == "pin-0"

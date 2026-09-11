@@ -529,8 +529,15 @@ class AgentFactory:
             security = self._build_security_manager()
         tool_registry = self._build_tool_registry(agent_spec.tools)
         for worker_name, worker_doc in doc.workers.items():
+            # Nested single-agent workers share the EXTERNAL budget via a
+            # non-owning clone so their arun() begin_run() cannot reset the
+            # parent counter. Multi-agent load_multi keeps the same object
+            # through _build_worker_tools so build_worker_manager can
+            # propagate and install its own empty-bag clones.
             worker = self._build_from_document(
-                worker_doc, budget=budget, security=security
+                worker_doc,
+                budget=budget,
+                security=security.with_capability_bag(security.get_capability_bag()),
             )
             tool_registry.register_tool(
                 self._wrap_worker_tool(worker_name, worker, worker_doc)

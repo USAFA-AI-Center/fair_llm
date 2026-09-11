@@ -8,6 +8,7 @@ plain-text report.
 from __future__ import annotations
 
 import json
+import re
 from typing import Dict, List, Optional
 
 from pydantic import ValidationError
@@ -28,6 +29,7 @@ from fairlib.core.limits import bounded, limit
 from fairlib.core.log import get_logger
 from fairlib.core.text_hygiene import (
     collapse_untrusted_text,
+    log_safe,
     strip_invisible_text,
 )
 from fairlib.core.types import Document, FinalGrade, GradingCriterion
@@ -44,10 +46,23 @@ except Exception:
 
 logger = get_logger(__name__)
 
+# Surface secrets/PII that a steered grader completion may echo into reports/logs.
+_SECRET_OR_PII_RE = re.compile(
+    r"\bsk-[A-Za-z0-9_-]{8,}\b"
+    r"|\b\d{3}-\d{2}-\d{4}\b"
+    r"|\b(?:api[_-]?key|secret|password|token)\s*[:=]\s*\S+",
+    re.IGNORECASE,
+)
+
 
 def _name_cap() -> int:
     """limits.autograder.max_report_name_chars for names and criterion labels."""
     return limit("limits", "autograder", "max_report_name_chars")
+
+
+def _redact_secrets(text: str) -> str:
+    """Replace common secret/PII shapes before report or log display."""
+    return _SECRET_OR_PII_RE.sub("[REDACTED]", text)
 
 
 def _safe_display(text: object) -> str:
@@ -56,11 +71,14 @@ def _safe_display(text: object) -> str:
     The length is bounded by limits.autograder.max_raw_output_chars first,
     so the invisible-character scan (applied when text hygiene is on) never
     runs over more of a runaway grader completion than the report keeps.
+    Secrets and SSN-shaped values are redacted before display.
     """
     # bounded() converts and measures an exact str itself; converting here
     # first would run the value's own __str__ outside that guard.
-    return strip_invisible_text(
-        bounded(text, limit("limits", "autograder", "max_raw_output_chars"))
+    return _redact_secrets(
+        strip_invisible_text(
+            bounded(text, limit("limits", "autograder", "max_raw_output_chars"))
+        )
     )
 
 
@@ -204,16 +222,18 @@ def format_report(grade_json_str: str, filename: str) -> str:
         return "\n".join(report_lines)
 
     except ValidationError as e:
+        safe_err = _redact_secrets(log_safe(str(e)))
         logger.error(
             "Could not validate the final JSON evaluation against schema for "
             "%s. Error: %s. Raw output: %s",
             safe_name,
-            str(e),
-            grade_json_str,
+            safe_err,
+            safe_raw,
         )
         return (
             f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
-            f"Could not validate the final AI evaluation against the expected format. Details: {e}\n\n"
+            f"Could not validate the final AI evaluation against the expected format. "
+            f"Details: {safe_err}\n\n"
             f"Raw Output:\n{safe_raw}"
         )
     except (ValueError, TypeError) as e:
@@ -224,16 +244,17 @@ def format_report(grade_json_str: str, filename: str) -> str:
         # the same json.loads call, so they degrade to the same report.
         # ValidationError is caught above this, so widening here does not
         # steal it.
+        safe_err = _redact_secrets(log_safe(str(e)))
         logger.error(
             "Could not parse the final JSON evaluation for %s. Error: %s. "
             "Raw output: %s",
             safe_name,
-            str(e),
-            grade_json_str,
+            safe_err,
+            safe_raw,
         )
         return (
             f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
-            f"Could not parse the final AI evaluation. Details: {e}\n\n"
+            f"Could not parse the final AI evaluation. Details: {safe_err}\n\n"
             f"Raw Output:\n{safe_raw}"
         )
     except RecursionError:

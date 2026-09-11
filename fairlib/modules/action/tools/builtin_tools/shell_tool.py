@@ -51,6 +51,19 @@ _DEFAULT_ALLOWED_COMMANDS = frozenset(
 # Resolve allowlisted basenames only from these directories (never ambient PATH).
 _SCRUBBED_PATH = ("/usr/bin", "/bin")
 
+# Child env is a minimal allowlist: never inherit API keys or the parent PATH.
+_MINIMAL_ENV_KEYS = (
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "TZ",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+)
+
 # Options that take a *list of paths* in a file; resolving the list file is not
 # enough because its contents can name paths outside the root.
 _PATH_LIST_OPTION_NAMES = frozenset({"files0-from", "files-from"})
@@ -83,6 +96,16 @@ def _resolve_scrubbed_binary(basename: str) -> str:
         tool_name="shell",
         raw_output=basename,
     )
+
+
+def _scrubbed_child_env() -> dict[str, str]:
+    """Build a minimal child env: scrubbed PATH plus a few locale/tmp keys."""
+    env = {"PATH": ":".join(_SCRUBBED_PATH)}
+    for key in _MINIMAL_ENV_KEYS:
+        value = os.environ.get(key)
+        if value is not None:
+            env[key] = value
+    return env
 
 
 def _to_text(value: "str | bytes | None") -> str:
@@ -296,7 +319,7 @@ class ShellTool(_RootedTool):
             capture_output=True,
             text=True,
             timeout=timeout,
-            env={**os.environ, "PATH": ":".join(_SCRUBBED_PATH)},
+            env=_scrubbed_child_env(),
         )
 
     async def acall(self, tool_input: ShellInput) -> ToolOutput:

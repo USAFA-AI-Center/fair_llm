@@ -80,6 +80,9 @@ default_model: "openai_gpt4"
 security:
   enable_input_validation: true
   max_input_length: 10000
+  # Allow allowlisted loopback (e.g. localhost:11434) for local LLMs / Ollama.
+  # Private, link-local, and cloud-metadata stay denied even on the allowlist.
+  allow_loopback_egress: false
 
 # --- Web Search Settings ---
 search_engine:
@@ -243,8 +246,8 @@ logging:
 
 # --- Text Hygiene ---
 # Cleaning applied to untrusted text before it reaches a prompt or log.
-# Off by default; turn on to strip invisible characters and collapse
-# server- or document-authored text to one visible line.
+# collapse_untrusted defaults on so MCP/tool catalog text cannot open a new
+# instruction block via newlines. strip_invisible stays opt-in.
 text_hygiene:
   strip_invisible: false
-  collapse_untrusted: false
+  collapse_untrusted: true

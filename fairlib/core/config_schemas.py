@@ -64,6 +64,10 @@ class SecuritySettings(BaseModel):
     denies loopback/link-local/metadata; when set (including empty), only
     listed pairs are allowed."""
 
+    allow_loopback_egress: bool = False
+    """When True, an allowlisted loopback host (e.g. localhost:11434 for Ollama)
+    may pass the default denylist; private and metadata targets stay denied."""
+
 
 # RAG system configuration
 
@@ -531,7 +535,7 @@ class TextHygieneSettings(BaseModel):
     strip_invisible: bool = False
     """If True, control, format, and other invisible characters are removed."""
 
-    collapse_untrusted: bool = False
+    collapse_untrusted: bool = True
     """If True, untrusted text bound for a prompt line is collapsed to one visible line."""
 
 
