@@ -286,6 +286,26 @@ def test_model_invocation_releases_reservation_after_settle():
     assert budget.session_spent_usd == pytest.approx(0.2)
 
 
+def test_model_invocation_releases_reservation_on_exception():
+    """B-1 residual: transport failure must release reserve without settling."""
+    bus = AgentEventBus()
+    budget = CostBudget(
+        session_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=0.01),
+        events=bus,
+    )
+    llm = _StubLLM()
+    messages = [Message(role="user", content="hello")]
+    with pytest.raises(RuntimeError, match="boom"):
+        with ModelInvocation(
+            bus, identity=("stub", "test"), messages=messages, budget=budget, llm=llm
+        ):
+            assert budget.reserved_usd > 0.0
+            raise RuntimeError("boom")
+    assert budget.reserved_usd == 0.0
+    assert budget.session_spent_usd == 0.0
+
+
 def test_settle_while_reserved_does_not_false_refuse():
     """B2: after consume, next fitting reserve must succeed."""
     budget = CostBudget(

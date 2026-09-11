@@ -182,8 +182,12 @@ class SimpleAgent(BaseAgent):
                 streaming.enabled. The planner streams its own calls. With
                 a validator, a rejected answer has already streamed before
                 the rewrite streams its replacement.
-            budget: Optional CostBudget that gates billable model calls
-                before the planner runs and settles from ModelInvocationEvent.
+            budget: Optional CostBudget bound to this agent's LLM via
+                bind_cost_budget so every billable ModelInvocation /
+                stream reserves against the exact transported messages.
+                Agents that share one model must share one CostBudget;
+                attaching a second budget to the same model raises
+                ConfigurationError.
         """
         # A toolless agent still needs an executor over an empty registry.
         if tool_executor is None:

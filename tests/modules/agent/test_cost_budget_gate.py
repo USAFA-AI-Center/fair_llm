@@ -1,0 +1,145 @@
+"""Regression locks for PR #193 auswein7 B-1 / S-3 budget wiring."""
+
+from __future__ import annotations
+
+from typing import Any, AsyncIterator, List, Optional
+
+import pytest
+
+from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.errors import BudgetExceededError
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.message import Message, Usage
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+
+class _GatingLLM(AbstractChatModel):
+    """Stub adapter that reserves via ModelInvocation like production MAL adapters."""
+
+    def __init__(self) -> None:
+        self.transport_entered = False
+
+    def estimate_token_count(self, text: str) -> int:
+        return max(1, len(text) // 4)
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription(
+            adapter="test",
+            model_name="gate-stub",
+            provider="test",
+            adapter_kwargs={},
+        )
+
+    def get_model_capabilities(self) -> dict:
+        return {}
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        with self._invocation(messages) as call:
+            self.transport_entered = True
+            return call.completed(
+                Message(
+                    role="assistant",
+                    content="ok",
+                    usage=Usage(prompt_tokens=1, completion_tokens=1),
+                )
+            )
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        with self._invocation(messages) as call:
+            self.transport_entered = True
+            return call.completed(
+                Message(
+                    role="assistant",
+                    content="ok",
+                    usage=Usage(prompt_tokens=1, completion_tokens=1),
+                )
+            )
+
+    def stream(self, messages: List[Message], **kwargs: Any):
+        yield Message(role="assistant", content="ok")
+
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
+        yield Message(role="assistant", content="ok")
+
+
+def _build_agent(
+    *,
+    llm: Optional[AbstractChatModel] = None,
+    budget: Optional[CostBudget] = None,
+    security: Optional[BasicSecurityManager] = None,
+) -> tuple[SimpleAgent, AbstractChatModel, BasicSecurityManager]:
+    model = llm or _GatingLLM()
+    mgr = security or BasicSecurityManager()
+    registry = ToolRegistry()
+    agent = SimpleAgent(
+        llm=model,
+        planner=SimpleReActPlanner(model, registry),
+        tool_executor=ToolExecutor(registry, mgr),
+        memory=WorkingMemory(),
+        budget=budget,
+    )
+    return agent, model, mgr
+
+
+def test_cost_budget_does_not_invent_external_ceiling():
+    """S-3: attaching a spend CostBudget must not invent an EXTERNAL call ceiling."""
+    budget = CostBudget(
+        session_usd_ceiling=1.0,
+        rates=CostRates(usd_per_prompt_token=0.01),
+    )
+    security = BasicSecurityManager()  # ceiling 0 == unlimited
+    _agent, _llm, mgr = _build_agent(budget=budget, security=security)
+    assert mgr.get_external_tool_ceiling() == 0
+    assert mgr.get_external_tool_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_simple_agent_bound_ainvoke_refuses_before_transport():
+    """B-1: SimpleAgent.bind_cost_budget gates on exact transported messages."""
+    budget = CostBudget(
+        session_usd_ceiling=0.05,
+        rates=CostRates(usd_per_prompt_token=0.001),
+        estimated_completion_tokens=0,
+    )
+    agent, llm, _mgr = _build_agent(budget=budget)
+    assert getattr(llm, "_cost_budget", None) is budget
+
+    history_only = [Message(role="user", content="hi")]
+    prepared = [
+        Message(role="system", content="x" * 20_000),
+        Message(role="user", content="hi"),
+    ]
+    assert budget.estimate_call_usd(llm, history_only) < 0.05
+    assert budget.estimate_call_usd(llm, prepared) > 0.05
+
+    await llm.ainvoke(history_only)
+    assert llm.transport_entered is True
+    llm.transport_entered = False
+
+    with pytest.raises(BudgetExceededError):
+        await llm.ainvoke(prepared)
+    assert llm.transport_entered is False
+    assert agent.budget is budget
+
+
+@pytest.mark.asyncio
+async def test_simple_agent_arun_refuses_before_transport():
+    """B-1 / F20: SimpleAgent.arun surfaces BudgetExceededError before provider I/O."""
+    budget = CostBudget(
+        session_usd_ceiling=0.05,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        estimated_completion_tokens=0,
+    )
+    agent, llm, _mgr = _build_agent(budget=budget)
+    assert getattr(llm, "_cost_budget", None) is budget
+
+    with pytest.raises(BudgetExceededError):
+        await agent.arun("hi")
+    assert llm.transport_entered is False

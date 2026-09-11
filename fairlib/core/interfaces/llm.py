@@ -36,6 +36,7 @@ from fairlib.core.model_invocation import (
 from fairlib.core.security_context import enforce_model_capability_for_llm
 
 if TYPE_CHECKING:
+    from fairlib.core.budget import CostBudget
     from fairlib.core.interfaces.event_bus import AbstractEventBus
 
 from ..message import Message
@@ -369,20 +370,24 @@ class AbstractChatModel(abc.ABC):
         )
         self._event_bus = bus
 
-    def bind_cost_budget(self, budget: Optional[object]) -> None:
-        """Bind a CostBudget (or compatible object) for pre-transport reserve.
+    def bind_cost_budget(self, budget: Optional["CostBudget"]) -> None:
+        """Bind one CostBudget for pre-transport reserve on this model.
 
         ModelInvocation and consume_model_stream reserve against the exact
         messages about to be sent, then settle via consume_reservation on
-        exit (or release on failure). Pass None to clear. Binding a
-        second, different budget without clearing first is refused so two
-        agents cannot silently steal one model's spend slot.
+        exit (or release on failure). Pass None to clear.
+
+        One model shares one budget: two SimpleAgents on the same LLM must
+        share that CostBudget (as AgentFactory / build_worker_manager already
+        do). Binding a second, different budget without clearing first is
+        refused so agents cannot silently steal one model's spend slot.
         """
         current = self._cost_budget
         if budget is not None and current is not None and current is not budget:
             raise ConfigurationError(
-                "a CostBudget is already bound to this model; "
-                "bind_cost_budget(None) first or give each agent its own model."
+                "a CostBudget is already bound to this model; share that one "
+                "budget across agents that share the model (as the factory "
+                "does), or bind_cost_budget(None) first."
             )
         self._cost_budget = budget
 

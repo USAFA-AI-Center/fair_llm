@@ -199,14 +199,16 @@ class ModelInvocation:
         # Keep the reserve until settle on success so concurrent callers still
         # see the hold. Failure releases without charging. Settle here (not in
         # a bus subscriber) so BudgetExceededError reaches the caller.
+        # Ledger I/O failures at settle/release must not discard a paid reply
+        # or mask the original provider exception (B-6).
         reserved_for_event = 0.0
         failed = isinstance(exc, BaseException)
         if failed:
-            self._release_budget()
+            self._safe_release_budget()
         else:
             reserved_for_event = self._reserved_usd
             self._reserved_usd = 0.0
-            self._settle_budget(reserved_for_event)
+            self._safe_settle_budget(reserved_for_event)
         if self._bus is None or self._identity is None:
             return
         try:
@@ -256,6 +258,19 @@ class ModelInvocation:
             # post-spend hard-stop is deferred so paid replies are not discarded.
             consume(reserved_usd, self._usage)
 
+    def _safe_settle_budget(self, reserved_usd: float) -> None:
+        try:
+            self._settle_budget(reserved_usd)
+        except Exception as exc:  # noqa: BLE001 - ledger I/O must not discard reply
+            logger.warning(
+                "CostBudget settle failed after paid reply; marking ledger unusable: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+            mark = getattr(self._budget, "mark_ledger_unusable", None)
+            if callable(mark):
+                mark(exc)
+
     def _reserve_budget(self) -> None:
         budget = self._budget
         llm = self._llm
@@ -276,6 +291,19 @@ class ModelInvocation:
         release = getattr(budget, "release_reservation", None)
         if callable(release):
             release(amount)
+
+    def _safe_release_budget(self) -> None:
+        try:
+            self._release_budget()
+        except Exception as exc:  # noqa: BLE001 - must not mask provider error
+            logger.warning(
+                "CostBudget release failed; marking ledger unusable: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+            mark = getattr(self._budget, "mark_ledger_unusable", None)
+            if callable(mark):
+                mark(exc)
 
 
 def _materialize_request(messages: List[Message]) -> Tuple[str, int]:

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from fairlib.core.budget import CostBudget, CostRates, default_external_call_ceiling
+from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.errors import BudgetExceededError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -18,11 +18,6 @@ from fairlib.core.message import Message, Usage
 class _StubLLM:
     def estimate_token_count(self, text: str) -> int:
         return len(text) // 4
-
-
-def test_default_external_call_ceiling():
-    assert default_external_call_ceiling(5, 4) == 20
-    assert default_external_call_ceiling(0, 0) == 1
 
 
 def test_unlimited_ceilings_never_refuse():
@@ -128,6 +123,95 @@ def test_corrupt_day_ledger_fails_closed(tmp_path: Path):
             rates=CostRates(usd_per_prompt_token=1.0),
             day_ledger_path=ledger,
         )
+
+
+def test_settle_ledger_failure_keeps_reply_and_fails_closed(tmp_path: Path, monkeypatch):
+    """B-6: day-ledger failure at settle must not discard paid output."""
+    from fairlib.core.model_invocation import ModelInvocation
+
+    ledger = tmp_path / "day.json"
+    budget = CostBudget(
+        session_usd_ceiling=10.0,
+        day_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=0.01),
+        day_ledger_path=ledger,
+        estimated_completion_tokens=0,
+    )
+    llm = _StubLLM()
+    messages = [Message(role="user", content="hello")]
+
+    def _boom(*_a, **_k):
+        raise ConfigurationError("day ledger simulated corrupt")
+
+    monkeypatch.setattr(budget, "_persist_day_delta_for_key_locked", _boom)
+
+    with ModelInvocation(
+        None, identity=None, messages=messages, budget=budget, llm=llm
+    ) as call:
+        reply = call.completed(
+            Message(
+                role="assistant",
+                content="paid reply",
+                usage=Usage(prompt_tokens=4, completion_tokens=2),
+            )
+        )
+    assert reply.content == "paid reply"
+    with pytest.raises(ConfigurationError, match="previously failed"):
+        budget.reserve_before_call(0.01)
+
+
+def test_release_ledger_failure_does_not_mask_provider_error(
+    tmp_path: Path, monkeypatch
+):
+    """B-6: day-ledger failure at release must not replace AdapterError."""
+    from fairlib.core.model_invocation import ModelInvocation
+
+    ledger = tmp_path / "day.json"
+    budget = CostBudget(
+        session_usd_ceiling=10.0,
+        day_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=0.01),
+        day_ledger_path=ledger,
+        estimated_completion_tokens=0,
+    )
+    llm = _StubLLM()
+    messages = [Message(role="user", content="hello")]
+
+    def _boom(*_a, **_k):
+        raise ConfigurationError("day ledger simulated corrupt")
+
+    monkeypatch.setattr(budget, "_persist_day_delta_for_key_locked", _boom)
+
+    with pytest.raises(RuntimeError, match="provider boom"):
+        with ModelInvocation(
+            None, identity=None, messages=messages, budget=budget, llm=llm
+        ):
+            raise RuntimeError("provider boom")
+    with pytest.raises(ConfigurationError, match="previously failed"):
+        budget.reserve_before_call(0.01)
+
+
+def test_day_ledger_lock_uses_nonblocking_acquire(tmp_path: Path, monkeypatch):
+    """S-7: ledger flock is LOCK_NB with bounded retry, not unbounded LOCK_EX."""
+    import fairlib.core.budget as budget_mod
+
+    ledger = tmp_path / "day.json"
+    budget = CostBudget(
+        day_usd_ceiling=5.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        day_ledger_path=ledger,
+    )
+    seen = []
+
+    real_flock = budget_mod.fcntl.flock
+
+    def _spy(fd, op):
+        seen.append(op)
+        return real_flock(fd, op)
+
+    monkeypatch.setattr(budget_mod.fcntl, "flock", _spy)
+    budget.settle_usd(0.5)
+    assert any(op & budget_mod.fcntl.LOCK_NB for op in seen if isinstance(op, int))
 
 
 def test_negative_ceiling_rejected():

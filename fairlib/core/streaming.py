@@ -20,6 +20,8 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.limits import exception_text, exception_type_name
+from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import reply_usage
 
@@ -28,6 +30,8 @@ _STREAM_IDS = itertools.count(1)
 
 # Loop sentinel distinct from any yielded value, so a yielded None cannot end the stream early.
 _STREAM_EXHAUSTED = object()
+
+logger = get_logger(__name__)
 
 
 class StreamResult(NamedTuple):
@@ -46,8 +50,19 @@ def _stream_budget_release(budget: object, amount: float) -> None:
     if amount <= 0.0:
         return
     release = getattr(budget, "release_reservation", None)
-    if callable(release):
+    if not callable(release):
+        return
+    try:
         release(amount)
+    except Exception as exc:  # noqa: BLE001 - must not mask stream/provider error
+        logger.warning(
+            "CostBudget stream release failed; marking ledger unusable: %s: %s",
+            exception_type_name(exc),
+            exception_text(exc),
+        )
+        mark = getattr(budget, "mark_ledger_unusable", None)
+        if callable(mark):
+            mark(exc)
 
 
 def _stream_budget_consume(budget: object, amount: float, usage: object) -> None:
@@ -55,12 +70,32 @@ def _stream_budget_consume(budget: object, amount: float, usage: object) -> None
         return
     consume = getattr(budget, "consume_reservation", None)
     if callable(consume):
-        consume(amount, usage)
+        try:
+            consume(amount, usage)
+        except Exception as exc:  # noqa: BLE001 - must not discard paid stream
+            logger.warning(
+                "CostBudget stream settle failed; marking ledger unusable: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+            mark = getattr(budget, "mark_ledger_unusable", None)
+            if callable(mark):
+                mark(exc)
         return
     _stream_budget_release(budget, amount)
     settle = getattr(budget, "settle_usage", None)
     if callable(settle) and usage is not None:
-        settle(usage)
+        try:
+            settle(usage)
+        except Exception as exc:  # noqa: BLE001 - must not discard paid stream
+            logger.warning(
+                "CostBudget stream settle_usage failed; marking ledger unusable: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+            mark = getattr(budget, "mark_ledger_unusable", None)
+            if callable(mark):
+                mark(exc)
 
 
 async def consume_model_stream(

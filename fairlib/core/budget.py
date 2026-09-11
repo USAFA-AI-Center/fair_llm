@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -43,7 +44,6 @@ __all__ = [
     "BudgetScope",
     "CostBudget",
     "CostRates",
-    "default_external_call_ceiling",
     "estimate_messages_tokens",
 ]
 
@@ -62,13 +62,6 @@ class CostRates:
 
     usd_per_prompt_token: float = 0.0
     usd_per_completion_token: float = 0.0
-
-
-def default_external_call_ceiling(max_steps: int, max_actions_per_turn: int) -> int:
-    """Per-run EXTERNAL tool-call ceiling implied by multi-tool turn knobs."""
-    steps = max(1, int(max_steps))
-    actions = max(1, int(max_actions_per_turn))
-    return steps * actions
 
 
 def estimate_messages_tokens(
@@ -152,6 +145,8 @@ class CostBudget:
         self._day_spent = self._load_day_spent(self._day_key)
         self._session_crossed = False
         self._day_crossed = False
+        # Settle/release ledger I/O failure: keep paid replies, refuse next reserve.
+        self._ledger_unusable = False
         self._events = events
         self._attached = False
         self._subscription: Optional["SubscriptionHandle"] = None
@@ -240,8 +235,22 @@ class CostBudget:
             completion_tokens = self._estimated_completion_tokens
         return self.cost_usd(prompt_tokens, completion_tokens)
 
+    def mark_ledger_unusable(self, reason: object = None) -> None:
+        """Fail closed after settle/release ledger I/O failed (paid reply kept)."""
+        with self._lock:
+            self._ledger_unusable = True
+
+    def _raise_if_ledger_unusable_locked(self) -> None:
+        if self._ledger_unusable:
+            raise ConfigurationError(
+                "CostBudget day ledger previously failed during settle/release; "
+                "refusing further reserves until the ledger is repaired."
+            )
+
     def gate_before_call(self, estimated_usd: float) -> None:
         """Check-only refuse when estimate would cross a ceiling; does not reserve."""
+        with self._lock:
+            self._raise_if_ledger_unusable_locked()
         self._check_estimate(estimated_usd)
 
     def reserve_before_call(self, estimated_usd: float) -> float:
@@ -258,6 +267,7 @@ class CostBudget:
         event: Optional[BudgetExceededEvent] = None
         error: Optional[BudgetExceededError] = None
         with self._lock:
+            self._raise_if_ledger_unusable_locked()
             self._roll_day_if_needed()
             if self._day_ledger_path is not None:
                 path = self._day_ledger_path
@@ -694,7 +704,14 @@ class _NullFileLock:
 
 
 class _DayLedgerFileLock:
-    """POSIX flock on a sibling .lock file; fail closed if locking is unavailable."""
+    """POSIX flock on a sibling .lock file; fail closed if locking is unavailable.
+
+    Uses LOCK_NB with a bounded retry so a stuck peer cannot freeze the
+    asyncio event loop for an unbounded wait (S-7).
+    """
+
+    _LOCK_TIMEOUT_S = 0.5
+    _LOCK_RETRY_S = 0.02
 
     def __init__(self, ledger_path: Path) -> None:
         self._lock_path = ledger_path.with_suffix(ledger_path.suffix + ".lock")
@@ -707,15 +724,28 @@ class _DayLedgerFileLock:
             )
         self._lock_path.parent.mkdir(parents=True, exist_ok=True)
         self._handle = open(self._lock_path, "a+", encoding="utf-8")
-        try:
-            fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX)
-        except OSError as exc:
-            self._handle.close()
-            self._handle = None
-            raise ConfigurationError(
-                f"could not lock day ledger at {self._lock_path}: {exc}"
-            ) from exc
-        return self
+        deadline = time.monotonic() + self._LOCK_TIMEOUT_S
+        while True:
+            try:
+                fcntl.flock(
+                    self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB
+                )
+                return self
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    self._handle.close()
+                    self._handle = None
+                    raise ConfigurationError(
+                        f"could not lock day ledger at {self._lock_path} "
+                        f"within {self._LOCK_TIMEOUT_S:.2f}s"
+                    )
+                time.sleep(self._LOCK_RETRY_S)
+            except OSError as exc:
+                self._handle.close()
+                self._handle = None
+                raise ConfigurationError(
+                    f"could not lock day ledger at {self._lock_path}: {exc}"
+                ) from exc
 
     def __exit__(self, *args: object) -> None:
         if self._handle is not None:

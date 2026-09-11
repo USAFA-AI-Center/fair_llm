@@ -100,7 +100,6 @@ from fairlib.core.budget import (
     BudgetScope,
     CostBudget,
     CostRates,
-    default_external_call_ceiling,
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
@@ -392,7 +391,6 @@ __all__ = [
     "BudgetScope",
     "CostBudget",
     "CostRates",
-    "default_external_call_ceiling",
     "AbstractActionVerifier",
     "ActionVerifier",
     "VerificationContext",
