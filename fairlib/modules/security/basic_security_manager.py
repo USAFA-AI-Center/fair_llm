@@ -362,8 +362,17 @@ class BasicSecurityManager(AbstractSecurityManager):
         return self._capability_bag
 
     def set_capability_bag(self, bag: Optional[CapabilityBag]) -> None:
-        """Attach or clear the capability bag for this manager."""
+        """Attach or clear the capability bag for this manager.
+
+        Attaching a bag enables deny-all undeclared egress (empty allowlist)
+        when this manager still has permit-unlisted egress (``None``), matching
+        constructor-with-bag posture. Clearing the bag does not widen egress.
+        """
         self._capability_bag = bag
+        # Bag attach must not leave permit-unlisted egress (ctor-with-bag sets
+        # allowed_egress=()). Explicit allowlists already present are kept.
+        if bag is not None and self._allowed_egress is None:
+            self._allowed_egress = frozenset()
 
     def with_capability_bag(
         self, bag: Optional[CapabilityBag]
@@ -371,7 +380,8 @@ class BasicSecurityManager(AbstractSecurityManager):
         """Copy this manager (preserving subclass) carrying bag.
 
         The EXTERNAL run budget object is shared by reference so worker clones
-        cannot multiply the parent ceiling.
+        cannot multiply the parent ceiling. Attaching a bag on the clone also
+        enables deny-all undeclared egress when the parent was permit-unlisted.
         """
         derived = copy.copy(self)
         # Shallow copy shares the patterns list; duplicate it so a child
@@ -523,7 +533,9 @@ class BasicSecurityManager(AbstractSecurityManager):
         Unlike validate_network_egress, this does not require the peer IP to
         appear on a hostname allowlist or capability-bag host grant: the
         hostname was already authorized, and the peer check only blocks
-        private/metadata/CGNAT rebound targets.
+        private/metadata/CGNAT rebound targets. When ``allow_loopback_egress``
+        is True, loopback-only peers are permitted so local LLM / MCP / Ollama
+        paths that already passed hostname allowlisting can complete.
         """
         normalized = _normalize_egress_host(peer_ip)
         try:
@@ -535,6 +547,8 @@ class BasicSecurityManager(AbstractSecurityManager):
                 port=port,
             ) from exc
         if _ip_is_blocked_default(addr):
+            if self._allow_loopback_egress and _ip_is_loopback(addr):
+                return
             logger.warning(
                 "Network egress denied: connected peer %s:%d is blocked by default "
                 "(loopback/link-local/private/metadata).",

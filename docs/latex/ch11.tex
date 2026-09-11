@@ -209,6 +209,7 @@ from fairlib import (
     SimpleAgent,
     ReActPlanner,
     OpenAIAdapter,
+    BasicSecurityManager,
 )
 from my_project.file_writer_tool import FileWriterTool
 
@@ -216,7 +217,7 @@ llm = OpenAIAdapter("gpt-4")
 registry = ToolRegistry()
 registry.register_tool(FileWriterTool())
 
-executor = ToolExecutor(registry)
+executor = ToolExecutor(registry, BasicSecurityManager())
 memory = WorkingMemory()
 planner = ReActPlanner(llm, registry)
 

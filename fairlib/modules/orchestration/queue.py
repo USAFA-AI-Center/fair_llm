@@ -192,14 +192,18 @@ class FileWorkQueue(AbstractWorkQueue):
                     f"job_id '{jid}' lease_token is stale; claim was reclaimed."
                 )
 
-    def renew(
-        self, job_id: str, *, worker_id: str, lease_token: Optional[str] = None
-    ) -> None:
-        """Refresh the claim lease so a live worker is not reclaimed mid-work."""
+    def renew(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
+        """Refresh the claim lease so a live worker is not reclaimed mid-work.
+
+        ``lease_token`` is required and must match the live claim generation.
+        """
         jid = _safe_job_id(job_id)
         worker = exact_str(worker_id)
+        token = exact_str(lease_token)
         if not worker:
             raise ConfigurationError("worker_id must be a non-empty string.")
+        if not token:
+            raise ConfigurationError("lease_token must be a non-empty string.")
         with self._lock:
             claim_marker = self._claimed / f"{jid}.claim"
             claimed_path = self._claimed / f"{jid}.json"
@@ -216,17 +220,10 @@ class FileWorkQueue(AbstractWorkQueue):
                 )
             marker_token = self._claim_lease_token(claim_marker)
             live = marker_token or record.lease_token
-            if (
-                lease_token is not None
-                and live is not None
-                and exact_str(lease_token) != live
-            ):
+            if live is None or token != live:
                 raise ConfigurationError(
                     f"job_id '{jid}' lease_token is stale; renew() refused."
                 )
-            token = live or (
-                exact_str(lease_token) if lease_token else uuid.uuid4().hex
-            )
             claim_marker.write_text(
                 json.dumps(
                     {
@@ -253,13 +250,16 @@ class FileWorkQueue(AbstractWorkQueue):
         succeeded: bool,
         error: Optional[str] = None,
         worker_id: str,
-        lease_token: Optional[str] = None,
+        lease_token: str,
     ) -> JobRecord:
-        """Mark a claimed job finished; only the claiming worker may complete."""
+        """Mark a claimed job finished; only the live claim generation may complete."""
         jid = _safe_job_id(job_id)
         worker = exact_str(worker_id)
+        token = exact_str(lease_token)
         if not worker:
             raise ConfigurationError("worker_id must be a non-empty string.")
+        if not token:
+            raise ConfigurationError("lease_token must be a non-empty string.")
         with self._lock:
             claimed_path = self._claimed / f"{jid}.json"
             claim_marker = self._claimed / f"{jid}.claim"
@@ -277,11 +277,7 @@ class FileWorkQueue(AbstractWorkQueue):
                     f"complete() requires the claiming worker_id."
                 )
             live = marker_token or record.lease_token
-            if (
-                lease_token is not None
-                and live is not None
-                and exact_str(lease_token) != live
-            ):
+            if live is None or token != live:
                 raise ConfigurationError(
                     f"job_id '{jid}' lease_token is stale; complete() refused."
                 )

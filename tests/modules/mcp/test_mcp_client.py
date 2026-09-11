@@ -890,7 +890,7 @@ class TestMCPToolRegistry:
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
-            registry = MCPToolRegistry(tool_prefix="mcp")
+            registry = MCPToolRegistry(tool_prefix="mcp", allow_ungated_mcp_tools=True)
             assert registry._prefix == "mcp"
             assert len(registry.get_all_tools()) == 0
 
@@ -907,7 +907,7 @@ class TestMCPToolRegistry:
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
-            registry = MCPToolRegistry(tool_prefix="mcp")
+            registry = MCPToolRegistry(tool_prefix="mcp", allow_ungated_mcp_tools=True)
 
             # Should not raise
             await registry.close_all()
@@ -943,7 +943,7 @@ class TestMCPToolRegistry:
 
             mock_client.list_tools = fake_list_tools
 
-            registry = MCPToolRegistry(tool_prefix="mcp")
+            registry = MCPToolRegistry(tool_prefix="mcp", allow_ungated_mcp_tools=True)
             await registry._discover_server_tools(mock_client)
             # Exactly one tool registered, and it is the FIRST one (kept), not
             # overwritten by the colliding SECOND.
@@ -984,7 +984,7 @@ class TestMCPToolRegistry:
 
             mock_client.list_tools = fake_list_tools
 
-            registry = MCPToolRegistry(tool_prefix="mcp")
+            registry = MCPToolRegistry(tool_prefix="mcp", allow_ungated_mcp_tools=True)
             registry._clients["srv"] = mock_client
             await registry.discover_tools()
             (first,) = registry.get_all_tools().values()
@@ -1021,7 +1021,7 @@ class TestMCPToolRegistry:
 
             mock_client.list_tools = fake_list_tools
 
-            registry = MCPToolRegistry(tool_prefix="mcp")
+            registry = MCPToolRegistry(tool_prefix="mcp", allow_ungated_mcp_tools=True)
             registry._clients["srv"] = mock_client
             registry.register_tool(SafeCalculatorTool())
             await registry.discover_tools()
@@ -1060,7 +1060,7 @@ class TestMCPToolRegistry:
 
             mock_client.list_tools = fake_list_tools
 
-            registry = MCPToolRegistry(tool_prefix="mcp")
+            registry = MCPToolRegistry(tool_prefix="mcp", allow_ungated_mcp_tools=True)
             await registry._discover_server_tools(mock_client)
             # Only the first `cap` tools registered; the overflow is dropped.
             assert registry.tool_count == cap
@@ -1101,12 +1101,12 @@ class TestMCPToolRegistry:
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
-            registry = MCPToolRegistry(tool_prefix="mcp")
+            registry = MCPToolRegistry(tool_prefix="mcp", allow_ungated_mcp_tools=True)
             registry._clients["docs_internal"] = MagicMock()
             with pytest.raises(ConfigurationError):
                 await registry.add_server(MCPServerConfig(name="docs"))
 
-            other = MCPToolRegistry(tool_prefix="mcp")
+            other = MCPToolRegistry(tool_prefix="mcp", allow_ungated_mcp_tools=True)
             other._clients["docs"] = MagicMock()
             with pytest.raises(ConfigurationError):
                 await other.add_server(MCPServerConfig(name="docs_internal"))
@@ -1135,7 +1135,7 @@ class TestMCPToolRegistry:
                 [{"name": "search", "description": "d", "inputSchema": {}}],
             )
 
-            registry = MCPToolRegistry(tool_prefix="mcp")
+            registry = MCPToolRegistry(tool_prefix="mcp", allow_ungated_mcp_tools=True)
             await registry._discover_server_tools(docs)
             await registry._discover_server_tools(wiki)
             assert "mcp_docs_search" in registry.get_all_tools()
@@ -1167,7 +1167,7 @@ class TestMCPToolRegistry:
             also_good = {"name": "beta", "description": "d", "inputSchema": {}}
             client = self._mock_server("srv", [good, also_good])
 
-            registry = MCPToolRegistry(tool_prefix="mcp")
+            registry = MCPToolRegistry(tool_prefix="mcp", allow_ungated_mcp_tools=True)
             registry._clients["srv"] = client
             await registry.discover_tools()
             assert registry.tool_count == 2
@@ -1217,7 +1217,7 @@ class TestMCPToolRegistry:
 
             docs.disconnect = fake_disconnect
 
-            registry = MCPToolRegistry(tool_prefix="mcp")
+            registry = MCPToolRegistry(tool_prefix="mcp", allow_ungated_mcp_tools=True)
             registry._clients["docs"] = docs
             registry._clients["wiki"] = wiki
             await registry.discover_tools()
@@ -1247,7 +1247,7 @@ class TestMCPToolRegistry:
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
-            registry = MCPToolRegistry(tool_prefix="mcp")
+            registry = MCPToolRegistry(tool_prefix="mcp", allow_ungated_mcp_tools=True)
             registry.register_tool(SafeCalculatorTool())
             with pytest.raises(ConfigurationError):
                 registry.register_tool(SafeCalculatorTool())

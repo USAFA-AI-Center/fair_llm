@@ -91,7 +91,11 @@ async def create_mcp_enhanced_registry(
             pass
 
     if mcp_configs:
-        mcp_registry = MCPToolRegistry(tool_prefix=tool_prefix)
+        mcp_registry = MCPToolRegistry(
+            tool_prefix=tool_prefix,
+            capability_bag=capability_bag,
+            allow_ungated_mcp_tools=allow_ungated_mcp_tools,
+        )
 
         for config in mcp_configs:
             try:
@@ -103,15 +107,6 @@ async def create_mcp_enhanced_registry(
                     config.name,
                     str(e),
                 )
-
-        if capability_bag is not None:
-            for name in list(mcp_registry.get_all_tools()):
-                if not capability_bag.allows_tool(name):
-                    mcp_registry.discard_tool(name)
-                    logger.info(
-                        "MCP tool '%s' omitted: not granted by capability_bag.",
-                        name,
-                    )
 
         composite.add_registry(mcp_registry)
 

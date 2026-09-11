@@ -1,8 +1,9 @@
 """Lightweight agent checkpoints anchored to message-history positions.
 
 A checkpoint records where in the agent's history to resume from, not the
-messages themselves, so rewinding is a list truncation. Crash recovery that
-needs message copies lives in the session store.
+messages themselves, so rewinding is a list truncation of memory only. It does
+not reverse tool side effects (disk writes, network calls, subprocess work).
+Crash recovery that needs message copies lives in the session store.
 """
 
 from __future__ import annotations

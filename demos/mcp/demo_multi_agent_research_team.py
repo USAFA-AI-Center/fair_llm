@@ -173,7 +173,7 @@ async def setup_brave_search_mcp(url: Optional[str] = None):
             name="brave-search", transport="sse", url=sse_url, timeout=30
         )
 
-        mcp_registry = MCPToolRegistry(tool_prefix="brave")
+        mcp_registry = MCPToolRegistry(tool_prefix="brave", allow_ungated_mcp_tools=True)
         await mcp_registry.add_server(mcp_config)
         tools = list(mcp_registry.get_all_tools().keys())
         print(f"    Connected to Brave Search MCP (SSE): {tools}")

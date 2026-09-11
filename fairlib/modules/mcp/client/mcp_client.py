@@ -35,9 +35,10 @@ except ImportError:
 
 
 def _probe_tcp_peer(host: str, port: int, *, timeout: float = 5.0) -> Optional[str]:
-    """Connect briefly and return the peer IP (connect-time rebinding guard).
+    """Connect briefly and return the peer IP (early rebinding guard).
 
     Separated so tests can mock a rebound metadata peer without live DNS.
+    The SSE path still rechecks the peer on the live httpx transport.
     """
     import socket
 
@@ -49,6 +50,87 @@ def _probe_tcp_peer(host: str, port: int, *, timeout: float = 5.0) -> Optional[s
     if not peer:
         return None
     return str(peer[0])
+
+
+def _peer_ip_from_httpx_response(response: Any) -> Optional[str]:
+    """Extract the connected peer IP from an httpx response, if available."""
+    stream = None
+    extensions = getattr(response, "extensions", None)
+    if isinstance(extensions, dict):
+        stream = extensions.get("network_stream")
+    if stream is None:
+        stream = getattr(response, "stream", None)
+    getter = getattr(stream, "get_extra_info", None)
+    if not callable(getter):
+        return None
+    try:
+        peer = getter("peername")
+    except Exception:
+        return None
+    if not peer:
+        return None
+    try:
+        return str(peer[0])
+    except (IndexError, TypeError):
+        return None
+
+
+def _sse_httpx_client_factory(
+    *,
+    security: Any,
+    port: int,
+    validate_peer: Any,
+):
+    """Build an httpx factory that peer-checks the live SSE transport socket."""
+    from fairlib.core.errors import EgressPolicyDeniedError
+
+    try:
+        from mcp.shared._httpx_utils import create_mcp_http_client
+    except ImportError:  # pragma: no cover - older mcp without shared helper
+        create_mcp_http_client = None
+
+    def _validate(peer_ip: str) -> None:
+        if callable(validate_peer):
+            validate_peer(peer_ip, port)
+            return
+        from fairlib.core.interfaces.security import AbstractSecurityManager
+
+        AbstractSecurityManager.validate_connected_peer(security, peer_ip, port)
+
+    def factory(headers=None, timeout=None, auth=None):
+        if create_mcp_http_client is None:
+            raise ImportError(
+                "mcp httpx client factory is unavailable; upgrade the mcp package."
+            )
+        client = create_mcp_http_client(headers=headers, timeout=timeout, auth=auth)
+        original_send = client.send
+
+        async def send(request, *args, **kwargs):
+            response = await original_send(request, *args, **kwargs)
+            peer_ip = _peer_ip_from_httpx_response(response)
+            if peer_ip is None:
+                aclose = getattr(response, "aclose", None)
+                if callable(aclose):
+                    await aclose()
+                raise EgressPolicyDeniedError(
+                    f"Network egress to port {port} could not be verified "
+                    "(no peer address on live SSE transport).",
+                    host="",
+                    port=port,
+                )
+            try:
+                _validate(peer_ip)
+            except Exception:
+                aclose = getattr(response, "aclose", None)
+                if callable(aclose):
+                    await aclose()
+                raise
+            return response
+
+        client.send = send  # type: ignore[method-assign]
+        return client
+
+    return factory
 
 
 class MCPClient:
@@ -244,8 +326,9 @@ class MCPClient:
                         security, peer_ip, port
                     )
 
-            # Connect-time probe: recheck the live peer before handing the URL
-            # to sse_client (parity with ContentFetcher getpeername).
+            # Early probe rejects obvious metadata peers before opening SSE.
+            # The disposable TCP peer is not authoritative: sse_client opens a
+            # new socket, so the httpx factory below rechecks that live peer.
             live_peer = _probe_tcp_peer(host, port)
             if live_peer is None:
                 raise EgressPolicyDeniedError(
@@ -263,7 +346,14 @@ class MCPClient:
                     security, live_peer, port
                 )
 
-            async with sse_client(self.config.url) as (read_stream, write_stream):
+            httpx_factory = _sse_httpx_client_factory(
+                security=security,
+                port=port,
+                validate_peer=validate_peer,
+            )
+            async with sse_client(
+                self.config.url, httpx_client_factory=httpx_factory
+            ) as (read_stream, write_stream):
                 async with ClientSession(read_stream, write_stream) as session:
                     self.session = session
                     await session.initialize()

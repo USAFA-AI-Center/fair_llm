@@ -336,6 +336,7 @@ from fairlib import (
     SimpleAgent,
     SimpleReActPlanner,
     SafeCalculatorTool,
+    BasicSecurityManager,
 )
 
 llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
@@ -343,7 +344,7 @@ llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
 registry = ToolRegistry()
 registry.register_tool(SafeCalculatorTool())
 
-executor = ToolExecutor(registry)
+executor = ToolExecutor(registry, BasicSecurityManager())
 memory = WorkingMemory()
 planner = SimpleReActPlanner(llm, registry)
 

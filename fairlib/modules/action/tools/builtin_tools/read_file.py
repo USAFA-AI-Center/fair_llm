@@ -18,6 +18,7 @@ from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
     RootedFileTool,
     looks_binary,
+    read_bytes_nofollow,
 )
 
 
@@ -101,10 +102,16 @@ class ReadFileTool(RootedFileTool):
                 f"Path '{tool_input.path}' is not a file.", tool_name=self.name
             )
 
-        size_bytes = target.stat().st_size
         try:
-            with target.open("rb") as handle:
-                raw = handle.read(self._max_bytes or -1)
+            raw, size_bytes = read_bytes_nofollow(
+                self._root,
+                target,
+                self.name,
+                candidate=tool_input.path,
+                max_bytes=self._max_bytes or 0,
+            )
+        except ToolInvocationError:
+            raise
         except OSError as exc:
             raise ToolInvocationError(
                 f"Could not read '{tool_input.path}': {exc}",

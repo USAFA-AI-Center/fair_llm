@@ -84,8 +84,13 @@ class AbstractWorkQueue(abc.ABC):
         succeeded: bool,
         error: Optional[str] = None,
         worker_id: str,
+        lease_token: str,
     ) -> JobRecord:
-        """Mark a claimed job finished; only the claiming worker may complete."""
+        """Mark a claimed job finished; only the live claim generation may complete.
+
+        ``lease_token`` is required and must match the active claim fence so a
+        stale same-worker generation cannot finish a reclaimed job.
+        """
         ...
 
     @abc.abstractmethod

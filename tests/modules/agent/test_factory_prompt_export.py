@@ -1862,7 +1862,7 @@ def test_composite_and_mcp_registries_reject_final_answer_name():
         ToolRegistry().register_tool(tool)
     with pytest.raises(ConfigurationError, match="reserved"):
         CompositeToolRegistry(ToolRegistry()).register_tool(tool)
-    mcp = MCPToolRegistry()
+    mcp = MCPToolRegistry(allow_ungated_mcp_tools=True)
     with pytest.raises(ConfigurationError, match="reserved"):
         mcp.register_tool(tool)
 

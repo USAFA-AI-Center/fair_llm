@@ -53,7 +53,13 @@ def test_file_queue_complete_and_list(tmp_path: Path):
     job = queue.claim(worker_id="w1")
     assert job is not None
     assert job.status is JobStatus.CLAIMED
-    done = queue.complete(job.job_id, succeeded=True, worker_id="w1")
+    assert job.lease_token
+    done = queue.complete(
+        job.job_id,
+        succeeded=True,
+        worker_id="w1",
+        lease_token=job.lease_token,
+    )
     assert done.status is JobStatus.SUCCEEDED
     assert queue.get("one").status is JobStatus.SUCCEEDED
     assert len(queue.list_jobs(status=JobStatus.SUCCEEDED)) == 1
@@ -75,7 +81,12 @@ def test_file_queue_orphan_pending_prefers_done(tmp_path: Path):
     data["attempt"] = 0
     pending.write_text(json.dumps(data), encoding="utf-8")
     assert queue.get("job1").status is JobStatus.CLAIMED
-    queue.complete("job1", succeeded=True, worker_id="w1")
+    queue.complete(
+        "job1",
+        succeeded=True,
+        worker_id="w1",
+        lease_token=claimed.lease_token,
+    )
     assert not pending.is_file()
     assert queue.get("job1").status is JobStatus.SUCCEEDED
     assert queue.claim(worker_id="w2") is None
@@ -87,14 +98,20 @@ def test_file_queue_renew_prevents_lease_reclaim(tmp_path: Path):
 
     queue = FileWorkQueue(tmp_path / "q", claim_lease_seconds=0.2)
     queue.enqueue({"y": 2}, job_id="job2")
-    assert queue.claim(worker_id="a") is not None
+    claimed = queue.claim(worker_id="a")
+    assert claimed is not None
     # Keep renewing across a window longer than the lease.
     deadline = time.time() + 0.45
     while time.time() < deadline:
-        queue.renew("job2", worker_id="a")
+        queue.renew("job2", worker_id="a", lease_token=claimed.lease_token)
         time.sleep(0.05)
     assert queue.claim(worker_id="b") is None
-    done = queue.complete("job2", succeeded=True, worker_id="a")
+    done = queue.complete(
+        "job2",
+        succeeded=True,
+        worker_id="a",
+        lease_token=claimed.lease_token,
+    )
     assert done.status is JobStatus.SUCCEEDED
 
 

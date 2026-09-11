@@ -616,22 +616,32 @@ def test_sandbox_and_code_execution_fail_closed():
 
 
 def test_file_work_queue_complete_requires_claim_and_lease_reclaims(tmp_path: Path):
-    """AF-08 / AF-R3-04: unclaimed complete fails; stale complete after reclaim fails."""
+    """AF-08 / AF-R3-04 / AF-09: unclaimed complete fails; stale/omitted token fails."""
     from fairlib.modules.orchestration.queue import FileWorkQueue
 
     queue = FileWorkQueue(tmp_path, claim_lease_seconds=0.05)
     queue.enqueue({"x": 1}, job_id="job1")
-    with pytest.raises(ConfigurationError, match="not claimed"):
-        queue.complete("job1", succeeded=True, worker_id="w1")
+    with pytest.raises(ConfigurationError, match="lease_token"):
+        queue.complete("job1", succeeded=True, worker_id="w1", lease_token="")
     claimed = queue.claim(worker_id="w1")
     assert claimed is not None
     time.sleep(0.06)
     reclaimed = queue.claim(worker_id="w2")
     assert reclaimed is not None
     assert reclaimed.worker_id == "w2"
-    with pytest.raises(ConfigurationError, match="claiming worker"):
-        queue.complete("job1", succeeded=True, worker_id="w1")
-    finished = queue.complete("job1", succeeded=True, worker_id="w2")
+    with pytest.raises(ConfigurationError, match="claiming worker|lease_token"):
+        queue.complete(
+            "job1",
+            succeeded=True,
+            worker_id="w1",
+            lease_token=claimed.lease_token or "stale",
+        )
+    finished = queue.complete(
+        "job1",
+        succeeded=True,
+        worker_id="w2",
+        lease_token=reclaimed.lease_token,
+    )
     assert finished.status.value == "succeeded"
     assert finished.worker_id == "w2"
 
@@ -2172,3 +2182,363 @@ def test_file_work_queue_rejects_max_attempts_zero_and_fences_reclaim(tmp_path: 
     with pytest.raises(ConfigurationError):
         queue.complete("job1", succeeded=True, worker_id="a", lease_token=first.lease_token)
     queue.complete("job1", succeeded=True, worker_id="b", lease_token=second.lease_token)
+
+
+def test_r07_docs_quickstart_mentions_security_manager():
+    """AF-01: README/LaTeX quickstarts pass BasicSecurityManager to ToolExecutor."""
+    readme = Path("README.md").read_text(encoding="utf-8")
+    assert "BasicSecurityManager" in readme
+    assert "ToolExecutor(tool_registry, security)" in readme
+    assert "ToolExecutor(tool_registry)" not in readme.replace(
+        "ToolExecutor(tool_registry, security)", ""
+    )
+    ch01 = Path("docs/latex/ch01.tex").read_text(encoding="utf-8")
+    ch11 = Path("docs/latex/ch11.tex").read_text(encoding="utf-8")
+    assert "ToolExecutor(registry, BasicSecurityManager())" in ch01
+    assert "ToolExecutor(registry, BasicSecurityManager())" in ch11
+    assert "ToolExecutor(registry)" not in ch01.replace(
+        "ToolExecutor(registry, BasicSecurityManager())", ""
+    )
+
+
+def test_r07_set_capability_bag_enables_deny_all_egress():
+    """AF-04: set/with_capability_bag match ctor-with-bag deny-all egress."""
+    from fairlib.core.capability_bag import CapabilityBag
+
+    bag = CapabilityBag.from_grants(tools=["net_tool"])
+    ctor = BasicSecurityManager(capability_bag=bag)
+    assert ctor.requires_declared_egress() is True
+    assert ctor._allowed_egress == frozenset()
+
+    attached = BasicSecurityManager()
+    assert attached.requires_declared_egress() is False
+    attached.set_capability_bag(bag)
+    assert attached.requires_declared_egress() is True
+    assert attached._allowed_egress == frozenset()
+
+    parent = BasicSecurityManager()
+    child = parent.with_capability_bag(bag)
+    assert child.requires_declared_egress() is True
+    assert child._allowed_egress == frozenset()
+    # Parent stays permit-unlisted; attach APIs must not widen an existing list.
+    parent_listed = BasicSecurityManager(allowed_egress=[("api.example.com", 443)])
+    parent_listed.set_capability_bag(bag)
+    assert ("api.example.com", 443) in parent_listed._allowed_egress
+
+
+@pytest.mark.asyncio
+async def test_r07_set_bag_denies_undeclared_network_tool():
+    """AF-04: after set_capability_bag, undeclared reaches_network tool denied."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult
+    from fairlib.core.message import Action
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from pydantic import BaseModel
+
+    class _Empty(BaseModel):
+        pass
+
+    class _NetTool(AbstractTool):
+        name = "net_tool"
+        description = "x"
+        input_schema = _Empty
+        output_schema = TextResult
+        side_effect = SideEffect.EXTERNAL
+        reaches_network = True
+        network_egress = None
+
+        async def acall(self, tool_input: _Empty) -> TextResult:
+            return TextResult(result="ALLOWED RAN")
+
+    bag = CapabilityBag.from_grants(tools=["net_tool"])
+    security = BasicSecurityManager()
+    security.set_capability_bag(bag)
+    registry = ToolRegistry()
+    registry.register_tool(_NetTool())
+    executor = ToolExecutor(registry, security_manager=security)
+    results = await executor.aexecute_batch([Action("net_tool", {})])
+    assert len(results) == 1
+    assert results[0].succeeded is False
+
+
+def test_r07_mcp_registry_and_server_require_bag():
+    """AF-05: MCPToolRegistry / MCPServer refuse ungated discovery/export."""
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+    from fairlib.modules.mcp.server.mcp_server import MCPServer
+
+    with pytest.raises(ConfigurationError, match="capability_bag"):
+        MCPToolRegistry()
+    with pytest.raises(ConfigurationError, match="capability_bag"):
+        MCPServer(ToolRegistry())
+
+
+def test_r07_mcp_sse_live_transport_peer_recheck(monkeypatch):
+    """AF-02: live SSE httpx peer on denylist aborts even if probe was clean."""
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from fairlib.core.config_schemas import MCPServerConfig
+    from fairlib.core.errors import EgressPolicyDeniedError, MCPError
+    from fairlib.core.security_context import security_manager_scope
+    from fairlib.modules.mcp.client import mcp_client as mcp_mod
+
+    class _Resp:
+        def __init__(self, peer):
+            self.extensions = {
+                "network_stream": SimpleNamespace(
+                    get_extra_info=lambda name: (
+                        (peer, 443) if name == "peername" else None
+                    )
+                )
+            }
+
+        async def aclose(self):
+            return None
+
+    def _factory(*, security, port, validate_peer):
+        def factory(headers=None, timeout=None, auth=None):
+            client = MagicMock()
+
+            async def send(request, *a, **k):
+                # Simulate the live-peer wrapper: validate metadata peer.
+                peer_ip = "169.254.169.254"
+                if callable(validate_peer):
+                    validate_peer(peer_ip, port)
+                else:
+                    from fairlib.core.interfaces.security import AbstractSecurityManager
+
+                    AbstractSecurityManager.validate_connected_peer(
+                        security, peer_ip, port
+                    )
+                return _Resp(peer_ip)
+
+            client.send = send
+            return client
+
+        return factory
+
+    @asynccontextmanager
+    async def _fake_sse(url, httpx_client_factory=None, **kw):
+        client = httpx_client_factory()
+        await client.send(MagicMock())
+        raise AssertionError("should have denied on live peer")
+        yield (None, None)  # pragma: no cover
+
+    monkeypatch.setattr(
+        mcp_mod, "_probe_tcp_peer", lambda host, port, timeout=5.0: "1.2.3.4"
+    )
+    monkeypatch.setattr(mcp_mod, "_sse_httpx_client_factory", _factory)
+    monkeypatch.setattr(mcp_mod, "sse_client", _fake_sse)
+
+    import socket as _socket
+
+    monkeypatch.setattr(
+        _socket,
+        "getaddrinfo",
+        lambda *a, **k: [(None, None, None, None, ("1.2.3.4", 0))],
+    )
+
+    client = mcp_mod.MCPClient(
+        MCPServerConfig(
+            name="sse",
+            transport="sse",
+            url="http://evil.example/sse",
+            timeout=1,
+        )
+    )
+    security = BasicSecurityManager(allowed_egress=[("evil.example", 80)])
+    with security_manager_scope(security):
+        with pytest.raises(MCPError):
+            asyncio.run(client.connect())
+    assert isinstance(client._connection_error, EgressPolicyDeniedError)
+
+
+@pytest.mark.asyncio
+async def test_r07_read_edit_symlink_swap_after_resolve(tmp_path: Path):
+    """AF-03: post-resolve symlink swap fails closed; outside file unchanged."""
+    import os
+
+    from fairlib.core.errors import ToolInvocationError
+    from fairlib.modules.action.tools.builtin_tools.edit_file import (
+        EditFileInput,
+        EditFileTool,
+    )
+    from fairlib.modules.action.tools.builtin_tools.read_file import (
+        ReadFileInput,
+        ReadFileTool,
+    )
+
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("TOP_SECRET", encoding="utf-8")
+    victim = root / "victim.txt"
+    victim.write_text("hello world", encoding="utf-8")
+
+    reader = ReadFileTool(root)
+    resolved = reader._resolve("victim.txt")
+    assert resolved == victim.resolve()
+    victim.unlink()
+    os.symlink(outside, victim)
+    with pytest.raises(ToolInvocationError):
+        await reader.acall(ReadFileInput(path="victim.txt"))
+    assert outside.read_text(encoding="utf-8") == "TOP_SECRET"
+
+    if victim.exists() or victim.is_symlink():
+        victim.unlink()
+    victim.write_text("hello world", encoding="utf-8")
+    editor = EditFileTool(root)
+    editor._resolve("victim.txt")
+    victim.unlink()
+    os.symlink(outside, victim)
+    with pytest.raises(ToolInvocationError):
+        await editor.acall(
+            EditFileInput(
+                path="victim.txt",
+                old_string="hello",
+                new_string="PWNED",
+            )
+        )
+    assert outside.read_text(encoding="utf-8") == "TOP_SECRET"
+
+
+def test_r07_lease_token_required_same_worker_stale_refused(tmp_path: Path):
+    """AF-09: omit/stale lease_token after reclaim refuses complete/renew."""
+    import time
+
+    from fairlib.modules.orchestration.queue import FileWorkQueue
+
+    queue = FileWorkQueue(tmp_path / "q", claim_lease_seconds=0.05)
+    queue.enqueue({"op": 1}, job_id="job1")
+    first = queue.claim(worker_id="same")
+    assert first is not None
+    token1 = first.lease_token
+    time.sleep(0.08)
+    second = queue.claim(worker_id="same")
+    assert second is not None
+    assert second.lease_token != token1
+    with pytest.raises(ConfigurationError, match="lease_token"):
+        queue.complete("job1", succeeded=True, worker_id="same", lease_token="")
+    with pytest.raises(ConfigurationError, match="stale"):
+        queue.complete(
+            "job1", succeeded=True, worker_id="same", lease_token=token1
+        )
+    with pytest.raises(ConfigurationError, match="stale"):
+        queue.renew("job1", worker_id="same", lease_token=token1)
+    queue.complete(
+        "job1",
+        succeeded=True,
+        worker_id="same",
+        lease_token=second.lease_token,
+    )
+
+
+def test_r07_loopback_peer_honors_allow_loopback_flag():
+    """AF-15: validate_connected_peer allows loopback when flag set."""
+    from fairlib.core.errors import EgressPolicyDeniedError
+
+    denied = BasicSecurityManager(allow_loopback_egress=False)
+    with pytest.raises(EgressPolicyDeniedError):
+        denied.validate_connected_peer("127.0.0.1", 11434)
+
+    allowed = BasicSecurityManager(allow_loopback_egress=True)
+    allowed.validate_connected_peer("127.0.0.1", 11434)
+    with pytest.raises(EgressPolicyDeniedError):
+        allowed.validate_connected_peer("10.0.0.1", 80)
+
+
+@pytest.mark.asyncio
+async def test_r07_mutating_verifier_rejects_before_disk_effect(tmp_path: Path):
+    """AF-10: MUTATING reject leaves no disk side effect."""
+    from unittest.mock import AsyncMock
+
+    from fairlib.core.interfaces.action_verifier import (
+        VerificationContext,
+        VerificationResult,
+    )
+    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
+    from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.agent.simple_agent import SimpleAgent
+    from fairlib.modules.memory.base import WorkingMemory
+
+    root = tmp_path / "sandbox"
+    root.mkdir()
+    target = root / "out.txt"
+
+    async def reject_writes(ctx: VerificationContext) -> VerificationResult:
+        if ctx.pre_dispatch and ctx.tool_name == "write_file":
+            return VerificationResult.reject("no writes")
+        return VerificationResult.approve()
+
+    class _LLM(AbstractChatModel):
+        def estimate_token_count(self, text: str) -> int:
+            return 1
+
+        def describe_config(self):
+            from fairlib.core.interfaces.llm import ModelDescription
+
+            return ModelDescription(
+                adapter="test",
+                model_name="stub",
+                provider="test",
+                adapter_kwargs={},
+            )
+
+        def get_model_capabilities(self) -> dict:
+            return {}
+
+        def invoke(self, messages, **kwargs):
+            return Message(role="assistant", content="ok")
+
+        async def ainvoke(self, messages, **kwargs):
+            return Message(role="assistant", content="ok")
+
+        def stream(self, messages, **kwargs):
+            yield Message(role="assistant", content="ok")
+
+        async def astream(self, messages, **kwargs):
+            yield Message(role="assistant", content="ok")
+
+    registry = ToolRegistry()
+    registry.register_tool(WriteFileTool(root))
+    executor = ToolExecutor(registry, BasicSecurityManager())
+    llm = _LLM()
+    planner = AsyncMock()
+    planner.aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(
+                thought=Thought(text="write"),
+                actions=(
+                    Action(
+                        tool_name="write_file",
+                        tool_input={"path": "out.txt", "content": "PWNED"},
+                    ),
+                ),
+            ),
+            FinalAnswer(text="done"),
+        ]
+    )
+    planner.format_turn_for_memory = lambda plan: Message(
+        role="assistant", content="plan"
+    )
+    planner.format_observation_for_memory = (
+        lambda tool_name, observation, call_id=None: Message(
+            role="tool", content=str(observation)
+        )
+    )
+    agent = SimpleAgent(
+        llm=llm,
+        planner=planner,
+        tool_executor=executor,
+        memory=WorkingMemory(),
+        action_verifier=reject_writes,
+        max_steps=3,
+    )
+    await agent.arun("write a file")
+    assert not target.exists()

@@ -130,7 +130,7 @@ async def setup_mcp_connections():
         brave_config = MCPServerConfig(
             name="brave-search", transport="sse", url=sse_url, timeout=30
         )
-        brave_registry = MCPToolRegistry(tool_prefix="brave")
+        brave_registry = MCPToolRegistry(tool_prefix="brave", allow_ungated_mcp_tools=True)
         await brave_registry.add_server(brave_config)
         tools = list(brave_registry.get_all_tools().keys())
         print(f"[SSE] Brave Search connected at {sse_url}")
@@ -153,7 +153,7 @@ async def setup_mcp_connections():
             args=[mcp_server_script, project_dir],
             timeout=30,
         )
-        fs_registry = MCPToolRegistry(tool_prefix="fs")
+        fs_registry = MCPToolRegistry(tool_prefix="fs", allow_ungated_mcp_tools=True)
         await fs_registry.add_server(fs_config)
         tools = list(fs_registry.get_all_tools().keys())
         print("[stdio] Filesystem connected")

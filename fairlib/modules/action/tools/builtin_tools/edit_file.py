@@ -18,6 +18,8 @@ from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
     RootedWriteTool,
     is_binary_file,
+    read_bytes_nofollow,
+    write_bytes_nofollow,
 )
 
 
@@ -67,13 +69,21 @@ class EditFileTool(RootedWriteTool):
         return await asyncio.to_thread(self._edit_file, target, tool_input)
 
     def _edit_file(self, target: Path, tool_input: EditFileInput) -> EditResult:
-        if is_binary_file(target):
+        if is_binary_file(target, root=self._root, tool_name=self.name):
             raise ToolInvocationError(
                 f"File '{tool_input.path}' appears to be binary; refusing to edit.",
                 tool_name=self.name,
             )
         try:
-            text = target.read_text(encoding="utf-8")
+            raw, _ = read_bytes_nofollow(
+                self._root,
+                target,
+                self.name,
+                candidate=tool_input.path,
+            )
+            text = raw.decode("utf-8")
+        except ToolInvocationError:
+            raise
         except (OSError, UnicodeDecodeError) as exc:
             raise ToolInvocationError(
                 f"Could not read '{tool_input.path}': {exc}",
@@ -97,7 +107,15 @@ class EditFileTool(RootedWriteTool):
         data = updated.encode("utf-8")
         self._check_size(data, tool_input.path)
         try:
-            target.write_bytes(data)
+            write_bytes_nofollow(
+                self._root,
+                target,
+                self.name,
+                candidate=tool_input.path,
+                data=data,
+            )
+        except ToolInvocationError:
+            raise
         except OSError as exc:
             raise ToolInvocationError(
                 f"Could not write '{tool_input.path}': {exc}",

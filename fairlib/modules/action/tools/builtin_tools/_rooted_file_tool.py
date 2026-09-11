@@ -9,6 +9,7 @@ caller-supplied path against that root and reject any path that escapes it,
 including by way of a symlink.
 """
 
+import os
 from pathlib import Path
 
 from fairlib.core.errors import (
@@ -72,15 +73,119 @@ def resolve_within_root(root: Path, candidate: str, tool_name: str) -> Path:
     return target
 
 
+def _recheck_opened_fd(root: Path, fd: int, tool_name: str, candidate: str) -> None:
+    """Confirm an opened fd still resolves under root (post-resolve TOCTOU)."""
+    try:
+        opened = Path(f"/proc/self/fd/{fd}").resolve()
+    except OSError:
+        # Non-Linux: O_NOFOLLOW already refused a final-component symlink.
+        return
+    if opened != root and not opened.is_relative_to(root):
+        raise ToolInvocationError(
+            f"Path '{candidate}' resolves outside the tool's permitted root.",
+            tool_name=tool_name,
+        )
+
+
+def open_nofollow_under_root(
+    root: Path,
+    target: Path,
+    tool_name: str,
+    *,
+    candidate: str,
+    flags: int,
+    mode: int = 0o666,
+) -> int:
+    """Open ``target`` without following a final-component symlink, then recheck.
+
+    Raises ToolInvocationError when the open fails or the opened inode escapes
+    the granted root (symlink swap after resolve_within_root).
+    """
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    open_flags = int(flags) | nofollow | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(str(target), open_flags, mode)
+    except OSError as exc:
+        raise ToolInvocationError(
+            f"Could not open '{candidate}' without following a symlink: {exc}",
+            tool_name=tool_name,
+            raw_output=str(exc),
+        ) from exc
+    try:
+        _recheck_opened_fd(root, fd, tool_name, candidate)
+    except Exception:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_bytes_nofollow(
+    root: Path, target: Path, tool_name: str, *, candidate: str, max_bytes: int = 0
+) -> tuple[bytes, int]:
+    """Read file bytes via O_NOFOLLOW open+recheck; return (data, size_bytes)."""
+    fd = open_nofollow_under_root(
+        root, target, tool_name, candidate=candidate, flags=os.O_RDONLY
+    )
+    try:
+        size_bytes = os.fstat(fd).st_size
+        if max_bytes and max_bytes > 0:
+            data = os.read(fd, max_bytes)
+        else:
+            chunks: list[bytes] = []
+            while True:
+                chunk = os.read(fd, 1024 * 1024)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            data = b"".join(chunks)
+        return data, size_bytes
+    finally:
+        os.close(fd)
+
+
+def write_bytes_nofollow(
+    root: Path, target: Path, tool_name: str, *, candidate: str, data: bytes
+) -> None:
+    """Replace file contents via O_NOFOLLOW open+recheck (edit path)."""
+    fd = open_nofollow_under_root(
+        root,
+        target,
+        tool_name,
+        candidate=candidate,
+        flags=os.O_WRONLY | os.O_TRUNC,
+    )
+    try:
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+    finally:
+        os.close(fd)
+
+
 def looks_binary(sample: bytes) -> bool:
     """Return whether a head sample of file bytes indicates a binary file."""
     return b"\x00" in sample
 
 
-def is_binary_file(path: Path) -> bool:
-    """Sniff the head of a file to decide whether it is binary."""
-    with path.open("rb") as handle:
-        return looks_binary(handle.read(_BINARY_SNIFF_BYTES))
+def is_binary_file(
+    path: Path, *, root: "Path | None" = None, tool_name: str = ""
+) -> bool:
+    """Sniff the head of a file to decide whether it is binary.
+
+    When ``root`` is supplied, open with O_NOFOLLOW and recheck under root.
+    """
+    if root is None:
+        with path.open("rb") as handle:
+            return looks_binary(handle.read(_BINARY_SNIFF_BYTES))
+    data, _ = read_bytes_nofollow(
+        root,
+        path,
+        tool_name or "file",
+        candidate=str(path),
+        max_bytes=_BINARY_SNIFF_BYTES,
+    )
+    return looks_binary(data)
 
 
 class _RootedTool(AbstractTool):
