@@ -173,3 +173,40 @@ def test_a_window_wider_than_64_bits_is_refused():
     with pytest.raises(ConfigurationError, match="at most 64 bits"):
         _record(max_context_window=2**64)
     assert _record(max_context_window=2**64 - 1).max_context_window == 2**64 - 1
+
+
+@pytest.mark.parametrize(
+    "window",
+    [10**20000, -(10**20000), 0, -1],
+    ids=["huge", "huge-negative", "zero", "negative"],
+)
+def test_an_oversized_or_non_positive_window_refusal_never_renders_the_value(window):
+    with pytest.raises(ConfigurationError, match="-bit") as info:
+        _record(max_context_window=window)
+    assert len(str(info.value)) < 200
+
+
+def test_the_generation_option_check_ignores_a_forged_non_str_entry():
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    class _Loud:
+        def __str__(self):
+            raise RuntimeError("str must not run")
+
+    forged = object.__new__(ModelCapabilities)
+    for name, value in dict(
+        streaming=True,
+        tool_calling=False,
+        vision=False,
+        max_context_window=None,
+        generation_options=frozenset({"max_tokens", _Loud()}),
+    ).items():
+        object.__setattr__(forged, name, value)
+
+    class _Model:
+        def get_model_capabilities(self):
+            return forged
+
+    assert AbstractChatModel._checked_call_options(_Model(), {"max_tokens": 5}) == {
+        "max_tokens": 5
+    }

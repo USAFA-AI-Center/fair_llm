@@ -99,11 +99,13 @@ class ModelCapabilities:
                 f"None, got {type_name(window)}"
             )
         # The magnitude is read through int's own bit_length, as optional_int
-        # does, so a window a later render could not format is refused here.
+        # does, so a window a later render could not format is refused here;
+        # the refusal names the size, never the value, for the same reason.
         if window is not None and (window <= 0 or int.bit_length(window) > 64):
             raise ConfigurationError(
                 "ModelCapabilities.max_context_window must be a positive int of "
-                f"at most 64 bits or None, got {bounded(str(window), 32)}"
+                f"at most 64 bits or None, got a {int.bit_length(window)}-bit "
+                f"{'negative' if window < 0 else 'non-negative'} int"
             )
         options = self.generation_options
         if type(options) is not frozenset:
@@ -357,7 +359,7 @@ class AbstractChatModel(abc.ABC):
         """
         options = canonical_option_names(kwargs, f"{type(self).__name__} call options")
         declared = self.get_model_capabilities().generation_options
-        carried = {exact_str(name) for name in declared}
+        carried = {exact_str(name) for name in declared if type(name) is str}
         refused = sorted(
             name
             for name in options
