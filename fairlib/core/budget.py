@@ -53,7 +53,7 @@ __all__ = [
 ]
 
 
-class BudgetScope(str, Enum):
+class BudgetScope(Enum):
     """Which ceiling BudgetExceededError / BudgetExceededEvent names."""
 
     SESSION = "session"
@@ -146,14 +146,14 @@ class CostBudget:
         self._reserved = 0.0
         # FIFO holds tagged with the UTC day that received the provisional.
         self._holds: Deque[Tuple[str, float]] = deque()
+        # Lock-timeout deltas kept in-process until the next successful flock.
+        self._pending_day_deltas: dict[str, float] = {}
         self._day_key = _utc_day_key()
         self._day_spent = self._load_day_spent(self._day_key)
         self._session_crossed = False
         self._day_crossed = False
         # Settle/release ledger I/O failure: keep paid replies, refuse next reserve.
         self._ledger_unusable = False
-        # Lock-timeout deltas kept in-process until the next successful flock.
-        self._pending_day_deltas: dict[str, float] = {}
         self._events = events
         self._attached = False
         self._subscription: Optional["SubscriptionHandle"] = None
@@ -215,11 +215,7 @@ class CostBudget:
         """Subscribe once so completed invocations settle actual usage."""
         if self._attached and self._events is events:
             return
-        if (
-            self._attached
-            and self._events is not None
-            and self._events is not events
-        ):
+        if self._attached and self._events is not None and self._events is not events:
             raise ConfigurationError(
                 "CostBudget is already attached to a different event bus; "
                 "build it with the agent's bus, or omit events and let "
@@ -299,9 +295,7 @@ class CostBudget:
         after a crash inflate day spend until the ledger is edited; upgrade:
         lease TTL on provisionals).
         """
-        estimate = self._require_finite_usd(
-            estimated_usd, what="reserve_before_call"
-        )
+        estimate = self._require_finite_usd(estimated_usd, what="reserve_before_call")
         event: Optional[BudgetExceededEvent] = None
         error: Optional[BudgetExceededError] = None
         with self._lock:
@@ -617,7 +611,7 @@ class CostBudget:
         event = None
         if emit:
             event = BudgetExceededEvent(
-                scope=scope.value,
+                scope=scope,
                 limit=ceiling,
                 observed=observed,
                 estimate=estimate,
@@ -627,7 +621,7 @@ class CostBudget:
                 f"{scope.value} budget exceeded: spent {observed:.6f} USD, "
                 f"estimate {estimate:.6f} USD, ceiling {ceiling:.6f} USD."
             ),
-            scope=scope.value,
+            scope=scope,
             limit=ceiling,
             observed=observed,
             estimate=estimate,
@@ -652,9 +646,14 @@ class CostBudget:
             return 0.0
         path = self._day_ledger_path
         if not path.is_file():
-            return 0.0
-        with self._ledger_file_lock():
-            return self._read_day_spent_unlocked(path, day_key)
+            return self._pending_day_deltas.get(day_key, 0.0)
+        try:
+            with self._ledger_file_lock():
+                data = self._read_ledger_object_unlocked(path)
+                self._flush_pending_into_unlocked(data, path)
+                return self._require_day_usd(data, day_key, path)
+        except DayLedgerBusyError:
+            return self._pending_day_deltas.get(day_key, 0.0)
 
     def _sync_day_spent_locked(self) -> float:
         """Refresh in-memory day spend from disk (caller holds self._lock)."""
@@ -798,9 +797,7 @@ class _DayLedgerFileLock:
         deadline = time.monotonic() + self._LOCK_TIMEOUT_S
         while True:
             try:
-                fcntl.flock(
-                    self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB
-                )
+                fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return self
             except BlockingIOError:
                 if time.monotonic() >= deadline:

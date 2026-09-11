@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.budget import BudgetScope, CostBudget, CostRates
 from fairlib.core.errors import BudgetExceededError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -18,6 +18,13 @@ from fairlib.core.message import Message, Usage
 class _StubLLM:
     def estimate_token_count(self, text: str) -> int:
         return len(text) // 4
+
+
+def test_budget_scope_is_plain_enum():
+    """BudgetScope follows the plain-Enum convention (not str, Enum)."""
+    assert not issubclass(BudgetScope, str)
+    assert isinstance(BudgetScope.SESSION, BudgetScope)
+    assert BudgetScope.SESSION.value == "session"
 
 
 def test_unlimited_ceilings_never_refuse():
@@ -48,10 +55,10 @@ def test_session_gate_refuses_before_call_and_emits_once():
     with pytest.raises(BudgetExceededError) as exc_info:
         budget.gate_before_model(llm, messages)
     err = exc_info.value
-    assert err.scope == "session"
+    assert err.scope == BudgetScope.SESSION
     assert err.limit == 1.0
     assert len(events) == 1
-    assert events[0].scope == "session"
+    assert events[0].scope == BudgetScope.SESSION
     # Second refusal does not re-emit.
     with pytest.raises(BudgetExceededError):
         budget.gate_before_model(llm, messages)
@@ -111,7 +118,7 @@ def test_day_ledger_persists(tmp_path: Path):
     assert second.day_spent_usd == pytest.approx(1.5)
     with pytest.raises(BudgetExceededError) as exc_info:
         second.gate_before_call(4.0)
-    assert exc_info.value.scope == "day"
+    assert exc_info.value.scope == BudgetScope.DAY
 
 
 def test_corrupt_day_ledger_fails_closed(tmp_path: Path):
@@ -125,7 +132,9 @@ def test_corrupt_day_ledger_fails_closed(tmp_path: Path):
         )
 
 
-def test_settle_ledger_failure_keeps_reply_and_fails_closed(tmp_path: Path, monkeypatch):
+def test_settle_ledger_failure_keeps_reply_and_fails_closed(
+    tmp_path: Path, monkeypatch
+):
     """Settle I/O failure must not discard paid output; corrupt file stays closed."""
     from fairlib.core.model_invocation import ModelInvocation
 
@@ -160,7 +169,9 @@ def test_settle_ledger_failure_keeps_reply_and_fails_closed(tmp_path: Path, monk
     # Readable file: fail-closed may clear on the next reserve (repair path).
     # Corrupt bytes must keep refusing until the file itself is repaired.
     ledger.write_text("{not-json", encoding="utf-8")
-    with pytest.raises(ConfigurationError, match="previously failed|corrupt|unreadable"):
+    with pytest.raises(
+        ConfigurationError, match="previously failed|corrupt|unreadable"
+    ):
         budget.reserve_before_call(0.01)
     ledger.write_text("{}", encoding="utf-8")
     budget.reserve_before_call(0.01)
@@ -194,7 +205,9 @@ def test_release_ledger_failure_does_not_mask_provider_error(
         ):
             raise RuntimeError("provider boom")
     ledger.write_text("{not-json", encoding="utf-8")
-    with pytest.raises(ConfigurationError, match="previously failed|corrupt|unreadable"):
+    with pytest.raises(
+        ConfigurationError, match="previously failed|corrupt|unreadable"
+    ):
         budget.reserve_before_call(0.01)
 
 

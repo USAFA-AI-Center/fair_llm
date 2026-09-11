@@ -3,6 +3,7 @@
 import pytest
 from pydantic import BaseModel
 
+from fairlib.core.budget import BudgetScope
 from fairlib.core.errors import BudgetExceededError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BudgetExceededEvent
@@ -53,7 +54,7 @@ async def test_external_ceiling_blocks_third_call():
     assert security.get_external_tool_count() == 2
     with pytest.raises(BudgetExceededError) as exc_info:
         await executor.aexecute("ping_external", {})
-    assert exc_info.value.scope == "external_tool"
+    assert exc_info.value.scope == BudgetScope.EXTERNAL_TOOL
     assert len(events) == 1
 
 

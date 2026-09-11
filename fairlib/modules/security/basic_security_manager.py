@@ -9,9 +9,8 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, List, Optional, Pattern, Sequence, Tuple
 
+from fairlib.core.budget import BudgetScope
 from fairlib.core.capability_bag import CapabilityBag
-from fairlib.core.events import BudgetExceededEvent
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.errors import (
     BudgetExceededError,
     CapabilityDeniedError,
@@ -19,6 +18,8 @@ from fairlib.core.errors import (
     EgressPolicyDeniedError,
     GrantKind,
 )
+from fairlib.core.events import BudgetExceededEvent
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
@@ -64,7 +65,6 @@ DEFAULT_PROMPT_INJECTION_PATTERNS: List[Pattern] = [
         re.IGNORECASE,
     ),
 ]
-
 
 
 @dataclass
@@ -135,7 +135,6 @@ class BasicSecurityManager(AbstractSecurityManager):
         ceiling = int(getattr(budget, "max_external_calls", 0) or 0) if budget else 0
         return cls(allowed_egress=allowed, external_call_ceiling=ceiling)
 
-
     def set_external_tool_ceiling(self, ceiling: int) -> None:
         """Set the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
         with self._external_run.lock:
@@ -200,7 +199,7 @@ class BasicSecurityManager(AbstractSecurityManager):
             if not self._external_run.crossed:
                 self._external_run.crossed = True
                 event = BudgetExceededEvent(
-                    scope="external_tool",
+                    scope=BudgetScope.EXTERNAL_TOOL,
                     limit=float(ceiling),
                     observed=float(self._external_run.count),
                     estimate=None,
@@ -211,7 +210,7 @@ class BasicSecurityManager(AbstractSecurityManager):
                     f"EXTERNAL tool-call budget exceeded{label}: "
                     f"{self._external_run.count} calls, ceiling {ceiling}."
                 ),
-                scope="external_tool",
+                scope=BudgetScope.EXTERNAL_TOOL,
                 limit=float(ceiling),
                 observed=float(self._external_run.count),
                 estimate=None,

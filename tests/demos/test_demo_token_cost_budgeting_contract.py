@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -25,9 +26,7 @@ def test_demo_cost_gate_allows_one_settlement_window():
             if isinstance(exc, ast.Call):
                 func = exc.func
                 name = (
-                    func.id
-                    if isinstance(func, ast.Name)
-                    else getattr(func, "attr", "")
+                    func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
                 )
                 if name == "SystemExit":
                     raises_system_exit = True
@@ -38,8 +37,10 @@ def test_demo_cost_gate_allows_one_settlement_window():
         "session ceiling 0.01 refuses the first real prompt; set it above one "
         "call estimate and below two so settlement is visible"
     )
-    assert "session_usd_ceiling=0.5" in source
-    # Events must be observed on the agent's bus (attach moves/refuses caller bus).
+    assert re.search(r"session_usd_ceiling\s*=\s*0\.5\b", source), (
+        "expected a 0.5 USD session ceiling (above one ~0.35 estimate, below two)"
+    )
+    # Events must be observed on the bus that actually receives them.
     assert "agent.events.subscribe(BudgetExceededEvent" in source
     assert "BudgetExceededEvent count=" in source
     assert "settled spend after first call=" in source

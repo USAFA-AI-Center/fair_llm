@@ -152,8 +152,8 @@ async def test_simple_agent_keeps_or_refuses_caller_budget_bus():
     SimpleAgent.attach must not silently move emissions onto a different bus
     while the caller still listens on the bus they passed to CostBudget.
     """
-    from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.errors import ConfigurationError
+    from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.events import BudgetExceededEvent
 
     caller_bus = AgentEventBus()
@@ -187,14 +187,11 @@ def test_factory_second_agent_reuses_or_skips_budget_on_shared_llm():
 
     llm = _GatingLLM()
     factory = AgentFactory(llm)
-    doc = parse_agent_document(
-        {"prompts": {}, "agent": {"tools": [], "max_steps": 2}}
-    )
+    doc = parse_agent_document({"prompts": {}, "agent": {"tools": [], "max_steps": 2}})
     agent1 = factory.from_document(doc)
     agent2 = factory.from_document(doc)
     assert agent1.llm is agent2.llm is llm
-    bound1 = getattr(llm, "_cost_budget", None)
-    # Second build must leave a coherent bind (None or the same object).
-    assert getattr(llm, "_cost_budget", None) is bound1
-    if agent1.budget is not None and agent2.budget is not None:
-        assert agent1.budget is agent2.budget
+    # Default limits.budget is all-zero: bind nothing rather than a fresh budget.
+    assert agent1.budget is None
+    assert agent2.budget is None
+    assert getattr(llm, "_cost_budget", None) is None

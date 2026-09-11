@@ -483,7 +483,7 @@ class BudgetLimits(BaseModel):
     """Completion tokens assumed in the pre-call cost estimate."""
 
     max_external_calls: int = Field(default=0, ge=0)
-    """Per-run EXTERNAL side-effect tool calls; 0 means unlimited."""
+    """Per-run EXTERNAL and EXTERNAL_READ tool calls; 0 means unlimited."""
 
     day_ledger_path: Optional[str] = Field(default=None)
     """Optional path to a JSON day-spend ledger shared across processes."""

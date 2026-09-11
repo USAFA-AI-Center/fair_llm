@@ -48,6 +48,7 @@ from fairlib.core.limits import (
 from fairlib.core.text_hygiene import collapse_untrusted_text
 
 if TYPE_CHECKING:
+    from fairlib.core.budget import BudgetScope
     from fairlib.core.message import Usage
 
 __all__ = [
@@ -72,6 +73,7 @@ __all__ = [
     "LifecycleHookError",
     "EventBusError",
     "ConfigurationError",
+    "DayLedgerBusyError",
     "DocumentProcessingError",
     "CitationVerificationError",
     "ToolLookupError",
@@ -567,12 +569,11 @@ class GrantKind(Enum):
     MODEL = "model"
 
 
-
 class BudgetExceededError(FairlibError):
     """Raised when a spend or EXTERNAL tool-call ceiling would be crossed.
 
     Attributes:
-        scope: Which ceiling failed (session, day, or external_tool).
+        scope: Which ceiling failed (BudgetScope member).
         limit: The configured ceiling.
         observed: Spend or call count already recorded.
         estimate: Estimated additional cost of the refused call, or
@@ -583,7 +584,7 @@ class BudgetExceededError(FairlibError):
         self,
         message: str,
         *,
-        scope: str,
+        scope: "BudgetScope",
         limit: float,
         observed: float,
         estimate: Optional[float] = None,

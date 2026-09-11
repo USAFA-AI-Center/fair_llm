@@ -72,9 +72,7 @@ async def demo_cost_gate() -> bool:
     )
     agent.events.subscribe(BudgetExceededEvent, seen.append)
     print(f"--- cost gate on {MODEL_NAME} ---")
-    print(
-        f"ceiling=0.5 USD; session_spent before run={budget.session_spent_usd:.6f}"
-    )
+    print(f"ceiling=0.5 USD; session_spent before run={budget.session_spent_usd:.6f}")
     first_ok = False
     try:
         answer = await agent.arun("Reply with exactly the word ok.")

@@ -8,12 +8,15 @@ type, lives here next to the validator-retry event.
 import copy
 from dataclasses import dataclass
 from enum import Enum
-from typing import Awaitable, Callable, Optional
+from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
 from fairlib.core.errors import FairlibError
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Message, Usage
 from fairlib.core.prompts.models import PromptContent
+
+if TYPE_CHECKING:
+    from fairlib.core.budget import BudgetScope
 
 __all__ = [
     "ActionVerificationEvent",
@@ -546,14 +549,14 @@ class BudgetExceededEvent(FairlibEvent):
     """Fired the first time a spend or EXTERNAL tool-call ceiling is crossed.
 
     Attributes:
-        scope: session, day, or external_tool.
+        scope: BudgetScope member naming the crossed ceiling.
         limit: The configured ceiling.
         observed: Spend or call count already recorded.
         estimate: Estimated additional cost of the refused call, or None for
             hard EXTERNAL call counts.
     """
 
-    scope: str
+    scope: "BudgetScope"
     limit: float
     observed: float
     estimate: Optional[float] = None

@@ -19,8 +19,8 @@ import difflib
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
-from fairlib.core.capabilities import AgentCapability
 from fairlib.core.budget import CostBudget
+from fairlib.core.capabilities import AgentCapability
 from fairlib.core.errors import (
     CapabilityDeniedError,
     ConfigurationError,
@@ -420,7 +420,9 @@ class SimpleAgent(BaseAgent):
         generation_options = checked_generation_options(generation_options)
         # For stateless worker agents, clear memory at the start of each task.
         security_manager = getattr(self.tool_executor, "security_manager", None)
-        begin = getattr(security_manager, "begin_run", None) if security_manager else None
+        begin = (
+            getattr(security_manager, "begin_run", None) if security_manager else None
+        )
         if callable(begin):
             begin()
         if self.stateless:

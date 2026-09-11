@@ -48,7 +48,6 @@ from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
@@ -62,6 +61,7 @@ from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanne
 from fairlib.modules.planning.parse_helpers import provider_from_llm
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 logger = get_logger(__name__)
 
