@@ -71,6 +71,7 @@ from fairlib.modules.action.executor import (
 )
 from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
 from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 # Wall-clock budget past which a call that never yields to the event loop is
 # a blocking body; shorter calls cannot be told apart from a cooperative one.
@@ -692,7 +693,7 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
         case.prepare()
         direct = exact_str(
             await case.bounded(
-                ToolExecutor(local, max_observation_chars=cap).aexecute(
+                ToolExecutor(local, BasicSecurityManager(), max_observation_chars=cap).aexecute(
                     case.tool.name, payload
                 )
             )
@@ -700,7 +701,7 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
         case.prepare()
         through_composite = exact_str(
             await case.bounded(
-                ToolExecutor(composite, max_observation_chars=cap).aexecute(
+                ToolExecutor(composite, BasicSecurityManager(), max_observation_chars=cap).aexecute(
                     case.tool.name, payload
                 )
             )
@@ -728,7 +729,7 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
             case.prepare()
             composite_full = exact_str(
                 await case.bounded(
-                    ToolExecutor(composite, max_observation_chars=0).aexecute(
+                    ToolExecutor(composite, BasicSecurityManager(), max_observation_chars=0).aexecute(
                         case.tool.name, payload
                     )
                 )

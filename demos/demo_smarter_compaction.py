@@ -27,6 +27,7 @@ from fairlib import (
     SummarizingMemory,
 )
 from fairlib.core.message import OBSERVATION_MARKER_KEY
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "dolphin3-qwen25-3b")
 
@@ -164,7 +165,7 @@ async def part2_live() -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(tool_registry),
+        tool_executor=ToolExecutor(tool_registry, BasicSecurityManager()),
         memory=memory,
         max_steps=4,
         events=bus,

@@ -51,6 +51,7 @@ from fairlib import (
     WorkingMemory,
 )
 from fairlib.utils.document_processor import DocumentProcessor
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
@@ -150,7 +151,7 @@ async def demo_chroma_rag_agent() -> None:
     tool_registry.register_tool(rag_tool)
 
     planner = ReActPlanner(llm, tool_registry)
-    executor = ToolExecutor(tool_registry)
+    executor = ToolExecutor(tool_registry, BasicSecurityManager())
     working_memory = WorkingMemory()
 
     rag_agent = SimpleAgent(llm, planner, executor, working_memory)

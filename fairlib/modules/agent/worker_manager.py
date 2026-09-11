@@ -79,17 +79,22 @@ def _propagate_security_manager(
             )
         else:
             existing = executor.security_manager
-            if existing is not None and existing is not security_manager:
+            if (
+                existing is not None
+                and existing is not security_manager
+                and existing.get_capability_bag() is not None
+            ):
                 raise ConfigurationError(
                     f"Refusing security_manager propagation for worker tool "
                     f"'{tool.name}': executor already has a different security "
-                    f"manager (fail-closed)."
+                    f"manager with a capability bag (fail-closed)."
                 )
             else:
                 # Clone egress/patterns but install an empty bag until
                 # WorkerAgentTool attenuates on acall. Pre-installing the
                 # manager bag would let a direct worker.arun() bypass spawn
                 # attenuation (fail-open). Empty bag is fail-closed.
+                # A provisional ToolExecutor SM (no bag) may be replaced.
                 executor.security_manager = security_manager.with_capability_bag(
                     CapabilityBag()
                 )
@@ -309,6 +314,10 @@ def build_worker_manager(
         # Derive a manager-local copy; never mutate the caller's shared manager.
         if security_manager.get_capability_bag() is None:
             security_manager = security_manager.with_capability_bag(capability_bag)
+    elif security_manager is None:
+        from fairlib.core.config import settings
+
+        security_manager = BasicSecurityManager.from_settings(settings)
 
     # Communicator is opt-in: only wire when the caller passes one.
     if communicator is not None:

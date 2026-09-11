@@ -33,6 +33,7 @@ import tempfile
 from pathlib import Path
 
 from pydantic import BaseModel, Field
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from fairlib import (
     AbstractTool,
@@ -158,7 +159,7 @@ async def ask_the_agent() -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry),
+        tool_executor=ToolExecutor(registry, BasicSecurityManager()),
         memory=WorkingMemory(),
         max_steps=6,
     )

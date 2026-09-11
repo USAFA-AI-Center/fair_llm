@@ -47,7 +47,7 @@ def test_load_balancer_adapter_conforms():
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
         adapter = LoadBalancerAdapter(
-            manager_ip="10.0.0.1",
+            manager_ip="8.8.8.8",
             model="conformance-model",
             port=8123,
             preload_model=False,

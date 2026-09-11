@@ -34,6 +34,23 @@ except ImportError:
     sse_client = None
 
 
+def _probe_tcp_peer(host: str, port: int, *, timeout: float = 5.0) -> Optional[str]:
+    """Connect briefly and return the peer IP (connect-time rebinding guard).
+
+    Separated so tests can mock a rebound metadata peer without live DNS.
+    """
+    import socket
+
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout) as sock:
+            peer = sock.getpeername()
+    except OSError:
+        return None
+    if not peer:
+        return None
+    return str(peer[0])
+
+
 class MCPClient:
     """
     A client for a single MCP server. The connection lives in a background
@@ -173,6 +190,7 @@ class MCPClient:
             from urllib.parse import urlparse
 
             from fairlib.core.config import settings
+            from fairlib.core.errors import EgressPolicyDeniedError
             from fairlib.core.security_context import current_security_manager
             from fairlib.modules.security.basic_security_manager import (
                 BasicSecurityManager,
@@ -180,13 +198,17 @@ class MCPClient:
 
             parsed = urlparse(self.config.url)
             host = parsed.hostname
-            if not host:
-                self._connection_error = ValueError(
-                    "SSE transport URL must include a hostname"
+            scheme = (parsed.scheme or "").lower()
+            if scheme not in {"http", "https"} or not host:
+                self._connection_error = EgressPolicyDeniedError(
+                    f"SSE transport refuses non-http(s) or hostless URL "
+                    f"({self.config.url!r}).",
+                    host=host or "",
+                    port=parsed.port or 0,
                 )
                 self._ready_event.set()
                 return
-            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            port = parsed.port or (443 if scheme == "https" else 80)
             # Prefer ambient (agent) SM; otherwise honor AppSettings allowlist.
             # Never fall back to bare BasicSecurityManager() (permit-unlisted).
             security = current_security_manager()
@@ -205,8 +227,6 @@ class MCPClient:
                 except (IndexError, TypeError):
                     continue
             if not peer_ips:
-                from fairlib.core.errors import EgressPolicyDeniedError
-
                 raise EgressPolicyDeniedError(
                     f"Network egress to {host}:{port} could not be verified "
                     "(DNS did not resolve before SSE connect).",
@@ -223,6 +243,25 @@ class MCPClient:
                     AbstractSecurityManager.validate_connected_peer(
                         security, peer_ip, port
                     )
+
+            # Connect-time probe: recheck the live peer before handing the URL
+            # to sse_client (parity with ContentFetcher getpeername).
+            live_peer = _probe_tcp_peer(host, port)
+            if live_peer is None:
+                raise EgressPolicyDeniedError(
+                    f"Network egress to {host}:{port} could not be verified "
+                    "(no peer address before SSE connect).",
+                    host=host,
+                    port=port,
+                )
+            if callable(validate_peer):
+                validate_peer(live_peer, port)
+            else:
+                from fairlib.core.interfaces.security import AbstractSecurityManager
+
+                AbstractSecurityManager.validate_connected_peer(
+                    security, live_peer, port
+                )
 
             async with sse_client(self.config.url) as (read_stream, write_stream):
                 async with ClientSession(read_stream, write_stream) as session:

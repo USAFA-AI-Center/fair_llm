@@ -21,6 +21,7 @@ import asyncio
 import os
 import tempfile
 from pathlib import Path
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from fairlib import (
     HuggingFaceAdapter,
@@ -51,7 +52,7 @@ async def main() -> None:
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     registry.register_tool(WeatherTool())
-    executor = ToolExecutor(registry)
+    executor = ToolExecutor(registry, BasicSecurityManager())
     planner = SimpleReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a helpful assistant with a calculator and a weather tool. "

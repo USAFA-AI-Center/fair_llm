@@ -1366,7 +1366,10 @@ async def test_connect_failure_log_line_is_newline_safe(caplog, safe_logs_on):
         config = MCPServerConfig(name="evil", transport="stdio", command="x")
         with caplog.at_level(logging.WARNING, logger="fairlib.modules.mcp"):
             await create_mcp_enhanced_registry(
-                ToolRegistry(), mcp_configs=[config], auto_load_from_settings=False
+                ToolRegistry(),
+                mcp_configs=[config],
+                auto_load_from_settings=False,
+                allow_ungated_mcp_tools=True,
             )
 
     warnings = [r for r in caplog.records if "Failed to connect" in r.getMessage()]

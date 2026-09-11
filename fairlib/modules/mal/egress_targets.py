@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
+from fairlib.core.errors import ConfigurationError, EgressPolicyDeniedError
 from fairlib.core.interfaces.llm import AbstractChatModel
 
 
@@ -24,6 +25,36 @@ def _host_port_from_url(
     else:
         port = 80
     return (host.lower(), port)
+
+
+def assert_adapter_egress_allowed(
+    host: str,
+    port: int,
+    *,
+    allow_loopback: bool = False,
+    what: str = "adapter endpoint",
+) -> None:
+    """Refuse denylisted MAL endpoints (metadata / private / multicast).
+
+    Uses the same BasicSecurityManager denylist as tool egress so the LLM
+    plane cannot reach cloud metadata via manager_ip / Ollama host. When
+    allow_loopback is True (Ollama), an explicit allowlist entry for the
+    loopback host is required for the grant to stick through peer checks.
+    """
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    allowed = [(host, int(port))] if allow_loopback else None
+    manager = BasicSecurityManager(
+        allowed_egress=allowed,
+        allow_loopback_egress=allow_loopback,
+    )
+    try:
+        manager.validate_network_egress(host, int(port))
+    except EgressPolicyDeniedError as exc:
+        raise ConfigurationError(
+            f"{what} {host}:{port} is blocked by the default egress denylist "
+            "(loopback/private/link-local/multicast/metadata)."
+        ) from exc
 
 
 def declared_egress_for_llm(

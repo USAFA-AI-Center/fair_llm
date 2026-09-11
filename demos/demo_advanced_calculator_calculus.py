@@ -28,6 +28,7 @@ from fairlib import (
 # is a tool we built to extend beyond our basic built-in tools.
 from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
 from fairlib.utils.math_expression_parser import parse_math_expression
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 async def main():
@@ -56,7 +57,7 @@ async def main():
     )
 
     # === (c) Hands: Tool Executor ===
-    executor = ToolExecutor(tool_registry)
+    executor = ToolExecutor(tool_registry, BasicSecurityManager())
 
     # === (d) Memory: Conversation Context ===
     memory = WorkingMemory()

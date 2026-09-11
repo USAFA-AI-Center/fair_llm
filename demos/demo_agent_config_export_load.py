@@ -39,6 +39,7 @@ import logging
 import shutil
 import tempfile
 from pathlib import Path
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from fairlib import (
     AgentFactory,
@@ -142,7 +143,7 @@ def build_calculator_agent(llm, prompt_builder: PromptBuilder) -> SimpleAgent:
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(tool_registry),
+        tool_executor=ToolExecutor(tool_registry, BasicSecurityManager()),
         memory=WorkingMemory(),
         max_steps=5,
     )
@@ -311,7 +312,7 @@ async def demonstrate_agent_factory_injectable(llm):
     registry = ToolRegistry()
     registry.register_tool(DemoEchoTool())
     planner = ReActPlanner(llm, registry, prompt_builder=build_calculator_prompts())
-    agent = SimpleAgent(llm, planner, ToolExecutor(registry), WorkingMemory())
+    agent = SimpleAgent(llm, planner, ToolExecutor(registry, BasicSecurityManager()), WorkingMemory())
     factory = AgentFactory(
         llm,
         tool_classes={"DemoEchoTool": DemoEchoTool},
@@ -348,7 +349,7 @@ async def demonstrate_multi_agent_round_trip(llm):
     weather = SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, weather_registry),
-        tool_executor=ToolExecutor(weather_registry),
+        tool_executor=ToolExecutor(weather_registry, BasicSecurityManager()),
         memory=WorkingMemory(),
         max_steps=3,
         stateless=True,
@@ -447,7 +448,7 @@ async def demonstrate_live_registry_swap(agent: SimpleAgent):
     registry_v2.register_tool(WeatherTool())
 
     agent.planner.tool_registry = registry_v2
-    agent.tool_executor = ToolExecutor(registry_v2)
+    agent.tool_executor = ToolExecutor(registry_v2, BasicSecurityManager())
     print("Swapped in a calculator+weather registry via planner.tool_registry = ...")
 
     catalog_after = agent.planner.render_system_prompt()

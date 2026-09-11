@@ -8,6 +8,7 @@ from typing import Dict, List, Optional
 
 from fairlib.core.errors import ConfigurationError, ToolNotFoundError
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 class CompositeToolRegistry(AbstractToolRegistry):
@@ -18,7 +19,7 @@ class CompositeToolRegistry(AbstractToolRegistry):
 
     Usage:
         composite = CompositeToolRegistry([local_registry, mcp_registry])
-        executor = ToolExecutor(composite)
+        executor = ToolExecutor(composite, BasicSecurityManager())
     """
 
     def __init__(self, registries: Optional[List[AbstractToolRegistry]] = None):

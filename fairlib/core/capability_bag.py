@@ -147,12 +147,14 @@ class CapabilityBag:
     def allows_tool(
         self, tool_name: str, required_capability: Optional[str] = None
     ) -> bool:
-        """True when the tool name or its required_capability tag is granted."""
-        if tool_name in self.tools:
-            return True
-        if required_capability and required_capability in self.tools:
-            return True
-        return False
+        """True when the tool name is explicitly granted.
+
+        ``required_capability`` is accepted for call-site compatibility but is
+        not a wildcard grant: a bag that only lists a tag must not authorize
+        arbitrary tool names that present that tag.
+        """
+        del required_capability  # tags are not wildcard grants
+        return tool_name in self.tools
 
     def allows_path(self, path: str) -> bool:
         """True when the normalized path is under a granted prefix."""

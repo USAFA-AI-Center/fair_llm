@@ -257,14 +257,21 @@ class ShellTool(_RootedTool):
                 raw_output=command,
             )
 
-    def _require_paths_within_root(self, argv: Sequence[str], command: str) -> None:
-        """Confine path operands and ``--opt=value`` paths under the granted root.
+    def _require_paths_within_root(
+        self, argv: Sequence[str], command: str
+    ) -> list[str]:
+        """Confine path operands under the granted root; return abs-path argv.
 
         Path-list options (``--files0-from`` / ``--files-from``) are refused:
         validating the list file alone cannot stop absolute paths inside it.
+        Absolute in-root paths are a first step; ``_run`` then pins file
+        operands with ``O_NOFOLLOW`` so a post-check symlink swap cannot
+        disclose outside bytes.
         """
+        confined: list[str] = [argv[0]]
         for arg in argv[1:]:
             if not arg:
+                confined.append(arg)
                 continue
             opt = _long_option_name(arg)
             if opt in _PATH_LIST_OPTION_NAMES:
@@ -277,13 +284,95 @@ class ShellTool(_RootedTool):
                     raw_output=command,
                 )
             if arg.startswith("-") and "=" in arg:
-                value = arg.split("=", 1)[1]
+                option, value = arg.split("=", 1)
                 if value:
-                    resolve_within_root(self._root, value, self.name)
+                    resolved = resolve_within_root(self._root, value, self.name)
+                    if resolved.exists():
+                        confined.append(f"{option}={resolved}")
+                    else:
+                        confined.append(arg)
+                else:
+                    confined.append(arg)
                 continue
             if arg.startswith("-"):
+                confined.append(arg)
                 continue
-            resolve_within_root(self._root, arg, self.name)
+            resolved = resolve_within_root(self._root, arg, self.name)
+            # Only rewrite existing filesystem operands; keep plain tokens
+            # (echo args, sleep duration) as the caller wrote them.
+            if resolved.exists():
+                confined.append(str(resolved))
+            else:
+                confined.append(arg)
+        return confined
+
+    def _pin_nofollow_argv(
+        self, confined: Sequence[str], command: str
+    ) -> tuple[list[str], list[int]]:
+        """Replace existing file path operands with /dev/fd/N opened O_NOFOLLOW."""
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        if nofollow == 0:
+            # Platform without O_NOFOLLOW: abs paths only (best effort).
+            return list(confined), []
+        pinned: list[str] = [confined[0]]
+        held: list[int] = []
+        try:
+            for arg in confined[1:]:
+                if not arg or (arg.startswith("-") and "=" not in arg):
+                    pinned.append(arg)
+                    continue
+                if arg.startswith("-") and "=" in arg:
+                    option, value = arg.split("=", 1)
+                    if not value:
+                        pinned.append(arg)
+                        continue
+                    path = Path(value)
+                    if not path.is_absolute() or not path.is_file():
+                        pinned.append(arg)
+                        continue
+                    fd = self._open_nofollow(path, command, nofollow)
+                    held.append(fd)
+                    pinned.append(f"{option}=/dev/fd/{fd}")
+                    continue
+                path = Path(arg)
+                if not path.is_absolute() or not path.is_file():
+                    pinned.append(arg)
+                    continue
+                fd = self._open_nofollow(path, command, nofollow)
+                held.append(fd)
+                pinned.append(f"/dev/fd/{fd}")
+            return pinned, held
+        except Exception:
+            for fd in held:
+                os.close(fd)
+            raise
+
+    def _open_nofollow(self, path: Path, command: str, nofollow: int) -> int:
+        """Open path without following a final-component symlink."""
+        try:
+            fd = os.open(str(path), os.O_RDONLY | nofollow)
+        except OSError as exc:
+            raise ToolInvocationError(
+                f"Path '{path}' could not be opened without following a symlink: {exc}",
+                tool_name=self.name,
+                raw_output=command,
+            ) from exc
+        try:
+            # Confirm the opened inode still resolves under the granted root.
+            opened = Path(f"/proc/self/fd/{fd}").resolve()
+            if opened != self._root and not opened.is_relative_to(self._root):
+                os.close(fd)
+                raise ToolInvocationError(
+                    f"Path '{path}' resolves outside the tool's permitted root.",
+                    tool_name=self.name,
+                    raw_output=command,
+                )
+        except ToolInvocationError:
+            raise
+        except OSError:
+            # Non-Linux: trust O_NOFOLLOW + prior resolve.
+            pass
+        return fd
 
     def _resolve_timeout(self, requested: "int | None") -> int:
         timeout = requested
@@ -308,19 +397,23 @@ class ShellTool(_RootedTool):
     def _run(
         self, argv: Sequence[str], timeout: int, command: str
     ) -> "subprocess.CompletedProcess[str]":
-        """Re-check path operands, then run the screened argv in the root."""
-        # Re-resolve immediately before exec so a symlink swap between the
-        # pre-check and subprocess.run cannot escape the granted root.
-        self._require_paths_within_root(argv, command)
-        return subprocess.run(
-            list(argv),
-            shell=False,
-            cwd=str(self._root),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=_scrubbed_child_env(),
-        )
+        """Re-check paths, pin files with O_NOFOLLOW, then run in the root."""
+        confined = self._require_paths_within_root(argv, command)
+        pinned, held = self._pin_nofollow_argv(confined, command)
+        try:
+            return subprocess.run(
+                pinned,
+                shell=False,
+                cwd=str(self._root),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=_scrubbed_child_env(),
+                pass_fds=tuple(held),
+            )
+        finally:
+            for fd in held:
+                os.close(fd)
 
     async def acall(self, tool_input: ShellInput) -> ToolOutput:
         command = tool_input.command

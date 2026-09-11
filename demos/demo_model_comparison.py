@@ -17,6 +17,7 @@ from fairlib import (
     WorkingMemory,
 )
 from fairlib.core.errors import FairlibError
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
 )  # Keep interface for type hinting
@@ -30,7 +31,7 @@ def create_comparison_agent(
     """Creates a basic agent with no tools for text generation comparison."""
     # An agent with no tools will rely entirely on its LLM for responses.
     tool_registry = ToolRegistry()
-    executor = ToolExecutor(tool_registry)
+    executor = ToolExecutor(tool_registry, BasicSecurityManager())
     memory = WorkingMemory()
     # Even with no tools, the ReActPlanner effectively prompts the LLM to give a direct answer.
     planner = ReActPlanner(llm, tool_registry)

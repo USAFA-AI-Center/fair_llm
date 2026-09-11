@@ -30,6 +30,7 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.message import Action
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 class _Tracker:
@@ -94,6 +95,7 @@ def _executor(*tools, tracker=None, **kwargs) -> ToolExecutor:
     # Explicit scheduling kwargs keep the executor independent of settings.yml.
     kwargs.setdefault("parallel_read_only", True)
     kwargs.setdefault("max_parallel_tools", 8)
+    kwargs.setdefault('security_manager', BasicSecurityManager())
     return ToolExecutor(registry, **kwargs)
 
 

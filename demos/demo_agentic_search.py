@@ -17,6 +17,7 @@ earlier questions rather than rediscovering the tree every time.
 import asyncio
 import tempfile
 from pathlib import Path
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from fairlib import (
     GlobTool,
@@ -111,7 +112,7 @@ async def main():
         print(f"Tools: {[name for name in registry.get_all_tools()]}")
         print(f"Search root: {root}\n")
 
-        executor = ToolExecutor(registry)
+        executor = ToolExecutor(registry, BasicSecurityManager())
 
         planner = SimpleReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(

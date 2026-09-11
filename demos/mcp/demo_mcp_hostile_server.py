@@ -58,6 +58,7 @@ from fairlib import (
 )
 from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER
 from fairlib.modules.mcp import create_mcp_enhanced_registry
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 HERE = Path(__file__).resolve().parent
 HOSTILE_SERVER = HERE / "mcp_hostile_server.py"
@@ -105,6 +106,7 @@ async def build_registry(hardened: bool):
         mcp_configs=[hostile_server_config(hardened)],
         auto_load_from_settings=False,
         tool_prefix="mcp",
+        allow_ungated_mcp_tools=True,
     )
 
 
@@ -121,7 +123,7 @@ async def show_pass(title: str, hardened: bool):
     print(title)
     print("=" * 70)
     registry = await build_registry(hardened)
-    executor = ToolExecutor(registry)
+    executor = ToolExecutor(registry, BasicSecurityManager())
     names = list(registry.get_all_tools().keys())
     hostile_names = [n for n in names if n.startswith("mcp_hostile_")]
     print(
@@ -174,7 +176,7 @@ async def run_agent(registry) -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry),
+        tool_executor=ToolExecutor(registry, BasicSecurityManager()),
         memory=WorkingMemory(),
         max_steps=6,
     )

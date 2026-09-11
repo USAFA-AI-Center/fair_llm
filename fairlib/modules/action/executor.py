@@ -88,9 +88,10 @@ class ToolExecutor(AbstractToolExecutor):
             tool_registry: An object that holds all the tools available to the
                            agent. This is how the executor finds the correct
                            tool to run.
-            security_manager: An optional security component that can validate
-                              inputs before they are passed to a tool, providing
-                              a layer of protection.
+            security_manager: An explicit security component that validates
+                              inputs, capabilities, and egress before tools
+                              run. Required (fail-closed); omission raises
+                              ConfigurationError.
             events: An optional event bus. When present, batch dispatch emits a
                     ToolBatchScheduledEvent and a ToolCallPreEvent/ToolCallPostEvent
                     pair per call, so scheduling and per-call outcomes are
@@ -105,6 +106,13 @@ class ToolExecutor(AbstractToolExecutor):
                     agent. Defaults to limits.observation.max_result_chars;
                     0 means unlimited.
         """
+        if security_manager is None:
+            # Fail closed: omission used to skip capability and egress gates.
+            raise ConfigurationError(
+                "ToolExecutor requires an explicit security_manager; "
+                "omission is fail-closed. Pass BasicSecurityManager(...) "
+                "or another AbstractSecurityManager."
+            )
         self._tool_registry = tool_registry
         self.security_manager = security_manager
         self._events = events

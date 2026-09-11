@@ -11,6 +11,7 @@ from fairlib.core.config_schemas import MCPServerConfig
 from fairlib.core.errors import ConfigurationError, MCPError
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from fairlib.core.log import get_logger
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from .mcp_client import MCPClient
 from .mcp_tool_adapter import MCPToolAdapter
@@ -26,7 +27,7 @@ class MCPToolRegistry(AbstractToolRegistry):
     Usage:
         registry = MCPToolRegistry()
         await registry.add_server(config)
-        executor = ToolExecutor(registry)
+        executor = ToolExecutor(registry, BasicSecurityManager())
     """
 
     def __init__(self, tool_prefix: str = "mcp"):
@@ -252,6 +253,12 @@ class MCPToolRegistry(AbstractToolRegistry):
             )
         logger.info(f"Registering tool: {tool.name}")
         self._tools[tool.name] = tool
+
+    def discard_tool(self, name: str) -> None:
+        """Remove a discovered tool from the catalog (capability-bag gate)."""
+        self._tools.pop(name, None)
+        for owned in self._server_tools.values():
+            owned.discard(name)
 
     def get_all_tools(self) -> Dict[str, AbstractTool]:
         """Get all registered tools."""

@@ -43,6 +43,7 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 def _real_read_tool(tool_name):
@@ -63,7 +64,7 @@ def _real_executor(*tool_names):
     registry = ToolRegistry()
     for name in tool_names:
         registry.register_tool(_real_read_tool(name))
-    return ToolExecutor(registry)
+    return ToolExecutor(registry, BasicSecurityManager())
 
 
 def _result(name, ok=True):
@@ -302,7 +303,7 @@ def test_sharing_one_executor_across_agents_requires_a_shared_bus(
     # A second agent reusing that same executor instance with a DIFFERENT
     # bus is a real conflict and fails; sharing the SAME bus is fine.
     registry = ToolRegistry()
-    shared_executor = ToolExecutor(registry)
+    shared_executor = ToolExecutor(registry, BasicSecurityManager())
 
     shared_bus = AgentEventBus()
     comps_a = dict(mock_components)

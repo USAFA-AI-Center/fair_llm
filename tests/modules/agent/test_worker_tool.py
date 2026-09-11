@@ -268,7 +268,7 @@ def test_non_str_return_surfaces_as_failed_result_through_executor():
 
     registry = ToolRegistry()
     registry.register_tool(_tool(_NoneWorker(), name="broken"))
-    executor = ToolExecutor(registry)
+    executor = ToolExecutor(registry, BasicSecurityManager())
 
     results = asyncio.run(executor.aexecute_batch([Action("broken", "task")]))
 
@@ -297,7 +297,7 @@ def test_empty_worker_answer_surfaces_as_failed_result_through_executor():
 
     registry = ToolRegistry()
     registry.register_tool(_tool(_EmptyWorker(), name="editor"))
-    executor = ToolExecutor(registry)
+    executor = ToolExecutor(registry, BasicSecurityManager())
 
     results = asyncio.run(executor.aexecute_batch([Action("editor", "task")]))
 
@@ -312,7 +312,7 @@ def test_bare_string_input_normalizes_through_real_executor():
     worker = _EchoWorker()
     registry = ToolRegistry()
     registry.register_tool(_tool(worker))
-    executor = ToolExecutor(registry)
+    executor = ToolExecutor(registry, BasicSecurityManager())
 
     results = asyncio.run(executor.aexecute_batch([Action("echo_worker", "hi")]))
 
@@ -326,7 +326,7 @@ def test_raising_worker_becomes_failed_result_not_a_raise():
     registry = ToolRegistry()
     registry.register_tool(_tool(_FailingWorker(), name="fragile"))
     registry.register_tool(_tool(_EchoWorker(), name="sibling"))
-    executor = ToolExecutor(registry)
+    executor = ToolExecutor(registry, BasicSecurityManager())
 
     results = asyncio.run(
         executor.aexecute_batch(
@@ -542,7 +542,7 @@ def test_attenuation_does_not_mutate_shared_parent_security_manager():
         def __init__(self):
             registry = ToolRegistry()
             registry.register_tool(_OkTool())
-            self.tool_executor = ToolExecutor(registry, None)
+            self.tool_executor = ToolExecutor(registry, BasicSecurityManager())
             self.seen_bag = None
 
         async def arun(self, user_input):

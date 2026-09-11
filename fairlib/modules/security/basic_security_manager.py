@@ -58,12 +58,13 @@ def _canonicalize_ip(ip: _IPAddress) -> _IPAddress:
 
 
 def _ip_is_blocked_default(ip: _IPAddress) -> bool:
-    """True for loopback, link-local, private, CGNAT, unspecified, and metadata."""
+    """True for loopback, link-local, private, multicast, CGNAT, unspecified, metadata."""
     ip = _canonicalize_ip(ip)
     if (
         ip.is_loopback
         or ip.is_link_local
         or ip.is_private
+        or ip.is_multicast
         or ip.is_unspecified
         or ip.is_reserved
         or ip == _AZURE_IMDS_IP

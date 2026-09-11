@@ -31,7 +31,7 @@ __all__ = ["FileWorkQueue"]
 
 _JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _DEFAULT_CLAIM_LEASE_SECONDS = 300.0
-# Finite default so crashed workers cannot reclaim forever (0 = unlimited).
+# Finite default so crashed workers cannot reclaim forever.
 _DEFAULT_MAX_ATTEMPTS = 3
 
 
@@ -63,8 +63,10 @@ class FileWorkQueue(AbstractWorkQueue):
             path.mkdir(parents=True, exist_ok=True)
         if claim_lease_seconds <= 0:
             raise ConfigurationError("claim_lease_seconds must be > 0.")
-        if max_attempts < 0:
-            raise ConfigurationError("max_attempts must be >= 0 (0 = unlimited).")
+        if max_attempts < 1:
+            raise ConfigurationError(
+                "max_attempts must be >= 1 (unbounded reclaim is not allowed)."
+            )
         self._claim_lease_seconds = float(claim_lease_seconds)
         self._max_attempts = int(max_attempts)
         self._lock = threading.Lock()
@@ -123,8 +125,13 @@ class FileWorkQueue(AbstractWorkQueue):
                     continue
                 try:
                     try:
+                        lease_token = uuid.uuid4().hex
                         payload = json.dumps(
-                            {"worker_id": worker, "claimed_at": time.time()},
+                            {
+                                "worker_id": worker,
+                                "claimed_at": time.time(),
+                                "lease_token": lease_token,
+                            },
                             sort_keys=True,
                         )
                         os.write(fd, payload.encode("utf-8"))
@@ -138,6 +145,7 @@ class FileWorkQueue(AbstractWorkQueue):
                         worker_id=worker,
                         last_error=record.last_error,
                         lineage=record.lineage + (worker,),
+                        lease_token=lease_token,
                     )
                     claimed_path = self._claimed / f"{record.job_id}.json"
                     self._write(claimed_path, claimed)
@@ -149,7 +157,44 @@ class FileWorkQueue(AbstractWorkQueue):
                     raise
             return None
 
-    def renew(self, job_id: str, *, worker_id: str) -> None:
+    def confirm_claim(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
+        """Raise when this worker no longer holds the live claim generation.
+
+        Call before side effects so a reclaimed prior generation cannot keep
+        running authorized work after a second worker claims the job.
+        """
+        jid = _safe_job_id(job_id)
+        worker = exact_str(worker_id)
+        token = exact_str(lease_token)
+        if not worker:
+            raise ConfigurationError("worker_id must be a non-empty string.")
+        if not token:
+            raise ConfigurationError("lease_token must be a non-empty string.")
+        with self._lock:
+            claim_marker = self._claimed / f"{jid}.claim"
+            claimed_path = self._claimed / f"{jid}.json"
+            if not claim_marker.is_file() or not claimed_path.is_file():
+                raise ConfigurationError(
+                    f"job_id '{jid}' is not claimed; confirm_claim requires an "
+                    "active claim generation."
+                )
+            owner = self._claim_worker_id(claim_marker)
+            marker_token = self._claim_lease_token(claim_marker)
+            record = self._read(claimed_path)
+            if (owner or record.worker_id) != worker:
+                raise ConfigurationError(
+                    f"job_id '{jid}' is claimed by {owner or record.worker_id!r}; "
+                    f"confirm_claim requires the claiming worker_id."
+                )
+            live = marker_token or record.lease_token
+            if live != token:
+                raise ConfigurationError(
+                    f"job_id '{jid}' lease_token is stale; claim was reclaimed."
+                )
+
+    def renew(
+        self, job_id: str, *, worker_id: str, lease_token: Optional[str] = None
+    ) -> None:
         """Refresh the claim lease so a live worker is not reclaimed mid-work."""
         jid = _safe_job_id(job_id)
         worker = exact_str(worker_id)
@@ -169,9 +214,26 @@ class FileWorkQueue(AbstractWorkQueue):
                     f"job_id '{jid}' is claimed by {owner or record.worker_id!r}; "
                     f"renew() requires the claiming worker_id."
                 )
+            marker_token = self._claim_lease_token(claim_marker)
+            live = marker_token or record.lease_token
+            if (
+                lease_token is not None
+                and live is not None
+                and exact_str(lease_token) != live
+            ):
+                raise ConfigurationError(
+                    f"job_id '{jid}' lease_token is stale; renew() refused."
+                )
+            token = live or (
+                exact_str(lease_token) if lease_token else uuid.uuid4().hex
+            )
             claim_marker.write_text(
                 json.dumps(
-                    {"worker_id": worker, "claimed_at": time.time()},
+                    {
+                        "worker_id": worker,
+                        "claimed_at": time.time(),
+                        "lease_token": token,
+                    },
                     sort_keys=True,
                 ),
                 encoding="utf-8",
@@ -191,6 +253,7 @@ class FileWorkQueue(AbstractWorkQueue):
         succeeded: bool,
         error: Optional[str] = None,
         worker_id: str,
+        lease_token: Optional[str] = None,
     ) -> JobRecord:
         """Mark a claimed job finished; only the claiming worker may complete."""
         jid = _safe_job_id(job_id)
@@ -205,12 +268,22 @@ class FileWorkQueue(AbstractWorkQueue):
                     f"job_id '{jid}' is not claimed; complete() requires an active claim."
                 )
             claim_owner = self._claim_worker_id(claim_marker)
+            marker_token = self._claim_lease_token(claim_marker)
             record = self._read(claimed_path)
             owner = claim_owner or record.worker_id
             if owner != worker:
                 raise ConfigurationError(
                     f"job_id '{jid}' is claimed by {owner!r}; "
                     f"complete() requires the claiming worker_id."
+                )
+            live = marker_token or record.lease_token
+            if (
+                lease_token is not None
+                and live is not None
+                and exact_str(lease_token) != live
+            ):
+                raise ConfigurationError(
+                    f"job_id '{jid}' lease_token is stale; complete() refused."
                 )
             if record.job_id != jid:
                 raise ConfigurationError(
@@ -224,6 +297,7 @@ class FileWorkQueue(AbstractWorkQueue):
                 worker_id=record.worker_id,
                 last_error=error,
                 lineage=record.lineage,
+                lease_token=None,
             )
             done_path = self._done / f"{jid}.json"
             self._write(done_path, finished)
@@ -235,21 +309,37 @@ class FileWorkQueue(AbstractWorkQueue):
 
     def _claim_worker_id(self, claim_marker: Path) -> Optional[str]:
         """Read the claiming worker_id from a claim marker, if present."""
+        data = self._claim_marker_data(claim_marker)
+        if data is None:
+            return None
+        if exact_isinstance(data, dict):
+            owner = data.get("worker_id")
+            if owner is not None:
+                return exact_str(owner)
+            return None
+        text = exact_str(data).strip()
+        return text or None
+
+    def _claim_lease_token(self, claim_marker: Path) -> Optional[str]:
+        """Read the lease_token from a claim marker, if present."""
+        data = self._claim_marker_data(claim_marker)
+        if not exact_isinstance(data, dict):
+            return None
+        token = data.get("lease_token")
+        if token is None:
+            return None
+        return exact_str(token)
+
+    def _claim_marker_data(self, claim_marker: Path) -> Any:
         try:
             raw = claim_marker.read_text(encoding="utf-8")
         except OSError:
             return None
         try:
-            data = json.loads(raw)
+            return json.loads(raw)
         except json.JSONDecodeError:
             # Legacy plain-text worker_id markers.
-            text = raw.strip()
-            return text or None
-        if exact_isinstance(data, dict):
-            owner = data.get("worker_id")
-            if owner is not None:
-                return exact_str(owner)
-        return None
+            return raw.strip()
 
     def get(self, job_id: str) -> Optional[JobRecord]:
         jid = _safe_job_id(job_id)
@@ -365,6 +455,7 @@ class FileWorkQueue(AbstractWorkQueue):
             "worker_id": record.worker_id,
             "last_error": record.last_error,
             "lineage": list(record.lineage),
+            "lease_token": record.lease_token,
         }
 
     def _read(self, path: Path) -> JobRecord:
@@ -386,6 +477,8 @@ class FileWorkQueue(AbstractWorkQueue):
         payload = data.get("payload") or {}
         if not exact_isinstance(payload, dict):
             raise ConfigurationError(f"corrupt job file {path}: payload not a mapping")
+        token_raw = data.get("lease_token")
+        lease_token = exact_str(token_raw) if token_raw is not None else None
         return JobRecord(
             job_id=exact_str(data.get("job_id") or path.stem),
             payload=payload,
@@ -402,4 +495,5 @@ class FileWorkQueue(AbstractWorkQueue):
                 else None
             ),
             lineage=lineage,
+            lease_token=lease_token,
         )

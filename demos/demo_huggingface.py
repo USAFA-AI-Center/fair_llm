@@ -32,6 +32,7 @@ from fairlib import (
     WorkingMemory,
 )
 from fairlib.modules.mal.huggingface_adapter import TRANSFORMERS_V5
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "dolphin3-qwen25-3b")
 
@@ -188,7 +189,7 @@ async def main():
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(tool_registry),
+        tool_executor=ToolExecutor(tool_registry, BasicSecurityManager()),
         memory=WorkingMemory(),
         max_steps=6,
     )

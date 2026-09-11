@@ -579,7 +579,7 @@ class AgentFactory:
         Factory defaults previously left capability_bag=None so every
         check_tool_capability was a no-op. A tools-only bag then default-denied
         models/hosts/paths. When the caller did not attach a bag, grant every
-        registered tool name and required_capability tag, nested worker tools,
+        registered tool name (not capability tags), nested worker tools,
         the factory LLM model id, and static network_egress / LLM egress hosts
         so checks are enforced without denying the configured agent.
         """
@@ -664,9 +664,8 @@ class AgentFactory:
             name = getattr(tool, "name", None)
             if isinstance(name, str) and name:
                 tools.add(name)
-            cap = getattr(tool, "required_capability", None)
-            if isinstance(cap, str) and cap:
-                tools.add(cap)
+            # Do not insert required_capability tags as tool grants: tags are
+            # not wildcard authorizations for arbitrary tool names.
             egress = getattr(tool, "network_egress", None)
             if egress:
                 for item in egress:

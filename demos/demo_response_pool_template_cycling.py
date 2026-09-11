@@ -20,6 +20,7 @@ import asyncio
 import os
 
 from pydantic import BaseModel, Field
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from fairlib import (
     HuggingFaceAdapter,
@@ -89,7 +90,7 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
 
     registry = ToolRegistry()
     registry.register_tool(TutorRedirectTool(pool))
-    executor = ToolExecutor(registry)
+    executor = ToolExecutor(registry, BasicSecurityManager())
     planner = SimpleReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a patient math tutor. When the student is stuck, call tutor_redirect "

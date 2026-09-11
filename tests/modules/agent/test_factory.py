@@ -17,6 +17,7 @@ import pytest
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import ModelDescription
 from fairlib.modules.agent.factory import AgentFactory, load_agent, load_multi_agent
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 def _build_tool_registry(agent_spec: dict):
@@ -202,7 +203,7 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
     agent = SimpleAgent(
         _FakeLLM(),
         planner,
-        ToolExecutor(ToolRegistry()),
+        ToolExecutor(ToolRegistry(), BasicSecurityManager()),
         WorkingMemory(),
     )
     history = [Message(role="user", content="hi")]

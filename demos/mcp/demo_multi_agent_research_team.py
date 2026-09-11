@@ -210,6 +210,7 @@ def create_worker_agent(
     wrapped in a WorkerAgentTool (Section 3, Step 3), and the manager
     learns what the worker is for from that wrapper's description, not
     from anything on the agent itself.
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
     Args:
         llm:                The language model adapter (any MAL adapter works)
@@ -236,7 +237,7 @@ def create_worker_agent(
         planner = ReActPlanner(llm, registry)
 
     # Step 4: Create the executor
-    executor = ToolExecutor(registry)
+    executor = ToolExecutor(registry, BasicSecurityManager())
 
     # Step 5: Create memory
     memory = WorkingMemory()

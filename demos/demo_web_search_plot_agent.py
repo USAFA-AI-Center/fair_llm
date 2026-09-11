@@ -73,6 +73,7 @@ from fairlib import (
 )
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 class AgentDescriptionBuilder:
@@ -413,7 +414,7 @@ def create_worker(
         tool_registry.register_tool(tool)
 
     planner = ReActPlanner(llm, tool_registry)
-    executor = ToolExecutor(tool_registry)
+    executor = ToolExecutor(tool_registry, BasicSecurityManager())
     memory = WorkingMemory()
 
     return SimpleAgent(

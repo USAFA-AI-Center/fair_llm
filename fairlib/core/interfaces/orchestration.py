@@ -36,6 +36,9 @@ class JobRecord:
     worker_id: Optional[str] = None
     last_error: Optional[str] = None
     lineage: tuple[str, ...] = ()
+    # Monotonic claim fence: reclaim issues a new token; prior workers must
+    # stop when confirm_claim / complete rejects the stale token.
+    lease_token: Optional[str] = None
 
 
 @dataclass(frozen=True)

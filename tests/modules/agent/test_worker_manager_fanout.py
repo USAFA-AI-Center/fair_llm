@@ -315,7 +315,7 @@ def test_security_manager_forwarded_to_worker_executors():
     worker = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(ToolRegistry()),
+        tool_executor=ToolExecutor(ToolRegistry(), BasicSecurityManager()),
         memory=WorkingMemory(),
         stateless=True,
     )
@@ -377,14 +377,14 @@ def test_propagate_security_manager_cycle_guard() -> None:
     worker_a = SimpleAgent(
         llm=_mock_llm(),
         planner=MagicMock(tool_registry=reg_b),
-        tool_executor=ToolExecutor(reg_a),
+        tool_executor=ToolExecutor(reg_a, BasicSecurityManager()),
         memory=WorkingMemory(),
         stateless=True,
     )
     worker_b = SimpleAgent(
         llm=_mock_llm(),
         planner=MagicMock(tool_registry=reg_a),
-        tool_executor=ToolExecutor(reg_b),
+        tool_executor=ToolExecutor(reg_b, BasicSecurityManager()),
         memory=WorkingMemory(),
         stateless=True,
     )

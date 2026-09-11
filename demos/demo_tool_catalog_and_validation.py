@@ -54,6 +54,7 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
 )
 from fairlib.core.prompts import PromptBuilder
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 MODEL_NAME = "dolphin3-qwen25-3b"
 
@@ -126,7 +127,7 @@ def show_generated_catalog(registry: ToolRegistry) -> None:
 
 async def show_validation_rejection(registry: ToolRegistry) -> None:
     """Feature 2: a malformed call rejected before the tool runs, with the hint it carries."""
-    executor = ToolExecutor(registry)
+    executor = ToolExecutor(registry, BasicSecurityManager())
     # 'location' must be an object; passing a bare string is a hard schema mismatch.
     bad_input = {"title": "Sprint Review", "location": "Denver", "priority": "high"}
     print(
@@ -162,7 +163,7 @@ async def main() -> None:
     )
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
 
-    executor = ToolExecutor(registry)
+    executor = ToolExecutor(registry, BasicSecurityManager())
     planner = SimpleReActPlanner(llm, registry)
 
     agent = SimpleAgent(

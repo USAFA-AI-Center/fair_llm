@@ -9,6 +9,7 @@ agent emits a DegradedResponseEvent before the error leaves arun().
 
 import asyncio
 import time
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from fairlib import (
     DegradedResponse,
@@ -66,7 +67,7 @@ def part2_agent() -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=SimpleReActPlanner(llm, tool_registry),
-        tool_executor=ToolExecutor(tool_registry),
+        tool_executor=ToolExecutor(tool_registry, BasicSecurityManager()),
         memory=WorkingMemory(),
         max_steps=3,
     )

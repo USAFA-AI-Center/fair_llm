@@ -17,6 +17,7 @@ from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCall
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 def _fixed_output_tool(tool_name, schema, output):
@@ -37,7 +38,7 @@ def _real_executor(*tools):
     registry = ToolRegistry()
     for tool in tools:
         registry.register_tool(tool)
-    return ToolExecutor(registry)
+    return ToolExecutor(registry, BasicSecurityManager())
 
 
 class _QueryInput(BaseModel):

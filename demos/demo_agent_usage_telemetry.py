@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import os
 from typing import List, Optional
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from fairlib import (
     AbstractChatModel,
@@ -57,7 +58,7 @@ def build_agent(llm: AbstractChatModel) -> SimpleAgent:
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(tool_registry),
+        tool_executor=ToolExecutor(tool_registry, BasicSecurityManager()),
         memory=WorkingMemory(),
         max_steps=3,
     )

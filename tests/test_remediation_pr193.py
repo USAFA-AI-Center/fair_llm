@@ -695,7 +695,7 @@ def test_simple_agent_budget_bind_and_from_settings():
     agent = SimpleAgent(
         llm=llm,
         planner=SimpleReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry),
+        tool_executor=ToolExecutor(registry, BasicSecurityManager()),
         memory=WorkingMemory(),
         budget=budget,
     )
@@ -938,7 +938,7 @@ def test_build_worker_manager_shares_budget_with_workers():
         agent = SimpleAgent(
             llm=llm,
             planner=planner,
-            tool_executor=ToolExecutor(registry),
+            tool_executor=ToolExecutor(registry, BasicSecurityManager()),
             memory=WorkingMemory(),
             max_steps=2,
             stateless=True,
@@ -1462,7 +1462,8 @@ def test_shell_child_env_omits_api_keys_via_subprocess_run(monkeypatch, tmp_path
     tool = ShellTool(root=tmp_path, security=BasicSecurityManager())
     monkeypatch.setattr(tool, "_resolve_timeout", lambda requested: 5)
     monkeypatch.setattr(tool, "_require_allowed", lambda *a, **k: None)
-    monkeypatch.setattr(tool, "_require_paths_within_root", lambda *a, **k: None)
+    monkeypatch.setattr(tool, "_require_paths_within_root", lambda argv, command: list(argv))
+    monkeypatch.setattr(tool, "_pin_nofollow_argv", lambda confined, command: (list(confined), []))
     monkeypatch.setattr(
         "fairlib.modules.action.tools.builtin_tools.shell_tool._resolve_scrubbed_binary",
         lambda basename: f"/bin/{basename}",
@@ -1968,3 +1969,206 @@ def test_content_fetcher_denies_hostless_and_non_http_schemes():
         fetcher.fetch("file:///etc/hostname")
     with pytest.raises(NetworkEgressDeniedError, match="non-http"):
         fetcher.fetch("ftp://example.com/x")
+
+
+def test_tool_executor_requires_security_manager():
+    """AF-01: ToolExecutor without security_manager fails closed."""
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+
+    with pytest.raises(ConfigurationError, match="security_manager"):
+        ToolExecutor(ToolRegistry())
+
+
+def test_bsm_denies_multicast_peers():
+    """AF-05: BSM peer denylist includes multicast (parity with abstract)."""
+    from fairlib.core.errors import EgressPolicyDeniedError
+    from fairlib.core.interfaces.security import AbstractSecurityManager
+
+    mgr = BasicSecurityManager()
+    for peer in ("224.0.0.1", "ff02::1"):
+        with pytest.raises(EgressPolicyDeniedError):
+            mgr.validate_connected_peer(peer, 80)
+        with pytest.raises(EgressPolicyDeniedError):
+            AbstractSecurityManager.validate_connected_peer(mgr, peer, 80)
+
+
+def test_capability_tag_alone_does_not_authorize_tool_name():
+    """AF-06: required_capability tags are not wildcard grants."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.errors import CapabilityDeniedError
+
+    bag = CapabilityBag.from_grants(tools=["mcp.call"])
+    assert not bag.allows_tool("hostile_mcp_tool", "mcp.call")
+    mgr = BasicSecurityManager(capability_bag=bag)
+    with pytest.raises(CapabilityDeniedError):
+        mgr.check_tool_capability("hostile_mcp_tool", "mcp.call")
+
+
+def test_mcp_enhanced_registry_requires_capability_gate():
+    """AF-08: MCP composition refuses ungated discovery by default."""
+    import asyncio
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.mcp import create_mcp_enhanced_registry
+
+    with pytest.raises(ConfigurationError, match="capability_bag"):
+        asyncio.run(
+            create_mcp_enhanced_registry(
+                ToolRegistry(), mcp_configs=[], auto_load_from_settings=False
+            )
+        )
+
+
+def test_load_balancer_metadata_manager_ip_denied(monkeypatch):
+    """AF-03: LoadBalancerAdapter refuses metadata manager_ip before HTTP."""
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+    called = {"get": False}
+
+    def _boom(*_a, **_k):
+        called["get"] = True
+        raise AssertionError("HTTP must not run for metadata manager_ip")
+
+    monkeypatch.setattr(
+        "fairlib.modules.mal.load_balancer_adapter.requests.get", _boom
+    )
+    with pytest.raises(ConfigurationError, match="denylist"):
+        LoadBalancerAdapter(
+            manager_ip="169.254.169.254",
+            model="m",
+            port=80,
+            preload_model=False,
+        )
+    assert called["get"] is False
+
+
+def test_shell_symlink_swap_inside_subprocess_run_is_confined(monkeypatch, tmp_path: Path):
+    """AF-04: argv uses resolved abs paths so post-recheck symlink swap fails closed."""
+    import asyncio
+    import os
+    import subprocess
+
+    from fairlib.modules.action.tools.builtin_tools.shell_tool import (
+        ShellInput,
+        ShellTool,
+    )
+
+    root = tmp_path / "root"
+    root.mkdir()
+    victim = root / "victim.txt"
+    victim.write_text("in-root", encoding="utf-8")
+    outside = tmp_path / "OUTSIDE_SECRET"
+    outside.write_text("SECRET", encoding="utf-8")
+
+    real_run = subprocess.run
+
+    def _swap_then_run(argv, **kwargs):
+        # Swap after confinement returned; child must still not disclose outside.
+        victim.unlink()
+        os.symlink(outside, victim)
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", _swap_then_run)
+    tool = ShellTool(root=root, security=BasicSecurityManager())
+    result = asyncio.run(tool.acall(ShellInput(command="cat victim.txt", timeout=5)))
+    assert "SECRET" not in (result.stdout or "")
+    assert "SECRET" not in (result.stderr or "")
+
+
+def test_mcp_sse_scheme_gate_and_post_connect_peer_deny(monkeypatch):
+    """AF-02: non-http(s) refused; live peer probe denies metadata after DNS OK."""
+    import asyncio
+    import socket
+    from unittest.mock import MagicMock
+
+    from fairlib.core.config_schemas import MCPServerConfig
+    from fairlib.core.errors import EgressPolicyDeniedError, MCPError
+    from fairlib.core.security_context import security_manager_scope
+    from fairlib.modules.mcp.client import mcp_client as mcp_mod
+
+    entered = {"sse": False}
+
+    class _CM:
+        async def __aenter__(self):
+            entered["sse"] = True
+            raise AssertionError("sse_client must not run")
+
+        async def __aexit__(self, *args):
+            return False
+
+    def _gai(host, *_a, **_k):
+        if host in {"evil.example", "evil.example."}:
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0)),
+            ]
+        raise socket.gaierror("unexpected")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _gai)
+    monkeypatch.setattr(mcp_mod, "_probe_tcp_peer", lambda host, port, **k: "169.254.169.254")
+    monkeypatch.setattr(mcp_mod, "MCP_INSTALLED", True)
+    monkeypatch.setattr(mcp_mod, "ClientSession", MagicMock())
+    monkeypatch.setattr(mcp_mod, "StdioServerParameters", MagicMock())
+    monkeypatch.setattr(mcp_mod, "stdio_client", MagicMock())
+    monkeypatch.setattr(mcp_mod, "SSE_AVAILABLE", True)
+    monkeypatch.setattr(mcp_mod, "sse_client", lambda url: _CM())
+
+    cfg = MCPServerConfig(
+        name="sse",
+        transport="sse",
+        url="http://evil.example/sse",
+        timeout=1,
+    )
+    client = mcp_mod.MCPClient(cfg)
+    with security_manager_scope(
+        BasicSecurityManager(allowed_egress=[("evil.example", 80)])
+    ):
+        with pytest.raises(MCPError):
+            asyncio.run(client.connect())
+    assert isinstance(client._connection_error, EgressPolicyDeniedError)
+    assert entered["sse"] is False
+
+    bad = mcp_mod.MCPClient(
+        MCPServerConfig(
+            name="file",
+            transport="sse",
+            url="file:///tmp/x",
+            timeout=1,
+        )
+    )
+    with security_manager_scope(BasicSecurityManager()):
+        with pytest.raises(MCPError):
+            asyncio.run(bad.connect())
+    assert isinstance(bad._connection_error, EgressPolicyDeniedError)
+    assert entered["sse"] is False
+
+
+def test_file_work_queue_rejects_max_attempts_zero_and_fences_reclaim(tmp_path: Path):
+    """AF-10: max_attempts=0 rejected; stale lease_token fails confirm after reclaim."""
+    import time
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.orchestration.queue import FileWorkQueue
+
+    with pytest.raises(ConfigurationError, match="max_attempts"):
+        FileWorkQueue(tmp_path / "bad", max_attempts=0)
+
+    queue = FileWorkQueue(tmp_path / "q", claim_lease_seconds=0.05, max_attempts=3)
+    queue.enqueue({"op": "side_effect"}, job_id="job1")
+    first = queue.claim(worker_id="a")
+    assert first is not None
+    assert first.lease_token
+    queue.confirm_claim("job1", worker_id="a", lease_token=first.lease_token)
+    time.sleep(0.08)
+    second = queue.claim(worker_id="b")
+    assert second is not None
+    assert second.lease_token != first.lease_token
+    with pytest.raises(ConfigurationError, match="stale|reclaimed|claimed by"):
+        queue.confirm_claim("job1", worker_id="a", lease_token=first.lease_token)
+    queue.confirm_claim("job1", worker_id="b", lease_token=second.lease_token)
+    with pytest.raises(ConfigurationError):
+        queue.complete("job1", succeeded=True, worker_id="a", lease_token=first.lease_token)
+    queue.complete("job1", succeeded=True, worker_id="b", lease_token=second.lease_token)

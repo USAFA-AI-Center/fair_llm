@@ -63,8 +63,8 @@ class TestConstructor:
         assert adapter.model_name == "mistral"
 
     def test_api_url_constructed(self):
-        adapter, _ = _make_adapter(host="http://10.0.0.1:11434")
-        assert adapter.api_url == "http://10.0.0.1:11434/api/chat"
+        adapter, _ = _make_adapter(host="http://8.8.8.8:11434")
+        assert adapter.api_url == "http://8.8.8.8:11434/api/chat"
 
     def test_trailing_slash_stripped(self):
         adapter, _ = _make_adapter(host="http://localhost:11434/")

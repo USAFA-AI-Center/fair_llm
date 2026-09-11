@@ -29,6 +29,7 @@ Requires a local model; defaults to HuggingFaceAdapter("qwen25-14b").
 """
 
 import asyncio
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 from fairlib import (
     HuggingFaceAdapter,
@@ -98,7 +99,7 @@ async def main() -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(tool_registry),
+        tool_executor=ToolExecutor(tool_registry, BasicSecurityManager()),
         memory=WorkingMemory(max_size=30),
         max_steps=4,
     )

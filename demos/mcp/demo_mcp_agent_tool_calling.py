@@ -59,6 +59,7 @@ from fairlib import (
     WorkingMemory,
 )
 from fairlib.core.prompts import Example, PromptBuilder, RoleDefinition
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 # Default Brave Search SSE URL
 DEFAULT_BRAVE_SSE_URL = "http://localhost:8080/sse"
@@ -185,7 +186,7 @@ async def run_agent_demo(llm, registry, query: str):
     # Create agent with MCP-optimized prompting
     prompt_builder = create_research_agent_prompt_builder()
     planner = SimpleReActPlanner(llm, registry, prompt_builder=prompt_builder)
-    executor = ToolExecutor(registry)
+    executor = ToolExecutor(registry, BasicSecurityManager())
     memory = WorkingMemory()
     agent = SimpleAgent(llm, planner, executor, memory, stateless=True, max_steps=5)
 

@@ -33,6 +33,7 @@ from fairlib.core.interfaces.lifecycle_hooks import (
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
 def test_hook_result_defaults():
@@ -774,7 +775,7 @@ async def test_batch_partial_veto_preserves_original_step_indices(agent_componen
 
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
-    executor = ToolExecutor(registry, events=bus)
+    executor = ToolExecutor(registry, BasicSecurityManager(), events=bus)
     agent_components["tool_executor"] = executor
 
     hooks = CallableLifecycleHooks(pre_tool=block_first)

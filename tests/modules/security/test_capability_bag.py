@@ -92,10 +92,12 @@ def test_empty_bag_denies_all_tools():
     assert not bag.allows_tool("echo", "echo.cap")
 
 
-def test_tool_grant_by_required_capability_tag():
+def test_tool_grant_by_required_capability_tag_is_not_wildcard():
+    """AF-06: a tag grant alone must not authorize an ungranted tool name."""
     bag = CapabilityBag.from_grants(tools=["echo.cap"])
-    assert bag.allows_tool("echo", "echo.cap")
+    assert not bag.allows_tool("echo", "echo.cap")
     assert not bag.allows_tool("shell", "shell.exec")
+    assert bag.allows_tool("echo.cap")
 
 
 def test_executor_denies_ungranted_tool():
@@ -114,13 +116,16 @@ def test_executor_denies_ungranted_tool():
     assert exc_info.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
 
 
-def test_executor_allows_by_capability_tag():
+def test_executor_denies_capability_tag_only_bag():
+    """AF-06: tag-only bags no longer authorize tools by required_capability."""
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
     bag = CapabilityBag.from_grants(tools=["echo.cap"])
     security = BasicSecurityManager(capability_bag=bag)
     executor = ToolExecutor(registry, security)
-    assert asyncio.run(executor.aexecute("echo", "x")) == "x"
+    with pytest.raises(ToolInvocationError) as exc_info:
+        asyncio.run(executor.aexecute("echo", "x"))
+    assert exc_info.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
 
 
 def test_no_bag_permits_all_tools():
