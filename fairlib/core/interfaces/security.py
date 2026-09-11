@@ -21,8 +21,6 @@ class AbstractSecurityManager(abc.ABC):
     (users, tools) so it is safe and conforms to the expected format.
     """
 
-    @abc.abstractmethod
-
     def check_external_tool_budget(self, *, tool_name: str = "") -> None:
         """Refuse when a per-run EXTERNAL tool-call ceiling is exhausted.
 
@@ -38,6 +36,7 @@ class AbstractSecurityManager(abc.ABC):
         """
         return
 
+    @abc.abstractmethod
     def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
         """
         Synchronously executes a string of code in a sandboxed environment.
