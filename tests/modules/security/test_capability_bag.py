@@ -140,7 +140,16 @@ def test_check_path_and_model_denied():
     security.check_model_capability("m1")
 
 
-def test_host_capability_via_validate_network_egress():
+def test_host_capability_via_validate_network_egress(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))
+        ],
+    )
     bag = CapabilityBag.from_grants(hosts=["api.example.com:443"])
     security = BasicSecurityManager(capability_bag=bag)
     security.validate_network_egress("api.example.com", 443)

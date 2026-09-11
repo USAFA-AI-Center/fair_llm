@@ -1024,6 +1024,11 @@ def test_encoded_loopback_egress_denied_by_default():
         mgr.validate_network_egress("10.0.0.1", 443)
     with pytest.raises(EgressPolicyDeniedError):
         mgr.validate_network_egress("192.168.1.1", 80)
+    # Azure IMDS + CGNAT (not private under ipaddress) stay denied.
+    with pytest.raises(EgressPolicyDeniedError):
+        mgr.validate_network_egress("168.63.129.16", 80)
+    with pytest.raises(EgressPolicyDeniedError):
+        mgr.validate_network_egress("100.64.1.1", 80)
     mgr.validate_network_egress("api.openai.com", 443)
     # Trailing-dot FQDN still matches allowlist after canonicalize.
     allow = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
@@ -1266,3 +1271,197 @@ def test_format_report_redacts_secrets_from_error_path(caplog):
     joined = "\n".join(r.getMessage() for r in caplog.records)
     assert "sk-secret" not in joined
     assert "123-45-6789" not in joined
+
+
+def test_dns_fail_closed_when_resolution_empty(monkeypatch):
+    """SYN-R03-01: unresolvable / gaierror hosts are denied under permit-unlisted."""
+    import socket
+
+    from fairlib.core.errors import EgressPolicyDeniedError
+
+    def _boom(*_a, **_k):
+        raise socket.gaierror("boom")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _boom)
+    mgr = BasicSecurityManager()
+    with pytest.raises(EgressPolicyDeniedError):
+        mgr.validate_network_egress("no.such.host.invalid", 443)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [])
+    with pytest.raises(EgressPolicyDeniedError):
+        mgr.validate_network_egress("empty.resolve.invalid", 80)
+
+
+def test_dns_rebinding_peer_recheck_denies_metadata(monkeypatch):
+    """SYN-R03-02: check-time public IP then connect-time metadata aborts fetch."""
+    import socket
+    from unittest.mock import MagicMock
+
+    from fairlib.core.errors import NetworkEgressDeniedError
+    from fairlib.modules.action.tools.builtin_tools.data_extractor import ContentFetcher
+
+    def _gai(host, *_a, **_k):
+        if host in {"evil.example", "evil.example."}:
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0)),
+            ]
+        raise socket.gaierror("unexpected")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _gai)
+    mgr = BasicSecurityManager()
+    fetcher = ContentFetcher(security_manager=mgr, tool_name="t")
+    resp = MagicMock()
+    resp.status_code = 200
+    sock = MagicMock()
+    sock.getpeername.return_value = ("169.254.169.254", 80)
+    resp.raw.connection.sock = sock
+    resp.close = MagicMock()
+    monkeypatch.setattr(fetcher.session, "get", lambda *a, **k: resp)
+    with pytest.raises(NetworkEgressDeniedError):
+        fetcher.fetch("http://evil.example/meta")
+    resp.close.assert_called()
+
+
+def test_content_fetcher_requires_security_manager():
+    """SYN-R03-18: fetch without a bound SM raises ConfigurationError."""
+    from fairlib.modules.action.tools.builtin_tools.data_extractor import ContentFetcher
+
+    fetcher = ContentFetcher(tool_name="t")
+    with pytest.raises(ConfigurationError, match="security manager"):
+        fetcher.fetch("https://example.com/")
+
+
+def test_mcp_sse_connect_validates_egress_before_client(monkeypatch):
+    """SYN-R03-19: SSE connect refuses denied hosts before sse_client."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from fairlib.core.config_schemas import MCPServerConfig
+    from fairlib.core.errors import EgressPolicyDeniedError, MCPError
+    from fairlib.modules.mcp.client import mcp_client as mcp_mod
+
+    entered = {"sse": False}
+
+    class _CM:
+        async def __aenter__(self):
+            entered["sse"] = True
+            raise AssertionError("sse_client must not run for denied host")
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(mcp_mod, "MCP_INSTALLED", True)
+    monkeypatch.setattr(mcp_mod, "ClientSession", MagicMock())
+    monkeypatch.setattr(mcp_mod, "StdioServerParameters", MagicMock())
+    monkeypatch.setattr(mcp_mod, "stdio_client", MagicMock())
+    monkeypatch.setattr(mcp_mod, "SSE_AVAILABLE", True)
+    monkeypatch.setattr(mcp_mod, "sse_client", lambda url: _CM())
+    cfg = MCPServerConfig(
+        name="sse",
+        transport="sse",
+        url="http://169.254.169.254/sse",
+        timeout=1,
+    )
+    client = mcp_mod.MCPClient(cfg)
+    with pytest.raises(MCPError):
+        asyncio.run(client.connect())
+    assert isinstance(client._connection_error, EgressPolicyDeniedError)
+    assert entered["sse"] is False
+
+
+def test_factory_security_manager_attaches_capability_bag(tmp_path: Path):
+    """SYN-R03-04: factory installs a non-None bag granting registered tools."""
+    from fairlib.core.interfaces.llm import ModelDescription
+    from fairlib.modules.agent.factory import AgentFactory
+
+    class _LLM(AbstractChatModel):
+        def estimate_token_count(self, text: str) -> int:
+            return max(1, len(text) // 4)
+
+        def describe_config(self) -> ModelDescription:
+            return ModelDescription(
+                adapter="test",
+                model_name="stub",
+                provider="test",
+                adapter_kwargs={},
+            )
+
+        def get_model_capabilities(self) -> dict:
+            return {}
+
+        def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+            return Message(role="assistant", content="ok")
+
+        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+            return Message(role="assistant", content="ok")
+
+        def stream(self, messages: List[Message], **kwargs: Any):
+            yield Message(role="assistant", content="ok")
+
+        async def astream(self, messages: List[Message], **kwargs: Any):
+            yield Message(role="assistant", content="ok")
+
+    cfg = tmp_path / "agent.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {},
+                "agent": {"tools": ["SafeCalculatorTool"], "stateless": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    agent = AgentFactory(_LLM()).load(str(cfg))
+    bag = agent.tool_executor.security_manager.get_capability_bag()
+    assert bag is not None
+    assert bag.allows_tool("safe_calculator")
+
+
+def test_clamp_tool_retry_after_honors_finite_default_cap():
+    """SYN-R03-15: shipped max_tool_retry_after_seconds caps multi-day sleeps."""
+    from fairlib.modules.agent.tool_retry import clamp_tool_retry_after
+
+    clamped = clamp_tool_retry_after(86400)
+    assert clamped is not None
+    assert clamped <= 60
+
+
+def test_shell_child_env_omits_api_keys_via_subprocess_run(monkeypatch, tmp_path: Path):
+    """SYN-R03-17: ShellTool.acall passes scrubbed env into subprocess.run."""
+    import asyncio
+    import subprocess
+
+    from fairlib.modules.action.tools.builtin_tools.shell_tool import (
+        ShellInput,
+        ShellTool,
+    )
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-should-not-leak")
+    captured: dict[str, Any] = {}
+
+    def _spy_run(*args, **kwargs):
+        captured["env"] = kwargs.get("env")
+        return subprocess.CompletedProcess(
+            args=args[0] if args else [], returncode=0, stdout="ok", stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", _spy_run)
+    tool = ShellTool(root=tmp_path, security=BasicSecurityManager())
+    monkeypatch.setattr(tool, "_resolve_timeout", lambda requested: 5)
+    monkeypatch.setattr(tool, "_require_allowed", lambda *a, **k: None)
+    monkeypatch.setattr(tool, "_require_paths_within_root", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "fairlib.modules.action.tools.builtin_tools.shell_tool._resolve_scrubbed_binary",
+        lambda basename: f"/bin/{basename}",
+    )
+    monkeypatch.setattr(
+        "fairlib.modules.action.tools.builtin_tools.shell_tool._parse_argv",
+        lambda command: ["echo", "hi"],
+    )
+    result = asyncio.run(tool.acall(ShellInput(command="echo hi", timeout=5)))
+    assert result.exit_code == 0
+    assert captured["env"] is not None
+    assert "OPENAI_API_KEY" not in captured["env"]
+    assert captured["env"]["PATH"] == "/usr/bin:/bin"

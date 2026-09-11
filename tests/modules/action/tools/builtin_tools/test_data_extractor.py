@@ -49,6 +49,7 @@ class FakeResp:
         encoding="utf-8",
         raise_for_status_ok=True,
         chunk=4096,
+        peer_ip: str = "93.184.216.34",
     ):
         self._body = body
         self.status_code = status
@@ -57,6 +58,22 @@ class FakeResp:
         self.encoding = encoding
         self._raise_ok = raise_for_status_ok
         self._chunk = chunk
+        self._closed = False
+
+        class _Sock:
+            def getpeername(self_inner):
+                return (peer_ip, 443)
+
+        class _Conn:
+            sock = _Sock()
+
+        class _Raw:
+            connection = _Conn()
+
+        self.raw = _Raw()
+
+    def close(self):
+        self._closed = True
 
     def raise_for_status(self):
         if not self._raise_ok:
@@ -88,7 +105,27 @@ def test_urlcleaner_clean_and_extract():
 
 
 def test_contentfetcher_fetch_ok(monkeypatch):
-    cf = de_mod.ContentFetcher(timeout=5, max_size=1024 * 1024, tool_name="test_fetch")
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    mgr = BasicSecurityManager(
+        allowed_egress=[("site", 443)],
+    )
+    # Allowlisted name must resolve to a non-blocked address under fail-closed DNS.
+    import socket
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))
+        ],
+    )
+    cf = de_mod.ContentFetcher(
+        timeout=5,
+        max_size=1024 * 1024,
+        tool_name="test_fetch",
+        security_manager=mgr,
+    )
     # Patch the instance session.get
     body = b"<html><body>ok</body></html>"
     resp = FakeResp(
@@ -106,7 +143,21 @@ def test_contentfetcher_fetch_ok(monkeypatch):
 
 
 def test_contentfetcher_size_limit(monkeypatch):
-    cf = de_mod.ContentFetcher(timeout=5, max_size=10, tool_name="test_fetch")
+    import socket
+
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    mgr = BasicSecurityManager(allowed_egress=[("x", 443)])
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))
+        ],
+    )
+    cf = de_mod.ContentFetcher(
+        timeout=5, max_size=10, tool_name="test_fetch", security_manager=mgr
+    )
     big = b"x" * 50
     # stream that exceeds size
     resp = FakeResp(
@@ -122,7 +173,21 @@ def test_contentfetcher_size_limit(monkeypatch):
 
 
 def test_contentfetcher_http_error(monkeypatch):
-    cf = de_mod.ContentFetcher(tool_name="test_fetch")
+    import socket
+
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    mgr = BasicSecurityManager(allowed_egress=[("err", 443)])
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))
+        ],
+    )
+    cf = de_mod.ContentFetcher(
+        tool_name="test_fetch", security_manager=mgr
+    )
     resp = FakeResp(b"oops", status=500, raise_for_status_ok=False)
     monkeypatch.setattr(cf.session, "get", lambda *a, **k: resp)
     content, ctype, meta = cf.fetch("https://err")

@@ -373,6 +373,7 @@ class AgentFactory:
         tool_registry = self._build_tool_registry(doc.manager.agent.tools)
         for worker_tool in worker_tools:
             tool_registry.register_tool(worker_tool)
+        self._ensure_registry_capability_bag(worker_security, tool_registry)
         prompt_builder = doc.manager.prompts.content.apply_to(PromptBuilder())
         manager = build_worker_manager(
             self._require_llm(),
@@ -505,6 +506,7 @@ class AgentFactory:
         *,
         budget: Optional[CostBudget] = None,
         security: Optional[BasicSecurityManager] = None,
+        attach_capability_bag: bool = True,
     ) -> SimpleAgent:
         """Construct a SimpleAgent (and nested workers) from one document.
 
@@ -542,6 +544,8 @@ class AgentFactory:
             tool_registry.register_tool(
                 self._wrap_worker_tool(worker_name, worker, worker_doc)
             )
+        if attach_capability_bag:
+            self._ensure_registry_capability_bag(security, tool_registry)
         planner = self._build_planner(planner_type, tool_registry)
         planner.apply_prompt_configuration(doc.prompts.content)
         agent = SimpleAgent(
@@ -564,6 +568,32 @@ class AgentFactory:
 
         return BasicSecurityManager.from_settings(settings)
 
+    def _ensure_registry_capability_bag(
+        self,
+        security: BasicSecurityManager,
+        tool_registry: ToolRegistry,
+    ) -> None:
+        """Install a non-None bag granting registered tools (SYN-R03-04).
+
+        Factory defaults previously left capability_bag=None so every
+        check_tool_capability was a no-op. When the caller did not attach a
+        bag, grant every registered tool name and required_capability tag so
+        checks are enforced without denying the configured tool set.
+        """
+        if security.get_capability_bag() is not None:
+            return
+        from fairlib.core.capability_bag import CapabilityBag
+
+        grants: set[str] = set()
+        for tool in tool_registry.get_all_tools().values():
+            name = getattr(tool, "name", None)
+            if isinstance(name, str) and name:
+                grants.add(name)
+            cap = getattr(tool, "required_capability", None)
+            if isinstance(cap, str) and cap:
+                grants.add(cap)
+        security.set_capability_bag(CapabilityBag.from_grants(tools=grants))
+
     def _build_worker_tools(
         self,
         workers: Dict[str, AgentConfigDocument],
@@ -578,8 +608,13 @@ class AgentFactory:
             security if security is not None else self._build_security_manager()
         )
         for worker_name, worker_doc in workers.items():
+            # Shared SM object (EXTERNAL ceiling); bag is attached once on the
+            # manager registry after all workers are registered.
             worker = self._build_from_document(
-                worker_doc, budget=shared_budget, security=shared_security
+                worker_doc,
+                budget=shared_budget,
+                security=shared_security,
+                attach_capability_bag=False,
             )
             worker_tools.append(self._wrap_worker_tool(worker_name, worker, worker_doc))
         if not worker_tools:

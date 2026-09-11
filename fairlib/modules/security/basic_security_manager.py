@@ -36,10 +36,16 @@ _DEFAULT_BLOCKED_EGRESS_HOSTS = frozenset(
         "::1",
         "0.0.0.0",
         "169.254.169.254",
+        "168.63.129.16",
         "metadata.google.internal",
         "metadata.goog",
     }
 )
+
+# Azure IMDS / wire-server; not private under ipaddress but cloud-internal.
+_AZURE_IMDS_IP = ipaddress.ip_address("168.63.129.16")
+# Carrier-grade NAT (RFC 6598); often fronts cloud-internal services.
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 
 _IPAddress = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
 
@@ -52,7 +58,7 @@ def _canonicalize_ip(ip: _IPAddress) -> _IPAddress:
 
 
 def _ip_is_blocked_default(ip: _IPAddress) -> bool:
-    """True for loopback, link-local, private, unspecified, and metadata addresses."""
+    """True for loopback, link-local, private, CGNAT, unspecified, and metadata."""
     ip = _canonicalize_ip(ip)
     if (
         ip.is_loopback
@@ -60,6 +66,8 @@ def _ip_is_blocked_default(ip: _IPAddress) -> bool:
         or ip.is_private
         or ip.is_unspecified
         or ip.is_reserved
+        or ip == _AZURE_IMDS_IP
+        or ip in _CGNAT_NETWORK
     ):
         return True
     return str(ip) == "169.254.169.254"
@@ -93,13 +101,17 @@ def _resolved_addrs(host: str) -> list[_IPAddress]:
     return addrs
 
 
-def _is_blocked_default_egress_host(host: str) -> bool:
+def _is_blocked_default_egress_host(
+    host: str, *, fail_closed_unresolved: bool = True
+) -> bool:
     """True for loopback / private / link-local / cloud-metadata after normalize.
 
     String denylist and ipaddress cover literals (including IPv4-mapped forms).
     DNS names are resolved and rechecked so names that land on RFC1918,
-    loopback, link-local, or metadata cannot bypass the denylist. Unresolvable
-    names are not treated as blocked here (connect will fail separately).
+    loopback, link-local, CGNAT, or metadata cannot bypass the denylist.
+    When fail_closed_unresolved is True (permit-unlisted), an empty resolve
+    is treated as blocked. Under an explicit allowlist, callers pass False so
+    membership remains the gate and connect-time peer checks catch rebinding.
     """
     normalized = _normalize_egress_host(host)
     if normalized in _DEFAULT_BLOCKED_EGRESS_HOSTS:
@@ -107,14 +119,13 @@ def _is_blocked_default_egress_host(host: str) -> bool:
     if normalized.startswith("127.") or normalized.startswith("169.254."):
         return True
     try:
-        if _ip_is_blocked_default(ipaddress.ip_address(normalized)):
-            return True
+        return _ip_is_blocked_default(ipaddress.ip_address(normalized))
     except ValueError:
         pass
-    for addr in _resolved_addrs(normalized):
-        if _ip_is_blocked_default(addr):
-            return True
-    return False
+    addrs = _resolved_addrs(normalized)
+    if not addrs:
+        return fail_closed_unresolved
+    return any(_ip_is_blocked_default(addr) for addr in addrs)
 
 
 def _host_is_loopback_only(host: str) -> bool:
@@ -454,7 +465,12 @@ class BasicSecurityManager(AbstractSecurityManager):
         """
         self.check_host_capability(host, port)
         normalized_host = _normalize_egress_host(host)
-        blocked = _is_blocked_default_egress_host(normalized_host)
+        # Permit-unlisted: empty DNS must not slip past the denylist.
+        # Allowlist mode: membership is required; peer recheck covers rebinding.
+        blocked = _is_blocked_default_egress_host(
+            normalized_host,
+            fail_closed_unresolved=self._allowed_egress is None,
+        )
         if self._allowed_egress is None:
             if blocked:
                 logger.warning(
@@ -492,6 +508,36 @@ class BasicSecurityManager(AbstractSecurityManager):
             raise EgressPolicyDeniedError(
                 f"Network egress to {host}:{port} is not allowed.",
                 host=host,
+                port=port,
+            )
+
+    def validate_connected_peer(self, peer_ip: str, port: int) -> None:
+        """Deny a connected peer address on the default denylist (rebinding guard).
+
+        Unlike validate_network_egress, this does not require the peer IP to
+        appear on an hostname allowlist: the hostname was already authorized,
+        and the peer check only blocks private/metadata/CGNAT rebound targets.
+        """
+        self.check_host_capability(peer_ip, port)
+        normalized = _normalize_egress_host(peer_ip)
+        try:
+            addr = ipaddress.ip_address(normalized)
+        except ValueError as exc:
+            raise EgressPolicyDeniedError(
+                f"Network egress peer {peer_ip!r} is not a usable IP address.",
+                host=peer_ip,
+                port=port,
+            ) from exc
+        if _ip_is_blocked_default(addr):
+            logger.warning(
+                "Network egress denied: connected peer %s:%d is blocked by default "
+                "(loopback/link-local/private/metadata).",
+                peer_ip,
+                port,
+            )
+            raise EgressPolicyDeniedError(
+                f"Network egress to {peer_ip}:{port} is not allowed.",
+                host=peer_ip,
                 port=port,
             )
 

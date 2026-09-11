@@ -169,6 +169,25 @@ class MCPClient:
             return
 
         try:
+            from urllib.parse import urlparse
+
+            from fairlib.core.security_context import current_security_manager
+            from fairlib.modules.security.basic_security_manager import (
+                BasicSecurityManager,
+            )
+
+            parsed = urlparse(self.config.url)
+            host = parsed.hostname
+            if not host:
+                self._connection_error = ValueError(
+                    "SSE transport URL must include a hostname"
+                )
+                self._ready_event.set()
+                return
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            security = current_security_manager() or BasicSecurityManager()
+            security.validate_network_egress(host, port)
+
             async with sse_client(self.config.url) as (read_stream, write_stream):
                 async with ClientSession(read_stream, write_stream) as session:
                     self.session = session

@@ -356,8 +356,8 @@ class AgentLimits(BaseModel):
     max_verification_feedback_chars: int = Field(default=0, ge=0)
     """Characters of action-verifier feedback appended to an observation."""
 
-    max_tool_retry_after_seconds: float = Field(default=0.0, ge=0)
-    """Ceiling on a tool-supplied retry_after delay."""
+    max_tool_retry_after_seconds: float = Field(default=60.0, ge=0)
+    """Ceiling on a tool-supplied retry_after delay. 0 = unlimited (not recommended)."""
 
     max_steps_ceiling: int = Field(default=0, ge=0)
     """Largest max_steps the agent factory accepts."""

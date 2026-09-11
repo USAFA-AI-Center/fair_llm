@@ -452,11 +452,26 @@ def test_content_fetcher_denies_off_allowlist_host() -> None:
 def test_content_fetcher_redirect_raises_typed_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import socket
     from unittest.mock import MagicMock
 
-    fetcher = ContentFetcher(tool_name="content_fetcher")
+    mgr = BasicSecurityManager(allowed_egress=[("example.com", 443)])
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))
+        ],
+    )
+    fetcher = ContentFetcher(
+        tool_name="content_fetcher", security_manager=mgr
+    )
     resp = MagicMock()
     resp.status_code = 302
+    sock = MagicMock()
+    sock.getpeername.return_value = ("93.184.216.34", 443)
+    resp.raw.connection.sock = sock
+    resp.close = MagicMock()
     monkeypatch.setattr(fetcher.session, "get", lambda *a, **k: resp)
     with pytest.raises(ToolInvocationError) as ei:
         fetcher.fetch("https://example.com/redirect")

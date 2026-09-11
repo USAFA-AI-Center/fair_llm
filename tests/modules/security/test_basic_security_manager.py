@@ -90,7 +90,16 @@ async def test_async_sandbox_code_execution_fails_closed():
         await mgr.asandbox_code_execution("result = 42")
 
 
-def test_validate_network_egress_permits_unlisted_when_no_allowlist():
+def test_validate_network_egress_permits_unlisted_when_no_allowlist(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))
+        ],
+    )
     mgr = BasicSecurityManager()
     mgr.validate_network_egress("any.host", 443)
     assert mgr.requires_declared_egress() is False
