@@ -51,23 +51,41 @@ def _canonicalize_ip(ip: _IPAddress) -> _IPAddress:
 
 
 def _ip_is_blocked_default(ip: _IPAddress) -> bool:
-    """True for loopback, link-local, unspecified, and cloud-metadata addresses."""
+    """True for loopback, link-local, private, unspecified, and metadata addresses."""
     ip = _canonicalize_ip(ip)
-    if ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+    if (
+        ip.is_loopback
+        or ip.is_link_local
+        or ip.is_private
+        or ip.is_unspecified
+        or ip.is_reserved
+    ):
         return True
     return str(ip) == "169.254.169.254"
 
 
-def _is_blocked_default_egress_host(host: str) -> bool:
-    """True for loopback / link-local / cloud-metadata after normalize+resolve.
-
-    String literals alone are not enough: decimal/hex/octal IPv4 forms and
-    IPv4-mapped IPv6 must be checked after getaddrinfo / ipaddress canonicalization.
-    RFC1918 private ranges are intentionally not default-denied (product decision).
-    """
+def _normalize_egress_host(host: str) -> str:
+    """Lowercase, strip, drop FQDN trailing dot, and unwrap bracketed IPv6."""
     normalized = host.strip().lower().rstrip(".")
     if normalized.startswith("[") and normalized.endswith("]"):
         normalized = normalized[1:-1]
+    return normalized
+
+
+# getaddrinfo only for numeric / IP-shaped hosts (no DNS names on the event loop).
+_NUMERIC_HOST_RE = re.compile(r"^[\d.:xXa-fA-F\[\]]+$")
+
+
+def _is_blocked_default_egress_host(host: str) -> bool:
+    """True for loopback / private / link-local / cloud-metadata after normalize.
+
+    String denylist and ipaddress cover literals (including IPv4-mapped forms).
+    getaddrinfo is used only for numeric-looking hosts so DNS names cannot stall
+    an async event loop. Operators that need private targets must not rely on
+    permit-unlisted; configure an explicit allowlist that still cannot override
+    this denylist for blocked addresses.
+    """
+    normalized = _normalize_egress_host(host)
     if normalized in _DEFAULT_BLOCKED_EGRESS_HOSTS:
         return True
     if normalized.startswith("127.") or normalized.startswith("169.254."):
@@ -77,6 +95,8 @@ def _is_blocked_default_egress_host(host: str) -> bool:
             return True
     except ValueError:
         pass
+    if not _NUMERIC_HOST_RE.fullmatch(normalized):
+        return False
     try:
         infos = socket.getaddrinfo(normalized, None, type=socket.SOCK_STREAM)
     except socket.gaierror:
@@ -115,7 +135,7 @@ def _normalize_allowed_egress(
             raise ConfigurationError(
                 f"allowed_egress[{idx}] port must be in 0..65535; got {port}"
             )
-        normalized.append((host.lower(), port))
+        normalized.append((_normalize_egress_host(host), port))
     return frozenset(normalized)
 
 
@@ -166,8 +186,10 @@ class BasicSecurityManager(AbstractSecurityManager):
             patterns: Compiled patterns to screen for. None uses the default
                 list.
             allowed_egress: Allowlist of (host, port) tuples tools may reach.
-                None permits non-blocked hosts (loopback/link-local/metadata
-                stay denied). An empty list denies all egress.
+                None permits hosts that are not on the default denylist
+                (loopback / link-local / private / metadata stay denied). An
+                empty list denies all egress. An allowlist hit cannot override
+                the default denylist.
             capability_bag: Optional default-deny grant bag. None means
                 capability checks are not enforced (back-compat). An empty
                 bag denies every tool, path, host, and model.
@@ -389,13 +411,17 @@ class BasicSecurityManager(AbstractSecurityManager):
         Capability bag denials raise CapabilityDeniedError (grant_kind=host).
         Allowlist denials raise EgressPolicyDeniedError. Callers that only
         catch EgressPolicyDeniedError should also catch CapabilityDeniedError.
+        Default denylist (loopback/private/metadata) applies even when the
+        host appears on an explicit allowlist.
         """
         self.check_host_capability(host, port)
+        normalized_host = _normalize_egress_host(host)
+        blocked = _is_blocked_default_egress_host(normalized_host)
         if self._allowed_egress is None:
-            if _is_blocked_default_egress_host(host):
+            if blocked:
                 logger.warning(
                     "Network egress denied: %s:%d is blocked by default "
-                    "(loopback/link-local/metadata).",
+                    "(loopback/link-local/private/metadata).",
                     host,
                     port,
                 )
@@ -405,10 +431,21 @@ class BasicSecurityManager(AbstractSecurityManager):
                     port=port,
                 )
             return
-        normalized = (host.lower(), port)
-        if normalized not in self._allowed_egress:
+        if (normalized_host, port) not in self._allowed_egress:
             logger.warning(
                 "Network egress denied: %s:%d is not on the configured allowlist.",
+                host,
+                port,
+            )
+            raise EgressPolicyDeniedError(
+                f"Network egress to {host}:{port} is not allowed.",
+                host=host,
+                port=port,
+            )
+        if blocked:
+            logger.warning(
+                "Network egress denied: %s:%d is on the allowlist but blocked by "
+                "the default denylist (loopback/link-local/private/metadata).",
                 host,
                 port,
             )

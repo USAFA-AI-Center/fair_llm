@@ -350,8 +350,8 @@ def test_ledger_emit_does_not_deadlock():
 
     bus.subscribe(ResourceLimitCrossedEvent, _read_state)
     started = time.monotonic()
-    with pytest.raises(BudgetExceededError):
-        ledger.record_usd(1.5)
+    ledger.record_usd(1.5)  # observe-only: emits without raising
+    assert ledger.crossed() == "usd"
     assert time.monotonic() - started < 2.0
 
 
@@ -1019,6 +1019,16 @@ def test_encoded_loopback_egress_denied_by_default():
     for host in blocked:
         with pytest.raises(EgressPolicyDeniedError):
             mgr.validate_network_egress(host, 80)
-    # RFC1918 remains allowed under default permit-unlisted (product decision).
-    mgr.validate_network_egress("10.0.0.1", 443)
+    # RFC1918 / private ranges are default-denied (SSRF posture).
+    with pytest.raises(EgressPolicyDeniedError):
+        mgr.validate_network_egress("10.0.0.1", 443)
+    with pytest.raises(EgressPolicyDeniedError):
+        mgr.validate_network_egress("192.168.1.1", 80)
     mgr.validate_network_egress("api.openai.com", 443)
+    # Trailing-dot FQDN still matches allowlist after canonicalize.
+    allow = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
+    allow.validate_network_egress("api.openai.com.", 443)
+    # Allowlist cannot override default denylist (metadata).
+    meta = BasicSecurityManager(allowed_egress=[("169.254.169.254", 80)])
+    with pytest.raises(EgressPolicyDeniedError):
+        meta.validate_network_egress("169.254.169.254", 80)

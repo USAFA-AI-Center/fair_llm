@@ -298,10 +298,21 @@ class GradeAggregator:
             for criterion in grade.graded_criteria:
                 all_criteria.add(criterion.criterion)
 
+        # Fail closed on criterion-label drift: every grade must name the same set.
+        expected = frozenset(all_criteria)
+        for idx, grade in enumerate(grades):
+            labels = frozenset(c.criterion for c in grade.graded_criteria)
+            if labels != expected:
+                raise ConfigurationError(
+                    "Grade aggregation refused: criterion labels differ across "
+                    f"runs (grade[{idx}] has {sorted(labels)}, expected "
+                    f"{sorted(expected)}). Align graders to a fixed rubric."
+                )
+
         aggregated_criteria = []
         consistency_warnings = []
 
-        for criterion_name in all_criteria:
+        for criterion_name in sorted(all_criteria):
             scores = []
             max_scores = []
             justifications = []
@@ -317,6 +328,14 @@ class GradeAggregator:
             if not scores:
                 continue
 
+            # Fail closed when rubric scales disagree for the same criterion.
+            if len(set(max_scores)) > 1:
+                raise ConfigurationError(
+                    f"Grade aggregation refused: criterion '{criterion_name}' "
+                    f"has conflicting max_score values {sorted(set(max_scores))}."
+                )
+            max_score = max_scores[0]
+
             if method == "median":
                 aggregated_score = GradeAggregator._calculate_median(scores)
             elif method == "mean":
@@ -328,21 +347,31 @@ class GradeAggregator:
             elif method == "robust_median":
                 aggregated_score = GradeAggregator._calculate_robust_median(scores)
 
-            # Graders should agree on max_score; take the most common value.
-            max_score = max(set(max_scores), key=max_scores.count)
+            if aggregated_score > max_score:
+                raise ConfigurationError(
+                    f"Grade aggregation refused: criterion '{criterion_name}' "
+                    f"aggregated score {aggregated_score} exceeds max_score "
+                    f"{max_score}."
+                )
 
             if len(scores) > 1:
-                consistency = GradeAggregator._calculate_consistency(scores)
+                consistency = GradeAggregator._calculate_consistency(
+                    scores, max_score=max_score
+                )
                 if consistency < consistency_threshold:
                     consistency_warnings.append(
                         f"Low consistency for '{criterion_name}' (consistency: {consistency:.2f})"
                     )
 
+            joined = " | ".join(j for j in justifications if j)
             aggregated_criterion = GradingCriterion(
                 criterion=criterion_name,
                 score=aggregated_score,
                 max_score=max_score,
-                justification=f"Aggregated from {len(scores)} evaluations using {method} method.",
+                justification=(
+                    joined
+                    or f"Aggregated from {len(scores)} evaluations using {method} method."
+                ),
             )
             aggregated_criteria.append(aggregated_criterion)
 
@@ -495,22 +524,23 @@ class GradeAggregator:
         return GradeAggregator._calculate_median(filtered_scores)
 
     @staticmethod
-    def _calculate_consistency(scores: List[int]) -> float:
-        """Calculate consistency score (1.0 = perfect consistency, 0.0 = no consistency)."""
+    def _calculate_consistency(scores: List[int], max_score: int = 0) -> float:
+        """Consistency vs rubric scale (1.0 = agree, 0.0 = max disagreement).
+
+        Pairwise spread is measured against ``max_score`` (or the observed
+        range when max_score is unset) so a 1-point disagreement ranks better
+        than a 100-point disagreement.
+        """
         if len(scores) <= 1:
             return 1.0
 
         mean_score = sum(scores) / len(scores)
         variance = sum((score - mean_score) ** 2 for score in scores) / len(scores)
         std_dev = variance**0.5
-
-        # Scale the spread by the score range so 1.0 means perfect agreement.
-        max_possible_std = (
-            max(scores) - min(scores) if max(scores) != min(scores) else 1
-        )
-        consistency = max(0.0, 1.0 - (std_dev / max_possible_std))
-
-        return consistency
+        scale = float(max_score) if max_score > 0 else float(max(scores) - min(scores))
+        if scale <= 0:
+            return 1.0
+        return max(0.0, 1.0 - (std_dev / scale))
 
 
 def aggregate_and_format_report(

@@ -943,3 +943,74 @@ def test_safe_display_holds_against_a_hostile_str(restore_settings_singleton):
     assert type(out) is str and str.__len__(out) == 20
     out = _safe_display(_Lying("h" * 100))
     assert type(out) is str and str.__len__(out) == 20
+
+
+def test_aggregate_rejects_label_aliases_without_inflating_total():
+    """A7: criterion-label union must fail closed, not inflate totals."""
+    grades = [
+        FinalGrade(
+            graded_criteria=[
+                GradingCriterion(
+                    criterion="Thesis", score=10, max_score=10, justification="a"
+                ),
+                GradingCriterion(
+                    criterion="Evidence", score=10, max_score=10, justification="b"
+                ),
+            ],
+            overall_feedback="ok",
+            final_score=20,
+        ),
+        FinalGrade(
+            graded_criteria=[
+                GradingCriterion(
+                    criterion="Thesis Statement",
+                    score=10,
+                    max_score=10,
+                    justification="c",
+                ),
+                GradingCriterion(
+                    criterion="Evidence Quality",
+                    score=10,
+                    max_score=10,
+                    justification="d",
+                ),
+            ],
+            overall_feedback="ok",
+            final_score=20,
+        ),
+    ]
+    with pytest.raises(ConfigurationError, match="criterion labels differ"):
+        GradeAggregator.aggregate(grades, method="median")
+
+
+def test_aggregate_rejects_max_score_scale_conflict():
+    """A7: conflicting max_score for one criterion must fail closed."""
+    grades = [
+        FinalGrade(
+            graded_criteria=[
+                GradingCriterion(
+                    criterion="Rubric", score=5, max_score=10, justification="a"
+                )
+            ],
+            overall_feedback="ok",
+            final_score=5,
+        ),
+        FinalGrade(
+            graded_criteria=[
+                GradingCriterion(
+                    criterion="Rubric", score=50, max_score=100, justification="b"
+                )
+            ],
+            overall_feedback="ok",
+            final_score=50,
+        ),
+    ]
+    with pytest.raises(ConfigurationError, match="conflicting max_score"):
+        GradeAggregator.aggregate(grades, method="median")
+
+
+def test_consistency_ranks_small_disagreement_above_large():
+    """A7: consistency uses rubric scale, not pairwise range alone."""
+    close = GradeAggregator._calculate_consistency([50, 51], max_score=100)
+    far = GradeAggregator._calculate_consistency([0, 100], max_score=100)
+    assert close > far

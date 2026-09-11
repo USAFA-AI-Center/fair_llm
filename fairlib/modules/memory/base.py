@@ -21,12 +21,26 @@ class WorkingMemory(AbstractMemory):
         self.max_size = max_size
 
     def add_message(self, message: Message):
-        """Adds a message to the history and trims if it exceeds max_size."""
+        """Adds a message to the history and trims if it exceeds max_size.
+
+        Messages with importance="pinned" are kept preferentially so a pin
+        cannot be silently dropped by the simple overflow trim.
+        """
         self.history.append(message)
-        # Keep the history from growing indefinitely
-        if len(self.history) > self.max_size:
-            # Simple trimming strategy: remove the oldest messages after the system prompt
-            self.history = self.history[:1] + self.history[-self.max_size + 1 :]
+        if len(self.history) <= self.max_size:
+            return
+        system = self.history[:1]
+        rest = self.history[1:]
+        pinned = [m for m in rest if getattr(m, "importance", "normal") == "pinned"]
+        unpinned = [m for m in rest if getattr(m, "importance", "normal") != "pinned"]
+        # Keep system + as many pins as fit, then the newest unpinned tail.
+        budget = max(0, self.max_size - len(system))
+        if len(pinned) >= budget:
+            kept = pinned[-budget:]
+        else:
+            keep_unpinned = budget - len(pinned)
+            kept = pinned + unpinned[-keep_unpinned:]
+        self.history = system + kept
 
     def get_history(self) -> List[Message]:
         """Returns the current conversation history."""

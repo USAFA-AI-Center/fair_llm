@@ -191,6 +191,7 @@ class MCPToolAdapter(AbstractTool):
     # An MCP tool runs on a remote server, so it is external from the agent's
     # point of view; the conservative class keeps it sequential and uncached.
     side_effect = SideEffect.EXTERNAL
+    required_capability = "mcp.call"
 
     def __init__(
         self,

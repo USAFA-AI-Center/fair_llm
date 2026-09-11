@@ -5,8 +5,10 @@ The shell tool: run an argv command, confined and security-screened.
 
 Commands are screened by the injected security manager, then executed with
 ``shell=False`` (argv only) under an allowlist and a mandatory wall-clock
-timeout. argv[0] must be a bare allowlisted basename (no path separators).
-Every non-flag operand is resolved under the granted root (symlink-safe).
+timeout. argv[0] must be a bare allowlisted basename (no path separators),
+resolved to an absolute path via a scrubbed PATH (never the process PATH).
+Every non-flag operand and ``--opt=value`` path is resolved under the granted
+root (symlink-safe), and path-list options like ``--files0-from`` are refused.
 """
 
 import asyncio
@@ -45,6 +47,42 @@ _DEFAULT_ALLOWED_COMMANDS = frozenset(
         "which",
     }
 )
+
+# Resolve allowlisted basenames only from these directories (never ambient PATH).
+_SCRUBBED_PATH = ("/usr/bin", "/bin")
+
+# Options that take a *list of paths* in a file; resolving the list file is not
+# enough because its contents can name paths outside the root.
+_PATH_LIST_OPTION_NAMES = frozenset({"files0-from", "files-from"})
+
+
+def _long_option_name(arg: str) -> Optional[str]:
+    """Return the long-option name for ``--name`` / ``--name=value``, else None."""
+    if not arg.startswith("--") or arg == "--":
+        return None
+    body = arg[2:]
+    if "=" in body:
+        body = body.split("=", 1)[0]
+    return body.lower() or None
+
+
+def _resolve_scrubbed_binary(basename: str) -> str:
+    """Map an allowlisted basename to an absolute executable under scrubbed PATH."""
+    for directory in _SCRUBBED_PATH:
+        candidate = Path(directory) / basename
+        try:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate.resolve())
+        except OSError:
+            continue
+    raise ToolInvocationError(
+        (
+            f"Allowlisted command '{basename}' was not found under "
+            f"{':'.join(_SCRUBBED_PATH)}."
+        ),
+        tool_name="shell",
+        raw_output=basename,
+    )
 
 
 def _to_text(value: "str | bytes | None") -> str:
@@ -197,9 +235,30 @@ class ShellTool(_RootedTool):
             )
 
     def _require_paths_within_root(self, argv: Sequence[str], command: str) -> None:
-        """Resolve every non-flag operand under the granted root (symlink-safe)."""
+        """Confine path operands and ``--opt=value`` paths under the granted root.
+
+        Path-list options (``--files0-from`` / ``--files-from``) are refused:
+        validating the list file alone cannot stop absolute paths inside it.
+        """
         for arg in argv[1:]:
-            if not arg or arg.startswith("-"):
+            if not arg:
+                continue
+            opt = _long_option_name(arg)
+            if opt in _PATH_LIST_OPTION_NAMES:
+                raise ToolInvocationError(
+                    (
+                        f"Option '--{opt}' is not permitted: path-list files can "
+                        "name locations outside the tool's permitted root."
+                    ),
+                    tool_name=self.name,
+                    raw_output=command,
+                )
+            if arg.startswith("-") and "=" in arg:
+                value = arg.split("=", 1)[1]
+                if value:
+                    resolve_within_root(self._root, value, self.name)
+                continue
+            if arg.startswith("-"):
                 continue
             resolve_within_root(self._root, arg, self.name)
 
@@ -224,9 +283,12 @@ class ShellTool(_RootedTool):
         return timeout
 
     def _run(
-        self, argv: Sequence[str], timeout: int
+        self, argv: Sequence[str], timeout: int, command: str
     ) -> "subprocess.CompletedProcess[str]":
-        """Run the screened argv in the root; the blocking call the thread carries."""
+        """Re-check path operands, then run the screened argv in the root."""
+        # Re-resolve immediately before exec so a symlink swap between the
+        # pre-check and subprocess.run cannot escape the granted root.
+        self._require_paths_within_root(argv, command)
         return subprocess.run(
             list(argv),
             shell=False,
@@ -234,6 +296,7 @@ class ShellTool(_RootedTool):
             capture_output=True,
             text=True,
             timeout=timeout,
+            env={**os.environ, "PATH": ":".join(_SCRUBBED_PATH)},
         )
 
     async def acall(self, tool_input: ShellInput) -> ToolOutput:
@@ -244,12 +307,14 @@ class ShellTool(_RootedTool):
                 tool_name=self.name,
                 raw_output=command,
             )
-        argv = _parse_argv(command)
-        self._require_allowed(argv, command)
-        self._require_paths_within_root(argv, command)
-        timeout = self._resolve_timeout(tool_input.timeout)
         try:
-            completed = await asyncio.to_thread(self._run, argv, timeout)
+            argv = _parse_argv(command)
+            self._require_allowed(argv, command)
+            # Absolute scrubbed-PATH binary; never ambient PATH / planted basename.
+            argv = [_resolve_scrubbed_binary(argv[0]), *argv[1:]]
+            self._require_paths_within_root(argv, command)
+            timeout = self._resolve_timeout(tool_input.timeout)
+            completed = await asyncio.to_thread(self._run, argv, timeout, command)
         except subprocess.TimeoutExpired as exc:
             return ShellResult(
                 command=command,
@@ -258,6 +323,16 @@ class ShellTool(_RootedTool):
                 stderr=_to_text(exc.stderr),
                 timed_out=True,
             )
+        except ToolInvocationError:
+            raise
+        except ValueError as exc:
+            if "null" in str(exc).lower():
+                raise ToolInvocationError(
+                    f"Command contains an embedded NUL: {exc}",
+                    tool_name=self.name,
+                    raw_output=command,
+                ) from exc
+            raise
         except OSError as exc:
             raise ToolInvocationError(
                 f"Could not run command: {exc}",

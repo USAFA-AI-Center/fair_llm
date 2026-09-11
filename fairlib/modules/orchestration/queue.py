@@ -2,7 +2,9 @@
 
 Workers claim by creating an exclusive marker under claimed/; the loser of
 the race leaves the job for another worker. Stale claim markers older than
-claim_lease_seconds are reclaimed. Not a networked store: replace this
+claim_lease_seconds are reclaimed unless renew() refreshed the lease.
+complete() requires the claiming worker_id (fencing). get/list prefer
+done/claimed over orphan pending. Not a networked store: replace this
 backend for distributed deployments.
 """
 
@@ -23,12 +25,13 @@ from fairlib.core.interfaces.orchestration import (
     JobRecord,
     JobStatus,
 )
-from fairlib.core.limits import exact_isinstance, exact_str, optional_float
+from fairlib.core.limits import exact_isinstance, exact_str
 
 __all__ = ["FileWorkQueue"]
 
 _JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _DEFAULT_CLAIM_LEASE_SECONDS = 300.0
+_DEFAULT_MAX_ATTEMPTS = 0  # 0 = unlimited
 
 
 def _safe_job_id(job_id: str) -> str:
@@ -49,6 +52,7 @@ class FileWorkQueue(AbstractWorkQueue):
         root: Path | str,
         *,
         claim_lease_seconds: float = _DEFAULT_CLAIM_LEASE_SECONDS,
+        max_attempts: int = _DEFAULT_MAX_ATTEMPTS,
     ) -> None:
         self._root = Path(root)
         self._pending = self._root / "pending"
@@ -58,7 +62,10 @@ class FileWorkQueue(AbstractWorkQueue):
             path.mkdir(parents=True, exist_ok=True)
         if claim_lease_seconds <= 0:
             raise ConfigurationError("claim_lease_seconds must be > 0.")
+        if max_attempts < 0:
+            raise ConfigurationError("max_attempts must be >= 0 (0 = unlimited).")
         self._claim_lease_seconds = float(claim_lease_seconds)
+        self._max_attempts = int(max_attempts)
         self._lock = threading.Lock()
 
     def enqueue(
@@ -67,6 +74,13 @@ class FileWorkQueue(AbstractWorkQueue):
         if not exact_isinstance(payload, dict) and not hasattr(payload, "items"):
             raise ConfigurationError("enqueue payload must be a mapping.")
         jid = _safe_job_id(job_id) if job_id else uuid.uuid4().hex
+        # Fail closed before writing when payload is not JSON-serializable.
+        try:
+            json.dumps(dict(payload), sort_keys=True)
+        except TypeError as exc:
+            raise ConfigurationError(
+                f"enqueue payload for job_id '{jid}' is not JSON-serializable: {exc}"
+            ) from exc
         record = JobRecord(
             job_id=jid,
             payload=dict(payload),
@@ -92,6 +106,11 @@ class FileWorkQueue(AbstractWorkQueue):
                         f"corrupt job file {path}: stem {path.stem!r} does not "
                         f"match job_id {record.job_id!r}."
                     )
+                done_path = self._done / f"{record.job_id}.json"
+                if done_path.is_file():
+                    # Orphan pending left after a successful complete: drop it.
+                    path.unlink(missing_ok=True)
+                    continue
                 claim_marker = self._claimed / f"{record.job_id}.claim"
                 if claim_marker.exists():
                     continue
@@ -128,6 +147,35 @@ class FileWorkQueue(AbstractWorkQueue):
                     (self._claimed / f"{record.job_id}.json").unlink(missing_ok=True)
                     raise
             return None
+
+    def renew(self, job_id: str, *, worker_id: str) -> None:
+        """Refresh the claim lease so a live worker is not reclaimed mid-work."""
+        jid = _safe_job_id(job_id)
+        worker = exact_str(worker_id)
+        if not worker:
+            raise ConfigurationError("worker_id must be a non-empty string.")
+        with self._lock:
+            claim_marker = self._claimed / f"{jid}.claim"
+            claimed_path = self._claimed / f"{jid}.json"
+            if not claim_marker.is_file() or not claimed_path.is_file():
+                raise ConfigurationError(
+                    f"job_id '{jid}' is not claimed; renew() requires an active claim."
+                )
+            owner = self._claim_worker_id(claim_marker)
+            record = self._read(claimed_path)
+            if (owner or record.worker_id) != worker:
+                raise ConfigurationError(
+                    f"job_id '{jid}' is claimed by {owner or record.worker_id!r}; "
+                    f"renew() requires the claiming worker_id."
+                )
+            claim_marker.write_text(
+                json.dumps(
+                    {"worker_id": worker, "claimed_at": time.time()},
+                    sort_keys=True,
+                ),
+                encoding="utf-8",
+            )
+            os.utime(claim_marker, None)
 
     def _reclaim_expired_claims(self) -> None:
         """Move stale claimed jobs back to pending (caller holds self._lock)."""
@@ -180,6 +228,8 @@ class FileWorkQueue(AbstractWorkQueue):
             self._write(done_path, finished)
             claimed_path.unlink(missing_ok=True)
             claim_marker.unlink(missing_ok=True)
+            # Drop any orphan pending left from a crash window.
+            (self._pending / f"{jid}.json").unlink(missing_ok=True)
             return finished
 
     def _claim_worker_id(self, claim_marker: Path) -> Optional[str]:
@@ -202,51 +252,70 @@ class FileWorkQueue(AbstractWorkQueue):
 
     def get(self, job_id: str) -> Optional[JobRecord]:
         jid = _safe_job_id(job_id)
-        for folder in (self._pending, self._claimed, self._done):
+        # Precedence: terminal/claimed state wins over an orphan pending copy.
+        for folder in (self._done, self._claimed, self._pending):
             path = folder / f"{jid}.json"
             if path.is_file():
                 return self._read(path)
         return None
 
     def list_jobs(self, *, status: Optional[JobStatus] = None) -> Sequence[JobRecord]:
-        records = []
+        # Deduplicate by job_id with the same precedence as get().
+        by_id: dict[str, JobRecord] = {}
         for folder in (self._pending, self._claimed, self._done):
             for path in sorted(folder.glob("*.json")):
                 record = self._read(path)
-                if status is None or record.status is status:
-                    records.append(record)
-        return records
+                prior = by_id.get(record.job_id)
+                if prior is None:
+                    by_id[record.job_id] = record
+                    continue
+                # Later folders in (pending, claimed, done) win.
+                if folder is self._claimed or folder is self._done:
+                    by_id[record.job_id] = record
+        records = list(by_id.values())
+        if status is None:
+            return records
+        return [record for record in records if record.status is status]
 
     def _lease_expired(self, claim_marker: Path) -> bool:
+        # Prefer mtime (updated when the marker is written/renewed) so a slow
+        # write cannot stamp claimed_at in the past relative to lease length.
         try:
-            raw = claim_marker.read_text(encoding="utf-8")
+            claimed_at = claim_marker.stat().st_mtime
         except OSError:
             return True
-        claimed_at: Optional[float] = None
-        try:
-            data = json.loads(raw)
-            if exact_isinstance(data, dict):
-                claimed_at = optional_float(data.get("claimed_at"))
-        except json.JSONDecodeError:
-            # Legacy plain-text worker_id markers: use mtime as claim time.
-            try:
-                claimed_at = claim_marker.stat().st_mtime
-            except OSError:
-                return True
-        if claimed_at is None:
-            try:
-                claimed_at = claim_marker.stat().st_mtime
-            except OSError:
-                return True
-        return (time.time() - float(claimed_at)) >= self._claim_lease_seconds
+        return (time.time() - float(claimed_at)) > self._claim_lease_seconds
 
     def _reclaim_stale(self, job_id: str) -> None:
         """Drop a stale claim so the pending job can be taken again."""
         jid = _safe_job_id(job_id)
         claimed_path = self._claimed / f"{jid}.json"
         claim_marker = self._claimed / f"{jid}.claim"
+        done_path = self._done / f"{jid}.json"
+        if done_path.is_file():
+            claimed_path.unlink(missing_ok=True)
+            claim_marker.unlink(missing_ok=True)
+            return
         if claimed_path.is_file():
             record = self._read(claimed_path)
+            if self._max_attempts > 0 and record.attempt >= self._max_attempts:
+                dead = JobRecord(
+                    job_id=record.job_id,
+                    payload=dict(record.payload),
+                    status=JobStatus.FAILED,
+                    attempt=record.attempt,
+                    worker_id=record.worker_id,
+                    last_error=(
+                        record.last_error
+                        or f"max_attempts ({self._max_attempts}) exceeded"
+                    ),
+                    lineage=record.lineage,
+                )
+                self._write(done_path, dead)
+                claimed_path.unlink(missing_ok=True)
+                claim_marker.unlink(missing_ok=True)
+                (self._pending / f"{jid}.json").unlink(missing_ok=True)
+                return
             pending_path = self._pending / f"{jid}.json"
             pending = JobRecord(
                 job_id=record.job_id,

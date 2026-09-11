@@ -9,7 +9,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from fairlib.core.errors import BudgetExceededError, RestartBudgetExceeded
+from fairlib.core.errors import RestartBudgetExceeded
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ResourceLimitCrossedEvent
 from fairlib.core.interfaces.orchestration import RunLimits
@@ -42,11 +42,11 @@ def main() -> None:
             events=bus,
         )
         ledger.record_usd(0.4)
-        try:
-            ledger.record_usd(0.7)
-        except BudgetExceededError as exc:
-            print(f"ledger crossed: {exc.scope} observed={exc.observed}")
-        print(f"ResourceLimitCrossedEvent count={len(crossed)}")
+        ledger.record_usd(0.7)
+        print(
+            f"ledger crossed={ledger.crossed()} usd_spent={ledger.usd_spent} "
+            f"ResourceLimitCrossedEvent count={len(crossed)}"
+        )
 
         supervisor = CrashRestartSupervisor(
             RunLimits(max_restarts=2, base_backoff_seconds=0.5, max_backoff_seconds=8.0)

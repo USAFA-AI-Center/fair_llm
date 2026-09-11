@@ -248,8 +248,9 @@ def test_persist_and_load_roundtrip(tmp_path, monkeypatch):
 
     # Files should exist
     idx_path = os.path.join(str(tmp_path), "index.faiss")
-    map_path = os.path.join(str(tmp_path), "mapping.pkl")
+    map_path = os.path.join(str(tmp_path), "mapping.json")
     assert os.path.exists(idx_path) and os.path.exists(map_path)
+    assert not os.path.exists(os.path.join(str(tmp_path), "mapping.pkl"))
 
     # New instance, same dir, load
     store2 = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
@@ -293,3 +294,21 @@ def test_gpu_not_available_disables_gpu(tmp_path, monkeypatch):
     assert store.faiss_on_gpu is False
     # Search should still work via CPU
     assert store.similarity_search("x", k=1)
+
+
+def test_load_refuses_pickle_only_mapping(tmp_path, monkeypatch):
+    """A6: legacy mapping.pkl without mapping.json must not pickle.load."""
+    _install_fake_faiss()
+    _install_no_torch(monkeypatch)
+    _patch_document(monkeypatch)
+    idx = os.path.join(str(tmp_path), "index.faiss")
+    pkl = os.path.join(str(tmp_path), "mapping.pkl")
+    with open(idx, "wb") as f:
+        pickle.dump({"d": 4, "ids": [], "vecs": []}, f)
+    with open(pkl, "wb") as f:
+        pickle.dump({"page_contents": ["x"], "metadatas": [{}], "dim": 4}, f)
+    store = vf_mod.FaissVectorStore(
+        embedder=_DummyEmbedder(), index_dir=str(tmp_path)
+    )
+    with pytest.raises(ConfigurationError, match="pickle|mapping.json"):
+        store.load()

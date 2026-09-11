@@ -212,3 +212,69 @@ async def test_timeout_ceiling_reads_settings(root, restore_settings_singleton):
     assert "hi" in out.render()
     out = await tool.acall(ShellInput(command="echo hi", timeout=1))
     assert "hi" in out.render()
+
+
+@pytest.mark.asyncio
+async def test_files0_from_option_is_rejected(root, tmp_path):
+    """A1: --files0-from must not read paths listed outside the root."""
+    secret = tmp_path.parent / "outside_secret_files0.txt"
+    secret.write_text("TOPSECRET_OUTSIDE\n")
+    paths0 = root / "paths0"
+    paths0.write_bytes(str(secret.resolve()).encode() + b"\0")
+    tool = ShellTool(root, AllowAllSecurity())
+    with pytest.raises(ToolInvocationError, match="files0-from|path-list"):
+        await tool.acall(ShellInput(command="wc --files0-from=paths0", timeout=5))
+
+
+@pytest.mark.asyncio
+async def test_planted_path_basename_is_not_executed(root):
+    """A1: ambient PATH planted allowlisted basename must not win."""
+    import os
+    import stat as stat_mod
+
+    planted = root / "echo"
+    planted.write_text("#!/bin/sh\necho PLANTED\n")
+    planted.chmod(planted.stat().st_mode | stat_mod.S_IXUSR)
+    old = os.environ.get("PATH", "")
+    os.environ["PATH"] = f"{root}:{old}"
+    try:
+        out = await ShellTool(root, AllowAllSecurity()).acall(
+            ShellInput(command="echo hi", timeout=5)
+        )
+    finally:
+        os.environ["PATH"] = old
+    assert "PLANTED" not in out.stdout
+    assert "hi" in out.stdout
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    __import__("sys").platform == "win32", reason="POSIX symlink semantics"
+)
+async def test_symlink_swap_between_check_and_exec_is_rejected(root, tmp_path):
+    """A1: re-resolve before exec closes check-then-exec TOCTOU."""
+    import os
+
+    secret = tmp_path.parent / "outside_toctou_secret.txt"
+    secret.write_text("TOPSECRET_OUTSIDE\n")
+    victim = root / "victim.txt"
+    victim.write_text("safe\n")
+    tool = ShellTool(root, AllowAllSecurity())
+    orig_run = tool._run
+
+    def sneaky_run(argv, timeout, command):
+        victim.unlink()
+        os.symlink(secret, victim)
+        return orig_run(argv, timeout, command)
+
+    tool._run = sneaky_run  # type: ignore[method-assign]
+    with pytest.raises(ToolInvocationError, match="outside"):
+        await tool.acall(ShellInput(command="cat victim.txt", timeout=5))
+
+
+@pytest.mark.asyncio
+async def test_embedded_nul_maps_to_tool_invocation_error(root):
+    """A1: embedded NUL becomes ToolInvocationError, not bare ValueError."""
+    tool = ShellTool(root, AllowAllSecurity())
+    with pytest.raises(ToolInvocationError, match="NUL|null"):
+        await tool.acall(ShellInput(command="cat hello\0world", timeout=5))

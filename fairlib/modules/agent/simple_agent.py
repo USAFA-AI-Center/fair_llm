@@ -264,6 +264,21 @@ class SimpleAgent(BaseAgent):
 
     # Public API - the single entry point
 
+    def _reset_rag_grounding(self) -> None:
+        """Clear RAG session sources so each arun starts at [S1]."""
+        registry = getattr(self.tool_executor, "tool_registry", None)
+        if registry is None:
+            return
+        getter = getattr(registry, "get_all_tools", None)
+        if not callable(getter):
+            return
+        tools = getter()
+        items = tools.values() if isinstance(tools, dict) else tools
+        for tool in items:
+            reset = getattr(tool, "reset_grounding", None)
+            if callable(reset):
+                reset()
+
     async def arun(
         self,
         user_input: Union[str, Message],
@@ -389,6 +404,7 @@ class SimpleAgent(BaseAgent):
         begin = getattr(self.tool_executor.security_manager, "begin_run", None)
         if callable(begin):
             begin()
+        self._reset_rag_grounding()
         try:
             return await self._arun_with_security_bound(
                 user_input,
