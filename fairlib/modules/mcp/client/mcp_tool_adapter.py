@@ -43,6 +43,24 @@ _JSON_TYPE_MAP: Dict[str, type] = {
 }
 
 
+def _json_schema_type(type_decl: Any) -> type:
+    """Map a JSON Schema type (string or union array) to a Python type.
+
+    Type arrays such as ``["string", "null"]`` used to raise TypeError
+    (unhashable list) and collapse the whole model to empty ``extra=allow``.
+    Prefer the first non-null mapped type; fall back to Any.
+    """
+    if isinstance(type_decl, list):
+        for entry in type_decl:
+            if entry == "null":
+                continue
+            mapped = _JSON_TYPE_MAP.get(entry)
+            if mapped is not None:
+                return mapped
+        return Any
+    return _JSON_TYPE_MAP.get(type_decl, Any)
+
+
 def _schema_text_cap() -> int:
     return limit("limits", "mcp", "max_schema_text_chars")
 
@@ -140,7 +158,7 @@ def _model_from_json_schema(
         for index, (prop_name, prop_def) in enumerate(properties.items()):
             if not isinstance(prop_def, dict):
                 prop_def = {}
-            py_type = _JSON_TYPE_MAP.get(prop_def.get("type"), Any)
+            py_type = _json_schema_type(prop_def.get("type"))
             # Server-declared text renders into the tool catalog; one line,
             # bounded by limits.mcp.max_schema_text_chars.
             raw_description = prop_def.get("description")

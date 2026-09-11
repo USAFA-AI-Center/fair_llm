@@ -163,6 +163,76 @@ def write_bytes_nofollow(
         os.close(fd)
 
 
+def create_bytes_nofollow(
+    root: Path, target: Path, tool_name: str, *, candidate: str, data: bytes
+) -> None:
+    """Exclusive-create via O_NOFOLLOW open+recheck (write_file path).
+
+    On recheck failure after create, unlink the opened inode so a parent
+    symlink race cannot leave a file outside the granted root. FileExistsError
+    propagates so callers can map it to a typed tool error.
+    """
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    open_flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | nofollow
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(str(target), open_flags, 0o666)
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        if getattr(exc, "errno", None) == getattr(os, "EEXIST", 17):
+            raise FileExistsError(str(exc)) from exc
+        raise ToolInvocationError(
+            f"Could not open '{candidate}' without following a symlink: {exc}",
+            tool_name=tool_name,
+            raw_output=str(exc),
+        ) from exc
+    try:
+        _recheck_opened_fd(root, fd, tool_name, candidate)
+    except Exception:
+        try:
+            os.unlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            pass
+        os.close(fd)
+        raise
+    try:
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+    except Exception:
+        try:
+            os.unlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            pass
+        raise
+    finally:
+        os.close(fd)
+
+
+def iter_text_lines_nofollow(
+    root: Path, target: Path, tool_name: str, *, candidate: str
+):
+    """Yield one-based (line_number, line) via O_NOFOLLOW open+recheck."""
+    fd = open_nofollow_under_root(
+        root, target, tool_name, candidate=candidate, flags=os.O_RDONLY
+    )
+    try:
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace", closefd=True) as handle:
+            fd = -1  # ownership transferred to handle
+            for number, line in enumerate(handle, start=1):
+                yield number, line.rstrip("\n")
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def looks_binary(sample: bytes) -> bool:
     """Return whether a head sample of file bytes indicates a binary file."""
     return b"\x00" in sample

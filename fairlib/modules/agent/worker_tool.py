@@ -23,7 +23,7 @@ worker's internal transcript cannot pollute the parent's context.
 import asyncio
 import uuid
 from contextvars import ContextVar
-from typing import FrozenSet, Optional, Sequence, Tuple, Type, Union
+from typing import Any, FrozenSet, Optional, Sequence, Tuple, Type, Union
 from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, Field
@@ -453,6 +453,24 @@ class WorkerAgentTool(AbstractTool):
         if memory is not None and hasattr(memory, "clear"):
             memory.clear()
 
+    def _inherited_action_verifier(self):
+        """Worker verifier, else parent verifier stamped by build_worker_manager."""
+        worker_verifier = getattr(self.worker, "_action_verifier", None)
+        if worker_verifier is not None:
+            return worker_verifier
+        return getattr(self, "_parent_action_verifier", None)
+
+    async def _arun_worker(self, subtask: str) -> Any:
+        """Delegate to worker.arun, propagating an inherited action verifier."""
+        verifier = self._inherited_action_verifier()
+        if verifier is None:
+            return await self.worker.arun(subtask)
+        try:
+            return await self.worker.arun(subtask, action_verifier=verifier)
+        except TypeError:
+            # Bare BaseAgent.arun may not accept action_verifier.
+            return await self.worker.arun(subtask)
+
     async def _post_summary(self, result: WorkerSummaryResult) -> None:
         """Deliver the condensed summary on the communicator, if wired."""
         if self.communicator is None:
@@ -510,9 +528,9 @@ class WorkerAgentTool(AbstractTool):
                 # worker has no tool_executor to install onto.
                 if child_manager is not None:
                     with security_manager_scope(child_manager):
-                        answer = await self.worker.arun(subtask)
+                        answer = await self._arun_worker(subtask)
                 else:
-                    answer = await self.worker.arun(subtask)
+                    answer = await self._arun_worker(subtask)
                 if not isinstance(answer, str):
                     raise ToolInvocationError(
                         f"Worker '{self.name}' returned "

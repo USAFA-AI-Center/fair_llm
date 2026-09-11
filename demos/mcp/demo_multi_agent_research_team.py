@@ -167,15 +167,21 @@ async def setup_brave_search_mcp(url: Optional[str] = None):
     sse_url = url or os.environ.get("BRAVE_MCP_SSE_URL", "http://localhost:8080/sse")
 
     try:
+        from fairlib.core.capability_bag import CapabilityBag
         from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
 
         mcp_config = MCPServerConfig(
             name="brave-search", transport="sse", url=sse_url, timeout=30
         )
 
-        mcp_registry = MCPToolRegistry(tool_prefix="brave", allow_ungated_mcp_tools=True)
+        # Discover under an explicit ungated pass, then re-bind a bag that
+        # grants only the tools that actually registered (deny-by-default).
+        probe = MCPToolRegistry(tool_prefix="brave", allow_ungated_mcp_tools=True)
+        await probe.add_server(mcp_config)
+        tools = list(probe.get_all_tools().keys())
+        bag = CapabilityBag.from_grants(tools=tools)
+        mcp_registry = MCPToolRegistry(tool_prefix="brave", capability_bag=bag)
         await mcp_registry.add_server(mcp_config)
-        tools = list(mcp_registry.get_all_tools().keys())
         print(f"    Connected to Brave Search MCP (SSE): {tools}")
         return mcp_registry
 
@@ -193,6 +199,7 @@ def create_worker_agent(
     use_simple_planner: bool = False,
     mcp_registry=None,
     max_steps: int = 5,
+    security_manager=None,
 ):
     """
     Factory function to create a specialized worker agent.
@@ -210,7 +217,6 @@ def create_worker_agent(
     wrapped in a WorkerAgentTool (Section 3, Step 3), and the manager
     learns what the worker is for from that wrapper's description, not
     from anything on the agent itself.
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
     Args:
         llm:                The language model adapter (any MAL adapter works)
@@ -218,7 +224,12 @@ from fairlib.modules.security.basic_security_manager import BasicSecurityManager
         use_simple_planner: If True, use SimpleReActPlanner (better for small models)
         mcp_registry:       Optional MCPToolRegistry to merge with local tools
         max_steps:          Max reasoning steps before the agent gives up
+        security_manager:   Optional security manager; defaults to a bag-gated
+            BasicSecurityManager granting every tool currently on the registry.
     """
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
     # Step 1: Create a local tool registry
     local_registry = ToolRegistry()
     for tool in tools:
@@ -236,8 +247,16 @@ from fairlib.modules.security.basic_security_manager import BasicSecurityManager
     else:
         planner = ReActPlanner(llm, registry)
 
-    # Step 4: Create the executor
-    executor = ToolExecutor(registry, BasicSecurityManager())
+    # Step 4: Create the executor (bag-gated; deny undeclared host agency)
+    if security_manager is None:
+        tool_names = [
+            name
+            for name, _tool in registry.get_all_tools().items()
+            if isinstance(name, str) and name
+        ]
+        bag = CapabilityBag.from_grants(tools=tool_names)
+        security_manager = BasicSecurityManager(capability_bag=bag)
+    executor = ToolExecutor(registry, security_manager)
 
     # Step 5: Create memory
     memory = WorkingMemory()

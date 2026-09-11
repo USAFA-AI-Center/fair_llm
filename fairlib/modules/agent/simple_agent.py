@@ -804,13 +804,18 @@ class SimpleAgent(BaseAgent):
                 if veto_observation is not None:
                     veto_by_index[idx] = veto_observation
 
-            # MUTATING tools: approve intent before dispatch so a reject
-            # cannot land after disk/network side effects (AF-10).
+            # MUTATING and EXTERNAL(/_READ): approve intent before dispatch so
+            # a reject cannot land after disk/network side effects (AF-08).
             if action_verifier is not None:
                 from fairlib.core.errors import ToolNotFoundError
                 from fairlib.core.events import ActionVerificationEvent, defensive_copy
                 from fairlib.modules.agent.screening import bound_feedback
 
+                _PRE_DISPATCH_SIDE_EFFECTS = {
+                    SideEffect.MUTATING,
+                    SideEffect.EXTERNAL,
+                    SideEffect.EXTERNAL_READ,
+                }
                 for idx, act in enumerate(resolved_actions):
                     if idx in veto_by_index:
                         continue
@@ -823,7 +828,7 @@ class SimpleAgent(BaseAgent):
                         )
                     except ToolNotFoundError:
                         side_effect = SideEffect.MUTATING
-                    if side_effect is not SideEffect.MUTATING:
+                    if side_effect not in _PRE_DISPATCH_SIDE_EFFECTS:
                         continue
                     context = VerificationContext(
                         step=step,

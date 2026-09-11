@@ -252,7 +252,9 @@ class CostBudget:
         after a crash inflate day spend until the ledger is edited; upgrade:
         lease TTL on provisionals).
         """
-        estimate = max(0.0, float(estimated_usd))
+        estimate = self._require_finite_usd(
+            estimated_usd, what="reserve_before_call"
+        )
         event: Optional[BudgetExceededEvent] = None
         error: Optional[BudgetExceededError] = None
         with self._lock:
@@ -279,7 +281,9 @@ class CostBudget:
                         self._reserved += estimate
                         return estimate
             else:
-                day_observed = self._day_spent + self._reserved
+                day_observed = self._day_spent + self._reserved_for_day_locked(
+                    self._day_key
+                )
                 event, error = self._refuse_estimate_locked(
                     estimate, day_observed=day_observed
                 )
@@ -295,7 +299,7 @@ class CostBudget:
 
     def release_reservation(self, estimated_usd: float) -> None:
         """Drop a prior reserve (call failed before settle)."""
-        amount = max(0.0, float(estimated_usd))
+        amount = self._require_finite_usd(estimated_usd, what="release_reservation")
         if amount == 0.0:
             return
         with self._lock:
@@ -348,7 +352,7 @@ class CostBudget:
         lands on the current UTC day. Post-spend ceiling cross emits and marks
         crossed without raising so successful replies are not discarded.
         """
-        reserve = max(0.0, float(reserved_usd))
+        reserve = self._require_finite_usd(reserved_usd, what="consume_reservation")
         amount = self._charge_usd_for_usage(usage, floor_usd=reserve)
         if reserve == 0.0 and amount == 0.0:
             return
@@ -402,8 +406,10 @@ class CostBudget:
         Crossing a ceiling emits BudgetExceededEvent and sets the crossed
         flag, but does not raise: callers that already hold paid output must
         keep it. The next gate_before_call / reserve_before_call refuses.
+        Non-finite values raise so ``inf`` cannot permanently lock the budget
+        and ``NaN`` cannot settle as a silent $0.
         """
-        amount = max(0.0, float(usd))
+        amount = self._require_finite_usd(usd, what="settle_usd")
         if amount == 0.0:
             return
         event: Optional[BudgetExceededEvent] = None
@@ -430,7 +436,7 @@ class CostBudget:
 
     def _check_estimate(self, estimated_usd: float) -> None:
         """Refuse when estimate would cross a ceiling; does not change reserved."""
-        estimate = max(0.0, float(estimated_usd))
+        estimate = self._require_finite_usd(estimated_usd, what="gate_before_call")
         event: Optional[BudgetExceededEvent] = None
         error: Optional[BudgetExceededError] = None
         with self._lock:
@@ -438,7 +444,9 @@ class CostBudget:
             if self._day_ledger_path is not None:
                 day_observed = self._sync_day_spent_locked()
             else:
-                day_observed = self._day_spent + self._reserved
+                day_observed = self._day_spent + self._reserved_for_day_locked(
+                    self._day_key
+                )
             event, error = self._refuse_estimate_locked(
                 estimate, day_observed=day_observed
             )
@@ -500,6 +508,20 @@ class CostBudget:
                 self._holds.appendleft((day_key, part - remaining))
                 remaining = 0.0
         return removed
+
+    def _reserved_for_day_locked(self, day_key: str) -> float:
+        """Open holds for ``day_key`` only (UTC day-roll must ignore prior days)."""
+        return sum(part for key, part in self._holds if key == day_key)
+
+    @staticmethod
+    def _require_finite_usd(usd: float, *, what: str) -> float:
+        """Return max(0, usd) or raise when the value is non-finite."""
+        amount = float(usd)
+        if not math.isfinite(amount):
+            raise ConfigurationError(
+                f"CostBudget.{what} refuses non-finite USD amount: {usd!r}."
+            )
+        return max(0.0, amount)
 
     def _hard_stop_after_spend_locked(
         self,

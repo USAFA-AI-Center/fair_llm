@@ -64,8 +64,13 @@ def test_external_read_calls_group_in_parallel() -> None:
     bus = AgentEventBus()
     scheduled: List[ToolBatchScheduledEvent] = []
     bus.subscribe(ToolBatchScheduledEvent, scheduled.append)
+    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
     ex = ToolExecutor(
-        registry, parallel_read_only=True, max_parallel_tools=4, events=bus
+        registry,
+        security_manager=mgr,
+        parallel_read_only=True,
+        max_parallel_tools=4,
+        events=bus,
     )
     calls = [
         Action(tool_name="read_a", tool_input={"host": "ok"}),
@@ -152,7 +157,8 @@ class _NoEgressManager(AbstractSecurityManager):
         raise AssertionError("should not be called without declared egress")
 
 
-def test_egress_skipped_when_manager_does_not_require_declarations() -> None:
+def test_undeclared_denied_even_when_manager_does_not_require_declarations() -> None:
+    """AF-01: undeclared reaches_network is deny-by-default (not gated on allowlist)."""
     registry = ToolRegistry()
 
     class _PlainExternal(AbstractTool):
@@ -168,7 +174,9 @@ def test_egress_skipped_when_manager_does_not_require_declarations() -> None:
 
     registry.register_tool(_PlainExternal())
     ex = ToolExecutor(registry, security_manager=_NoEgressManager())
-    assert asyncio.run(ex.aexecute("plain", {"host": "x"})) == "ok"
+    with pytest.raises(ToolInvocationError) as ei:
+        asyncio.run(ex.aexecute("plain", {"host": "x"}))
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
 def test_undeclared_external_denied_when_allowlist_configured() -> None:
@@ -533,7 +541,7 @@ class _DuckRestrictiveManager:
         raise AssertionError("should not be called without declared egress")
 
 
-def test_duck_typed_restrictive_manager_warns_and_allows_undeclared(
+def test_duck_typed_restrictive_manager_denies_undeclared(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     registry = ToolRegistry()
@@ -553,7 +561,9 @@ def test_duck_typed_restrictive_manager_warns_and_allows_undeclared(
     mgr = _DuckRestrictiveManager()
     ex = ToolExecutor(registry, security_manager=mgr)
     with caplog.at_level(logging.WARNING):
-        assert asyncio.run(ex.aexecute("plain", {"host": "x"})) == "ok"
+        with pytest.raises(ToolInvocationError) as ei:
+            asyncio.run(ex.aexecute("plain", {"host": "x"}))
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
     assert any(
         "does not inherit AbstractSecurityManager" in record.message
         for record in caplog.records

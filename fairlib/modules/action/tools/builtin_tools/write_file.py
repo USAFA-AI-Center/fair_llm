@@ -12,7 +12,10 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
-from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import RootedWriteTool
+from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
+    RootedWriteTool,
+    create_bytes_nofollow,
+)
 
 
 class WriteFileInput(BaseModel):
@@ -55,15 +58,22 @@ class WriteFileTool(RootedWriteTool):
         self._check_size(data, tool_input.path)
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            # Exclusive create: the OS refuses atomically if the path exists,
-            # so create-only holds even against a racing writer.
-            with target.open("xb") as handle:
-                handle.write(data)
+            # Exclusive create with O_NOFOLLOW + fd recheck so a parent
+            # symlink race cannot land bytes outside the granted root.
+            create_bytes_nofollow(
+                self._root,
+                target,
+                self.name,
+                candidate=tool_input.path,
+                data=data,
+            )
         except FileExistsError as exc:
             raise ToolInvocationError(
                 f"File '{tool_input.path}' already exists; use edit_file to change it.",
                 tool_name=self.name,
             ) from exc
+        except ToolInvocationError:
+            raise
         except OSError as exc:
             raise ToolInvocationError(
                 f"Could not write '{tool_input.path}': {exc}",

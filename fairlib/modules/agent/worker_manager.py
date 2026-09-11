@@ -154,6 +154,23 @@ def _propagate_budget(
             _propagate_budget(nested, budget, visited=visited)
 
 
+def _propagate_action_verifier(
+    worker_tools: Sequence[AbstractTool],
+    action_verifier: Any,
+) -> None:
+    """Stamp the manager verifier onto WorkerAgentTools for nested inheritance."""
+    if action_verifier is None:
+        return
+    for tool in worker_tools:
+        if not isinstance(tool, WorkerAgentTool):
+            continue
+        if getattr(tool, "_parent_action_verifier", None) is None:
+            tool._parent_action_verifier = action_verifier
+        nested = _nested_worker_tools(tool)
+        if nested:
+            _propagate_action_verifier(nested, action_verifier)
+
+
 def _nested_worker_tools(tool: WorkerAgentTool) -> list[AbstractTool]:
     """WorkerAgentTools registered under a worker's planner registry."""
     nested: list[AbstractTool] = []
@@ -360,4 +377,5 @@ def build_worker_manager(
         budget=budget,
         **agent_kwargs,
     )
+    _propagate_action_verifier(tools, getattr(manager, "_action_verifier", None))
     return manager

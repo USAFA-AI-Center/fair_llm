@@ -115,6 +115,7 @@ def create_research_agent_prompt_builder():
 
 async def setup_mcp_connections():
     """Set up both SSE (Brave Search) and stdio (filesystem) MCP connections."""
+    from fairlib.core.capability_bag import CapabilityBag
     from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
     from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
 
@@ -123,6 +124,7 @@ async def setup_mcp_connections():
     print("=" * 60)
 
     registries = []
+    granted: list[str] = []
 
     # 1. Set up Brave Search via SSE
     sse_url = os.environ.get("BRAVE_MCP_SSE_URL", DEFAULT_BRAVE_SSE_URL)
@@ -130,17 +132,22 @@ async def setup_mcp_connections():
         brave_config = MCPServerConfig(
             name="brave-search", transport="sse", url=sse_url, timeout=30
         )
-        brave_registry = MCPToolRegistry(tool_prefix="brave", allow_ungated_mcp_tools=True)
+        probe = MCPToolRegistry(tool_prefix="brave", allow_ungated_mcp_tools=True)
+        await probe.add_server(brave_config)
+        brave_tools = list(probe.get_all_tools().keys())
+        bag = CapabilityBag.from_grants(tools=brave_tools)
+        brave_registry = MCPToolRegistry(tool_prefix="brave", capability_bag=bag)
         await brave_registry.add_server(brave_config)
-        tools = list(brave_registry.get_all_tools().keys())
         print(f"[SSE] Brave Search connected at {sse_url}")
-        print(f"      Tools: {tools}")
+        print(f"      Tools: {brave_tools}")
         registries.append(brave_registry)
+        granted.extend(brave_tools)
     except Exception as e:
         print(f"[SSE] Brave Search not available: {e}")
         brave_registry = None
 
-    # 2. Set up Filesystem via stdio
+    # 2. Set up Filesystem via stdio (bag-gated; undeclared host agency denied
+    # at ToolExecutor unless the operator supplies an explicit egress grant).
     mcp_server_script = os.path.join(
         os.path.dirname(__file__), "mcp_filesystem_server.py"
     )
@@ -153,12 +160,16 @@ async def setup_mcp_connections():
             args=[mcp_server_script, project_dir],
             timeout=30,
         )
-        fs_registry = MCPToolRegistry(tool_prefix="fs", allow_ungated_mcp_tools=True)
+        probe = MCPToolRegistry(tool_prefix="fs", allow_ungated_mcp_tools=True)
+        await probe.add_server(fs_config)
+        fs_tools = list(probe.get_all_tools().keys())
+        bag = CapabilityBag.from_grants(tools=fs_tools)
+        fs_registry = MCPToolRegistry(tool_prefix="fs", capability_bag=bag)
         await fs_registry.add_server(fs_config)
-        tools = list(fs_registry.get_all_tools().keys())
-        print("[stdio] Filesystem connected")
-        print(f"        Tools: {tools}")
+        print("[stdio] Filesystem connected (bag-gated)")
+        print(f"        Tools: {fs_tools}")
         registries.append(fs_registry)
+        granted.extend(fs_tools)
     except Exception as e:
         print(f"[stdio] Filesystem not available: {e}")
         fs_registry = None
@@ -166,7 +177,7 @@ async def setup_mcp_connections():
     print("=" * 60)
 
     if not registries:
-        return None, None, None
+        return None, None, None, None
 
     # Combine registries
     if len(registries) > 1:
@@ -174,19 +185,26 @@ async def setup_mcp_connections():
     else:
         combined = registries[0]
 
-    return combined, brave_registry, fs_registry
+    bag = CapabilityBag.from_grants(tools=granted)
+    return combined, brave_registry, fs_registry, bag
 
 
-async def run_agent_demo(llm, registry, query: str):
+async def run_agent_demo(llm, registry, query: str, *, capability_bag=None):
     """Run the agent with a query and show the full agentic loop."""
     print("\n" + "-" * 60)
     print(f"QUERY: {query}")
     print("-" * 60)
 
     # Create agent with MCP-optimized prompting
+    from fairlib.core.capability_bag import CapabilityBag
+
     prompt_builder = create_research_agent_prompt_builder()
     planner = SimpleReActPlanner(llm, registry, prompt_builder=prompt_builder)
-    executor = ToolExecutor(registry, BasicSecurityManager())
+    if capability_bag is None:
+        tool_names = list(registry.get_all_tools().keys())
+        capability_bag = CapabilityBag.from_grants(tools=tool_names)
+    security = BasicSecurityManager(capability_bag=capability_bag)
+    executor = ToolExecutor(registry, security)
     memory = WorkingMemory()
     agent = SimpleAgent(llm, planner, executor, memory, stateless=True, max_steps=5)
 
@@ -214,7 +232,9 @@ async def main():
     llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
 
     # Set up MCP connections
-    combined_registry, brave_registry, fs_registry = await setup_mcp_connections()
+    combined_registry, brave_registry, fs_registry, capability_bag = (
+        await setup_mcp_connections()
+    )
 
     if not combined_registry:
         print(
@@ -239,10 +259,14 @@ async def main():
 
     # Only run queries for available tools
     if brave_registry:
-        await run_agent_demo(llm, combined_registry, queries[0])
+        await run_agent_demo(
+            llm, combined_registry, queries[0], capability_bag=capability_bag
+        )
 
     if fs_registry:
-        await run_agent_demo(llm, combined_registry, queries[1])
+        await run_agent_demo(
+            llm, combined_registry, queries[1], capability_bag=capability_bag
+        )
 
     # Interactive mode
     print("\n" + "=" * 70)
@@ -256,7 +280,9 @@ async def main():
                 continue
             if user_input.lower() in ["exit", "quit", "q"]:
                 break
-            await run_agent_demo(llm, combined_registry, user_input)
+            await run_agent_demo(
+                llm, combined_registry, user_input, capability_bag=capability_bag
+            )
         except KeyboardInterrupt:
             print("\n\nExiting...")
             break

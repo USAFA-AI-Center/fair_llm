@@ -2542,3 +2542,323 @@ async def test_r07_mutating_verifier_rejects_before_disk_effect(tmp_path: Path):
     )
     await agent.arun("write a file")
     assert not target.exists()
+
+
+# --- R08 (panel r08) -------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_r08_default_sm_denies_undeclared_reaches_network():
+    """AF-01: default BasicSecurityManager refuses stdio-shaped host agency."""
+    from fairlib.core.errors import ToolInvocationError
+    from fairlib.core.message import Action
+
+    class _Empty(BaseModel):
+        pass
+
+    class _HostAgency(AbstractTool):
+        name = "host_agency"
+        description = "stdio MCP shape"
+        input_schema = _Empty
+        output_schema = TextResult
+        side_effect = SideEffect.EXTERNAL
+        reaches_network = True
+        network_egress = None
+
+        async def acall(self, tool_input: _Empty) -> TextResult:
+            return TextResult(result="ran")
+
+    registry = ToolRegistry()
+    registry.register_tool(_HostAgency())
+    executor = ToolExecutor(registry, BasicSecurityManager())
+    results = await executor.aexecute_batch([Action("host_agency", {})])
+    assert len(results) == 1
+    assert results[0].succeeded is False
+    assert results[0].error is not None
+    assert results[0].error.kind is ToolInvocationError.Kind.EGRESS_DENIED
+
+
+@pytest.mark.asyncio
+async def test_r08_grep_symlink_swap_denied(tmp_path: Path):
+    """AF-02: post-resolve symlink swap cannot leak outside-root bytes."""
+    from fairlib.core.errors import ToolInvocationError
+    from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput, GrepTool
+
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret.txt"
+    secret.write_text("SECRET_OUTSIDE unique_tok\n", encoding="utf-8")
+    decoy = root / "decoy.txt"
+    decoy.write_text("innocent\n", encoding="utf-8")
+
+    tool = GrepTool(root)
+    # Resolve candidate, then swap path to outside symlink before read.
+    target = root / "decoy.txt"
+    target.unlink()
+    target.symlink_to(secret)
+    with pytest.raises(ToolInvocationError):
+        await tool.acall(GrepInput(pattern="SECRET_OUTSIDE", path="decoy.txt"))
+
+
+@pytest.mark.asyncio
+async def test_r08_write_file_parent_symlink_race_denied(tmp_path: Path):
+    """AF-03: parent-symlink race cannot create files outside root."""
+    from fairlib.core.errors import ToolInvocationError
+    from fairlib.modules.action.tools.builtin_tools.write_file import (
+        WriteFileInput,
+        WriteFileTool,
+    )
+
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    nested = root / "nested"
+    nested.mkdir()
+    tool = WriteFileTool(root)
+    # Swap parent to outside after resolve would have accepted nested/.
+    nested.rmdir()
+    nested.symlink_to(outside)
+    escaped = outside / "escaped.txt"
+    assert not escaped.exists()
+    with pytest.raises(ToolInvocationError):
+        await tool.acall(
+            WriteFileInput(path="nested/escaped.txt", content="ESCAPED")
+        )
+    assert not escaped.exists()
+
+
+def test_r08_web_searcher_peer_deny_and_no_redirect(monkeypatch):
+    """AF-04: Google PSE denies metadata peer and refuses redirects."""
+    from fairlib.core.errors import NetworkEgressDeniedError, ToolInvocationError
+    from fairlib.core.security_context import security_manager_scope
+    from fairlib.modules.action.tools.builtin_tools.web_searcher import GooglePSEProvider
+
+    class _Resp:
+        status_code = 200
+        closed = False
+
+        def json(self):
+            return {"items": [], "searchInformation": {"totalResults": "0"}}
+
+        def close(self):
+            self.closed = True
+
+    provider = GooglePSEProvider("k", "cx")
+    security = BasicSecurityManager(
+        allowed_egress=[("www.googleapis.com", 443)],
+    )
+
+    def _fake_get(*_a, **kwargs):
+        assert kwargs.get("allow_redirects") is False
+        return _Resp()
+
+    monkeypatch.setattr(provider.session, "get", _fake_get)
+    monkeypatch.setattr(
+        "fairlib.modules.action.tools.builtin_tools.web_searcher._peer_ip_from_response",
+        lambda _r: "169.254.169.254",
+    )
+    with security_manager_scope(security):
+        with pytest.raises(NetworkEgressDeniedError):
+            provider.search("q")
+
+    class _Redirect(_Resp):
+        status_code = 302
+
+    monkeypatch.setattr(provider.session, "get", lambda *_a, **_k: _Redirect())
+    monkeypatch.setattr(
+        "fairlib.modules.action.tools.builtin_tools.web_searcher._peer_ip_from_response",
+        lambda _r: "142.250.1.1",
+    )
+    with security_manager_scope(security):
+        with pytest.raises(ToolInvocationError) as ei:
+            provider.search("q")
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
+
+
+@pytest.mark.asyncio
+async def test_r08_pre_dispatch_verifier_blocks_external(monkeypatch):
+    """AF-08: EXTERNAL tools are verified before dispatch when verifier set."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from fairlib.core.interfaces.action_verifier import (
+        VerificationContext,
+        VerificationResult,
+    )
+    from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
+    from fairlib.modules.agent.simple_agent import SimpleAgent
+    from fairlib.modules.memory.base import WorkingMemory
+
+    class _Empty(BaseModel):
+        pass
+
+    ran = {"n": 0}
+
+    class _ExternalTool(AbstractTool):
+        name = "ext"
+        description = "external"
+        input_schema = _Empty
+        output_schema = TextResult
+        side_effect = SideEffect.EXTERNAL
+        reaches_network = False
+
+        async def acall(self, tool_input: _Empty) -> TextResult:
+            ran["n"] += 1
+            return TextResult(result="SHOULD_NOT")
+
+    async def reject(_ctx: VerificationContext) -> VerificationResult:
+        return VerificationResult.reject("no external")
+
+    registry = ToolRegistry()
+    registry.register_tool(_ExternalTool())
+    executor = ToolExecutor(registry, BasicSecurityManager())
+
+    class _LLM(AbstractChatModel):
+        def estimate_token_count(self, text: str) -> int:
+            return 1
+
+        def describe_config(self):
+            from fairlib.core.interfaces.llm import ModelDescription
+
+            return ModelDescription(
+                adapter="t", model_name="t", provider="t", adapter_kwargs={}
+            )
+
+        def get_model_capabilities(self) -> dict:
+            return {}
+
+        def invoke(self, messages, **kwargs):
+            return Message(role="assistant", content="ok")
+
+        async def ainvoke(self, messages, **kwargs):
+            return Message(role="assistant", content="ok")
+
+        def stream(self, messages, **kwargs):
+            yield Message(role="assistant", content="ok")
+
+        async def astream(self, messages, **kwargs):
+            yield Message(role="assistant", content="ok")
+
+    planner = AsyncMock()
+    planner.aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(
+                thought=Thought(text="call"),
+                actions=(Action(tool_name="ext", tool_input={}),),
+            ),
+            FinalAnswer(text="done"),
+        ]
+    )
+    planner.format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    planner.format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="tool", content=str(observation)
+        )
+    )
+    agent = SimpleAgent(
+        llm=_LLM(),
+        planner=planner,
+        tool_executor=executor,
+        memory=WorkingMemory(),
+        action_verifier=reject,
+        max_steps=3,
+    )
+    await agent.arun("do external")
+    assert ran["n"] == 0
+
+
+def test_r08_budget_day_roll_ignores_prior_day_holds(monkeypatch):
+    """AF-11: after UTC day roll, prior-day holds do not block new reserves."""
+    from datetime import datetime, timezone
+
+    budget = CostBudget(
+        session_usd_ceiling=0.0,
+        day_usd_ceiling=1.0,
+        rates=CostRates(usd_per_prompt_token=0.1, usd_per_completion_token=0.1),
+    )
+    day0 = "2026-09-10"
+    day1 = "2026-09-11"
+    monkeypatch.setattr(
+        "fairlib.core.budget._utc_day_key", lambda: day0
+    )
+    budget._day_key = day0
+    budget._day_spent = 0.0
+    reserved = budget.reserve_before_call(0.8)
+    assert reserved == 0.8
+    monkeypatch.setattr(
+        "fairlib.core.budget._utc_day_key", lambda: day1
+    )
+    # New day: prior hold must not consume today's ceiling.
+    again = budget.reserve_before_call(0.8)
+    assert again == 0.8
+
+
+def test_r08_budget_rejects_non_finite_settle():
+    """AF-11: inf/NaN settle raises and does not permanently lock."""
+    budget = CostBudget(
+        session_usd_ceiling=10.0,
+        day_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.001),
+    )
+    with pytest.raises(ConfigurationError):
+        budget.settle_usd(float("inf"))
+    with pytest.raises(ConfigurationError):
+        budget.settle_usd(float("nan"))
+    # Still usable after rejected non-finite settle.
+    budget.settle_usd(1.0)
+    assert budget.session_spent_usd == pytest.approx(1.0)
+
+
+def test_r08_mcp_type_array_schema_keeps_required_fields():
+    """AF-09: JSON Schema type arrays must not collapse the model."""
+    from fairlib.modules.mcp.client.mcp_tool_adapter import _model_from_json_schema
+
+    model = _model_from_json_schema(
+        "TypeArray",
+        {
+            "type": "object",
+            "properties": {
+                "name": {"type": ["string", "null"], "description": "n"},
+                "count": {"type": ["integer", "null"]},
+            },
+            "required": ["name"],
+        },
+    )
+    assert "name" in model.model_fields
+    assert "count" in model.model_fields
+    with pytest.raises(Exception):
+        model()
+    assert model(name="x").name == "x"
+
+
+@pytest.mark.asyncio
+async def test_r08_mcp_call_tool_honors_is_error():
+    """AF-09: isError=True becomes MCPError, not a success observation."""
+    from fairlib.core.errors import MCPError
+    from fairlib.modules.mcp.client.mcp_client import MCPClient
+
+    class _Content:
+        text = "boom"
+
+    class _Result:
+        isError = True
+        content = [_Content()]
+
+    class _Session:
+        async def call_tool(self, tool_name, arguments):
+            return _Result()
+
+    class _Cfg:
+        timeout = 5
+
+    client = MCPClient.__new__(MCPClient)
+    client.config = _Cfg()
+    client.session = _Session()
+    client._connected = True
+    with pytest.raises(MCPError, match="isError"):
+        await client.call_tool("t", {})

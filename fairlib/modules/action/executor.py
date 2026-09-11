@@ -617,8 +617,8 @@ class ToolExecutor(AbstractToolExecutor):
         if duck_manager:
             logger.warning(
                 "security_manager %s does not inherit AbstractSecurityManager; "
-                "undeclared-egress policy checks are skipped; declared targets "
-                "are still validated.",
+                "declared targets are still validated; undeclared reaches_network "
+                "tools are denied (fail-closed).",
                 type(self.security_manager).__name__,
             )
         reaches_network = getattr(tool, "reaches_network", False)
@@ -630,24 +630,25 @@ class ToolExecutor(AbstractToolExecutor):
             )
             return
         if egress is None:
-            if not duck_manager:
-                requires_declared = self.security_manager.requires_declared_egress()
-                if requires_declared and reaches_network:
-                    logger.warning(
-                        "Network egress denied: tool '%s' reaches the network but "
-                        "declares no network_egress while egress policy is restrictive.",
-                        tool.name,
-                    )
-                    self._emit_egress_denied(
-                        tool,
-                        reason="undeclared network_egress under restrictive policy",
-                    )
-                    raise ToolInvocationError(
-                        f"Tool '{tool.name}' reaches the network but declares no "
-                        "network_egress targets while egress policy is restrictive.",
-                        tool_name=tool.name,
-                        kind=ToolInvocationError.Kind.EGRESS_DENIED,
-                    )
+            # Host agency / undeclared network is deny-by-default even when
+            # allowed_egress is None (permit-unlisted for *declared* targets
+            # only). Bag attach and duck managers share this fail-closed rule.
+            if reaches_network:
+                logger.warning(
+                    "Network egress denied: tool '%s' reaches the network but "
+                    "declares no network_egress (host agency must be explicit).",
+                    tool.name,
+                )
+                self._emit_egress_denied(
+                    tool,
+                    reason="undeclared network_egress (deny-by-default)",
+                )
+                raise ToolInvocationError(
+                    f"Tool '{tool.name}' reaches the network but declares no "
+                    "network_egress targets; undeclared host agency is denied.",
+                    tool_name=tool.name,
+                    kind=ToolInvocationError.Kind.EGRESS_DENIED,
+                )
             return
         if isinstance(egress, (list, tuple)) and len(egress) == 0:
             self._emit_egress_denied(tool, reason="empty network_egress declaration")

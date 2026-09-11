@@ -464,6 +464,27 @@ class MCPClient:
                 timeout=self.config.timeout,
             )
 
+            if getattr(result, "isError", False):
+                # MCP marks tool-level failures with isError; do not surface
+                # those payloads as successful observations.
+                detail = ""
+                if hasattr(result, "content"):
+                    contents = result.content
+                    if isinstance(contents, list):
+                        parts = []
+                        for c in contents:
+                            if hasattr(c, "text"):
+                                parts.append(c.text)
+                            else:
+                                parts.append(str(c))
+                        detail = "\n".join(parts)
+                    else:
+                        detail = str(contents)
+                raise MCPError(
+                    f"MCP tool '{tool_name}' returned isError=True"
+                    + (f": {detail}" if detail else "")
+                )
+
             if hasattr(result, "content"):
                 contents = result.content
                 if isinstance(contents, list):
