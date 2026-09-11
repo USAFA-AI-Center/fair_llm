@@ -2,13 +2,18 @@
 
 import asyncio
 import json
-from typing import Any, AsyncIterator, Dict, Iterator, List
+from typing import Any, AsyncIterator, Iterator, List
 
 import pytest
 
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelStreamEndEvent, StreamSource
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.message import DoneReason, FinalAnswer, Message, ToolCallBatch, Usage
 from fairlib.core.streaming import StreamResult, consume_model_stream
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -50,8 +55,14 @@ class _ReplyModel(AbstractChatModel):
         yield Message(role="assistant", content=self.text[:half])
         yield Message(role="assistant", content=self.text[half:], usage=_USAGE)
 
-    def get_model_capabilities(self) -> Dict[str, Any]:
-        return {}
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=False,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset(GENERATION_OPTION_NAMES),
+        )
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(

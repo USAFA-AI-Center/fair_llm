@@ -7,7 +7,8 @@ import pytest
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
-from fairlib.core.interfaces.llm import ModelDescription
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
+from fairlib.core.interfaces.llm import ModelCapabilities, ModelDescription
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.model_invocation import (
     ModelInvocation,
@@ -119,8 +120,14 @@ class TestNoBus:
             async def astream(self, messages, **kwargs):
                 yield self.invoke(messages)
 
-            def get_model_capabilities(self):
-                return {}
+            def get_model_capabilities(self) -> ModelCapabilities:
+                return ModelCapabilities(
+                    streaming=False,
+                    tool_calling=False,
+                    vision=False,
+                    max_context_window=None,
+                    generation_options=frozenset(GENERATION_OPTION_NAMES),
+                )
 
             def describe_config(self) -> ModelDescription:
                 return _describe()
@@ -204,8 +211,14 @@ class TestIdentity:
             async def astream(self, messages, **kwargs):
                 yield self.invoke(messages)
 
-            def get_model_capabilities(self):
-                return {}
+            def get_model_capabilities(self) -> ModelCapabilities:
+                return ModelCapabilities(
+                    streaming=False,
+                    tool_calling=False,
+                    vision=False,
+                    max_context_window=None,
+                    generation_options=frozenset(GENERATION_OPTION_NAMES),
+                )
 
             def describe_config(self) -> ModelDescription:
                 type(self).calls += 1
@@ -467,8 +480,14 @@ class TestIdentityBoundary:
             async def astream(self, messages, **kwargs):
                 yield self.invoke(messages)
 
-            def get_model_capabilities(self):
-                return {}
+            def get_model_capabilities(self) -> ModelCapabilities:
+                return ModelCapabilities(
+                    streaming=False,
+                    tool_calling=False,
+                    vision=False,
+                    max_context_window=None,
+                    generation_options=frozenset(GENERATION_OPTION_NAMES),
+                )
 
             def describe_config(self) -> ModelDescription:
                 return _describe()

@@ -9,7 +9,7 @@ exactly one end per start) and every terminal outcome.
 
 import asyncio
 from types import SimpleNamespace
-from typing import AsyncGenerator, Dict, Generator, List, Optional
+from typing import AsyncGenerator, Generator, List, Optional
 
 import pytest
 
@@ -22,7 +22,12 @@ from fairlib.core.events import (
     StreamFinishReason,
     StreamSource,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.message import FinalAnswer, Message
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
@@ -93,8 +98,14 @@ class StreamStubModel(AbstractChatModel):
                 first = False
                 await asyncio.Event().wait()
 
-    def get_model_capabilities(self) -> Dict[str, object]:
-        return {"supports_streaming": True}
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=True,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset(GENERATION_OPTION_NAMES),
+        )
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(

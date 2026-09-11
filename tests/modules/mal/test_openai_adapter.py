@@ -343,10 +343,10 @@ class TestGetModelCapabilities:
     def test_capabilities(self):
         adapter, _ = _make_adapter()
         caps = adapter.get_model_capabilities()
-        assert caps["supports_streaming"] is True
-        assert caps["supports_async"] is True
-        assert caps["supports_tool_calling"] is True
-        assert "max_context_window" in caps
+        assert caps.streaming is True
+        assert caps.tool_calling is True
+        assert caps.vision is False
+        assert caps.max_context_window == 128000
 
 
 class _HostileSdkException(Exception):

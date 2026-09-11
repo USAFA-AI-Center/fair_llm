@@ -70,11 +70,20 @@ from fairlib.conformance.tools import (
     bounded_await,
 )
 from fairlib.core.capability_bag import CapabilityBag
-from fairlib.core.errors import AdapterError, CapabilityDeniedError, FairlibError
+from fairlib.core.errors import (
+    AdapterError,
+    CapabilityDeniedError,
+    ConfigurationError,
+    FairlibError,
+)
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -381,21 +390,18 @@ async def _check_capabilities(case: ChatModelConformanceCase) -> ConformanceFind
 
     def _read() -> Tuple[str, str]:
         capabilities = case.model.get_model_capabilities()
-        if not exact_isinstance(capabilities, dict):
+        if not exact_isinstance(capabilities, ModelCapabilities):
             return (
                 f"get_model_capabilities() returned {type(capabilities).__name__}, "
-                "not a dict",
+                "not a ModelCapabilities",
                 "",
             )
-        count = 0
-        for key in capabilities:
-            if not exact_isinstance(key, str):
-                return (
-                    f"capability key {key!r} is {type(key).__name__}, not a str",
-                    "",
-                )
-            count += 1
-        return "", f"{count} capability key(s)"
+        declared = ", ".join(
+            name
+            for name in ("streaming", "tool_calling", "vision")
+            if getattr(capabilities, name)
+        )
+        return "", f"declares {declared or 'no flags'}"
 
     error, detail = await _off_loop(case, _read)
     if error:
@@ -503,9 +509,9 @@ async def _check_vision_handling(case: ChatModelConformanceCase) -> ConformanceF
 
     def _declares_vision() -> bool:
         capabilities = case.model.get_model_capabilities()
-        if not exact_isinstance(capabilities, dict):
+        if not exact_isinstance(capabilities, ModelCapabilities):
             return False
-        return bool(capabilities.get("vision"))
+        return capabilities.vision
 
     sample = case.vision_sample
     if sample is None:
@@ -532,17 +538,24 @@ async def _check_vision_handling(case: ChatModelConformanceCase) -> ConformanceF
                 "declaring the vision capability; images must be carried "
                 "or refused, never dropped",
             )
-        if exact_isinstance(caught, FairlibError):
+        if exact_isinstance(caught, ConfigurationError):
             return _passed(
                 check,
                 "images the model cannot carry are refused on the typed "
                 f"channel ({exception_type_name(caught)})",
             )
+        if exact_isinstance(caught, FairlibError):
+            return _failed(
+                check,
+                f"the refusal surfaced as {exception_type_name(caught)}; a "
+                "model that does not declare vision refuses images with a "
+                "ConfigurationError, never a provider degradation",
+            )
         if exact_isinstance(caught, Exception):
             return _failed(
                 check,
                 f"the refusal escaped as {_failure_text(caught)}; the "
-                "contract is a FairlibError subclass",
+                "contract is a ConfigurationError",
             )
         raise caught
     hook = case.recorded_request
@@ -598,7 +611,7 @@ async def _check_generation_option_handling(
     """Pin the generation-option contract: carried or refused, never dropped.
 
     A model declares the provider-neutral generation options it carries
-    under the generation_options key of its capability dict. A declared
+    in the generation_options field of its capabilities. A declared
     name must reach the request; an undeclared one must be refused on the
     typed channel. Silently accepting a name the provider has no field
     for is the failure this check exists to catch.
@@ -606,19 +619,19 @@ async def _check_generation_option_handling(
     check = "generation_option_handling"
 
     def _declared() -> Any:
-        return case.model.get_model_capabilities().get("generation_options")
+        capabilities = case.model.get_model_capabilities()
+        if not exact_isinstance(capabilities, ModelCapabilities):
+            return None
+        return capabilities.generation_options
 
     declared = await _off_loop(case, _declared)
     if declared is None:
         return _failed(
             check,
-            "the capability dict declares no generation_options; every chat "
-            "model states the provider-neutral options it carries",
+            "get_model_capabilities() did not return a ModelCapabilities, so "
+            "the generation options it carries are unknown",
         )
-    try:
-        carried = {name for name in declared if exact_isinstance(name, str)}
-    except Exception as exc:
-        return _failed(check, f"reading the declaration raised {_failure_text(exc)}")
+    carried = set(declared)
 
     hook = case.recorded_request
     for name in sorted(GENERATION_OPTION_NAMES):

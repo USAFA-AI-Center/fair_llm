@@ -25,13 +25,14 @@ a Hugging Face model id).
 
 import contextlib
 import os
-from typing import Any, AsyncIterator, Dict, Iterator, List
+from typing import Any, AsyncIterator, Iterator, List
 
 from fairlib import (
     AbstractChatModel,
     ChatModelConformanceCase,
     HuggingFaceAdapter,
     Message,
+    ModelCapabilities,
     ModelDescription,
     check_chat_model_conformance,
 )
@@ -64,7 +65,7 @@ class SystemDroppingTwin(AbstractChatModel):
     def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
         return self._inner.astream(self._filtered(messages), **kwargs)
 
-    def get_model_capabilities(self) -> Dict[str, Any]:
+    def get_model_capabilities(self) -> ModelCapabilities:
         return self._inner.get_model_capabilities()
 
     def describe_config(self) -> ModelDescription:

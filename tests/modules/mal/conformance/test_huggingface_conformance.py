@@ -21,6 +21,7 @@ from fairlib.conformance import (
     ChatModelConformanceCase,
     acheck_chat_model_conformance,
 )
+from fairlib.core.message import Message
 
 _MODULE = "fairlib.modules.mal.huggingface_adapter"
 _REPLY = "Hello from the model"
@@ -85,6 +86,11 @@ def test_huggingface_adapter_conforms():
             model=adapter,
             recorded_request=recorded_request,
             failure_mode=failure_mode,
+            vision_sample=Message(
+                role="user",
+                content="what is in this image?",
+                images=(b"\xff\xd8\xffconformance-frame",),
+            ),
             timeout_seconds=10,
         )
         report = asyncio.run(asyncio.wait_for(acheck_chat_model_conformance(case), 60))

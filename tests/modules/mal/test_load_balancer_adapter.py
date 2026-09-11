@@ -321,10 +321,13 @@ class TestGetModelCapabilities:
     def test_capabilities(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
         caps = adapter.get_model_capabilities()
-        assert caps["function_calling"] is False
-        assert caps["streaming"] is False
-        assert caps["distributed"] is True
-        assert caps["model"] == "mistralai/Mistral-7B-Instruct-v0.3"
+        assert caps.streaming is False
+        assert caps.tool_calling is False
+        assert caps.vision is False
+        assert caps.max_context_window is None
+        assert adapter.describe_config().model_name == (
+            "mistralai/Mistral-7B-Instruct-v0.3"
+        )
 
 
 # TestRetryLogic

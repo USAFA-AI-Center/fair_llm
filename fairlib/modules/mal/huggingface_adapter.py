@@ -41,8 +41,12 @@ except ImportError:
     BitsAndBytesConfig = None
     TRANSFORMERS_INSTALLED = False
 
-from fairlib.core.errors import DegradedResponse
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.limits import exact_isinstance, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
@@ -604,6 +608,10 @@ class HuggingFaceAdapter(AbstractChatModel):
                     model=self.model_name,
                 ),
             )
+        except ConfigurationError:
+            # A wiring refusal (images without vision) is the caller's
+            # to fix, not a degradation of this provider.
+            raise
         except Exception as e:
             raise self._degraded(e, phase="inference") from e
 
@@ -673,6 +681,10 @@ class HuggingFaceAdapter(AbstractChatModel):
                 f"huggingface stream produced no chunk within {self.timeout}s",
                 provider="huggingface",
             ) from e
+        except ConfigurationError:
+            # A wiring refusal (images without vision) is the caller's
+            # to fix, not a degradation of this provider.
+            raise
         except Exception as e:
             raise self._degraded(e, phase="streaming") from e
 
@@ -733,6 +745,10 @@ class HuggingFaceAdapter(AbstractChatModel):
                 f"huggingface astream produced no chunk within {self.timeout}s",
                 provider="huggingface",
             ) from e
+        except ConfigurationError:
+            # A wiring refusal (images without vision) is the caller's
+            # to fix, not a degradation of this provider.
+            raise
         except Exception as e:
             raise self._degraded(e, phase="async streaming") from e
 
@@ -740,18 +756,13 @@ class HuggingFaceAdapter(AbstractChatModel):
         """Count tokens with the model's own tokenizer."""
         return len(self.tokenizer.encode(text))
 
-    def get_model_capabilities(self) -> Dict[str, Any]:
-        capabilities: Dict[str, Any] = {
-            "function_calling": False,
-            "streaming": self.enable_streaming,
-            "tool_calling": False,
-            # transformers has no stop, seed or penalty field on the
-            # generation config; the sampling names are honored when
-            # do_sample is on.
-            "generation_options": frozenset(
-                {"max_tokens", "temperature", "top_k", "top_p"}
-            ),
-        }
+    def get_model_capabilities(self) -> ModelCapabilities:
+        """Describe the loaded model's capabilities.
+
+        The context window is the smaller of the tokenizer's advertised
+        length and the model config's positional limit, or None when
+        neither is a sane value.
+        """
         # Some tokenizers advertise a scaled context (such as YaRN) that is
         # not active by default; max_position_embeddings is the hard limit,
         # so the smaller of the two wins.
@@ -764,9 +775,18 @@ class HuggingFaceAdapter(AbstractChatModel):
             for v in (tokenizer_max, config_max)
             if isinstance(v, int) and 0 < v < 10_000_000
         ]
-        if candidates:
-            capabilities["max_context_window"] = min(candidates)
-        return capabilities
+        return ModelCapabilities(
+            streaming=self.enable_streaming,
+            tool_calling=False,
+            vision=False,
+            max_context_window=min(candidates) if candidates else None,
+            # transformers has no stop, seed or penalty field on the
+            # generation config; the sampling names are honored when
+            # do_sample is on.
+            generation_options=frozenset(
+                {"max_tokens", "temperature", "top_k", "top_p"}
+            ),
+        )
 
 
 def run_cli():

@@ -13,7 +13,11 @@ import pytest
 import fairlib.core.config as config_mod
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.events import PlannerParseErrorEvent
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.message import DoneReason, FinalAnswer, Message, Usage
 
 
@@ -340,8 +344,14 @@ def test_generation_options_reach_a_streaming_validator_rewrite(
 class _LimitedModel(AbstractChatModel):
     """A chat model that carries the budget only, refusing the rest typed."""
 
-    def get_model_capabilities(self):
-        return {"generation_options": frozenset({"max_tokens"})}
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=False,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset({"max_tokens"}),
+        )
 
     def describe_config(self):
         return ModelDescription(

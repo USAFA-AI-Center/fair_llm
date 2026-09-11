@@ -26,7 +26,7 @@ from fairlib.core.generation_options import (
     GENERATION_OPTION_NAMES,
     canonical_option_names,
 )
-from fairlib.core.limits import exact_isinstance, exact_str
+from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.model_invocation import (
     ModelIdentity,
@@ -51,6 +51,71 @@ class ModelDescription:
     model_name: str
     provider: str
     adapter_kwargs: Dict[str, Any]
+
+
+_CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision")
+
+
+@dataclass(frozen=True)
+class ModelCapabilities:
+    """What a chat model can do, declared by its adapter in provider-neutral terms.
+
+    Every field is required, so an adapter states the whole vocabulary and
+    a consumer branches on the record without knowing which provider it
+    holds. streaming is whether stream and astream deliver the reply as it
+    is generated rather than in one piece; tool_calling whether the
+    provider takes native tool definitions; vision whether the payload
+    path carries a message's images; max_context_window the model's
+    context length in tokens, or None when the adapter cannot know it;
+    generation_options the provider-neutral generation option names the
+    adapter carries to the provider (a subset of GENERATION_OPTION_NAMES).
+
+    A value of the wrong type, a window that is not a positive int, or an
+    option name outside the neutral vocabulary is refused with
+    ConfigurationError at construction; an unknown field is refused by the
+    dataclass itself.
+    """
+
+    streaming: bool
+    tool_calling: bool
+    vision: bool
+    max_context_window: Optional[int]
+    generation_options: frozenset[str]
+
+    def __post_init__(self) -> None:
+        for name in _CAPABILITY_FLAGS:
+            value = getattr(self, name)
+            if not exact_isinstance(value, bool):
+                raise ConfigurationError(
+                    f"ModelCapabilities.{name} must be a bool, got {type_name(value)}"
+                )
+        window = self.max_context_window
+        if window is not None and (
+            exact_isinstance(window, bool)
+            or not exact_isinstance(window, int)
+            or window <= 0
+        ):
+            raise ConfigurationError(
+                "ModelCapabilities.max_context_window must be a positive int or "
+                f"None, got {window!r}"
+            )
+        options = self.generation_options
+        if not exact_isinstance(options, frozenset):
+            raise ConfigurationError(
+                "ModelCapabilities.generation_options must be a frozenset of "
+                f"str, got {type_name(options)}"
+            )
+        unknown = sorted(
+            repr(name)
+            for name in options
+            if not exact_isinstance(name, str) or name not in GENERATION_OPTION_NAMES
+        )
+        if unknown:
+            raise ConfigurationError(
+                "ModelCapabilities.generation_options names outside the neutral "
+                f"vocabulary ({', '.join(sorted(GENERATION_OPTION_NAMES))}): "
+                f"{', '.join(unknown)}"
+            )
 
 
 class AbstractLanguageModel(abc.ABC):
@@ -195,14 +260,13 @@ class AbstractChatModel(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def get_model_capabilities(self) -> Dict[str, Any]:
-        """
-        Returns a dictionary describing the capabilities of the model, so the
-        framework can introspect features such as function calling, tool use,
-        or structured outputs.
+    def get_model_capabilities(self) -> ModelCapabilities:
+        """Return the model's capabilities as a ModelCapabilities record.
 
-        Example:
-            return {"function_calling": True, "tool_calling": False}
+        The framework and its consumers branch on the record (streaming,
+        tool_calling, vision, max_context_window, generation_options), never
+        on the provider behind it. Every adapter declares the whole
+        vocabulary; the record refuses a partial or ill-typed declaration.
         """
         ...
 
@@ -235,16 +299,15 @@ class AbstractChatModel(abc.ABC):
         An adapter whose payload path cannot place images calls this where
         it builds provider messages, so image bytes are refused on the
         typed channel instead of silently dropped. A model whose
-        capability dict declares vision never refuses here; its payload
-        path carries the images instead.
+        capabilities declare vision never refuses here; its payload path
+        carries the images instead.
 
         Raises:
             ConfigurationError: When a message carries images and the
-                capability dict does not declare vision. The caller fixes
-                the setup: a vision-capable model, or messages without
-                images.
+                capabilities do not declare vision. The caller fixes the
+                setup: a vision-capable model, or messages without images.
         """
-        if self.get_model_capabilities().get("vision"):
+        if self.get_model_capabilities().vision:
             return
         if any(message.images for message in messages):
             raise ConfigurationError(
@@ -262,13 +325,12 @@ class AbstractChatModel(abc.ABC):
         object says about its own equality.
 
         A model declares the provider-neutral generation options it
-        carries under the generation_options key of its capability dict,
-        the way it declares vision. An option the provider has no field
-        for is refused on the typed channel here, so it is a wiring error
-        the caller can fix rather than a raw error out of the SDK, a
-        provider degradation for a local mistake, or a value the provider
-        quietly ignores. A model that declares nothing is left alone; the
-        conformance suite is what makes the declaration mandatory.
+        carries in the generation_options field of its capabilities, the
+        way it declares vision. An option the provider has no field for is
+        refused on the typed channel here, so it is a wiring error the
+        caller can fix rather than a raw error out of the SDK, a provider
+        degradation for a local mistake, or a value the provider quietly
+        ignores.
 
         Only the neutral vocabulary is policed. An explicit provider name
         a caller passes on purpose (max_output_tokens, num_predict,
@@ -281,10 +343,8 @@ class AbstractChatModel(abc.ABC):
                 setup: drop the option, or bind a model that carries it.
         """
         options = canonical_option_names(kwargs, f"{type(self).__name__} call options")
-        declared = self.get_model_capabilities().get("generation_options")
-        if declared is None:
-            return options
-        carried = {exact_str(name) for name in declared if exact_isinstance(name, str)}
+        declared = self.get_model_capabilities().generation_options
+        carried = {exact_str(name) for name in declared}
         refused = sorted(
             name
             for name in options
@@ -310,9 +370,8 @@ class AbstractChatModel(abc.ABC):
             threshold: The fraction (0.0 to 1.0) of the context window at or
                 above which a warning is emitted. Defaults to 0.5.
         """
-        capabilities = self.get_model_capabilities()
-        max_context = capabilities.get("max_context_window")
-        if not max_context:
+        max_context = self.get_model_capabilities().max_context_window
+        if max_context is None:
             return
 
         total_tokens = sum(

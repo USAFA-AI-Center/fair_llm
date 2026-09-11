@@ -9,6 +9,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Breaking: `get_model_capabilities()` returns a `ModelCapabilities` record
+  (`fairlib.core.interfaces.llm`, exported from `fairlib`) instead of a
+  provider-shaped dict. The record is a frozen dataclass with a closed,
+  required vocabulary: `streaming`, `tool_calling`, `vision`,
+  `max_context_window` (an int, or `None` when the adapter cannot know
+  it) and `generation_options` (a frozenset of the provider-neutral
+  option names the adapter carries). Every shipped adapter declares the
+  whole set; a partial or ill-typed declaration is refused with a
+  `ConfigurationError` at construction and an unknown field by the
+  dataclass itself, so a consumer branches on the record without knowing
+  which provider it holds. The base-class image refusal, generation-option
+  check and context-window warning read the record, and the chat-model
+  conformance suite requires it (`capabilities` fails a model that returns
+  anything else). Migration: `caps["vision"]` and `caps.get("vision")`
+  become `caps.vision`; `supports_streaming` and `streaming` are
+  `streaming`; `supports_tool_calling` and `tool_calling` are
+  `tool_calling`; `caps.get("generation_options")` is
+  `caps.generation_options` and is never `None`; `"max_context_window" in
+  caps` is `caps.max_context_window is not None`. Dropped keys:
+  `supports_async` (every chat model implements the async entry points),
+  `function_calling` (an alias of `tool_calling`), `supports_system_prompt`
+  (declared by one adapter, read by nothing), and the load balancer's
+  `distributed` and `model` (identity lives in `describe_config()`). A
+  custom adapter returns `ModelCapabilities(...)` from
+  `get_model_capabilities()`; `dataclasses.replace` builds a variant.
+  New demo: `demos/demo_model_capabilities.py`.
+
+- The chat-model conformance check `vision_image_handling` passes a model
+  that does not declare vision only when it refuses images with a
+  `ConfigurationError`; a refusal that surfaces as any other fairlib error
+  (a provider degradation for a local wiring mistake) fails the check.
+  Every shipped adapter's conformance run now sends a vision sample.
+  `HuggingFaceAdapter` lets that refusal through its inference, streaming
+  and async-streaming wrappers instead of reporting it as a
+  `DegradedResponse`.
+
 - Breaking: the core data types are immutable. `Message`, `Thought`,
   `Action`, `Observation`, `FinalAnswer` and `AgentCapability` are frozen
   dataclasses, so an event subscriber, a lifecycle hook, or any other

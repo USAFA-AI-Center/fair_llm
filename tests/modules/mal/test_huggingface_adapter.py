@@ -10,7 +10,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
+from fairlib.core.interfaces.llm import ModelCapabilities
 from fairlib.core.message import Message
 
 # ---------------------------------------------------------------------------
@@ -559,19 +560,20 @@ class TestGetModelCapabilities:
     def test_capabilities_no_streaming(self):
         adapter, _ = _make_adapter(stream=False)
         caps = adapter.get_model_capabilities()
-        assert caps == {
-            "function_calling": False,
-            "streaming": False,
-            "tool_calling": False,
-            "generation_options": frozenset(
+        assert caps == ModelCapabilities(
+            streaming=False,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset(
                 {"max_tokens", "temperature", "top_k", "top_p"}
             ),
-        }
+        )
 
     def test_capabilities_with_streaming(self):
         adapter, _ = _make_adapter(stream=True)
         caps = adapter.get_model_capabilities()
-        assert caps["streaming"] is True
+        assert caps.streaming is True
 
     def test_max_context_window_takes_min_of_tokenizer_and_config(self):
         """When both sources report an int, use the smaller value.
@@ -586,7 +588,7 @@ class TestGetModelCapabilities:
 
         caps = adapter.get_model_capabilities()
 
-        assert caps["max_context_window"] == 32768
+        assert caps.max_context_window == 32768
 
     def test_max_context_window_tokenizer_only(self):
         """Falls back to tokenizer value when config has no positional cap."""
@@ -596,7 +598,7 @@ class TestGetModelCapabilities:
 
         caps = adapter.get_model_capabilities()
 
-        assert caps["max_context_window"] == 4096
+        assert caps.max_context_window == 4096
 
     def test_max_context_window_config_only(self):
         """Falls back to config value when tokenizer reports sentinel."""
@@ -607,17 +609,17 @@ class TestGetModelCapabilities:
 
         caps = adapter.get_model_capabilities()
 
-        assert caps["max_context_window"] == 8192
+        assert caps.max_context_window == 8192
 
     def test_max_context_window_omitted_when_neither_source_valid(self):
-        """No key emitted when both sources fail the sanity guard."""
+        """The window is None when both sources fail the sanity guard."""
         adapter, mocks = _make_adapter()
         mocks["tokenizer"].model_max_length = 1_000_000_000_000_000_019_884_624_838_656
         mocks["model"].config.max_position_embeddings = None
 
         caps = adapter.get_model_capabilities()
 
-        assert "max_context_window" not in caps
+        assert caps.max_context_window is None
 
 
 # TestErrorHandling
@@ -1548,3 +1550,17 @@ def test_image_refusal_survives_the_template_fallback():
     message = Message(role="user", content="look", images=(b"img",))
     with pytest.raises(ConfigurationError, match="vision"):
         adapter._format_prompt([message])
+
+
+class TestImagesWithoutVision:
+    def test_invoke_refuses_images_typed_not_degraded(self):
+        adapter, _ = _make_adapter()
+        message = Message(role="user", content="look", images=(b"\xff\xd8\xff",))
+        with pytest.raises(ConfigurationError, match="does not declare the vision"):
+            adapter.invoke([message])
+
+    def test_stream_refuses_images_typed_not_degraded(self):
+        adapter, _ = _make_adapter(stream=True)
+        message = Message(role="user", content="look", images=(b"\xff\xd8\xff",))
+        with pytest.raises(ConfigurationError, match="does not declare the vision"):
+            list(adapter.stream([message]))

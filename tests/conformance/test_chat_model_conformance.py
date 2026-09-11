@@ -7,6 +7,7 @@ import base64
 import contextlib
 import threading
 import time
+from dataclasses import replace
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
 import pytest
@@ -20,7 +21,11 @@ from fairlib.conformance import (
 )
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.message import DoneReason, Message, Usage
 
 
@@ -115,12 +120,14 @@ class ConformingFakeModel(AbstractChatModel):
             await asyncio.sleep(0)
             yield Message(role="assistant", content=piece)
 
-    def get_model_capabilities(self) -> Dict[str, Any]:
-        return {
-            "function_calling": False,
-            "vision": True,
-            "generation_options": frozenset(GENERATION_OPTION_NAMES),
-        }
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=True,
+            tool_calling=False,
+            vision=True,
+            max_context_window=None,
+            generation_options=frozenset(GENERATION_OPTION_NAMES),
+        )
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
@@ -557,18 +564,13 @@ def test_a_blocking_description_field_is_bounded_by_the_case():
     assert "exceeded timeout_seconds" in _detail(report, "describe_config")
 
 
-class _BlockingIterCapabilities(dict):
-    def __iter__(self):
-        time.sleep(0.4)
-        return iter(())
-
-
 class _BlockingCapabilitiesModel(ConformingFakeModel):
-    def get_model_capabilities(self) -> Dict[str, Any]:
-        return _BlockingIterCapabilities()
+    def get_model_capabilities(self) -> ModelCapabilities:
+        time.sleep(0.4)
+        return super().get_model_capabilities()
 
 
-def test_a_blocking_capability_iteration_is_bounded_by_the_case():
+def test_a_blocking_capability_read_is_bounded_by_the_case():
     report = _report_within(
         _case(_BlockingCapabilitiesModel(), timeout_seconds=0.05), 15
     )
@@ -639,8 +641,8 @@ def test_a_hostile_payload_repr_is_normalized_inside_the_closure():
 class _TextOnlyModel(ConformingFakeModel):
     """Accepts every message but declares no vision: the silent-drop shape."""
 
-    def get_model_capabilities(self) -> Dict[str, Any]:
-        return {"function_calling": False}
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return replace(super().get_model_capabilities(), vision=False)
 
 
 class _RefusingTextModel(_TextOnlyModel):
@@ -686,7 +688,24 @@ def test_vision_check_passes_when_an_undeclared_model_refuses_typed():
 def test_vision_check_fails_when_the_refusal_is_untyped():
     report = check_chat_model_conformance(_case(_UntypedRefusingModel()))
     assert _status(report, "vision_image_handling") is CheckStatus.FAILED
-    assert "FairlibError" in _detail(report, "vision_image_handling")
+    assert "ConfigurationError" in _detail(report, "vision_image_handling")
+
+
+class _DegradingTextModel(_TextOnlyModel):
+    """No vision declared, and images surface as a provider degradation."""
+
+    def _record(
+        self, messages: List[Message], options: Optional[Dict[str, Any]] = None
+    ) -> None:
+        if any(m.images for m in messages):
+            raise DegradedResponse("images not supported", provider="fake")
+        super()._record(messages, options)
+
+
+def test_vision_check_fails_when_the_refusal_is_a_degradation():
+    report = check_chat_model_conformance(_case(_DegradingTextModel()))
+    assert _status(report, "vision_image_handling") is CheckStatus.FAILED
+    assert "never a provider degradation" in _detail(report, "vision_image_handling")
 
 
 def test_vision_check_skips_without_a_vision_sample():
@@ -791,28 +810,18 @@ def test_output_budget_check_fails_when_a_model_drops_max_tokens():
 class _DeclaresNothingModel(ConformingFakeModel):
     """A model that declares no generation options but accepts every one."""
 
-    def get_model_capabilities(self) -> Dict[str, Any]:
-        caps = dict(super().get_model_capabilities())
-        caps["generation_options"] = frozenset()
-        return caps
-
-
-class _NoDeclarationModel(ConformingFakeModel):
-    """A model whose capability dict omits the declaration entirely."""
-
-    def get_model_capabilities(self) -> Dict[str, Any]:
-        caps = dict(super().get_model_capabilities())
-        caps.pop("generation_options")
-        return caps
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return replace(super().get_model_capabilities(), generation_options=frozenset())
 
 
 class _RawRefusalModel(ConformingFakeModel):
     """A model that refuses an option with a raw builtin instead of a typed error."""
 
-    def get_model_capabilities(self) -> Dict[str, Any]:
-        caps = dict(super().get_model_capabilities())
-        caps["generation_options"] = frozenset({"max_tokens"})
-        return caps
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return replace(
+            super().get_model_capabilities(),
+            generation_options=frozenset({"max_tokens"}),
+        )
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         for name in kwargs:
@@ -837,10 +846,19 @@ def test_generation_option_check_fails_a_model_that_declares_nothing_and_accepts
     assert "refused, never dropped" in _detail(report, "generation_option_handling")
 
 
-def test_generation_option_check_fails_a_model_with_no_declaration():
-    report = check_chat_model_conformance(_case(_NoDeclarationModel()))
+class _DictCapabilitiesModel(ConformingFakeModel):
+    """A model still returning the untyped capability dict."""
+
+    def get_model_capabilities(self):  # type: ignore[override]
+        return {"vision": True, "generation_options": frozenset()}
+
+
+def test_capability_checks_fail_a_model_that_returns_a_dict():
+    report = check_chat_model_conformance(_case(_DictCapabilitiesModel()))
+    assert _status(report, "capabilities") is CheckStatus.FAILED
+    assert "not a ModelCapabilities" in _detail(report, "capabilities")
     assert _status(report, "generation_option_handling") is CheckStatus.FAILED
-    assert "declares no generation_options" in _detail(
+    assert "did not return a ModelCapabilities" in _detail(
         report, "generation_option_handling"
     )
 

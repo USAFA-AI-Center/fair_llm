@@ -14,7 +14,11 @@ except ImportError:
 
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
@@ -284,19 +288,19 @@ class AnthropicAdapter(AbstractChatModel):
         super().bind_event_bus(bus)
         self._resilience.bind_event_bus(bus)
 
-    def get_model_capabilities(self) -> Dict[str, Any]:
+    def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's known capabilities."""
-        return {
-            "supports_streaming": True,
-            "supports_async": True,
-            "supports_system_prompt": True,
-            "max_context_window": 200000,  # Example for claude-3-opus
+        return ModelCapabilities(
+            streaming=True,
+            tool_calling=False,
+            vision=False,
+            max_context_window=200000,
             # The Messages API has no seed or penalty fields; stop is
             # carried under the API's own name, stop_sequences.
-            "generation_options": frozenset(
+            generation_options=frozenset(
                 {"max_tokens", "stop", "temperature", "top_k", "top_p"}
             ),
-        }
+        )
 
     def chat(self, messages: List[Message], temperature: float = 0.7) -> str:
         """Convenience wrapper that returns the response text."""

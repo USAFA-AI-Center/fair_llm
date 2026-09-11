@@ -290,10 +290,10 @@ class TestGetModelCapabilities:
     def test_capabilities(self):
         adapter, _ = _make_adapter()
         caps = adapter.get_model_capabilities()
-        assert caps["function_calling"] is False
-        assert caps["tool_calling"] is False
-        assert caps["supports_streaming"] is True
-        assert caps["supports_async"] is True
+        assert caps.tool_calling is False
+        assert caps.streaming is True
+        assert caps.vision is False
+        assert caps.max_context_window is None
 
 
 def test_describe_config():
@@ -471,11 +471,11 @@ class TestVisionCapability:
 
     def test_vision_defaults_to_false(self):
         adapter, _ = _make_adapter()
-        assert adapter.get_model_capabilities()["vision"] is False
+        assert adapter.get_model_capabilities().vision is False
 
     def test_vision_flag_reaches_capabilities(self):
         adapter, _ = _make_adapter(vision=True)
-        assert adapter.get_model_capabilities()["vision"] is True
+        assert adapter.get_model_capabilities().vision is True
 
     def test_vision_flag_reaches_describe_config(self):
         adapter, _ = _make_adapter(host="http://ollama:11434", vision=True)
