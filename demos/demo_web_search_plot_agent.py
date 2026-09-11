@@ -114,29 +114,29 @@ KEYWORDS FOR DELEGATION: {", ".join(capability.delegation_keywords)}
 RESEARCHER_CAPABILITY = AgentCapability(
     name="Researcher",
     primary_function="Search the internet for current information",
-    capabilities=[
+    capabilities=(
         "Search the web for real-time information",
         "Find current prices, news, and facts",
         "Locate data sources, APIs, and datasets",
         "Discover relevant URLs and documentation",
         "Search for multiple related topics",
-    ],
-    limitations=[
+    ),
+    limitations=(
         "Cannot extract data from URLs (only finds them)",
         "Cannot process or parse website content",
         "Cannot create visualizations",
         "Returns search results, not extracted data",
-    ],
+    ),
     input_format="Natural language search queries",
     output_format="JSON array of search results with titles, URLs, and snippets",
-    example_tasks=[
+    example_tasks=(
         "Find current bitcoin prices",
         "Search for climate data sources",
         "Locate NASA temperature datasets",
         "Find stock market information",
         "Search for scientific research papers",
-    ],
-    delegation_keywords=[
+    ),
+    delegation_keywords=(
         "search",
         "find",
         "locate",
@@ -145,14 +145,14 @@ RESEARCHER_CAPABILITY = AgentCapability(
         "current",
         "latest",
         "real-time",
-    ],
-    tools=["web_searcher"],
+    ),
+    tools=("web_searcher",),
 )
 
 DATA_EXTRACTOR_CAPABILITY = AgentCapability(
     name="DataExtractor",
     primary_function="Extract actual data values from any web source using intelligent multi-strategy approach",
-    capabilities=[
+    capabilities=(
         "Automatically detect content type and choose extraction strategy",
         "Construct API calls from parameter documentation",
         "Follow download links to get data files",
@@ -161,24 +161,24 @@ DATA_EXTRACTOR_CAPABILITY = AgentCapability(
         "Use LLM to extract data from unstructured pages",
         "Try multiple strategies until actual data is found",
         "Handle any data domain (finance, climate, sports, etc.)",
-    ],
-    limitations=[
+    ),
+    limitations=(
         "Cannot search for new URLs (needs URLs from Researcher)",
         "Cannot create visualizations",
         "May require multiple attempts for complex sources",
         "Some sites may require authentication",
-    ],
+    ),
     input_format="JSON array of search results with titles, URLs, and snippets",
     output_format="Structured data with actual values, metadata about extraction strategies used",
-    example_tasks=[
+    example_tasks=(
         "Extract stock prices from finance websites",
         "Get weather data from meteorological services",
         "Pull statistics from government databases",
         "Extract sports scores from results pages",
         "Get economic indicators from central banks",
         "Parse research data from academic sources",
-    ],
-    delegation_keywords=[
+    ),
+    delegation_keywords=(
         "extract",
         "get data",
         "fetch",
@@ -187,14 +187,14 @@ DATA_EXTRACTOR_CAPABILITY = AgentCapability(
         "retrieve",
         "pull data",
         "obtain values",
-    ],
-    tools=["web_data_extractor"],
+    ),
+    tools=("web_data_extractor",),
 )
 
 GRAPHER_CAPABILITY = AgentCapability(
     name="Grapher",
     primary_function="Create visualizations from structured data",
-    capabilities=[
+    capabilities=(
         "Generate appropriate plot types automatically",
         "Create line plots, bar charts, scatter plots, histograms",
         "Handle time series visualizations",
@@ -202,24 +202,24 @@ GRAPHER_CAPABILITY = AgentCapability(
         "Save high-resolution plots",
         "Process custom visualization instructions",
         "Accept multiple data formats (columns/rows, separate arrays, etc.)",
-    ],
-    limitations=[
+    ),
+    limitations=(
         "Requires structured data",
         "Cannot search or extract data",
         "Cannot analyze plot meaning",
         "Needs data from DataExtractor agent",
-    ],
+    ),
     input_format="Structured data JSON (flexible formats accepted: {'columns': [...], 'rows': [...]}, {'x': [...], 'y': [...]}, or {'field1': [...], 'field2': [...]})",
     output_format="Plot metadata including file path and visualization details",
-    example_tasks=[
+    example_tasks=(
         "Plot temperature over time",
         "Create bitcoin price chart",
         "Visualize data trends",
         "Generate scatter plot of correlations",
         "Make bar chart comparing categories",
         "Plot months vs anomalies data",
-    ],
-    delegation_keywords=[
+    ),
+    delegation_keywords=(
         "plot",
         "graph",
         "visualize",
@@ -227,8 +227,8 @@ GRAPHER_CAPABILITY = AgentCapability(
         "diagram",
         "draw",
         "create visualization",
-    ],
-    tools=["graphing_tool"],
+    ),
+    tools=("graphing_tool",),
 )
 
 

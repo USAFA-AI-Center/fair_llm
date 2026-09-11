@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from datetime import datetime, timezone
+from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Optional
 from uuid import uuid4
@@ -31,6 +32,7 @@ from fairlib.core.interfaces.trace import (
     AbstractTraceRecorder,
     AbstractTraceStepRecord,
 )
+from fairlib.core.json_utils import plain_data
 from fairlib.core.message import Message
 
 
@@ -103,7 +105,7 @@ class AgentRunTrace(AbstractAgentRunTrace):
             "output": self.output,
             "error_type": self.error_type,
             "error_message": self.error_message,
-            "metadata": dict(self.metadata),
+            "metadata": plain_data(self.metadata),
             "events": [asdict(event) for event in self.events],
             "steps": [
                 {
@@ -223,9 +225,16 @@ def _to_trace_payload(value: Any) -> Any:
     if isinstance(value, list):
         return [_to_trace_payload(item) for item in value]
     if isinstance(value, dict):
-        return {str(k): _to_trace_payload(v) for k, v in value.items()}
+        # An enum key is written as its value, like an enum value below.
+        return {
+            str(k.value if isinstance(k, Enum) else k): _to_trace_payload(v)
+            for k, v in value.items()
+        }
     if hasattr(value, "to_dict") and callable(value.to_dict):
         return _to_trace_payload(value.to_dict())
+    if isinstance(value, Enum):
+        # An enum member is written as its value, the stable wire form.
+        return _to_trace_payload(value.value)
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
     return repr(value)

@@ -356,7 +356,7 @@ class SummarizingMemory(AbstractMemory):
         )
         self._emit_summarized_event(
             dropped=(),
-            kept=tuple(replace(m) for m in self.history),
+            kept=tuple(self.history),
             summary=placeholder,
             reason=SummarizationReason.PLUGIN_DEGRADED,
         )
@@ -725,8 +725,8 @@ class SummarizingMemory(AbstractMemory):
                         reason = SummarizationReason.CHEAP_PASS_SUFFICIENT
                     self._emit_summarized_event(
                         dropped=snip_dropped,
-                        kept=tuple(replace(m) for m in self.history),
-                        summary=replace(note),
+                        kept=tuple(self.history),
+                        summary=note,
                         reason=reason,
                     )
                     return self._return_sanitized()
@@ -737,8 +737,8 @@ class SummarizingMemory(AbstractMemory):
                 if _any_pinned_altered(snip_dropped):
                     self._emit_summarized_event(
                         dropped=snip_dropped,
-                        kept=tuple(replace(m) for m in self.history),
-                        summary=replace(_pinned_observation_snip_note()),
+                        kept=tuple(self.history),
+                        summary=_pinned_observation_snip_note(),
                         reason=SummarizationReason.PINNED_OBSERVATION_SNIPPED,
                     )
                 message_over = self._over_message_limit()
@@ -803,8 +803,8 @@ class SummarizingMemory(AbstractMemory):
                     )
                     self._emit_summarized_event(
                         dropped=dropped_pins,
-                        kept=tuple(replace(m) for m in self.history),
-                        summary=replace(note),
+                        kept=tuple(self.history),
+                        summary=note,
                         reason=SummarizationReason.PINNED_OBSERVATION_SNIPPED,
                     )
                     if not self._needs_compaction():
@@ -855,8 +855,8 @@ class SummarizingMemory(AbstractMemory):
                         for orig, new in zip(summarizable, snipped_summarizable)
                         if orig.content != new.content
                     ),
-                    kept=tuple(replace(m) for m in self.history),
-                    summary=replace(note),
+                    kept=tuple(self.history),
+                    summary=note,
                     reason=SummarizationReason.CHEAP_PASS_SUFFICIENT,
                 )
                 return self._return_sanitized()
@@ -906,7 +906,7 @@ class SummarizingMemory(AbstractMemory):
             )
             self._emit_summarized_event(
                 dropped=(),
-                kept=tuple(replace(m) for m in self.history),
+                kept=tuple(self.history),
                 summary=placeholder,
                 reason=SummarizationReason.CAPABILITY_DENIED,
             )
@@ -931,13 +931,9 @@ class SummarizingMemory(AbstractMemory):
             # which differs in shape from the success path's
             # (first, *pinned_middle, *last_n). Subscribers iterating event.kept
             # to find anchors must tolerate both shapes.
-            # Shallow-copy each kept Message so a subscriber that mutates
-            # event.kept[i].content (or any other field) cannot bleed back
-            # into self.history. Message is a mutable dataclass; the frozen
-            # event payload cannot protect the inner Message's fields.
             self._emit_summarized_event(
                 dropped=(),
-                kept=tuple(replace(m) for m in self.history),
+                kept=tuple(self.history),
                 summary=placeholder,
                 reason=SummarizationReason.ADAPTER_FAILURE_FALLBACK,
             )
@@ -986,8 +982,8 @@ class SummarizingMemory(AbstractMemory):
         )
         self._emit_summarized_event(
             dropped=tuple(snipped_summarizable),
-            kept=tuple(replace(m) for m in self.history),
-            summary=replace(assistant_summary),
+            kept=tuple(self.history),
+            summary=assistant_summary,
             reason=reason,
         )
 

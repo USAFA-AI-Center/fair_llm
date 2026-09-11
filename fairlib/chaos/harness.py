@@ -25,7 +25,7 @@ _DEFAULT_BREAKER_COOLDOWN_SECONDS = 2.0
 _DEFAULT_TIMEOUT_SECONDS = 0.15
 
 
-class FaultKind(str, Enum):
+class FaultKind(Enum):
     """Categories of injected faults the harness can schedule."""
 
     PROVIDER_FAILURE = "provider_failure"

@@ -66,14 +66,14 @@ def defensive_copy(value: object) -> object:
         return value
 
 
-class GuardType(str, Enum):
-    """Which SimpleAgent loop guard tripped; subclasses str so it compares equal to its value."""
+class GuardType(Enum):
+    """Which SimpleAgent loop guard tripped; compare against the member, read .value for the string."""
 
     REPEAT_SIGNATURE = "repeat_signature"
     CONSECUTIVE_ERROR = "consecutive_error"
 
 
-class SummarizationReason(str, Enum):
+class SummarizationReason(Enum):
     """Why a MemorySummarizedEvent fired."""
 
     MAX_HISTORY_LENGTH_EXCEEDED = "max_history_length_exceeded"
@@ -85,7 +85,7 @@ class SummarizationReason(str, Enum):
     PLUGIN_DEGRADED = "plugin_degraded"
 
 
-class LifecycleHookPoint(str, Enum):
+class LifecycleHookPoint(Enum):
     """Which lifecycle transition a hook ran on."""
 
     PRE_MODEL = "pre_model"
@@ -93,7 +93,7 @@ class LifecycleHookPoint(str, Enum):
     POST_TOOL = "post_tool"
 
 
-class LifecycleHookAction(str, Enum):
+class LifecycleHookAction(Enum):
     """What a lifecycle hook decided to do."""
 
     PROCEED = "proceed"
@@ -381,7 +381,7 @@ class BreakerStateChangeEvent(FairlibEvent):
     failure_count: int
 
 
-class StreamSource(str, Enum):
+class StreamSource(Enum):
     """Which model call produced a stream.
 
     PLANNER streams carry the planner's raw wire format and need a format
@@ -393,7 +393,7 @@ class StreamSource(str, Enum):
     VALIDATOR_REWRITE = "validator_rewrite"
 
 
-class StreamFinishReason(str, Enum):
+class StreamFinishReason(Enum):
     """How a model stream terminated.
 
     COMPLETED: consumed to exhaustion. DEGRADED: DegradedResponse raised
@@ -475,7 +475,7 @@ class ModelStreamEndEvent(FairlibEvent):
     usage: Optional[Usage] = None
 
 
-class ModelInvocationOutcome(str, Enum):
+class ModelInvocationOutcome(Enum):
     """How a one-shot model call ended.
 
     COMPLETED: the adapter returned a reply. FAILED: an exception left the

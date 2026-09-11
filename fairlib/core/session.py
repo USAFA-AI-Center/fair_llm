@@ -22,12 +22,13 @@ from fairlib.core.interfaces.session import (
     AbstractSessionRegistry,
     AbstractSessionStore,
 )
+from fairlib.core.json_utils import plain_data
 from fairlib.core.message import Message
 
 SESSION_RECORD_VERSION = 2
 
 
-class SessionStatus(str, Enum):
+class SessionStatus(Enum):
     """Lifecycle status for a persisted session."""
 
     IDLE = "idle"
@@ -61,7 +62,7 @@ class SessionRecord(AbstractSessionRecord):
             "status": self.status.value,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
-            "metadata": dict(self.metadata),
+            "metadata": plain_data(self.metadata),
             "messages": [m.to_dict() for m in self.messages],
             "checkpoints": [c.to_dict() for c in self.checkpoints],
         }
@@ -212,7 +213,8 @@ class JsonSessionStore(AbstractSessionStore):
             haystack = " ".join(m.content for m in record.messages).lower()
             if (
                 needle in haystack
-                or needle in json.dumps(record.metadata, sort_keys=True).lower()
+                or needle
+                in json.dumps(plain_data(record.metadata), sort_keys=True).lower()
             ):
                 matches.append(record)
         if limit is not None:

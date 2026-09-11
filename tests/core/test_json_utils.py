@@ -270,3 +270,182 @@ class TestSafeJsonLoadsDeepNesting:
         with pytest.raises(PlannerParseError) as excinfo:
             safe_json_loads(deep)
         assert excinfo.value.raw_output is not None
+
+
+def test_plain_data_writes_enum_members_as_values_keys_included():
+    from fairlib.core.events import SummarizationReason
+    from fairlib.core.json_utils import plain_data
+
+    value = {
+        SummarizationReason.CAPABILITY_DENIED: [SummarizationReason.PLUGIN_DEGRADED]
+    }
+    assert plain_data(value) == {"capability_denied": ["plugin_degraded"]}
+    assert json.dumps(plain_data(value)) == '{"capability_denied": ["plugin_degraded"]}'
+
+
+def test_plain_data_expands_dataclasses_and_read_only_mappings():
+    from dataclasses import dataclass
+    from types import MappingProxyType
+
+    from fairlib.core.json_utils import plain_data
+
+    @dataclass
+    class Inner:
+        x: int
+        y: str
+
+    value = MappingProxyType({"inner": Inner(1, "a"), "pair": (1, 2)})
+    assert plain_data(value) == {"inner": {"x": 1, "y": "a"}, "pair": (1, 2)}
+    assert type(plain_data(value)) is dict
+
+
+def test_plain_data_keeps_named_tuples_and_copies_leaves():
+    from collections import namedtuple
+
+    from fairlib.core.json_utils import plain_data
+
+    Point = namedtuple("Point", "x y")
+    assert plain_data(Point(1, 2)) == Point(1, 2)
+    assert type(plain_data(Point(1, 2))) is Point
+
+    leaf = bytearray(b"ab")
+    copied = plain_data({"k": leaf})
+    assert copied["k"] == leaf and copied["k"] is not leaf
+    assert plain_data({"k": leaf}, copy_leaves=False)["k"] is leaf
+
+
+def test_plain_data_stops_at_a_container_that_holds_itself():
+    from fairlib.core.json_utils import plain_data
+
+    cycle = []
+    cycle.append(cycle)
+    result = plain_data(cycle)
+    assert result[0] is cycle
+
+
+def _raising_mapping():
+    from collections.abc import Mapping
+
+    class RaisingItems(Mapping):
+        def __getitem__(self, key):
+            return {"k": 1}[key]
+
+        def __iter__(self):
+            return iter(["k"])
+
+        def __len__(self):
+            return 1
+
+        def items(self):
+            raise RuntimeError("items() must not be walked")
+
+    return RaisingItems()
+
+
+def test_plain_data_copies_a_non_dict_mapping_whole_as_asdict_does():
+    from fairlib.core.json_utils import plain_data
+
+    mapping = _raising_mapping()
+    copied = plain_data({"nested": mapping})["nested"]
+    assert type(copied) is type(mapping)
+    assert copied is not mapping
+
+
+def test_a_message_with_a_non_dict_mapping_in_metadata_still_serializes():
+    from fairlib.core.message import Message
+    from fairlib.core.model_invocation import DIGEST_UNAVAILABLE, request_digest
+
+    message = Message(role="user", content="x", metadata={"nested": _raising_mapping()})
+    message.to_dict()
+    assert request_digest([message]) != DIGEST_UNAVAILABLE
+
+
+def test_plain_data_keeps_container_subclass_types():
+    from collections import OrderedDict, defaultdict
+
+    from fairlib.core.json_utils import plain_data
+
+    class Pair(tuple):
+        pass
+
+    ordered = plain_data(OrderedDict([("b", 1), ("a", 2)]))
+    assert type(ordered) is OrderedDict and list(ordered) == ["b", "a"]
+    grouped = plain_data(defaultdict(list, {"a": [1]}))
+    assert type(grouped) is defaultdict and grouped.default_factory is list
+    assert type(plain_data(Pair((1, 2)))) is Pair
+
+
+def test_plain_data_rebuilds_a_defaultdict_the_way_asdict_does():
+    from collections import defaultdict
+
+    from fairlib.core.json_utils import plain_data
+
+    class FactoryOnly(defaultdict):
+        def __init__(self, factory):
+            super().__init__(factory)
+
+    class CountingWrites(defaultdict):
+        writes = 0
+
+        def __setitem__(self, key, item):
+            type(self).writes += 1
+            super().__setitem__(key, item)
+
+    grouped = FactoryOnly(list)
+    grouped["a"].append(1)
+    copied = plain_data(grouped)
+    assert type(copied) is FactoryOnly and copied == {"a": [1]}
+
+    counted = CountingWrites(list, {"a": [1], "b": [2]})
+    CountingWrites.writes = 0
+    plain_data(counted)
+    assert CountingWrites.writes == 2
+
+
+def test_plain_data_refuses_a_value_it_cannot_copy_typed():
+    import threading
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.json_utils import plain_data
+
+    class BrokenItems(dict):
+        def items(self):
+            raise RuntimeError("broken items")
+
+    for value in ({"nested": BrokenItems(a=1)}, {"lock": threading.Lock()}):
+        with pytest.raises(ConfigurationError, match="converted to plain data"):
+            plain_data(value)
+
+
+def test_a_message_that_cannot_be_copied_is_refused_typed_at_save(tmp_path):
+    import threading
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.message import Message
+    from fairlib.core.session import JsonSessionStore
+
+    message = Message(role="user", content="x", metadata={"lock": threading.Lock()})
+    with pytest.raises(ConfigurationError):
+        message.to_dict()
+    with pytest.raises(ConfigurationError):
+        JsonSessionStore(tmp_path).save("s1", [message])
+
+
+def test_plain_data_can_keep_a_dataclass_as_a_leaf():
+    from dataclasses import dataclass
+
+    from fairlib.core.events import SummarizationReason
+    from fairlib.core.json_utils import plain_data
+
+    @dataclass
+    class Point:
+        x: int
+
+    point = Point(1)
+    kept = plain_data(
+        {"p": point, "r": SummarizationReason.CAPABILITY_DENIED},
+        copy_leaves=False,
+        expand_dataclasses=False,
+    )
+    assert kept == {"p": point, "r": "capability_denied"}
+    assert kept["p"] is point

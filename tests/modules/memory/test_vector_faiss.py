@@ -293,3 +293,20 @@ def test_gpu_not_available_disables_gpu(tmp_path, monkeypatch):
     assert store.faiss_on_gpu is False
     # Search should still work via CPU
     assert store.similarity_search("x", k=1)
+
+
+def test_an_enum_in_document_metadata_persists_as_its_value(tmp_path, monkeypatch):
+    import json
+
+    from fairlib.core.interfaces.tools import SideEffect
+
+    _install_fake_faiss()
+    _install_no_torch(monkeypatch)
+    _patch_document(monkeypatch)
+
+    store = vf_mod.FaissVectorStore(embedder=_DummyEmbedder(), index_dir=str(tmp_path))
+    store.add_documents([_Doc("alpha", {"effect": SideEffect.READ_ONLY})])
+
+    with open(store._mapping_json_path, encoding="utf-8") as f:
+        payload = json.load(f)
+    assert payload["metadatas"] == [{"effect": "read_only"}]

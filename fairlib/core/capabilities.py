@@ -2,25 +2,58 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import List
+from dataclasses import dataclass
+from typing import Tuple
 
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import exact_isinstance, exception_text, type_name
 from fairlib.core.prompts.items import WorkerInstruction
 
+_SEQUENCE_FIELDS = (
+    "capabilities",
+    "limitations",
+    "example_tasks",
+    "delegation_keywords",
+    "tools",
+)
 
-@dataclass
+
+@dataclass(frozen=True)
 class AgentCapability:
-    """Structured description of what an agent can do, used to build worker instructions and delegation guidance."""
+    """Structured description of what an agent can do, used to build worker instructions and delegation guidance.
+
+    Immutable; a list given for a sequence field is stored as a tuple.
+    """
 
     name: str
     primary_function: str
-    capabilities: List[str] = field(default_factory=list)
-    limitations: List[str] = field(default_factory=list)
+    capabilities: Tuple[str, ...] = ()
+    limitations: Tuple[str, ...] = ()
     input_format: str = ""
     output_format: str = ""
-    example_tasks: List[str] = field(default_factory=list)
-    delegation_keywords: List[str] = field(default_factory=list)
-    tools: List[str] = field(default_factory=list)
+    example_tasks: Tuple[str, ...] = ()
+    delegation_keywords: Tuple[str, ...] = ()
+    tools: Tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        # Coerce to tuples so a list argument cannot be mutated after
+        # construction, the way ToolCallBatch stores its actions. Only a list
+        # or tuple is accepted, so a string is never split into characters,
+        # and a failure in the caller's own iteration is refused typed.
+        for name in _SEQUENCE_FIELDS:
+            value = getattr(self, name)
+            if not exact_isinstance(value, (list, tuple)):
+                raise ConfigurationError(
+                    f"AgentCapability {name} is {type_name(value)}; "
+                    "expected a list of strings."
+                )
+            try:
+                items = tuple(value)
+            except Exception as exc:
+                raise ConfigurationError(
+                    f"AgentCapability {name} could not be read: {exception_text(exc)}"
+                ) from exc
+            object.__setattr__(self, name, items)
 
     def to_worker_instruction(self) -> WorkerInstruction:
         """Convert to a WorkerInstruction for use in prompts."""

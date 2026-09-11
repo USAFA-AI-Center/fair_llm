@@ -220,7 +220,7 @@ class TestInvoke:
         mocks["sync_client"].chat.completions.create.return_value = mock_response
 
         result = adapter.invoke([Message(role="user", content="hi")])
-        assert result.tool_calls == [{"id": "c1"}]
+        assert result.tool_calls == ({"id": "c1"},)
 
 
 # TestAInvoke

@@ -5,6 +5,58 @@ All notable changes to `fair-llm` will be documented in this file.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Breaking: the core data types are immutable. `Message`, `Thought`,
+  `Action`, `Observation`, `FinalAnswer` and `AgentCapability` are frozen
+  dataclasses, so an event subscriber, a lifecycle hook, or any other
+  holder of a message cannot change what memory stores. `Message.metadata`
+  is a read-only mapping over a private copy and `Message.tool_calls` a
+  tuple; `AgentCapability`'s list fields are tuples. Values nested inside
+  metadata or a tool call are not copied. Migration: build a changed copy
+  with `dataclasses.replace(message, content=...)`, and pass metadata at
+  construction or through `replace(message, metadata={**message.metadata,
+  key: value})`; compare `tool_calls` against a tuple. `Message.to_dict()`
+  returns the same plain dict and list as before (a dataclass nested in
+  metadata or a tool call still expands to a dict of its fields), so
+  stored sessions and request digests are unchanged, and a message still
+  pickles and deep-copies. A `Message` given metadata that is not a
+  mapping, or `tool_calls` that are not a list or tuple, or a container
+  whose own methods fail while it is copied, is refused with a
+  `ConfigurationError`, and so is an `AgentCapability` sequence field that
+  is not a list or tuple. `Message.to_dict()` and the session, checkpoint,
+  run-trace and vector-store saves built on it refuse a value they cannot
+  copy - a container whose own methods fail, or an object that cannot be
+  deep-copied - with a `ConfigurationError`.
+
+- Breaking: fairlib's enums are plain `Enum` classes (`SideEffect`,
+  `SessionStatus`, `DoneReason`, `GuardType`, `SummarizationReason`,
+  `LifecycleHookPoint`, `LifecycleHookAction`, `StreamSource`,
+  `StreamFinishReason`, `ModelInvocationOutcome`, `CitationCheckStatus`,
+  `SourceLookupStatus`, `CitationKind`, `GrantKind`, `BreakerState`,
+  `CheckStatus`, `FaultKind`, and `DegradedResponse.Kind` and
+  `ToolInvocationError.Kind`). A member no longer equals its string value.
+  Migration: compare against the member (`event.reason is
+  SummarizationReason.CAPABILITY_DENIED`), and read `.value` for the
+  string. An enum member is written as its value wherever fairlib hands
+  data on for storage or the wire: a message's, a session's, a
+  checkpoint's or a run trace's metadata, a FAISS or ChromaDB vector
+  store's document metadata, the run trace's event payloads (keys
+  included), the hook audit text, and request digests; a ChromaDB
+  metadata filter sends a member as its value too. Vector-store metadata
+  filters compare a member by its value, so a filter written with a member
+  matches metadata stored as the member or as its value (the form a
+  persisted store holds), and the reverse; every other value, a dataclass
+  included, compares with its own equality, and a metadata value or filter
+  whose own methods fail while the filter compares them is refused with a
+  `ConfigurationError`.
+  `plain_data` in
+  `fairlib.core.json_utils` is that one conversion: it follows the
+  `dataclasses.asdict` walk, adds read-only mappings and enum members, and
+  refuses a value it cannot copy with a `ConfigurationError`.
+
 ## [0.6.3] - 2026-09-10
 
 ### Added

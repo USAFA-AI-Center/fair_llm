@@ -18,9 +18,7 @@ class TestInMemoryCommunicator:
         self, sender_id: str, content: str, role: str = "user"
     ) -> Message:
         """Helper method to create a Message with sender_id in metadata."""
-        message = Message(role=role, content=content)
-        message.metadata["sender_id"] = sender_id
-        return message
+        return Message(role=role, content=content, metadata={"sender_id": sender_id})
 
     def test_init(self):
         """Test that the communicator initializes correctly."""
@@ -50,8 +48,11 @@ class TestInMemoryCommunicator:
     def test_send_message(self):
         """Test sending a message to an agent."""
         self.communicator.register_agent(self.agent1_id)
-        message = Message(role="user", content="Hello, Agent 1!")
-        message.metadata["sender_id"] = self.agent2_id
+        message = Message(
+            role="user",
+            content="Hello, Agent 1!",
+            metadata={"sender_id": self.agent2_id},
+        )
 
         self.communicator.send_message(self.agent1_id, message)
 

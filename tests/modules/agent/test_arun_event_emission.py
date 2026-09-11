@@ -29,6 +29,7 @@ from fairlib.core.errors import (
     PlannerParseError,
     ToolInvocationError,
 )
+from fairlib.core.events import GuardType
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 
 
@@ -399,7 +400,7 @@ class TestLoopGuardRepeatSignature:
         # reaches the threshold (step index 2, the third repeat).
         assert len(events) == 1
         ev = events[0]
-        assert ev.guard_type == "repeat_signature"
+        assert ev.guard_type is GuardType.REPEAT_SIGNATURE
         assert ev.count == 3
         assert ev.threshold == 3
         assert ev.step == 2
@@ -488,7 +489,7 @@ class TestLoopGuardConsecutiveError:
 
         await agent.arun("hi")
 
-        consecutive = [e for e in events if e.guard_type == "consecutive_error"]
+        consecutive = [e for e in events if e.guard_type is GuardType.CONSECUTIVE_ERROR]
         assert len(consecutive) == 1
         assert consecutive[0].count == 3
         assert consecutive[0].threshold == 3
@@ -520,7 +521,7 @@ class TestLoopGuardConsecutiveError:
 
         await agent.arun("hi")
 
-        consecutive = [e for e in events if e.guard_type == "consecutive_error"]
+        consecutive = [e for e in events if e.guard_type is GuardType.CONSECUTIVE_ERROR]
         assert consecutive == []
 
     @pytest.mark.asyncio
@@ -542,7 +543,7 @@ class TestLoopGuardConsecutiveError:
 
         await agent.arun("hi")
 
-        consecutive = [e for e in events if e.guard_type == "consecutive_error"]
+        consecutive = [e for e in events if e.guard_type is GuardType.CONSECUTIVE_ERROR]
         assert consecutive == []
 
 

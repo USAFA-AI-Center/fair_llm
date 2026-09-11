@@ -465,7 +465,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             if msg.name:
                 msg_dict["name"] = msg.name
             if msg.tool_calls:
-                msg_dict["tool_calls"] = msg.tool_calls
+                msg_dict["tool_calls"] = list(msg.tool_calls)
             # Only a message still carrying role="tool" keeps tool_call_id, so
             # a degraded observation leaks no stray key into the template.
             if role == "tool" and msg.tool_call_id:

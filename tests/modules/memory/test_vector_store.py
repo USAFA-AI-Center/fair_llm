@@ -198,3 +198,37 @@ def test_chromadb_similarity_search_handles_empty_results(monkeypatch):
 
     store = ChromaDBVectorStore(embedder=_FakeEmbedder(), client=_ClientWithEmpty())
     assert store.similarity_search("anything", k=3) == []
+
+
+def test_chromadb_add_documents_writes_an_enum_in_metadata_as_its_value(monkeypatch):
+    from fairlib.core.interfaces.tools import SideEffect
+
+    _install_fake_chromadb(monkeypatch)
+    client = _FakeClient()
+    store = ChromaDBVectorStore(
+        embedder=_FakeEmbedder(), client=client, collection_name="enums"
+    )
+
+    store.add_documents(
+        [Document(page_content="alpha", metadata={"effect": SideEffect.READ_ONLY})]
+    )
+
+    call = client.collections["enums"].add_calls[0]
+    assert call["metadatas"] == [{"effect": "read_only"}]
+
+
+def test_chromadb_similarity_search_sends_an_enum_filter_as_its_value(monkeypatch):
+    from fairlib.core.interfaces.tools import SideEffect
+
+    _install_fake_chromadb(monkeypatch)
+    client = _FakeClient()
+    store = ChromaDBVectorStore(
+        embedder=_FakeEmbedder(), client=client, collection_name="where"
+    )
+
+    store.similarity_search(
+        "q", k=1, metadata_filter={"effect": {"$in": [SideEffect.READ_ONLY]}}
+    )
+
+    where = client.collections["where"].query_calls[0]["where"]
+    assert where == {"effect": {"$in": ["read_only"]}}

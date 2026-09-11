@@ -1137,3 +1137,10 @@ async def test_hook_raising_a_hostile_exception_is_a_typed_error():
         )
     assert "_HostileReprException: payload" in str(info.value)
     assert len(events) == 1
+
+
+def test_serialize_hook_audit_value_writes_an_enum_as_its_value():
+    from fairlib.core.events import LifecycleHookAction
+
+    result = serialize_hook_audit_value({"action": LifecycleHookAction.VETO})
+    assert result == '{"action": "veto"}'

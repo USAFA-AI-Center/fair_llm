@@ -27,6 +27,7 @@ from fairlib.core.events import (
     LifecycleHookEvent,
     LifecycleHookPoint,
 )
+from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import bounded, exception_text, exception_type_name
 from fairlib.core.message import Message
 
@@ -36,7 +37,7 @@ def serialize_hook_audit_value(value: Any, *, max_len: int = 0) -> str:
     if isinstance(value, str):
         return bounded(value, max_len)
     try:
-        serialized = json.dumps(value, default=str)
+        serialized = json.dumps(plain_data(value, copy_leaves=False), default=str)
     except Exception:
         try:
             serialized = repr(value)
