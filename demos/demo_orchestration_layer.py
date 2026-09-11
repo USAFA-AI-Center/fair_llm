@@ -1,7 +1,7 @@
-"""Demo: single-node orchestration queue, resource ledger, and crash supervisor.
+"""Demo: orchestration primitives (queue claim, ledger cross, restart budget).
 
-Shows atomic claim, a ledger that signals the first crossed limit, and a
-supervisor that bounds crash-restart lineage. The store is local files only.
+Not a crash-resume runner: shows atomic claim, a ledger that signals the
+first crossed limit, and backoff bookkeeping. Local files only; no model.
 """
 
 from __future__ import annotations
@@ -26,9 +26,11 @@ def main() -> None:
         queue = FileWorkQueue(root / "queue")
         queue.enqueue({"goal": "nightly-eval"}, job_id="job-1")
         claimed = queue.claim(worker_id="worker-a")
-        assert claimed is not None
+        if claimed is None:
+            raise SystemExit("expected first claim to succeed")
         print(f"claimed job={claimed.job_id} attempt={claimed.attempt}")
-        assert queue.claim(worker_id="worker-b") is None
+        if queue.claim(worker_id="worker-b") is not None:
+            raise SystemExit("expected second claim empty (atomic)")
         print("second claim empty (atomic)")
 
         bus = AgentEventBus()
@@ -60,7 +62,7 @@ def main() -> None:
 
         queue.complete(claimed.job_id, succeeded=False, error="budget")
         print(f"job final status={queue.get(claimed.job_id).status.value}")
-        print("demo_orchestration_layer: ok (single-node store)")
+        print("demo_orchestration_layer: ok (primitives only; not crash-resume)")
 
 
 if __name__ == "__main__":

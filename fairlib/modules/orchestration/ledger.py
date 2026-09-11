@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import threading
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, Tuple
 
-from fairlib.core.budget import CostBudget
 from fairlib.core.errors import BudgetExceededError, ConfigurationError
 from fairlib.core.events import ResourceLimitCrossedEvent
 from fairlib.core.interfaces.orchestration import AbstractResourceLedger, RunLimits
@@ -19,8 +18,9 @@ __all__ = ["RunResourceLedger"]
 class RunResourceLedger(AbstractResourceLedger):
     """Watches USD and EXTERNAL call counts for one supervised run.
 
-    Optionally wraps a CostBudget so orchestration and the agent gate share
-    one spend truth. Emits ResourceLimitCrossedEvent on the first cross.
+    Observe-only relative to CostBudget: this ledger does not accept a
+    budget= hook and never settles USD. Spend truth lives on CostBudget;
+    this counter is for orchestration demos and local run caps only.
     """
 
     def __init__(
@@ -28,14 +28,12 @@ class RunResourceLedger(AbstractResourceLedger):
         run_id: str,
         limits: Optional[RunLimits] = None,
         *,
-        budget: Optional[CostBudget] = None,
         events: Optional["AbstractEventBus"] = None,
     ) -> None:
         if not run_id:
             raise ConfigurationError("run_id must be a non-empty string.")
         self._run_id = run_id
         self._limits = limits or RunLimits()
-        self._budget = budget
         self._events = events
         self._lock = threading.Lock()
         self._usd = 0.0
@@ -60,46 +58,57 @@ class RunResourceLedger(AbstractResourceLedger):
         value = max(0.0, float(amount))
         if value == 0.0:
             return
-        if self._budget is not None:
-            self._budget.settle_usd(value)
+        event: Optional[ResourceLimitCrossedEvent] = None
+        error: Optional[BudgetExceededError] = None
         with self._lock:
             self._usd += value
-            self._check_locked("usd", self._usd, float(self._limits.usd_ceiling))
+            event, error = self._check_locked(
+                "usd", self._usd, float(self._limits.usd_ceiling)
+            )
+        if event is not None and self._events is not None:
+            self._events.emit(event)
+        if error is not None:
+            raise error
 
     def record_external_call(self, count: int = 1) -> None:
         n = max(0, int(count))
         if n == 0:
             return
+        event: Optional[ResourceLimitCrossedEvent] = None
+        error: Optional[BudgetExceededError] = None
         with self._lock:
             self._external_calls += n
-            self._check_locked(
+            event, error = self._check_locked(
                 "external_tool",
                 float(self._external_calls),
                 float(self._limits.external_call_ceiling),
             )
+        if event is not None and self._events is not None:
+            self._events.emit(event)
+        if error is not None:
+            raise error
 
     def crossed(self) -> Optional[str]:
         with self._lock:
             return self._first_crossed
 
-    def _check_locked(self, resource: str, observed: float, limit: float) -> None:
+    def _check_locked(
+        self, resource: str, observed: float, limit: float
+    ) -> Tuple[Optional[ResourceLimitCrossedEvent], Optional[BudgetExceededError]]:
         if limit <= 0.0:
-            return
+            return None, None
         if observed <= limit:
-            return
-        first = self._first_crossed is None
-        if first:
+            return None, None
+        event = None
+        if self._first_crossed is None:
             self._first_crossed = resource
-            if self._events is not None:
-                self._events.emit(
-                    ResourceLimitCrossedEvent(
-                        run_id=self._run_id,
-                        resource=resource,
-                        limit=limit,
-                        observed=observed,
-                    )
-                )
-        raise BudgetExceededError(
+            event = ResourceLimitCrossedEvent(
+                run_id=self._run_id,
+                resource=resource,
+                limit=limit,
+                observed=observed,
+            )
+        error = BudgetExceededError(
             (
                 f"run {self._run_id} crossed {resource} limit: "
                 f"observed {observed}, limit {limit}."
@@ -109,3 +118,4 @@ class RunResourceLedger(AbstractResourceLedger):
             observed=observed,
             estimate=None,
         )
+        return event, error

@@ -1,7 +1,8 @@
-"""Single-node orchestration: durable queue, resource ledger, crash supervisor.
+"""Orchestration primitives: durable queue, resource ledger, restart budget.
 
-The reference design is single-node. True distributed use needs a networked
-store in place of FileWorkQueue.
+These are single-node building blocks, not a crash-resume runner. True
+recovery needs a lease/reclaim queue, AgentCheckpoint resume, and one
+CostBudget. Replace FileWorkQueue with a networked store for distributed use.
 """
 
 from fairlib.modules.orchestration.ledger import RunResourceLedger

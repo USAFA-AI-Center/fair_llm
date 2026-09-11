@@ -345,6 +345,7 @@ class AbstractChatModel(abc.ABC):
 
     _event_bus: Optional["AbstractEventBus"] = None
     _invocation_identity: Optional[ModelIdentity] = None
+    _cost_budget: Optional[object] = None
 
     def bind_event_bus(self, bus: "AbstractEventBus") -> None:
         """Bind the bus that receives this model's ModelInvocationEvent.
@@ -368,6 +369,24 @@ class AbstractChatModel(abc.ABC):
         )
         self._event_bus = bus
 
+    def bind_cost_budget(self, budget: Optional[object]) -> None:
+        """Bind a CostBudget (or compatible object) for pre-transport reserve.
+
+        ModelInvocation and consume_model_stream reserve against the exact
+        messages about to be sent, then release on exit; settlement still
+        arrives via the ModelInvocationEvent bus subscription (one-shot) or
+        settle_usage on the stream path. Pass None to clear. Binding a
+        second, different budget without clearing first is refused so two
+        agents cannot silently steal one model's spend slot.
+        """
+        current = self._cost_budget
+        if budget is not None and current is not None and current is not budget:
+            raise ConfigurationError(
+                "a CostBudget is already bound to this model; "
+                "bind_cost_budget(None) first or give each agent its own model."
+            )
+        self._cost_budget = budget
+
     def _invocation(self, messages: List[Message]) -> ModelInvocation:
         """Return the with-block an adapter wraps around one transport call.
 
@@ -381,7 +400,11 @@ class AbstractChatModel(abc.ABC):
         # any transport call, so an override of bind_event_bus that skipped
         # the base implementation fails loudly here.
         return ModelInvocation(
-            self._event_bus, identity=self._invocation_identity, messages=messages
+            self._event_bus,
+            identity=self._invocation_identity,
+            messages=messages,
+            budget=self._cost_budget,
+            llm=self,
         )
 
     def chat(self, messages: List[Message], temperature: float = 0.7) -> str:

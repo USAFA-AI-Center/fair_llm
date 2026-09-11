@@ -485,6 +485,9 @@ class BudgetLimits(BaseModel):
     max_external_calls: int = Field(default=0, ge=0)
     """Per-run EXTERNAL side-effect tool calls; 0 means unlimited."""
 
+    day_ledger_path: Optional[str] = Field(default=None)
+    """Optional path to a JSON day-spend ledger shared across processes."""
+
 
 class LimitsSettings(BaseModel):
     """Every cap in fairlib, grouped by the component that reads it.

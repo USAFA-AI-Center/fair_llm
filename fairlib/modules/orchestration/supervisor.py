@@ -1,4 +1,8 @@
-"""Supervisor that restarts crashed runs with capped exponential backoff."""
+"""Supervisor that records crash lineage and capped exponential backoff.
+
+Bookkeeping only: this class does not restart a run, reclaim a queue claim,
+or resume from AgentCheckpoint.
+"""
 
 from __future__ import annotations
 
@@ -39,15 +43,13 @@ class CrashRestartSupervisor(AbstractSupervisor):
             self._limits.base_backoff_seconds * (2 ** (attempt - 1)),
         )
         record = RestartRecord(
-            attempt=attempt,
-            reason=reason or "crash",
-            backoff_seconds=float(backoff),
+            attempt=attempt, reason=reason, backoff_seconds=float(backoff)
         )
         self._history.append(record)
         return record
 
-    def lineage(self) -> Sequence[RestartRecord]:
-        return tuple(self._history)
-
     def can_restart(self) -> bool:
         return len(self._history) < self._limits.max_restarts
+
+    def lineage(self) -> Sequence[RestartRecord]:
+        return tuple(self._history)

@@ -5,9 +5,9 @@ transport call for invoke and ainvoke: it times the call, digests the
 request, and emits exactly one ModelInvocationEvent on exit when an event
 bus is bound. With no bus bound it costs nothing beyond a clock read and
 resolves nothing, so an adapter used outside an agent never pays for
-observability it did not ask for. Cross-cutting concerns wire through
-events, not direct calls: the budget gate, a cost harness, or a downstream
-provenance record subscribe to the event instead of wrapping the adapter.
+observability it did not ask for. A bound CostBudget reserves against the
+exact transported messages on enter and releases that reserve on exit;
+settlement of actual Usage still arrives via ModelInvocationEvent.
 """
 
 from __future__ import annotations
@@ -160,6 +160,8 @@ class ModelInvocation:
         *,
         identity: Optional[ModelIdentity],
         messages: List[Message],
+        budget: Optional[object] = None,
+        llm: Optional[object] = None,
     ) -> None:
         if bus is not None and identity is None:
             # Loud at construction, before any transport call: an override
@@ -173,6 +175,9 @@ class ModelInvocation:
         self._bus = bus
         self._identity = identity
         self._messages = messages
+        self._budget = budget
+        self._llm = llm
+        self._reserved_usd = 0.0
         self._start = 0.0
         self._digest = DIGEST_UNAVAILABLE
         self._message_count = 0
@@ -182,6 +187,7 @@ class ModelInvocation:
         self._start = time.monotonic()
         if self._bus is not None:
             self._digest, self._message_count = _materialize_request(self._messages)
+        self._reserve_budget()
         return self
 
     def completed(self, reply: Message) -> Message:
@@ -191,6 +197,9 @@ class ModelInvocation:
         return reply
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        # Release before settle-via-bus so spent+reserved never double-count
+        # under a concurrent reserve_before_call.
+        self._release_budget()
         if self._bus is None or self._identity is None:
             return
         try:
@@ -227,6 +236,27 @@ class ModelInvocation:
                 exception_type_name(exc_emit),
                 exception_text(exc_emit),
             )
+
+    def _reserve_budget(self) -> None:
+        budget = self._budget
+        llm = self._llm
+        if budget is None or llm is None:
+            return
+        reserve = getattr(budget, "reserve_before_model", None)
+        if not callable(reserve):
+            return
+        reserved = reserve(llm, self._messages)
+        self._reserved_usd = max(0.0, float(reserved or 0.0))
+
+    def _release_budget(self) -> None:
+        budget = self._budget
+        amount = self._reserved_usd
+        self._reserved_usd = 0.0
+        if budget is None or amount <= 0.0:
+            return
+        release = getattr(budget, "release_reservation", None)
+        if callable(release):
+            release(amount)
 
 
 def _materialize_request(messages: List[Message]) -> Tuple[str, int]:

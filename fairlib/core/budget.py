@@ -3,8 +3,9 @@
 CostBudget is the pre-call gate and post-call settler for session and
 calendar-day spend ceilings. 0 on any ceiling means unlimited (the same
 convention as limits.py). Callers estimate with estimate_token_count times
-configured USD rates, refuse with BudgetExceededError before a billable
-request, then settle from ModelInvocationEvent / Usage after the call.
+configured USD rates, reserve the estimate until the call finishes, refuse
+with BudgetExceededError before a billable request, then settle from
+ModelInvocationEvent / Usage after the call.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional, Sequence
+from typing import TYPE_CHECKING, Optional, Sequence, Tuple
 
 from fairlib.core.errors import BudgetExceededError, ConfigurationError
 from fairlib.core.events import BudgetExceededEvent, ModelInvocationEvent
@@ -28,8 +29,13 @@ from fairlib.core.limits import (
 from fairlib.core.message import Message, Usage
 
 if TYPE_CHECKING:
-    from fairlib.core.interfaces.event_bus import AbstractEventBus
+    from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
     from fairlib.core.interfaces.llm import AbstractChatModel
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX
+    fcntl = None  # type: ignore[assignment]
 
 __all__ = [
     "BudgetScope",
@@ -86,8 +92,10 @@ class CostBudget:
     """Session and calendar-day USD ceilings with a pre-call gate.
 
     Attach to an event bus so completed ModelInvocationEvent usage settles
-    the ledger. gate_before_call raises BudgetExceededError when the
-    estimated cost would cross a finite ceiling.
+    the ledger. Bind to a chat model (bind_cost_budget) so ModelInvocation
+    and consume_model_stream reserve against the exact transported messages
+    before provider I/O. gate_before_* is check-only; reserve_before_* holds
+    headroom until release or settle.
     """
 
     def __init__(
@@ -104,21 +112,35 @@ class CostBudget:
             raise ConfigurationError(
                 "budget ceilings must be >= 0 (0 means unlimited)."
             )
-        self._session_ceiling = float(session_usd_ceiling)
-        self._day_ceiling = float(day_usd_ceiling)
-        self._rates = rates or CostRates()
+        rates = rates or CostRates()
+        session_ceiling = float(session_usd_ceiling)
+        day_ceiling = float(day_usd_ceiling)
+        # A finite USD ceiling with all-zero rates never fires: refuse that
+        # silent no-op rather than advertise spend protection that cannot work.
+        if (session_ceiling > 0.0 or day_ceiling > 0.0) and (
+            rates.usd_per_prompt_token <= 0.0 and rates.usd_per_completion_token <= 0.0
+        ):
+            raise ConfigurationError(
+                "A finite session_usd_ceiling or day_usd_ceiling requires "
+                "non-zero usd_per_prompt_token and/or usd_per_completion_token."
+            )
+        self._session_ceiling = session_ceiling
+        self._day_ceiling = day_ceiling
+        self._rates = rates
         self._estimated_completion_tokens = max(0, int(estimated_completion_tokens))
         self._day_ledger_path = (
             Path(day_ledger_path) if day_ledger_path is not None else None
         )
         self._lock = threading.Lock()
         self._session_spent = 0.0
+        self._reserved = 0.0
         self._day_key = _utc_day_key()
         self._day_spent = self._load_day_spent(self._day_key)
         self._session_crossed = False
         self._day_crossed = False
         self._events = events
         self._attached = False
+        self._subscription: Optional["SubscriptionHandle"] = None
         if events is not None:
             self.attach(events)
 
@@ -132,6 +154,7 @@ class CostBudget:
         budget = getattr(getattr(settings, "limits", None), "budget", None)
         if budget is None:
             return cls(events=events)
+        ledger_raw = getattr(budget, "day_ledger_path", None) or None
         return cls(
             session_usd_ceiling=float(
                 getattr(budget, "session_usd_ceiling", 0.0) or 0.0
@@ -148,6 +171,7 @@ class CostBudget:
             estimated_completion_tokens=int(
                 getattr(budget, "estimated_completion_tokens", 0) or 0
             ),
+            day_ledger_path=Path(ledger_raw) if ledger_raw else None,
             events=events,
         )
 
@@ -162,12 +186,22 @@ class CostBudget:
             self._roll_day_if_needed()
             return self._day_spent
 
+    @property
+    def reserved_usd(self) -> float:
+        with self._lock:
+            return self._reserved
+
     def attach(self, events: "AbstractEventBus") -> None:
         """Subscribe once so completed invocations settle actual usage."""
         if self._attached and self._events is events:
             return
+        if self._subscription is not None and self._events is not None:
+            unsubscribe = getattr(self._events, "unsubscribe", None)
+            if callable(unsubscribe):
+                unsubscribe(self._subscription)
+            self._subscription = None
         self._events = events
-        events.subscribe(ModelInvocationEvent, self._on_invocation)
+        self._subscription = events.subscribe(ModelInvocationEvent, self._on_invocation)
         self._attached = True
 
     def cost_usd(self, prompt_tokens: int, completion_tokens: int = 0) -> float:
@@ -193,30 +227,92 @@ class CostBudget:
         return self.cost_usd(prompt_tokens, completion_tokens)
 
     def gate_before_call(self, estimated_usd: float) -> None:
-        """Refuse when estimated_usd would cross a finite session or day ceiling."""
+        """Check-only refuse when estimate would cross a ceiling; does not reserve."""
+        self._check_estimate(estimated_usd)
+
+    def reserve_before_call(self, estimated_usd: float) -> float:
+        """Reserve estimate against session/day ceilings; return reserved USD.
+
+        With a shared day ledger, the estimate is written to disk under flock so
+        other processes see in-flight headroom (ponytail: orphaned provisionals
+        after a crash inflate day spend until the ledger is edited; upgrade:
+        lease TTL on provisionals).
+        """
         estimate = max(0.0, float(estimated_usd))
+        event: Optional[BudgetExceededEvent] = None
+        error: Optional[BudgetExceededError] = None
         with self._lock:
             self._roll_day_if_needed()
-            if self._would_cross(self._session_ceiling, self._session_spent, estimate):
+            session_observed = self._session_spent + self._reserved
+            if self._would_cross(self._session_ceiling, session_observed, estimate):
                 first = not self._session_crossed
                 self._session_crossed = True
-                self._raise_exceeded(
+                event, error = self._exceeded_parts(
                     scope=BudgetScope.SESSION,
                     ceiling=self._session_ceiling,
-                    observed=self._session_spent,
+                    observed=session_observed,
                     estimate=estimate,
                     emit=first,
                 )
-            if self._would_cross(self._day_ceiling, self._day_spent, estimate):
-                first = not self._day_crossed
-                self._day_crossed = True
-                self._raise_exceeded(
-                    scope=BudgetScope.DAY,
-                    ceiling=self._day_ceiling,
-                    observed=self._day_spent,
-                    estimate=estimate,
-                    emit=first,
-                )
+            else:
+                if self._day_ledger_path is not None:
+                    path = self._day_ledger_path
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with self._ledger_file_lock():
+                        data = self._read_ledger_object_unlocked(path)
+                        day_spent = self._require_day_usd(data, self._day_key, path)
+                        if self._would_cross(self._day_ceiling, day_spent, estimate):
+                            first = not self._day_crossed
+                            self._day_crossed = True
+                            event, error = self._exceeded_parts(
+                                scope=BudgetScope.DAY,
+                                ceiling=self._day_ceiling,
+                                observed=day_spent,
+                                estimate=estimate,
+                                emit=first,
+                            )
+                        else:
+                            updated = day_spent + estimate
+                            data[self._day_key] = updated
+                            tmp = path.with_suffix(path.suffix + ".tmp")
+                            tmp.write_text(
+                                json.dumps(data, sort_keys=True), encoding="utf-8"
+                            )
+                            tmp.replace(path)
+                            self._day_spent = updated
+                            self._reserved += estimate
+                            return estimate
+                else:
+                    day_observed = self._day_spent + self._reserved
+                    if self._would_cross(self._day_ceiling, day_observed, estimate):
+                        first = not self._day_crossed
+                        self._day_crossed = True
+                        event, error = self._exceeded_parts(
+                            scope=BudgetScope.DAY,
+                            ceiling=self._day_ceiling,
+                            observed=day_observed,
+                            estimate=estimate,
+                            emit=first,
+                        )
+                    else:
+                        self._reserved += estimate
+                        return estimate
+        if event is not None:
+            self._publish_exceeded(event)
+        if error is not None:
+            raise error
+        return estimate
+
+    def release_reservation(self, estimated_usd: float) -> None:
+        """Drop a prior reserve (call finished or failed before settle)."""
+        amount = max(0.0, float(estimated_usd))
+        if amount == 0.0:
+            return
+        with self._lock:
+            self._reserved = max(0.0, self._reserved - amount)
+            if self._day_ledger_path is not None:
+                # Undo the on-disk provisional written at reserve time.
+                self._persist_day_delta_locked(-amount)
 
     def gate_before_model(
         self,
@@ -225,8 +321,20 @@ class CostBudget:
         *,
         completion_tokens: Optional[int] = None,
     ) -> None:
-        """Estimate the next model call and gate on it."""
+        """Estimate the next model call and check ceilings without reserving."""
         self.gate_before_call(
+            self.estimate_call_usd(llm, messages, completion_tokens=completion_tokens)
+        )
+
+    def reserve_before_model(
+        self,
+        llm: "AbstractChatModel",
+        messages: Sequence[Message],
+        *,
+        completion_tokens: Optional[int] = None,
+    ) -> float:
+        """Estimate transported messages and reserve that USD."""
+        return self.reserve_before_call(
             self.estimate_call_usd(llm, messages, completion_tokens=completion_tokens)
         )
 
@@ -245,9 +353,48 @@ class CostBudget:
             return
         with self._lock:
             self._roll_day_if_needed()
+            # Persist day first so a disk failure cannot leave session advanced
+            # while the shared day ledger silently under-counts.
+            self._day_spent = self._persist_day_delta_locked(amount)
             self._session_spent += amount
-            self._day_spent += amount
-            self._persist_day_spent()
+
+    def _check_estimate(self, estimated_usd: float) -> None:
+        """Refuse when estimate would cross a ceiling; does not change reserved."""
+        estimate = max(0.0, float(estimated_usd))
+        event: Optional[BudgetExceededEvent] = None
+        error: Optional[BudgetExceededError] = None
+        with self._lock:
+            self._roll_day_if_needed()
+            session_observed = self._session_spent + self._reserved
+            if self._would_cross(self._session_ceiling, session_observed, estimate):
+                first = not self._session_crossed
+                self._session_crossed = True
+                event, error = self._exceeded_parts(
+                    scope=BudgetScope.SESSION,
+                    ceiling=self._session_ceiling,
+                    observed=session_observed,
+                    estimate=estimate,
+                    emit=first,
+                )
+            else:
+                if self._day_ledger_path is not None:
+                    day_observed = self._sync_day_spent_locked()
+                else:
+                    day_observed = self._day_spent + self._reserved
+                if self._would_cross(self._day_ceiling, day_observed, estimate):
+                    first = not self._day_crossed
+                    self._day_crossed = True
+                    event, error = self._exceeded_parts(
+                        scope=BudgetScope.DAY,
+                        ceiling=self._day_ceiling,
+                        observed=day_observed,
+                        estimate=estimate,
+                        emit=first,
+                    )
+        if event is not None:
+            self._publish_exceeded(event)
+        if error is not None:
+            raise error
 
     def _on_invocation(self, event: ModelInvocationEvent) -> None:
         if event.usage is None:
@@ -258,7 +405,7 @@ class CostBudget:
     def _would_cross(ceiling: float, observed: float, estimate: float) -> bool:
         return ceiling > 0.0 and (observed + estimate) > ceiling
 
-    def _raise_exceeded(
+    def _exceeded_parts(
         self,
         *,
         scope: BudgetScope,
@@ -266,15 +413,16 @@ class CostBudget:
         observed: float,
         estimate: float,
         emit: bool,
-    ) -> None:
+    ) -> Tuple[Optional[BudgetExceededEvent], BudgetExceededError]:
+        event = None
         if emit:
-            self._emit_exceeded(
-                scope=scope,
+            event = BudgetExceededEvent(
+                scope=scope.value,
                 limit=ceiling,
                 observed=observed,
                 estimate=estimate,
             )
-        raise BudgetExceededError(
+        error = BudgetExceededError(
             (
                 f"{scope.value} budget exceeded: spent {observed:.6f} USD, "
                 f"estimate {estimate:.6f} USD, ceiling {ceiling:.6f} USD."
@@ -284,25 +432,12 @@ class CostBudget:
             observed=observed,
             estimate=estimate,
         )
+        return event, error
 
-    def _emit_exceeded(
-        self,
-        *,
-        scope: BudgetScope,
-        limit: float,
-        observed: float,
-        estimate: float,
-    ) -> None:
+    def _publish_exceeded(self, event: BudgetExceededEvent) -> None:
         if self._events is None:
             return
-        self._events.emit(
-            BudgetExceededEvent(
-                scope=scope.value,
-                limit=limit,
-                observed=observed,
-                estimate=estimate,
-            )
-        )
+        self._events.emit(event)
 
     def _roll_day_if_needed(self) -> None:
         today = _utc_day_key()
@@ -318,6 +453,64 @@ class CostBudget:
         path = self._day_ledger_path
         if not path.is_file():
             return 0.0
+        with self._ledger_file_lock():
+            return self._read_day_spent_unlocked(path, day_key)
+
+    def _sync_day_spent_locked(self) -> float:
+        """Refresh in-memory day spend from disk (caller holds self._lock)."""
+        if self._day_ledger_path is None:
+            return self._day_spent
+        path = self._day_ledger_path
+        with self._ledger_file_lock():
+            self._day_spent = self._read_day_spent_unlocked(path, self._day_key)
+        return self._day_spent
+
+    def _persist_day_delta_locked(self, amount: float) -> float:
+        """Add amount to the day ledger under file lock; fail closed on corrupt."""
+        if self._day_ledger_path is None:
+            self._day_spent += amount
+            return self._day_spent
+        path = self._day_ledger_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self._ledger_file_lock():
+            data = self._read_ledger_object_unlocked(path)
+            current = self._require_day_usd(data, self._day_key, path)
+            updated = current + amount
+            if updated < 0.0:
+                updated = 0.0
+            data[self._day_key] = updated
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+            tmp.replace(path)
+            self._day_spent = updated
+            return updated
+
+    def _ledger_file_lock(self):
+        """Exclusive lock around the day-ledger file for cross-process settle."""
+        if self._day_ledger_path is None:
+            return _NullFileLock()
+        return _DayLedgerFileLock(self._day_ledger_path)
+
+    @staticmethod
+    def _require_day_usd(data: dict, day_key: str, path: Path) -> float:
+        if day_key not in data:
+            return 0.0
+        parsed = optional_float(data.get(day_key))
+        if parsed is None:
+            raise ConfigurationError(
+                f"day ledger at {path} has a non-numeric USD value for {day_key}."
+            )
+        return float(parsed)
+
+    @staticmethod
+    def _read_day_spent_unlocked(path: Path, day_key: str) -> float:
+        data = CostBudget._read_ledger_object_unlocked(path)
+        return CostBudget._require_day_usd(data, day_key, path)
+
+    @staticmethod
+    def _read_ledger_object_unlocked(path: Path) -> dict:
+        if not path.is_file():
+            return {}
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -328,25 +521,48 @@ class CostBudget:
             raise ConfigurationError(
                 f"day ledger at {path} must be a JSON object of day to USD."
             )
-        return float(optional_float(data.get(day_key)) or 0.0)
+        return data
 
-    def _persist_day_spent(self) -> None:
-        if self._day_ledger_path is None:
-            return
-        path = self._day_ledger_path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        data: dict = {}
-        if path.is_file():
+
+class _NullFileLock:
+    def __enter__(self) -> "_NullFileLock":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+class _DayLedgerFileLock:
+    """POSIX flock on a sibling .lock file; fail closed if locking is unavailable."""
+
+    def __init__(self, ledger_path: Path) -> None:
+        self._lock_path = ledger_path.with_suffix(ledger_path.suffix + ".lock")
+        self._handle = None
+
+    def __enter__(self) -> "_DayLedgerFileLock":
+        if fcntl is None:
+            raise ConfigurationError(
+                "day ledger cross-process locking requires fcntl (POSIX)."
+            )
+        self._lock_path.parent.mkdir(parents=True, exist_ok=True)
+        self._handle = open(self._lock_path, "a+", encoding="utf-8")
+        try:
+            fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX)
+        except OSError as exc:
+            self._handle.close()
+            self._handle = None
+            raise ConfigurationError(
+                f"could not lock day ledger at {self._lock_path}: {exc}"
+            ) from exc
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        if self._handle is not None:
             try:
-                loaded = json.loads(path.read_text(encoding="utf-8"))
-                if exact_isinstance(loaded, dict):
-                    data = loaded
-            except (OSError, json.JSONDecodeError):
-                data = {}
-        data[self._day_key] = self._day_spent
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
-        tmp.replace(path)
+                fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
+            finally:
+                self._handle.close()
+                self._handle = None
 
 
 def _utc_day_key() -> str:

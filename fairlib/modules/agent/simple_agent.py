@@ -19,7 +19,7 @@ import difflib
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
-from fairlib.core.budget import CostBudget, default_external_call_ceiling
+from fairlib.core.budget import CostBudget
 from fairlib.core.capabilities import AgentCapability
 from fairlib.core.errors import (
     CapabilityDeniedError,
@@ -68,7 +68,6 @@ from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
-    exact_str,
     exception_text,
     exception_type_name,
     limit,
@@ -247,25 +246,16 @@ class SimpleAgent(BaseAgent):
         self.budget = budget
         if self.budget is not None:
             self.budget.attach(self.events)
-            # When a spend budget is attached and the security manager still
-            # has an unlimited EXTERNAL ceiling, apply the multi-tool default.
+            bind_budget = getattr(self.llm, "bind_cost_budget", None)
+            if callable(bind_budget):
+                bind_budget(self.budget)
+            # EXTERNAL ceilings come from limits.budget.max_external_calls or
+            # the security manager constructor; spend budgets do not invent one.
             security = getattr(self.tool_executor, "security_manager", None)
             if security is not None:
-                get_ceiling = getattr(security, "get_external_tool_ceiling", None)
-                set_ceiling = getattr(security, "set_external_tool_ceiling", None)
-                if (
-                    callable(set_ceiling)
-                    and callable(get_ceiling)
-                    and get_ceiling() == 0
-                ):
-                    set_ceiling(
-                        default_external_call_ceiling(
-                            self.max_steps, self._max_actions_per_turn
-                        )
-                    )
-                    bind = getattr(security, "bind_event_bus", None)
-                    if callable(bind):
-                        bind(self.events)
+                bind = getattr(security, "bind_event_bus", None)
+                if callable(bind):
+                    bind(self.events)
 
     @property
     def max_actions_per_turn(self) -> int:
@@ -612,19 +602,6 @@ class SimpleAgent(BaseAgent):
                     commit_final_answer=commit_final_answer,
                     turn_messages=turn_messages,
                     veto=True,
-                )
-
-            if self.budget is not None:
-                gate_messages: List[Message] = list(history)
-                if exact_isinstance(current_request, str) and current_request:
-                    gate_messages.append(
-                        Message(role="user", content=exact_str(current_request))
-                    )
-                completion_hint = optional_int(run_options.get("max_tokens"))
-                self.budget.gate_before_model(
-                    self.llm,
-                    gate_messages,
-                    completion_tokens=completion_hint,
                 )
 
             # A parse error is re-prompted within max_parse_attempts; a

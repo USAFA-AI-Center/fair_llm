@@ -11,17 +11,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Token and cost budgeting (issue 53): typed `BudgetExceededError`, `CostBudget`
   with per-session and per-day USD ceilings (0 = unlimited), a pre-call gate
-  that estimates cost from `estimate_token_count` before a billable model
-  request, settlement from `ModelInvocationEvent` / `Usage`, and a per-run
-  EXTERNAL side-effect tool-call budget enforced through
-  `BasicSecurityManager` (default when a budget is attached:
-  `max_steps * max_actions_per_turn`). Demo: `demos/demo_token_cost_budgeting.py`.
-- Orchestration layer (issue 70), single-node reference design: durable
+  bound at `ModelInvocation` over the exact transported messages (reserve
+  until settle), settlement from `ModelInvocationEvent` / `Usage`, and a
+  per-run EXTERNAL side-effect tool-call budget enforced through
+  `BasicSecurityManager` (shared across capability-bag clones; ceiling from
+  `limits.budget.max_external_calls` or the constructor). Demo:
+  `demos/demo_token_cost_budgeting.py`.
+- Orchestration primitives (issue 70 deferred as a full runner): durable
   `FileWorkQueue` with atomic claim, `RunResourceLedger` that emits
-  `ResourceLimitCrossedEvent` on the first crossed limit, and
-  `CrashRestartSupervisor` with capped exponential backoff and restart
-  lineage. True distributed use needs a networked store in place of the
-  local queue. Demo: `demos/demo_orchestration_layer.py`.
+  `ResourceLimitCrossedEvent` on the first crossed limit (observe-only vs
+  `CostBudget`), and `CrashRestartSupervisor` backoff bookkeeping. These are
+  not crash-resume: a future runner must reclaim leases, resume from
+  `AgentCheckpoint`, and charge one budget. Demo:
+  `demos/demo_orchestration_layer.py`.
 
 - Prompt instructions and examples can be named, and every worked example
   is checked against the planner that will read it. `FormatInstruction`

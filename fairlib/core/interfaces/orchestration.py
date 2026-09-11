@@ -1,8 +1,9 @@
-"""Abstracts for the single-node orchestration layer (issue 70).
+"""Abstracts for single-node orchestration primitives.
 
-Concrete implementations live under fairlib.modules.orchestration. The
-reference design is single-node (a local durable store); a networked store
-would replace the queue backend for true distributed use.
+Concrete implementations live under fairlib.modules.orchestration. These
+types are durable-queue and restart-budget building blocks; they are not a
+crash-resume runner. A future runner must claim with a lease, resume from
+AgentCheckpoint, and charge spend through CostBudget.
 """
 
 from __future__ import annotations

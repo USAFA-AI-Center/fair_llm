@@ -5,6 +5,8 @@ This module provides a basic implementation of the AbstractSecurityManager.
 
 import copy
 import re
+import threading
+from dataclasses import dataclass, field
 from typing import Any, List, Optional, Pattern, Sequence, Tuple
 
 from fairlib.core.capability_bag import CapabilityBag
@@ -64,6 +66,21 @@ DEFAULT_PROMPT_INJECTION_PATTERNS: List[Pattern] = [
 ]
 
 
+@dataclass
+class _ExternalRunBudget:
+    """Run-scoped EXTERNAL call counter shared across capability-bag clones."""
+
+    ceiling: int = 0
+    count: int = 0
+    crossed: bool = False
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def reset(self) -> None:
+        with self.lock:
+            self.count = 0
+            self.crossed = False
+
+
 class BasicSecurityManager(AbstractSecurityManager):
     """
     Validates text input against regular-expression patterns to catch simple
@@ -97,9 +114,12 @@ class BasicSecurityManager(AbstractSecurityManager):
         self.validation_patterns = patterns or DEFAULT_PROMPT_INJECTION_PATTERNS
         self._allowed_egress = _normalize_allowed_egress(allowed_egress)
         self._capability_bag = capability_bag
-        self._external_call_ceiling = max(0, int(external_call_ceiling))
-        self._external_call_count = 0
-        self._external_crossed = False
+        self._external_run = _ExternalRunBudget(
+            ceiling=max(0, int(external_call_ceiling))
+        )
+        # Clones from with_capability_bag share _external_run but must not
+        # reset it when a worker agent begins its own arun().
+        self._owns_external_run = True
         self._events = events
         logger.info("BasicSecurityManager initialized.")
 
@@ -116,18 +136,20 @@ class BasicSecurityManager(AbstractSecurityManager):
 
     def set_external_tool_ceiling(self, ceiling: int) -> None:
         """Set the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
-        self._external_call_ceiling = max(0, int(ceiling))
-        self._external_call_count = 0
-        self._external_crossed = False
+        with self._external_run.lock:
+            self._external_run.ceiling = max(0, int(ceiling))
+            self._external_run.count = 0
+            self._external_run.crossed = False
 
     def begin_run(self) -> None:
-        """Reset per-run EXTERNAL counters at the start of an agent run."""
-        self._external_call_count = 0
-        self._external_crossed = False
+        """Reset per-run EXTERNAL counters at the start of a top-level agent run."""
+        if not self._owns_external_run:
+            return
+        self._external_run.reset()
 
     def get_external_tool_ceiling(self) -> int:
         """Return the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
-        return self._external_call_ceiling
+        return self._external_run.ceiling
 
     def bind_event_bus(self, events: Optional[AbstractEventBus]) -> None:
         """Attach a bus for BudgetExceededEvent on EXTERNAL ceiling crosses."""
@@ -135,41 +157,64 @@ class BasicSecurityManager(AbstractSecurityManager):
 
     def get_external_tool_count(self) -> int:
         """Return EXTERNAL tool calls recorded this run."""
-        return self._external_call_count
+        return self._external_run.count
 
     def check_external_tool_budget(self, *, tool_name: str = "") -> None:
         """Refuse when the EXTERNAL call count has reached a finite ceiling."""
-        ceiling = self._external_call_ceiling
-        if ceiling <= 0:
-            return
-        if self._external_call_count < ceiling:
-            return
-        if not self._external_crossed:
-            self._external_crossed = True
-            if self._events is not None:
-                self._events.emit(
-                    BudgetExceededEvent(
-                        scope="external_tool",
-                        limit=float(ceiling),
-                        observed=float(self._external_call_count),
-                        estimate=None,
-                    )
-                )
-        label = f" for tool '{tool_name}'" if tool_name else ""
-        raise BudgetExceededError(
-            (
-                f"EXTERNAL tool-call budget exceeded{label}: "
-                f"{self._external_call_count} calls, ceiling {ceiling}."
-            ),
-            scope="external_tool",
-            limit=float(ceiling),
-            observed=float(self._external_call_count),
-            estimate=None,
-        )
+        event, error = self._exhaustion_under_lock(tool_name=tool_name, record=False)
+        if event is not None and self._events is not None:
+            self._events.emit(event)
+        if error is not None:
+            raise error
 
     def record_external_tool_call(self) -> None:
-        """Count one EXTERNAL side-effect dispatch toward the per-run ceiling."""
-        self._external_call_count += 1
+        """Atomically re-check the ceiling and count one EXTERNAL dispatch.
+
+        Charge-on-attempt once authorized (after pre-dispatch checks). The
+        lock makes concurrent check/record pairs fail closed at the ceiling.
+        Bus emit runs outside the lock so a subscriber that reads count
+        cannot deadlock.
+        """
+        event, error = self._exhaustion_under_lock(tool_name="", record=True)
+        if event is not None and self._events is not None:
+            self._events.emit(event)
+        if error is not None:
+            raise error
+
+    def _exhaustion_under_lock(
+        self, *, tool_name: str, record: bool
+    ) -> tuple[Optional[BudgetExceededEvent], Optional[BudgetExceededError]]:
+        with self._external_run.lock:
+            ceiling = self._external_run.ceiling
+            if ceiling <= 0:
+                if record:
+                    self._external_run.count += 1
+                return None, None
+            if self._external_run.count < ceiling:
+                if record:
+                    self._external_run.count += 1
+                return None, None
+            event = None
+            if not self._external_run.crossed:
+                self._external_run.crossed = True
+                event = BudgetExceededEvent(
+                    scope="external_tool",
+                    limit=float(ceiling),
+                    observed=float(self._external_run.count),
+                    estimate=None,
+                )
+            label = f" for tool '{tool_name}'" if tool_name else ""
+            error = BudgetExceededError(
+                (
+                    f"EXTERNAL tool-call budget exceeded{label}: "
+                    f"{self._external_run.count} calls, ceiling {ceiling}."
+                ),
+                scope="external_tool",
+                limit=float(ceiling),
+                observed=float(self._external_run.count),
+                estimate=None,
+            )
+            return event, error
 
     def get_capability_bag(self) -> Optional[CapabilityBag]:
         """Return the attached capability bag, or None when grants are not enforced."""
@@ -182,11 +227,16 @@ class BasicSecurityManager(AbstractSecurityManager):
     def with_capability_bag(
         self, bag: Optional[CapabilityBag]
     ) -> "BasicSecurityManager":
-        """Copy this manager (preserving subclass) carrying bag."""
+        """Copy this manager (preserving subclass) carrying bag.
+
+        The EXTERNAL run budget object is shared by reference so worker clones
+        cannot multiply the parent ceiling.
+        """
         derived = copy.copy(self)
         # Shallow copy shares the patterns list; duplicate it so a child
         # cannot mutate the parent's validation set (and vice versa).
         derived.validation_patterns = list(self.validation_patterns)
+        derived._owns_external_run = False
         derived.set_capability_bag(bag)
         return derived
 
