@@ -49,8 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   filters compare a member by its value, so a filter written with a member
   matches metadata stored as the member or as its value (the form a
   persisted store holds), and the reverse; every other value, a dataclass
-  included, compares with its own equality, and a membership filter whose
-  own methods fail while it is read is refused with a `ConfigurationError`.
+  included, compares with its own equality, and a metadata value or filter
+  whose own methods fail while the filter compares them is refused with a
+  `ConfigurationError`.
   `plain_data` in
   `fairlib.core.json_utils` is that one conversion: it follows the
   `dataclasses.asdict` walk, adds read-only mappings and enum members, and

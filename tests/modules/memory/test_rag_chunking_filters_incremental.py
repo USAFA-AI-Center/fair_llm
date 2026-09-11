@@ -208,5 +208,45 @@ def test_a_membership_filter_that_cannot_be_read_is_refused_typed():
     for kind in (list, tuple, set, frozenset):
         broken = type("Broken", (kind,), {"__iter__": _raise_on_iteration})
         assert metadata_matches({"status": "active"}, {"status": broken(["active"])})
-        with pytest.raises(ConfigurationError, match="membership filter"):
+        with pytest.raises(ConfigurationError, match="could not be compared"):
             metadata_matches({"status": "open"}, {"status": broken(["active"])})
+
+
+class _RaisesAgainstStr:
+    def __eq__(self, other):
+        if isinstance(other, str):
+            raise RuntimeError("cannot compare with a str")
+        return NotImplemented
+
+    __hash__ = object.__hash__
+
+
+def test_a_value_that_fails_against_an_enum_value_is_refused_typed():
+    import pytest
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.interfaces.tools import SideEffect
+    from fairlib.modules.memory.filters import metadata_matches
+
+    member = SideEffect.READ_ONLY
+    for expected in (member, [member], (member,), {member}):
+        with pytest.raises(ConfigurationError, match="could not be compared"):
+            metadata_matches({"k": _RaisesAgainstStr()}, {"k": expected})
+    assert not metadata_matches({"k": _RaisesAgainstStr()}, {"k": [1, 2]})
+
+
+class _UnreadableDict(dict):
+    def items(self):
+        raise RuntimeError("the mapping cannot be read")
+
+
+def test_a_conversion_refusal_reaches_the_caller_unwrapped():
+    import pytest
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.memory.filters import metadata_matches
+
+    with pytest.raises(ConfigurationError, match="plain data") as info:
+        metadata_matches({"k": _UnreadableDict(a=1)}, {"k": {"a": 1}})
+    assert "could not be compared" not in str(info.value)
+    assert not isinstance(info.value.__cause__, ConfigurationError)

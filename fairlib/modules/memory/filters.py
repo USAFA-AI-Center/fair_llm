@@ -24,10 +24,13 @@ def metadata_matches(
     - callable: called with the actual metadata value and must return truthy
 
     Equality and membership see an enum member as its value, at any depth
-    inside a dict, a read-only mapping proxy, a list or a tuple, so a filter written with a member matches
-    metadata stored as the member or as its value (the form a persisted
-    store holds), and the reverse. Every other value, a dataclass included,
-    compares with its own equality.
+    inside a dict, a read-only mapping proxy, a list or a tuple, so a filter
+    written with a member matches metadata stored as the member or as its
+    value (the form a persisted store holds), and the reverse. Every other
+    value, a dataclass included, compares with its own equality. A metadata
+    value or filter whose own methods fail while they are compared is
+    refused with ConfigurationError; a callable predicate's own failure
+    propagates unchanged.
     """
 
     if not filters:
@@ -38,12 +41,8 @@ def metadata_matches(
         if callable(expected):
             if not expected(actual):
                 return False
-        elif isinstance(expected, (set, frozenset, list, tuple)):
-            if not _is_member(actual, expected):
-                return False
-        else:
-            if _plain(actual) != _plain(expected):
-                return False
+        elif not _compare(actual, expected):
+            return False
     return True
 
 
@@ -53,30 +52,53 @@ _CONVERTED = (Enum, dict, MappingProxyType, list, tuple)
 _SCALARS = frozenset({str, int, float, bool, type(None)})
 
 
+def _converts(value: Any) -> bool:
+    return type(value) not in _SCALARS and exact_isinstance(value, _CONVERTED)
+
+
 def _plain(value: Any) -> Any:
-    if type(value) in _SCALARS or not exact_isinstance(value, _CONVERTED):
+    if not _converts(value):
         return value
     return plain_data(value, copy_leaves=False, expand_dataclasses=False)
 
 
-def _is_member(actual: Any, expected: Any) -> bool:
-    """Whether actual is in the membership filter expected, an enum member seen as its value.
+def _compare(actual: Any, expected: Any) -> bool:
+    """Whether actual satisfies the equality or membership filter expected.
 
-    The plain membership test runs first, as it always has; only a miss
-    reads the filter's items, and a filter whose own methods fail while it
-    is read is refused with ConfigurationError rather than raising raw.
+    Every comparison and every read of the filter runs on the typed channel:
+    a failure raised by the value's or the filter's own methods is refused
+    with ConfigurationError rather than raising raw.
     """
     try:
-        if actual in expected:
-            return True
-        candidates = [_plain(item) for item in expected]
+        if isinstance(expected, (set, frozenset, list, tuple)):
+            return _is_member(actual, expected)
+        return not _plain(actual) != _plain(expected)
     except ConfigurationError:
         raise
     except Exception as exc:
         raise ConfigurationError(
-            f"A membership filter could not be read: {exception_text(exc)}"
+            f"A metadata filter could not be compared: {exception_text(exc)}"
         ) from exc
-    return _plain(actual) in candidates
+
+
+def _is_member(actual: Any, expected: Any) -> bool:
+    """Whether actual is in expected, an enum member seen as its value.
+
+    The plain membership test runs first; a miss compares the converted
+    value again only against the items the conversion can change, or every
+    item when actual itself converts.
+    """
+    if actual in expected:
+        return True
+    if _converts(actual):
+        items = list(expected)
+    elif set(map(type, expected)) <= _SCALARS:
+        return False
+    else:
+        items = [item for item in expected if _converts(item)]
+    if not items:
+        return False
+    return _plain(actual) in [_plain(item) for item in items]
 
 
 __all__ = ["MetadataFilter", "metadata_matches"]
