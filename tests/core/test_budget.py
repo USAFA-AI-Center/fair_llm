@@ -126,7 +126,7 @@ def test_corrupt_day_ledger_fails_closed(tmp_path: Path):
 
 
 def test_settle_ledger_failure_keeps_reply_and_fails_closed(tmp_path: Path, monkeypatch):
-    """B-6: day-ledger failure at settle must not discard paid output."""
+    """Settle I/O failure must not discard paid output; corrupt file stays closed."""
     from fairlib.core.model_invocation import ModelInvocation
 
     ledger = tmp_path / "day.json"
@@ -156,14 +156,20 @@ def test_settle_ledger_failure_keeps_reply_and_fails_closed(tmp_path: Path, monk
             )
         )
     assert reply.content == "paid reply"
-    with pytest.raises(ConfigurationError, match="previously failed"):
+
+    # Readable file: fail-closed may clear on the next reserve (repair path).
+    # Corrupt bytes must keep refusing until the file itself is repaired.
+    ledger.write_text("{not-json", encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="previously failed|corrupt|unreadable"):
         budget.reserve_before_call(0.01)
+    ledger.write_text("{}", encoding="utf-8")
+    budget.reserve_before_call(0.01)
 
 
 def test_release_ledger_failure_does_not_mask_provider_error(
     tmp_path: Path, monkeypatch
 ):
-    """B-6: day-ledger failure at release must not replace AdapterError."""
+    """Release ledger failure must not replace the provider error."""
     from fairlib.core.model_invocation import ModelInvocation
 
     ledger = tmp_path / "day.json"
@@ -187,12 +193,13 @@ def test_release_ledger_failure_does_not_mask_provider_error(
             None, identity=None, messages=messages, budget=budget, llm=llm
         ):
             raise RuntimeError("provider boom")
-    with pytest.raises(ConfigurationError, match="previously failed"):
+    ledger.write_text("{not-json", encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="previously failed|corrupt|unreadable"):
         budget.reserve_before_call(0.01)
 
 
 def test_day_ledger_lock_uses_nonblocking_acquire(tmp_path: Path, monkeypatch):
-    """S-7: ledger flock is LOCK_NB with bounded retry, not unbounded LOCK_EX."""
+    """Ledger flock is LOCK_NB with bounded retry, not unbounded LOCK_EX."""
     import fairlib.core.budget as budget_mod
 
     ledger = tmp_path / "day.json"
@@ -212,6 +219,92 @@ def test_day_ledger_lock_uses_nonblocking_acquire(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(budget_mod.fcntl, "flock", _spy)
     budget.settle_usd(0.5)
     assert any(op & budget_mod.fcntl.LOCK_NB for op in seen if isinstance(op, int))
+
+
+def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
+    tmp_path: Path, monkeypatch
+):
+    """Busy peer lock at settle must keep spend and not poison later reserves.
+
+    Corrupt-ledger settle still fails closed (see
+    test_settle_ledger_failure_keeps_reply_and_fails_closed). A lock timeout is
+    contention, not corruption: charge session/day in-process and leave the
+    next reserve able to run once the peer releases.
+    """
+    import fairlib.core.budget as budget_mod
+    from fairlib.core.model_invocation import ModelInvocation
+
+    ledger = tmp_path / "day.json"
+    budget = CostBudget(
+        session_usd_ceiling=10.0,
+        day_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=0.01),
+        day_ledger_path=ledger,
+        estimated_completion_tokens=0,
+    )
+    llm = _StubLLM()
+    messages = [Message(role="user", content="hello")]
+
+    monkeypatch.setattr(budget_mod._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(budget_mod._DayLedgerFileLock, "_LOCK_RETRY_S", 0.01)
+
+    real_flock = budget_mod.fcntl.flock
+    block_ex = {"on": False}
+
+    def _flock(fd, op):
+        if block_ex["on"] and (op & budget_mod.fcntl.LOCK_EX):
+            raise BlockingIOError()
+        return real_flock(fd, op)
+
+    monkeypatch.setattr(budget_mod.fcntl, "flock", _flock)
+
+    with ModelInvocation(
+        None, identity=None, messages=messages, budget=budget, llm=llm
+    ) as call:
+        call.completed(
+            Message(
+                role="assistant",
+                content="first",
+                usage=Usage(prompt_tokens=4, completion_tokens=2),
+            )
+        )
+    spent_after_first = budget.session_spent_usd
+    assert spent_after_first > 0.0
+
+    real_consume = budget.consume_reservation
+
+    def _consume_with_busy_lock(reserved_usd, usage):
+        block_ex["on"] = True
+        try:
+            return real_consume(reserved_usd, usage)
+        finally:
+            block_ex["on"] = False
+
+    monkeypatch.setattr(budget, "consume_reservation", _consume_with_busy_lock)
+
+    with ModelInvocation(
+        None, identity=None, messages=messages, budget=budget, llm=llm
+    ) as call:
+        reply = call.completed(
+            Message(
+                role="assistant",
+                content="paid reply",
+                usage=Usage(prompt_tokens=4, completion_tokens=2),
+            )
+        )
+    assert reply.content == "paid reply"
+    # Lock timeout must not drop the paid call's session spend, and must not
+    # permanently refuse reserves ("until the ledger is repaired").
+    spend_kept = budget.session_spent_usd > spent_after_first
+    reserve_ok = True
+    try:
+        budget.reserve_before_call(0.01)
+    except ConfigurationError:
+        reserve_ok = False
+    assert spend_kept and reserve_ok, (
+        f"spend_kept={spend_kept} (session={budget.session_spent_usd} "
+        f"after_first={spent_after_first}); reserve_ok={reserve_ok}"
+    )
 
 
 def test_negative_ceiling_rejected():

@@ -841,6 +841,10 @@ class ConfigurationError(FairlibError):
     """
 
 
+class DayLedgerBusyError(ConfigurationError):
+    """Day-ledger flock timed out; in-process spend may still apply."""
+
+
 class CapabilityAttenuationError(ConfigurationError):
     """Raised when a child capability bag would widen the parent's grants."""
 

@@ -363,7 +363,7 @@ class AgentFactory:
             raise ConfigurationError(
                 "manager.agent.max_steps must match max_delegation_steps when present."
             )
-        worker_budget = CostBudget.from_settings()
+        worker_budget = self._resolve_cost_budget(None)
         worker_security = self._build_security_manager()
         worker_tools = self._build_worker_tools(
             doc.manager.workers,
@@ -524,7 +524,7 @@ class AgentFactory:
             "max_steps",
         )
         if budget is None:
-            budget = CostBudget.from_settings()
+            budget = self._resolve_cost_budget(None)
         if security is None:
             security = self._build_security_manager()
         tool_registry = self._build_tool_registry(agent_spec.tools)
@@ -555,6 +555,21 @@ class AgentFactory:
         self._sync_role_description_from_content(agent, doc.prompts.content)
         return agent
 
+    def _resolve_cost_budget(
+        self, budget: Optional[CostBudget]
+    ) -> Optional[CostBudget]:
+        """Reuse a model-bound budget; skip binding when settings gate nothing."""
+        if budget is not None:
+            return budget
+        llm = self._require_llm()
+        bound = getattr(llm, "_cost_budget", None)
+        if bound is not None:
+            return bound
+        candidate = CostBudget.from_settings()
+        if candidate.is_unbounded():
+            return None
+        return candidate
+
     def _build_security_manager(self) -> BasicSecurityManager:
         """Attach a BasicSecurityManager from AppSettings (egress + EXTERNAL)."""
         from fairlib.core.config import settings
@@ -569,7 +584,7 @@ class AgentFactory:
         security: Optional[BasicSecurityManager] = None,
     ) -> list[WorkerAgentTool]:
         """Build WorkerAgentTool wrappers for every nested worker document."""
-        shared_budget = budget if budget is not None else CostBudget.from_settings()
+        shared_budget = self._resolve_cost_budget(budget)
         shared_security = (
             security if security is not None else self._build_security_manager()
         )

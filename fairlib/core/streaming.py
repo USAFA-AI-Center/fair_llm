@@ -9,7 +9,7 @@ import asyncio
 import itertools
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional
 
-from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.errors import AdapterError, DayLedgerBusyError, DegradedResponse
 from fairlib.core.events import (
     FairlibEvent,
     ModelStreamChunkEvent,
@@ -54,6 +54,12 @@ def _stream_budget_release(budget: object, amount: float) -> None:
         return
     try:
         release(amount)
+    except DayLedgerBusyError as exc:
+        logger.warning(
+            "CostBudget stream release deferred on busy day ledger: %s: %s",
+            exception_type_name(exc),
+            exception_text(exc),
+        )
     except Exception as exc:  # noqa: BLE001 - must not mask stream/provider error
         logger.warning(
             "CostBudget stream release failed; marking ledger unusable: %s: %s",
@@ -72,6 +78,12 @@ def _stream_budget_consume(budget: object, amount: float, usage: object) -> None
     if callable(consume):
         try:
             consume(amount, usage)
+        except DayLedgerBusyError as exc:
+            logger.warning(
+                "CostBudget stream settle deferred on busy day ledger: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
         except Exception as exc:  # noqa: BLE001 - must not discard paid stream
             logger.warning(
                 "CostBudget stream settle failed; marking ledger unusable: %s: %s",
@@ -87,6 +99,12 @@ def _stream_budget_consume(budget: object, amount: float, usage: object) -> None
     if callable(settle) and usage is not None:
         try:
             settle(usage)
+        except DayLedgerBusyError as exc:
+            logger.warning(
+                "CostBudget stream settle_usage deferred on busy day ledger: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
         except Exception as exc:  # noqa: BLE001 - must not discard paid stream
             logger.warning(
                 "CostBudget stream settle_usage failed; marking ledger unusable: %s: %s",

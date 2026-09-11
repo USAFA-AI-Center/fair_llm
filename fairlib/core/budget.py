@@ -21,7 +21,11 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Deque, Optional, Sequence, Tuple
 
-from fairlib.core.errors import BudgetExceededError, ConfigurationError
+from fairlib.core.errors import (
+    BudgetExceededError,
+    ConfigurationError,
+    DayLedgerBusyError,
+)
 from fairlib.core.events import BudgetExceededEvent, ModelInvocationEvent
 from fairlib.core.limits import (
     exact_isinstance,
@@ -44,6 +48,7 @@ __all__ = [
     "BudgetScope",
     "CostBudget",
     "CostRates",
+    "DayLedgerBusyError",
     "estimate_messages_tokens",
 ]
 
@@ -147,11 +152,17 @@ class CostBudget:
         self._day_crossed = False
         # Settle/release ledger I/O failure: keep paid replies, refuse next reserve.
         self._ledger_unusable = False
+        # Lock-timeout deltas kept in-process until the next successful flock.
+        self._pending_day_deltas: dict[str, float] = {}
         self._events = events
         self._attached = False
         self._subscription: Optional["SubscriptionHandle"] = None
         if events is not None:
             self.attach(events)
+
+    def is_unbounded(self) -> bool:
+        """True when neither session nor day ceiling gates spend (0 = unlimited)."""
+        return self._session_ceiling <= 0.0 and self._day_ceiling <= 0.0
 
     @classmethod
     def from_settings(
@@ -204,6 +215,16 @@ class CostBudget:
         """Subscribe once so completed invocations settle actual usage."""
         if self._attached and self._events is events:
             return
+        if (
+            self._attached
+            and self._events is not None
+            and self._events is not events
+        ):
+            raise ConfigurationError(
+                "CostBudget is already attached to a different event bus; "
+                "build it with the agent's bus, or omit events and let "
+                "SimpleAgent attach its own."
+            )
         if self._subscription is not None and self._events is not None:
             unsubscribe = getattr(self._events, "unsubscribe", None)
             if callable(unsubscribe):
@@ -241,11 +262,28 @@ class CostBudget:
             self._ledger_unusable = True
 
     def _raise_if_ledger_unusable_locked(self) -> None:
-        if self._ledger_unusable:
-            raise ConfigurationError(
-                "CostBudget day ledger previously failed during settle/release; "
-                "refusing further reserves until the ledger is repaired."
-            )
+        if not self._ledger_unusable:
+            return
+        if self._try_clear_ledger_unusable_locked():
+            return
+        raise ConfigurationError(
+            "CostBudget day ledger previously failed during settle/release; "
+            "refusing further reserves until the ledger is repaired."
+        )
+
+    def _try_clear_ledger_unusable_locked(self) -> bool:
+        """Re-read the ledger; clear fail-closed state when it parses again."""
+        if self._day_ledger_path is None:
+            return False
+        path = self._day_ledger_path
+        try:
+            with self._ledger_file_lock():
+                data = self._read_ledger_object_unlocked(path)
+                self._flush_pending_into_unlocked(data, path)
+            self._ledger_unusable = False
+            return True
+        except (ConfigurationError, OSError):
+            return False
 
     def gate_before_call(self, estimated_usd: float) -> None:
         """Check-only refuse when estimate would cross a ceiling; does not reserve."""
@@ -416,8 +454,8 @@ class CostBudget:
         Crossing a ceiling emits BudgetExceededEvent and sets the crossed
         flag, but does not raise: callers that already hold paid output must
         keep it. The next gate_before_call / reserve_before_call refuses.
-        Non-finite values raise so ``inf`` cannot permanently lock the budget
-        and ``NaN`` cannot settle as a silent $0.
+        Non-finite values raise so inf cannot permanently lock the budget
+        and NaN cannot settle as a silent $0.
         """
         amount = self._require_finite_usd(usd, what="settle_usd")
         if amount == 0.0:
@@ -520,7 +558,7 @@ class CostBudget:
         return removed
 
     def _reserved_for_day_locked(self, day_key: str) -> float:
-        """Open holds for ``day_key`` only (UTC day-roll must ignore prior days)."""
+        """Open holds for day_key only (UTC day-roll must ignore prior days)."""
         return sum(part for key, part in self._holds if key == day_key)
 
     @staticmethod
@@ -623,8 +661,14 @@ class CostBudget:
         if self._day_ledger_path is None:
             return self._day_spent
         path = self._day_ledger_path
-        with self._ledger_file_lock():
-            self._day_spent = self._read_day_spent_unlocked(path, self._day_key)
+        try:
+            with self._ledger_file_lock():
+                data = self._read_ledger_object_unlocked(path)
+                self._flush_pending_into_unlocked(data, path)
+                self._day_spent = self._require_day_usd(data, self._day_key, path)
+        except DayLedgerBusyError:
+            # Keep the in-process total; pending deltas flush on the next lock.
+            pass
         return self._day_spent
 
     def _persist_day_delta_locked(self, amount: float) -> float:
@@ -642,19 +686,46 @@ class CostBudget:
             return 0.0
         path = self._day_ledger_path
         path.parent.mkdir(parents=True, exist_ok=True)
-        with self._ledger_file_lock():
-            data = self._read_ledger_object_unlocked(path)
+        try:
+            with self._ledger_file_lock():
+                data = self._read_ledger_object_unlocked(path)
+                self._flush_pending_into_unlocked(data, path)
+                current = self._require_day_usd(data, day_key, path)
+                updated = current + amount
+                if updated < 0.0:
+                    updated = 0.0
+                data[day_key] = updated
+                tmp = path.with_suffix(path.suffix + ".tmp")
+                tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+                tmp.replace(path)
+                if day_key == self._day_key:
+                    self._day_spent = updated
+                return updated
+        except DayLedgerBusyError:
+            self._pending_day_deltas[day_key] = (
+                self._pending_day_deltas.get(day_key, 0.0) + amount
+            )
+            if day_key == self._day_key:
+                self._day_spent += amount
+                if self._day_spent < 0.0:
+                    self._day_spent = 0.0
+                return self._day_spent
+            return self._pending_day_deltas.get(day_key, 0.0)
+
+    def _flush_pending_into_unlocked(self, data: dict, path: Path) -> None:
+        """Merge lock-timeout deltas into data and clear the pending map."""
+        if not self._pending_day_deltas:
+            return
+        for day_key, delta in self._pending_day_deltas.items():
             current = self._require_day_usd(data, day_key, path)
-            updated = current + amount
+            updated = current + delta
             if updated < 0.0:
                 updated = 0.0
             data[day_key] = updated
-            tmp = path.with_suffix(path.suffix + ".tmp")
-            tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
-            tmp.replace(path)
-            if day_key == self._day_key:
-                self._day_spent = updated
-            return updated
+        self._pending_day_deltas.clear()
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+        tmp.replace(path)
 
     def _ledger_file_lock(self):
         """Exclusive lock around the day-ledger file for cross-process settle."""
@@ -707,7 +778,7 @@ class _DayLedgerFileLock:
     """POSIX flock on a sibling .lock file; fail closed if locking is unavailable.
 
     Uses LOCK_NB with a bounded retry so a stuck peer cannot freeze the
-    asyncio event loop for an unbounded wait (S-7).
+    asyncio event loop for an unbounded wait.
     """
 
     _LOCK_TIMEOUT_S = 0.5
@@ -735,7 +806,7 @@ class _DayLedgerFileLock:
                 if time.monotonic() >= deadline:
                     self._handle.close()
                     self._handle = None
-                    raise ConfigurationError(
+                    raise DayLedgerBusyError(
                         f"could not lock day ledger at {self._lock_path} "
                         f"within {self._LOCK_TIMEOUT_S:.2f}s"
                     )

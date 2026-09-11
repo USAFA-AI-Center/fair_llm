@@ -17,7 +17,7 @@ import json
 import time
 from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
 
-from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.errors import ConfigurationError, DayLedgerBusyError, FairlibError
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
 from fairlib.core.limits import (
     exact_isinstance,
@@ -200,7 +200,7 @@ class ModelInvocation:
         # see the hold. Failure releases without charging. Settle here (not in
         # a bus subscriber) so BudgetExceededError reaches the caller.
         # Ledger I/O failures at settle/release must not discard a paid reply
-        # or mask the original provider exception (B-6).
+        # or mask the original provider exception.
         reserved_for_event = 0.0
         failed = isinstance(exc, BaseException)
         if failed:
@@ -261,6 +261,13 @@ class ModelInvocation:
     def _safe_settle_budget(self, reserved_usd: float) -> None:
         try:
             self._settle_budget(reserved_usd)
+        except DayLedgerBusyError as exc:
+            # Spend was kept in-process; do not lock the budget shut.
+            logger.warning(
+                "CostBudget settle deferred on busy day ledger: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
         except Exception as exc:  # noqa: BLE001 - ledger I/O must not discard reply
             logger.warning(
                 "CostBudget settle failed after paid reply; marking ledger unusable: %s: %s",
@@ -295,6 +302,12 @@ class ModelInvocation:
     def _safe_release_budget(self) -> None:
         try:
             self._release_budget()
+        except DayLedgerBusyError as exc:
+            logger.warning(
+                "CostBudget release deferred on busy day ledger: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
         except Exception as exc:  # noqa: BLE001 - must not mask provider error
             logger.warning(
                 "CostBudget release failed; marking ledger unusable: %s: %s",

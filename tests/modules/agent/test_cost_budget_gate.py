@@ -1,4 +1,4 @@
-"""Regression locks for PR #193 auswein7 B-1 / S-3 budget wiring."""
+"""Regression locks for cost-budget gate and factory wiring."""
 
 from __future__ import annotations
 
@@ -89,7 +89,7 @@ def _build_agent(
 
 
 def test_cost_budget_does_not_invent_external_ceiling():
-    """S-3: attaching a spend CostBudget must not invent an EXTERNAL call ceiling."""
+    """Attaching a spend CostBudget must not invent an EXTERNAL call ceiling."""
     budget = CostBudget(
         session_usd_ceiling=1.0,
         rates=CostRates(usd_per_prompt_token=0.01),
@@ -102,7 +102,7 @@ def test_cost_budget_does_not_invent_external_ceiling():
 
 @pytest.mark.asyncio
 async def test_simple_agent_bound_ainvoke_refuses_before_transport():
-    """B-1: SimpleAgent.bind_cost_budget gates on exact transported messages."""
+    """SimpleAgent.bind_cost_budget gates on exact transported messages."""
     budget = CostBudget(
         session_usd_ceiling=0.05,
         rates=CostRates(usd_per_prompt_token=0.001),
@@ -131,7 +131,7 @@ async def test_simple_agent_bound_ainvoke_refuses_before_transport():
 
 @pytest.mark.asyncio
 async def test_simple_agent_arun_refuses_before_transport():
-    """B-1 / F20: SimpleAgent.arun surfaces BudgetExceededError before provider I/O."""
+    """SimpleAgent.arun surfaces BudgetExceededError before provider I/O."""
     budget = CostBudget(
         session_usd_ceiling=0.05,
         rates=CostRates(usd_per_prompt_token=1.0),
@@ -143,3 +143,58 @@ async def test_simple_agent_arun_refuses_before_transport():
     with pytest.raises(BudgetExceededError):
         await agent.arun("hi")
     assert llm.transport_entered is False
+
+
+@pytest.mark.asyncio
+async def test_simple_agent_keeps_or_refuses_caller_budget_bus():
+    """Caller-supplied CostBudget bus must see BudgetExceededEvent, or construction refuses.
+
+    SimpleAgent.attach must not silently move emissions onto a different bus
+    while the caller still listens on the bus they passed to CostBudget.
+    """
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.events import BudgetExceededEvent
+
+    caller_bus = AgentEventBus()
+    seen: list[BudgetExceededEvent] = []
+    caller_bus.subscribe(BudgetExceededEvent, seen.append)
+    budget = CostBudget(
+        session_usd_ceiling=0.05,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        estimated_completion_tokens=0,
+        events=caller_bus,
+    )
+    try:
+        agent, llm, _mgr = _build_agent(budget=budget)
+    except ConfigurationError:
+        return
+    with pytest.raises(BudgetExceededError):
+        await agent.arun("hi")
+    assert llm.transport_entered is False
+    assert len(seen) >= 1
+
+
+def test_factory_second_agent_reuses_or_skips_budget_on_shared_llm():
+    """Two AgentFactory builds on one AbstractChatModel must not crash on bind.
+
+    Default limits.budget is all-zero (unlimited). Building a second agent on
+    the same model must either bind no budget, or reuse the same CostBudget
+    instance — not construct a fresh one that bind_cost_budget refuses.
+    """
+    from fairlib.core.agent_config import parse_agent_document
+    from fairlib.modules.agent.factory import AgentFactory
+
+    llm = _GatingLLM()
+    factory = AgentFactory(llm)
+    doc = parse_agent_document(
+        {"prompts": {}, "agent": {"tools": [], "max_steps": 2}}
+    )
+    agent1 = factory.from_document(doc)
+    agent2 = factory.from_document(doc)
+    assert agent1.llm is agent2.llm is llm
+    bound1 = getattr(llm, "_cost_budget", None)
+    # Second build must leave a coherent bind (None or the same object).
+    assert getattr(llm, "_cost_budget", None) is bound1
+    if agent1.budget is not None and agent2.budget is not None:
+        assert agent1.budget is agent2.budget

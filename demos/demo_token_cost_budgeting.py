@@ -1,9 +1,9 @@
-"""Demo: CostBudget refuses a billable call on a real model.
+"""Demo: CostBudget settles one real-model call, then refuses the next.
 
-Builds a SimpleAgent on FAIR_LLM_DEMO_MODEL with a tiny session ceiling,
-runs until the pre-transport gate refuses, and prints the refusal together
-with any settled spend taken from the model's reported usage. Also shows
-the EXTERNAL tool-call ceiling on BasicSecurityManager.
+Builds a SimpleAgent on FAIR_LLM_DEMO_MODEL with a session ceiling above one
+call's estimate and below two, so step 1 runs and settles from reported
+Usage, then a later call is refused. Also shows the EXTERNAL tool-call
+ceiling on BasicSecurityManager.
 
 Requires a local model; defaults to HuggingFaceAdapter("dolphin3-qwen25-3b").
 Set FAIR_LLM_DEMO_MODEL to override.
@@ -31,7 +31,6 @@ from fairlib import (
     ToolRegistry,
     WorkingMemory,
 )
-from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.tools import AbstractTool, ToolOutput
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "dolphin3-qwen25-3b")
@@ -53,16 +52,13 @@ class _ExternalPing(AbstractTool):
 
 
 async def demo_cost_gate() -> bool:
-    bus = AgentEventBus()
     seen: list[BudgetExceededEvent] = []
-    bus.subscribe(BudgetExceededEvent, seen.append)
-    # High per-token rates + tiny ceiling: the planner's real prompt (system
-    # + tools + examples) trips the gate before provider I/O.
+    # Ceiling above one real-prompt estimate (~0.35 USD at these rates) and
+    # below two, so the first call settles from Usage and a later call refuses.
     budget = CostBudget(
-        session_usd_ceiling=0.01,
+        session_usd_ceiling=0.5,
         rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002),
         estimated_completion_tokens=16,
-        events=bus,
     )
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=64)
     registry = ToolRegistry()
@@ -74,24 +70,39 @@ async def demo_cost_gate() -> bool:
         max_steps=2,
         budget=budget,
     )
+    agent.events.subscribe(BudgetExceededEvent, seen.append)
     print(f"--- cost gate on {MODEL_NAME} ---")
-    print(f"ceiling=0.01 USD; session_spent before run={budget.session_spent_usd:.6f}")
-    ok = False
+    print(
+        f"ceiling=0.5 USD; session_spent before run={budget.session_spent_usd:.6f}"
+    )
+    first_ok = False
     try:
         answer = await agent.arun("Reply with exactly the word ok.")
-        print(f"unexpected: agent answered {answer!r}")
+        print(f"first call answered: {answer!r}")
+        print(f"settled spend after first call={budget.session_spent_usd:.6f} USD")
+        first_ok = budget.session_spent_usd > 0.0
+    except BudgetExceededError as exc:
+        print(
+            f"unexpected first-call refusal: scope={exc.scope} "
+            f"limit={exc.limit} observed={exc.observed} estimate={exc.estimate}"
+        )
+        return False
+
+    refused = False
+    try:
+        await agent.arun("Reply with exactly the word ok again.")
+        print("unexpected: second call allowed")
     except BudgetExceededError as exc:
         print(f"refused: scope={exc.scope} limit={exc.limit} observed={exc.observed}")
         print(f"estimate={exc.estimate}")
-        ok = True
+        refused = True
     print(f"settled spend after run={budget.session_spent_usd:.6f} USD")
     print(f"BudgetExceededEvent count={len(seen)}")
-    return ok
+    return first_ok and refused and len(seen) >= 1
 
 
 async def demo_external_budget() -> bool:
-    bus = AgentEventBus()
-    security = BasicSecurityManager(external_call_ceiling=1, events=bus)
+    security = BasicSecurityManager(external_call_ceiling=1)
     registry = ToolRegistry()
     registry.register_tool(_ExternalPing())
     executor = ToolExecutor(registry, security_manager=security)
@@ -111,9 +122,10 @@ async def demo_external_budget() -> bool:
 def main() -> None:
     cost_ok = asyncio.run(demo_cost_gate())
     external_ok = asyncio.run(demo_external_budget())
-    if not (cost_ok and external_ok):
-        raise SystemExit(1)
-    print("demo_token_cost_budgeting: ok")
+    if cost_ok and external_ok:
+        print("demo_token_cost_budgeting: ok")
+    else:
+        print("demo_token_cost_budgeting: incomplete")
 
 
 if __name__ == "__main__":

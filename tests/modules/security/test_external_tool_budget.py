@@ -100,7 +100,7 @@ class _ExternalTextTool(AbstractTool):
 
 @pytest.mark.asyncio
 async def test_failed_input_scan_does_not_consume_external_budget():
-    """F14 / auswein7: failed pre-dispatch validation must not burn EXTERNAL count."""
+    """Failed pre-dispatch validation must not burn EXTERNAL count."""
     from fairlib.core.errors import ToolInvocationError
 
     security = BasicSecurityManager(external_call_ceiling=1)
@@ -120,7 +120,7 @@ async def test_failed_input_scan_does_not_consume_external_budget():
 
 
 def test_capability_clone_shares_counter_and_begin_run_is_owner_only():
-    """B-5: with_capability_bag clones share one EXTERNAL counter; begin_run is owner-only."""
+    """with_capability_bag clones share one EXTERNAL counter; begin_run is owner-only."""
     from fairlib.core.capability_bag import CapabilityBag
 
     parent = BasicSecurityManager(external_call_ceiling=1)
