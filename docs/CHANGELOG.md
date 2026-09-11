@@ -16,11 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `max_context_window` (an int, or `None` when the adapter cannot know
   it) and `generation_options` (a frozenset of the provider-neutral
   option names the adapter carries). Every shipped adapter declares the
-  whole set; a partial or ill-typed declaration is refused with a
-  `ConfigurationError` at construction and an unknown field by the
-  dataclass itself, so a consumer branches on the record without knowing
-  which provider it holds. The base-class image refusal, generation-option
-  check and context-window warning read the record, and the chat-model
+  whole set; a partial or ill-typed declaration (each field must be
+  exactly its declared type, a subclass included) is refused with a
+  `ConfigurationError` at construction, rendered without running the
+  value's own methods, and an unknown field is refused by the dataclass
+  itself, so a consumer branches on the record without knowing which
+  provider it holds. The base-class image refusal, generation-option
+  check and context-window warning read the record (the warning treats a
+  window that is not positive as unknown), and the chat-model
   conformance suite requires it (`capabilities` fails a model that returns
   anything else). Migration: `caps["vision"]` and `caps.get("vision")`
   become `caps.vision`; `supports_streaming` and `streaming` are

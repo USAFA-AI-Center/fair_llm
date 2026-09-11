@@ -97,3 +97,79 @@ def test_the_record_is_exported_from_the_package():
     import fairlib
 
     assert fairlib.ModelCapabilities is ModelCapabilities
+
+
+class _RaisingRepr:
+    def __repr__(self):
+        raise RuntimeError("repr must not run")
+
+
+class _HugeRepr:
+    def __repr__(self):
+        return "x" * 100_000
+
+
+class _HostileFrozenset(frozenset):
+    def __iter__(self):
+        raise RuntimeError("iteration must not run")
+
+
+class _HostileInt(int):
+    def __le__(self, other):
+        raise RuntimeError("comparison must not run")
+
+
+def test_a_subclass_of_a_field_type_is_refused_without_running_its_methods():
+    with pytest.raises(ConfigurationError, match="must be a positive int"):
+        _record(max_context_window=_HostileInt(5))
+    with pytest.raises(ConfigurationError, match="must be a frozenset"):
+        _record(generation_options=_HostileFrozenset({"max_tokens"}))
+
+
+def test_a_refusal_never_renders_a_value_with_its_own_repr():
+    with pytest.raises(ConfigurationError, match="got _RaisingRepr"):
+        _record(max_context_window=_RaisingRepr())
+    with pytest.raises(ConfigurationError, match="<_RaisingRepr>"):
+        _record(generation_options=frozenset({"max_tokens", _RaisingRepr()}))
+
+
+def test_a_refusal_message_is_bounded():
+    with pytest.raises(ConfigurationError) as info:
+        _record(max_context_window=_HugeRepr())
+    assert len(str(info.value)) < 200
+    with pytest.raises(ConfigurationError) as info:
+        _record(generation_options=frozenset({"max_tokens", "y" * 5000}))
+    assert len(str(info.value)) < 400
+    assert "..." in str(info.value)
+
+
+def test_the_context_window_warning_skips_a_record_whose_window_is_not_positive():
+    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.message import Message
+
+    forged = object.__new__(ModelCapabilities)
+    for name, value in dict(
+        streaming=True,
+        tool_calling=False,
+        vision=False,
+        max_context_window=0,
+        generation_options=frozenset(),
+    ).items():
+        object.__setattr__(forged, name, value)
+
+    class _Model:
+        def get_model_capabilities(self):
+            return forged
+
+        def estimate_token_count(self, text):
+            return 10
+
+    AbstractChatModel._check_context_window_usage(
+        _Model(), [Message(role="user", content="hi")]
+    )
+
+
+def test_a_window_wider_than_64_bits_is_refused():
+    with pytest.raises(ConfigurationError, match="at most 64 bits"):
+        _record(max_context_window=2**64)
+    assert _record(max_context_window=2**64 - 1).max_context_window == 2**64 - 1

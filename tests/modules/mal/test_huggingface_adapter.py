@@ -1564,3 +1564,9 @@ class TestImagesWithoutVision:
         message = Message(role="user", content="look", images=(b"\xff\xd8\xff",))
         with pytest.raises(ConfigurationError, match="does not declare the vision"):
             list(adapter.stream([message]))
+
+    def test_astream_refuses_images_typed_not_degraded(self):
+        adapter, _ = _make_adapter(stream=True)
+        message = Message(role="user", content="look", images=(b"\xff\xd8\xff",))
+        with pytest.raises(ConfigurationError, match="does not declare the vision"):
+            asyncio.run(_collect_astream(adapter, [message]))

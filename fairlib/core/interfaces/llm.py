@@ -26,7 +26,7 @@ from fairlib.core.generation_options import (
     GENERATION_OPTION_NAMES,
     canonical_option_names,
 )
-from fairlib.core.limits import exact_isinstance, exact_str, type_name
+from fairlib.core.limits import bounded, exact_str, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.model_invocation import (
     ModelIdentity,
@@ -54,6 +54,7 @@ class ModelDescription:
 
 
 _CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision")
+_OPTION_LABEL_CAP = 80
 
 
 @dataclass(frozen=True)
@@ -73,7 +74,9 @@ class ModelCapabilities:
     A value of the wrong type, a window that is not a positive int, or an
     option name outside the neutral vocabulary is refused with
     ConfigurationError at construction; an unknown field is refused by the
-    dataclass itself.
+    dataclass itself. Each field must be exactly its declared type (a
+    subclass is refused), so the record never runs a value's own methods
+    while it is checked or rendered.
     """
 
     streaming: bool
@@ -85,30 +88,33 @@ class ModelCapabilities:
     def __post_init__(self) -> None:
         for name in _CAPABILITY_FLAGS:
             value = getattr(self, name)
-            if not exact_isinstance(value, bool):
+            if type(value) is not bool:
                 raise ConfigurationError(
                     f"ModelCapabilities.{name} must be a bool, got {type_name(value)}"
                 )
         window = self.max_context_window
-        if window is not None and (
-            exact_isinstance(window, bool)
-            or not exact_isinstance(window, int)
-            or window <= 0
-        ):
+        if window is not None and type(window) is not int:
             raise ConfigurationError(
                 "ModelCapabilities.max_context_window must be a positive int or "
-                f"None, got {window!r}"
+                f"None, got {type_name(window)}"
+            )
+        # The magnitude is read through int's own bit_length, as optional_int
+        # does, so a window a later render could not format is refused here.
+        if window is not None and (window <= 0 or int.bit_length(window) > 64):
+            raise ConfigurationError(
+                "ModelCapabilities.max_context_window must be a positive int of "
+                f"at most 64 bits or None, got {bounded(str(window), 32)}"
             )
         options = self.generation_options
-        if not exact_isinstance(options, frozenset):
+        if type(options) is not frozenset:
             raise ConfigurationError(
                 "ModelCapabilities.generation_options must be a frozenset of "
                 f"str, got {type_name(options)}"
             )
         unknown = sorted(
-            repr(name)
+            _option_label(name)
             for name in options
-            if not exact_isinstance(name, str) or name not in GENERATION_OPTION_NAMES
+            if type(name) is not str or name not in GENERATION_OPTION_NAMES
         )
         if unknown:
             raise ConfigurationError(
@@ -116,6 +122,13 @@ class ModelCapabilities:
                 f"vocabulary ({', '.join(sorted(GENERATION_OPTION_NAMES))}): "
                 f"{', '.join(unknown)}"
             )
+
+
+def _option_label(name: object) -> str:
+    """Render an offending generation-option entry without running its methods."""
+    if type(name) is str:
+        return repr(bounded(name, _OPTION_LABEL_CAP))
+    return f"<{type_name(name)}>"
 
 
 class AbstractLanguageModel(abc.ABC):
@@ -371,7 +384,9 @@ class AbstractChatModel(abc.ABC):
                 above which a warning is emitted. Defaults to 0.5.
         """
         max_context = self.get_model_capabilities().max_context_window
-        if max_context is None:
+        # A record built by the constructor never carries a non-positive
+        # window; one that does is read as an unknown window, never divided by.
+        if max_context is None or max_context <= 0:
             return
 
         total_tokens = sum(
