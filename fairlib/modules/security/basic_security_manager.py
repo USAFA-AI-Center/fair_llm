@@ -20,10 +20,35 @@ from fairlib.core.errors import (
 from fairlib.core.events import BudgetExceededEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
+
+# Denied even when allowed_egress is None (permit-unlisted). Operators that need
+# these targets must put them on an explicit allowlist.
+_DEFAULT_BLOCKED_EGRESS_HOSTS = frozenset(
+    {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        "0.0.0.0",
+        "169.254.169.254",
+        "metadata.google.internal",
+        "metadata.goog",
+    }
+)
+
+
+def _is_blocked_default_egress_host(host: str) -> bool:
+    """True for loopback / link-local / cloud-metadata hosts."""
+    normalized = host.strip().lower().rstrip(".")
+    if normalized in _DEFAULT_BLOCKED_EGRESS_HOSTS:
+        return True
+    if normalized.startswith("127."):
+        return True
+    if normalized.startswith("169.254."):
+        return True
+    return False
 
 
 def _normalize_allowed_egress(
@@ -85,7 +110,7 @@ class BasicSecurityManager(AbstractSecurityManager):
     """
     Validates text input against regular-expression patterns to catch simple
     prompt-injection attempts, and enforces an optional network-egress
-    allowlist. Its code-execution path is a non-secure placeholder.
+    allowlist. Its code-execution path fails closed (no host exec).
     """
 
     def __init__(
@@ -102,7 +127,8 @@ class BasicSecurityManager(AbstractSecurityManager):
             patterns: Compiled patterns to screen for. None uses the default
                 list.
             allowed_egress: Allowlist of (host, port) tuples tools may reach.
-                None permits all egress.
+                None permits non-blocked hosts (loopback/link-local/metadata
+                stay denied). An empty list denies all egress.
             capability_bag: Optional default-deny grant bag. None means
                 capability checks are not enforced (back-compat). An empty
                 bag denies every tool, path, host, and model.
@@ -327,6 +353,18 @@ class BasicSecurityManager(AbstractSecurityManager):
         """
         self.check_host_capability(host, port)
         if self._allowed_egress is None:
+            if _is_blocked_default_egress_host(host):
+                logger.warning(
+                    "Network egress denied: %s:%d is blocked by default "
+                    "(loopback/link-local/metadata).",
+                    host,
+                    port,
+                )
+                raise EgressPolicyDeniedError(
+                    f"Network egress to {host}:{port} is not allowed.",
+                    host=host,
+                    port=port,
+                )
             return
         normalized = (host.lower(), port)
         if normalized not in self._allowed_egress:
@@ -346,27 +384,17 @@ class BasicSecurityManager(AbstractSecurityManager):
         return self._allowed_egress is not None
 
     def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        """
-        Execute code with Python's built-in exec.
+        """Refuse host exec: this manager has no isolated code sandbox.
 
-        Not a sandbox: this runs arbitrary code and exists only to satisfy
-        the interface for demonstrations. A production implementation uses
-        real isolation such as a container or gVisor.
+        A production subclass runs code in a container, gVisor, or equivalent.
+        In-process ``exec`` is never offered here.
         """
-        logger.warning("Executing code in a non-secure environment.")
-        if language.lower() == "python":
-            try:
-                local_scope = {}
-                exec(code, globals(), local_scope)
-                return local_scope.get(
-                    "result", 'Execution finished without a "result" variable.'
-                )
-            except Exception as e:
-                # The code is the model's; so is the exception it raised.
-                return f"Error during execution: {exception_text(e)}"
-        else:
-            return f"Unsupported language: {language}"
+        raise ConfigurationError(
+            "BasicSecurityManager has no isolated code sandbox; "
+            "sandbox_code_execution refuses to exec on the host. "
+            "Supply a manager that runs code under real isolation."
+        )
 
     async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        """Async form of sandbox_code_execution; the same warning applies."""
+        """Async form of sandbox_code_execution; the same fail-closed rule applies."""
         return self.sandbox_code_execution(code, language)

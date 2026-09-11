@@ -79,10 +79,10 @@ def _propagate_security_manager(
         else:
             existing = executor.security_manager
             if existing is not None and existing is not security_manager:
-                logger.warning(
-                    "Skipping security_manager propagation for worker tool '%s': "
-                    "executor already has a security manager.",
-                    tool.name,
+                raise ConfigurationError(
+                    f"Refusing security_manager propagation for worker tool "
+                    f"'{tool.name}': executor already has a different security "
+                    f"manager (fail-closed)."
                 )
             else:
                 # Clone egress/patterns but install an empty bag until

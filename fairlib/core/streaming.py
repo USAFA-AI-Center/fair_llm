@@ -50,6 +50,19 @@ def _stream_budget_release(budget: object, amount: float) -> None:
         release(amount)
 
 
+def _stream_budget_consume(budget: object, amount: float, usage: object) -> None:
+    if amount <= 0.0 and usage is None:
+        return
+    consume = getattr(budget, "consume_reservation", None)
+    if callable(consume):
+        consume(amount, usage)
+        return
+    _stream_budget_release(budget, amount)
+    settle = getattr(budget, "settle_usage", None)
+    if callable(settle) and usage is not None:
+        settle(usage)
+
+
 async def consume_model_stream(
     llm: AbstractChatModel,
     messages: List[Message],
@@ -316,11 +329,12 @@ async def _consume_model_stream_body(
             usage=usage,
         )
     )
-    # Release then settle so spent+reserved never double-count.
+    # Consume the stream reserve atomically (usage None => estimate floor).
     if budget is not None and hold[0] > 0.0:
-        _stream_budget_release(budget, hold[0])
+        reserved = hold[0]
         hold[0] = 0.0
-    if budget is not None and usage is not None:
+        _stream_budget_consume(budget, reserved, usage)
+    elif budget is not None and usage is not None:
         settle = getattr(budget, "settle_usage", None)
         if callable(settle):
             settle(usage)

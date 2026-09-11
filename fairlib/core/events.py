@@ -555,6 +555,8 @@ class ModelInvocationEvent(FairlibEvent):
     message_count: int
     usage: Optional[Usage] = None
     error_type: Optional[str] = None
+    reserved_usd: float = 0.0
+    """USD reserved for this call until CostBudget.consume_reservation settles it."""
 
 
 @dataclass(frozen=True)

@@ -218,8 +218,8 @@ limits:
     max_read_bytes: 0            # file read tool result
     max_write_bytes: 0           # file write tool input
   shell:
-    default_timeout_seconds: 0   # applied when a call passes no timeout; 0 = none
-    max_timeout_seconds: 0       # largest timeout a call may request
+    default_timeout_seconds: 30  # applied when a call passes no timeout; must be > 0
+    max_timeout_seconds: 300     # largest timeout a call may request; 0 = no ceiling
   graphing:
     render_wait_seconds: 0       # wait for the plot serialization point; 0 = as long as it takes
   events:

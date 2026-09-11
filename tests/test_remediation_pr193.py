@@ -194,7 +194,7 @@ async def test_budget_exceeded_in_batch_does_not_cancel_siblings():
         description = "r"
         input_schema = _Empty
         output_schema = TextResult
-        side_effect = SideEffect.EXTERNAL_READ
+        side_effect = SideEffect.READ_ONLY
 
         async def acall(self, tool_input: _Empty) -> TextResult:
             return TextResult(result="read-ok")
@@ -287,13 +287,15 @@ def test_model_invocation_releases_reservation_after_settle():
 
 
 def test_settle_while_reserved_does_not_false_refuse():
-    """B2: release-before-settle; next fitting reserve must succeed."""
+    """B2: after consume, next fitting reserve must succeed."""
     budget = CostBudget(
         session_usd_ceiling=1.0,
         rates=CostRates(usd_per_prompt_token=1.0),
     )
     budget.reserve_before_call(0.6)
-    budget.release_reservation(0.6)
+    budget.consume_reservation(0.6, Usage(prompt_tokens=0, completion_tokens=0))
+    assert budget.reserved_usd == 0.0
+    assert budget.session_spent_usd == 0.0
     budget.settle_usd(0.5)
     budget.reserve_before_call(0.4)
     assert budget.reserved_usd == pytest.approx(0.4)
@@ -421,6 +423,7 @@ def test_reattach_does_not_double_settle():
         request_digest="x",
         message_count=1,
         usage=usage,
+        reserved_usd=1.0,
     )
     bus_a.emit(event)
     bus_b.emit(event)
@@ -503,3 +506,331 @@ async def test_consume_model_stream_settles_usage():
     assert result.text == "hello"
     assert budget.reserved_usd == 0.0
     assert budget.session_spent_usd == pytest.approx(0.2)
+
+
+def test_missing_usage_charges_estimate_floor():
+    """AF-03: completed call without Usage never settles as silent $0."""
+    bus = AgentEventBus()
+    budget = CostBudget(
+        session_usd_ceiling=1.0,
+        rates=CostRates(usd_per_prompt_token=0.01),
+        events=bus,
+    )
+    llm = _StubLLM()
+    messages = [Message(role="user", content="hello")]
+    with ModelInvocation(
+        bus, identity=("stub", "test"), messages=messages, budget=budget, llm=llm
+    ) as call:
+        reserved = budget.reserved_usd
+        assert reserved > 0.0
+        call.completed(Message(role="assistant", content="ok"))
+    assert budget.reserved_usd == 0.0
+    assert budget.session_spent_usd == pytest.approx(reserved)
+
+
+def test_settle_overshoot_hard_stops():
+    """AF-04: settle past ceiling records spend and raises."""
+    budget = CostBudget(
+        session_usd_ceiling=1.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+    )
+    with pytest.raises(BudgetExceededError) as exc_info:
+        budget.settle_usd(5.0)
+    assert budget.session_spent_usd == pytest.approx(5.0)
+    assert exc_info.value.scope == "session"
+    with pytest.raises(BudgetExceededError):
+        budget.reserve_before_call(0.1)
+
+
+def test_concurrent_consume_cannot_overshoot_ceiling():
+    """AF-05: reserve held until consume; parallel honest estimates cannot overshoot."""
+    budget = CostBudget(
+        session_usd_ceiling=1.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+    )
+    ok: list[int] = []
+    lock = threading.Lock()
+
+    def worker() -> None:
+        try:
+            budget.reserve_before_call(0.6)
+            budget.consume_reservation(0.6, None)
+            with lock:
+                ok.append(1)
+        except BudgetExceededError:
+            pass
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(ok) == 1
+    assert budget.session_spent_usd == pytest.approx(0.6)
+
+
+def test_day_roll_release_undoes_reserve_day(tmp_path: Path):
+    """AF-06: release undoes the day that received the provisional."""
+    import fairlib.core.budget as budget_mod
+
+    days = ["2099-01-01"]
+    original = budget_mod._utc_day_key
+    budget_mod._utc_day_key = lambda: days[0]
+    try:
+        ledger = tmp_path / "day.json"
+        ledger.write_text(
+            json.dumps({"2099-01-01": 0.0, "2099-01-02": 5.0}), encoding="utf-8"
+        )
+        budget = CostBudget(
+            day_usd_ceiling=10.0,
+            rates=CostRates(usd_per_prompt_token=1.0),
+            day_ledger_path=ledger,
+        )
+        budget.reserve_before_call(0.6)
+        days[0] = "2099-01-02"
+        with budget._lock:
+            budget._roll_day_if_needed()
+        budget.release_reservation(0.6)
+        data = json.loads(ledger.read_text(encoding="utf-8"))
+        assert data["2099-01-01"] == pytest.approx(0.0)
+        assert data["2099-01-02"] == pytest.approx(5.0)
+    finally:
+        budget_mod._utc_day_key = original
+
+
+def test_nan_ceiling_rejected():
+    """AF-06: NaN ceilings raise ConfigurationError."""
+    with pytest.raises(ConfigurationError, match="finite"):
+        CostBudget(
+            session_usd_ceiling=float("nan"),
+            rates=CostRates(usd_per_prompt_token=1.0),
+        )
+
+
+def test_sandbox_and_code_execution_fail_closed():
+    """AF-01: host exec / host pytest paths refuse."""
+    from fairlib.modules.action.tools.code_execution_tool import sandbox_code_execution
+
+    with pytest.raises(ConfigurationError, match="no isolated code sandbox"):
+        BasicSecurityManager().sandbox_code_execution("result = 1")
+    with pytest.raises(ConfigurationError, match="isolation"):
+        sandbox_code_execution("print(1)", "def test_x():\n    assert True\n")
+
+
+def test_file_work_queue_complete_requires_claim_and_lease_reclaims(tmp_path: Path):
+    """AF-08: unclaimed complete fails; stale lease can be reclaimed."""
+    from fairlib.modules.orchestration.queue import FileWorkQueue
+
+    queue = FileWorkQueue(tmp_path, claim_lease_seconds=0.05)
+    queue.enqueue({"x": 1}, job_id="job1")
+    with pytest.raises(ConfigurationError, match="not claimed"):
+        queue.complete("job1", succeeded=True)
+    claimed = queue.claim(worker_id="w1")
+    assert claimed is not None
+    time.sleep(0.06)
+    reclaimed = queue.claim(worker_id="w2")
+    assert reclaimed is not None
+    assert reclaimed.worker_id == "w2"
+    finished = queue.complete("job1", succeeded=True)
+    assert finished.status.value == "succeeded"
+
+
+def test_supervisor_backoff_no_overflow():
+    """AF-08: large restart index must not OverflowError."""
+    from fairlib.core.interfaces.orchestration import RunLimits
+    from fairlib.modules.orchestration.supervisor import CrashRestartSupervisor
+
+    supervisor = CrashRestartSupervisor(
+        RunLimits(max_restarts=2000, base_backoff_seconds=1.0, max_backoff_seconds=30.0)
+    )
+    for _ in range(1100):
+        record = supervisor.record_crash(reason="x")
+        assert record.backoff_seconds <= 30.0
+    assert len(supervisor.lineage()) == 1100
+
+
+def test_simple_agent_budget_bind_and_from_settings():
+    """AF-15: SimpleAgent(budget=) and CostBudget.from_settings wire."""
+    from fairlib.core.interfaces.llm import ModelDescription
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.agent.simple_agent import SimpleAgent
+    from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+
+    class _LLM(AbstractChatModel):
+        def estimate_token_count(self, text: str) -> int:
+            return max(1, len(text) // 4)
+
+        def describe_config(self) -> ModelDescription:
+            return ModelDescription(
+                adapter="test",
+                model_name="stub",
+                provider="test",
+                adapter_kwargs={},
+            )
+
+        def get_model_capabilities(self) -> dict:
+            return {}
+
+        def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+            return Message(role="assistant", content="ok")
+
+        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+            return Message(
+                role="assistant",
+                content="ok",
+                usage=Usage(prompt_tokens=1, completion_tokens=1),
+            )
+
+        def stream(self, messages: List[Message], **kwargs: Any):
+            yield Message(role="assistant", content="ok")
+
+        async def astream(self, messages: List[Message], **kwargs: Any):
+            yield Message(role="assistant", content="ok")
+
+    budget = CostBudget.from_settings()
+    llm = _LLM()
+    registry = ToolRegistry()
+    agent = SimpleAgent(
+        llm=llm,
+        planner=SimpleReActPlanner(llm, registry),
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+        budget=budget,
+    )
+    assert agent.budget is budget
+    assert getattr(llm, "_cost_budget", None) is budget
+
+
+def test_bus_overshoot_surfaces_to_caller():
+    """AF-05: settle hard-stop raises to the ModelInvocation caller, not only logs."""
+    bus = AgentEventBus()
+    budget = CostBudget(
+        session_usd_ceiling=1.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        events=bus,
+    )
+    llm = _StubLLM()
+    messages = [Message(role="user", content="hi")]
+    # Reserve a small honest estimate, then settle huge actual usage.
+    with pytest.raises(BudgetExceededError):
+        with ModelInvocation(
+            bus, identity=("stub", "test"), messages=messages, budget=budget, llm=llm
+        ) as call:
+            call.completed(
+                Message(
+                    role="assistant",
+                    content="ok",
+                    usage=Usage(prompt_tokens=5, completion_tokens=0),
+                )
+            )
+    assert budget.session_spent_usd == pytest.approx(5.0)
+    assert budget.reserved_usd == 0.0
+
+
+def test_no_bus_settles_actual_usage():
+    """AF-06: without a bus, completed() still records Usage for settle."""
+    budget = CostBudget(
+        session_usd_ceiling=200.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        estimated_completion_tokens=0,
+    )
+    llm = _StubLLM()
+    messages = [Message(role="user", content="abcd")]  # estimate ~1 token => $1
+    with ModelInvocation(
+        None, identity=None, messages=messages, budget=budget, llm=llm
+    ) as call:
+        call.completed(
+            Message(
+                role="assistant",
+                content="ok",
+                usage=Usage(prompt_tokens=100, completion_tokens=0),
+            )
+        )
+    assert budget.reserved_usd == 0.0
+    assert budget.session_spent_usd == pytest.approx(100.0)
+
+
+def test_factory_shares_one_cost_budget_across_workers(tmp_path: Path):
+    """AF-03: multi-agent factory binds one shared CostBudget on the shared LLM."""
+    import json
+
+    from fairlib.core.interfaces.llm import ModelDescription
+    from fairlib.modules.agent.factory import AgentFactory
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    class _LLM(AbstractChatModel):
+        def estimate_token_count(self, text: str) -> int:
+            return max(1, len(text) // 4)
+
+        def describe_config(self) -> ModelDescription:
+            return ModelDescription(
+                adapter="test",
+                model_name="stub",
+                provider="test",
+                adapter_kwargs={},
+            )
+
+        def get_model_capabilities(self) -> dict:
+            return {}
+
+        def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+            return Message(role="assistant", content="ok")
+
+        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+            return Message(role="assistant", content="ok")
+
+        def stream(self, messages: List[Message], **kwargs: Any):
+            yield Message(role="assistant", content="ok")
+
+        async def astream(self, messages: List[Message], **kwargs: Any):
+            yield Message(role="assistant", content="ok")
+
+    cfg = tmp_path / "multi.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "manager": {"prompts": {}, "agent": {"tools": []}},
+                "workers": {
+                    "alpha": {
+                        "version": "1.0",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": {"tools": [], "stateless": True},
+                    },
+                    "beta": {
+                        "version": "1.0",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": {"tools": [], "stateless": True},
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    llm = _LLM()
+    manager = AgentFactory(llm).load_multi(str(cfg))
+    assert manager.budget is not None
+    assert getattr(llm, "_cost_budget", None) is manager.budget
+    workers = [
+        t
+        for t in manager.planner.tool_registry.get_all_tools().values()
+        if isinstance(t, WorkerAgentTool)
+    ]
+    assert len(workers) == 2
+    assert workers[0].worker.budget is manager.budget
+    assert workers[1].worker.budget is manager.budget
+
+
+def test_from_settings_security_manager_blocks_metadata():
+    """AF-02/AF-09: from_settings builders inherit default metadata deny."""
+    from fairlib.core.config import settings
+    from fairlib.core.errors import EgressPolicyDeniedError
+
+    mgr = BasicSecurityManager.from_settings(settings)
+    with pytest.raises(EgressPolicyDeniedError):
+        mgr.validate_network_egress("169.254.169.254", 80)
+    mgr.validate_network_egress("api.openai.com", 443)

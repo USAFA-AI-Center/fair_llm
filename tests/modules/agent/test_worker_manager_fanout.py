@@ -346,7 +346,7 @@ def test_helper_owned_kwargs_rejected_with_typed_error():
         build_worker_manager(llm, [_ro_tool("alpha")], tool_executor=object())
 
 
-def test_propagate_security_manager_skips_existing_manager() -> None:
+def test_propagate_security_manager_refuses_existing_manager() -> None:
     from fairlib.modules.agent.worker_manager import _propagate_security_manager
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
@@ -362,7 +362,8 @@ def test_propagate_security_manager_skips_existing_manager() -> None:
         stateless=True,
     )
     tool = WorkerAgentTool(leaf, name="leaf", description="leaf worker")
-    _propagate_security_manager([tool], permissive)
+    with pytest.raises(ConfigurationError, match="fail-closed"):
+        _propagate_security_manager([tool], permissive)
     assert leaf_executor.security_manager is restrictive
 
 

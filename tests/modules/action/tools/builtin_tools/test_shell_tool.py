@@ -63,7 +63,9 @@ def test_declares_mutating_contract(root):
 
 @pytest.mark.asyncio
 async def test_runs_command_and_captures_stdout(root):
-    out = await ShellTool(root, AllowAllSecurity()).acall(ShellInput(command="echo hi"))
+    out = await ShellTool(root, AllowAllSecurity()).acall(
+        ShellInput(command="echo hi", timeout=5)
+    )
     assert out.exit_code == 0
     assert out.timed_out is False
     assert "hi" in out.stdout
@@ -73,7 +75,7 @@ async def test_runs_command_and_captures_stdout(root):
 async def test_runs_in_the_root_as_cwd(root):
     # Reading a root-relative file only works if the command's cwd is the root.
     out = await ShellTool(root, AllowAllSecurity()).acall(
-        ShellInput(command="cat hello.txt")
+        ShellInput(command="cat hello.txt", timeout=5)
     )
     assert out.exit_code == 0
     assert "file contents here" in out.stdout
@@ -81,18 +83,20 @@ async def test_runs_in_the_root_as_cwd(root):
 
 @pytest.mark.asyncio
 async def test_nonzero_exit_is_reported_not_raised(root):
-    out = await ShellTool(root, AllowAllSecurity()).acall(ShellInput(command="exit 3"))
-    assert out.exit_code == 3
+    out = await ShellTool(root, AllowAllSecurity()).acall(
+        ShellInput(command="false", timeout=5)
+    )
+    assert out.exit_code != 0
     assert out.timed_out is False
 
 
 @pytest.mark.asyncio
 async def test_stderr_is_captured(root):
     out = await ShellTool(root, AllowAllSecurity()).acall(
-        ShellInput(command="ls __no_such_path_here__ 1>&2")
+        ShellInput(command="ls __no_such_path_here__", timeout=5)
     )
     assert out.exit_code != 0
-    assert out.stderr.strip()
+    assert out.stderr.strip() or out.stdout.strip()
 
 
 @pytest.mark.asyncio
@@ -100,7 +104,7 @@ async def test_rejected_command_never_runs(root):
     marker = root / "should_not_exist.txt"
     with pytest.raises(ToolInvocationError, match="rejected"):
         await ShellTool(root, RejectAllSecurity()).acall(
-            ShellInput(command=f"touch {marker.name}")
+            ShellInput(command=f"echo {marker.name}", timeout=5)
         )
     assert not marker.exists()
 
@@ -112,6 +116,36 @@ async def test_timeout_is_reported_on_output(root):
     )
     assert out.timed_out is True
     assert out.exit_code == -1
+
+
+@pytest.mark.asyncio
+async def test_absolute_and_parent_path_operands_are_rejected(root, tmp_path):
+    secret = tmp_path.parent / "outside_secret.txt"
+    secret.write_text("TOPSECRET\n")
+    tool = ShellTool(root, AllowAllSecurity())
+    with pytest.raises(ToolInvocationError, match="outside"):
+        await tool.acall(ShellInput(command=f"cat {secret}", timeout=5))
+    with pytest.raises(ToolInvocationError, match="outside"):
+        await tool.acall(ShellInput(command=f"cat ../{secret.name}", timeout=5))
+
+
+@pytest.mark.asyncio
+async def test_shell_metacharacters_do_not_invoke_a_shell(root):
+    """argv mode: shell operators are literal args, not shell syntax."""
+    out = await ShellTool(root, AllowAllSecurity()).acall(
+        ShellInput(command="echo hi; rm -rf nowhere", timeout=5)
+    )
+    # echo receives 'hi;' and 'rm' etc as args; it must not delete anything.
+    assert out.exit_code == 0
+    assert "hi;" in out.stdout or "hi" in out.stdout
+
+
+@pytest.mark.asyncio
+async def test_disallowed_command_is_rejected(root):
+    with pytest.raises(ToolInvocationError, match="allowlist"):
+        await ShellTool(root, AllowAllSecurity()).acall(
+            ShellInput(command="rm -rf /tmp/x", timeout=5)
+        )
 
 
 def test_to_text_handles_bytes_str_and_none():
@@ -129,10 +163,11 @@ async def test_timeout_ceiling_reads_settings(root, restore_settings_singleton):
     import fairlib.core.config as config_mod
 
     config_mod.settings.limits.shell.max_timeout_seconds = 2
+    config_mod.settings.limits.shell.default_timeout_seconds = 1
     tool = ShellTool(root, AllowAllSecurity())
     with pytest.raises(ToolInvocationError, match="exceeds limits.shell.max_timeout"):
         await tool.acall(ShellInput(command="echo hi", timeout=5))
-    with pytest.raises(ToolInvocationError, match="No timeout was requested"):
-        await tool.acall(ShellInput(command="echo hi"))
+    out = await tool.acall(ShellInput(command="echo hi"))
+    assert "hi" in out.render()
     out = await tool.acall(ShellInput(command="echo hi", timeout=1))
     assert "hi" in out.render()

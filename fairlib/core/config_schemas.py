@@ -60,7 +60,9 @@ class SecuritySettings(BaseModel):
     """Maximum allowed length for user inputs."""
 
     allowed_egress: Optional[List[Tuple[str, int]]] = None
-    """Allowlist of (host, port) pairs; when set, BasicSecurityManager rejects other egress."""
+    """Allowlist of (host, port) pairs. When None, BasicSecurityManager still
+    denies loopback/link-local/metadata; when set (including empty), only
+    listed pairs are allowed."""
 
 
 # RAG system configuration
@@ -440,13 +442,17 @@ class FileLimits(BaseModel):
 
 
 class ShellLimits(BaseModel):
-    """Timeouts for the built-in shell tool. 0 = no timeout."""
+    """Timeouts for the built-in shell tool.
 
-    default_timeout_seconds: int = Field(default=0, ge=0)
+    default_timeout_seconds must be > 0 so ShellTool always has a wall clock.
+    max_timeout_seconds 0 means no ceiling on the requested timeout.
+    """
+
+    default_timeout_seconds: int = Field(default=30, ge=1)
     """Timeout applied when a call does not pass one."""
 
-    max_timeout_seconds: int = Field(default=0, ge=0)
-    """Largest timeout a call may request."""
+    max_timeout_seconds: int = Field(default=300, ge=0)
+    """Largest timeout a call may request; 0 = no ceiling."""
 
 
 class GraphingLimits(BaseModel):

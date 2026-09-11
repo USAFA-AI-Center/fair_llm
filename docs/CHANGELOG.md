@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- CostBudget: missing `Usage` charges the reserved estimate floor; settle past a
+  ceiling hard-stops and surfaces to the `ModelInvocation` caller (not only a
+  bus subscriber); reserve holds until `consume_reservation` (closes the
+  release-before-settle race); day-ledger releases undo the provisional's day;
+  NaN ceilings are rejected. No-bus paths record `Usage` for settle.
+- `BasicSecurityManager.sandbox_code_execution` and `CodeExecutionTool` fail
+  closed (no host `exec` / host pytest). `ShellTool` runs argv-only under an
+  allowlist with a mandatory timeout and rejects absolute/`..` path operands
+  outside the granted root. Default egress denies loopback/link-local/metadata
+  even when no allowlist is set.
+- Factory / MCP server / autograder use `BasicSecurityManager.from_settings`;
+  multi-agent factory shares one `CostBudget` (+ SM) across manager and workers
+  on the shared LLM; `EXTERNAL_READ` meters like `EXTERNAL`; graphing
+  capability is `filesystem.write`; worker security-manager conflicts fail closed.
+- `FileWorkQueue` requires a claim to complete, reclaims expired leases, and
+  keys claim markers by `job_id`; supervisor backoff no longer overflows.
+
 ### Added
 
 - Token and cost budgeting (issue 53): typed `BudgetExceededError`, `CostBudget`

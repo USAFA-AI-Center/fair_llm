@@ -64,6 +64,7 @@ def test_session_gate_refuses_before_call_and_emits_once():
 
 
 def test_settle_from_model_invocation_event():
+    """Legacy emitters that still place reserved_usd on the event settle once."""
     bus = AgentEventBus()
     budget = CostBudget(
         session_usd_ceiling=10.0,
@@ -79,6 +80,21 @@ def test_settle_from_model_invocation_event():
             request_digest="abc",
             message_count=1,
             usage=Usage(prompt_tokens=100, completion_tokens=50),
+            reserved_usd=0.2,
+        )
+    )
+    assert budget.session_spent_usd == pytest.approx(0.2)
+    # Telemetry-only events (reserved_usd=0) must not double-charge.
+    bus.emit(
+        ModelInvocationEvent(
+            model_name="stub",
+            provider="test",
+            duration_ms=1.0,
+            outcome=ModelInvocationOutcome.COMPLETED,
+            request_digest="abc",
+            message_count=1,
+            usage=Usage(prompt_tokens=100, completion_tokens=50),
+            reserved_usd=0.0,
         )
     )
     assert budget.session_spent_usd == pytest.approx(0.2)

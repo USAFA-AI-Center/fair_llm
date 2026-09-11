@@ -6,8 +6,8 @@ request, and emits exactly one ModelInvocationEvent on exit when an event
 bus is bound. With no bus bound it costs nothing beyond a clock read and
 resolves nothing, so an adapter used outside an agent never pays for
 observability it did not ask for. A bound CostBudget reserves against the
-exact transported messages on enter and releases that reserve on exit;
-settlement of actual Usage still arrives via ModelInvocationEvent.
+exact transported messages on enter and settles via consume_reservation on
+exit (failure releases); the bus event is telemetry after settle.
 """
 
 from __future__ import annotations
@@ -192,30 +192,38 @@ class ModelInvocation:
 
     def completed(self, reply: Message) -> Message:
         """Record the reply the adapter is about to return; returns it unchanged."""
-        if self._bus is not None:
-            self._usage = reply_usage(reply)
+        self._usage = reply_usage(reply)
         return reply
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
-        # Release before settle-via-bus so spent+reserved never double-count
-        # under a concurrent reserve_before_call.
-        self._release_budget()
+        # Keep the reserve until settle on success so concurrent callers still
+        # see the hold. Failure releases without charging. Settle here (not in
+        # a bus subscriber) so BudgetExceededError reaches the caller.
+        reserved_for_event = 0.0
+        failed = isinstance(exc, BaseException)
+        if failed:
+            self._release_budget()
+        else:
+            reserved_for_event = self._reserved_usd
+            self._reserved_usd = 0.0
+            self._settle_budget(reserved_for_event)
         if self._bus is None or self._identity is None:
             return
         try:
             duration_ms = (time.monotonic() - self._start) * 1000.0
             model_name, provider = self._identity
-            # The interpreter hands __exit__ either None or the exception in
-            # flight, so the builtin check is the exact narrowing here; it is
-            # not a classification of an untrusted object.
-            if isinstance(exc, BaseException):
+            if failed:
                 outcome = ModelInvocationOutcome.FAILED
                 error_type: Optional[str] = exception_type_name(exc)
                 usage: Optional[Usage] = None
+                reserved_usd = 0.0
             else:
                 outcome = ModelInvocationOutcome.COMPLETED
                 error_type = None
                 usage = self._usage
+                # Already settled above; zero so the bus subscriber does not
+                # double-charge.
+                reserved_usd = 0.0
             self._bus.emit(
                 ModelInvocationEvent(
                     model_name=model_name,
@@ -226,16 +234,27 @@ class ModelInvocation:
                     message_count=self._message_count,
                     usage=usage,
                     error_type=error_type,
+                    reserved_usd=reserved_usd,
                 )
             )
         except Exception as exc_emit:  # noqa: BLE001 - a bus is consumer code
-            # The shipped AgentEventBus contains its subscribers; a bus
-            # that does not is logged, never allowed to fail the call.
             logger.warning(
                 "ModelInvocationEvent was not delivered: %s: %s",
                 exception_type_name(exc_emit),
                 exception_text(exc_emit),
             )
+
+    def _settle_budget(self, reserved_usd: float) -> None:
+        budget = self._budget
+        if budget is None:
+            return
+        if reserved_usd <= 0.0 and self._usage is None:
+            return
+        consume = getattr(budget, "consume_reservation", None)
+        if callable(consume):
+            # BudgetExceededError (hard-stop after spend) must reach the caller;
+            # consume_reservation already dropped the hold before raising.
+            consume(reserved_usd, self._usage)
 
     def _reserve_budget(self) -> None:
         budget = self._budget

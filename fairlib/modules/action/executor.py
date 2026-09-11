@@ -259,12 +259,15 @@ class ToolExecutor(AbstractToolExecutor):
                         retryable=False,
                     ) from exc
 
-        # Per-run EXTERNAL side-effect budget.
+        # Per-run EXTERNAL / EXTERNAL_READ side-effect budget.
         # Checked before input scan so a spent ceiling never runs the tool;
         # recorded only after pre-dispatch checks pass so a failed scan does
         # not burn the counter. Duck-typed managers omit the hooks safely.
         side_effect = getattr(tool, "side_effect", SideEffect.MUTATING)
-        external_budgeted = side_effect is SideEffect.EXTERNAL
+        external_budgeted = side_effect in (
+            SideEffect.EXTERNAL,
+            SideEffect.EXTERNAL_READ,
+        )
         if external_budgeted and self.security_manager is not None:
             check_budget = getattr(
                 self.security_manager, "check_external_tool_budget", None

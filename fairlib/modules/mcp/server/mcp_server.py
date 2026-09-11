@@ -129,7 +129,11 @@ class MCPServer:
             )
 
         self._registry = tool_registry
-        self._executor = ToolExecutor(tool_registry)
+        from fairlib.core.config import settings
+        from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+        security = BasicSecurityManager.from_settings(settings)
+        self._executor = ToolExecutor(tool_registry, security_manager=security)
         self._name = name
         self._version = version
         self._prompts: Dict[str, MCPPromptSpec] = {p.name: p for p in (prompts or [])}

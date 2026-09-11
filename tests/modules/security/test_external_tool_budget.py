@@ -58,7 +58,8 @@ async def test_external_ceiling_blocks_third_call():
 
 
 @pytest.mark.asyncio
-async def test_external_read_does_not_consume_budget():
+async def test_external_read_consumes_budget():
+    """EXTERNAL_READ meters against the same per-run EXTERNAL ceiling."""
     security = BasicSecurityManager(external_call_ceiling=1)
     registry = ToolRegistry()
     registry.register_tool(_ReadTool())
@@ -66,9 +67,6 @@ async def test_external_read_does_not_consume_budget():
     executor = ToolExecutor(registry, security_manager=security)
 
     await executor.aexecute("ping_read", {})
-    await executor.aexecute("ping_read", {})
-    assert security.get_external_tool_count() == 0
-    await executor.aexecute("ping_external", {})
     assert security.get_external_tool_count() == 1
     with pytest.raises(BudgetExceededError):
         await executor.aexecute("ping_external", {})

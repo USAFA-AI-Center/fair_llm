@@ -38,10 +38,21 @@ class CrashRestartSupervisor(AbstractSupervisor):
                 attempts=len(self._history),
             )
         attempt = len(self._history) + 1
-        backoff = min(
-            self._limits.max_backoff_seconds,
-            self._limits.base_backoff_seconds * (2 ** (attempt - 1)),
-        )
+        # Cap the exponent so 2**(attempt-1) never overflows float (AF-08).
+        growth = self._limits.base_backoff_seconds
+        max_backoff = self._limits.max_backoff_seconds
+        if growth <= 0.0 or max_backoff <= 0.0:
+            backoff = 0.0
+        else:
+            doublings = 0
+            while doublings < (attempt - 1) and growth < max_backoff:
+                next_growth = growth * 2.0
+                if next_growth > max_backoff or next_growth == float("inf"):
+                    growth = max_backoff
+                    break
+                growth = next_growth
+                doublings += 1
+            backoff = min(max_backoff, growth)
         record = RestartRecord(
             attempt=attempt, reason=reason, backoff_seconds=float(backoff)
         )

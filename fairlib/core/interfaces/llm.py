@@ -373,9 +373,8 @@ class AbstractChatModel(abc.ABC):
         """Bind a CostBudget (or compatible object) for pre-transport reserve.
 
         ModelInvocation and consume_model_stream reserve against the exact
-        messages about to be sent, then release on exit; settlement still
-        arrives via the ModelInvocationEvent bus subscription (one-shot) or
-        settle_usage on the stream path. Pass None to clear. Binding a
+        messages about to be sent, then settle via consume_reservation on
+        exit (or release on failure). Pass None to clear. Binding a
         second, different budget without clearing first is refused so two
         agents cannot silently steal one model's spend slot.
         """

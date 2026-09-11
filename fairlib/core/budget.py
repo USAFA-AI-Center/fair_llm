@@ -11,12 +11,14 @@ ModelInvocationEvent / Usage after the call.
 from __future__ import annotations
 
 import json
+import math
 import threading
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Deque, Optional, Sequence, Tuple
 
 from fairlib.core.errors import BudgetExceededError, ConfigurationError
 from fairlib.core.events import BudgetExceededEvent, ModelInvocationEvent
@@ -115,6 +117,16 @@ class CostBudget:
         rates = rates or CostRates()
         session_ceiling = float(session_usd_ceiling)
         day_ceiling = float(day_usd_ceiling)
+        if not math.isfinite(session_ceiling) or not math.isfinite(day_ceiling):
+            raise ConfigurationError(
+                "budget ceilings must be finite (not NaN or infinity)."
+            )
+        if not math.isfinite(float(rates.usd_per_prompt_token)) or not math.isfinite(
+            float(rates.usd_per_completion_token)
+        ):
+            raise ConfigurationError(
+                "budget rates must be finite (not NaN or infinity)."
+            )
         # A finite USD ceiling with all-zero rates never fires: refuse that
         # silent no-op rather than advertise spend protection that cannot work.
         if (session_ceiling > 0.0 or day_ceiling > 0.0) and (
@@ -134,6 +146,8 @@ class CostBudget:
         self._lock = threading.Lock()
         self._session_spent = 0.0
         self._reserved = 0.0
+        # FIFO holds tagged with the UTC day that received the provisional.
+        self._holds: Deque[Tuple[str, float]] = deque()
         self._day_key = _utc_day_key()
         self._day_spent = self._load_day_spent(self._day_key)
         self._session_crossed = False
@@ -280,6 +294,7 @@ class CostBudget:
                             )
                             tmp.replace(path)
                             self._day_spent = updated
+                            self._holds.append((self._day_key, estimate))
                             self._reserved += estimate
                             return estimate
                 else:
@@ -295,6 +310,7 @@ class CostBudget:
                             emit=first,
                         )
                     else:
+                        self._holds.append((self._day_key, estimate))
                         self._reserved += estimate
                         return estimate
         if event is not None:
@@ -304,15 +320,16 @@ class CostBudget:
         return estimate
 
     def release_reservation(self, estimated_usd: float) -> None:
-        """Drop a prior reserve (call finished or failed before settle)."""
+        """Drop a prior reserve (call failed before settle)."""
         amount = max(0.0, float(estimated_usd))
         if amount == 0.0:
             return
         with self._lock:
+            removed = self._take_holds_locked(amount)
             self._reserved = max(0.0, self._reserved - amount)
             if self._day_ledger_path is not None:
-                # Undo the on-disk provisional written at reserve time.
-                self._persist_day_delta_locked(-amount)
+                for day_key, part in removed:
+                    self._persist_day_delta_for_key_locked(day_key, -part)
 
     def gate_before_model(
         self,
@@ -338,25 +355,93 @@ class CostBudget:
             self.estimate_call_usd(llm, messages, completion_tokens=completion_tokens)
         )
 
-    def settle_usage(self, usage: Optional[Usage]) -> None:
-        """Add actual provider usage to session and day spend."""
+    def settle_usage(self, usage: Optional[Usage], *, floor_usd: float = 0.0) -> None:
+        """Add actual provider usage to session and day spend.
+
+        When usage is missing, charge floor_usd (the reserved estimate) so a
+        completed billable call never settles as silent $0.
+        """
         if usage is None:
+            floor = max(0.0, float(floor_usd))
+            if floor > 0.0:
+                self.settle_usd(floor)
             return
         prompt = optional_int(usage.prompt_tokens) or 0
         completion = optional_int(usage.completion_tokens) or 0
         self.settle_usd(self.cost_usd(prompt, completion))
 
+    def consume_reservation(self, reserved_usd: float, usage: Optional[Usage]) -> None:
+        """Atomically convert a prior reserve into spend (closes the race window).
+
+        Missing usage charges the reserved estimate (floor). Day-ledger
+        provisionals are undone on the day that received them; actual spend
+        lands on the current UTC day.
+        """
+        reserve = max(0.0, float(reserved_usd))
+        if usage is None:
+            amount = reserve
+        else:
+            prompt = optional_int(usage.prompt_tokens) or 0
+            completion = optional_int(usage.completion_tokens) or 0
+            amount = self.cost_usd(prompt, completion)
+        if reserve == 0.0 and amount == 0.0:
+            return
+        event: Optional[BudgetExceededEvent] = None
+        error: Optional[BudgetExceededError] = None
+        with self._lock:
+            removed = self._take_holds_locked(reserve)
+            self._reserved = max(0.0, self._reserved - reserve)
+            if self._day_ledger_path is not None:
+                for day_key, part in removed:
+                    self._persist_day_delta_for_key_locked(day_key, -part)
+            self._roll_day_if_needed()
+            session_before = self._session_spent
+            day_before = (
+                self._sync_day_spent_locked()
+                if self._day_ledger_path is not None
+                else self._day_spent
+            )
+            if amount > 0.0:
+                self._day_spent = self._persist_day_delta_locked(amount)
+                self._session_spent += amount
+            event, error = self._hard_stop_after_spend_locked(
+                session_before=session_before,
+                day_before=day_before,
+                amount=amount,
+            )
+        if event is not None:
+            self._publish_exceeded(event)
+        if error is not None:
+            raise error
+
     def settle_usd(self, usd: float) -> None:
-        """Add a positive USD amount to the ledgers."""
+        """Add a positive USD amount to the ledgers; hard-stop if a ceiling is crossed."""
         amount = max(0.0, float(usd))
         if amount == 0.0:
             return
+        event: Optional[BudgetExceededEvent] = None
+        error: Optional[BudgetExceededError] = None
         with self._lock:
             self._roll_day_if_needed()
+            session_before = self._session_spent
+            day_before = (
+                self._sync_day_spent_locked()
+                if self._day_ledger_path is not None
+                else self._day_spent
+            )
             # Persist day first so a disk failure cannot leave session advanced
             # while the shared day ledger silently under-counts.
             self._day_spent = self._persist_day_delta_locked(amount)
             self._session_spent += amount
+            event, error = self._hard_stop_after_spend_locked(
+                session_before=session_before,
+                day_before=day_before,
+                amount=amount,
+            )
+        if event is not None:
+            self._publish_exceeded(event)
+        if error is not None:
+            raise error
 
     def _check_estimate(self, estimated_usd: float) -> None:
         """Refuse when estimate would cross a ceiling; does not change reserved."""
@@ -397,9 +482,57 @@ class CostBudget:
             raise error
 
     def _on_invocation(self, event: ModelInvocationEvent) -> None:
-        if event.usage is None:
-            return
-        self.settle_usage(event.usage)
+        # ModelInvocation / consume_model_stream settle via consume_reservation
+        # and emit reserved_usd=0 afterward. Only consume here when a legacy
+        # emitter still places a positive reserve on the event.
+        reserved = max(0.0, float(getattr(event, "reserved_usd", 0.0) or 0.0))
+        if reserved > 0.0:
+            self.consume_reservation(reserved, event.usage)
+
+    def _take_holds_locked(self, amount: float) -> list[Tuple[str, float]]:
+        """Remove FIFO holds totaling amount; caller holds self._lock."""
+        remaining = max(0.0, float(amount))
+        removed: list[Tuple[str, float]] = []
+        while remaining > 1e-12 and self._holds:
+            day_key, part = self._holds.popleft()
+            if part <= remaining + 1e-12:
+                removed.append((day_key, part))
+                remaining = max(0.0, remaining - part)
+            else:
+                removed.append((day_key, remaining))
+                self._holds.appendleft((day_key, part - remaining))
+                remaining = 0.0
+        return removed
+
+    def _hard_stop_after_spend_locked(
+        self,
+        *,
+        session_before: float,
+        day_before: float,
+        amount: float,
+    ) -> Tuple[Optional[BudgetExceededEvent], Optional[BudgetExceededError]]:
+        """Record first-cross and build error after spend is already applied."""
+        if self._would_cross(self._session_ceiling, session_before, amount):
+            first = not self._session_crossed
+            self._session_crossed = True
+            return self._exceeded_parts(
+                scope=BudgetScope.SESSION,
+                ceiling=self._session_ceiling,
+                observed=session_before,
+                estimate=amount,
+                emit=first,
+            )
+        if self._would_cross(self._day_ceiling, day_before, amount):
+            first = not self._day_crossed
+            self._day_crossed = True
+            return self._exceeded_parts(
+                scope=BudgetScope.DAY,
+                ceiling=self._day_ceiling,
+                observed=day_before,
+                estimate=amount,
+                emit=first,
+            )
+        return None, None
 
     @staticmethod
     def _would_cross(ceiling: float, observed: float, estimate: float) -> bool:
@@ -466,23 +599,32 @@ class CostBudget:
         return self._day_spent
 
     def _persist_day_delta_locked(self, amount: float) -> float:
-        """Add amount to the day ledger under file lock; fail closed on corrupt."""
+        """Add amount to the current day ledger under file lock; fail closed on corrupt."""
+        return self._persist_day_delta_for_key_locked(self._day_key, amount)
+
+    def _persist_day_delta_for_key_locked(self, day_key: str, amount: float) -> float:
+        """Add amount to a specific day key; return that day's updated total."""
         if self._day_ledger_path is None:
-            self._day_spent += amount
-            return self._day_spent
+            if day_key == self._day_key:
+                self._day_spent += amount
+                if self._day_spent < 0.0:
+                    self._day_spent = 0.0
+                return self._day_spent
+            return 0.0
         path = self._day_ledger_path
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._ledger_file_lock():
             data = self._read_ledger_object_unlocked(path)
-            current = self._require_day_usd(data, self._day_key, path)
+            current = self._require_day_usd(data, day_key, path)
             updated = current + amount
             if updated < 0.0:
                 updated = 0.0
-            data[self._day_key] = updated
+            data[day_key] = updated
             tmp = path.with_suffix(path.suffix + ".tmp")
             tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
             tmp.replace(path)
-            self._day_spent = updated
+            if day_key == self._day_key:
+                self._day_spent = updated
             return updated
 
     def _ledger_file_lock(self):

@@ -120,14 +120,20 @@ def create_agent(
     tool_registry = ToolRegistry()
     for tool in tools or []:
         tool_registry.register_tool(tool)
+    from fairlib.core.budget import CostBudget
+    from fairlib.core.config import settings
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    security = BasicSecurityManager.from_settings(settings)
     return SimpleAgent(
         llm,
         ReActPlanner(llm, tool_registry),
-        ToolExecutor(tool_registry, events=events),
+        ToolExecutor(tool_registry, security_manager=security, events=events),
         WorkingMemory(),
         stateless=stateless,
         role_description=role_description,
         events=events,
+        budget=CostBudget.from_settings(events=events),
     )
 
 

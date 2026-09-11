@@ -1,19 +1,20 @@
 # action/tools/builtin_tools/shell_tool.py
 
 """
-The shell tool: run a shell command, confined and security-screened.
+The shell tool: run an argv command, confined and security-screened.
 
-The command is screened by the injected security manager before it runs, and
-it executes with the granted root as its working directory under a wall-clock
-timeout with output captured. Containment is command screening plus a working
-directory and a timeout, not kernel-level isolation: a command can still reach
-paths outside the root by absolute path.
+Commands are screened by the injected security manager, then executed with
+``shell=False`` (argv only) under an allowlist and a mandatory wall-clock
+timeout. Path operands must resolve under the granted root (absolute paths
+and ``..`` escapes are refused).
 """
 
 import asyncio
+import os
+import shlex
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 from pydantic import BaseModel, Field
 
@@ -21,7 +22,29 @@ from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.core.limits import limit
-from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import _RootedTool
+from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
+    _RootedTool,
+    resolve_within_root,
+)
+
+# Basename allowlist for the default argv path. Operators that need more
+# expand via the constructor; shell metacharacters never get a shell.
+_DEFAULT_ALLOWED_COMMANDS = frozenset(
+    {
+        "cat",
+        "date",
+        "echo",
+        "false",
+        "head",
+        "ls",
+        "pwd",
+        "sleep",
+        "tail",
+        "true",
+        "wc",
+        "which",
+    }
+)
 
 
 def _to_text(value: "str | bytes | None") -> str:
@@ -37,18 +60,37 @@ def _to_text(value: "str | bytes | None") -> str:
     return value
 
 
+def _parse_argv(command: str) -> list[str]:
+    """Split a command line into argv; refuse empty / unbalanced quotes."""
+    try:
+        argv = shlex.split(command)
+    except ValueError as exc:
+        raise ToolInvocationError(
+            f"Could not parse command as argv: {exc}",
+            tool_name="shell",
+            raw_output=command,
+        ) from exc
+    if not argv:
+        raise ToolInvocationError(
+            "Command is empty after argv parsing.",
+            tool_name="shell",
+            raw_output=command,
+        )
+    return argv
+
+
 class ShellInput(BaseModel):
     """A shell command and an optional wall-clock timeout."""
 
     command: str = Field(
-        description="The shell command line to run from the tool's root directory."
+        description="The command line to run as argv from the tool's root directory."
     )
     timeout: Optional[int] = Field(
         default=None,
         ge=1,
         description=(
             "Seconds to allow the command before it is killed. Defaults to "
-            "limits.shell.default_timeout_seconds; unset means no timeout."
+            "limits.shell.default_timeout_seconds; a timeout is always required."
         ),
     )
 
@@ -80,28 +122,32 @@ class ShellResult(ToolOutput):
 
 
 class ShellTool(_RootedTool):
-    """Run a shell command confined to the tool's root, screened by security."""
+    """Run an allowlisted argv command confined to the tool's root."""
 
     name = "shell"
     description = (
-        "Run a shell command from the allowed directory. Returns the exit code "
-        "and the captured stdout and stderr. Commands run with the allowed "
-        "directory as their working directory."
+        "Run an allowlisted command from the allowed directory as argv (no "
+        "shell). Returns the exit code and the captured stdout and stderr."
     )
     input_schema = ShellInput
     output_schema = ShellResult
-    # Runs an arbitrary command, so it is MUTATING, the most restrictive class.
     side_effect = SideEffect.MUTATING
     required_capability = "shell.exec"
 
     def __init__(
-        self, root: "str | Path | None", security: AbstractSecurityManager
+        self,
+        root: "str | Path | None",
+        security: AbstractSecurityManager,
+        *,
+        allowed_commands: Optional[Sequence[str]] = None,
     ) -> None:
         """Confine the tool to root and screen each command through security.
 
         Args:
             root: the directory a command runs in (its working directory).
             security: the security manager that screens each command before it runs.
+            allowed_commands: basenames permitted as argv[0]; defaults to a
+                small read-mostly set.
 
         Raises:
             ConfigurationError: if root is missing or not a directory, or if no
@@ -113,14 +159,69 @@ class ShellTool(_RootedTool):
                 "ShellTool requires a security manager to screen commands."
             )
         self._security = security
+        if allowed_commands is None:
+            self._allowed = _DEFAULT_ALLOWED_COMMANDS
+        else:
+            self._allowed = frozenset(str(name) for name in allowed_commands)
+            if not self._allowed:
+                raise ConfigurationError(
+                    "ShellTool allowed_commands must be a non-empty sequence."
+                )
+
+    def _require_allowed(self, argv: Sequence[str], command: str) -> None:
+        basename = os.path.basename(argv[0])
+        if basename not in self._allowed:
+            raise ToolInvocationError(
+                (
+                    f"Command '{basename}' is not on the shell argv allowlist "
+                    f"({sorted(self._allowed)})."
+                ),
+                tool_name=self.name,
+                raw_output=command,
+            )
+
+    def _require_paths_within_root(self, argv: Sequence[str], command: str) -> None:
+        """Refuse absolute / ``..`` path operands that escape the granted root."""
+        for arg in argv[1:]:
+            if not arg or arg.startswith("-"):
+                continue
+            looks_like_path = (
+                os.path.isabs(arg)
+                or "/" in arg
+                or arg in (".", "..")
+                or ".." in Path(arg).parts
+            )
+            if not looks_like_path:
+                continue
+            resolve_within_root(self._root, arg, self.name)
+
+    def _resolve_timeout(self, requested: "int | None") -> int:
+        timeout = requested
+        if timeout is None:
+            timeout = limit("limits", "shell", "default_timeout_seconds") or None
+        if timeout is None or int(timeout) <= 0:
+            raise ToolInvocationError(
+                "ShellTool requires a positive timeout; pass timeout= or set "
+                "limits.shell.default_timeout_seconds > 0.",
+                tool_name=self.name,
+            )
+        timeout = int(timeout)
+        ceiling = limit("limits", "shell", "max_timeout_seconds")
+        if ceiling and timeout > int(ceiling):
+            raise ToolInvocationError(
+                f"Timeout {timeout} exceeds limits.shell.max_timeout_seconds "
+                f"({ceiling}).",
+                tool_name=self.name,
+            )
+        return timeout
 
     def _run(
-        self, command: str, timeout: "int | None"
+        self, argv: Sequence[str], timeout: int
     ) -> "subprocess.CompletedProcess[str]":
-        """Run the screened command in the root; the blocking call the thread carries."""
-        return subprocess.run(  # nosec B602 - a shell tool runs shell commands by design; commands are screened by the injected security manager and run with the granted root as cwd
-            command,
-            shell=True,
+        """Run the screened argv in the root; the blocking call the thread carries."""
+        return subprocess.run(
+            list(argv),
+            shell=False,
             cwd=str(self._root),
             capture_output=True,
             text=True,
@@ -135,27 +236,12 @@ class ShellTool(_RootedTool):
                 tool_name=self.name,
                 raw_output=command,
             )
-        timeout = tool_input.timeout
-        if timeout is None:
-            timeout = limit("limits", "shell", "default_timeout_seconds") or None
-        ceiling = limit("limits", "shell", "max_timeout_seconds")
-        if ceiling:
-            if timeout is None:
-                raise ToolInvocationError(
-                    "No timeout was requested, but limits.shell.max_timeout_seconds "
-                    f"({ceiling}) requires one; pass a timeout at or below it.",
-                    tool_name=self.name,
-                )
-            if timeout > ceiling:
-                raise ToolInvocationError(
-                    f"Timeout {timeout} exceeds limits.shell.max_timeout_seconds "
-                    f"({ceiling}).",
-                    tool_name=self.name,
-                )
+        argv = _parse_argv(command)
+        self._require_allowed(argv, command)
+        self._require_paths_within_root(argv, command)
+        timeout = self._resolve_timeout(tool_input.timeout)
         try:
-            # The command blocks until it exits; a thread keeps the event
-            # loop free for everything else on it meanwhile.
-            completed = await asyncio.to_thread(self._run, command, timeout)
+            completed = await asyncio.to_thread(self._run, argv, timeout)
         except subprocess.TimeoutExpired as exc:
             return ShellResult(
                 command=command,

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import yaml
 from pydantic import ValidationError
@@ -37,6 +37,7 @@ from fairlib.core.agent_config import (
     parse_multi_agent_document,
     validate_config_version,
 )
+from fairlib.core.budget import CostBudget
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import PromptsReloadedEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -60,6 +61,7 @@ from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanne
 from fairlib.modules.planning.parse_helpers import provider_from_llm
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 logger = get_logger(__name__)
 
@@ -361,7 +363,13 @@ class AgentFactory:
             raise ConfigurationError(
                 "manager.agent.max_steps must match max_delegation_steps when present."
             )
-        worker_tools = self._build_worker_tools(doc.manager.workers)
+        worker_budget = CostBudget.from_settings()
+        worker_security = self._build_security_manager()
+        worker_tools = self._build_worker_tools(
+            doc.manager.workers,
+            budget=worker_budget,
+            security=worker_security,
+        )
         tool_registry = self._build_tool_registry(doc.manager.agent.tools)
         for worker_tool in worker_tools:
             tool_registry.register_tool(worker_tool)
@@ -373,6 +381,8 @@ class AgentFactory:
             max_steps=_within_step_ceiling(
                 doc.max_delegation_steps, "max_delegation_steps"
             ),
+            security_manager=worker_security,
+            budget=worker_budget,
         )
         self._sync_role_description_from_content(manager, doc.manager.prompts.content)
         return manager
@@ -489,8 +499,18 @@ class AgentFactory:
                 exc, prefix="Invalid agent config export: "
             ) from exc
 
-    def _build_from_document(self, doc: AgentConfigDocument) -> SimpleAgent:
-        """Construct a SimpleAgent (and nested workers) from one document."""
+    def _build_from_document(
+        self,
+        doc: AgentConfigDocument,
+        *,
+        budget: Optional[CostBudget] = None,
+        security: Optional[BasicSecurityManager] = None,
+    ) -> SimpleAgent:
+        """Construct a SimpleAgent (and nested workers) from one document.
+
+        Multi-agent trees share one CostBudget and one security manager so a
+        shared LLM bind and EXTERNAL ceiling apply to the whole run.
+        """
         agent_spec = doc.agent
         planner_type = (
             agent_spec.planner_type
@@ -503,9 +523,15 @@ class AgentFactory:
             else _DEFAULT_MAX_STEPS,
             "max_steps",
         )
+        if budget is None:
+            budget = CostBudget.from_settings()
+        if security is None:
+            security = self._build_security_manager()
         tool_registry = self._build_tool_registry(agent_spec.tools)
         for worker_name, worker_doc in doc.workers.items():
-            worker = self._build_from_document(worker_doc)
+            worker = self._build_from_document(
+                worker_doc, budget=budget, security=security
+            )
             tool_registry.register_tool(
                 self._wrap_worker_tool(worker_name, worker, worker_doc)
             )
@@ -514,23 +540,40 @@ class AgentFactory:
         agent = SimpleAgent(
             llm=self._require_llm(),
             planner=planner,
-            tool_executor=ToolExecutor(tool_registry),
+            tool_executor=ToolExecutor(tool_registry, security_manager=security),
             memory=WorkingMemory(),
             max_steps=max_steps,
             stateless=agent_spec.stateless
             if agent_spec.stateless is not None
             else False,
+            budget=budget,
         )
         self._sync_role_description_from_content(agent, doc.prompts.content)
         return agent
 
+    def _build_security_manager(self) -> BasicSecurityManager:
+        """Attach a BasicSecurityManager from AppSettings (egress + EXTERNAL)."""
+        from fairlib.core.config import settings
+
+        return BasicSecurityManager.from_settings(settings)
+
     def _build_worker_tools(
-        self, workers: Dict[str, AgentConfigDocument]
+        self,
+        workers: Dict[str, AgentConfigDocument],
+        *,
+        budget: Optional[CostBudget] = None,
+        security: Optional[BasicSecurityManager] = None,
     ) -> list[WorkerAgentTool]:
         """Build WorkerAgentTool wrappers for every nested worker document."""
         worker_tools: list[WorkerAgentTool] = []
+        shared_budget = budget if budget is not None else CostBudget.from_settings()
+        shared_security = (
+            security if security is not None else self._build_security_manager()
+        )
         for worker_name, worker_doc in workers.items():
-            worker = self._build_from_document(worker_doc)
+            worker = self._build_from_document(
+                worker_doc, budget=shared_budget, security=shared_security
+            )
             worker_tools.append(self._wrap_worker_tool(worker_name, worker, worker_doc))
         if not worker_tools:
             raise ConfigurationError("Multi-agent config defines no workers.")
