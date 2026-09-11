@@ -398,14 +398,23 @@ class WorkerAgentTool(AbstractTool):
             ambient = current_security_manager()
             if ambient is not None:
                 return _NO_BAG_RESTORE, ambient.with_capability_bag(child)
-            return _NO_BAG_RESTORE, BasicSecurityManager(capability_bag=child)
+            from fairlib.core.config import settings
+
+            return (
+                _NO_BAG_RESTORE,
+                BasicSecurityManager.from_settings(settings).with_capability_bag(child),
+            )
         previous: Optional[AbstractSecurityManager] = executor.security_manager
         if previous is None:
             ambient = current_security_manager()
             if ambient is not None:
                 child_manager = ambient.with_capability_bag(child)
             else:
-                child_manager = BasicSecurityManager(capability_bag=child)
+                from fairlib.core.config import settings
+
+                child_manager = BasicSecurityManager.from_settings(
+                    settings
+                ).with_capability_bag(child)
             executor.security_manager = child_manager
             return previous, child_manager
         child_manager = previous.with_capability_bag(child)

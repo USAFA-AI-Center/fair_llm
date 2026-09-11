@@ -307,8 +307,6 @@ def test_load_refuses_pickle_only_mapping(tmp_path, monkeypatch):
         pickle.dump({"d": 4, "ids": [], "vecs": []}, f)
     with open(pkl, "wb") as f:
         pickle.dump({"page_contents": ["x"], "metadatas": [{}], "dim": 4}, f)
-    store = vf_mod.FaissVectorStore(
-        embedder=_DummyEmbedder(), index_dir=str(tmp_path)
-    )
+    store = vf_mod.FaissVectorStore(embedder=_DummyEmbedder(), index_dir=str(tmp_path))
     with pytest.raises(ConfigurationError, match="pickle|mapping.json"):
         store.load()

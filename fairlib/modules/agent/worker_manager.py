@@ -299,7 +299,12 @@ def build_worker_manager(
         )
 
     if capability_bag is not None and security_manager is None:
-        security_manager = BasicSecurityManager(capability_bag=capability_bag)
+        # Inherit settings egress/ceiling; never bag-only permit-unlisted.
+        from fairlib.core.config import settings
+
+        security_manager = BasicSecurityManager.from_settings(
+            settings
+        ).with_capability_bag(capability_bag)
     elif capability_bag is not None and security_manager is not None:
         # Derive a manager-local copy; never mutate the caller's shared manager.
         if security_manager.get_capability_bag() is None:

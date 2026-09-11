@@ -110,13 +110,13 @@ class MCPClient:
                 self._ready_event.wait(), timeout=self.config.timeout
             )
         except asyncio.TimeoutError:
-            self._shutdown_event.set()
+            await self.disconnect()
             raise MCPError(f"Connection to MCP server '{self.name}' timed out")
 
         if self._connection_error:
-            raise MCPError(
-                f"Failed to connect to MCP server '{self.name}': {self._connection_error}"
-            )
+            err = self._connection_error
+            await self.disconnect()
+            raise MCPError(f"Failed to connect to MCP server '{self.name}': {err}")
 
     async def _run_stdio_connection(self) -> None:
         """Hold the stdio transport and session open until the shutdown event
@@ -251,18 +251,25 @@ class MCPClient:
                 self._shutdown_event.set()
 
             if self._connection_task is not None:
-                try:
-                    await asyncio.wait_for(
-                        asyncio.shield(self._connection_task), timeout=5.0
-                    )
-                except asyncio.TimeoutError:
-                    self._connection_task.cancel()
+                task = self._connection_task
+                if not self._connected:
+                    # Connect never reached ready (timeout/error): cancel now.
+                    task.cancel()
                     try:
-                        await self._connection_task
+                        await task
                     except asyncio.CancelledError:
                         pass
-                except asyncio.CancelledError:
-                    pass
+                else:
+                    try:
+                        await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
+                    except asyncio.TimeoutError:
+                        task.cancel()
+                        try:
+                            await task
+                        except asyncio.CancelledError:
+                            pass
+                    except asyncio.CancelledError:
+                        pass
 
         finally:
             self.session = None
@@ -271,6 +278,7 @@ class MCPClient:
             self._ready_event = None
             self._connected = False
             self._tools_cache = None
+            # Keep _connection_error so callers can inspect why connect failed.
 
     async def list_tools(self, refresh: bool = False) -> List[Dict[str, Any]]:
         """

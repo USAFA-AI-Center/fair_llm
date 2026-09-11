@@ -185,9 +185,7 @@ def test_contentfetcher_http_error(monkeypatch):
             (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))
         ],
     )
-    cf = de_mod.ContentFetcher(
-        tool_name="test_fetch", security_manager=mgr
-    )
+    cf = de_mod.ContentFetcher(tool_name="test_fetch", security_manager=mgr)
     resp = FakeResp(b"oops", status=500, raise_for_status_ok=False)
     monkeypatch.setattr(cf.session, "get", lambda *a, **k: resp)
     content, ctype, meta = cf.fetch("https://err")

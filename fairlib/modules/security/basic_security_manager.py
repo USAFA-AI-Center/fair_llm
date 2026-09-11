@@ -131,9 +131,7 @@ def _is_blocked_default_egress_host(
 def _host_is_loopback_only(host: str) -> bool:
     """True when every literal or resolved address for host is loopback."""
     normalized = _normalize_egress_host(host)
-    if normalized in {"localhost", "127.0.0.1", "::1"} or normalized.startswith(
-        "127."
-    ):
+    if normalized in {"localhost", "127.0.0.1", "::1"} or normalized.startswith("127."):
         return True
     try:
         return _ip_is_loopback(ipaddress.ip_address(normalized))
@@ -227,7 +225,11 @@ class BasicSecurityManager(AbstractSecurityManager):
                 allow_loopback_egress is True (local LLM / Ollama).
             capability_bag: Optional default-deny grant bag. None means
                 capability checks are not enforced (back-compat). An empty
-                bag denies every tool, path, host, and model.
+                bag denies every tool, path, host, and model. When a bag is
+                supplied and allowed_egress is omitted, egress defaults to
+                deny-all (empty allowlist) so bag-only construction cannot
+                widen to permit-unlisted; use with_capability_bag / an
+                explicit allowlist to authorize hosts.
             external_call_ceiling: Per-run ceiling on SideEffect.EXTERNAL
                 dispatches; 0 means unlimited.
             events: Optional bus for BudgetExceededEvent on first EXTERNAL
@@ -237,6 +239,9 @@ class BasicSecurityManager(AbstractSecurityManager):
                 metadata targets stay denied.
         """
         self.validation_patterns = patterns or DEFAULT_PROMPT_INJECTION_PATTERNS
+        # Bag without an explicit allowlist must not widen to permit-unlisted.
+        if capability_bag is not None and allowed_egress is None:
+            allowed_egress = ()
         self._allowed_egress = _normalize_allowed_egress(allowed_egress)
         self._capability_bag = capability_bag
         self._external_run = _ExternalRunBudget(

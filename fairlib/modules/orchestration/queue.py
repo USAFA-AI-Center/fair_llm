@@ -327,8 +327,9 @@ class FileWorkQueue(AbstractWorkQueue):
                 last_error=record.last_error,
                 lineage=record.lineage,
             )
-            if not pending_path.is_file():
-                self._write(pending_path, pending)
+            # Always prefer claimed attempt/lineage over an orphan pending
+            # left from a crash window (otherwise max_attempts never trips).
+            self._write(pending_path, pending)
             claimed_path.unlink(missing_ok=True)
         claim_marker.unlink(missing_ok=True)
 

@@ -124,6 +124,9 @@ class AbstractSecurityManager(abc.ABC):
             )
         if not blocked and addr.version == 4 and str(addr).startswith("169.254."):
             blocked = True
+        # Azure IMDS / wire-server: not private under ipaddress, but cloud-internal.
+        if not blocked and addr == ipaddress.ip_address("168.63.129.16"):
+            blocked = True
         if blocked:
             raise EgressPolicyDeniedError(
                 f"Network egress to {peer_ip}:{port} is not allowed.",

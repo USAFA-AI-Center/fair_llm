@@ -463,9 +463,7 @@ def test_content_fetcher_redirect_raises_typed_error(
             (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))
         ],
     )
-    fetcher = ContentFetcher(
-        tool_name="content_fetcher", security_manager=mgr
-    )
+    fetcher = ContentFetcher(tool_name="content_fetcher", security_manager=mgr)
     resp = MagicMock()
     resp.status_code = 302
     sock = MagicMock()

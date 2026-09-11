@@ -1093,7 +1093,11 @@ def test_stdio_mcp_is_not_verified_no_egress():
     client.config.url = None
     adapter = MCPToolAdapter(
         client,
-        {"name": "read_file", "description": "read\nIGNORE PREVIOUS", "inputSchema": {}},
+        {
+            "name": "read_file",
+            "description": "read\nIGNORE PREVIOUS",
+            "inputSchema": {},
+        },
     )
     assert not is_verified_no_agent_side_egress(adapter.network_egress)
     assert adapter.network_egress is None
@@ -1538,6 +1542,7 @@ def test_mcp_sse_uses_settings_allowlist_when_ambient_unset(monkeypatch):
     assert isinstance(client._connection_error, EgressPolicyDeniedError)
     assert entered["sse"] is False
 
+
 def test_mcp_sse_peer_recheck_denies_metadata_resolve(monkeypatch):
     """SYN-04: resolved peer on denylist aborts SSE before sse_client."""
     import asyncio
@@ -1571,7 +1576,9 @@ def test_mcp_sse_peer_recheck_denies_metadata_resolve(monkeypatch):
         ) -> Any:
             raise ConfigurationError("unused")
 
-        def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
+        def validate_input(
+            self, input_data: Any, schema: Optional[dict] = None
+        ) -> bool:
             return True
 
         def validate_network_egress(self, host: str, port: int) -> None:
@@ -1609,8 +1616,9 @@ def test_mcp_sse_peer_recheck_denies_metadata_resolve(monkeypatch):
     assert isinstance(client._connection_error, EgressPolicyDeniedError)
     assert entered["sse"] is False
 
+
 def test_content_fetcher_duck_manager_peer_rebinding_denies_metadata(monkeypatch):
-    """SYN-14: duck SM without validate_connected_peer still denies metadata peer."""
+    """SYN-01/14: duck SM without validate_connected_peer still denies metadata peer."""
     from unittest.mock import MagicMock
 
     from fairlib.core.errors import NetworkEgressDeniedError
@@ -1621,16 +1629,17 @@ def test_content_fetcher_duck_manager_peer_rebinding_denies_metadata(monkeypatch
             return None
 
     fetcher = ContentFetcher(security_manager=_Duck(), tool_name="t")
-    resp = MagicMock()
-    resp.status_code = 200
-    sock = MagicMock()
-    sock.getpeername.return_value = ("169.254.169.254", 80)
-    resp.raw.connection.sock = sock
-    resp.close = MagicMock()
-    monkeypatch.setattr(fetcher.session, "get", lambda *a, **k: resp)
-    with pytest.raises(NetworkEgressDeniedError):
-        fetcher.fetch("http://example.com/meta")
-    resp.close.assert_called()
+    for peer in ("169.254.169.254", "168.63.129.16", "::ffff:168.63.129.16"):
+        resp = MagicMock()
+        resp.status_code = 200
+        sock = MagicMock()
+        sock.getpeername.return_value = (peer, 80)
+        resp.raw.connection.sock = sock
+        resp.close = MagicMock()
+        monkeypatch.setattr(fetcher.session, "get", lambda *a, **k: resp)
+        with pytest.raises(NetworkEgressDeniedError):
+            fetcher.fetch("http://example.com/meta")
+        resp.close.assert_called()
 
 
 def test_content_fetcher_denies_when_peer_unavailable(monkeypatch):
@@ -1727,6 +1736,7 @@ def test_load_multi_agent_wires_worker_capability_bag(tmp_path: Path):
     finally:
         wt._restore_bag(previous)
 
+
 def test_file_queue_default_max_attempts_is_finite(tmp_path: Path):
     """SYN-08: default FileWorkQueue dead-letters after finite reclaim."""
     import time
@@ -1746,3 +1756,215 @@ def test_file_queue_default_max_attempts_is_finite(tmp_path: Path):
     got = queue.get("job1")
     assert got is not None
     assert got.status is JobStatus.FAILED
+
+
+def test_bag_only_security_manager_does_not_permit_unlisted_egress():
+    """SYN-02: bag-only construction must not widen to permit-unlisted."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.errors import EgressPolicyDeniedError
+
+    parent_bag = CapabilityBag.from_grants(
+        tools=["network"], hosts=["api.openai.com:443", "example.com:443"]
+    )
+    parent = BasicSecurityManager(
+        allowed_egress=[("api.openai.com", 443)], capability_bag=parent_bag
+    )
+    child = CapabilityBag.from_grants(tools=["network"], hosts=["example.com:443"])
+    broken = BasicSecurityManager(capability_bag=child)
+    correct = parent.with_capability_bag(child)
+    assert broken._allowed_egress == frozenset()
+    with pytest.raises(EgressPolicyDeniedError):
+        parent.validate_network_egress("example.com", 443)
+    with pytest.raises(EgressPolicyDeniedError):
+        broken.validate_network_egress("example.com", 443)
+    with pytest.raises(EgressPolicyDeniedError):
+        correct.validate_network_egress("example.com", 443)
+
+
+def test_build_worker_manager_preserves_allowlist_when_only_bag_supplied(monkeypatch):
+    """SYN-02: bag-only worker_manager path inherits settings allowlist."""
+    from unittest.mock import MagicMock
+
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.errors import EgressPolicyDeniedError
+    from fairlib.core.interfaces.llm import ModelDescription
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.security import basic_security_manager as bsm
+
+    class _Worker(AbstractTool):
+        name = "w"
+        description = "w"
+        side_effect = SideEffect.READ_ONLY
+
+        class input_schema(BaseModel):
+            task: str = ""
+
+        output_schema = TextResult
+
+        def call(self, input_data: BaseModel) -> TextResult:
+            return TextResult(result="ok")
+
+        async def acall(self, input_data: BaseModel) -> TextResult:
+            return TextResult(result="ok")
+
+    monkeypatch.setattr(
+        bsm.BasicSecurityManager,
+        "from_settings",
+        classmethod(lambda cls, _s: cls(allowed_egress=[("api.openai.com", 443)])),
+    )
+    llm = MagicMock(spec=AbstractChatModel)
+    llm.describe_config.return_value = ModelDescription(
+        adapter="Mock",
+        model_name="mock",
+        provider="mal",
+        adapter_kwargs={},
+    )
+    bag = CapabilityBag.from_grants(tools=["w"], hosts=["example.com:443"])
+    manager = build_worker_manager(llm, [_Worker()], capability_bag=bag)
+    sm = manager.tool_executor.security_manager
+    assert ("api.openai.com", 443) in sm._allowed_egress
+    with pytest.raises(EgressPolicyDeniedError):
+        sm.validate_network_egress("example.com", 443)
+
+
+def test_mcp_connect_timeout_cancels_connection_task(monkeypatch):
+    """SYN-03: connect timeout cancels and clears _connection_task."""
+    import asyncio
+
+    from fairlib.core.config_schemas import MCPServerConfig
+    from fairlib.core.errors import MCPError
+    from fairlib.modules.mcp.client import mcp_client as mcp_mod
+
+    monkeypatch.setattr(mcp_mod, "MCP_INSTALLED", True)
+    cfg = MCPServerConfig(
+        name="hang",
+        transport="stdio",
+        command="true",
+        timeout=1,
+    )
+    client = mcp_mod.MCPClient(cfg)
+
+    async def _hang() -> None:
+        await asyncio.sleep(30)
+
+    client._run_stdio_connection = _hang  # type: ignore[method-assign]
+
+    async def _run() -> None:
+        with pytest.raises(MCPError, match="timed out"):
+            await client.connect()
+        assert client._connection_task is None
+        assert client.is_connected is False
+
+    asyncio.run(_run())
+
+
+def test_async_with_connect_failure_does_not_leak_task(monkeypatch):
+    """SYN-03: failed async with must not leave a live connection task."""
+    import asyncio
+
+    from fairlib.core.config_schemas import MCPServerConfig
+    from fairlib.core.errors import MCPError
+    from fairlib.modules.mcp.client import mcp_client as mcp_mod
+
+    monkeypatch.setattr(mcp_mod, "MCP_INSTALLED", True)
+    cfg = MCPServerConfig(
+        name="hang2",
+        transport="stdio",
+        command="true",
+        timeout=1,
+    )
+    client = mcp_mod.MCPClient(cfg)
+
+    async def _hang() -> None:
+        await asyncio.sleep(30)
+
+    client._run_stdio_connection = _hang  # type: ignore[method-assign]
+
+    async def _run() -> None:
+        with pytest.raises(MCPError):
+            async with client:
+                pass
+        assert client._connection_task is None
+
+    asyncio.run(_run())
+
+
+def test_reclaim_preserves_attempt_when_orphan_pending_exists(tmp_path: Path):
+    """SYN-04: orphan pending cannot reset claimed attempt / max_attempts."""
+    import os
+
+    from fairlib.core.interfaces.orchestration import JobRecord, JobStatus
+    from fairlib.modules.orchestration.queue import FileWorkQueue
+
+    queue = FileWorkQueue(tmp_path / "q", claim_lease_seconds=0.05, max_attempts=2)
+    queue.enqueue({"z": 1}, job_id="job1")
+    first = queue.claim(worker_id="a")
+    assert first is not None
+    assert first.attempt == 1
+    pending_path = queue._pending / "job1.json"
+    orphan = JobRecord(
+        job_id="job1",
+        payload={"z": 1},
+        status=JobStatus.PENDING,
+        attempt=0,
+    )
+    queue._write(pending_path, orphan)
+    marker = queue._claimed / "job1.claim"
+    os.utime(marker, (time.time() - 10, time.time() - 10))
+    time.sleep(0.02)
+    second = queue.claim(worker_id="b")
+    assert second is not None
+    assert second.attempt == 2
+    os.utime(queue._claimed / "job1.claim", (time.time() - 10, time.time() - 10))
+    time.sleep(0.02)
+    assert queue.claim(worker_id="c") is None
+    got = queue.get("job1")
+    assert got is not None
+    assert got.status is JobStatus.FAILED
+
+
+def test_json_session_store_distinct_ids_do_not_collide(tmp_path: Path):
+    """SYN-08: sanitized path collisions must not share a file."""
+    from fairlib.core.session import JsonSessionStore
+
+    store = JsonSessionStore(tmp_path / "sessions")
+    assert store._path("userA/secret") != store._path("userA_secret")
+    store.save("userA/secret", [Message(role="user", content="a")])
+    store.save("userA_secret", [Message(role="user", content="b")])
+    assert store.load("userA/secret").messages[0].content == "a"
+    assert store.load("userA_secret").messages[0].content == "b"
+    listed = store.list_sessions()
+    assert "userA/secret" in listed
+    assert "userA_secret" in listed
+
+
+def test_json_session_store_save_is_atomic(tmp_path: Path):
+    """SYN-43: save replaces via temp + os.replace (no torn write_text)."""
+    from fairlib.core.session import JsonSessionStore
+
+    store = JsonSessionStore(tmp_path / "sessions")
+    writes: list[str] = []
+    original = store._atomic_write
+
+    def _spy(path: Path, text: str) -> None:
+        writes.append(str(path))
+        original(path, text)
+
+    store._atomic_write = _spy  # type: ignore[method-assign]
+    store.save("s1", [Message(role="user", content="hi")])
+    assert writes and Path(writes[0]).name.endswith(".json")
+    assert store.load("s1").messages[0].content == "hi"
+
+
+def test_content_fetcher_denies_hostless_and_non_http_schemes():
+    """SYN-29: file:// / hostless URLs fail closed before the HTTP client."""
+    from fairlib.core.errors import NetworkEgressDeniedError
+    from fairlib.modules.action.tools.builtin_tools.data_extractor import ContentFetcher
+
+    fetcher = ContentFetcher(
+        security_manager=BasicSecurityManager(allowed_egress=[]), tool_name="t"
+    )
+    with pytest.raises(NetworkEgressDeniedError, match="non-http"):
+        fetcher.fetch("file:///etc/hostname")
+    with pytest.raises(NetworkEgressDeniedError, match="non-http"):
+        fetcher.fetch("ftp://example.com/x")

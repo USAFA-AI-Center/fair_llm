@@ -151,7 +151,10 @@ def test_host_capability_via_validate_network_egress(monkeypatch):
         ],
     )
     bag = CapabilityBag.from_grants(hosts=["api.example.com:443"])
-    security = BasicSecurityManager(capability_bag=bag)
+    security = BasicSecurityManager(
+        capability_bag=bag,
+        allowed_egress=[("api.example.com", 443)],
+    )
     security.validate_network_egress("api.example.com", 443)
     with pytest.raises(CapabilityDeniedError):
         security.validate_network_egress("evil.example.com", 443)

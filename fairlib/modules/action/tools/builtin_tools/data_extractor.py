@@ -205,27 +205,35 @@ class ContentFetcher:
         parsed = urlparse(url)
         host = parsed.hostname
         port = parsed.port
+        scheme = (parsed.scheme or "").lower()
         if port is None:
-            port = 443 if parsed.scheme == "https" else 80
-        if host:
-            try:
-                security.validate_network_egress(host, port)
-            except CapabilityDeniedError as exc:
-                # Bag host denial: keep local host/port (IPv6-safe); do not
-                # re-parse exc.resource.
-                raise NetworkEgressDeniedError(
-                    str(exc),
-                    host=host,
-                    port=port,
-                    tool_name=self.tool_name,
-                ) from exc
-            except EgressPolicyDeniedError as exc:
-                raise NetworkEgressDeniedError(
-                    str(exc),
-                    host=exc.host,
-                    port=exc.port,
-                    tool_name=self.tool_name,
-                ) from exc
+            port = 443 if scheme == "https" else 80
+        # Fail closed: hostless / non-http(s) schemes must not skip egress.
+        if scheme not in {"http", "https"} or not host:
+            raise NetworkEgressDeniedError(
+                f"Network fetch refuses non-http(s) or hostless URL ({url!r}).",
+                host=host or "",
+                port=port,
+                tool_name=self.tool_name,
+            )
+        try:
+            security.validate_network_egress(host, port)
+        except CapabilityDeniedError as exc:
+            # Bag host denial: keep local host/port (IPv6-safe); do not
+            # re-parse exc.resource.
+            raise NetworkEgressDeniedError(
+                str(exc),
+                host=host,
+                port=port,
+                tool_name=self.tool_name,
+            ) from exc
+        except EgressPolicyDeniedError as exc:
+            raise NetworkEgressDeniedError(
+                str(exc),
+                host=exc.host,
+                port=exc.port,
+                tool_name=self.tool_name,
+            ) from exc
         try:
             response = self.session.get(
                 url, timeout=self.timeout, stream=True, allow_redirects=False

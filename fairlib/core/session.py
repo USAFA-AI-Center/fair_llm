@@ -7,12 +7,15 @@ can be rehydrated after a restart; checkpoints only record history positions.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Mapping, MutableMapping, Optional, Self
+from urllib.parse import quote, unquote
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
@@ -107,14 +110,38 @@ class JsonSessionStore(AbstractSessionStore):
         self.directory.mkdir(parents=True, exist_ok=True)
 
     def _path(self, session_id: str) -> Path:
-        safe = "".join(
-            ch if ch.isalnum() or ch in {"-", "_", "."} else "_" for ch in session_id
-        )
-        if not safe:
+        # Percent-encode so distinct ids (e.g. userA/secret vs userA_secret)
+        # never collapse onto one filename.
+        if not session_id or not str(session_id).strip():
             raise ConfigurationError(
                 "session_id must contain at least one safe character."
             )
+        safe = quote(str(session_id), safe="")
+        if not safe or safe in {".", ".."} or "/" in safe or "\\" in safe:
+            raise ConfigurationError(
+                "session_id must encode to a safe single path segment."
+            )
         return self.directory / f"{safe}.json"
+
+    def _atomic_write(self, path: Path, text: str) -> None:
+        """Replace path via temp file + os.replace (crash-safe)."""
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            dir=self.directory,
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def save(
         self,
@@ -146,8 +173,9 @@ class JsonSessionStore(AbstractSessionStore):
             updated_at=_utc_now(),
         )
         path = self._path(session_id)
-        path.write_text(
-            json.dumps(record.to_dict(), indent=2, sort_keys=True), encoding="utf-8"
+        self._atomic_write(
+            path,
+            json.dumps(record.to_dict(), indent=2, sort_keys=True),
         )
         return record
 
@@ -171,7 +199,7 @@ class JsonSessionStore(AbstractSessionStore):
             pass
 
     def list_sessions(self) -> list[str]:
-        return sorted(path.stem for path in self.directory.glob("*.json"))
+        return sorted(unquote(path.stem) for path in self.directory.glob("*.json"))
 
     def save_agent(
         self,
@@ -236,9 +264,9 @@ class JsonSessionStore(AbstractSessionStore):
                 created_at=record.created_at,
                 updated_at=_utc_now(),
             )
-            self._path(session_id).write_text(
+            self._atomic_write(
+                self._path(session_id),
                 json.dumps(updated.to_dict(), indent=2, sort_keys=True),
-                encoding="utf-8",
             )
             recovered.append(updated)
         return recovered

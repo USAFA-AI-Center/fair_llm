@@ -670,11 +670,7 @@ class AgentFactory:
             egress = getattr(tool, "network_egress", None)
             if egress:
                 for item in egress:
-                    if (
-                        isinstance(item, (tuple, list))
-                        and len(item) == 2
-                        and item[0]
-                    ):
+                    if isinstance(item, (tuple, list)) and len(item) == 2 and item[0]:
                         hosts.add(f"{item[0]}:{int(item[1])}")
             root = getattr(tool, "root", None)
             if isinstance(root, str) and root:
