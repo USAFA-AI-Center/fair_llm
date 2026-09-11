@@ -7,6 +7,7 @@ messages and is the primary interface for agentic workflows.
 """
 
 import abc
+import heapq
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
@@ -19,6 +20,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Sequence,
 )
 
 from fairlib.core.errors import ConfigurationError
@@ -55,6 +57,7 @@ class ModelDescription:
 
 _CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision")
 _OPTION_LABEL_CAP = 80
+_OPTION_LIST_CAP = 5
 
 
 @dataclass(frozen=True)
@@ -113,16 +116,16 @@ class ModelCapabilities:
                 "ModelCapabilities.generation_options must be a frozenset of "
                 f"str, got {type_name(options)}"
             )
-        unknown = sorted(
-            _option_label(name)
+        unknown = [
+            name
             for name in options
             if type(name) is not str or name not in GENERATION_OPTION_NAMES
-        )
+        ]
         if unknown:
             raise ConfigurationError(
                 "ModelCapabilities.generation_options names outside the neutral "
                 f"vocabulary ({', '.join(sorted(GENERATION_OPTION_NAMES))}): "
-                f"{', '.join(unknown)}"
+                f"{_option_labels(unknown)}"
             )
 
 
@@ -131,6 +134,19 @@ def _option_label(name: object) -> str:
     if type(name) is str:
         return repr(bounded(name, _OPTION_LABEL_CAP))
     return f"<{type_name(name)}>"
+
+
+def _option_labels(entries: Sequence[object]) -> str:
+    """Render offending entries with a fixed cap on how many are shown.
+
+    A refusal's size stays independent of how many names the caller
+    declared: each label is bounded, only the first few in sorted order
+    are rendered, and the rest are counted rather than listed.
+    """
+    shown = heapq.nsmallest(_OPTION_LIST_CAP, (_option_label(e) for e in entries))
+    rest = len(entries) - _OPTION_LIST_CAP
+    listed = ", ".join(shown)
+    return f"{listed} (+{rest} more)" if rest > 0 else listed
 
 
 class AbstractLanguageModel(abc.ABC):

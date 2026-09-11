@@ -210,3 +210,13 @@ def test_the_generation_option_check_ignores_a_forged_non_str_entry():
     assert AbstractChatModel._checked_call_options(_Model(), {"max_tokens": 5}) == {
         "max_tokens": 5
     }
+
+
+def test_a_refusal_lists_a_fixed_number_of_unknown_names_and_counts_the_rest():
+    names = frozenset(f"unknown_option_{index:06d}" for index in range(10_000))
+    with pytest.raises(ConfigurationError, match=r"\(\+9995 more\)") as info:
+        _record(generation_options=names)
+    message = str(info.value)
+    assert len(message) < 1000
+    assert "'unknown_option_000000'" in message
+    assert "'unknown_option_000005'" not in message
