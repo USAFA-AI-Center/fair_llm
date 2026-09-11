@@ -64,7 +64,7 @@ def maybe_record_breaker_failure(
         mark_breaker_counted(exc)
 
 
-class BreakerState(str, Enum):
+class BreakerState(Enum):
     CLOSED = "closed"
     OPEN = "open"
     HALF_OPEN = "half_open"

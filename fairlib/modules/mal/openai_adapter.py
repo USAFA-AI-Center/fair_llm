@@ -101,7 +101,7 @@ class OpenAIAdapter(AbstractChatModel):
                 msg_dict["name"] = msg.name
 
             if msg.tool_calls:
-                msg_dict["tool_calls"] = msg.tool_calls
+                msg_dict["tool_calls"] = list(msg.tool_calls)
 
             # OpenAI rejects tool_call_id on any role other than "tool".
             if msg.role == "tool" and msg.tool_call_id:

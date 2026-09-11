@@ -48,7 +48,7 @@ _DELIMITER_ESCAPES = (
 )
 
 
-class CitationCheckStatus(str, Enum):
+class CitationCheckStatus(Enum):
     """Outcome of one citation check.
 
     verified: the citation maps to an injected source (and, when a lookup is
@@ -73,7 +73,7 @@ _EXCLUDED_FROM_FABRICATION = frozenset(
 )
 
 
-class SourceLookupStatus(str, Enum):
+class SourceLookupStatus(Enum):
     """Outcome of an external locator lookup."""
 
     FOUND = "found"
@@ -81,7 +81,7 @@ class SourceLookupStatus(str, Enum):
     UNAVAILABLE = "unavailable"
 
 
-class CitationKind(str, Enum):
+class CitationKind(Enum):
     """How a citation span was recognized in generated text."""
 
     MARKER = "marker"

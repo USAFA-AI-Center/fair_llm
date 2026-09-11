@@ -71,3 +71,33 @@ def test_trace_records_the_model_invocation_event_without_content():
     assert payload["usage"]["done_reason"] == "length"
     assert payload["request_digest"] == "ab" * 16
     assert "content" not in payload
+
+
+def test_an_enum_member_is_traced_as_its_value():
+    from fairlib.core.events import SummarizationReason
+    from fairlib.core.message import DoneReason
+    from fairlib.core.trace import _to_trace_payload
+
+    assert (
+        _to_trace_payload(SummarizationReason.CAPABILITY_DENIED) == "capability_denied"
+    )
+    assert _to_trace_payload({"reason": DoneReason.LENGTH}) == {"reason": "length"}
+
+
+def test_an_enum_in_run_trace_metadata_saves_as_its_value(tmp_path):
+    import json
+
+    from fairlib.core.events import GuardType
+
+    bus = AgentEventBus()
+    recorder = TraceRecorder(bus, metadata={"guard": GuardType.REPEAT_SIGNATURE})
+    recorder.start()
+    path = recorder.finish(input_text="go").save(tmp_path / "trace.json")
+    assert json.loads(path.read_text())["metadata"] == {"guard": "repeat_signature"}
+
+
+def test_an_enum_dict_key_is_traced_as_its_value():
+    from fairlib.core.interfaces.tools import SideEffect
+    from fairlib.core.trace import _to_trace_payload
+
+    assert _to_trace_payload({SideEffect.READ_ONLY: 1}) == {"read_only": 1}

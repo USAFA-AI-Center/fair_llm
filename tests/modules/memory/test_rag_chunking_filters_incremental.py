@@ -158,3 +158,95 @@ def test_faiss_store_incremental_add_filter_and_json_mapping(tmp_path, monkeypat
         ].metadata["topic"]
         == "z"
     )
+
+
+def test_metadata_matches_compares_an_enum_member_as_its_value():
+    from fairlib.core.interfaces.tools import SideEffect
+    from fairlib.modules.memory.filters import metadata_matches
+
+    member = SideEffect.READ_ONLY
+    assert metadata_matches({"effect": member}, {"effect": "read_only"})
+    assert metadata_matches({"effect": "read_only"}, {"effect": member})
+    assert metadata_matches({"effect": "read_only"}, {"effect": [member]})
+    assert metadata_matches({"effect": member}, {"effect": {"read_only"}})
+    assert not metadata_matches({"effect": "mutating"}, {"effect": member})
+
+
+def test_metadata_matches_keeps_each_other_value_on_its_own_equality():
+    from dataclasses import dataclass
+
+    from fairlib.core.interfaces.tools import SideEffect
+    from fairlib.modules.memory.filters import metadata_matches
+
+    @dataclass
+    class First:
+        x: int
+
+    @dataclass
+    class Second:
+        x: int
+
+    assert not metadata_matches({"k": First(1)}, {"k": Second(1)})
+    assert not metadata_matches({"k": First(1)}, {"k": [Second(1)]})
+    assert not metadata_matches({"k": {"d": First(1)}}, {"k": {"d": Second(1)}})
+    assert metadata_matches({"k": First(1)}, {"k": First(1)})
+    assert metadata_matches(
+        {"k": {"effect": "read_only"}}, {"k": {"effect": SideEffect.READ_ONLY}}
+    )
+
+
+def _raise_on_iteration(self):
+    raise RuntimeError("the filter cannot be iterated")
+
+
+def test_a_membership_filter_that_cannot_be_read_is_refused_typed():
+    import pytest
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.memory.filters import metadata_matches
+
+    for kind in (list, tuple, set, frozenset):
+        broken = type("Broken", (kind,), {"__iter__": _raise_on_iteration})
+        assert metadata_matches({"status": "active"}, {"status": broken(["active"])})
+        with pytest.raises(ConfigurationError, match="could not be compared"):
+            metadata_matches({"status": "open"}, {"status": broken(["active"])})
+
+
+class _RaisesAgainstStr:
+    def __eq__(self, other):
+        if isinstance(other, str):
+            raise RuntimeError("cannot compare with a str")
+        return NotImplemented
+
+    __hash__ = object.__hash__
+
+
+def test_a_value_that_fails_against_an_enum_value_is_refused_typed():
+    import pytest
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.interfaces.tools import SideEffect
+    from fairlib.modules.memory.filters import metadata_matches
+
+    member = SideEffect.READ_ONLY
+    for expected in (member, [member], (member,), {member}):
+        with pytest.raises(ConfigurationError, match="could not be compared"):
+            metadata_matches({"k": _RaisesAgainstStr()}, {"k": expected})
+    assert not metadata_matches({"k": _RaisesAgainstStr()}, {"k": [1, 2]})
+
+
+class _UnreadableDict(dict):
+    def items(self):
+        raise RuntimeError("the mapping cannot be read")
+
+
+def test_a_conversion_refusal_reaches_the_caller_unwrapped():
+    import pytest
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.memory.filters import metadata_matches
+
+    with pytest.raises(ConfigurationError, match="plain data") as info:
+        metadata_matches({"k": _UnreadableDict(a=1)}, {"k": {"a": 1}})
+    assert "could not be compared" not in str(info.value)
+    assert not isinstance(info.value.__cause__, ConfigurationError)

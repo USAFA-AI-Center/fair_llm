@@ -24,7 +24,7 @@ from fairlib.core.errors import (
 from fairlib.core.message import FINAL_ANSWER_TOOL
 
 
-class SideEffect(str, Enum):
+class SideEffect(Enum):
     """The class of side effect a tool has, used to decide how to dispatch it.
 
     A tool declares exactly one value, the most restrictive that applies. The

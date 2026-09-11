@@ -1,12 +1,13 @@
 # tests/modules/memory/test_summarization.py
 import logging
+from dataclasses import FrozenInstanceError
 
 import pytest
 
 import fairlib.modules.memory.summarization as summ_mod
 from fairlib.core.errors import AdapterError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import MemorySummarizedEvent
+from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
 from fairlib.core.message import Message
 
 
@@ -184,14 +185,14 @@ async def test_aget_history_second_call_does_not_resummarize_if_within_limit():
     assert len(out1) == 1 + 2 + mem.messages_to_keep_at_end
     calls_after_first = fake_llm.calls
 
-    # Call again without adding new messages → should NOT summarize again
+    # Call again without adding new messages -> should NOT summarize again
     out2 = await mem.aget_history()
     assert out2 == out1
     assert fake_llm.calls == calls_after_first  # no new calls
 
 
 # =================================================================
-# Phase C tests — Memory pinning + MemorySummarizedEvent
+# Phase C tests - Memory pinning + MemorySummarizedEvent
 # =================================================================
 
 
@@ -510,7 +511,7 @@ class TestSummarizingMemoryBusEvents:
         assert event.summary.role == "assistant"
         assert "Summary content." in event.summary.content
         # default reason
-        assert event.reason == "max_history_length_exceeded"
+        assert event.reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
 
     @pytest.mark.asyncio
     async def test_c4_callback_does_not_fire_when_history_under_limit(self):
@@ -569,23 +570,18 @@ class TestSummarizingMemoryBusEvents:
 
     @pytest.mark.asyncio
     async def test_subscriber_mutation_does_not_corrupt_history(self):
-        """Subscriber-isolation guarantee: a subscriber that mutates any field
-        of any Message in event.kept or event.summary must NOT affect what
-        the framework holds in self.history. Closes the subscriber-isolation
-        gap on the success path; companion test below covers the fallback.
+        """A subscriber cannot change a Message in event.kept or event.summary:
+        every field write and every metadata write is refused, so what the
+        framework holds in self.history is untouched on the success path.
         """
         fake_llm = _FakeLLM(response_text="Concise summary.")
 
         captured = {}
+        refused = []
 
         def hostile_subscriber(event):
-            # Record original references and then attempt to corrupt them.
             captured["kept_len"] = len(event.kept)
-            for m in event.kept:
-                m.content = "TAMPERED"
-                m.role = "system"
-            event.summary.content = "TAMPERED"
-            event.summary.role = "user"
+            refused.extend(_attempt_tampering((*event.kept, event.summary)))
 
         bus = AgentEventBus()
         bus.subscribe(MemorySummarizedEvent, hostile_subscriber)
@@ -601,23 +597,21 @@ class TestSummarizingMemoryBusEvents:
 
         await mem.aget_history()
 
-        # No message in self.history should have the tampered marker
-        assert all(m.content != "TAMPERED" for m in mem.history), (
-            "subscriber mutation bled back into self.history"
-        )
         assert captured["kept_len"] > 0, "test sanity: subscriber must have run"
+        assert refused and all(refused), "a tampering write was accepted"
+        assert all(m.content != "TAMPERED" for m in mem.history)
+        assert all("tampered" not in m.metadata for m in mem.history)
 
     @pytest.mark.asyncio
     async def test_subscriber_mutation_isolation_on_adapter_failure_path(self):
-        """Same guarantee as above but on the adapter_failure_fallback path:
-        kept items there are aliases of the verbatim self.history; copying
-        them must keep self.history pristine when a subscriber tampers.
+        """Same guarantee on the adapter_failure_fallback path, where event.kept
+        holds the verbatim self.history messages themselves.
         """
         raising_llm = _RaisingLLM(provider="fake")
+        refused = []
 
         def hostile_subscriber(event):
-            for m in event.kept:
-                m.content = "TAMPERED"
+            refused.extend(_attempt_tampering(event.kept))
 
         bus = AgentEventBus()
         bus.subscribe(MemorySummarizedEvent, hostile_subscriber)
@@ -633,10 +627,28 @@ class TestSummarizingMemoryBusEvents:
 
         await mem.aget_history()
 
-        assert all(m.content != "TAMPERED" for m in mem.history), (
-            "subscriber mutation bled back into self.history on the "
-            "adapter_failure_fallback path"
-        )
+        assert refused and all(refused), "a tampering write was accepted"
+        assert all(m.content != "TAMPERED" for m in mem.history)
+        assert all("tampered" not in m.metadata for m in mem.history)
+
+
+def _attempt_tampering(messages):
+    """Try a field write and a metadata write on each message; True per refusal."""
+    outcomes = []
+    for message in messages:
+        try:
+            message.content = "TAMPERED"
+        except FrozenInstanceError:
+            outcomes.append(True)
+        else:
+            outcomes.append(False)
+        try:
+            message.metadata["tampered"] = True
+        except TypeError:
+            outcomes.append(True)
+        else:
+            outcomes.append(False)
+    return outcomes
 
 
 class TestSummarizingMemoryEightyPercentWarning:
@@ -647,7 +659,7 @@ class TestSummarizingMemoryEightyPercentWarning:
 
     def test_warning_fires_when_pinned_count_crosses_80pct(self, caplog):
         fake_llm = _FakeLLM()
-        # 80% of 10 is 8 → threshold crosses on the 8th pinned message
+        # 80% of 10 is 8 -> threshold crosses on the 8th pinned message
         mem = summ_mod.SummarizingMemory(
             fake_llm, max_history_length=10, messages_to_keep_at_end=4
         )
@@ -694,7 +706,7 @@ class TestSummarizingMemoryEightyPercentWarning:
             # First 7 keep us below 80%
             for i in range(7):
                 mem.add_message(_pin(f"P{i}"))
-            # 8th crosses the edge → 1 warning
+            # 8th crosses the edge -> 1 warning
             mem.add_message(_pin("P7"))
             # 9th and 10th also above the edge but should not re-fire
             mem.add_message(_pin("P8"))
@@ -778,7 +790,7 @@ class TestSummarizingMemoryRecoveryPhaseD:
         # Event fired with adapter_failure_fallback reason
         assert len(events) == 1
         event = events[0]
-        assert event.reason == "adapter_failure_fallback"
+        assert event.reason is SummarizationReason.ADAPTER_FAILURE_FALLBACK
         # Summary is a placeholder Message
         assert isinstance(event.summary, Message)
         assert event.summary.role == "assistant"
