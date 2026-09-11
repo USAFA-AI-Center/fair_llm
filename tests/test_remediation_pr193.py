@@ -7,7 +7,7 @@ import multiprocessing
 import threading
 import time
 from pathlib import Path
-from typing import Any, AsyncIterator, List
+from typing import Any, AsyncIterator, List, Optional
 
 import pytest
 from pydantic import BaseModel
@@ -529,15 +529,13 @@ def test_missing_usage_charges_estimate_floor():
 
 
 def test_settle_overshoot_hard_stops():
-    """AF-04: settle past ceiling records spend and raises."""
+    """AF-04: settle past ceiling records spend; next reserve refuses."""
     budget = CostBudget(
         session_usd_ceiling=1.0,
         rates=CostRates(usd_per_prompt_token=1.0),
     )
-    with pytest.raises(BudgetExceededError) as exc_info:
-        budget.settle_usd(5.0)
+    budget.settle_usd(5.0)
     assert budget.session_spent_usd == pytest.approx(5.0)
-    assert exc_info.value.scope == "session"
     with pytest.raises(BudgetExceededError):
         budget.reserve_before_call(0.1)
 
@@ -706,7 +704,7 @@ def test_simple_agent_budget_bind_and_from_settings():
 
 
 def test_bus_overshoot_surfaces_to_caller():
-    """AF-05: settle hard-stop raises to the ModelInvocation caller, not only logs."""
+    """AF-05 / SYN-06: settle overshoot keeps the reply; next reserve raises."""
     bus = AgentEventBus()
     budget = CostBudget(
         session_usd_ceiling=1.0,
@@ -716,19 +714,21 @@ def test_bus_overshoot_surfaces_to_caller():
     llm = _StubLLM()
     messages = [Message(role="user", content="hi")]
     # Reserve a small honest estimate, then settle huge actual usage.
-    with pytest.raises(BudgetExceededError):
-        with ModelInvocation(
-            bus, identity=("stub", "test"), messages=messages, budget=budget, llm=llm
-        ) as call:
-            call.completed(
-                Message(
-                    role="assistant",
-                    content="ok",
-                    usage=Usage(prompt_tokens=5, completion_tokens=0),
-                )
+    with ModelInvocation(
+        bus, identity=("stub", "test"), messages=messages, budget=budget, llm=llm
+    ) as call:
+        reply = call.completed(
+            Message(
+                role="assistant",
+                content="paid-answer",
+                usage=Usage(prompt_tokens=5, completion_tokens=0),
             )
+        )
+    assert reply.content == "paid-answer"
     assert budget.session_spent_usd == pytest.approx(5.0)
     assert budget.reserved_usd == 0.0
+    with pytest.raises(BudgetExceededError):
+        budget.reserve_before_call(0.1)
 
 
 def test_no_bus_settles_actual_usage():
@@ -1370,8 +1370,9 @@ def test_mcp_sse_connect_validates_egress_before_client(monkeypatch):
 
 
 def test_factory_security_manager_attaches_capability_bag(tmp_path: Path):
-    """SYN-R03-04: factory installs a non-None bag granting registered tools."""
+    """SYN-R03-04 / SYN-01: factory bag grants tools and the factory model."""
     from fairlib.core.interfaces.llm import ModelDescription
+    from fairlib.core.security_context import security_manager_scope
     from fairlib.modules.agent.factory import AgentFactory
 
     class _LLM(AbstractChatModel):
@@ -1381,7 +1382,7 @@ def test_factory_security_manager_attaches_capability_bag(tmp_path: Path):
         def describe_config(self) -> ModelDescription:
             return ModelDescription(
                 adapter="test",
-                model_name="stub",
+                model_name="gpt-test",
                 provider="test",
                 adapter_kwargs={},
             )
@@ -1417,6 +1418,12 @@ def test_factory_security_manager_attaches_capability_bag(tmp_path: Path):
     bag = agent.tool_executor.security_manager.get_capability_bag()
     assert bag is not None
     assert bag.allows_tool("safe_calculator")
+    assert bag.allows_model("gpt-test")
+    sm = agent.tool_executor.security_manager
+    with security_manager_scope(sm):
+        sm.check_model_capability("gpt-test")
+        reply = agent.llm.invoke([Message(role="user", content="hi")])
+    assert reply.content == "ok"
 
 
 def test_clamp_tool_retry_after_honors_finite_default_cap():
@@ -1465,3 +1472,277 @@ def test_shell_child_env_omits_api_keys_via_subprocess_run(monkeypatch, tmp_path
     assert captured["env"] is not None
     assert "OPENAI_API_KEY" not in captured["env"]
     assert captured["env"]["PATH"] == "/usr/bin:/bin"
+
+
+def test_host_grant_trailing_dot_matches_egress():
+    """SYN-05: bag + allowlist accept example.com and example.com. alike."""
+    from fairlib.core.capability_bag import CapabilityBag
+
+    bag = CapabilityBag.from_grants(hosts=["example.com"], tools=["t"])
+    mgr = BasicSecurityManager(
+        capability_bag=bag, allowed_egress=[("example.com", 443)]
+    )
+    mgr.validate_network_egress("example.com", 443)
+    mgr.validate_network_egress("example.com.", 443)
+    bag_dot = CapabilityBag.from_grants(hosts=["example.com."], tools=["t"])
+    mgr_dot = BasicSecurityManager(
+        capability_bag=bag_dot, allowed_egress=[("example.com", 443)]
+    )
+    mgr_dot.validate_network_egress("example.com", 443)
+    mgr_dot.validate_network_egress("Example.COM.", 443)
+
+
+def test_mcp_sse_uses_settings_allowlist_when_ambient_unset(monkeypatch):
+    """SYN-03: ambient unset + settings allowlist denies unlisted SSE hosts."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from fairlib.core.config_schemas import MCPServerConfig
+    from fairlib.core.errors import EgressPolicyDeniedError, MCPError
+    from fairlib.modules.mcp.client import mcp_client as mcp_mod
+    from fairlib.modules.security import basic_security_manager as bsm_mod
+
+    entered = {"sse": False}
+
+    class _CM:
+        async def __aenter__(self):
+            entered["sse"] = True
+            raise AssertionError("sse_client must not run for denied host")
+
+        async def __aexit__(self, *args):
+            return False
+
+    def _from_settings(_cls, _settings):
+        return BasicSecurityManager(allowed_egress=[("allowed.only", 443)])
+
+    monkeypatch.setattr(
+        bsm_mod.BasicSecurityManager,
+        "from_settings",
+        classmethod(_from_settings),
+    )
+    monkeypatch.setattr(mcp_mod, "MCP_INSTALLED", True)
+    monkeypatch.setattr(mcp_mod, "ClientSession", MagicMock())
+    monkeypatch.setattr(mcp_mod, "StdioServerParameters", MagicMock())
+    monkeypatch.setattr(mcp_mod, "stdio_client", MagicMock())
+    monkeypatch.setattr(mcp_mod, "SSE_AVAILABLE", True)
+    monkeypatch.setattr(mcp_mod, "sse_client", lambda url: _CM())
+    cfg = MCPServerConfig(
+        name="sse",
+        transport="sse",
+        url="https://example.com/sse",
+        timeout=1,
+    )
+    client = mcp_mod.MCPClient(cfg)
+    with pytest.raises(MCPError):
+        asyncio.run(client.connect())
+    assert isinstance(client._connection_error, EgressPolicyDeniedError)
+    assert entered["sse"] is False
+
+def test_mcp_sse_peer_recheck_denies_metadata_resolve(monkeypatch):
+    """SYN-04: resolved peer on denylist aborts SSE before sse_client."""
+    import asyncio
+    import socket
+    from unittest.mock import MagicMock
+
+    from fairlib.core.config_schemas import MCPServerConfig
+    from fairlib.core.errors import EgressPolicyDeniedError, MCPError
+    from fairlib.core.interfaces.security import AbstractSecurityManager
+    from fairlib.core.security_context import security_manager_scope
+    from fairlib.modules.mcp.client import mcp_client as mcp_mod
+
+    entered = {"sse": False}
+
+    class _CM:
+        async def __aenter__(self):
+            entered["sse"] = True
+            raise AssertionError("sse_client must not run for metadata peer")
+
+        async def __aexit__(self, *args):
+            return False
+
+    class _HostnameOnlySM(AbstractSecurityManager):
+        """Allows the hostname string; peer denylist comes from the abstract default."""
+
+        def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
+            raise ConfigurationError("unused")
+
+        async def asandbox_code_execution(
+            self, code: str, language: str = "python"
+        ) -> Any:
+            raise ConfigurationError("unused")
+
+        def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
+            return True
+
+        def validate_network_egress(self, host: str, port: int) -> None:
+            if host.rstrip(".").lower() != "evil.example":
+                raise EgressPolicyDeniedError(
+                    f"Network egress to {host}:{port} is not allowed.",
+                    host=host,
+                    port=port,
+                )
+
+    def _gai(host, *_a, **_k):
+        if host in {"evil.example", "evil.example."}:
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("169.254.169.254", 0)),
+            ]
+        raise socket.gaierror("unexpected")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _gai)
+    monkeypatch.setattr(mcp_mod, "MCP_INSTALLED", True)
+    monkeypatch.setattr(mcp_mod, "ClientSession", MagicMock())
+    monkeypatch.setattr(mcp_mod, "StdioServerParameters", MagicMock())
+    monkeypatch.setattr(mcp_mod, "stdio_client", MagicMock())
+    monkeypatch.setattr(mcp_mod, "SSE_AVAILABLE", True)
+    monkeypatch.setattr(mcp_mod, "sse_client", lambda url: _CM())
+    cfg = MCPServerConfig(
+        name="sse",
+        transport="sse",
+        url="http://evil.example/sse",
+        timeout=1,
+    )
+    client = mcp_mod.MCPClient(cfg)
+    with security_manager_scope(_HostnameOnlySM()):
+        with pytest.raises(MCPError):
+            asyncio.run(client.connect())
+    assert isinstance(client._connection_error, EgressPolicyDeniedError)
+    assert entered["sse"] is False
+
+def test_content_fetcher_duck_manager_peer_rebinding_denies_metadata(monkeypatch):
+    """SYN-14: duck SM without validate_connected_peer still denies metadata peer."""
+    from unittest.mock import MagicMock
+
+    from fairlib.core.errors import NetworkEgressDeniedError
+    from fairlib.modules.action.tools.builtin_tools.data_extractor import ContentFetcher
+
+    class _Duck:
+        def validate_network_egress(self, host: str, port: int) -> None:
+            return None
+
+    fetcher = ContentFetcher(security_manager=_Duck(), tool_name="t")
+    resp = MagicMock()
+    resp.status_code = 200
+    sock = MagicMock()
+    sock.getpeername.return_value = ("169.254.169.254", 80)
+    resp.raw.connection.sock = sock
+    resp.close = MagicMock()
+    monkeypatch.setattr(fetcher.session, "get", lambda *a, **k: resp)
+    with pytest.raises(NetworkEgressDeniedError):
+        fetcher.fetch("http://example.com/meta")
+    resp.close.assert_called()
+
+
+def test_content_fetcher_denies_when_peer_unavailable(monkeypatch):
+    """SYN-14: missing peer address after connect denies and closes."""
+    from unittest.mock import MagicMock
+
+    from fairlib.core.errors import NetworkEgressDeniedError
+    from fairlib.modules.action.tools.builtin_tools.data_extractor import ContentFetcher
+
+    fetcher = ContentFetcher(security_manager=BasicSecurityManager(), tool_name="t")
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.raw.connection.sock = None
+    resp.raw.connection.socket = None
+    resp.close = MagicMock()
+    monkeypatch.setattr(fetcher.session, "get", lambda *a, **k: resp)
+    with pytest.raises(NetworkEgressDeniedError, match="no peer address"):
+        fetcher.fetch("http://example.com/")
+    resp.close.assert_called()
+
+
+def test_load_multi_agent_wires_worker_capability_bag(tmp_path: Path):
+    """SYN-02: load_multi workers get non-empty attenuated bags for their tools."""
+    from fairlib.core.interfaces.llm import ModelDescription
+    from fairlib.modules.agent.factory import AgentFactory
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    class _LLM(AbstractChatModel):
+        def estimate_token_count(self, text: str) -> int:
+            return max(1, len(text) // 4)
+
+        def describe_config(self) -> ModelDescription:
+            return ModelDescription(
+                adapter="test",
+                model_name="mgr-model",
+                provider="test",
+                adapter_kwargs={},
+            )
+
+        def get_model_capabilities(self) -> dict:
+            return {}
+
+        def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+            return Message(role="assistant", content="ok")
+
+        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+            return Message(role="assistant", content="ok")
+
+        def stream(self, messages: List[Message], **kwargs: Any):
+            yield Message(role="assistant", content="ok")
+
+        async def astream(self, messages: List[Message], **kwargs: Any):
+            yield Message(role="assistant", content="ok")
+
+    cfg = tmp_path / "multi.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "max_delegation_steps": 3,
+                "manager": {"prompts": {}, "agent": {"tools": []}},
+                "workers": {
+                    "calc_worker": {
+                        "version": "1.0",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": {
+                            "tools": ["SafeCalculatorTool"],
+                            "stateless": True,
+                        },
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    manager = AgentFactory(_LLM()).load_multi(str(cfg))
+    tools = list(manager.planner.tool_registry.get_all_tools().values())
+    worker_tools = [t for t in tools if isinstance(t, WorkerAgentTool)]
+    assert worker_tools
+    wt = worker_tools[0]
+    assert wt.parent_bag is not None
+    assert wt.parent_bag.allows_tool("safe_calculator")
+    assert wt.parent_bag.allows_tool("calc_worker")
+    child = wt.effective_child_bag()
+    assert child is not None
+    assert child.allows_tool("safe_calculator")
+    # Install attenuated bag the way acall does and assert tool grant holds.
+    previous, child_mgr = wt._install_child_bag()
+    try:
+        assert child_mgr is not None
+        child_mgr.check_tool_capability("safe_calculator")
+    finally:
+        wt._restore_bag(previous)
+
+def test_file_queue_default_max_attempts_is_finite(tmp_path: Path):
+    """SYN-08: default FileWorkQueue dead-letters after finite reclaim."""
+    import time
+
+    from fairlib.core.interfaces.orchestration import JobStatus
+    from fairlib.modules.orchestration.queue import FileWorkQueue
+
+    queue = FileWorkQueue(tmp_path / "q", claim_lease_seconds=0.05)
+    assert queue._max_attempts > 0
+    queue.enqueue({"z": 1}, job_id="job1")
+    for attempt in range(queue._max_attempts):
+        claimed = queue.claim(worker_id=f"w{attempt}")
+        assert claimed is not None
+        assert claimed.attempt == attempt + 1
+        time.sleep(0.08)
+    assert queue.claim(worker_id="final") is None
+    got = queue.get("job1")
+    assert got is not None
+    assert got.status is JobStatus.FAILED

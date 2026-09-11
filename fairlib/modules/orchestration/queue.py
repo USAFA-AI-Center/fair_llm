@@ -31,7 +31,8 @@ __all__ = ["FileWorkQueue"]
 
 _JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _DEFAULT_CLAIM_LEASE_SECONDS = 300.0
-_DEFAULT_MAX_ATTEMPTS = 0  # 0 = unlimited
+# Finite default so crashed workers cannot reclaim forever (0 = unlimited).
+_DEFAULT_MAX_ATTEMPTS = 3
 
 
 def _safe_job_id(job_id: str) -> str:

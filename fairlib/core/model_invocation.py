@@ -252,8 +252,8 @@ class ModelInvocation:
             return
         consume = getattr(budget, "consume_reservation", None)
         if callable(consume):
-            # BudgetExceededError (hard-stop after spend) must reach the caller;
-            # consume_reservation already dropped the hold before raising.
+            # BudgetExceededError from pre-call reserve must reach the caller;
+            # post-spend hard-stop is deferred so paid replies are not discarded.
             consume(reserved_usd, self._usage)
 
     def _reserve_budget(self) -> None:

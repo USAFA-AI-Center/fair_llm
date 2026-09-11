@@ -83,6 +83,54 @@ class AbstractSecurityManager(abc.ABC):
         """
         return
 
+    def validate_connected_peer(self, peer_ip: str, port: int) -> None:
+        """Deny connected peers on the default denylist (DNS-rebinding guard).
+
+        Hostname allowlist membership is not required: the name was already
+        authorized before connect. The default blocks loopback, private,
+        link-local, CGNAT, and cloud-metadata peer addresses so duck/abstract
+        managers cannot skip rebinding checks.
+        """
+        import ipaddress
+
+        from fairlib.core.errors import EgressPolicyDeniedError
+
+        normalized = peer_ip.strip().lower().rstrip(".")
+        if normalized.startswith("[") and normalized.endswith("]"):
+            normalized = normalized[1:-1]
+        try:
+            addr = ipaddress.ip_address(normalized)
+        except ValueError as exc:
+            raise EgressPolicyDeniedError(
+                f"Network egress peer {peer_ip!r} is not a usable IP address.",
+                host=peer_ip,
+                port=port,
+            ) from exc
+        # IPv4-mapped IPv6 must be judged as the embedded IPv4.
+        if getattr(addr, "ipv4_mapped", None) is not None:
+            addr = addr.ipv4_mapped
+        blocked = (
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_multicast
+            or addr.is_reserved
+            or addr.is_unspecified
+        )
+        # CGNAT 100.64/10 is is_private=False on some Python builds; cover it.
+        if not blocked and addr.version == 4:
+            blocked = ipaddress.ip_network("100.64.0.0/10").overlaps(
+                ipaddress.ip_network(f"{addr}/32")
+            )
+        if not blocked and addr.version == 4 and str(addr).startswith("169.254."):
+            blocked = True
+        if blocked:
+            raise EgressPolicyDeniedError(
+                f"Network egress to {peer_ip}:{port} is not allowed.",
+                host=peer_ip,
+                port=port,
+            )
+
     def requires_declared_egress(self) -> bool:
         """True when EXTERNAL tools must declare network_egress before dispatch."""
         return False

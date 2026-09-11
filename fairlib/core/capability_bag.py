@@ -42,6 +42,7 @@ def _split_host_port(host: str) -> Tuple[str, Optional[int]]:
 
     Accepts bare names, name:port, bracketed IPv6 ([::1]), and [ipv6]:port.
     Returns the bare address (brackets stripped) and an optional port.
+    Trailing FQDN dots are stripped so bag grants match egress normalization.
     A bracketed name with a non-numeric :suffix raises ConfigurationError
     (fail-closed).
     """
@@ -50,7 +51,7 @@ def _split_host_port(host: str) -> Tuple[str, Optional[int]]:
         end = host.find("]")
         if end == -1:
             raise ConfigurationError(f"unclosed bracket in host grant: {host!r}")
-        name = host[1:end]
+        name = host[1:end].rstrip(".")
         rest = host[end + 1 :]
         if not rest:
             return name, None
@@ -66,8 +67,8 @@ def _split_host_port(host: str) -> Tuple[str, Optional[int]]:
     if host.count(":") == 1:
         name, _, port_s = host.rpartition(":")
         if port_s.isdigit():
-            return name, int(port_s)
-    return host, None
+            return name.rstrip("."), int(port_s)
+    return host.rstrip("."), None
 
 
 def _format_host_grant(name: str, port: Optional[int]) -> str:

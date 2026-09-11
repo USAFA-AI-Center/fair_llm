@@ -169,8 +169,10 @@ class MCPClient:
             return
 
         try:
+            import socket
             from urllib.parse import urlparse
 
+            from fairlib.core.config import settings
             from fairlib.core.security_context import current_security_manager
             from fairlib.modules.security.basic_security_manager import (
                 BasicSecurityManager,
@@ -185,8 +187,42 @@ class MCPClient:
                 self._ready_event.set()
                 return
             port = parsed.port or (443 if parsed.scheme == "https" else 80)
-            security = current_security_manager() or BasicSecurityManager()
+            # Prefer ambient (agent) SM; otherwise honor AppSettings allowlist.
+            # Never fall back to bare BasicSecurityManager() (permit-unlisted).
+            security = current_security_manager()
+            if security is None:
+                security = BasicSecurityManager.from_settings(settings)
             security.validate_network_egress(host, port)
+            # Resolve-then-recheck peers before connect (DNS rebinding window).
+            try:
+                infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            except socket.gaierror:
+                infos = []
+            peer_ips: list[str] = []
+            for info in infos:
+                try:
+                    peer_ips.append(str(info[4][0]))
+                except (IndexError, TypeError):
+                    continue
+            if not peer_ips:
+                from fairlib.core.errors import EgressPolicyDeniedError
+
+                raise EgressPolicyDeniedError(
+                    f"Network egress to {host}:{port} could not be verified "
+                    "(DNS did not resolve before SSE connect).",
+                    host=host,
+                    port=port,
+                )
+            validate_peer = getattr(security, "validate_connected_peer", None)
+            for peer_ip in peer_ips:
+                if callable(validate_peer):
+                    validate_peer(peer_ip, port)
+                else:
+                    from fairlib.core.interfaces.security import AbstractSecurityManager
+
+                    AbstractSecurityManager.validate_connected_peer(
+                        security, peer_ip, port
+                    )
 
             async with sse_client(self.config.url) as (read_stream, write_stream):
                 async with ClientSession(read_stream, write_stream) as session:

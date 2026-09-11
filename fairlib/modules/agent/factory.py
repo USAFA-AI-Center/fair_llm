@@ -383,6 +383,7 @@ class AgentFactory:
                 doc.max_delegation_steps, "max_delegation_steps"
             ),
             security_manager=worker_security,
+            capability_bag=worker_security.get_capability_bag(),
             budget=worker_budget,
         )
         self._sync_role_description_from_content(manager, doc.manager.prompts.content)
@@ -573,26 +574,138 @@ class AgentFactory:
         security: BasicSecurityManager,
         tool_registry: ToolRegistry,
     ) -> None:
-        """Install a non-None bag granting registered tools (SYN-R03-04).
+        """Install a non-None bag granting tools, model, and declared hosts.
 
         Factory defaults previously left capability_bag=None so every
-        check_tool_capability was a no-op. When the caller did not attach a
-        bag, grant every registered tool name and required_capability tag so
-        checks are enforced without denying the configured tool set.
+        check_tool_capability was a no-op. A tools-only bag then default-denied
+        models/hosts/paths. When the caller did not attach a bag, grant every
+        registered tool name and required_capability tag, nested worker tools,
+        the factory LLM model id, and static network_egress / LLM egress hosts
+        so checks are enforced without denying the configured agent.
         """
         if security.get_capability_bag() is not None:
             return
         from fairlib.core.capability_bag import CapabilityBag
 
-        grants: set[str] = set()
+        tools: set[str] = set()
+        hosts: set[str] = set()
+        models: set[str] = set()
+        path_prefixes: set[str] = set()
+        self._collect_registry_grants(
+            tool_registry,
+            tools=tools,
+            hosts=hosts,
+            models=models,
+            path_prefixes=path_prefixes,
+        )
+        model_id = self._factory_model_id()
+        if model_id:
+            models.add(model_id)
+        for host, port in self._factory_llm_hosts():
+            hosts.add(f"{host}:{int(port)}")
+        security.set_capability_bag(
+            CapabilityBag.from_grants(
+                tools=tools,
+                hosts=hosts,
+                models=models,
+                path_prefixes=path_prefixes,
+            )
+        )
+
+    def _factory_model_id(self) -> Optional[str]:
+        """Resolve the factory LLM model id for default bag grants."""
+        llm = self.llm
+        if llm is None:
+            return None
+        model = getattr(llm, "model_name", None)
+        if isinstance(model, str) and model:
+            return model
+        describe = getattr(llm, "describe_config", None)
+        if not callable(describe):
+            return None
+        try:
+            name = describe().model_name
+        except Exception:
+            return None
+        return name if isinstance(name, str) and name else None
+
+    def _factory_llm_hosts(self) -> list[tuple[str, int]]:
+        """Static egress hosts the factory LLM adapter may contact."""
+        llm = self.llm
+        if llm is None:
+            return []
+        from fairlib.modules.mal.egress_targets import declared_egress_for_llm
+
+        declared = declared_egress_for_llm(llm)
+        if not declared:
+            return []
+        return [(str(host), int(port)) for host, port in declared if host]
+
+    def _collect_registry_grants(
+        self,
+        tool_registry: ToolRegistry,
+        *,
+        tools: set[str],
+        hosts: set[str],
+        models: set[str],
+        path_prefixes: set[str],
+        visited: Optional[set[int]] = None,
+    ) -> None:
+        """Accumulate tool/host/model/path grants from a registry (nested workers)."""
+        if visited is None:
+            visited = set()
+        reg_id = id(tool_registry)
+        if reg_id in visited:
+            return
+        visited.add(reg_id)
+        from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
         for tool in tool_registry.get_all_tools().values():
             name = getattr(tool, "name", None)
             if isinstance(name, str) and name:
-                grants.add(name)
+                tools.add(name)
             cap = getattr(tool, "required_capability", None)
             if isinstance(cap, str) and cap:
-                grants.add(cap)
-        security.set_capability_bag(CapabilityBag.from_grants(tools=grants))
+                tools.add(cap)
+            egress = getattr(tool, "network_egress", None)
+            if egress:
+                for item in egress:
+                    if (
+                        isinstance(item, (tuple, list))
+                        and len(item) == 2
+                        and item[0]
+                    ):
+                        hosts.add(f"{item[0]}:{int(item[1])}")
+            root = getattr(tool, "root", None)
+            if isinstance(root, str) and root:
+                path_prefixes.add(root)
+            elif root is not None:
+                root_s = str(root)
+                if root_s:
+                    path_prefixes.add(root_s)
+            if isinstance(tool, WorkerAgentTool):
+                worker = tool.worker
+                model_id = tool._worker_model_id()
+                if model_id:
+                    models.add(model_id)
+                executor = getattr(worker, "tool_executor", None)
+                nested_reg = (
+                    getattr(executor, "tool_registry", None)
+                    if executor is not None
+                    else None
+                )
+                if nested_reg is None:
+                    planner = getattr(worker, "planner", None)
+                    nested_reg = getattr(planner, "tool_registry", None)
+                if nested_reg is not None:
+                    self._collect_registry_grants(
+                        nested_reg,
+                        tools=tools,
+                        hosts=hosts,
+                        models=models,
+                        path_prefixes=path_prefixes,
+                        visited=visited,
+                    )
 
     def _build_worker_tools(
         self,

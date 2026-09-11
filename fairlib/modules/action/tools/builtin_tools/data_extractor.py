@@ -247,8 +247,12 @@ class ContentFetcher:
                 if callable(validate_peer):
                     validate_peer(peer_ip, port)
                 else:
-                    # Duck managers without a peer hook: denylist via full validate.
-                    security.validate_network_egress(peer_ip, port)
+                    # Duck managers without the hook still get denylist recheck.
+                    from fairlib.core.interfaces.security import AbstractSecurityManager
+
+                    AbstractSecurityManager.validate_connected_peer(
+                        security, peer_ip, port
+                    )
             except (CapabilityDeniedError, EgressPolicyDeniedError) as exc:
                 response.close()
                 raise NetworkEgressDeniedError(

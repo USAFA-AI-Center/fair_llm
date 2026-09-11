@@ -515,10 +515,10 @@ class BasicSecurityManager(AbstractSecurityManager):
         """Deny a connected peer address on the default denylist (rebinding guard).
 
         Unlike validate_network_egress, this does not require the peer IP to
-        appear on an hostname allowlist: the hostname was already authorized,
-        and the peer check only blocks private/metadata/CGNAT rebound targets.
+        appear on a hostname allowlist or capability-bag host grant: the
+        hostname was already authorized, and the peer check only blocks
+        private/metadata/CGNAT rebound targets.
         """
-        self.check_host_capability(peer_ip, port)
         normalized = _normalize_egress_host(peer_ip)
         try:
             addr = ipaddress.ip_address(normalized)

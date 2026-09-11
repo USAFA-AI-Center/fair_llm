@@ -345,14 +345,14 @@ class CostBudget:
 
         Missing or unusable usage charges the reserved estimate (floor). Day-ledger
         provisionals are undone on the day that received them; actual spend
-        lands on the current UTC day.
+        lands on the current UTC day. Post-spend ceiling cross emits and marks
+        crossed without raising so successful replies are not discarded.
         """
         reserve = max(0.0, float(reserved_usd))
         amount = self._charge_usd_for_usage(usage, floor_usd=reserve)
         if reserve == 0.0 and amount == 0.0:
             return
         event: Optional[BudgetExceededEvent] = None
-        error: Optional[BudgetExceededError] = None
         with self._lock:
             removed = self._take_holds_locked(reserve)
             self._reserved = max(0.0, self._reserved - reserve)
@@ -369,15 +369,15 @@ class CostBudget:
             if amount > 0.0:
                 self._day_spent = self._persist_day_delta_locked(amount)
                 self._session_spent += amount
-            event, error = self._hard_stop_after_spend_locked(
+            event, _hard_stop = self._hard_stop_after_spend_locked(
                 session_before=session_before,
                 day_before=day_before,
                 amount=amount,
             )
         if event is not None:
             self._publish_exceeded(event)
-        if error is not None:
-            raise error
+        # Spend already applied and the reply/stream was produced; do not raise
+        # here (that would discard paid output). Next reserve/gate refuses.
 
     def _charge_usd_for_usage(
         self, usage: Optional[Usage], *, floor_usd: float
@@ -397,12 +397,16 @@ class CostBudget:
         return self.cost_usd(prompt_n, completion_n)
 
     def settle_usd(self, usd: float) -> None:
-        """Add a positive USD amount to the ledgers; hard-stop if a ceiling is crossed."""
+        """Add a positive USD amount to the ledgers; mark hard-stop if crossed.
+
+        Crossing a ceiling emits BudgetExceededEvent and sets the crossed
+        flag, but does not raise: callers that already hold paid output must
+        keep it. The next gate_before_call / reserve_before_call refuses.
+        """
         amount = max(0.0, float(usd))
         if amount == 0.0:
             return
         event: Optional[BudgetExceededEvent] = None
-        error: Optional[BudgetExceededError] = None
         with self._lock:
             self._roll_day_if_needed()
             session_before = self._session_spent
@@ -415,15 +419,14 @@ class CostBudget:
             # while the shared day ledger silently under-counts.
             self._day_spent = self._persist_day_delta_locked(amount)
             self._session_spent += amount
-            event, error = self._hard_stop_after_spend_locked(
+            event, _hard_stop = self._hard_stop_after_spend_locked(
                 session_before=session_before,
                 day_before=day_before,
                 amount=amount,
             )
         if event is not None:
             self._publish_exceeded(event)
-        if error is not None:
-            raise error
+        # Post-spend hard-stop marks crossed + emits; raise on the next gate.
 
     def _check_estimate(self, estimated_usd: float) -> None:
         """Refuse when estimate would cross a ceiling; does not change reserved."""
