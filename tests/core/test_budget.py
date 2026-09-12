@@ -531,6 +531,36 @@ def test_cost_budget_attach_accepts_second_bus_and_publishes_to_both():
     assert len(seen_b) >= 1
 
 
+@pytest.mark.asyncio
+async def test_day_ledger_lock_busy_on_event_loop_does_not_sleep(
+    tmp_path: Path, monkeypatch
+):
+    """Under a running asyncio loop, flock contention must not time.sleep."""
+    import fairlib.core.budget as budget_mod
+    from fairlib.core.errors import DayLedgerBusyError
+
+    ledger = tmp_path / "day.json"
+    ledger.write_text("{}", encoding="utf-8")
+    budget = CostBudget(
+        day_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        day_ledger_path=ledger,
+    )
+    sleeps: list[float] = []
+
+    def _sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    def _flock(fd: int, op: int) -> None:
+        raise BlockingIOError()
+
+    monkeypatch.setattr(budget_mod.time, "sleep", _sleep)
+    monkeypatch.setattr(budget_mod.fcntl, "flock", _flock)
+    with pytest.raises(DayLedgerBusyError):
+        budget.reserve_before_call(0.1)
+    assert sleeps == []
+
+
 def test_negative_ceiling_rejected():
     with pytest.raises(ConfigurationError):
         CostBudget(session_usd_ceiling=-1.0)

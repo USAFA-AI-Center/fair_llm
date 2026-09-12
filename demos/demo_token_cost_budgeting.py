@@ -5,8 +5,9 @@ call's estimate and below two, so step 1 runs and settles from reported
 Usage, then a later call is refused. Also shows the EXTERNAL tool-call
 ceiling on BasicSecurityManager.
 
-Requires a local model; defaults to HuggingFaceAdapter("dolphin3-qwen25-3b").
-Set FAIR_LLM_DEMO_MODEL to override.
+Requires the local extra (`pip install 'fair-llm[local]'`) and a local model;
+defaults to HuggingFaceAdapter("dolphin3-qwen25-3b"). Set FAIR_LLM_DEMO_MODEL
+to override.
 """
 
 from __future__ import annotations

@@ -10,6 +10,7 @@ ModelInvocationEvent / Usage after the call.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import threading
@@ -714,6 +715,9 @@ class CostBudget:
         except (DayLedgerBusyError, OSError):
             # Busy lock or transient write failure: keep spend in-process and
             # flush on the next successful lock (fail-closed stays for corrupt).
+            # ponytail: peers reading the shared JSON cannot see these deltas
+            # until flush (brief day-ceiling overshoot risk under contention);
+            # upgrade: durable sidecar / lease TTL visible under a second lock.
             self._pending_day_deltas[day_key] = (
                 self._pending_day_deltas.get(day_key, 0.0) + amount
             )
@@ -789,8 +793,10 @@ class _NullFileLock:
 class _DayLedgerFileLock:
     """POSIX flock on a sibling .lock file; fail closed if locking is unavailable.
 
-    Uses LOCK_NB with a bounded retry so a stuck peer cannot freeze the
-    asyncio event loop for an unbounded wait.
+    Uses LOCK_NB with a bounded retry off the event loop so a stuck peer cannot
+    freeze a sync caller for an unbounded wait. On a running asyncio loop the
+    first BlockingIOError raises DayLedgerBusyError immediately (no time.sleep)
+    so reserve/settle under CostBudget._lock cannot stall the loop.
     """
 
     _LOCK_TIMEOUT_S = 0.5
@@ -800,6 +806,14 @@ class _DayLedgerFileLock:
         self._lock_path = ledger_path.with_suffix(ledger_path.suffix + ".lock")
         self._handle = None
 
+    @staticmethod
+    def _running_on_asyncio_loop() -> bool:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        return True
+
     def __enter__(self) -> "_DayLedgerFileLock":
         if fcntl is None:
             raise ConfigurationError(
@@ -807,13 +821,14 @@ class _DayLedgerFileLock:
             )
         self._lock_path.parent.mkdir(parents=True, exist_ok=True)
         self._handle = open(self._lock_path, "a+", encoding="utf-8")
+        on_loop = self._running_on_asyncio_loop()
         deadline = time.monotonic() + self._LOCK_TIMEOUT_S
         while True:
             try:
                 fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return self
             except BlockingIOError:
-                if time.monotonic() >= deadline:
+                if on_loop or time.monotonic() >= deadline:
                     self._handle.close()
                     self._handle = None
                     raise DayLedgerBusyError(

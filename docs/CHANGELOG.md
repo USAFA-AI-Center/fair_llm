@@ -66,7 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streams and re-prompts), with optional shared day ledger; `SimpleAgent` and
   `AgentFactory` bind one budget per model; `BasicSecurityManager` meters
   EXTERNAL / EXTERNAL_READ tool calls via `limits.budget.max_external_calls`
-  (0 = unlimited). Demo: `demos/demo_token_cost_budgeting.py`.
+  (0 = unlimited). Demo: `demos/demo_token_cost_budgeting.py` (requires
+  `pip install 'fair-llm[local]'` for HuggingFaceAdapter / torch).
 
 ### Changed
 
