@@ -382,6 +382,87 @@ def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
     assert sum(float(v) for v in on_disk.values()) == pytest.approx(0.04)
 
 
+def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
+    tmp_path: Path, monkeypatch
+):
+    """OSError on provisional-undo flush inside settle must not drop paid spend.
+
+    R5 residual: fail every replace after the reserve write so undo lands in
+    pending, then _sync_day_spent_locked's flush also fails. Spend must still
+    reach session_spent; fail-closed must not stick; disk recovers on settle.
+    """
+    import json
+
+    from fairlib.core.model_invocation import ModelInvocation
+
+    ledger = tmp_path / "day.json"
+    ledger.write_text("{}", encoding="utf-8")
+    budget = CostBudget(
+        session_usd_ceiling=0.05,
+        day_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=0.01),
+        day_ledger_path=ledger,
+        estimated_completion_tokens=0,
+    )
+    llm = _StubLLM()
+    messages = [Message(role="user", content="hello")]
+    replace_n = {"n": 0}
+    fail_after_reserve = {"on": True}
+    real_replace = Path.replace
+
+    def _replace(self, target):
+        if self.name.endswith(".tmp") and Path(target) == ledger:
+            replace_n["n"] += 1
+            # Replace 1 = reserve provisional. From 2 onward (undo + flush +
+            # actual) keep failing while the flag is set.
+            if replace_n["n"] >= 2 and fail_after_reserve["on"]:
+                raise OSError(28, "No space left on device")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _replace)
+
+    with ModelInvocation(
+        None, identity=None, messages=messages, budget=budget, llm=llm
+    ) as call:
+        reply = call.completed(
+            Message(
+                role="assistant",
+                content="paid",
+                usage=Usage(prompt_tokens=3, completion_tokens=0),
+            )
+        )
+    assert reply.content == "paid"
+    assert budget.session_spent_usd == pytest.approx(0.03)
+
+    fail_after_reserve["on"] = False
+    monkeypatch.setattr(Path, "replace", real_replace)
+    # Must still accept a tiny reserve (ledger not permanently unusable).
+    budget.reserve_before_call(0.01)
+    budget.release_reservation(0.01)
+    budget.settle_usd(0.01)
+    on_disk = json.loads(ledger.read_text(encoding="utf-8"))
+    assert sum(float(v) for v in on_disk.values()) == pytest.approx(0.04)
+
+
+def test_cost_budget_attachments_release_when_buses_collected():
+    """Shared CostBudget must not pin every attached agent bus forever (S-17)."""
+    import gc
+
+    budget = CostBudget(
+        session_usd_ceiling=1.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        estimated_completion_tokens=0,
+    )
+    buses = [AgentEventBus() for _ in range(20)]
+    for bus in buses:
+        budget.attach(bus)
+    assert len(budget._attachments) == 20
+    del buses, bus
+    gc.collect()
+    budget._prune_dead_attachments()
+    assert len(budget._attachments) == 0
+
+
 def test_flush_pending_clears_only_after_successful_replace(
     tmp_path: Path, monkeypatch
 ):

@@ -14,6 +14,7 @@ import json
 import math
 import threading
 import time
+import weakref
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -154,8 +155,10 @@ class CostBudget:
         # Settle/release ledger I/O failure: keep paid replies, refuse next reserve.
         # Reserved for corrupt/unreadable ledger; transient OSError uses pending deltas.
         self._ledger_unusable = False
-        # One budget may attach to several agent buses (shared factory budget).
-        self._attachments: List[Tuple["AbstractEventBus", "SubscriptionHandle"]] = []
+        # Weak refs so a shared/factory-reused budget does not pin dead agent buses.
+        self._attachments: List[
+            Tuple["weakref.ReferenceType[AbstractEventBus]", "SubscriptionHandle"]
+        ] = []
         if events is not None:
             self.attach(events)
 
@@ -215,13 +218,23 @@ class CostBudget:
 
         Re-attach of a known bus is a no-op. A second distinct bus adds another
         subscription so a factory-shared CostBudget can emit on every agent's bus
-        without replacing the caller's.
+        without replacing the caller's. Buses are held weakly so build-per-request
+        reuse does not grow `_attachments` without bound (S-17).
         """
-        for bus, _handle in self._attachments:
-            if bus is events:
+        self._prune_dead_attachments()
+        for bus_ref, _handle in self._attachments:
+            if bus_ref() is events:
                 return
         handle = events.subscribe(ModelInvocationEvent, self._on_invocation)
-        self._attachments.append((events, handle))
+        self._attachments.append((weakref.ref(events), handle))
+
+    def _prune_dead_attachments(self) -> None:
+        """Drop weakrefs whose buses were collected."""
+        self._attachments = [
+            (bus_ref, handle)
+            for bus_ref, handle in self._attachments
+            if bus_ref() is not None
+        ]
 
     def cost_usd(self, prompt_tokens: int, completion_tokens: int = 0) -> float:
         """USD for the given token counts at configured rates."""
@@ -623,8 +636,11 @@ class CostBudget:
         return event, error
 
     def _publish_exceeded(self, event: BudgetExceededEvent) -> None:
-        for bus, _handle in self._attachments:
-            bus.emit(event)
+        self._prune_dead_attachments()
+        for bus_ref, _handle in self._attachments:
+            bus = bus_ref()
+            if bus is not None:
+                bus.emit(event)
 
     def _roll_day_if_needed(self) -> None:
         today = _utc_day_key()
@@ -645,7 +661,8 @@ class CostBudget:
                 data = self._read_ledger_object_unlocked(path)
                 self._flush_pending_into_unlocked(data, path)
                 return self._require_day_usd(data, day_key, path)
-        except DayLedgerBusyError:
+        except (DayLedgerBusyError, OSError):
+            # Busy or flush write failure: keep pending/in-process totals.
             return self._pending_day_deltas.get(day_key, 0.0)
 
     def _sync_day_spent_locked(self) -> float:
@@ -658,8 +675,9 @@ class CostBudget:
                 data = self._read_ledger_object_unlocked(path)
                 self._flush_pending_into_unlocked(data, path)
                 self._day_spent = self._require_day_usd(data, self._day_key, path)
-        except DayLedgerBusyError:
-            # Keep the in-process total; pending deltas flush on the next lock.
+        except (DayLedgerBusyError, OSError):
+            # Busy lock or flush OSError must not escape settle/release: pending
+            # map still holds deferred spend; reconcile on the next healthy lock.
             pass
         return self._day_spent
 
