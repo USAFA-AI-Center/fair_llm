@@ -215,7 +215,7 @@ class CostBudget:
 
         Re-attach of a known bus is a no-op. A second distinct bus adds another
         subscription so a factory-shared CostBudget can emit on every agent's bus
-        without replacing the caller's (S-9 / B-10).
+        without replacing the caller's.
         """
         for bus, _handle in self._attachments:
             if bus is events:

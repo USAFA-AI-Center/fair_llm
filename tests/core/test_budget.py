@@ -323,7 +323,7 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
 def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
     tmp_path: Path, monkeypatch
 ):
-    """Transient settle write failure must keep spend (B-9), like busy-lock.
+    """Transient settle write failure must keep spend, like busy-lock.
 
     OSError at the actual-spend persist must not leave session_spent at 0 while
     a readable ledger lets the next reserve clear fail-closed. After fix: spend
@@ -412,7 +412,7 @@ def test_flush_pending_clears_only_after_successful_replace(
 
 
 def test_reserve_before_call_counts_pending_day_deltas(tmp_path: Path):
-    """reserve_before_call must flush busy-deferred deltas before the day gate (S-16)."""
+    """reserve_before_call must flush busy-deferred deltas before the day gate."""
     ledger = tmp_path / "day.json"
     ledger.write_text("{}", encoding="utf-8")
     budget = CostBudget(
@@ -430,7 +430,7 @@ def test_reserve_before_call_counts_pending_day_deltas(tmp_path: Path):
 
 
 def test_cost_budget_attach_accepts_second_bus_and_publishes_to_both():
-    """One CostBudget must attach to several agent buses and emit on each (B-10)."""
+    """One CostBudget must attach to several agent buses and emit on each."""
     bus_a = AgentEventBus()
     bus_b = AgentEventBus()
     seen_a: list = []

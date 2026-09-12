@@ -147,7 +147,7 @@ async def test_simple_agent_arun_refuses_before_transport():
 
 @pytest.mark.asyncio
 async def test_simple_agent_caller_budget_bus_receives_exceeded_event():
-    """Caller CostBudget bus must receive BudgetExceededEvent after agent attach (B-10/N-5).
+    """Caller CostBudget bus must receive BudgetExceededEvent after agent attach.
 
     One shared budget attaches to the caller's bus and the agent's bus;
     construction must not raise, and the caller must still see the event.
@@ -173,7 +173,7 @@ async def test_simple_agent_caller_budget_bus_receives_exceeded_event():
 
 @pytest.mark.asyncio
 async def test_simple_agent_caller_budget_on_agent_bus_emits_event():
-    """Pass the agent's bus into CostBudget so attach is a no-op; event must land (N-5)."""
+    """Pass the agent's bus into CostBudget so attach is a no-op; event must land."""
     from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.events import BudgetExceededEvent
 
@@ -226,7 +226,7 @@ def test_factory_second_agent_reuses_or_skips_budget_on_shared_llm():
 
 
 def test_factory_multi_agent_with_session_ceiling_shares_one_budget(monkeypatch):
-    """Manager + worker under a non-zero session ceiling must build (B-10)."""
+    """Manager + worker under a non-zero session ceiling must build."""
     from fairlib.core.agent_config import parse_agent_document
     from fairlib.core.config import settings
     from fairlib.modules.agent.factory import AgentFactory
