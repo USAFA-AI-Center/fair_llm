@@ -320,6 +320,136 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
     )
 
 
+def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
+    tmp_path: Path, monkeypatch
+):
+    """Transient settle write failure must keep spend (B-9), like busy-lock.
+
+    OSError at the actual-spend persist must not leave session_spent at 0 while
+    a readable ledger lets the next reserve clear fail-closed. After fix: spend
+    stays in-process (pending path), session_spent includes the paid call, and a
+    later successful settle flushes the deferred delta to disk.
+    """
+    import json
+
+    from fairlib.core.model_invocation import ModelInvocation
+
+    ledger = tmp_path / "day.json"
+    ledger.write_text("{}", encoding="utf-8")
+    budget = CostBudget(
+        session_usd_ceiling=0.05,
+        day_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=0.01),
+        day_ledger_path=ledger,
+        estimated_completion_tokens=0,
+    )
+    llm = _StubLLM()
+    messages = [Message(role="user", content="hello")]
+    fail_once = {"done": False}
+    replace_n = {"n": 0}
+    real_replace = Path.replace
+
+    def _replace(self, target):
+        # Reserve writes once, consume undoes the provisional, then writes
+        # actual spend. Fail only that third ledger replace so OSError is
+        # raised inside _persist_day_delta_for_key_locked's try body.
+        if self.name.endswith(".tmp") and Path(target) == ledger:
+            replace_n["n"] += 1
+            if replace_n["n"] == 3 and not fail_once["done"]:
+                fail_once["done"] = True
+                raise OSError(28, "No space left on device")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _replace)
+
+    with ModelInvocation(
+        None, identity=None, messages=messages, budget=budget, llm=llm
+    ) as call:
+        reply = call.completed(
+            Message(
+                role="assistant",
+                content="paid",
+                usage=Usage(prompt_tokens=3, completion_tokens=0),
+            )
+        )
+    assert reply.content == "paid"
+    # Paid call cost = 3 * 0.01 = 0.03; must not vanish on write failure.
+    assert budget.session_spent_usd == pytest.approx(0.03)
+
+    monkeypatch.setattr(Path, "replace", real_replace)
+    budget.settle_usd(0.01)
+    on_disk = json.loads(ledger.read_text(encoding="utf-8"))
+    assert sum(float(v) for v in on_disk.values()) == pytest.approx(0.04)
+
+
+def test_flush_pending_clears_only_after_successful_replace(
+    tmp_path: Path, monkeypatch
+):
+    """_flush_pending_into_unlocked must not drop deltas when the write fails."""
+    ledger = tmp_path / "day.json"
+    ledger.write_text("{}", encoding="utf-8")
+    budget = CostBudget(
+        day_usd_ceiling=100.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        day_ledger_path=ledger,
+    )
+    day_key = budget._day_key
+    with budget._lock:
+        budget._pending_day_deltas[day_key] = 1.0
+
+    real_replace = Path.replace
+
+    def _boom(self, target):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path, "replace", _boom)
+    with pytest.raises(OSError):
+        with budget._lock:
+            data = budget._read_ledger_object_unlocked(ledger)
+            budget._flush_pending_into_unlocked(data, ledger)
+    monkeypatch.setattr(Path, "replace", real_replace)
+    assert budget._pending_day_deltas.get(day_key) == pytest.approx(1.0)
+
+
+def test_reserve_before_call_counts_pending_day_deltas(tmp_path: Path):
+    """reserve_before_call must flush busy-deferred deltas before the day gate (S-16)."""
+    ledger = tmp_path / "day.json"
+    ledger.write_text("{}", encoding="utf-8")
+    budget = CostBudget(
+        day_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        day_ledger_path=ledger,
+    )
+    with budget._lock:
+        budget._pending_day_deltas[budget._day_key] = 9.0
+        budget._day_spent = 9.0
+    # Disk alone is 0; with pending 9.0, estimate 5.0 must refuse (9+5 > 10).
+    with pytest.raises(BudgetExceededError) as excinfo:
+        budget.reserve_before_call(5.0)
+    assert excinfo.value.scope is BudgetScope.DAY
+
+
+def test_cost_budget_attach_accepts_second_bus_and_publishes_to_both():
+    """One CostBudget must attach to several agent buses and emit on each (B-10)."""
+    bus_a = AgentEventBus()
+    bus_b = AgentEventBus()
+    seen_a: list = []
+    seen_b: list = []
+    bus_a.subscribe(BudgetExceededEvent, seen_a.append)
+    bus_b.subscribe(BudgetExceededEvent, seen_b.append)
+    budget = CostBudget(
+        session_usd_ceiling=0.01,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        estimated_completion_tokens=0,
+        events=bus_a,
+    )
+    budget.attach(bus_b)  # must not raise ConfigurationError
+    with pytest.raises(BudgetExceededError):
+        budget.reserve_before_call(1.0)
+    assert len(seen_a) >= 1
+    assert len(seen_b) >= 1
+
+
 def test_negative_ceiling_rejected():
     with pytest.raises(ConfigurationError):
         CostBudget(session_usd_ceiling=-1.0)

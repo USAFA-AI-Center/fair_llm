@@ -109,7 +109,7 @@ async def test_simple_agent_bound_ainvoke_refuses_before_transport():
         estimated_completion_tokens=0,
     )
     agent, llm, _mgr = _build_agent(budget=budget)
-    assert getattr(llm, "_cost_budget", None) is budget
+    assert llm.cost_budget is budget
 
     history_only = [Message(role="user", content="hi")]
     prepared = [
@@ -138,7 +138,7 @@ async def test_simple_agent_arun_refuses_before_transport():
         estimated_completion_tokens=0,
     )
     agent, llm, _mgr = _build_agent(budget=budget)
-    assert getattr(llm, "_cost_budget", None) is budget
+    assert llm.cost_budget is budget
 
     with pytest.raises(BudgetExceededError):
         await agent.arun("hi")
@@ -146,13 +146,12 @@ async def test_simple_agent_arun_refuses_before_transport():
 
 
 @pytest.mark.asyncio
-async def test_simple_agent_keeps_or_refuses_caller_budget_bus():
-    """Caller-supplied CostBudget bus must see BudgetExceededEvent, or construction refuses.
+async def test_simple_agent_caller_budget_bus_receives_exceeded_event():
+    """Caller CostBudget bus must receive BudgetExceededEvent after agent attach (B-10/N-5).
 
-    SimpleAgent.attach must not silently move emissions onto a different bus
-    while the caller still listens on the bus they passed to CostBudget.
+    One shared budget attaches to the caller's bus and the agent's bus;
+    construction must not raise, and the caller must still see the event.
     """
-    from fairlib.core.errors import ConfigurationError
     from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.events import BudgetExceededEvent
 
@@ -165,13 +164,42 @@ async def test_simple_agent_keeps_or_refuses_caller_budget_bus():
         estimated_completion_tokens=0,
         events=caller_bus,
     )
-    try:
-        agent, llm, _mgr = _build_agent(budget=budget)
-    except ConfigurationError:
-        return
+    agent, llm, _mgr = _build_agent(budget=budget)
     with pytest.raises(BudgetExceededError):
         await agent.arun("hi")
     assert llm.transport_entered is False
+    assert len(seen) >= 1
+
+
+@pytest.mark.asyncio
+async def test_simple_agent_caller_budget_on_agent_bus_emits_event():
+    """Pass the agent's bus into CostBudget so attach is a no-op; event must land (N-5)."""
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import BudgetExceededEvent
+
+    bus = AgentEventBus()
+    seen: list[BudgetExceededEvent] = []
+    bus.subscribe(BudgetExceededEvent, seen.append)
+    budget = CostBudget(
+        session_usd_ceiling=0.05,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        estimated_completion_tokens=0,
+        events=bus,
+    )
+    model = _GatingLLM()
+    mgr = BasicSecurityManager()
+    registry = ToolRegistry()
+    agent = SimpleAgent(
+        llm=model,
+        planner=SimpleReActPlanner(model, registry),
+        tool_executor=ToolExecutor(registry, mgr),
+        memory=WorkingMemory(),
+        budget=budget,
+        events=bus,
+    )
+    with pytest.raises(BudgetExceededError):
+        await agent.arun("hi")
+    assert model.transport_entered is False
     assert len(seen) >= 1
 
 
@@ -180,7 +208,7 @@ def test_factory_second_agent_reuses_or_skips_budget_on_shared_llm():
 
     Default limits.budget is all-zero (unlimited). Building a second agent on
     the same model must either bind no budget, or reuse the same CostBudget
-    instance — not construct a fresh one that bind_cost_budget refuses.
+    instance - not construct a fresh one that bind_cost_budget refuses.
     """
     from fairlib.core.agent_config import parse_agent_document
     from fairlib.modules.agent.factory import AgentFactory
@@ -194,4 +222,32 @@ def test_factory_second_agent_reuses_or_skips_budget_on_shared_llm():
     # Default limits.budget is all-zero: bind nothing rather than a fresh budget.
     assert agent1.budget is None
     assert agent2.budget is None
-    assert getattr(llm, "_cost_budget", None) is None
+    assert llm.cost_budget is None
+
+
+def test_factory_multi_agent_with_session_ceiling_shares_one_budget(monkeypatch):
+    """Manager + worker under a non-zero session ceiling must build (B-10)."""
+    from fairlib.core.agent_config import parse_agent_document
+    from fairlib.core.config import settings
+    from fairlib.modules.agent.factory import AgentFactory
+
+    monkeypatch.setattr(settings.limits.budget, "session_usd_ceiling", 1.0)
+    monkeypatch.setattr(settings.limits.budget, "usd_per_prompt_token", 0.001)
+    llm = _GatingLLM()
+    factory = AgentFactory(llm)
+    doc = parse_agent_document(
+        {
+            "prompts": {},
+            "agent": {"tools": [], "max_steps": 2},
+            "workers": {
+                "helper": {
+                    "prompts": {},
+                    "agent": {"tools": [], "max_steps": 1},
+                }
+            },
+        }
+    )
+    manager = factory.from_document(doc)
+    assert manager.budget is not None
+    helper = manager.planner.tool_registry.get_all_tools()["helper"]
+    assert helper.worker.budget is manager.budget

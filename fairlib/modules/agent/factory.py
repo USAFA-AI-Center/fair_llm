@@ -562,7 +562,7 @@ class AgentFactory:
         if budget is not None:
             return budget
         llm = self._require_llm()
-        bound = getattr(llm, "_cost_budget", None)
+        bound = getattr(llm, "cost_budget", None)
         if bound is not None:
             return bound
         candidate = CostBudget.from_settings()

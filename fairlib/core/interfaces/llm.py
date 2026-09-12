@@ -346,7 +346,12 @@ class AbstractChatModel(abc.ABC):
 
     _event_bus: Optional["AbstractEventBus"] = None
     _invocation_identity: Optional[ModelIdentity] = None
-    _cost_budget: Optional[object] = None
+    _cost_budget: Optional["CostBudget"] = None
+
+    @property
+    def cost_budget(self) -> Optional["CostBudget"]:
+        """CostBudget bound via bind_cost_budget, or None when unbound."""
+        return self._cost_budget
 
     def bind_event_bus(self, bus: "AbstractEventBus") -> None:
         """Bind the bus that receives this model's ModelInvocationEvent.

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Deque, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Deque, List, Optional, Sequence, Tuple
 
 from fairlib.core.errors import (
     BudgetExceededError,
@@ -48,7 +48,6 @@ __all__ = [
     "BudgetScope",
     "CostBudget",
     "CostRates",
-    "DayLedgerBusyError",
     "estimate_messages_tokens",
 ]
 
@@ -153,10 +152,10 @@ class CostBudget:
         self._session_crossed = False
         self._day_crossed = False
         # Settle/release ledger I/O failure: keep paid replies, refuse next reserve.
+        # Reserved for corrupt/unreadable ledger; transient OSError uses pending deltas.
         self._ledger_unusable = False
-        self._events = events
-        self._attached = False
-        self._subscription: Optional["SubscriptionHandle"] = None
+        # One budget may attach to several agent buses (shared factory budget).
+        self._attachments: List[Tuple["AbstractEventBus", "SubscriptionHandle"]] = []
         if events is not None:
             self.attach(events)
 
@@ -212,23 +211,17 @@ class CostBudget:
             return self._reserved
 
     def attach(self, events: "AbstractEventBus") -> None:
-        """Subscribe once so completed invocations settle actual usage."""
-        if self._attached and self._events is events:
-            return
-        if self._attached and self._events is not None and self._events is not events:
-            raise ConfigurationError(
-                "CostBudget is already attached to a different event bus; "
-                "build it with the agent's bus, or omit events and let "
-                "SimpleAgent attach its own."
-            )
-        if self._subscription is not None and self._events is not None:
-            unsubscribe = getattr(self._events, "unsubscribe", None)
-            if callable(unsubscribe):
-                unsubscribe(self._subscription)
-            self._subscription = None
-        self._events = events
-        self._subscription = events.subscribe(ModelInvocationEvent, self._on_invocation)
-        self._attached = True
+        """Subscribe so completed invocations settle; one budget may use many buses.
+
+        Re-attach of a known bus is a no-op. A second distinct bus adds another
+        subscription so a factory-shared CostBudget can emit on every agent's bus
+        without replacing the caller's (S-9 / B-10).
+        """
+        for bus, _handle in self._attachments:
+            if bus is events:
+                return
+        handle = events.subscribe(ModelInvocationEvent, self._on_invocation)
+        self._attachments.append((events, handle))
 
     def cost_usd(self, prompt_tokens: int, completion_tokens: int = 0) -> float:
         """USD for the given token counts at configured rates."""
@@ -306,6 +299,7 @@ class CostBudget:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with self._ledger_file_lock():
                     data = self._read_ledger_object_unlocked(path)
+                    self._flush_pending_into_unlocked(data, path)
                     day_spent = self._require_day_usd(data, self._day_key, path)
                     event, error = self._refuse_estimate_locked(
                         estimate, day_observed=day_spent
@@ -629,9 +623,8 @@ class CostBudget:
         return event, error
 
     def _publish_exceeded(self, event: BudgetExceededEvent) -> None:
-        if self._events is None:
-            return
-        self._events.emit(event)
+        for bus, _handle in self._attachments:
+            bus.emit(event)
 
     def _roll_day_if_needed(self) -> None:
         today = _utc_day_key()
@@ -700,7 +693,9 @@ class CostBudget:
                 if day_key == self._day_key:
                     self._day_spent = updated
                 return updated
-        except DayLedgerBusyError:
+        except (DayLedgerBusyError, OSError):
+            # Busy lock or transient write failure: keep spend in-process and
+            # flush on the next successful lock (fail-closed stays for corrupt).
             self._pending_day_deltas[day_key] = (
                 self._pending_day_deltas.get(day_key, 0.0) + amount
             )
@@ -712,7 +707,7 @@ class CostBudget:
             return self._pending_day_deltas.get(day_key, 0.0)
 
     def _flush_pending_into_unlocked(self, data: dict, path: Path) -> None:
-        """Merge lock-timeout deltas into data and clear the pending map."""
+        """Merge lock-timeout deltas into data; clear pending only after replace."""
         if not self._pending_day_deltas:
             return
         for day_key, delta in self._pending_day_deltas.items():
@@ -721,10 +716,10 @@ class CostBudget:
             if updated < 0.0:
                 updated = 0.0
             data[day_key] = updated
-        self._pending_day_deltas.clear()
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
         tmp.replace(path)
+        self._pending_day_deltas.clear()
 
     def _ledger_file_lock(self):
         """Exclusive lock around the day-ledger file for cross-process settle."""
