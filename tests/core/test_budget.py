@@ -459,8 +459,48 @@ def test_cost_budget_attachments_release_when_buses_collected():
     assert len(budget._attachments) == 20
     del buses, bus
     gc.collect()
-    budget._prune_dead_attachments()
-    assert len(budget._attachments) == 0
+    # Prune via the public attach path (not a private helper), then keep one live bus.
+    budget.attach(AgentEventBus())
+    assert len(budget._attachments) == 1
+
+
+def test_consume_reservation_none_usage_charges_reserved_floor():
+    """Missing usage must charge the reserved estimate, never silent $0 (C3-002)."""
+    budget = CostBudget(
+        session_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        estimated_completion_tokens=0,
+    )
+    budget.reserve_before_call(0.5)
+    budget.consume_reservation(0.5, None)
+    assert budget.session_spent_usd == pytest.approx(0.5)
+    assert budget.reserved_usd == pytest.approx(0.0)
+
+
+def test_settle_usage_none_charges_floor_usd():
+    """settle_usage(None) must charge floor_usd so billable calls cannot settle at $0."""
+    budget = CostBudget(
+        session_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        estimated_completion_tokens=0,
+    )
+    budget.settle_usage(None, floor_usd=0.25)
+    assert budget.session_spent_usd == pytest.approx(0.25)
+
+
+def test_post_spend_hard_stop_settles_then_refuses_next_gate():
+    """Settling past a finite ceiling must keep spend and refuse the next gate (C3-003)."""
+    budget = CostBudget(
+        session_usd_ceiling=1.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        estimated_completion_tokens=0,
+    )
+    budget.settle_usd(1.5)  # must not raise on post-spend cross
+    assert budget.session_spent_usd == pytest.approx(1.5)
+    with pytest.raises(BudgetExceededError):
+        budget.gate_before_call(0.01)
+    with pytest.raises(BudgetExceededError):
+        budget.reserve_before_call(0.01)
 
 
 def test_flush_pending_clears_only_after_successful_replace(
