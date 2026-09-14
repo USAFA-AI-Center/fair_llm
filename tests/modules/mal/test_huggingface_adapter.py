@@ -6,6 +6,7 @@ All tests mock torch, transformers, model, and tokenizer - no GPU or downloads n
 """
 
 import asyncio
+import enum
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -556,6 +557,10 @@ class TestAttentionInterface:
 # TestGetModelCapabilities
 
 
+class _Window(enum.IntEnum):
+    W = 4096
+
+
 class TestGetModelCapabilities:
     def test_capabilities_no_streaming(self):
         adapter, _ = _make_adapter(stream=False)
@@ -620,6 +625,27 @@ class TestGetModelCapabilities:
         caps = adapter.get_model_capabilities()
 
         assert caps.max_context_window is None
+
+    def test_a_truthy_stream_argument_declares_streaming_as_a_bool(self):
+        adapter, _ = _make_adapter(stream=1)
+        caps = adapter.get_model_capabilities()
+        assert caps.streaming is True
+        adapter, _ = _make_adapter(stream=None)
+        assert adapter.get_model_capabilities().streaming is False
+
+    @pytest.mark.parametrize(
+        "candidate",
+        [True, _Window.W, 4096.0, "4096"],
+        ids=["bool", "int-enum", "float", "str"],
+    )
+    def test_a_window_candidate_that_is_not_exactly_an_int_is_ignored(self, candidate):
+        adapter, mocks = _make_adapter()
+        mocks["tokenizer"].model_max_length = candidate
+        mocks["model"].config.max_position_embeddings = 8192
+
+        caps = adapter.get_model_capabilities()
+
+        assert caps.max_context_window == 8192
 
 
 # TestErrorHandling

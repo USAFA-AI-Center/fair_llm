@@ -182,7 +182,7 @@ def test_transport_options_are_refused_before_any_planner_call(
     planner = mock_components["planner"]
     planner.aplan = AsyncMock(return_value=_final())
     agent = _agent(mock_components, build_agent)
-    with pytest.raises(ConfigurationError, match="refused: extra_headers"):
+    with pytest.raises(ConfigurationError, match="refused: 'extra_headers'"):
         asyncio.run(
             agent.arun(
                 "hi",

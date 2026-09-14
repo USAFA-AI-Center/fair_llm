@@ -129,7 +129,7 @@ class HuggingFaceAdapter(AbstractChatModel):
 
         self.model_name = MODEL_REGISTRY.get(model_name.lower(), model_name)
         self.verbose = kwargs.pop("verbose", True)
-        self.enable_streaming = stream
+        self.enable_streaming = bool(stream)
         # None means no generation deadline; zero, negative, or NaN raise
         # ConfigurationError.
         self.timeout = Resilience.normalize_timeout(kwargs.pop("timeout", None))
@@ -770,10 +770,12 @@ class HuggingFaceAdapter(AbstractChatModel):
         model_config = getattr(self.model, "config", None)
         config_max = getattr(model_config, "max_position_embeddings", None)
 
+        # Only a value whose type is exactly int (never a bool or another
+        # int subclass, which the record refuses) inside the sane range counts.
         candidates = [
             v
             for v in (tokenizer_max, config_max)
-            if isinstance(v, int) and 0 < v < 10_000_000
+            if type(v) is int and 0 < v < 10_000_000
         ]
         return ModelCapabilities(
             streaming=self.enable_streaming,

@@ -34,7 +34,7 @@ def test_every_neutral_name_passes_and_is_copied():
     ],
 )
 def test_transport_header_and_structural_names_are_refused(name):
-    with pytest.raises(ConfigurationError, match="refused: " + name):
+    with pytest.raises(ConfigurationError, match=f"refused: '{name}'"):
         checked_generation_options({"max_tokens": 5, name: {}})
 
 
@@ -56,7 +56,7 @@ def test_a_str_subclass_key_cannot_pass_as_another_name():
         def __hash__(self):
             return hash("seed")
 
-    with pytest.raises(ConfigurationError, match="refused: extra_headers"):
+    with pytest.raises(ConfigurationError, match="refused: 'extra_headers'"):
         checked_generation_options({_Lying("extra_headers"): {"x-api-key": "k"}})
 
 
@@ -181,3 +181,24 @@ def test_a_non_mapping_whose_type_name_raises_is_refused_typed():
 def test_canonical_names_refuse_a_non_str_key_under_the_owner():
     with pytest.raises(ConfigurationError, match="Model call options keys must be str"):
         canonical_option_names({1: 2}, "Model call options")  # type: ignore[dict-item]
+
+
+def test_a_refusal_lists_at_most_five_names_and_counts_the_rest():
+    options = {f"unknown_option_{index:06d}": 1 for index in range(10_000)}
+    with pytest.raises(ConfigurationError) as info:
+        checked_generation_options(options)
+    message = str(info.value)
+    assert "'unknown_option_000000'" in message
+    assert "'unknown_option_000005'" not in message
+    assert "(+9995 more)" in message
+    assert len(message) < 1000
+
+
+def test_a_refusal_bounds_and_escapes_a_refused_name():
+    name = "bad\x00name" + "y" * 5000
+    with pytest.raises(ConfigurationError) as info:
+        checked_generation_options({name: 1})
+    message = str(info.value)
+    assert "\\x00" in message
+    assert "\x00" not in message
+    assert len(message) < 400

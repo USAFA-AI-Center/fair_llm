@@ -14,10 +14,12 @@ their own per-call vocabularies for direct callers.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping, Optional
+import heapq
+from typing import Any, Dict, Mapping, Optional, Sequence
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import (
+    bounded,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -28,6 +30,7 @@ __all__ = [
     "GENERATION_OPTION_NAMES",
     "canonical_option_names",
     "checked_generation_options",
+    "option_name_labels",
 ]
 
 GENERATION_OPTION_NAMES: frozenset[str] = frozenset(
@@ -42,6 +45,31 @@ GENERATION_OPTION_NAMES: frozenset[str] = frozenset(
         "top_p",
     }
 )
+
+_OPTION_LABEL_CAP = 80
+_OPTION_LIST_CAP = 5
+
+
+def _option_label(name: object) -> str:
+    """Render one offending option entry without running its methods."""
+    if type(name) is str:
+        return repr(bounded(name, _OPTION_LABEL_CAP))
+    return f"<{type_name(name)}>"
+
+
+def option_name_labels(entries: Sequence[object]) -> str:
+    """Render offending option entries with a fixed cap on how many are shown.
+
+    A refusal's size stays independent of how many names the caller
+    supplied: each label is bounded, only the first few in sorted order
+    are rendered, and the rest are counted rather than listed. A str is
+    quoted through repr, so a control character shows escaped; anything
+    else is named by its type, never rendered.
+    """
+    shown = heapq.nsmallest(_OPTION_LIST_CAP, (_option_label(e) for e in entries))
+    rest = len(entries) - _OPTION_LIST_CAP
+    listed = ", ".join(shown)
+    return f"{listed} (+{rest} more)" if rest > 0 else listed
 
 
 def canonical_option_names(
@@ -108,6 +136,6 @@ def checked_generation_options(
         raise ConfigurationError(
             "generation_options may carry provider-neutral generation options "
             f"only ({', '.join(sorted(GENERATION_OPTION_NAMES))}); refused: "
-            f"{', '.join(sorted(refused))}."
+            f"{option_name_labels(refused)}."
         )
     return checked

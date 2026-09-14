@@ -220,3 +220,56 @@ def test_a_refusal_lists_a_fixed_number_of_unknown_names_and_counts_the_rest():
     assert len(message) < 1000
     assert "'unknown_option_000000'" in message
     assert "'unknown_option_000005'" not in message
+
+
+@pytest.mark.parametrize(
+    "window",
+    ["", "4096", [], 2.0, True, object(), _HostileInt(4096), 2**64],
+    ids=[
+        "empty-str",
+        "digit-str",
+        "list",
+        "float",
+        "bool",
+        "object",
+        "int-subclass",
+        "oversized",
+    ],
+)
+def test_the_context_window_warning_reads_a_forged_non_int_window_as_unknown(window):
+    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.message import Message
+
+    forged = object.__new__(ModelCapabilities)
+    for name, value in dict(
+        streaming=True,
+        tool_calling=False,
+        vision=False,
+        max_context_window=window,
+        generation_options=frozenset(),
+    ).items():
+        object.__setattr__(forged, name, value)
+
+    class _Model:
+        def get_model_capabilities(self):
+            return forged
+
+        def estimate_token_count(self, text):
+            return 10
+
+    AbstractChatModel._check_context_window_usage(
+        _Model(), [Message(role="user", content="hi")]
+    )
+
+
+class _LyingEqStr(str):
+    def __hash__(self):
+        return str.__hash__(self)
+
+    def __eq__(self, other):
+        raise RuntimeError("comparison must not run")
+
+
+def test_a_str_subclass_option_name_is_refused_without_running_its_methods():
+    with pytest.raises(ConfigurationError, match="<_LyingEqStr>"):
+        _record(generation_options=frozenset({_LyingEqStr("temperature")}))

@@ -88,7 +88,7 @@ def show_record(label: str, model: AbstractChatModel) -> None:
         print(f"  {field.name}: {value}")
 
 
-def ask_about_the_image(label: str, model: AbstractChatModel) -> None:
+def ask_about_the_image(model: AbstractChatModel) -> None:
     question = "In one short sentence, what shapes and colors are in this image?"
     message = Message(role="user", content=question, images=(SAMPLE_JPEG,))
     if model.get_model_capabilities().vision:
@@ -102,7 +102,7 @@ def ask_about_the_image(label: str, model: AbstractChatModel) -> None:
         print(f"  no vision declared, so the image is refused: {exc}")
 
 
-def ask_with_a_seed(label: str, model: AbstractChatModel) -> None:
+def ask_with_a_seed(model: AbstractChatModel) -> None:
     prompt = "Name one primary color. Answer with the color only."
     message = Message(role="user", content=prompt)
     if "seed" in model.get_model_capabilities().generation_options:
@@ -122,8 +122,8 @@ def main() -> None:
     print("One record per model; the loop never asks which provider it holds.\n")
     for label, model in build_models():
         show_record(label, model)
-        ask_about_the_image(label, model)
-        ask_with_a_seed(label, model)
+        ask_about_the_image(model)
+        ask_with_a_seed(model)
         print()
 
 

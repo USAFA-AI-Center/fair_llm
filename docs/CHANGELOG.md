@@ -48,6 +48,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and async-streaming wrappers instead of reporting it as a
   `DegradedResponse`.
 
+- `checked_generation_options` and `ModelCapabilities` render a refused
+  option-name list through one renderer, `option_name_labels` in
+  `fairlib.core.generation_options`: at most five names in sorted order,
+  each quoted and capped at 80 characters, and the rest counted, so a
+  refusal's size is independent of how many names the caller supplied.
+
+- The context-window warning applies the record's own window rule
+  (exactly an int, positive, at most 64 bits) before any comparison, so a
+  forged record's or a duck-typed capabilities object's window of any
+  other shape is an unknown window rather than a raw comparison error.
+  `HuggingFaceAdapter` declares `streaming` as the bool of its `stream`
+  argument and counts a context-window candidate only when its type is
+  exactly int, so a bool or an int subclass from a tokenizer or config
+  never passes the sanity range and then refuses the record.
+
 - Breaking: the core data types are immutable. `Message`, `Thought`,
   `Action`, `Observation`, `FinalAnswer` and `AgentCapability` are frozen
   dataclasses, so an event subscriber, a lifecycle hook, or any other

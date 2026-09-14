@@ -7,7 +7,6 @@ messages and is the primary interface for agentic workflows.
 """
 
 import abc
-import heapq
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
@@ -20,15 +19,15 @@ from typing import (
     List,
     Mapping,
     Optional,
-    Sequence,
 )
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.generation_options import (
     GENERATION_OPTION_NAMES,
     canonical_option_names,
+    option_name_labels,
 )
-from fairlib.core.limits import bounded, exact_str, type_name
+from fairlib.core.limits import exact_str, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.model_invocation import (
     ModelIdentity,
@@ -56,8 +55,6 @@ class ModelDescription:
 
 
 _CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision")
-_OPTION_LABEL_CAP = 80
-_OPTION_LIST_CAP = 5
 
 
 @dataclass(frozen=True)
@@ -125,28 +122,8 @@ class ModelCapabilities:
             raise ConfigurationError(
                 "ModelCapabilities.generation_options names outside the neutral "
                 f"vocabulary ({', '.join(sorted(GENERATION_OPTION_NAMES))}): "
-                f"{_option_labels(unknown)}"
+                f"{option_name_labels(unknown)}"
             )
-
-
-def _option_label(name: object) -> str:
-    """Render an offending generation-option entry without running its methods."""
-    if type(name) is str:
-        return repr(bounded(name, _OPTION_LABEL_CAP))
-    return f"<{type_name(name)}>"
-
-
-def _option_labels(entries: Sequence[object]) -> str:
-    """Render offending entries with a fixed cap on how many are shown.
-
-    A refusal's size stays independent of how many names the caller
-    declared: each label is bounded, only the first few in sorted order
-    are rendered, and the rest are counted rather than listed.
-    """
-    shown = heapq.nsmallest(_OPTION_LIST_CAP, (_option_label(e) for e in entries))
-    rest = len(entries) - _OPTION_LIST_CAP
-    listed = ", ".join(shown)
-    return f"{listed} (+{rest} more)" if rest > 0 else listed
 
 
 class AbstractLanguageModel(abc.ABC):
@@ -401,10 +378,18 @@ class AbstractChatModel(abc.ABC):
             threshold: The fraction (0.0 to 1.0) of the context window at or
                 above which a warning is emitted. Defaults to 0.5.
         """
+        # A record built by the constructor never carries anything but None
+        # or a positive int of at most 64 bits. The reader applies the
+        # constructor's own rule (exactly int, then int's own bit length and
+        # sign) before any comparison, so a forged record's value of another
+        # type, an int subclass, or a non-positive int is an unknown window
+        # that is never compared or divided by and never runs its own methods.
         max_context = self.get_model_capabilities().max_context_window
-        # A record built by the constructor never carries a non-positive
-        # window; one that does is read as an unknown window, never divided by.
-        if max_context is None or max_context <= 0:
+        if (
+            type(max_context) is not int
+            or int.bit_length(max_context) > 64
+            or max_context <= 0
+        ):
             return
 
         total_tokens = sum(
