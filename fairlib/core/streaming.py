@@ -151,7 +151,7 @@ async def consume_model_stream(
     """
     options: Dict[str, Any] = dict(generation_options or {})
     stream_id = next(_STREAM_IDS)
-    budget = getattr(llm, "_cost_budget", None)
+    budget = getattr(llm, "cost_budget", None)
     # Mutable hold so simulated/native paths can clear before outer finally.
     hold = [0.0]
     reserve = (

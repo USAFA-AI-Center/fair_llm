@@ -4,13 +4,12 @@ CostBudget is the pre-call gate and post-call settler for session and
 calendar-day spend ceilings. 0 on any ceiling means unlimited (the same
 convention as limits.py). Callers estimate with estimate_token_count times
 configured USD rates, reserve the estimate until the call finishes, refuse
-with BudgetExceededError before a billable request, then settle from
-ModelInvocationEvent / Usage after the call.
+with BudgetExceededError before a billable request, then settle from Usage
+after the call.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import math
 import threading
@@ -21,25 +20,28 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Deque, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Deque, Optional, Sequence, Tuple
 
 from fairlib.core.errors import (
     BudgetExceededError,
     ConfigurationError,
     DayLedgerBusyError,
 )
-from fairlib.core.events import BudgetExceededEvent, ModelInvocationEvent
+from fairlib.core.events import BudgetExceededEvent
 from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
     optional_float,
     optional_int,
 )
+from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
 
 if TYPE_CHECKING:
-    from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
+    from fairlib.core.interfaces.event_bus import AbstractEventBus
     from fairlib.core.interfaces.llm import AbstractChatModel
+
+logger = get_logger(__name__)
 
 try:
     import fcntl
@@ -92,11 +94,16 @@ def estimate_messages_tokens(
 class CostBudget:
     """Session and calendar-day USD ceilings with a pre-call gate.
 
-    Attach to an event bus so completed ModelInvocationEvent usage settles
-    the ledger. Bind to a chat model (bind_cost_budget) so ModelInvocation
+    Attach to an event bus so BudgetExceededEvent is published on ceiling
+    crossings. Bind to a chat model (bind_cost_budget) so ModelInvocation
     and consume_model_stream reserve against the exact transported messages
-    before provider I/O. gate_before_* is check-only; reserve_before_* holds
-    headroom until release or settle.
+    before provider I/O. gate_before_* is check-only (day figures can be
+    stale during ledger I/O trouble); reserve_before_* is the enforced gate
+    and holds headroom until release or settle.
+
+    Enabling a shared day ledger (opt-in via day_ledger_path) costs a bounded
+    worst-case 0.5 s blocking flock wait per reserve or settle on the calling
+    thread, alongside the ledger's other blocking file I/O.
     """
 
     def __init__(
@@ -156,10 +163,8 @@ class CostBudget:
         # Settle/release ledger I/O failure: keep paid replies, refuse next reserve.
         # Reserved for corrupt/unreadable ledger; transient OSError uses pending deltas.
         self._ledger_unusable = False
-        # Weak refs so a shared/factory-reused budget does not pin dead agent buses.
-        self._attachments: List[
-            Tuple["weakref.ReferenceType[AbstractEventBus]", "SubscriptionHandle"]
-        ] = []
+        # Weak set of emitter buses; shared/factory-reused budgets must not pin agents.
+        self._attachments: "weakref.WeakSet[AbstractEventBus]" = weakref.WeakSet()
         if events is not None:
             self.attach(events)
 
@@ -215,27 +220,15 @@ class CostBudget:
             return self._reserved
 
     def attach(self, events: "AbstractEventBus") -> None:
-        """Subscribe so completed invocations settle; one budget may use many buses.
+        """Register a bus so BudgetExceededEvent is published on crossings.
 
         Re-attach of a known bus is a no-op. A second distinct bus adds another
-        subscription so a factory-shared CostBudget can emit on every agent's bus
+        emitter so a factory-shared CostBudget can emit on every agent's bus
         without replacing the caller's. Buses are held weakly so build-per-request
-        reuse does not grow `_attachments` without bound (S-17).
+        reuse does not pin dead agent buses.
         """
-        self._prune_dead_attachments()
-        for bus_ref, _handle in self._attachments:
-            if bus_ref() is events:
-                return
-        handle = events.subscribe(ModelInvocationEvent, self._on_invocation)
-        self._attachments.append((weakref.ref(events), handle))
-
-    def _prune_dead_attachments(self) -> None:
-        """Drop weakrefs whose buses were collected."""
-        self._attachments = [
-            (bus_ref, handle)
-            for bus_ref, handle in self._attachments
-            if bus_ref() is not None
-        ]
+        with self._lock:
+            self._attachments.add(events)
 
     def cost_usd(self, prompt_tokens: int, completion_tokens: int = 0) -> float:
         """USD for the given token counts at configured rates."""
@@ -289,7 +282,11 @@ class CostBudget:
             return False
 
     def gate_before_call(self, estimated_usd: float) -> None:
-        """Check-only refuse when estimate would cross a ceiling; does not reserve."""
+        """Check-only refuse when estimate would cross a ceiling; does not reserve.
+
+        Advisory only: the day figure can be stale during ledger I/O trouble.
+        reserve_before_call is the enforced gate.
+        """
         with self._lock:
             self._raise_if_ledger_unusable_locked()
         self._check_estimate(estimated_usd)
@@ -298,9 +295,9 @@ class CostBudget:
         """Reserve estimate against session/day ceilings; return reserved USD.
 
         With a shared day ledger, the estimate is written to disk under flock so
-        other processes see in-flight headroom (ponytail: orphaned provisionals
-        after a crash inflate day spend until the ledger is edited; upgrade:
-        lease TTL on provisionals).
+        other processes see in-flight headroom (known limitation: orphaned
+        provisionals after a crash inflate day spend until the ledger is edited;
+        upgrade: lease TTL on provisionals).
         """
         estimate = self._require_finite_usd(estimated_usd, what="reserve_before_call")
         event: Optional[BudgetExceededEvent] = None
@@ -536,14 +533,6 @@ class CostBudget:
             )
         return None, None
 
-    def _on_invocation(self, event: ModelInvocationEvent) -> None:
-        # ModelInvocation / consume_model_stream settle via consume_reservation
-        # and emit reserved_usd=0 afterward. Only consume here when a legacy
-        # emitter still places a positive reserve on the event.
-        reserved = max(0.0, float(getattr(event, "reserved_usd", 0.0) or 0.0))
-        if reserved > 0.0:
-            self.consume_reservation(reserved, event.usage)
-
     def _take_holds_locked(self, amount: float) -> list[Tuple[str, float]]:
         """Remove FIFO holds totaling amount; caller holds self._lock."""
         remaining = max(0.0, float(amount))
@@ -637,11 +626,20 @@ class CostBudget:
         return event, error
 
     def _publish_exceeded(self, event: BudgetExceededEvent) -> None:
-        self._prune_dead_attachments()
-        for bus_ref, _handle in self._attachments:
-            bus = bus_ref()
-            if bus is not None:
-                bus.emit(event)
+        with self._lock:
+            buses = list(self._attachments)
+        if not buses:
+            logger.warning(
+                "BudgetExceededEvent with no live attached bus "
+                "(scope=%s limit=%s observed=%s estimate=%s)",
+                getattr(event, "scope", None),
+                getattr(event, "limit", None),
+                getattr(event, "observed", None),
+                getattr(event, "estimate", None),
+            )
+            return
+        for bus in buses:
+            bus.emit(event)
 
     def _roll_day_if_needed(self) -> None:
         today = _utc_day_key()
@@ -657,13 +655,22 @@ class CostBudget:
         path = self._day_ledger_path
         if not path.is_file():
             return self._pending_day_deltas.get(day_key, 0.0)
+        data: Optional[dict] = None
         try:
             with self._ledger_file_lock():
                 data = self._read_ledger_object_unlocked(path)
                 self._flush_pending_into_unlocked(data, path)
                 return self._require_day_usd(data, day_key, path)
-        except (DayLedgerBusyError, OSError):
-            # Busy or flush write failure: keep pending/in-process totals.
+        except DayLedgerBusyError:
+            # Lock never acquired: keep pending/in-process totals only.
+            return self._pending_day_deltas.get(day_key, 0.0)
+        except OSError as exc:
+            # Write failure after a successful read must keep the on-disk baseline.
+            logger.warning(
+                "day ledger load deferred for %s after I/O error: %s", path, exc
+            )
+            if data is not None:
+                return self._require_day_usd(data, day_key, path)
             return self._pending_day_deltas.get(day_key, 0.0)
 
     def _sync_day_spent_locked(self) -> float:
@@ -676,10 +683,15 @@ class CostBudget:
                 data = self._read_ledger_object_unlocked(path)
                 self._flush_pending_into_unlocked(data, path)
                 self._day_spent = self._require_day_usd(data, self._day_key, path)
-        except (DayLedgerBusyError, OSError):
-            # Busy lock or flush OSError must not escape settle/release: pending
-            # map still holds deferred spend; reconcile on the next healthy lock.
+        except DayLedgerBusyError:
+            # Busy lock must not escape settle/release: pending map still holds
+            # deferred spend; reconcile on the next healthy lock.
             pass
+        except OSError as exc:
+            # Flush OSError: keep prior _day_spent (do not discard a known total).
+            logger.warning(
+                "day ledger sync deferred for %s after I/O error: %s", path, exc
+            )
         return self._day_spent
 
     def _persist_day_delta_locked(self, amount: float) -> float:
@@ -715,9 +727,10 @@ class CostBudget:
         except (DayLedgerBusyError, OSError):
             # Busy lock or transient write failure: keep spend in-process and
             # flush on the next successful lock (fail-closed stays for corrupt).
-            # ponytail: peers reading the shared JSON cannot see these deltas
-            # until flush (brief day-ceiling overshoot risk under contention);
-            # upgrade: durable sidecar / lease TTL visible under a second lock.
+            # known limitation: peers reading the shared JSON cannot see these
+            # deltas until flush (brief day-ceiling overshoot risk under
+            # contention); upgrade: durable sidecar / lease TTL visible under a
+            # second lock.
             self._pending_day_deltas[day_key] = (
                 self._pending_day_deltas.get(day_key, 0.0) + amount
             )
@@ -793,10 +806,10 @@ class _NullFileLock:
 class _DayLedgerFileLock:
     """POSIX flock on a sibling .lock file; fail closed if locking is unavailable.
 
-    Uses LOCK_NB with a bounded retry off the event loop so a stuck peer cannot
-    freeze a sync caller for an unbounded wait. On a running asyncio loop the
-    first BlockingIOError raises DayLedgerBusyError immediately (no time.sleep)
-    so reserve/settle under CostBudget._lock cannot stall the loop.
+    Uses LOCK_NB with a bounded 0.5 s retry so a stuck peer cannot freeze the
+    calling thread for an unbounded wait. Enabling a shared day ledger therefore
+    costs that bounded blocking wait per reserve or settle on whatever thread
+    holds CostBudget._lock (including under a running asyncio loop).
     """
 
     _LOCK_TIMEOUT_S = 0.5
@@ -806,14 +819,6 @@ class _DayLedgerFileLock:
         self._lock_path = ledger_path.with_suffix(ledger_path.suffix + ".lock")
         self._handle = None
 
-    @staticmethod
-    def _running_on_asyncio_loop() -> bool:
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return False
-        return True
-
     def __enter__(self) -> "_DayLedgerFileLock":
         if fcntl is None:
             raise ConfigurationError(
@@ -821,14 +826,13 @@ class _DayLedgerFileLock:
             )
         self._lock_path.parent.mkdir(parents=True, exist_ok=True)
         self._handle = open(self._lock_path, "a+", encoding="utf-8")
-        on_loop = self._running_on_asyncio_loop()
         deadline = time.monotonic() + self._LOCK_TIMEOUT_S
         while True:
             try:
                 fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return self
             except BlockingIOError:
-                if on_loop or time.monotonic() >= deadline:
+                if time.monotonic() >= deadline:
                     self._handle.close()
                     self._handle = None
                     raise DayLedgerBusyError(

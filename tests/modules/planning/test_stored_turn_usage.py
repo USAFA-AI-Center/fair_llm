@@ -120,14 +120,12 @@ def test_consume_model_stream_returns_text_and_usage_and_ends_with_usage():
 
 
 def test_consume_model_stream_settles_bound_cost_budget():
-    """Native stream path must reserve then consume into a bound CostBudget (C3-001)."""
+    """Native stream path must reserve then consume into a bound CostBudget."""
     from fairlib.core.budget import CostBudget, CostRates
 
     budget = CostBudget(
         session_usd_ceiling=10.0,
-        rates=CostRates(
-            usd_per_prompt_token=0.01, usd_per_completion_token=0.01
-        ),
+        rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
         estimated_completion_tokens=0,
     )
     llm = _ReplyModel("hello world", streams=True)

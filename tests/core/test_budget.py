@@ -7,11 +7,7 @@ import pytest
 from fairlib.core.budget import BudgetScope, CostBudget, CostRates
 from fairlib.core.errors import BudgetExceededError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import (
-    BudgetExceededEvent,
-    ModelInvocationEvent,
-    ModelInvocationOutcome,
-)
+from fairlib.core.events import BudgetExceededEvent
 from fairlib.core.message import Message, Usage
 
 
@@ -63,43 +59,6 @@ def test_session_gate_refuses_before_call_and_emits_once():
     with pytest.raises(BudgetExceededError):
         budget.gate_before_model(llm, messages)
     assert len(events) == 1
-
-
-def test_settle_from_model_invocation_event():
-    """Legacy emitters that still place reserved_usd on the event settle once."""
-    bus = AgentEventBus()
-    budget = CostBudget(
-        session_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002),
-        events=bus,
-    )
-    bus.emit(
-        ModelInvocationEvent(
-            model_name="stub",
-            provider="test",
-            duration_ms=1.0,
-            outcome=ModelInvocationOutcome.COMPLETED,
-            request_digest="abc",
-            message_count=1,
-            usage=Usage(prompt_tokens=100, completion_tokens=50),
-            reserved_usd=0.2,
-        )
-    )
-    assert budget.session_spent_usd == pytest.approx(0.2)
-    # Telemetry-only events (reserved_usd=0) must not double-charge.
-    bus.emit(
-        ModelInvocationEvent(
-            model_name="stub",
-            provider="test",
-            duration_ms=1.0,
-            outcome=ModelInvocationOutcome.COMPLETED,
-            request_digest="abc",
-            message_count=1,
-            usage=Usage(prompt_tokens=100, completion_tokens=50),
-            reserved_usd=0.0,
-        )
-    )
-    assert budget.session_spent_usd == pytest.approx(0.2)
 
 
 def test_day_ledger_persists(tmp_path: Path):
@@ -387,9 +346,9 @@ def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
 ):
     """OSError on provisional-undo flush inside settle must not drop paid spend.
 
-    R5 residual: fail every replace after the reserve write so undo lands in
-    pending, then _sync_day_spent_locked's flush also fails. Spend must still
-    reach session_spent; fail-closed must not stick; disk recovers on settle.
+    Fail every replace after the reserve write so undo lands in pending, then
+    _sync_day_spent_locked's flush also fails. Spend must still reach
+    session_spent; fail-closed must not stick; disk recovers on settle.
     """
     import json
 
@@ -445,7 +404,7 @@ def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
 
 
 def test_cost_budget_attachments_release_when_buses_collected():
-    """Shared CostBudget must not pin every attached agent bus forever (S-17)."""
+    """Shared CostBudget must not pin every attached agent bus forever."""
     import gc
 
     budget = CostBudget(
@@ -459,13 +418,13 @@ def test_cost_budget_attachments_release_when_buses_collected():
     assert len(budget._attachments) == 20
     del buses, bus
     gc.collect()
-    # Prune via the public attach path (not a private helper), then keep one live bus.
-    budget.attach(AgentEventBus())
+    live = AgentEventBus()
+    budget.attach(live)
     assert len(budget._attachments) == 1
 
 
 def test_consume_reservation_none_usage_charges_reserved_floor():
-    """Missing usage must charge the reserved estimate, never silent $0 (C3-002)."""
+    """Missing usage must charge the reserved estimate, never silent $0."""
     budget = CostBudget(
         session_usd_ceiling=10.0,
         rates=CostRates(usd_per_prompt_token=1.0),
@@ -489,7 +448,7 @@ def test_settle_usage_none_charges_floor_usd():
 
 
 def test_post_spend_hard_stop_settles_then_refuses_next_gate():
-    """Settling past a finite ceiling must keep spend and refuse the next gate (C3-003)."""
+    """Settling past a finite ceiling must keep spend and refuse the next gate."""
     budget = CostBudget(
         session_usd_ceiling=1.0,
         rates=CostRates(usd_per_prompt_token=1.0),
@@ -571,11 +530,8 @@ def test_cost_budget_attach_accepts_second_bus_and_publishes_to_both():
     assert len(seen_b) >= 1
 
 
-@pytest.mark.asyncio
-async def test_day_ledger_lock_busy_on_event_loop_does_not_sleep(
-    tmp_path: Path, monkeypatch
-):
-    """Under a running asyncio loop, flock contention must not time.sleep."""
+def test_day_ledger_lock_busy_retries_then_raises(tmp_path: Path, monkeypatch):
+    """Contended flock retries until the lock timeout ceiling, then raises."""
     import fairlib.core.budget as budget_mod
     from fairlib.core.errors import DayLedgerBusyError
 
@@ -587,18 +543,56 @@ async def test_day_ledger_lock_busy_on_event_loop_does_not_sleep(
         day_ledger_path=ledger,
     )
     sleeps: list[float] = []
+    clock = {"t": 0.0}
 
     def _sleep(seconds: float) -> None:
         sleeps.append(seconds)
+        clock["t"] += seconds
+
+    def _monotonic() -> float:
+        return clock["t"]
 
     def _flock(fd: int, op: int) -> None:
         raise BlockingIOError()
 
     monkeypatch.setattr(budget_mod.time, "sleep", _sleep)
+    monkeypatch.setattr(budget_mod.time, "monotonic", _monotonic)
     monkeypatch.setattr(budget_mod.fcntl, "flock", _flock)
-    with pytest.raises(DayLedgerBusyError):
+    with pytest.raises(DayLedgerBusyError, match="within 0.50s"):
         budget.reserve_before_call(0.1)
-    assert sleeps == []
+    assert sleeps
+    assert sum(sleeps) == pytest.approx(
+        0.5, abs=budget_mod._DayLedgerFileLock._LOCK_RETRY_S
+    )
+
+
+def test_load_day_spent_keeps_disk_total_when_flush_oserror(
+    tmp_path: Path, monkeypatch
+):
+    """Flush OSError after a successful read must not discard the on-disk day total."""
+    ledger = tmp_path / "day.json"
+    CostBudget(
+        day_usd_ceiling=100.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        day_ledger_path=ledger,
+    ).settle_usd(5.0)
+    budget = CostBudget(
+        day_usd_ceiling=100.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        day_ledger_path=ledger,
+    )
+    with budget._lock:
+        budget._pending_day_deltas[budget._day_key] = 0.02
+
+    real_replace = Path.replace
+
+    def _boom(self, target):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path, "replace", _boom)
+    loaded = budget._load_day_spent(budget._day_key)
+    monkeypatch.setattr(Path, "replace", real_replace)
+    assert loaded == pytest.approx(5.02)
 
 
 def test_negative_ceiling_rejected():

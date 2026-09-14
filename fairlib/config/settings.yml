@@ -231,7 +231,7 @@ limits:
     usd_per_completion_token: 0  # USD per completion token for estimate and settle
     estimated_completion_tokens: 0  # completion tokens assumed in the pre-call estimate
     max_external_calls: 0        # EXTERNAL and EXTERNAL_READ tool calls per run; 0 = unlimited
-    day_ledger_path: null        # shared JSON day ledger path; null = process-local only
+    day_ledger_path: null        # shared JSON day ledger; null = process-local; opt-in costs bounded 0.5s flock wait per reserve/settle
 
 # --- Logging ---
 # When safe_logs is true every fairlib log record, including any exception
