@@ -359,12 +359,13 @@ def test_an_invocation_on_another_budget_leaves_the_stream_hold_to_the_stream():
     assert inner_budget.reserved_usd == pytest.approx(0.0)
 
 
-def test_a_claimed_stream_releases_its_reservation_before_the_call_reserves():
+def test_a_claimed_stream_never_holds_two_reservations_for_one_call():
     messages = [Message(role="user", content="word " * 80)]
     llm = _OneShotStreamModel("hello")
     one_reservation = _stream_budget().estimate_call_usd(llm, messages)
     assert one_reservation > 0.0
-    # Room for one reservation but not two: holding both at once is refused.
+    # Room for one reservation but not two: the call adopts the stream's
+    # reservation, so a second one is never held for the same request.
     budget = _stream_budget(ceiling=one_reservation * 1.5)
     llm.bind_cost_budget(budget)
     result = asyncio.run(
