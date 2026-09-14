@@ -187,7 +187,7 @@ test = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "pytest-cov>=5.0",
-    "ruff==0.16.6",
+    "ruff==0.16.7",
     "pip-audit>=2.9",
     "uv>=0.8",
     "build>=1.2",
