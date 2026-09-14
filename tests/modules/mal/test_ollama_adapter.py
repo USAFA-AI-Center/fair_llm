@@ -467,7 +467,7 @@ class TestVisionPayload:
 
 
 class TestVisionCapability:
-    """The vision flag rides the capability dict, never the adapter type."""
+    """The vision flag rides the capabilities record, never the adapter type."""
 
     def test_vision_defaults_to_false(self):
         adapter, _ = _make_adapter()

@@ -742,10 +742,7 @@ def test_build_worker_manager_does_not_mutate_caller_security_manager():
     from unittest.mock import MagicMock
 
     from fairlib.core.capability_bag import CapabilityBag
-    from fairlib.core.interfaces.llm import (
-        AbstractChatModel,
-        ModelDescription,
-    )
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 

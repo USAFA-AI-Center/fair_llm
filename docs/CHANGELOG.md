@@ -81,7 +81,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `generation_option_handling` checks classify a record's field values by
   exact type inside their off-loop read, so a forged value's own methods
   never run on the loop thread, and a declaration that is not a frozenset
-  is a failed finding that says so.
+  is a failed finding that says so. The suite's details render only
+  fairlib's own names: the `capabilities` detail lists flags by the record
+  class's fields, and the `generation_option_handling` detail lists carried
+  names from the neutral vocabulary, so a record subclass, a forged field
+  table, or a foreign declared name never reaches a report line.
 
 - Breaking: the core data types are immutable. `Message`, `Thought`,
   `Action`, `Observation`, `FinalAnswer` and `AgentCapability` are frozen

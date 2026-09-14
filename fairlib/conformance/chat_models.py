@@ -397,11 +397,13 @@ async def _check_capabilities(case: ChatModelConformanceCase) -> ConformanceFind
                 "not a ModelCapabilities",
                 "",
             )
-        # The flags are read off the record's own fields, and only an exact
-        # True counts, so a forged record never runs a value's methods here.
+        # The names rendered are fairlib's own field names, read off the
+        # record class rather than the model's object, and only an exact
+        # True counts, so a record subclass or a forged field table never
+        # adds a name to the detail and never runs a value's methods here.
         declared = ", ".join(
             field.name
-            for field in fields(capabilities)
+            for field in fields(ModelCapabilities)
             if getattr(capabilities, field.name) is True
         )
         return "", f"declares {declared or 'no flags'}"
@@ -634,15 +636,20 @@ async def _check_generation_option_handling(
         entries = capabilities.generation_options
         # The container and each entry are classified by exact type inside
         # this off-loop closure, so a forged declaration never runs its own
-        # methods; only str entries count as carried, as the interface reads
-        # them.
+        # methods; only str entries in the neutral vocabulary count as
+        # carried, as the interface reads them, which also bounds the detail
+        # below to that vocabulary.
         if type(entries) is not frozenset:
             return (
                 "the declared generation_options is not a frozenset, so the "
                 "generation options it carries are unknown",
                 set(),
             )
-        return "", {name for name in entries if type(name) is str}
+        return "", {
+            name
+            for name in entries
+            if type(name) is str and name in GENERATION_OPTION_NAMES
+        }
 
     error, carried = await _off_loop(case, _declared)
     if error:

@@ -7,7 +7,7 @@ import base64
 import contextlib
 import threading
 import time
-from dataclasses import replace
+from dataclasses import asdict, dataclass, replace
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
 import pytest
@@ -1060,3 +1060,35 @@ def test_generation_option_check_fails_a_declaration_that_is_not_a_frozenset():
     report = check_chat_model_conformance(_case(_ForgedContainerModel()))
     assert _status(report, "generation_option_handling") is CheckStatus.FAILED
     assert "not a frozenset" in _detail(report, "generation_option_handling")
+
+
+@dataclass(frozen=True)
+class _WiderRecord(ModelCapabilities):
+    extra_flag: bool = True
+
+
+class _WiderRecordModel(ConformingFakeModel):
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return _WiderRecord(**asdict(super().get_model_capabilities()))
+
+
+def test_capability_detail_names_only_the_record_s_own_flags():
+    report = check_chat_model_conformance(_case(_WiderRecordModel()))
+    assert _status(report, "capabilities") is CheckStatus.PASSED
+    assert _detail(report, "capabilities") == "declares streaming, vision"
+
+
+class _ForgedForeignNameModel(_TypedRefusalModel):
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return _forged_record(
+            generation_options=frozenset({"max_tokens", "x" * 5000, "num_predict"})
+        )
+
+
+def test_generation_option_detail_names_only_vocabulary_entries():
+    report = check_chat_model_conformance(_case(_ForgedForeignNameModel()))
+    assert _status(report, "generation_option_handling") is CheckStatus.PASSED
+    detail = _detail(report, "generation_option_handling")
+    assert "carries max_tokens;" in detail
+    assert "num_predict" not in detail
+    assert len(detail) < 300

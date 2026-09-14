@@ -18,7 +18,7 @@ from fairlib.core.message import Message
 
 class _GuardOnlySelf:
     """Self for unbound converter calls. The converters' only self
-    dependency is the image-refusal guard and the capability dict it
+    dependency is the image-refusal guard and the capabilities record it
     reads; this supplies both without loading a model."""
 
     def get_model_capabilities(self) -> ModelCapabilities:
