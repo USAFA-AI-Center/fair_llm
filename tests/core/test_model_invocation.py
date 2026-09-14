@@ -12,8 +12,10 @@ from fairlib.core.interfaces.llm import ModelCapabilities, ModelDescription
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.model_invocation import (
     ModelInvocation,
+    StreamBudgetHold,
     request_digest,
     resolve_model_identity,
+    stream_budget_scope,
 )
 
 
@@ -502,3 +504,65 @@ def test_an_enum_in_metadata_digests_as_its_value():
     )
     with_value = Message(role="user", content="hi", metadata={"reason": "length"})
     assert request_digest([with_member]) == request_digest([with_value])
+
+
+class _RecordingBudget:
+    """Records reserve, release and consume calls; reserves a fixed amount."""
+
+    def __init__(self, reserve: float) -> None:
+        self.reserve = reserve
+        self.calls = []
+
+    def reserve_before_model(self, llm, messages):
+        self.calls.append(("reserve", self.reserve))
+        return self.reserve
+
+    def release_reservation(self, amount):
+        self.calls.append(("release", amount))
+
+    def consume_reservation(self, amount, usage):
+        self.calls.append(("consume", amount))
+
+
+class TestStreamBudgetHold:
+    def test_the_first_claim_on_its_budget_takes_the_amount(self):
+        budget = object()
+        hold = StreamBudgetHold(budget, 2.0)
+        assert hold.claim(budget) == 2.0
+        assert hold.claimed is True
+        assert hold.claim(budget) is None
+        assert hold.take() == 0.0
+
+    def test_a_claim_on_another_budget_leaves_the_hold_alone(self):
+        hold = StreamBudgetHold(object(), 2.0)
+        assert hold.claim(object()) is None
+        assert hold.claimed is False
+        assert hold.take() == 2.0
+
+    def test_a_claim_after_take_owns_the_call_with_nothing_to_release(self):
+        budget = object()
+        hold = StreamBudgetHold(budget, 2.0)
+        assert hold.take() == 2.0
+        assert hold.claim(budget) == 0.0
+        assert hold.claimed is True
+
+    def test_an_invocation_in_scope_releases_the_hold_before_it_reserves(self):
+        budget = _RecordingBudget(reserve=1.0)
+        hold = StreamBudgetHold(budget, 2.0)
+        with stream_budget_scope(hold):
+            with ModelInvocation(
+                None, identity=None, messages=_messages(), budget=budget, llm=object()
+            ):
+                pass
+        assert budget.calls == [("release", 2.0), ("reserve", 1.0), ("consume", 1.0)]
+        assert hold.claimed is True
+
+    def test_the_scope_ends_with_its_with_block(self):
+        budget = _RecordingBudget(reserve=1.0)
+        with stream_budget_scope(StreamBudgetHold(budget, 2.0)):
+            pass
+        with ModelInvocation(
+            None, identity=None, messages=_messages(), budget=budget, llm=object()
+        ):
+            pass
+        assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]

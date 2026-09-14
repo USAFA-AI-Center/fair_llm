@@ -530,3 +530,34 @@ class TestGenerationOptionDeclaration:
         record = adapter.get_model_capabilities()
         assert record.generation_options == frozenset({"temperature", "max_tokens"})
         assert adapter.get_model_capabilities() is record
+
+
+# TestStreamBudget
+
+
+class TestStreamBudget:
+    def test_a_streamed_call_is_charged_as_one_call(self, adapter_and_mocks):
+        from fairlib.core.budget import CostBudget, CostRates
+        from fairlib.core.events import StreamSource
+        from fairlib.core.streaming import consume_model_stream
+
+        adapter, mock_requests = adapter_and_mocks
+        mock_requests.post.return_value = _success_response("streamed")
+        budget = CostBudget(
+            session_usd_ceiling=10.0,
+            rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
+            estimated_completion_tokens=0,
+        )
+        adapter.bind_cost_budget(budget)
+        messages = [Message(role="user", content="word " * 80)]
+        one_call = budget.estimate_call_usd(adapter, messages)
+        result = asyncio.run(
+            consume_model_stream(
+                adapter, messages, events=None, source=StreamSource.PLANNER
+            )
+        )
+        assert result.text == "streamed"
+        # The reply reports no usage, so the call settles at its estimate.
+        assert one_call > 0.0
+        assert budget.session_spent_usd == pytest.approx(one_call)
+        assert budget.reserved_usd == pytest.approx(0.0)

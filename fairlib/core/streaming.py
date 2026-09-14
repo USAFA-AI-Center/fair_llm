@@ -23,7 +23,11 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
-from fairlib.core.model_invocation import reply_usage
+from fairlib.core.model_invocation import (
+    StreamBudgetHold,
+    reply_usage,
+    stream_budget_scope,
+)
 
 # Process-wide monotonic stream ids; next() on itertools.count is atomic under CPython.
 _STREAM_IDS = itertools.count(1)
@@ -147,39 +151,42 @@ async def consume_model_stream(
 
     A CostBudget bound on the model reserves before provider I/O. Native
     streams settle usage here; simulated streams release the stream reserve
-    and let ainvoke's ModelInvocation own reserve/settle.
+    and let ainvoke's ModelInvocation own reserve/settle. An adapter whose
+    astream opens a ModelInvocation of its own (a stream built on its
+    one-shot call) takes the reservation over through StreamBudgetHold, so
+    that call is charged once.
     """
     options: Dict[str, Any] = dict(generation_options or {})
     stream_id = next(_STREAM_IDS)
     budget = getattr(llm, "cost_budget", None)
-    # Mutable hold so simulated/native paths can clear before outer finally.
-    hold = [0.0]
+    reserved = 0.0
     reserve = (
         getattr(budget, "reserve_before_model", None) if budget is not None else None
     )
     if callable(reserve):
-        hold[0] = max(0.0, float(reserve(llm, messages) or 0.0))
+        reserved = max(0.0, float(reserve(llm, messages) or 0.0))
+    hold = StreamBudgetHold(budget, reserved)
 
     def _emit(event: FairlibEvent) -> None:
         if events is not None:
             events.emit(event)
 
     try:
-        return await _consume_model_stream_body(
-            llm,
-            messages,
-            options=options,
-            stream_id=stream_id,
-            source=source,
-            step=step,
-            emit=_emit,
-            budget=budget,
-            hold=hold,
-        )
+        with stream_budget_scope(hold):
+            return await _consume_model_stream_body(
+                llm,
+                messages,
+                options=options,
+                stream_id=stream_id,
+                source=source,
+                step=step,
+                emit=_emit,
+                budget=budget,
+                hold=hold,
+            )
     finally:
-        if budget is not None and hold[0] > 0.0:
-            _stream_budget_release(budget, hold[0])
-            hold[0] = 0.0
+        if budget is not None:
+            _stream_budget_release(budget, hold.take())
 
 
 async def _consume_model_stream_body(
@@ -192,16 +199,15 @@ async def _consume_model_stream_body(
     step: Optional[int],
     emit: Callable[[FairlibEvent], None],
     budget: Optional[object],
-    hold: List[float],
+    hold: StreamBudgetHold,
 ) -> StreamResult:
     try:
         iterator = llm.astream(messages, **options)
         first_chunk: Optional[Message] = await iterator.__anext__()
     except NotImplementedError:
         # ainvoke reserves via ModelInvocation; drop the stream-level hold.
-        if budget is not None and hold[0] > 0.0:
-            _stream_budget_release(budget, hold[0])
-            hold[0] = 0.0
+        if budget is not None:
+            _stream_budget_release(budget, hold.take())
         # Simulated mode: the start precedes the replay call so a replay
         # failure still closes the stream with an end event.
         emit(
@@ -382,13 +388,15 @@ async def _consume_model_stream_body(
             usage=usage,
         )
     )
-    # Consume the stream reserve atomically (usage None => estimate floor).
-    if budget is not None and hold[0] > 0.0:
-        reserved = hold[0]
-        hold[0] = 0.0
-        _stream_budget_consume(budget, reserved, usage)
-    elif budget is not None and usage is not None:
-        settle = getattr(budget, "settle_usage", None)
-        if callable(settle):
-            settle(usage)
+    # A ModelInvocation that claimed the hold inside the stream already
+    # settled this call. Otherwise consume the stream reserve atomically
+    # (usage None => estimate floor).
+    if budget is not None and not hold.claimed:
+        reserved = hold.take()
+        if reserved > 0.0:
+            _stream_budget_consume(budget, reserved, usage)
+        elif usage is not None:
+            settle = getattr(budget, "settle_usage", None)
+            if callable(settle):
+                settle(usage)
     return StreamResult(text, usage)

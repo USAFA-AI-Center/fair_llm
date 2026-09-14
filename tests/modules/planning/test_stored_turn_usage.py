@@ -265,3 +265,109 @@ def test_a_simulated_stream_whose_reply_usage_read_raises_replays_the_text():
         )
     )
     assert result == StreamResult("hello", None)
+
+
+class _OneShotStreamModel(_ReplyModel):
+    """Builds astream on its own one-shot call, each call wrapped in a ModelInvocation."""
+
+    def __init__(self, text: str, calls: int = 1) -> None:
+        super().__init__(text)
+        self.calls = calls
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        with self._invocation(messages) as call:
+            return call.completed(
+                Message(role="assistant", content=self.text, usage=_USAGE)
+            )
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        return await asyncio.to_thread(self.invoke, messages)
+
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
+        for _ in range(self.calls):
+            yield await self.ainvoke(messages)
+
+
+class _DelegatingStreamModel(_ReplyModel):
+    """Streams by delegating to another model that carries a budget of its own."""
+
+    def __init__(self, inner: AbstractChatModel) -> None:
+        super().__init__("")
+        self.inner = inner
+
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
+        yield await self.inner.ainvoke(messages)
+
+
+def _stream_budget(ceiling: float = 10.0):
+    from fairlib.core.budget import CostBudget, CostRates
+
+    return CostBudget(
+        session_usd_ceiling=ceiling,
+        rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
+        estimated_completion_tokens=0,
+    )
+
+
+def _consume(llm: AbstractChatModel) -> StreamResult:
+    return asyncio.run(
+        consume_model_stream(
+            llm,
+            [Message(role="user", content="hi")],
+            events=None,
+            source=StreamSource.PLANNER,
+        )
+    )
+
+
+def test_a_stream_built_on_its_own_one_shot_call_is_charged_once():
+    budget = _stream_budget()
+    llm = _OneShotStreamModel("hello world")
+    llm.bind_cost_budget(budget)
+    result = _consume(llm)
+    assert result == StreamResult("hello world", _USAGE)
+    # 11 prompt + 3 completion at 0.01 each, charged by the one-shot call alone.
+    assert budget.session_spent_usd == pytest.approx(0.14)
+    assert budget.reserved_usd == pytest.approx(0.0)
+
+
+def test_a_stream_of_several_one_shot_calls_is_charged_once_per_call():
+    budget = _stream_budget()
+    llm = _OneShotStreamModel("ab", calls=2)
+    llm.bind_cost_budget(budget)
+    assert _consume(llm).text == "abab"
+    assert budget.session_spent_usd == pytest.approx(0.28)
+    assert budget.reserved_usd == pytest.approx(0.0)
+
+
+def test_an_invocation_on_another_budget_leaves_the_stream_hold_to_the_stream():
+    outer_budget = _stream_budget()
+    inner_budget = _stream_budget()
+    inner = _OneShotStreamModel("hello")
+    inner.bind_cost_budget(inner_budget)
+    outer = _DelegatingStreamModel(inner)
+    outer.bind_cost_budget(outer_budget)
+    assert _consume(outer).usage == _USAGE
+    assert outer_budget.session_spent_usd == pytest.approx(0.14)
+    assert inner_budget.session_spent_usd == pytest.approx(0.14)
+    assert outer_budget.reserved_usd == pytest.approx(0.0)
+    assert inner_budget.reserved_usd == pytest.approx(0.0)
+
+
+def test_a_claimed_stream_releases_its_reservation_before_the_call_reserves():
+    messages = [Message(role="user", content="word " * 80)]
+    llm = _OneShotStreamModel("hello")
+    one_reservation = _stream_budget().estimate_call_usd(llm, messages)
+    assert one_reservation > 0.0
+    # Room for one reservation but not two: holding both at once is refused.
+    budget = _stream_budget(ceiling=one_reservation * 1.5)
+    llm.bind_cost_budget(budget)
+    result = asyncio.run(
+        consume_model_stream(llm, messages, events=None, source=StreamSource.PLANNER)
+    )
+    assert result.text == "hello"
+    assert budget.reserved_usd == pytest.approx(0.0)

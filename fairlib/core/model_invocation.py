@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
-from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import TYPE_CHECKING, Callable, Iterator, List, Optional, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError, DayLedgerBusyError, FairlibError
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
@@ -36,9 +39,11 @@ __all__ = [
     "DIGEST_UNAVAILABLE",
     "ModelIdentity",
     "ModelInvocation",
+    "StreamBudgetHold",
     "reply_usage",
     "request_digest",
     "resolve_model_identity",
+    "stream_budget_scope",
 ]
 
 logger = get_logger(__name__)
@@ -136,6 +141,70 @@ def reply_usage(reply: object) -> Optional[Usage]:
     except Exception:  # noqa: BLE001 - the reply is adapter data
         return None
     return usage if exact_isinstance(usage, Usage) else None
+
+
+class StreamBudgetHold:
+    """The reservation a stream consumer holds for one call, owned by one party.
+
+    consume_model_stream reserves before it drives an adapter's astream. An
+    adapter that builds its stream on its own one-shot call opens a
+    ModelInvocation inside that stream; the invocation claims the hold, the
+    stream's reservation is released, and the one-shot call alone reserves
+    and settles. The stream consumer then neither consumes nor settles, so
+    the budget is charged once per provider call however an adapter composes
+    astream with invoke. take and claim are atomic, so a cancelled stream
+    and a claimant still running in a worker thread never both release.
+    """
+
+    def __init__(self, budget: Optional[object], amount: float) -> None:
+        self._budget = budget
+        self._amount = amount
+        self._claimed = False
+        self._lock = threading.Lock()
+
+    @property
+    def claimed(self) -> bool:
+        """True once a ModelInvocation inside the stream owns the call's accounting."""
+        with self._lock:
+            return self._claimed
+
+    def take(self) -> float:
+        """Return the amount still held and zero it; the caller releases or consumes it."""
+        with self._lock:
+            amount, self._amount = self._amount, 0.0
+            return amount
+
+    def claim(self, budget: object) -> Optional[float]:
+        """Claim the call for an invocation on budget and return the amount to release.
+
+        Returns None when the hold belongs to another budget or is already
+        claimed; that invocation then accounts for its own call as usual.
+        """
+        with self._lock:
+            if self._claimed or budget is not self._budget:
+                return None
+            self._claimed = True
+            amount, self._amount = self._amount, 0.0
+            return amount
+
+
+_STREAM_BUDGET_HOLD: ContextVar[Optional[StreamBudgetHold]] = ContextVar(
+    "fairlib_stream_budget_hold", default=None
+)
+
+
+@contextmanager
+def stream_budget_scope(hold: StreamBudgetHold) -> Iterator[None]:
+    """Publish hold to every ModelInvocation opened while the with-block runs.
+
+    The binding is a context variable, so it reaches a one-shot call the
+    adapter runs in a worker thread through asyncio.to_thread.
+    """
+    token = _STREAM_BUDGET_HOLD.set(hold)
+    try:
+        yield
+    finally:
+        _STREAM_BUDGET_HOLD.reset(token)
 
 
 class ModelInvocation:
@@ -286,13 +355,18 @@ class ModelInvocation:
         reserve = getattr(budget, "reserve_before_model", None)
         if not callable(reserve):
             return
+        # Inside a stream built on this one-shot call, the stream's
+        # reservation is handed over before this call reserves its own.
+        hold = _STREAM_BUDGET_HOLD.get()
+        if hold is not None:
+            handed_over = hold.claim(budget)
+            if handed_over:
+                self._safe_release_amount(handed_over)
         reserved = reserve(llm, self._messages)
         self._reserved_usd = max(0.0, float(reserved or 0.0))
 
-    def _release_budget(self) -> None:
+    def _release_amount(self, amount: float) -> None:
         budget = self._budget
-        amount = self._reserved_usd
-        self._reserved_usd = 0.0
         if budget is None or amount <= 0.0:
             return
         release = getattr(budget, "release_reservation", None)
@@ -300,8 +374,13 @@ class ModelInvocation:
             release(amount)
 
     def _safe_release_budget(self) -> None:
+        amount = self._reserved_usd
+        self._reserved_usd = 0.0
+        self._safe_release_amount(amount)
+
+    def _safe_release_amount(self, amount: float) -> None:
         try:
-            self._release_budget()
+            self._release_amount(amount)
         except DayLedgerBusyError as exc:
             logger.warning(
                 "CostBudget release deferred on busy day ledger: %s: %s",
