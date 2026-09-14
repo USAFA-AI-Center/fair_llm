@@ -173,6 +173,8 @@ def test_conforming_model_passes_every_check():
     assert report.ok, report.render()
     assert [f.check for f in report.findings] == list(CHAT_MODEL_CHECKS)
     assert all(f.status is CheckStatus.PASSED for f in report.findings), report.render()
+    # Only the exact-True flags are listed; a non-empty option set is not a flag.
+    assert _detail(report, "capabilities") == "declares streaming, vision"
 
 
 def test_report_subject_prefers_the_label_then_the_described_name():
@@ -1000,3 +1002,61 @@ class _HostileReplyModel(ConformingFakeModel):
 def test_a_hostile_reply_still_lands_one_invocation_event_per_call():
     report = check_chat_model_conformance(_case(_HostileReplyModel()))
     assert _status(report, "model_invocation_event") is CheckStatus.PASSED
+
+
+def _forged_record(**overrides) -> ModelCapabilities:
+    values = dict(
+        streaming=True,
+        tool_calling=False,
+        vision=False,
+        max_context_window=None,
+        generation_options=frozenset(GENERATION_OPTION_NAMES),
+    )
+    values.update(overrides)
+    forged = object.__new__(ModelCapabilities)
+    for name, value in values.items():
+        object.__setattr__(forged, name, value)
+    return forged
+
+
+class _BlockingTruth:
+    ran = False
+
+    def __bool__(self):
+        type(self).ran = True
+        time.sleep(0.4)
+        return True
+
+
+class _ForgedVisionModel(_RefusingTextModel):
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return _forged_record(vision=_BlockingTruth())
+
+
+def test_vision_check_never_runs_a_forged_vision_value_s_truth_method():
+    _BlockingTruth.ran = False
+    report = check_chat_model_conformance(_case(_ForgedVisionModel()))
+    assert _status(report, "vision_image_handling") is CheckStatus.PASSED
+    assert _BlockingTruth.ran is False
+
+
+class _ForgedEntriesModel(_TypedRefusalModel):
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return _forged_record(generation_options=frozenset({"max_tokens", 7, object()}))
+
+
+def test_generation_option_check_ignores_forged_non_str_entries():
+    report = check_chat_model_conformance(_case(_ForgedEntriesModel()))
+    assert _status(report, "generation_option_handling") is CheckStatus.PASSED
+    assert "carries max_tokens" in _detail(report, "generation_option_handling")
+
+
+class _ForgedContainerModel(_TypedRefusalModel):
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return _forged_record(generation_options=["max_tokens"])
+
+
+def test_generation_option_check_fails_a_declaration_that_is_not_a_frozenset():
+    report = check_chat_model_conformance(_case(_ForgedContainerModel()))
+    assert _status(report, "generation_option_handling") is CheckStatus.FAILED
+    assert "not a frozenset" in _detail(report, "generation_option_handling")

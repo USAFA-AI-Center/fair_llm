@@ -57,6 +57,7 @@ from typing import (
     Dict,
     List,
     Optional,
+    Set,
     Tuple,
     TypeVar,
     cast,
@@ -513,7 +514,9 @@ async def _check_vision_handling(case: ChatModelConformanceCase) -> ConformanceF
         capabilities = case.model.get_model_capabilities()
         if not exact_isinstance(capabilities, ModelCapabilities):
             return False
-        return capabilities.vision
+        # The identity test runs inside this off-loop closure, so a forged
+        # value's own truth method never runs, on the loop or at all.
+        return capabilities.vision is True
 
     sample = case.vision_sample
     if sample is None:
@@ -620,20 +623,30 @@ async def _check_generation_option_handling(
     """
     check = "generation_option_handling"
 
-    def _declared() -> Any:
+    def _declared() -> Tuple[str, Set[str]]:
         capabilities = case.model.get_model_capabilities()
         if not exact_isinstance(capabilities, ModelCapabilities):
-            return None
-        return capabilities.generation_options
+            return (
+                "get_model_capabilities() did not return a ModelCapabilities, so "
+                "the generation options it carries are unknown",
+                set(),
+            )
+        entries = capabilities.generation_options
+        # The container and each entry are classified by exact type inside
+        # this off-loop closure, so a forged declaration never runs its own
+        # methods; only str entries count as carried, as the interface reads
+        # them.
+        if type(entries) is not frozenset:
+            return (
+                "the declared generation_options is not a frozenset, so the "
+                "generation options it carries are unknown",
+                set(),
+            )
+        return "", {name for name in entries if type(name) is str}
 
-    declared = await _off_loop(case, _declared)
-    if declared is None:
-        return _failed(
-            check,
-            "get_model_capabilities() did not return a ModelCapabilities, so "
-            "the generation options it carries are unknown",
-        )
-    carried = set(declared)
+    error, carried = await _off_loop(case, _declared)
+    if error:
+        return _failed(check, error)
 
     hook = case.recorded_request
     for name in sorted(GENERATION_OPTION_NAMES):

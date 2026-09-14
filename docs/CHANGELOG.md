@@ -77,6 +77,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read as declaring nothing, never as a raw error, and a refusal's size
   is bounded by the vocabulary rather than by the declaration.
 
+- The conformance suite's `vision_image_handling` and
+  `generation_option_handling` checks classify a record's field values by
+  exact type inside their off-loop read, so a forged value's own methods
+  never run on the loop thread, and a declaration that is not a frozenset
+  is a failed finding that says so.
+
 - Breaking: the core data types are immutable. `Message`, `Thought`,
   `Action`, `Observation`, `FinalAnswer` and `AgentCapability` are frozen
   dataclasses, so an event subscriber, a lifecycle hook, or any other
