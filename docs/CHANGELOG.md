@@ -16,19 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `max_context_window` (an int, or `None` when the adapter cannot know
   it) and `generation_options` (a frozenset of the provider-neutral
   option names the adapter carries). Every shipped adapter declares the
-  whole set; a partial or ill-typed declaration (each field must be
-  exactly its declared type, a subclass included) is refused with a
+  whole set; an ill-typed declaration (each field must be exactly its
+  declared type, a subclass included) is refused with a
   `ConfigurationError` at construction, rendered without running the
-  value's own methods, and an unknown field is refused by the dataclass
-  itself, so a consumer branches on the record without knowing which
-  provider it holds. The base-class image refusal, generation-option
-  check and context-window warning read the record (the warning treats a
-  window that is not positive as unknown), and the chat-model
-  conformance suite requires it (`capabilities` fails a model that returns
-  anything else). Migration: `caps["vision"]` and `caps.get("vision")`
-  become `caps.vision`; `supports_streaming` and `streaming` are
-  `streaming`; `supports_tool_calling` and `tool_calling` are
-  `tool_calling`; `caps.get("generation_options")` is
+  value's own methods, and a partial declaration or an unknown field is
+  refused by the dataclass itself, so a consumer branches on the record
+  without knowing which provider it holds. The base-class image refusal,
+  generation-option check and context-window warning read the record (the
+  warning treats a window that is not positive as unknown), and the
+  chat-model conformance suite requires it (`capabilities` fails a model
+  that returns anything else). Migration: `caps["vision"]` and
+  `caps.get("vision")` become `caps.vision`; `supports_streaming` and
+  `streaming` are `streaming`; `supports_tool_calling` and `tool_calling`
+  are `tool_calling`; `caps.get("generation_options")` is
   `caps.generation_options` and is never `None`; `"max_context_window" in
   caps` is `caps.max_context_window is not None`. Dropped keys:
   `supports_async` (every chat model implements the async entry points),
@@ -66,8 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LoadBalancerAdapter` builds its `ModelCapabilities` record when it is
   constructed, so a `generation_options` name outside the provider-neutral
   vocabulary is refused with a `ConfigurationError` at wiring rather than
-  on every call. The conformance `capabilities` check lists the declared
-  flags from the record's own fields.
+  on every call.
 
 - The base-class readers of a `ModelCapabilities` record classify every
   value by exact type before operating on it: the image check declares
