@@ -37,7 +37,7 @@ docstring-parser==0.18.0
 durationpy==0.10
 et-xmlfile==2.0.0
 faiss-cpu==1.11.0
-filelock==3.32.4
+filelock==3.32.6
 flatbuffers==25.2.10
 fonttools==4.63.0
 frozenlist==1.7.0

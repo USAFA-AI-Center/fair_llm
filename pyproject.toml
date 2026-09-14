@@ -32,7 +32,7 @@ dependencies = [
     "distro==1.9.0",
     "docstring-parser==0.18.0",
     "durationpy==0.10",
-    "filelock==3.32.4",
+    "filelock==3.32.6",
     "flatbuffers==25.2.10",
     "frozenlist==1.7.0",
     "fsspec==2025.3.0",
