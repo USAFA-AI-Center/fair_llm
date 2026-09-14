@@ -47,7 +47,7 @@ import base64
 import contextlib
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from enum import Enum
 from typing import (
     Any,
@@ -396,10 +396,12 @@ async def _check_capabilities(case: ChatModelConformanceCase) -> ConformanceFind
                 "not a ModelCapabilities",
                 "",
             )
+        # The flags are read off the record's own fields, and only an exact
+        # True counts, so a forged record never runs a value's methods here.
         declared = ", ".join(
-            name
-            for name in ("streaming", "tool_calling", "vision")
-            if getattr(capabilities, name)
+            field.name
+            for field in fields(capabilities)
+            if getattr(capabilities, field.name) is True
         )
         return "", f"declares {declared or 'no flags'}"
 

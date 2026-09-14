@@ -315,7 +315,9 @@ class AbstractChatModel(abc.ABC):
                 capabilities do not declare vision. The caller fixes the
                 setup: a vision-capable model, or messages without images.
         """
-        if self.get_model_capabilities().vision:
+        # Only an exact True declares vision, so a forged record's value
+        # never has its own truth method run here.
+        if self.get_model_capabilities().vision is True:
             return
         if any(message.images for message in messages):
             raise ConfigurationError(
@@ -352,7 +354,19 @@ class AbstractChatModel(abc.ABC):
         """
         options = canonical_option_names(kwargs, f"{type(self).__name__} call options")
         declared = self.get_model_capabilities().generation_options
-        carried = {exact_str(name) for name in declared if type(name) is str}
+        # A record built by the constructor declares a frozenset of neutral
+        # names. Anything else is a forged record that declares nothing, so
+        # every option passes as it did with no declaration; the container
+        # is classified before it is iterated and each entry before it is
+        # read, and only names in the neutral vocabulary count as carried,
+        # which also bounds the refusal below to that vocabulary.
+        if type(declared) is not frozenset:
+            return options
+        carried = {
+            exact_str(name)
+            for name in declared
+            if type(name) is str and name in GENERATION_OPTION_NAMES
+        }
         refused = sorted(
             name
             for name in options

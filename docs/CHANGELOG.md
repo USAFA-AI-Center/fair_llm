@@ -63,6 +63,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exactly int, so a bool or an int subclass from a tokenizer or config
   never passes the sanity range and then refuses the record.
 
+- `LoadBalancerAdapter` builds its `ModelCapabilities` record when it is
+  constructed, so a `generation_options` name outside the provider-neutral
+  vocabulary is refused with a `ConfigurationError` at wiring rather than
+  on every call. The conformance `capabilities` check lists the declared
+  flags from the record's own fields.
+
+- The base-class readers of a `ModelCapabilities` record classify every
+  value by exact type before operating on it: the image check declares
+  vision only for an exact `True`, and the generation-option check reads
+  a declaration only from an exact frozenset, counting only names in the
+  neutral vocabulary as carried. A forged record of any other shape is
+  read as declaring nothing, never as a raw error, and a refusal's size
+  is bounded by the vocabulary rather than by the declaration.
+
 - Breaking: the core data types are immutable. `Message`, `Thought`,
   `Action`, `Observation`, `FinalAnswer` and `AgentCapability` are frozen
   dataclasses, so an event subscriber, a lifecycle hook, or any other

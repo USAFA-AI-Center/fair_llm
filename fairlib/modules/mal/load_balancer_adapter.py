@@ -111,7 +111,8 @@ class LoadBalancerAdapter(AbstractChatModel):
 
         Raises:
             ConfigurationError: If timeout is zero, negative, NaN, or
-                non-numeric.
+                non-numeric, or if generation_options names an option
+                outside the provider-neutral vocabulary.
         """
         self.manager_ip = manager_ip
         self.port = port
@@ -124,6 +125,17 @@ class LoadBalancerAdapter(AbstractChatModel):
             _DEFAULT_GENERATION_OPTIONS
             if generation_options is None
             else generation_options
+        )
+        # The record is built once here, so a declaration the record refuses
+        # is a wiring error at construction rather than on every call.
+        # Replies come back whole from the pooled servers, so streaming is
+        # not declared; the model name belongs to describe_config.
+        self._capabilities = ModelCapabilities(
+            streaming=False,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=self.generation_options,
         )
 
         self.default_gen_kwargs = {
@@ -398,18 +410,8 @@ class LoadBalancerAdapter(AbstractChatModel):
         yield result
 
     def get_model_capabilities(self) -> ModelCapabilities:
-        """Describe the adapter's capabilities.
-
-        Replies come back whole from the pooled servers, so streaming is
-        not declared; the model name belongs to describe_config.
-        """
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=self.generation_options,
-        )
+        """Return the record built at construction."""
+        return self._capabilities
 
     def get_health_status(self) -> Dict[str, Any]:
         """

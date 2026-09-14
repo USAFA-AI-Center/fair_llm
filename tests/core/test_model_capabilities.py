@@ -22,6 +22,51 @@ def _record(**overrides):
     return ModelCapabilities(**values)
 
 
+def _forged(**overrides):
+    """A record whose fields bypass __post_init__, as a hostile plugin could build."""
+    values = dict(
+        streaming=True,
+        tool_calling=False,
+        vision=False,
+        max_context_window=None,
+        generation_options=frozenset(),
+    )
+    values.update(overrides)
+    forged = object.__new__(ModelCapabilities)
+    for name, value in values.items():
+        object.__setattr__(forged, name, value)
+    return forged
+
+
+class _ReaderModel:
+    """The minimum a base-class reader needs: a record and a token count."""
+
+    def __init__(self, record, tokens=10):
+        self._record = record
+        self._tokens = tokens
+
+    def get_model_capabilities(self):
+        return self._record
+
+    def estimate_token_count(self, text):
+        return self._tokens
+
+
+def _window_warnings(record, monkeypatch, tokens):
+    import fairlib.core.interfaces.llm as llm_module
+    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.message import Message
+
+    warnings = []
+    monkeypatch.setattr(
+        llm_module.logger, "warning", lambda msg, *args, **kwargs: warnings.append(msg)
+    )
+    AbstractChatModel._check_context_window_usage(
+        _ReaderModel(record, tokens), [Message(role="user", content="hi")]
+    )
+    return warnings
+
+
 def test_a_full_declaration_is_kept_as_given():
     record = _record()
     assert record.streaming is True
@@ -143,32 +188,6 @@ def test_a_refusal_message_is_bounded():
     assert "..." in str(info.value)
 
 
-def test_the_context_window_warning_skips_a_record_whose_window_is_not_positive():
-    from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.core.message import Message
-
-    forged = object.__new__(ModelCapabilities)
-    for name, value in dict(
-        streaming=True,
-        tool_calling=False,
-        vision=False,
-        max_context_window=0,
-        generation_options=frozenset(),
-    ).items():
-        object.__setattr__(forged, name, value)
-
-    class _Model:
-        def get_model_capabilities(self):
-            return forged
-
-        def estimate_token_count(self, text):
-            return 10
-
-    AbstractChatModel._check_context_window_usage(
-        _Model(), [Message(role="user", content="hi")]
-    )
-
-
 def test_a_window_wider_than_64_bits_is_refused():
     with pytest.raises(ConfigurationError, match="at most 64 bits"):
         _record(max_context_window=2**64)
@@ -193,23 +212,11 @@ def test_the_generation_option_check_ignores_a_forged_non_str_entry():
         def __str__(self):
             raise RuntimeError("str must not run")
 
-    forged = object.__new__(ModelCapabilities)
-    for name, value in dict(
-        streaming=True,
-        tool_calling=False,
-        vision=False,
-        max_context_window=None,
-        generation_options=frozenset({"max_tokens", _Loud()}),
-    ).items():
-        object.__setattr__(forged, name, value)
+    forged = _forged(generation_options=frozenset({"max_tokens", _Loud()}))
 
-    class _Model:
-        def get_model_capabilities(self):
-            return forged
-
-    assert AbstractChatModel._checked_call_options(_Model(), {"max_tokens": 5}) == {
-        "max_tokens": 5
-    }
+    assert AbstractChatModel._checked_call_options(
+        _ReaderModel(forged), {"max_tokens": 5}
+    ) == {"max_tokens": 5}
 
 
 def test_a_refusal_lists_a_fixed_number_of_unknown_names_and_counts_the_rest():
@@ -222,10 +229,18 @@ def test_a_refusal_lists_a_fixed_number_of_unknown_names_and_counts_the_rest():
     assert "'unknown_option_000005'" not in message
 
 
+def test_the_context_window_warning_fires_for_a_real_window(monkeypatch):
+    warnings = _window_warnings(_record(max_context_window=4096), monkeypatch, 2**70)
+    assert len(warnings) == 1
+    assert "Context window usage is high" in warnings[0]
+
+
 @pytest.mark.parametrize(
     "window",
-    ["", "4096", [], 2.0, True, object(), _HostileInt(4096), 2**64],
+    [0, -1, "", "4096", [], 2.0, True, object(), _HostileInt(4096), 2**64],
     ids=[
+        "zero",
+        "negative",
         "empty-str",
         "digit-str",
         "list",
@@ -236,29 +251,13 @@ def test_a_refusal_lists_a_fixed_number_of_unknown_names_and_counts_the_rest():
         "oversized",
     ],
 )
-def test_the_context_window_warning_reads_a_forged_non_int_window_as_unknown(window):
-    from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.core.message import Message
-
-    forged = object.__new__(ModelCapabilities)
-    for name, value in dict(
-        streaming=True,
-        tool_calling=False,
-        vision=False,
-        max_context_window=window,
-        generation_options=frozenset(),
-    ).items():
-        object.__setattr__(forged, name, value)
-
-    class _Model:
-        def get_model_capabilities(self):
-            return forged
-
-        def estimate_token_count(self, text):
-            return 10
-
-    AbstractChatModel._check_context_window_usage(
-        _Model(), [Message(role="user", content="hi")]
+def test_the_context_window_warning_reads_a_forged_window_as_unknown(
+    window, monkeypatch
+):
+    # The token count dwarfs any window, so a window the reader wrongly
+    # trusted would warn (or divide by zero); an unknown window stays silent.
+    assert (
+        _window_warnings(_forged(max_context_window=window), monkeypatch, 2**70) == []
     )
 
 
@@ -273,3 +272,51 @@ class _LyingEqStr(str):
 def test_a_str_subclass_option_name_is_refused_without_running_its_methods():
     with pytest.raises(ConfigurationError, match="<_LyingEqStr>"):
         _record(generation_options=frozenset({_LyingEqStr("temperature")}))
+
+
+class _RaisingBool:
+    def __bool__(self):
+        raise RuntimeError("truth must not run")
+
+
+@pytest.mark.parametrize(
+    "vision",
+    ["yes", 1, _RaisingBool()],
+    ids=["str", "int", "raising-bool"],
+)
+def test_the_image_check_treats_a_forged_non_bool_vision_as_undeclared(vision):
+    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.message import Message
+
+    image = Message(role="user", content="look", images=(b"\xff\xd8",))
+    with pytest.raises(ConfigurationError, match="does not declare the vision"):
+        AbstractChatModel._refuse_images_without_vision(
+            _ReaderModel(_forged(vision=vision)), [image]
+        )
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [None, 5, {"max_tokens"}, "max_tokens"],
+    ids=["none", "int", "set", "str"],
+)
+def test_the_generation_option_check_reads_a_forged_non_frozenset_as_no_declaration(
+    declared,
+):
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    forged = _forged(generation_options=declared)
+    assert AbstractChatModel._checked_call_options(
+        _ReaderModel(forged), {"seed": 1, "max_tokens": 5}
+    ) == {"seed": 1, "max_tokens": 5}
+
+
+def test_the_generation_option_refusal_is_bounded_for_a_forged_declaration():
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    names = frozenset(f"declared_{index:06d}" for index in range(10_000))
+    forged = _forged(generation_options=names | {"max_tokens"})
+    with pytest.raises(ConfigurationError) as info:
+        AbstractChatModel._checked_call_options(_ReaderModel(forged), {"seed": 1})
+    assert "it carries max_tokens." in str(info.value)
+    assert len(str(info.value)) < 300

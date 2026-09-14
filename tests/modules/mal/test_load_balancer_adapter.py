@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests as _real_requests
 
-from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
 
 # We need to keep the patch active for the adapter's lifetime because
@@ -499,3 +499,34 @@ def test_images_are_refused_on_the_typed_channel(adapter_and_mocks):
         adapter._messages_to_api_format(
             [Message(role="user", content="look", images=(b"img",))]
         )
+
+
+class TestGenerationOptionDeclaration:
+    def _build(self, **kwargs):
+        with patch(f"{MODULE}.requests") as mock_requests:
+            mock_requests.exceptions = _real_requests.exceptions
+            validate = MagicMock()
+            validate.json.return_value = {
+                "supported_models": ["mistralai/Mistral-7B-Instruct-v0.3"]
+            }
+            validate.raise_for_status = MagicMock()
+            mock_requests.get.return_value = validate
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            return LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="mistralai/Mistral-7B-Instruct-v0.3",
+                preload_model=False,
+                verbose=False,
+                **kwargs,
+            )
+
+    def test_a_name_outside_the_vocabulary_is_refused_at_construction(self):
+        with pytest.raises(ConfigurationError, match="'repetition_penalty'"):
+            self._build(generation_options={"temperature", "repetition_penalty"})
+
+    def test_the_declared_set_is_the_record_built_at_construction(self):
+        adapter = self._build(generation_options=["temperature", "max_tokens"])
+        record = adapter.get_model_capabilities()
+        assert record.generation_options == frozenset({"temperature", "max_tokens"})
+        assert adapter.get_model_capabilities() is record
