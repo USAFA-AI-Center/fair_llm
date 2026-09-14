@@ -31,6 +31,8 @@ from fairlib.core.events import BudgetExceededEvent
 from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
+    exception_text,
+    exception_type_name,
     optional_float,
     optional_int,
 )
@@ -632,10 +634,10 @@ class CostBudget:
             logger.warning(
                 "BudgetExceededEvent with no live attached bus "
                 "(scope=%s limit=%s observed=%s estimate=%s)",
-                getattr(event, "scope", None),
-                getattr(event, "limit", None),
-                getattr(event, "observed", None),
-                getattr(event, "estimate", None),
+                event.scope,
+                event.limit,
+                event.observed,
+                event.estimate,
             )
             return
         for bus in buses:
@@ -665,9 +667,12 @@ class CostBudget:
             # Lock never acquired: keep pending/in-process totals only.
             return self._pending_day_deltas.get(day_key, 0.0)
         except OSError as exc:
-            # Write failure after a successful read must keep the on-disk baseline.
+            # Keep the already-read total (may already include a pending delta).
             logger.warning(
-                "day ledger load deferred for %s after I/O error: %s", path, exc
+                "day ledger load deferred for %s after I/O error: %s: %s",
+                path,
+                exception_type_name(exc),
+                exception_text(exc),
             )
             if data is not None:
                 return self._require_day_usd(data, day_key, path)
@@ -690,7 +695,10 @@ class CostBudget:
         except OSError as exc:
             # Flush OSError: keep prior _day_spent (do not discard a known total).
             logger.warning(
-                "day ledger sync deferred for %s after I/O error: %s", path, exc
+                "day ledger sync deferred for %s after I/O error: %s: %s",
+                path,
+                exception_type_name(exc),
+                exception_text(exc),
             )
         return self._day_spent
 

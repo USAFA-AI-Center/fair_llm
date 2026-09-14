@@ -1,5 +1,6 @@
 """Unit tests for CostBudget pre-call gate and settlement."""
 
+import logging
 from pathlib import Path
 
 import pytest
@@ -593,6 +594,27 @@ def test_load_day_spent_keeps_disk_total_when_flush_oserror(
     loaded = budget._load_day_spent(budget._day_key)
     monkeypatch.setattr(Path, "replace", real_replace)
     assert loaded == pytest.approx(5.02)
+
+
+def test_budget_exceeded_warns_once_without_attached_bus(caplog):
+    """Crossing a ceiling with no attach logs one no-live-bus warning per scope."""
+    budget = CostBudget(
+        session_usd_ceiling=0.01,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        estimated_completion_tokens=0,
+    )
+    with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+        with pytest.raises(BudgetExceededError):
+            budget.reserve_before_call(1.0)
+        with pytest.raises(BudgetExceededError):
+            budget.reserve_before_call(1.0)
+    records = [
+        r
+        for r in caplog.records
+        if "BudgetExceededEvent with no live attached bus" in r.getMessage()
+    ]
+    assert len(records) == 1
+    assert "scope=BudgetScope.SESSION" in records[0].getMessage()
 
 
 def test_negative_ceiling_rejected():
