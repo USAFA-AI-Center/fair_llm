@@ -36,6 +36,7 @@ from fairlib.core.model_invocation import (
 from fairlib.core.security_context import enforce_model_capability_for_llm
 
 if TYPE_CHECKING:
+    from fairlib.core.budget import CostBudget
     from fairlib.core.interfaces.event_bus import AbstractEventBus
 
 from ..message import Message
@@ -345,6 +346,12 @@ class AbstractChatModel(abc.ABC):
 
     _event_bus: Optional["AbstractEventBus"] = None
     _invocation_identity: Optional[ModelIdentity] = None
+    _cost_budget: Optional["CostBudget"] = None
+
+    @property
+    def cost_budget(self) -> Optional["CostBudget"]:
+        """CostBudget bound via bind_cost_budget, or None when unbound."""
+        return self._cost_budget
 
     def bind_event_bus(self, bus: "AbstractEventBus") -> None:
         """Bind the bus that receives this model's ModelInvocationEvent.
@@ -368,6 +375,27 @@ class AbstractChatModel(abc.ABC):
         )
         self._event_bus = bus
 
+    def bind_cost_budget(self, budget: Optional["CostBudget"]) -> None:
+        """Bind one CostBudget for pre-transport reserve on this model.
+
+        ModelInvocation and consume_model_stream reserve against the exact
+        messages about to be sent, then settle via consume_reservation on
+        exit (or release on failure). Pass None to clear.
+
+        One model shares one budget: two SimpleAgents on the same LLM must
+        share that CostBudget (as AgentFactory / build_worker_manager already
+        do). Binding a second, different budget without clearing first is
+        refused so agents cannot silently steal one model's spend slot.
+        """
+        current = self._cost_budget
+        if budget is not None and current is not None and current is not budget:
+            raise ConfigurationError(
+                "a CostBudget is already bound to this model; share that one "
+                "budget across agents that share the model (as the factory "
+                "does), or bind_cost_budget(None) first."
+            )
+        self._cost_budget = budget
+
     def _invocation(self, messages: List[Message]) -> ModelInvocation:
         """Return the with-block an adapter wraps around one transport call.
 
@@ -381,7 +409,11 @@ class AbstractChatModel(abc.ABC):
         # any transport call, so an override of bind_event_bus that skipped
         # the base implementation fails loudly here.
         return ModelInvocation(
-            self._event_bus, identity=self._invocation_identity, messages=messages
+            self._event_bus,
+            identity=self._invocation_identity,
+            messages=messages,
+            budget=self._cost_budget,
+            llm=self,
         )
 
     def chat(self, messages: List[Message], temperature: float = 0.7) -> str:

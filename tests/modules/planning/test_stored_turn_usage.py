@@ -119,6 +119,32 @@ def test_consume_model_stream_returns_text_and_usage_and_ends_with_usage():
     assert ends[0].usage == _USAGE
 
 
+def test_consume_model_stream_settles_bound_cost_budget():
+    """Native stream path must reserve then consume into a bound CostBudget."""
+    from fairlib.core.budget import CostBudget, CostRates
+
+    budget = CostBudget(
+        session_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
+        estimated_completion_tokens=0,
+    )
+    llm = _ReplyModel("hello world", streams=True)
+    llm.bind_cost_budget(budget)
+    result = asyncio.run(
+        consume_model_stream(
+            llm,
+            [Message(role="user", content="hi")],
+            events=None,
+            source=StreamSource.PLANNER,
+        )
+    )
+    assert result.text == "hello world"
+    assert result.usage == _USAGE
+    # 11 prompt + 3 completion at 0.01 each = 0.14; reserved hold must be cleared.
+    assert budget.session_spent_usd == pytest.approx(0.14)
+    assert budget.reserved_usd == pytest.approx(0.0)
+
+
 def test_a_simulated_stream_carries_the_replayed_reply_usage():
     bus = AgentEventBus()
     ends = []

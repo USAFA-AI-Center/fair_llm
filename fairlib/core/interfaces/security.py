@@ -21,6 +21,21 @@ class AbstractSecurityManager(abc.ABC):
     (users, tools) so it is safe and conforms to the expected format.
     """
 
+    def check_external_tool_budget(self, *, tool_name: str = "") -> None:
+        """Refuse when a per-run EXTERNAL tool-call ceiling is exhausted.
+
+        Default no-op so duck-typed and legacy managers stay valid. Concrete
+        managers that meter EXTERNAL calls override this.
+        """
+        return
+
+    def record_external_tool_call(self) -> None:
+        """Record one authorized EXTERNAL / EXTERNAL_READ dispatch.
+
+        Default no-op. Concrete managers that meter EXTERNAL calls override this.
+        """
+        return
+
     @abc.abstractmethod
     def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
         """

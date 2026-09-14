@@ -7,6 +7,7 @@ from typing import List, Optional, Sequence, Tuple
 from pydantic import BaseModel, ValidationError
 
 from fairlib.core.errors import (
+    BudgetExceededError,
     CapabilityDeniedError,
     ConfigurationError,
     EgressPolicyDeniedError,
@@ -204,6 +205,12 @@ class ToolExecutor(AbstractToolExecutor):
         result = await self._arun_one(action, side_effect)
         self._emit_tool_post(action, 0, result, None)
         if result.error is not None:
+            # Single-call aexecute still surfaces BudgetExceededError so agents
+            # and demos can catch the typed budget refusal; batch keeps it as
+            # a failed ToolCallResult via _arun_one.
+            cause = result.error.__cause__
+            if exact_isinstance(cause, BudgetExceededError):
+                raise cause
             raise result.error
         return result.observation
 
@@ -252,6 +259,22 @@ class ToolExecutor(AbstractToolExecutor):
                         retryable=False,
                     ) from exc
 
+        # Per-run EXTERNAL / EXTERNAL_READ side-effect budget.
+        # Checked before input scan so a spent ceiling never runs the tool;
+        # recorded only after pre-dispatch checks pass so a failed scan does
+        # not burn the counter. Duck-typed managers omit the hooks safely.
+        side_effect = getattr(tool, "side_effect", SideEffect.MUTATING)
+        external_budgeted = side_effect in (
+            SideEffect.EXTERNAL,
+            SideEffect.EXTERNAL_READ,
+        )
+        if external_budgeted and self.security_manager is not None:
+            check_budget = getattr(
+                self.security_manager, "check_external_tool_budget", None
+            )
+            if callable(check_budget):
+                check_budget(tool_name=tool_name)
+
         # The security scanner inspects strings, so scan the normalized model's
         # serialized form, which carries every field's text.
         if self.security_manager:
@@ -269,6 +292,13 @@ class ToolExecutor(AbstractToolExecutor):
                 )
 
         self._check_network_egress(tool)
+
+        if external_budgeted and self.security_manager is not None:
+            record_call = getattr(
+                self.security_manager, "record_external_tool_call", None
+            )
+            if callable(record_call):
+                record_call()
 
         security_token = set_security_manager(self.security_manager)
         try:
@@ -467,6 +497,22 @@ class ToolExecutor(AbstractToolExecutor):
                 observation=observation,
                 succeeded=True,
                 side_effect=side_effect,
+                call_id=action.call_id,
+            )
+        except BudgetExceededError as exc:
+            wrapped = ToolInvocationError(
+                str(exc),
+                tool_name=action.tool_name,
+                kind=ToolInvocationError.Kind.UNKNOWN,
+                retryable=False,
+            )
+            wrapped.__cause__ = exc
+            return ToolCallResult(
+                tool_name=action.tool_name,
+                observation=self._cap_observation(wrapped.render_observation()),
+                succeeded=False,
+                side_effect=side_effect,
+                error=wrapped,
                 call_id=action.call_id,
             )
         except ToolInvocationError as exc:
