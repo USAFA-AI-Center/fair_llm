@@ -173,7 +173,7 @@ rag = [
     "chromadb==1.0.13",
     "faiss-cpu==1.11.0",
     "onnxruntime==1.22.0",
-    "scikit-learn==1.7.0",
+    "scikit-learn==1.9.1",
     "scipy==1.17.1",
     "sentence-transformers==5.2.2",
 ]

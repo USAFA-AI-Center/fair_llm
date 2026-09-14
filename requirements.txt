@@ -157,7 +157,7 @@ rpds-py==0.25.1
 rsa==4.9.1
 ruff==0.16.6
 safetensors==0.5.3
-scikit-learn==1.7.0
+scikit-learn==1.9.1
 scipy==1.17.1
 sentence-transformers==5.2.2
 setuptools==84.0.0
