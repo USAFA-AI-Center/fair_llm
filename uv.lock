@@ -1029,7 +1029,7 @@ requires-dist = [
     { name = "pdfplumber", marker = "extra == 'documents'", specifier = "==0.11.10" },
     { name = "pillow", specifier = "==12.3.0" },
     { name = "pip-audit", marker = "extra == 'test'", specifier = ">=2.9" },
-    { name = "posthog", specifier = "==5.4.0" },
+    { name = "posthog", specifier = "==7.51.1" },
     { name = "propcache", specifier = "==0.3.2" },
     { name = "protobuf", specifier = "==5.29.5" },
     { name = "psutil", specifier = "==7.2.2" },
@@ -2733,18 +2733,17 @@ wheels = [
 
 [[package]]
 name = "posthog"
-version = "5.4.0"
+version = "7.51.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "backoff" },
     { name = "distro" },
-    { name = "python-dateutil" },
     { name = "requests" },
-    { name = "six" },
+    { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/48/20/60ae67bb9d82f00427946218d49e2e7e80fb41c15dc5019482289ec9ce8d/posthog-5.4.0.tar.gz", hash = "sha256:701669261b8d07cdde0276e5bc096b87f9e200e3b9589c5ebff14df658c5893c", size = 88076, upload-time = "2025-06-20T23:19:23.485Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0f/9a/d036a262319a29a383c61e0f34522614af008ac0a0ed5adfa310eebcd13a/posthog-7.51.1.tar.gz", hash = "sha256:d63f54a6bda71ec13c1a2454409c6299e541405a8726254b5c84d43f7640c56f", size = 542448, upload-time = "2026-09-11T08:28:21.716Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4f/98/e480cab9a08d1c09b1c59a93dade92c1bb7544826684ff2acbfd10fcfbd4/posthog-5.4.0-py3-none-any.whl", hash = "sha256:284dfa302f64353484420b52d4ad81ff5c2c2d1d607c4e2db602ac72761831bd", size = 105364, upload-time = "2025-06-20T23:19:22.001Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/99/c3d4ce65f473d16b4fb791b586e6008a89acd8099f3a936363734d119f1f/posthog-7.51.1-py3-none-any.whl", hash = "sha256:6698e470909ef58ea7df2ef501808df2ceaca94f1f7c125bdd68fd0f3723b3ee", size = 636777, upload-time = "2026-09-11T08:28:20.048Z" },
 ]
 
 [[package]]
