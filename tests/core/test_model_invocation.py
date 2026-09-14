@@ -11,6 +11,7 @@ from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import ModelCapabilities, ModelDescription
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.model_invocation import (
+    DIGEST_UNAVAILABLE,
     ModelInvocation,
     StreamBudgetHold,
     request_digest,
@@ -524,42 +525,88 @@ class _RecordingBudget:
         self.calls.append(("consume", amount))
 
 
+def _held(budget, amount=2.0):
+    return StreamBudgetHold(budget, amount, request_digest(_messages()))
+
+
 class TestStreamBudgetHold:
-    def test_the_first_claim_on_its_budget_takes_the_amount(self):
+    def test_the_first_claim_for_its_request_takes_the_amount(self):
         budget = object()
-        hold = StreamBudgetHold(budget, 2.0)
-        assert hold.claim(budget) == 2.0
+        hold = _held(budget)
+        digest = request_digest(_messages())
+        assert hold.claim(budget, digest) == 2.0
         assert hold.claimed is True
-        assert hold.claim(budget) is None
+        assert hold.claim(budget, digest) is None
         assert hold.take() == 0.0
 
     def test_a_claim_on_another_budget_leaves_the_hold_alone(self):
-        hold = StreamBudgetHold(object(), 2.0)
-        assert hold.claim(object()) is None
+        hold = _held(object())
+        assert hold.claim(object(), request_digest(_messages())) is None
         assert hold.claimed is False
         assert hold.take() == 2.0
 
-    def test_a_claim_after_take_owns_the_call_with_nothing_to_release(self):
+    def test_a_claim_for_another_request_leaves_the_hold_alone(self):
         budget = object()
-        hold = StreamBudgetHold(budget, 2.0)
+        hold = _held(budget)
+        other = request_digest([Message(role="user", content="something else")])
+        assert hold.claim(budget, other) is None
+        assert hold.claimed is False
         assert hold.take() == 2.0
-        assert hold.claim(budget) == 0.0
+
+    def test_an_unavailable_digest_never_claims(self):
+        budget = object()
+        hold = StreamBudgetHold(budget, 2.0, DIGEST_UNAVAILABLE)
+        assert hold.claim(budget, DIGEST_UNAVAILABLE) is None
+        assert hold.claimed is False
+
+    def test_a_claim_after_take_owns_the_request_with_nothing_to_adopt(self):
+        budget = object()
+        hold = _held(budget)
+        assert hold.take() == 2.0
+        assert hold.claim(budget, request_digest(_messages())) == 0.0
         assert hold.claimed is True
 
-    def test_an_invocation_in_scope_releases_the_hold_before_it_reserves(self):
+    def test_an_invocation_for_the_held_request_adopts_the_reservation(self):
         budget = _RecordingBudget(reserve=1.0)
-        hold = StreamBudgetHold(budget, 2.0)
+        hold = _held(budget)
         with stream_budget_scope(hold):
             with ModelInvocation(
                 None, identity=None, messages=_messages(), budget=budget, llm=object()
             ):
                 pass
-        assert budget.calls == [("release", 2.0), ("reserve", 1.0), ("consume", 1.0)]
+        # No release frees the room and no second reservation is taken.
+        assert budget.calls == [("consume", 2.0)]
         assert hold.claimed is True
+
+    def test_an_invocation_with_a_bus_adopts_through_its_own_digest(self):
+        budget = _RecordingBudget(reserve=1.0)
+        with stream_budget_scope(_held(budget)):
+            with ModelInvocation(
+                AgentEventBus(),
+                identity=_IDENTITY,
+                messages=_messages(),
+                budget=budget,
+                llm=object(),
+            ):
+                pass
+        assert budget.calls == [("consume", 2.0)]
+
+    def test_an_invocation_for_another_request_reserves_for_itself(self):
+        budget = _RecordingBudget(reserve=1.0)
+        hold = _held(budget)
+        side = [Message(role="user", content="bookkeeping")]
+        with stream_budget_scope(hold):
+            with ModelInvocation(
+                None, identity=None, messages=side, budget=budget, llm=object()
+            ):
+                pass
+        assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
+        assert hold.claimed is False
+        assert hold.take() == 2.0
 
     def test_the_scope_ends_with_its_with_block(self):
         budget = _RecordingBudget(reserve=1.0)
-        with stream_budget_scope(StreamBudgetHold(budget, 2.0)):
+        with stream_budget_scope(_held(budget)):
             pass
         with ModelInvocation(
             None, identity=None, messages=_messages(), budget=budget, llm=object()

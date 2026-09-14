@@ -144,21 +144,27 @@ def reply_usage(reply: object) -> Optional[Usage]:
 
 
 class StreamBudgetHold:
-    """The reservation a stream consumer holds for one call, owned by one party.
+    """The reservation a stream consumer holds for one request, owned by one party.
 
     consume_model_stream reserves before it drives an adapter's astream. An
     adapter that builds its stream on its own one-shot call opens a
-    ModelInvocation inside that stream; the invocation claims the hold, the
-    stream's reservation is released, and the one-shot call alone reserves
-    and settles. The stream consumer then neither consumes nor settles, so
-    the budget is charged once per provider call however an adapter composes
-    astream with invoke. take and claim are atomic, so a cancelled stream
-    and a claimant still running in a worker thread never both release.
+    ModelInvocation for the same request inside that stream; the invocation
+    claims the hold, adopts the stream's reservation as its own and settles
+    it, and the stream consumer then neither consumes nor settles, so the
+    budget is charged once per provider call however an adapter composes
+    astream with invoke. The reservation moves without being released, so a
+    concurrent caller on the same budget never sees its room free up. A
+    claim needs the same budget object and the same request digest; a
+    ModelInvocation for any other request accounts for itself and leaves
+    the streamed call to the stream. take and claim are atomic, so a
+    cancelled stream and a claimant still running in a worker thread never
+    both own the amount.
     """
 
-    def __init__(self, budget: Optional[object], amount: float) -> None:
+    def __init__(self, budget: Optional[object], amount: float, digest: str) -> None:
         self._budget = budget
         self._amount = amount
+        self._digest = digest
         self._claimed = False
         self._lock = threading.Lock()
 
@@ -174,14 +180,20 @@ class StreamBudgetHold:
             amount, self._amount = self._amount, 0.0
             return amount
 
-    def claim(self, budget: object) -> Optional[float]:
-        """Claim the call for an invocation on budget and return the amount to release.
+    def claim(self, budget: object, digest: str) -> Optional[float]:
+        """Claim the request for an invocation on budget and return the amount it adopts.
 
-        Returns None when the hold belongs to another budget or is already
-        claimed; that invocation then accounts for its own call as usual.
+        Returns None when the hold belongs to another budget or another
+        request, when the request digest is unavailable, or when the hold
+        is already claimed; that invocation then reserves for its own call.
         """
         with self._lock:
-            if self._claimed or budget is not self._budget:
+            if (
+                self._claimed
+                or budget is not self._budget
+                or digest == DIGEST_UNAVAILABLE
+                or digest != self._digest
+            ):
                 return None
             self._claimed = True
             amount, self._amount = self._amount, 0.0
@@ -356,17 +368,26 @@ class ModelInvocation:
         if not callable(reserve):
             return
         # Inside a stream built on this one-shot call, the stream's
-        # reservation is handed over before this call reserves its own.
+        # reservation for the same request becomes this call's, with no
+        # release that would free the room for a concurrent caller.
         hold = _STREAM_BUDGET_HOLD.get()
         if hold is not None:
-            handed_over = hold.claim(budget)
-            if handed_over:
-                self._safe_release_amount(handed_over)
+            digest = (
+                self._digest
+                if self._bus is not None
+                else _materialize_request(self._messages)[0]
+            )
+            adopted = hold.claim(budget, digest)
+            if adopted:
+                self._reserved_usd = adopted
+                return
         reserved = reserve(llm, self._messages)
         self._reserved_usd = max(0.0, float(reserved or 0.0))
 
-    def _release_amount(self, amount: float) -> None:
+    def _release_budget(self) -> None:
         budget = self._budget
+        amount = self._reserved_usd
+        self._reserved_usd = 0.0
         if budget is None or amount <= 0.0:
             return
         release = getattr(budget, "release_reservation", None)
@@ -374,13 +395,8 @@ class ModelInvocation:
             release(amount)
 
     def _safe_release_budget(self) -> None:
-        amount = self._reserved_usd
-        self._reserved_usd = 0.0
-        self._safe_release_amount(amount)
-
-    def _safe_release_amount(self, amount: float) -> None:
         try:
-            self._release_amount(amount)
+            self._release_budget()
         except DayLedgerBusyError as exc:
             logger.warning(
                 "CostBudget release deferred on busy day ledger: %s: %s",

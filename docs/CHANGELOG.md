@@ -150,11 +150,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adapter builds its `astream` on its own one-shot call, as
   `LoadBalancerAdapter` does and as any adapter that awaits its own
   `ainvoke` inside `astream` does. `consume_model_stream` publishes its
-  reservation as a `StreamBudgetHold` (`fairlib.core.model_invocation`);
-  the `ModelInvocation` the one-shot call opens inside the stream claims
-  it, releases the stream's reservation, and reserves and settles the
-  call itself, and the stream consumer then neither consumes nor settles.
-  A stream that makes several one-shot calls is charged once per call.
+  reservation as a `StreamBudgetHold` (`fairlib.core.model_invocation`)
+  keyed by the budget and the request digest; the `ModelInvocation` the
+  one-shot call opens for that request inside the stream adopts the
+  reservation as its own and settles the call, and the stream consumer
+  then neither consumes nor settles. The reservation moves without being
+  released, so a concurrent caller on the same budget never sees the room
+  free up. A `ModelInvocation` for any other request, or on another
+  budget, reserves and settles for itself and leaves the streamed call to
+  the stream; a stream that makes several one-shot calls is charged once
+  per call.
 
 ## [0.6.3] - 2026-09-10
 

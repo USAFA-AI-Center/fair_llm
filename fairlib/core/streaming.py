@@ -24,8 +24,10 @@ from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import (
+    DIGEST_UNAVAILABLE,
     StreamBudgetHold,
     reply_usage,
+    request_digest,
     stream_budget_scope,
 )
 
@@ -152,9 +154,9 @@ async def consume_model_stream(
     A CostBudget bound on the model reserves before provider I/O. Native
     streams settle usage here; simulated streams release the stream reserve
     and let ainvoke's ModelInvocation own reserve/settle. An adapter whose
-    astream opens a ModelInvocation of its own (a stream built on its
-    one-shot call) takes the reservation over through StreamBudgetHold, so
-    that call is charged once.
+    astream opens a ModelInvocation of its own for the same request (a
+    stream built on its one-shot call) adopts the reservation through
+    StreamBudgetHold, so that call is charged once.
     """
     options: Dict[str, Any] = dict(generation_options or {})
     stream_id = next(_STREAM_IDS)
@@ -165,7 +167,8 @@ async def consume_model_stream(
     )
     if callable(reserve):
         reserved = max(0.0, float(reserve(llm, messages) or 0.0))
-    hold = StreamBudgetHold(budget, reserved)
+    digest = request_digest(messages) if budget is not None else DIGEST_UNAVAILABLE
+    hold = StreamBudgetHold(budget, reserved, digest)
 
     def _emit(event: FairlibEvent) -> None:
         if events is not None:

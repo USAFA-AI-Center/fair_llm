@@ -1,6 +1,7 @@
 """The turn a planner stores in memory carries the usage of the call that produced it."""
 
 import asyncio
+import dataclasses
 import json
 from typing import Any, AsyncIterator, Iterator, List
 
@@ -370,4 +371,31 @@ def test_a_claimed_stream_releases_its_reservation_before_the_call_reserves():
         consume_model_stream(llm, messages, events=None, source=StreamSource.PLANNER)
     )
     assert result.text == "hello"
+    assert budget.reserved_usd == pytest.approx(0.0)
+
+
+_SIDE_USAGE = dataclasses.replace(_USAGE, prompt_tokens=1, completion_tokens=0)
+
+
+class _SideRequestStreamModel(_ReplyModel):
+    """Accounts for a side request of its own, then streams the real reply natively."""
+
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
+        side = [Message(role="user", content="side")]
+        with self._invocation(side) as call:
+            call.completed(Message(role="assistant", content="", usage=_SIDE_USAGE))
+        half = len(self.text) // 2
+        yield Message(role="assistant", content=self.text[:half])
+        yield Message(role="assistant", content=self.text[half:], usage=_USAGE)
+
+
+def test_an_invocation_for_a_side_request_leaves_the_streamed_call_charged():
+    budget = _stream_budget()
+    llm = _SideRequestStreamModel("hello world")
+    llm.bind_cost_budget(budget)
+    assert _consume(llm) == StreamResult("hello world", _USAGE)
+    # 0.14 for the streamed call plus 0.01 for the side request.
+    assert budget.session_spent_usd == pytest.approx(0.15)
     assert budget.reserved_usd == pytest.approx(0.0)
