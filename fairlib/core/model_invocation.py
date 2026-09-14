@@ -5,9 +5,9 @@ transport call for invoke and ainvoke: it times the call, digests the
 request, and emits exactly one ModelInvocationEvent on exit when an event
 bus is bound. With no bus bound it costs nothing beyond a clock read and
 resolves nothing, so an adapter used outside an agent never pays for
-observability it did not ask for. Cross-cutting concerns wire through
-events, not direct calls: the budget gate, a cost harness, or a downstream
-provenance record subscribe to the event instead of wrapping the adapter.
+observability it did not ask for. A bound CostBudget reserves against the
+exact transported messages on enter and settles via consume_reservation on
+exit (failure releases); the bus event is telemetry after settle.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import json
 import time
 from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
 
-from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.errors import ConfigurationError, DayLedgerBusyError, FairlibError
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
 from fairlib.core.limits import (
     exact_isinstance,
@@ -160,6 +160,8 @@ class ModelInvocation:
         *,
         identity: Optional[ModelIdentity],
         messages: List[Message],
+        budget: Optional[object] = None,
+        llm: Optional[object] = None,
     ) -> None:
         if bus is not None and identity is None:
             # Loud at construction, before any transport call: an override
@@ -173,6 +175,9 @@ class ModelInvocation:
         self._bus = bus
         self._identity = identity
         self._messages = messages
+        self._budget = budget
+        self._llm = llm
+        self._reserved_usd = 0.0
         self._start = 0.0
         self._digest = DIGEST_UNAVAILABLE
         self._message_count = 0
@@ -182,31 +187,45 @@ class ModelInvocation:
         self._start = time.monotonic()
         if self._bus is not None:
             self._digest, self._message_count = _materialize_request(self._messages)
+        self._reserve_budget()
         return self
 
     def completed(self, reply: Message) -> Message:
         """Record the reply the adapter is about to return; returns it unchanged."""
-        if self._bus is not None:
-            self._usage = reply_usage(reply)
+        self._usage = reply_usage(reply)
         return reply
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        # Keep the reserve until settle on success so concurrent callers still
+        # see the hold. Failure releases without charging. Settle here (not in
+        # a bus subscriber) so BudgetExceededError reaches the caller.
+        # Ledger I/O failures at settle/release must not discard a paid reply
+        # or mask the original provider exception.
+        reserved_for_event = 0.0
+        failed = isinstance(exc, BaseException)
+        if failed:
+            self._safe_release_budget()
+        else:
+            reserved_for_event = self._reserved_usd
+            self._reserved_usd = 0.0
+            self._safe_settle_budget(reserved_for_event)
         if self._bus is None or self._identity is None:
             return
         try:
             duration_ms = (time.monotonic() - self._start) * 1000.0
             model_name, provider = self._identity
-            # The interpreter hands __exit__ either None or the exception in
-            # flight, so the builtin check is the exact narrowing here; it is
-            # not a classification of an untrusted object.
-            if isinstance(exc, BaseException):
+            if failed:
                 outcome = ModelInvocationOutcome.FAILED
                 error_type: Optional[str] = exception_type_name(exc)
                 usage: Optional[Usage] = None
+                reserved_usd = 0.0
             else:
                 outcome = ModelInvocationOutcome.COMPLETED
                 error_type = None
                 usage = self._usage
+                # Already settled above; zero so the bus subscriber does not
+                # double-charge.
+                reserved_usd = 0.0
             self._bus.emit(
                 ModelInvocationEvent(
                     model_name=model_name,
@@ -217,16 +236,87 @@ class ModelInvocation:
                     message_count=self._message_count,
                     usage=usage,
                     error_type=error_type,
+                    reserved_usd=reserved_usd,
                 )
             )
         except Exception as exc_emit:  # noqa: BLE001 - a bus is consumer code
-            # The shipped AgentEventBus contains its subscribers; a bus
-            # that does not is logged, never allowed to fail the call.
             logger.warning(
                 "ModelInvocationEvent was not delivered: %s: %s",
                 exception_type_name(exc_emit),
                 exception_text(exc_emit),
             )
+
+    def _settle_budget(self, reserved_usd: float) -> None:
+        budget = self._budget
+        if budget is None:
+            return
+        if reserved_usd <= 0.0 and self._usage is None:
+            return
+        consume = getattr(budget, "consume_reservation", None)
+        if callable(consume):
+            # BudgetExceededError from pre-call reserve must reach the caller;
+            # post-spend hard-stop is deferred so paid replies are not discarded.
+            consume(reserved_usd, self._usage)
+
+    def _safe_settle_budget(self, reserved_usd: float) -> None:
+        try:
+            self._settle_budget(reserved_usd)
+        except DayLedgerBusyError as exc:
+            # Spend was kept in-process; do not lock the budget shut.
+            logger.warning(
+                "CostBudget settle deferred on busy day ledger: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+        except Exception as exc:  # noqa: BLE001 - ledger I/O must not discard reply
+            logger.warning(
+                "CostBudget settle failed after paid reply; marking ledger unusable: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+            mark = getattr(self._budget, "mark_ledger_unusable", None)
+            if callable(mark):
+                mark(exc)
+
+    def _reserve_budget(self) -> None:
+        budget = self._budget
+        llm = self._llm
+        if budget is None or llm is None:
+            return
+        reserve = getattr(budget, "reserve_before_model", None)
+        if not callable(reserve):
+            return
+        reserved = reserve(llm, self._messages)
+        self._reserved_usd = max(0.0, float(reserved or 0.0))
+
+    def _release_budget(self) -> None:
+        budget = self._budget
+        amount = self._reserved_usd
+        self._reserved_usd = 0.0
+        if budget is None or amount <= 0.0:
+            return
+        release = getattr(budget, "release_reservation", None)
+        if callable(release):
+            release(amount)
+
+    def _safe_release_budget(self) -> None:
+        try:
+            self._release_budget()
+        except DayLedgerBusyError as exc:
+            logger.warning(
+                "CostBudget release deferred on busy day ledger: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+        except Exception as exc:  # noqa: BLE001 - must not mask provider error
+            logger.warning(
+                "CostBudget release failed; marking ledger unusable: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+            mark = getattr(self._budget, "mark_ledger_unusable", None)
+            if callable(mark):
+                mark(exc)
 
 
 def _materialize_request(messages: List[Message]) -> Tuple[str, int]:

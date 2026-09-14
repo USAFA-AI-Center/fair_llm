@@ -43,7 +43,11 @@ def test_shipped_defaults_are_unlimited_and_off() -> None:
     for group in type(settings.limits).model_fields:
         section = getattr(settings.limits, group)
         for name in type(section).model_fields:
-            assert getattr(section, name) == 0, f"limits.{group}.{name} is not 0"
+            value = getattr(section, name)
+            # Numeric caps use 0 = unlimited; optional paths use None = off.
+            if value is None:
+                continue
+            assert value == 0, f"limits.{group}.{name} is not 0"
     assert settings.logging.safe_logs is False
     assert settings.text_hygiene.strip_invisible is False
     assert settings.text_hygiene.collapse_untrusted is False

@@ -19,6 +19,7 @@ import difflib
 from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
+from fairlib.core.budget import CostBudget
 from fairlib.core.capabilities import AgentCapability
 from fairlib.core.errors import (
     CapabilityDeniedError,
@@ -126,6 +127,7 @@ class SimpleAgent(BaseAgent):
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         stream: Optional[bool] = None,
+        budget: Optional[CostBudget] = None,
     ):
         """Assemble the agent.
 
@@ -173,6 +175,11 @@ class SimpleAgent(BaseAgent):
                 streaming.enabled. The planner streams its own calls. With
                 a validator, a rejected answer has already streamed before
                 the rewrite streams its replacement.
+            budget: Optional CostBudget bound to this agent's LLM via
+                bind_cost_budget so every billable ModelInvocation /
+                stream call is reserved and settled. Agents that share one
+                model must share one CostBudget; attaching a second budget
+                to the same model raises ConfigurationError.
         """
         # A toolless agent still needs an executor over an empty registry.
         if tool_executor is None:
@@ -214,6 +221,21 @@ class SimpleAgent(BaseAgent):
         if exec_bus is not self.events:
             self.tool_executor.bind_event_bus(self.events)
         self.llm.bind_event_bus(self.events)
+
+        self.budget = budget
+        if self.budget is not None:
+            self.budget.attach(self.events)
+            bind_budget = getattr(self.llm, "bind_cost_budget", None)
+            if callable(bind_budget):
+                bind_budget(self.budget)
+            # EXTERNAL ceilings come from limits.budget.max_external_calls or
+            # the security manager constructor; spend budgets do not invent one.
+        security = getattr(self.tool_executor, "security_manager", None)
+        if security is not None:
+            bind_sm = getattr(security, "bind_event_bus", None)
+            if callable(bind_sm):
+                bind_sm(self.events)
+
         self.planner.bind_event_bus(self.events)
 
         # Loop guards are always on; they detect repetition and runs of
@@ -397,6 +419,12 @@ class SimpleAgent(BaseAgent):
         # agent channel; a name outside it is refused here, before any call.
         generation_options = checked_generation_options(generation_options)
         # For stateless worker agents, clear memory at the start of each task.
+        security_manager = getattr(self.tool_executor, "security_manager", None)
+        begin = (
+            getattr(security_manager, "begin_run", None) if security_manager else None
+        )
+        if callable(begin):
+            begin()
         if self.stateless:
             self.memory.clear()
 

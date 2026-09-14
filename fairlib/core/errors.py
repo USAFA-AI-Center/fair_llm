@@ -48,6 +48,7 @@ from fairlib.core.limits import (
 from fairlib.core.text_hygiene import collapse_untrusted_text
 
 if TYPE_CHECKING:
+    from fairlib.core.budget import BudgetScope
     from fairlib.core.message import Usage
 
 __all__ = [
@@ -60,6 +61,7 @@ __all__ = [
     "ToolInputValidationError",
     "EgressPolicyDeniedError",
     "NetworkEgressDeniedError",
+    "BudgetExceededError",
     "CapabilityDeniedError",
     "GrantKind",
     "CapabilityAttenuationError",
@@ -71,6 +73,7 @@ __all__ = [
     "LifecycleHookError",
     "EventBusError",
     "ConfigurationError",
+    "DayLedgerBusyError",
     "DocumentProcessingError",
     "CitationVerificationError",
     "ToolLookupError",
@@ -566,6 +569,33 @@ class GrantKind(Enum):
     MODEL = "model"
 
 
+class BudgetExceededError(FairlibError):
+    """Raised when a spend or EXTERNAL tool-call ceiling would be crossed.
+
+    Attributes:
+        scope: Which ceiling failed (BudgetScope member).
+        limit: The configured ceiling.
+        observed: Spend or call count already recorded.
+        estimate: Estimated additional cost of the refused call, or
+            None when the refusal is a hard count (EXTERNAL tools).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        scope: "BudgetScope",
+        limit: float,
+        observed: float,
+        estimate: Optional[float] = None,
+    ) -> None:
+        super().__init__(message)
+        self.scope = scope
+        self.limit = limit
+        self.observed = observed
+        self.estimate = estimate
+
+
 class CapabilityDeniedError(FairlibError):
     """Raised when a capability bag denies a tool, path, host, or model.
 
@@ -810,6 +840,10 @@ class ConfigurationError(FairlibError):
     A setup problem the caller must fix before a call can succeed, as
     opposed to AdapterError, which is a runtime provider failure.
     """
+
+
+class DayLedgerBusyError(ConfigurationError):
+    """Day-ledger flock timed out; in-process spend may still apply."""
 
 
 class CapabilityAttenuationError(ConfigurationError):

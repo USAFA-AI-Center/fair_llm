@@ -56,6 +56,7 @@ from fairlib.core.errors import (
     ToolNotFoundError,
     AmbiguousToolError,
     ToolGroupNotFoundError,
+    BudgetExceededError,
 )
 from fairlib.core.events import (
     ActionVerificationEvent,
@@ -85,6 +86,7 @@ from fairlib.core.events import (
     ToolBatchScheduledEvent,
     NetworkEgressDeniedEvent,
     CapabilityDeniedEvent,
+    BudgetExceededEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
     ToolCallRetryEvent,
@@ -92,6 +94,7 @@ from fairlib.core.events import (
     Validator,
     Verdict,
 )
+from fairlib.core.budget import BudgetScope, CostBudget, CostRates
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
 # isort: on
@@ -310,6 +313,9 @@ __all__ = [
     "WorkerSummaryResult",
     "StringInput",
     "CapabilityBag",
+    "BudgetScope",
+    "CostBudget",
+    "CostRates",
     "attenuate",
     "FairlibError",
     "PlannerParseError",
@@ -321,6 +327,7 @@ __all__ = [
     "NetworkEgressDeniedError",
     "EgressPolicyDeniedError",
     "CapabilityDeniedError",
+    "BudgetExceededError",
     "CapabilityAttenuationError",
     "MaxStepsExceeded",
     "InvalidAgentInputError",
@@ -364,6 +371,7 @@ __all__ = [
     "ToolCallPostEvent",
     "NetworkEgressDeniedEvent",
     "CapabilityDeniedEvent",
+    "BudgetExceededEvent",
     "ToolCallPreEvent",
     "ToolCallRetryEvent",
     "UnverifiedCompletionEvent",
@@ -601,9 +609,11 @@ if TYPE_CHECKING:
         WorkerSummaryResult,
     )
     from fairlib.core.capability_bag import CapabilityBag, attenuate
+    from fairlib.core.budget import BudgetScope, CostBudget, CostRates
     from fairlib.core.errors import (
         CapabilityAttenuationError,
         CapabilityDeniedError,
+        BudgetExceededError,
     )
     from fairlib.core.interfaces.memory import (
         AbstractMemory,

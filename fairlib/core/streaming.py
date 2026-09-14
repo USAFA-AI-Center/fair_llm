@@ -7,9 +7,9 @@ start, contiguous chunk deltas, and exactly one end is written once.
 
 import asyncio
 import itertools
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional
 
-from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.errors import AdapterError, DayLedgerBusyError, DegradedResponse
 from fairlib.core.events import (
     FairlibEvent,
     ModelStreamChunkEvent,
@@ -20,6 +20,8 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.limits import exception_text, exception_type_name
+from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import reply_usage
 
@@ -28,6 +30,8 @@ _STREAM_IDS = itertools.count(1)
 
 # Loop sentinel distinct from any yielded value, so a yielded None cannot end the stream early.
 _STREAM_EXHAUSTED = object()
+
+logger = get_logger(__name__)
 
 
 class StreamResult(NamedTuple):
@@ -40,6 +44,76 @@ class StreamResult(NamedTuple):
 
     text: str
     usage: Optional[Usage]
+
+
+def _stream_budget_release(budget: object, amount: float) -> None:
+    if amount <= 0.0:
+        return
+    release = getattr(budget, "release_reservation", None)
+    if not callable(release):
+        return
+    try:
+        release(amount)
+    except DayLedgerBusyError as exc:
+        logger.warning(
+            "CostBudget stream release deferred on busy day ledger: %s: %s",
+            exception_type_name(exc),
+            exception_text(exc),
+        )
+    except Exception as exc:  # noqa: BLE001 - must not mask stream/provider error
+        logger.warning(
+            "CostBudget stream release failed; marking ledger unusable: %s: %s",
+            exception_type_name(exc),
+            exception_text(exc),
+        )
+        mark = getattr(budget, "mark_ledger_unusable", None)
+        if callable(mark):
+            mark(exc)
+
+
+def _stream_budget_consume(budget: object, amount: float, usage: object) -> None:
+    if amount <= 0.0 and usage is None:
+        return
+    consume = getattr(budget, "consume_reservation", None)
+    if callable(consume):
+        try:
+            consume(amount, usage)
+        except DayLedgerBusyError as exc:
+            logger.warning(
+                "CostBudget stream settle deferred on busy day ledger: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+        except Exception as exc:  # noqa: BLE001 - must not discard paid stream
+            logger.warning(
+                "CostBudget stream settle failed; marking ledger unusable: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+            mark = getattr(budget, "mark_ledger_unusable", None)
+            if callable(mark):
+                mark(exc)
+        return
+    _stream_budget_release(budget, amount)
+    settle = getattr(budget, "settle_usage", None)
+    if callable(settle) and usage is not None:
+        try:
+            settle(usage)
+        except DayLedgerBusyError as exc:
+            logger.warning(
+                "CostBudget stream settle_usage deferred on busy day ledger: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+        except Exception as exc:  # noqa: BLE001 - must not discard paid stream
+            logger.warning(
+                "CostBudget stream settle_usage failed; marking ledger unusable: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+            mark = getattr(budget, "mark_ledger_unusable", None)
+            if callable(mark):
+                mark(exc)
 
 
 async def consume_model_stream(
@@ -70,21 +144,67 @@ async def consume_model_stream(
     twice. A mid-stream DegradedResponse emits end(DEGRADED), discards the
     partial text, and propagates. Cancellation emits end(CANCELLED) and
     re-raises; any other exception emits end(ERROR) and propagates unwrapped.
+
+    A CostBudget bound on the model reserves before provider I/O. Native
+    streams settle usage here; simulated streams release the stream reserve
+    and let ainvoke's ModelInvocation own reserve/settle.
     """
     options: Dict[str, Any] = dict(generation_options or {})
     stream_id = next(_STREAM_IDS)
+    budget = getattr(llm, "cost_budget", None)
+    # Mutable hold so simulated/native paths can clear before outer finally.
+    hold = [0.0]
+    reserve = (
+        getattr(budget, "reserve_before_model", None) if budget is not None else None
+    )
+    if callable(reserve):
+        hold[0] = max(0.0, float(reserve(llm, messages) or 0.0))
 
     def _emit(event: FairlibEvent) -> None:
         if events is not None:
             events.emit(event)
 
     try:
+        return await _consume_model_stream_body(
+            llm,
+            messages,
+            options=options,
+            stream_id=stream_id,
+            source=source,
+            step=step,
+            emit=_emit,
+            budget=budget,
+            hold=hold,
+        )
+    finally:
+        if budget is not None and hold[0] > 0.0:
+            _stream_budget_release(budget, hold[0])
+            hold[0] = 0.0
+
+
+async def _consume_model_stream_body(
+    llm: AbstractChatModel,
+    messages: List[Message],
+    *,
+    options: Dict[str, Any],
+    stream_id: int,
+    source: StreamSource,
+    step: Optional[int],
+    emit: Callable[[FairlibEvent], None],
+    budget: Optional[object],
+    hold: List[float],
+) -> StreamResult:
+    try:
         iterator = llm.astream(messages, **options)
         first_chunk: Optional[Message] = await iterator.__anext__()
     except NotImplementedError:
+        # ainvoke reserves via ModelInvocation; drop the stream-level hold.
+        if budget is not None and hold[0] > 0.0:
+            _stream_budget_release(budget, hold[0])
+            hold[0] = 0.0
         # Simulated mode: the start precedes the replay call so a replay
         # failure still closes the stream with an end event.
-        _emit(
+        emit(
             ModelStreamStartEvent(
                 stream_id=stream_id, source=source, step=step, simulated=True
             )
@@ -92,7 +212,7 @@ async def consume_model_stream(
         try:
             response = await llm.ainvoke(messages, **options)
         except asyncio.CancelledError:
-            _emit(
+            emit(
                 ModelStreamEndEvent(
                     stream_id=stream_id,
                     source=source,
@@ -105,7 +225,7 @@ async def consume_model_stream(
             )
             raise
         except DegradedResponse:
-            _emit(
+            emit(
                 ModelStreamEndEvent(
                     stream_id=stream_id,
                     source=source,
@@ -118,7 +238,7 @@ async def consume_model_stream(
             )
             raise
         except Exception:
-            _emit(
+            emit(
                 ModelStreamEndEvent(
                     stream_id=stream_id,
                     source=source,
@@ -134,7 +254,7 @@ async def consume_model_stream(
         usage = reply_usage(response)
         chunk_count = 0
         if text:
-            _emit(
+            emit(
                 ModelStreamChunkEvent(
                     stream_id=stream_id,
                     source=source,
@@ -144,7 +264,7 @@ async def consume_model_stream(
                 )
             )
             chunk_count = 1
-        _emit(
+        emit(
             ModelStreamEndEvent(
                 stream_id=stream_id,
                 source=source,
@@ -160,7 +280,7 @@ async def consume_model_stream(
     except StopAsyncIteration:
         first_chunk = _STREAM_EXHAUSTED
 
-    _emit(ModelStreamStartEvent(stream_id=stream_id, source=source, step=step))
+    emit(ModelStreamStartEvent(stream_id=stream_id, source=source, step=step))
 
     parts: List[str] = []
     chunk_count = 0
@@ -198,7 +318,7 @@ async def consume_model_stream(
                     # Counted before the emit so chunk_count stays accurate if
                     # a subscriber lets a BaseException escape mid-delivery.
                     chunk_count += 1
-                    _emit(event)
+                    emit(event)
                 try:
                     chunk = await iterator.__anext__()
                 except StopAsyncIteration:
@@ -214,7 +334,7 @@ async def consume_model_stream(
                 except BaseException:  # noqa: BLE001 - close is best-effort
                     pass
     except asyncio.CancelledError:
-        _emit(
+        emit(
             ModelStreamEndEvent(
                 stream_id=stream_id,
                 source=source,
@@ -226,7 +346,7 @@ async def consume_model_stream(
         )
         raise
     except DegradedResponse:
-        _emit(
+        emit(
             ModelStreamEndEvent(
                 stream_id=stream_id,
                 source=source,
@@ -238,7 +358,7 @@ async def consume_model_stream(
         )
         raise
     except Exception:
-        _emit(
+        emit(
             ModelStreamEndEvent(
                 stream_id=stream_id,
                 source=source,
@@ -251,7 +371,7 @@ async def consume_model_stream(
         raise
 
     text = "".join(parts)
-    _emit(
+    emit(
         ModelStreamEndEvent(
             stream_id=stream_id,
             source=source,
@@ -262,4 +382,13 @@ async def consume_model_stream(
             usage=usage,
         )
     )
+    # Consume the stream reserve atomically (usage None => estimate floor).
+    if budget is not None and hold[0] > 0.0:
+        reserved = hold[0]
+        hold[0] = 0.0
+        _stream_budget_consume(budget, reserved, usage)
+    elif budget is not None and usage is not None:
+        settle = getattr(budget, "settle_usage", None)
+        if callable(settle):
+            settle(usage)
     return StreamResult(text, usage)
