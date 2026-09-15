@@ -168,9 +168,7 @@ class CheckpointWorkRunner(AbstractOrchestrationRunner):
             return finished
         goal_text = exact_str(goal)
 
-        work = asyncio.create_task(
-            agent.arun(goal_text), name=f"arun-{job.job_id}"
-        )
+        work = asyncio.create_task(agent.arun(goal_text), name=f"arun-{job.job_id}")
         lease_lost = asyncio.Event()
         renew_task = asyncio.create_task(
             self._renew_loop(job.job_id, token, work, lease_lost),
@@ -250,9 +248,7 @@ class CheckpointWorkRunner(AbstractOrchestrationRunner):
         while True:
             await asyncio.sleep(self._renew_interval)
             try:
-                self._queue.renew(
-                    job_id, worker_id=self._worker_id, lease_token=token
-                )
+                self._queue.renew(job_id, worker_id=self._worker_id, lease_token=token)
             except LeaseLostError:
                 lease_lost.set()
                 work.cancel()

@@ -330,9 +330,7 @@ async def test_run_one_completes_when_restart_budget_exceeded_after_claim(
     tmp_path: Path,
 ):
     """PR-001: RestartBudgetExceededError after claim must not leave a live claim."""
-    queue = FileWorkQueue(
-        tmp_path / "q", claim_lease_seconds=30.0, max_attempts=0
-    )
+    queue = FileWorkQueue(tmp_path / "q", claim_lease_seconds=30.0, max_attempts=0)
     queue.enqueue({"goal": "do work"}, job_id="cap")
     first = queue.claim(worker_id="old")
     assert first is not None
@@ -366,9 +364,7 @@ async def test_run_one_completes_when_restart_budget_exceeded_after_claim(
 @pytest.mark.asyncio
 async def test_run_one_cancels_arun_on_mid_work_lease_loss(tmp_path: Path):
     """PR-002: renew LeaseLostError must cancel agent.arun (no mid-work continuation)."""
-    queue = FileWorkQueue(
-        tmp_path / "q", claim_lease_seconds=0.08, max_attempts=0
-    )
+    queue = FileWorkQueue(tmp_path / "q", claim_lease_seconds=0.08, max_attempts=0)
     queue.enqueue({"goal": "long"}, job_id="lease")
     runner = CheckpointWorkRunner(
         queue,
@@ -394,9 +390,7 @@ async def test_run_one_cancels_arun_on_mid_work_lease_loss(tmp_path: Path):
         pytest.fail("keeper never claimed")
 
     await asyncio.sleep(0.12)
-    thief = FileWorkQueue(
-        tmp_path / "q", claim_lease_seconds=0.08, max_attempts=0
-    )
+    thief = FileWorkQueue(tmp_path / "q", claim_lease_seconds=0.08, max_attempts=0)
     stolen = thief.claim(worker_id="thief")
     assert stolen is not None
     assert stolen.worker_id == "thief"
