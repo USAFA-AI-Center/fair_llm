@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (0 = unlimited). Demo: `demos/demo_token_cost_budgeting.py` (requires
   `pip install 'fair-llm[local]'` for HuggingFaceAdapter / torch).
 
+- `CrossEncoderRerankingRetriever`, `InMemoryCommunicator` and
+  `AbstractCommunicator` import from `fairlib`. A test holds every python
+  block in `README.md` and `docs/` to the top-level surface: a name imported
+  from `fairlib` must be exported, and an exported name is imported from
+  `fairlib`, not a deep module path.
+
 ### Changed
 
 - `AbstractTool.acall` takes `tool_input: Any`. A tool annotates its own input
