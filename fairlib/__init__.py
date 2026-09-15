@@ -57,6 +57,7 @@ from fairlib.core.errors import (
     AmbiguousToolError,
     ToolGroupNotFoundError,
     BudgetExceededError,
+    RestartBudgetExceeded,
 )
 from fairlib.core.events import (
     ActionVerificationEvent,
@@ -87,6 +88,7 @@ from fairlib.core.events import (
     NetworkEgressDeniedEvent,
     CapabilityDeniedEvent,
     BudgetExceededEvent,
+    ResourceLimitCrossedEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
     ToolCallRetryEvent,
@@ -327,6 +329,7 @@ __all__ = [
     "EgressPolicyDeniedError",
     "CapabilityDeniedError",
     "BudgetExceededError",
+    "RestartBudgetExceeded",
     "CapabilityAttenuationError",
     "MaxStepsExceeded",
     "InvalidAgentInputError",
@@ -371,6 +374,7 @@ __all__ = [
     "NetworkEgressDeniedEvent",
     "CapabilityDeniedEvent",
     "BudgetExceededEvent",
+    "ResourceLimitCrossedEvent",
     "ToolCallPreEvent",
     "ToolCallRetryEvent",
     "UnverifiedCompletionEvent",
@@ -608,6 +612,7 @@ if TYPE_CHECKING:
         CapabilityAttenuationError,
         CapabilityDeniedError,
         BudgetExceededError,
+        RestartBudgetExceeded,
     )
     from fairlib.core.interfaces.memory import (
         AbstractMemory,

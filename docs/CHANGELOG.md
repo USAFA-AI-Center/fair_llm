@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Orchestration layer (issue 70): single-node durable `FileWorkQueue` with
+  atomic claim, `RunResourceLedger` that emits `ResourceLimitCrossedEvent` on
+  the first crossed limit (observe-only vs `CostBudget`), and
+  `CrashRestartSupervisor` with capped backoff + restart lineage. Reference
+  store is local files; replace with a networked backend for distributed use.
+  Demo: `demos/demo_orchestration_layer.py`.
+
 ### Changed
 
 - Breaking: the core data types are immutable. `Message`, `Thought`,

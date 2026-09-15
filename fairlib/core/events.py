@@ -52,6 +52,7 @@ __all__ = [
     "ToolBatchScheduledEvent",
     "NetworkEgressDeniedEvent",
     "BudgetExceededEvent",
+    "ResourceLimitCrossedEvent",
     "CapabilityDeniedEvent",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
@@ -560,6 +561,20 @@ class BudgetExceededEvent(FairlibEvent):
     limit: float
     observed: float
     estimate: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class ResourceLimitCrossedEvent(FairlibEvent):
+    """Fired the first time an orchestration resource ledger crosses a limit.
+
+    Distinct from BudgetExceededEvent: the ledger may track several resources
+    (USD, EXTERNAL calls, wall time) for one supervised run.
+    """
+
+    run_id: str
+    resource: str
+    limit: float
+    observed: float
 
 
 @dataclass(frozen=True)
