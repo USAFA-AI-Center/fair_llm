@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (0 = unlimited). Demo: `demos/demo_token_cost_budgeting.py` (requires
   `pip install 'fair-llm[local]'` for HuggingFaceAdapter / torch).
 
+- `fairlib` ships a `py.typed` marker, so mypy and pyright read its
+  annotations in consumer projects. `make package-smoke` checks the marker in
+  the built wheel and reports `pyright --verifytypes fairlib` completeness from
+  a clean install.
+
 - `CrossEncoderRerankingRetriever`, `InMemoryCommunicator` and
   `AbstractCommunicator` import from `fairlib`. A test holds every python
   block in `README.md` and `docs/` to the top-level surface: a name imported

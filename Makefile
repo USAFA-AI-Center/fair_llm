@@ -101,13 +101,25 @@ qa-integrity:
 		diff -u -I '^#' requirements.txt "$$tmpdir/requirements.txt"; \
 	fi
 
+# The interpreter is resolved to an absolute path before any cd, so both the
+# relative .venv/bin/python and a bare PYTHON=python (CI) keep working.
+# pyright --verifytypes exits 1 below 100% completeness with or without the
+# marker, so its exit is ignored and its JSON report is checked instead.
 package-smoke:
 	@set -e; \
+	py=$$($(PYTHON) -c 'import sys; print(sys.executable)'); \
+	root="$(CURDIR)"; \
 	tmpdir=$$(mktemp -d); \
 	trap 'rm -rf "$$tmpdir"' EXIT; \
-	$(PYTHON) -m build --outdir "$$tmpdir/dist"; \
-	$(PYTHON) -m venv "$$tmpdir/venv"; \
+	"$$py" -m build --outdir "$$tmpdir/dist"; \
+	"$$py" -m venv "$$tmpdir/venv"; \
 	"$$tmpdir/venv/bin/pip" install -q "$$tmpdir/dist"/*.whl; \
-	"$$tmpdir/venv/bin/python" -c "import fairlib; print('fairlib import ok', getattr(fairlib, '__version__', 'unknown'))"
+	"$$tmpdir/venv/bin/python" -c "import fairlib; print('fairlib import ok', getattr(fairlib, '__version__', 'unknown'))"; \
+	"$$py" -c "import sys, zipfile; sys.exit(0 if 'fairlib/py.typed' in zipfile.ZipFile(sys.argv[1]).namelist() else 'the wheel does not contain fairlib/py.typed')" "$$tmpdir"/dist/*.whl; \
+	( cd "$$tmpdir" && VIRTUAL_ENV="$$tmpdir/venv" PATH="$$tmpdir/venv/bin:$$PATH" \
+		PYRIGHT_PYTHON_IGNORE_WARNINGS=1 "$$py" -m pyright --verifytypes fairlib \
+		--ignoreexternal --outputjson > "$$tmpdir/verifytypes.json" ) || true; \
+	"$$py" "$$root/scripts/pyright_baseline.py" check-verifytypes \
+		"$$tmpdir/verifytypes.json" "$$tmpdir/venv"
 
 qa-deep: qa qa-security qa-semgrep qa-integrity package-smoke

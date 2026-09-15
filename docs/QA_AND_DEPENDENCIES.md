@@ -16,7 +16,7 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 | `make qa-security` | gitleaks + actionlint + locked `pip-audit` (local composite) | See Security jobs below (CI splits this) |
 | `make requirements` | `uv export --locked ... -o requirements.txt` | release refresh (not a CI gate) |
 | `make qa-integrity` | `uv lock --check` + optional requirements drift | Tests: lock check only (`CHECK_REQUIREMENTS_DRIFT=0`) |
-| `make package-smoke` | `python -m build --outdir <temp>` + wheel import | Tests / `package-smoke` |
+| `make package-smoke` | `python -m build --outdir <temp>` + wheel import in a clean venv + `fairlib/py.typed` in the wheel + `pyright --verifytypes fairlib` on the installed wheel (fails without the marker; prints type completeness) | Tests / `package-smoke` |
 | `make qa-deep` | `qa` + `qa-security` + `qa-semgrep` + `qa-integrity` + `package-smoke` | all of the above |
 
 Defaults use `.venv` via a single `PYTHON` (then `$(PYTHON) -m ruff` etc.). On CI:

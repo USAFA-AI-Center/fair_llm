@@ -148,6 +148,7 @@ include = ["fairlib*"]
 
 [tool.setuptools.package-data]
 fairlib = [
+    "py.typed",
     "config/*.yml",
     "config/*.yaml",
     "config/*.json",
