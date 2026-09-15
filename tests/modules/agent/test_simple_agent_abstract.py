@@ -8,11 +8,16 @@ format.
 """
 
 import inspect
-from typing import Any, Dict, List, Tuple, Union
+from typing import List, Tuple, Union
 
 import pytest
 
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.modules.action.executor import ToolExecutor
@@ -36,8 +41,14 @@ class _DummyLLM(AbstractChatModel):
     async def astream(self, messages, **kwargs):
         yield Message(role="assistant", content="")
 
-    def get_model_capabilities(self) -> Dict[str, Any]:
-        return {}
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=False,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset(GENERATION_OPTION_NAMES),
+        )
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(

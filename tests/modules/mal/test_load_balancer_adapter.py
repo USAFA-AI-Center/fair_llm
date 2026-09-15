@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests as _real_requests
 
-from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
 
 # We need to keep the patch active for the adapter's lifetime because
@@ -321,10 +321,13 @@ class TestGetModelCapabilities:
     def test_capabilities(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
         caps = adapter.get_model_capabilities()
-        assert caps["function_calling"] is False
-        assert caps["streaming"] is False
-        assert caps["distributed"] is True
-        assert caps["model"] == "mistralai/Mistral-7B-Instruct-v0.3"
+        assert caps.streaming is False
+        assert caps.tool_calling is False
+        assert caps.vision is False
+        assert caps.max_context_window is None
+        assert adapter.describe_config().model_name == (
+            "mistralai/Mistral-7B-Instruct-v0.3"
+        )
 
 
 # TestRetryLogic
@@ -496,3 +499,65 @@ def test_images_are_refused_on_the_typed_channel(adapter_and_mocks):
         adapter._messages_to_api_format(
             [Message(role="user", content="look", images=(b"img",))]
         )
+
+
+class TestGenerationOptionDeclaration:
+    def _build(self, **kwargs):
+        with patch(f"{MODULE}.requests") as mock_requests:
+            mock_requests.exceptions = _real_requests.exceptions
+            validate = MagicMock()
+            validate.json.return_value = {
+                "supported_models": ["mistralai/Mistral-7B-Instruct-v0.3"]
+            }
+            validate.raise_for_status = MagicMock()
+            mock_requests.get.return_value = validate
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            return LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="mistralai/Mistral-7B-Instruct-v0.3",
+                preload_model=False,
+                verbose=False,
+                **kwargs,
+            )
+
+    def test_a_name_outside_the_vocabulary_is_refused_at_construction(self):
+        with pytest.raises(ConfigurationError, match="'repetition_penalty'"):
+            self._build(generation_options={"temperature", "repetition_penalty"})
+
+    def test_the_declared_set_is_the_record_built_at_construction(self):
+        adapter = self._build(generation_options=["temperature", "max_tokens"])
+        record = adapter.get_model_capabilities()
+        assert record.generation_options == frozenset({"temperature", "max_tokens"})
+        assert adapter.get_model_capabilities() is record
+
+
+# TestStreamBudget
+
+
+class TestStreamBudget:
+    def test_a_streamed_call_is_charged_as_one_call(self, adapter_and_mocks):
+        from fairlib.core.budget import CostBudget, CostRates
+        from fairlib.core.events import StreamSource
+        from fairlib.core.streaming import consume_model_stream
+
+        adapter, mock_requests = adapter_and_mocks
+        mock_requests.post.return_value = _success_response("streamed")
+        budget = CostBudget(
+            session_usd_ceiling=10.0,
+            rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
+            estimated_completion_tokens=0,
+        )
+        adapter.bind_cost_budget(budget)
+        messages = [Message(role="user", content="word " * 80)]
+        one_call = budget.estimate_call_usd(adapter, messages)
+        result = asyncio.run(
+            consume_model_stream(
+                adapter, messages, events=None, source=StreamSource.PLANNER
+            )
+        )
+        assert result.text == "streamed"
+        # The reply reports no usage, so the call settles at its estimate.
+        assert one_call > 0.0
+        assert budget.session_spent_usd == pytest.approx(one_call)
+        assert budget.reserved_usd == pytest.approx(0.0)

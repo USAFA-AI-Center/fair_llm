@@ -17,6 +17,7 @@ see the v4 fallback behavior instead.
 import asyncio
 import os
 import sys
+from dataclasses import fields
 
 from fairlib import (
     DegradedResponse,
@@ -101,8 +102,8 @@ async def main():
     # --- Step 5: get_model_capabilities() ---
     print("=== get_model_capabilities() ===")
     caps = llm.get_model_capabilities()
-    for key, val in caps.items():
-        print(f"  {key}: {val}")
+    for field in fields(caps):
+        print(f"  {field.name}: {getattr(caps, field.name)}")
     print()
 
     # --- Step 6: invoke() - synchronous generation ---

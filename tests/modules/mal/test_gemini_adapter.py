@@ -532,10 +532,10 @@ class TestCapabilities:
     def test_capabilities_declare_vision_and_streaming(self):
         adapter, _, _ = _make_adapter()
         capabilities = adapter.get_model_capabilities()
-        assert capabilities["vision"] is True
-        assert capabilities["supports_streaming"] is True
-        assert capabilities["supports_async"] is True
-        assert capabilities["max_context_window"] > 0
+        assert capabilities.vision is True
+        assert capabilities.streaming is True
+        assert capabilities.tool_calling is False
+        assert capabilities.max_context_window == 1048576
 
     def test_default_egress_host_is_the_public_endpoint(self):
         assert DEFAULT_GEMINI_HOST == ("generativelanguage.googleapis.com", 443)

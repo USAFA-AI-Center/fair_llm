@@ -106,7 +106,7 @@ def main() -> None:
     print("We hand the model a small image as raw bytes on the Message and")
     print("just ask about it. The calling code never builds a provider")
     print("payload, and get_model_capabilities() reports vision =", end=" ")
-    print(f"{vision.get_model_capabilities()['vision']}.\n")
+    print(f"{vision.get_model_capabilities().vision}.\n")
 
     first = "Describe this image in one short sentence."
     print(f"  you   > {first}")

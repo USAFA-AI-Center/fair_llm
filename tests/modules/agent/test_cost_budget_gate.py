@@ -8,7 +8,12 @@ import pytest
 
 from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.errors import BudgetExceededError
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.message import Message, Usage
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -35,8 +40,14 @@ class _GatingLLM(AbstractChatModel):
             adapter_kwargs={},
         )
 
-    def get_model_capabilities(self) -> dict:
-        return {}
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=True,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset(GENERATION_OPTION_NAMES),
+        )
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         with self._invocation(messages) as call:

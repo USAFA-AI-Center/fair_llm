@@ -11,17 +11,24 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
+from fairlib.core.interfaces.llm import AbstractChatModel, ModelCapabilities
 from fairlib.core.message import Message
 
 
 class _GuardOnlySelf:
     """Self for unbound converter calls. The converters' only self
-    dependency is the image-refusal guard and the capability dict it
+    dependency is the image-refusal guard and the capabilities record it
     reads; this supplies both without loading a model."""
 
-    def get_model_capabilities(self):
-        return {}
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=False,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset(GENERATION_OPTION_NAMES),
+        )
 
     _refuse_images_without_vision = AbstractChatModel._refuse_images_without_vision
 

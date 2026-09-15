@@ -7,7 +7,7 @@ Also locks trace membership: stream start/end are traced, chunks are not.
 """
 
 from types import SimpleNamespace
-from typing import AsyncGenerator, Dict, Generator, List, Optional
+from typing import AsyncGenerator, Generator, List, Optional
 
 import pytest
 
@@ -20,7 +20,12 @@ from fairlib.core.events import (
     StreamSource,
     Verdict,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.message import Message
 from fairlib.core.trace import TraceRecorder
 from fairlib.modules.action.executor import ToolExecutor
@@ -68,8 +73,14 @@ class ScriptedStreamModel(AbstractChatModel):
         for delta in self.astream_scripts[index]:
             yield Message(role="assistant", content=delta)
 
-    def get_model_capabilities(self) -> Dict[str, object]:
-        return {"supports_streaming": True}
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=True,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset(GENERATION_OPTION_NAMES),
+        )
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(

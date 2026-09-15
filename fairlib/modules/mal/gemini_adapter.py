@@ -30,7 +30,11 @@ except ImportError:
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import canonical_option_names
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.limits import (
     bounded,
     exact_bytes,
@@ -483,21 +487,21 @@ class GeminiAdapter(AbstractChatModel):
         super().bind_event_bus(bus)
         self._resilience.bind_event_bus(bus)
 
-    def get_model_capabilities(self) -> Dict[str, Any]:
+    def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's known capabilities.
 
         Gemini models are natively multimodal, so vision is declared and
         the payload path carries images.
         """
-        return {
-            "supports_streaming": True,
-            "supports_async": True,
-            "vision": True,
-            "max_context_window": 1048576,
+        return ModelCapabilities(
+            streaming=True,
+            tool_calling=False,
+            vision=True,
+            max_context_window=1048576,
             # The API answers 400 "Penalty is not enabled for this model"
             # for the two penalties, so they are refused before the call
             # rather than reported as a provider failure.
-            "generation_options": frozenset(
+            generation_options=frozenset(
                 {"max_tokens", "seed", "stop", "temperature", "top_k", "top_p"}
             ),
-        }
+        )

@@ -1,9 +1,14 @@
 """Tests for AbstractChatModel context window usage warning."""
 
 import logging
-from typing import Any, AsyncGenerator, Dict, Generator
+from typing import AsyncGenerator, Generator
 
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.message import Message
 
 
@@ -25,11 +30,14 @@ class FakeChatModel(AbstractChatModel):
     async def astream(self, messages, **kwargs) -> AsyncGenerator[Message, None]:
         yield Message(role="assistant", content="ok")
 
-    def get_model_capabilities(self) -> Dict[str, Any]:
-        caps: Dict[str, Any] = {"supports_streaming": True}
-        if self._max_context_window is not None:
-            caps["max_context_window"] = self._max_context_window
-        return caps
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=True,
+            tool_calling=False,
+            vision=False,
+            max_context_window=self._max_context_window,
+            generation_options=frozenset(GENERATION_OPTION_NAMES),
+        )
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(

@@ -20,7 +20,11 @@ except ImportError:
 
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -229,15 +233,15 @@ class OpenAIAdapter(AbstractChatModel):
         super().bind_event_bus(bus)
         self._resilience.bind_event_bus(bus)
 
-    def get_model_capabilities(self) -> Dict[str, Any]:
+    def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's known capabilities."""
-        return {
-            "supports_streaming": True,
-            "supports_async": True,
-            "supports_tool_calling": True,
-            "max_context_window": 128000,  # Example for gpt-4-turbo
+        return ModelCapabilities(
+            streaming=True,
+            tool_calling=True,
+            vision=False,
+            max_context_window=128000,
             # top_k is not a Chat Completions parameter; the rest are.
-            "generation_options": frozenset(
+            generation_options=frozenset(
                 {
                     "frequency_penalty",
                     "max_tokens",
@@ -248,4 +252,4 @@ class OpenAIAdapter(AbstractChatModel):
                     "top_p",
                 }
             ),
-        }
+        )
