@@ -489,10 +489,13 @@ class _ClaimInTheWindowHold(StreamBudgetHold):
     inside the stream does.
     """
 
+    built: List["_ClaimInTheWindowHold"] = []
+
     def __init__(self, budget: Any, amount: float, digest: str) -> None:
         super().__init__(budget, amount, digest)
         self._claimant_budget = budget
         self._claimant_digest = digest
+        _ClaimInTheWindowHold.built.append(self)
 
     def take(self) -> float:
         adopted = self.claim(self._claimant_budget, self._claimant_digest)
@@ -508,7 +511,12 @@ def test_a_claim_landing_as_the_stream_takes_its_hold_charges_the_call_once(
     llm = _ReplyModel("hello world", streams=True)
     llm.bind_cost_budget(budget)
     monkeypatch.setattr(streaming, "StreamBudgetHold", _ClaimInTheWindowHold)
+    _ClaimInTheWindowHold.built.clear()
     assert _consume(llm) == StreamResult("hello world", _USAGE)
+    # The stream built the claiming hold, so the charge below is the
+    # outcome of a claim landing in the window and not of a test that
+    # quietly stopped reaching the construction site.
+    assert _ClaimInTheWindowHold.built
     # The claimant settled the call, so the stream settles nothing further:
     # one provider call, one charge, whenever the claim lands.
     assert budget.session_spent_usd == pytest.approx(0.14)
