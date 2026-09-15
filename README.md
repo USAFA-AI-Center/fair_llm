@@ -253,7 +253,7 @@ The `demos/` directory contains executable scripts that are the best way to lear
   * `demo_multi_agent.py`: The most advanced agent demo. Learn how to orchestrate a team of specialized agents to solve a complex problem that's impossible for a single agent.
   * `demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code.
   * `demo_web_search_plot_agent.py`: An agent that combines web search and graphing tools to answer data-driven questions.
-  * `demo_orchestration_layer.py`: Single-node durable work queue (atomic claim), per-run resource ledger, and crash-restart supervisor with capped backoff — no model required.
+  * `demo_orchestration_layer.py`: Leased durable work queue with `CheckpointWorkRunner` crash/resume via `AgentCheckpoint` and `CostBudget` (`FAIR_LLM_DEMO_MODEL`).
 
 ## Learn with Our Developer's Guide
 

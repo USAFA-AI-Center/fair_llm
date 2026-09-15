@@ -1,9 +1,9 @@
-"""Abstracts for single-node orchestration primitives.
+"""Abstracts for single-node orchestration.
 
-Concrete implementations live under fairlib.modules.orchestration. These
-types are durable-queue and restart-budget building blocks; they are not a
-crash-resume runner. A future runner must claim with a lease, resume from
-AgentCheckpoint, and charge spend through CostBudget.
+Concrete implementations live under fairlib.modules.orchestration. A runner
+claims with a lease, resumes from AgentCheckpoint, and charges spend through
+CostBudget. The queue stays behind AbstractWorkQueue so a networked store can
+replace the file backend later.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from enum import Enum
 from typing import Any, Mapping, Optional, Sequence
 
 
-class JobStatus(str, Enum):
+class JobStatus(Enum):
     """Lifecycle of one queued job."""
 
     PENDING = "pending"
@@ -50,19 +50,46 @@ class RestartRecord:
     backoff_seconds: float
 
 
-@dataclass
-class RunLimits:
-    """Hard ceilings a resource ledger watches for one supervised run."""
+@dataclass(frozen=True)
+class OrchestrationLimits:
+    """Opt-in orchestration caps. 0 on attempt/restart ceilings means unlimited."""
 
-    usd_ceiling: float = 0.0
-    external_call_ceiling: int = 0
-    max_restarts: int = 3
+    claim_lease_seconds: float = 300.0
+    max_attempts: int = 0
+    max_restarts: int = 0
     base_backoff_seconds: float = 0.5
     max_backoff_seconds: float = 30.0
 
+    @classmethod
+    def from_settings(cls) -> "OrchestrationLimits":
+        """Build from settings.orchestration.*; attempt/restart 0 = unlimited."""
+        from fairlib.core.config import settings
+
+        section = getattr(settings, "orchestration", None)
+        if section is None:
+            return cls()
+        return cls(
+            claim_lease_seconds=float(
+                getattr(section, "claim_lease_seconds", 300.0) or 300.0
+            ),
+            max_attempts=int(getattr(section, "max_attempts", 0) or 0),
+            max_restarts=int(getattr(section, "max_restarts", 0) or 0),
+            base_backoff_seconds=float(
+                getattr(section, "base_backoff_seconds", 0.5) or 0.5
+            ),
+            max_backoff_seconds=float(
+                getattr(section, "max_backoff_seconds", 30.0) or 30.0
+            ),
+        )
+
+
+# Deprecated alias: RunLimits previously also held observe-only USD/EXTERNAL
+# ceilings that duplicated CostBudget; those fields are gone.
+RunLimits = OrchestrationLimits
+
 
 class AbstractWorkQueue(abc.ABC):
-    """Durable work queue with atomic claim so two workers never take one job."""
+    """Durable work queue with leased atomic claim across workers/processes."""
 
     @abc.abstractmethod
     def enqueue(
@@ -74,6 +101,16 @@ class AbstractWorkQueue(abc.ABC):
     @abc.abstractmethod
     def claim(self, *, worker_id: str) -> Optional[JobRecord]:
         """Atomically claim one pending job, or None when the queue is empty."""
+        ...
+
+    @abc.abstractmethod
+    def confirm_claim(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
+        """Raise LeaseLostError when this worker no longer holds the live claim."""
+        ...
+
+    @abc.abstractmethod
+    def renew(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
+        """Refresh the claim lease so a live worker is not reclaimed mid-work."""
         ...
 
     @abc.abstractmethod
@@ -94,6 +131,18 @@ class AbstractWorkQueue(abc.ABC):
         ...
 
     @abc.abstractmethod
+    def release(
+        self,
+        job_id: str,
+        *,
+        worker_id: str,
+        lease_token: str,
+        error: Optional[str] = None,
+    ) -> JobRecord:
+        """Return a live claim to pending so another worker can take it."""
+        ...
+
+    @abc.abstractmethod
     def get(self, job_id: str) -> Optional[JobRecord]:
         """Return a job by id, or None when unknown."""
         ...
@@ -104,39 +153,12 @@ class AbstractWorkQueue(abc.ABC):
         ...
 
 
-class AbstractResourceLedger(abc.ABC):
-    """Per-run accumulator that signals the first time a limit is crossed."""
+class AbstractOrchestrationRunner(abc.ABC):
+    """Claims leased work, resumes AgentCheckpoint, charges one CostBudget."""
 
     @abc.abstractmethod
-    def record_usd(self, amount: float) -> None:
-        """Add USD spend for this run."""
-        ...
-
-    @abc.abstractmethod
-    def record_external_call(self, count: int = 1) -> None:
-        """Add EXTERNAL tool-call counts for this run."""
-        ...
-
-    @abc.abstractmethod
-    def crossed(self) -> Optional[str]:
-        """Return the resource name first crossed, or None."""
-        ...
-
-
-class AbstractSupervisor(abc.ABC):
-    """Restarts crashed runs with capped backoff and tracks restart lineage."""
-
-    @abc.abstractmethod
-    def record_crash(self, *, reason: str) -> RestartRecord:
-        """Record a crash and return the restart plan (or raise when capped)."""
-        ...
-
-    @abc.abstractmethod
-    def lineage(self) -> Sequence[RestartRecord]:
-        """Return the ordered restart lineage for this run."""
-        ...
-
-    @abc.abstractmethod
-    def can_restart(self) -> bool:
-        """True when another restart is still within the cap."""
+    async def run_one(
+        self, agent: Any, *, goal_key: str = "goal"
+    ) -> Optional[JobRecord]:
+        """Claim one job, run/resume the agent, and complete or release it."""
         ...

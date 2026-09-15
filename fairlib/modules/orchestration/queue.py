@@ -1,11 +1,10 @@
-"""Filesystem-backed durable work queue with atomic claim (single-node).
+"""Filesystem-backed work queue with cross-process leased claims.
 
-Workers claim by creating an exclusive marker under claimed/; the loser of
-the race leaves the job for another worker. Stale claim markers older than
-claim_lease_seconds are reclaimed unless renew() refreshed the lease.
-complete() requires the claiming worker_id (fencing). get/list prefer
-done/claimed over orphan pending. Not a networked store: replace this
-backend for distributed deployments.
+Workers claim under a shared fcntl lock on root/.queue.lock (the same POSIX
+flock helper CostBudget uses for its day ledger). Writes go to a temp file,
+fsync, then os.link/rename into place so a crash never leaves an empty
+pending JSON that poisons claim(). Corrupt files are moved to corrupt/ and
+skipped. Not a networked store: replace this backend for distributed use.
 """
 
 from __future__ import annotations
@@ -13,26 +12,36 @@ from __future__ import annotations
 import json
 import os
 import re
-import threading
 import time
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, LeaseLostError
+from fairlib.core.events import (
+    JobClaimedEvent,
+    JobDeadLetterEvent,
+    JobReclaimedEvent,
+)
 from fairlib.core.interfaces.orchestration import (
     AbstractWorkQueue,
     JobRecord,
     JobStatus,
+    OrchestrationLimits,
 )
-from fairlib.core.limits import exact_isinstance, exact_str
+from fairlib.core.limits import exact_isinstance, exact_str, exception_text
+from fairlib.core.posix_file_lock import PosixFileLock
+
+if TYPE_CHECKING:
+    from fairlib.core.interfaces.event_bus import AbstractEventBus
 
 __all__ = ["FileWorkQueue"]
 
 _JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
-_DEFAULT_CLAIM_LEASE_SECONDS = 300.0
-# Finite default so crashed workers cannot reclaim forever.
-_DEFAULT_MAX_ATTEMPTS = 3
+_QUEUE_LOCK_TIMEOUT_S = 30.0
+_QUEUE_LOCK_RETRY_S = 0.02
+_FILE_MODE = 0o600
 
 
 def _safe_job_id(job_id: str) -> str:
@@ -45,73 +54,120 @@ def _safe_job_id(job_id: str) -> str:
     return jid
 
 
+def _normalize_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Reject non-str keys and ensure JSON round-trip identity for values."""
+    if not exact_isinstance(payload, Mapping):
+        raise ConfigurationError("enqueue payload must be a mapping.")
+    for key in payload:
+        if not exact_isinstance(key, str):
+            raise ConfigurationError(
+                f"enqueue payload keys must be strings (got {type(key).__name__})."
+            )
+    try:
+        return json.loads(json.dumps(dict(payload), sort_keys=True))
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError(
+            f"enqueue payload is not JSON-serializable: {exception_text(exc)}"
+        ) from exc
+
+
 class FileWorkQueue(AbstractWorkQueue):
-    """JSON files under root/{pending,claimed,done}/ with O_EXCL claim + lease."""
+    """JSON files under root/{pending,claimed,done,corrupt}/ with leased claims."""
 
     def __init__(
         self,
         root: Path | str,
         *,
-        claim_lease_seconds: float = _DEFAULT_CLAIM_LEASE_SECONDS,
-        max_attempts: int = _DEFAULT_MAX_ATTEMPTS,
+        claim_lease_seconds: Optional[float] = None,
+        max_attempts: Optional[int] = None,
+        events: Optional["AbstractEventBus"] = None,
+        limits: Optional[OrchestrationLimits] = None,
     ) -> None:
+        resolved = limits or OrchestrationLimits.from_settings()
+        lease = (
+            float(claim_lease_seconds)
+            if claim_lease_seconds is not None
+            else float(resolved.claim_lease_seconds)
+        )
+        attempts = (
+            int(max_attempts)
+            if max_attempts is not None
+            else int(resolved.max_attempts)
+        )
+        if lease <= 0:
+            raise ConfigurationError("claim_lease_seconds must be > 0.")
+        if attempts < 0:
+            raise ConfigurationError("max_attempts must be >= 0 (0 = unlimited).")
         self._root = Path(root)
         self._pending = self._root / "pending"
         self._claimed = self._root / "claimed"
         self._done = self._root / "done"
-        for path in (self._pending, self._claimed, self._done):
+        self._corrupt = self._root / "corrupt"
+        for path in (self._pending, self._claimed, self._done, self._corrupt):
             path.mkdir(parents=True, exist_ok=True)
-        if claim_lease_seconds <= 0:
-            raise ConfigurationError("claim_lease_seconds must be > 0.")
-        if max_attempts < 1:
-            raise ConfigurationError(
-                "max_attempts must be >= 1 (unbounded reclaim is not allowed)."
-            )
-        self._claim_lease_seconds = float(claim_lease_seconds)
-        self._max_attempts = int(max_attempts)
-        self._lock = threading.Lock()
+        self._claim_lease_seconds = lease
+        self._max_attempts = attempts
+        self._events = events
+        self._lock_path = self._root / ".queue.lock"
+
+    def _queue_lock(self) -> PosixFileLock:
+        return PosixFileLock(
+            self._lock_path,
+            timeout_s=_QUEUE_LOCK_TIMEOUT_S,
+            retry_s=_QUEUE_LOCK_RETRY_S,
+            busy_message=(
+                f"could not lock work queue at {self._lock_path} "
+                f"within {_QUEUE_LOCK_TIMEOUT_S:.2f}s"
+            ),
+        )
+
+    def _emit(self, event: Any) -> None:
+        if self._events is not None:
+            self._events.emit(event)
 
     def enqueue(
         self, payload: Mapping[str, Any], *, job_id: Optional[str] = None
     ) -> JobRecord:
-        if not exact_isinstance(payload, dict) and not hasattr(payload, "items"):
-            raise ConfigurationError("enqueue payload must be a mapping.")
+        body = _normalize_payload(payload)
         jid = _safe_job_id(job_id) if job_id else uuid.uuid4().hex
-        # Fail closed before writing when payload is not JSON-serializable.
-        try:
-            json.dumps(dict(payload), sort_keys=True)
-        except TypeError as exc:
-            raise ConfigurationError(
-                f"enqueue payload for job_id '{jid}' is not JSON-serializable: {exc}"
-            ) from exc
         record = JobRecord(
             job_id=jid,
-            payload=dict(payload),
+            payload=body,
             status=JobStatus.PENDING,
             attempt=0,
             lineage=(),
         )
         path = self._pending / f"{jid}.json"
-        self._write_exclusive(path, record)
+        with self._queue_lock():
+            if self._job_exists_unlocked(jid):
+                raise ConfigurationError(f"job_id '{jid}' already exists in the queue.")
+            self._write_exclusive(path, record)
         return record
+
+    def _job_exists_unlocked(self, job_id: str) -> bool:
+        for folder in (self._pending, self._claimed, self._done):
+            if (folder / f"{job_id}.json").is_file():
+                return True
+            if folder is self._claimed and (folder / f"{job_id}.claim").is_file():
+                return True
+        return False
 
     def claim(self, *, worker_id: str) -> Optional[JobRecord]:
         worker = exact_str(worker_id)
         if not worker:
             raise ConfigurationError("worker_id must be a non-empty string.")
-        with self._lock:
+        with self._queue_lock():
             self._reclaim_expired_claims()
             pending = sorted(self._pending.glob("*.json"))
             for path in pending:
-                record = self._read(path)
+                record = self._read_or_quarantine(path)
+                if record is None:
+                    continue
                 if record.job_id != path.stem:
-                    raise ConfigurationError(
-                        f"corrupt job file {path}: stem {path.stem!r} does not "
-                        f"match job_id {record.job_id!r}."
-                    )
+                    self._quarantine(path, "stem/job_id mismatch")
+                    continue
                 done_path = self._done / f"{record.job_id}.json"
                 if done_path.is_file():
-                    # Orphan pending left after a successful complete: drop it.
                     path.unlink(missing_ok=True)
                     continue
                 claim_marker = self._claimed / f"{record.job_id}.claim"
@@ -119,7 +175,9 @@ class FileWorkQueue(AbstractWorkQueue):
                     continue
                 try:
                     fd = os.open(
-                        claim_marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644
+                        claim_marker,
+                        os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                        _FILE_MODE,
                     )
                 except FileExistsError:
                     continue
@@ -135,6 +193,7 @@ class FileWorkQueue(AbstractWorkQueue):
                             sort_keys=True,
                         )
                         os.write(fd, payload.encode("utf-8"))
+                        os.fsync(fd)
                     finally:
                         os.close(fd)
                     claimed = JobRecord(
@@ -150,6 +209,14 @@ class FileWorkQueue(AbstractWorkQueue):
                     claimed_path = self._claimed / f"{record.job_id}.json"
                     self._write(claimed_path, claimed)
                     path.unlink(missing_ok=True)
+                    self._emit(
+                        JobClaimedEvent(
+                            job_id=claimed.job_id,
+                            worker_id=worker,
+                            attempt=claimed.attempt,
+                            lease_token=lease_token,
+                        )
+                    )
                     return claimed
                 except Exception:
                     claim_marker.unlink(missing_ok=True)
@@ -158,11 +225,7 @@ class FileWorkQueue(AbstractWorkQueue):
             return None
 
     def confirm_claim(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
-        """Raise when this worker no longer holds the live claim generation.
-
-        Call before side effects so a reclaimed prior generation cannot keep
-        running authorized work after a second worker claims the job.
-        """
+        """Raise LeaseLostError when this worker no longer holds the live claim."""
         jid = _safe_job_id(job_id)
         worker = exact_str(worker_id)
         token = exact_str(lease_token)
@@ -170,33 +233,11 @@ class FileWorkQueue(AbstractWorkQueue):
             raise ConfigurationError("worker_id must be a non-empty string.")
         if not token:
             raise ConfigurationError("lease_token must be a non-empty string.")
-        with self._lock:
-            claim_marker = self._claimed / f"{jid}.claim"
-            claimed_path = self._claimed / f"{jid}.json"
-            if not claim_marker.is_file() or not claimed_path.is_file():
-                raise ConfigurationError(
-                    f"job_id '{jid}' is not claimed; confirm_claim requires an "
-                    "active claim generation."
-                )
-            owner = self._claim_worker_id(claim_marker)
-            marker_token = self._claim_lease_token(claim_marker)
-            record = self._read(claimed_path)
-            if (owner or record.worker_id) != worker:
-                raise ConfigurationError(
-                    f"job_id '{jid}' is claimed by {owner or record.worker_id!r}; "
-                    f"confirm_claim requires the claiming worker_id."
-                )
-            live = marker_token or record.lease_token
-            if live != token:
-                raise ConfigurationError(
-                    f"job_id '{jid}' lease_token is stale; claim was reclaimed."
-                )
+        with self._queue_lock():
+            self._require_live_claim_unlocked(jid, worker=worker, token=token)
 
     def renew(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
-        """Refresh the claim lease so a live worker is not reclaimed mid-work.
-
-        lease_token is required and must match the live claim generation.
-        """
+        """Refresh the claim lease so a live worker is not reclaimed mid-work."""
         jid = _safe_job_id(job_id)
         worker = exact_str(worker_id)
         token = exact_str(lease_token)
@@ -204,41 +245,92 @@ class FileWorkQueue(AbstractWorkQueue):
             raise ConfigurationError("worker_id must be a non-empty string.")
         if not token:
             raise ConfigurationError("lease_token must be a non-empty string.")
-        with self._lock:
-            claim_marker = self._claimed / f"{jid}.claim"
-            claimed_path = self._claimed / f"{jid}.json"
-            if not claim_marker.is_file() or not claimed_path.is_file():
-                raise ConfigurationError(
-                    f"job_id '{jid}' is not claimed; renew() requires an active claim."
-                )
-            owner = self._claim_worker_id(claim_marker)
-            record = self._read(claimed_path)
-            if (owner or record.worker_id) != worker:
-                raise ConfigurationError(
-                    f"job_id '{jid}' is claimed by {owner or record.worker_id!r}; "
-                    f"renew() requires the claiming worker_id."
-                )
-            marker_token = self._claim_lease_token(claim_marker)
-            live = marker_token or record.lease_token
-            if live is None or token != live:
-                raise ConfigurationError(
-                    f"job_id '{jid}' lease_token is stale; renew() refused."
-                )
-            claim_marker.write_text(
-                json.dumps(
-                    {
-                        "worker_id": worker,
-                        "claimed_at": time.time(),
-                        "lease_token": token,
-                    },
-                    sort_keys=True,
-                ),
-                encoding="utf-8",
+        with self._queue_lock():
+            claim_marker = self._require_live_claim_unlocked(
+                jid, worker=worker, token=token
             )
-            os.utime(claim_marker, None)
+            self._write_claim_marker(claim_marker, worker=worker, token=token)
+
+    def release(
+        self,
+        job_id: str,
+        *,
+        worker_id: str,
+        lease_token: str,
+        error: Optional[str] = None,
+    ) -> JobRecord:
+        """Return a live claim to pending (crash / yield path)."""
+        jid = _safe_job_id(job_id)
+        worker = exact_str(worker_id)
+        token = exact_str(lease_token)
+        if not worker:
+            raise ConfigurationError("worker_id must be a non-empty string.")
+        if not token:
+            raise ConfigurationError("lease_token must be a non-empty string.")
+        with self._queue_lock():
+            claim_marker = self._require_live_claim_unlocked(
+                jid, worker=worker, token=token
+            )
+            claimed_path = self._claimed / f"{jid}.json"
+            record = self._read(claimed_path)
+            pending = JobRecord(
+                job_id=record.job_id,
+                payload=dict(record.payload),
+                status=JobStatus.PENDING,
+                attempt=record.attempt,
+                worker_id=None,
+                last_error=error or record.last_error,
+                lineage=record.lineage,
+                lease_token=None,
+            )
+            self._write(self._pending / f"{jid}.json", pending)
+            claimed_path.unlink(missing_ok=True)
+            claim_marker.unlink(missing_ok=True)
+            return pending
+
+    def _require_live_claim_unlocked(
+        self, jid: str, *, worker: str, token: str
+    ) -> Path:
+        claim_marker = self._claimed / f"{jid}.claim"
+        claimed_path = self._claimed / f"{jid}.json"
+        if not claim_marker.is_file() or not claimed_path.is_file():
+            raise LeaseLostError(
+                f"job_id '{jid}' is not claimed; an active claim is required.",
+                job_id=jid,
+            )
+        owner = self._claim_worker_id(claim_marker)
+        marker_token = self._claim_lease_token(claim_marker)
+        record = self._read(claimed_path)
+        if (owner or record.worker_id) != worker:
+            raise LeaseLostError(
+                f"job_id '{jid}' is claimed by {owner or record.worker_id!r}; "
+                f"this worker_id does not hold the lease.",
+                job_id=jid,
+            )
+        live = marker_token or record.lease_token
+        if live != token:
+            raise LeaseLostError(
+                f"job_id '{jid}' lease_token is stale; claim was reclaimed.",
+                job_id=jid,
+            )
+        return claim_marker
+
+    def _write_claim_marker(
+        self, claim_marker: Path, *, worker: str, token: str
+    ) -> None:
+        payload = json.dumps(
+            {
+                "worker_id": worker,
+                "claimed_at": time.time(),
+                "lease_token": token,
+            },
+            sort_keys=True,
+        )
+        tmp = claim_marker.with_suffix(claim_marker.suffix + ".tmp")
+        self._write_bytes_atomic(tmp, claim_marker, payload.encode("utf-8"))
 
     def _reclaim_expired_claims(self) -> None:
-        """Move stale claimed jobs back to pending (caller holds self._lock)."""
+        """Move stale claimed jobs back to pending (caller holds queue lock)."""
         for marker in list(self._claimed.glob("*.claim")):
             if self._lease_expired(marker):
                 self._reclaim_stale(marker.stem)
@@ -260,27 +352,12 @@ class FileWorkQueue(AbstractWorkQueue):
             raise ConfigurationError("worker_id must be a non-empty string.")
         if not token:
             raise ConfigurationError("lease_token must be a non-empty string.")
-        with self._lock:
+        with self._queue_lock():
+            claim_marker = self._require_live_claim_unlocked(
+                jid, worker=worker, token=token
+            )
             claimed_path = self._claimed / f"{jid}.json"
-            claim_marker = self._claimed / f"{jid}.claim"
-            if not claimed_path.is_file() or not claim_marker.is_file():
-                raise ConfigurationError(
-                    f"job_id '{jid}' is not claimed; complete() requires an active claim."
-                )
-            claim_owner = self._claim_worker_id(claim_marker)
-            marker_token = self._claim_lease_token(claim_marker)
             record = self._read(claimed_path)
-            owner = claim_owner or record.worker_id
-            if owner != worker:
-                raise ConfigurationError(
-                    f"job_id '{jid}' is claimed by {owner!r}; "
-                    f"complete() requires the claiming worker_id."
-                )
-            live = marker_token or record.lease_token
-            if live is None or token != live:
-                raise ConfigurationError(
-                    f"job_id '{jid}' lease_token is stale; complete() refused."
-                )
             if record.job_id != jid:
                 raise ConfigurationError(
                     f"corrupt claimed job {claimed_path}: job_id mismatch."
@@ -299,12 +376,10 @@ class FileWorkQueue(AbstractWorkQueue):
             self._write(done_path, finished)
             claimed_path.unlink(missing_ok=True)
             claim_marker.unlink(missing_ok=True)
-            # Drop any orphan pending left from a crash window.
             (self._pending / f"{jid}.json").unlink(missing_ok=True)
             return finished
 
     def _claim_worker_id(self, claim_marker: Path) -> Optional[str]:
-        """Read the claiming worker_id from a claim marker, if present."""
         data = self._claim_marker_data(claim_marker)
         if data is None:
             return None
@@ -317,7 +392,6 @@ class FileWorkQueue(AbstractWorkQueue):
         return text or None
 
     def _claim_lease_token(self, claim_marker: Path) -> Optional[str]:
-        """Read the lease_token from a claim marker, if present."""
         data = self._claim_marker_data(claim_marker)
         if not exact_isinstance(data, dict):
             return None
@@ -334,39 +408,34 @@ class FileWorkQueue(AbstractWorkQueue):
         try:
             return json.loads(raw)
         except json.JSONDecodeError:
-            # Legacy plain-text worker_id markers.
             return raw.strip()
 
     def get(self, job_id: str) -> Optional[JobRecord]:
         jid = _safe_job_id(job_id)
-        # Precedence: terminal/claimed state wins over an orphan pending copy.
-        for folder in (self._done, self._claimed, self._pending):
-            path = folder / f"{jid}.json"
-            if path.is_file():
-                return self._read(path)
-        return None
+        with self._queue_lock():
+            for folder in (self._done, self._claimed, self._pending):
+                path = folder / f"{jid}.json"
+                if path.is_file():
+                    return self._read_or_quarantine(path)
+            return None
 
     def list_jobs(self, *, status: Optional[JobStatus] = None) -> Sequence[JobRecord]:
-        # Deduplicate by job_id with the same precedence as get().
-        by_id: dict[str, JobRecord] = {}
-        for folder in (self._pending, self._claimed, self._done):
-            for path in sorted(folder.glob("*.json")):
-                record = self._read(path)
-                prior = by_id.get(record.job_id)
-                if prior is None:
-                    by_id[record.job_id] = record
-                    continue
-                # Later folders in (pending, claimed, done) win.
-                if folder is self._claimed or folder is self._done:
-                    by_id[record.job_id] = record
-        records = list(by_id.values())
-        if status is None:
-            return records
-        return [record for record in records if record.status is status]
+        with self._queue_lock():
+            by_id: dict[str, JobRecord] = {}
+            for folder in (self._pending, self._claimed, self._done):
+                for path in sorted(folder.glob("*.json")):
+                    record = self._read_or_quarantine(path)
+                    if record is None:
+                        continue
+                    prior = by_id.get(record.job_id)
+                    if prior is None or folder is self._claimed or folder is self._done:
+                        by_id[record.job_id] = record
+            records = list(by_id.values())
+            if status is None:
+                return records
+            return [record for record in records if record.status is status]
 
     def _lease_expired(self, claim_marker: Path) -> bool:
-        # Prefer mtime (updated when the marker is written/renewed) so a slow
-        # write cannot stamp claimed_at in the past relative to lease length.
         try:
             claimed_at = claim_marker.stat().st_mtime
         except OSError:
@@ -384,24 +453,35 @@ class FileWorkQueue(AbstractWorkQueue):
             claim_marker.unlink(missing_ok=True)
             return
         if claimed_path.is_file():
-            record = self._read(claimed_path)
+            record = self._read_or_quarantine(claimed_path)
+            if record is None:
+                claim_marker.unlink(missing_ok=True)
+                return
+            previous_worker = record.worker_id
             if self._max_attempts > 0 and record.attempt >= self._max_attempts:
+                reason = (
+                    record.last_error or f"max_attempts ({self._max_attempts}) exceeded"
+                )
                 dead = JobRecord(
                     job_id=record.job_id,
                     payload=dict(record.payload),
                     status=JobStatus.FAILED,
                     attempt=record.attempt,
                     worker_id=record.worker_id,
-                    last_error=(
-                        record.last_error
-                        or f"max_attempts ({self._max_attempts}) exceeded"
-                    ),
+                    last_error=reason,
                     lineage=record.lineage,
                 )
                 self._write(done_path, dead)
                 claimed_path.unlink(missing_ok=True)
                 claim_marker.unlink(missing_ok=True)
                 (self._pending / f"{jid}.json").unlink(missing_ok=True)
+                self._emit(
+                    JobDeadLetterEvent(
+                        job_id=dead.job_id,
+                        attempt=dead.attempt,
+                        reason=reason,
+                    )
+                )
                 return
             pending_path = self._pending / f"{jid}.json"
             pending = JobRecord(
@@ -413,33 +493,78 @@ class FileWorkQueue(AbstractWorkQueue):
                 last_error=record.last_error,
                 lineage=record.lineage,
             )
-            # Always prefer claimed attempt/lineage over an orphan pending
-            # left from a crash window (otherwise max_attempts never trips).
             self._write(pending_path, pending)
             claimed_path.unlink(missing_ok=True)
+            claim_marker.unlink(missing_ok=True)
+            self._emit(
+                JobReclaimedEvent(
+                    job_id=pending.job_id,
+                    previous_worker_id=previous_worker,
+                    attempt=pending.attempt,
+                )
+            )
+            return
         claim_marker.unlink(missing_ok=True)
 
     def _write_exclusive(self, path: Path, record: JobRecord) -> None:
-        data = self._to_dict(record)
+        """Publish via temp + fsync + link so readers never see a partial file."""
+        data = json.dumps(self._to_dict(record), sort_keys=True).encode("utf-8")
+        tmp = path.with_suffix(path.suffix + f".{uuid.uuid4().hex}.tmp")
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
         try:
-            fd = os.open(path, flags, 0o644)
+            fd = os.open(tmp, flags | nofollow, _FILE_MODE)
         except FileExistsError as exc:
             raise ConfigurationError(
                 f"job_id '{record.job_id}' already exists in the queue."
             ) from exc
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(data, sort_keys=True))
-        except Exception:
-            path.unlink(missing_ok=True)
-            raise
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.link(tmp, path)
+            except FileExistsError as exc:
+                raise ConfigurationError(
+                    f"job_id '{record.job_id}' already exists in the queue."
+                ) from exc
+            self._fsync_dir(path.parent)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def _write(self, path: Path, record: JobRecord) -> None:
-        data = self._to_dict(record)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
-        tmp.replace(path)
+        data = json.dumps(self._to_dict(record), sort_keys=True).encode("utf-8")
+        tmp = path.with_suffix(path.suffix + f".{uuid.uuid4().hex}.tmp")
+        self._write_bytes_atomic(tmp, path, data)
+
+    def _write_bytes_atomic(self, tmp: Path, path: Path, data: bytes) -> None:
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(tmp, flags | nofollow, _FILE_MODE)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, path)
+            self._fsync_dir(path.parent)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    @staticmethod
+    def _fsync_dir(directory: Path) -> None:
+        try:
+            dir_fd = os.open(directory, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(dir_fd)
+        except OSError:
+            pass
+        finally:
+            os.close(dir_fd)
 
     @staticmethod
     def _to_dict(record: JobRecord) -> dict:
@@ -454,11 +579,33 @@ class FileWorkQueue(AbstractWorkQueue):
             "lease_token": record.lease_token,
         }
 
+    def _read_or_quarantine(self, path: Path) -> Optional[JobRecord]:
+        try:
+            return self._read(path)
+        except ConfigurationError as exc:
+            self._quarantine(path, exception_text(exc))
+            return None
+
+    def _quarantine(self, path: Path, reason: str) -> None:
+        target = self._corrupt / f"{path.stem}.{uuid.uuid4().hex}.json"
+        try:
+            path.replace(target)
+        except OSError:
+            path.unlink(missing_ok=True)
+            return
+        note = target.with_suffix(target.suffix + ".reason")
+        try:
+            note.write_text(reason, encoding="utf-8")
+        except OSError:
+            pass
+
     def _read(self, path: Path) -> JobRecord:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
-            raise ConfigurationError(f"corrupt job file {path}: {exc}") from exc
+            raise ConfigurationError(
+                f"corrupt job file {path}: {exception_text(exc)}"
+            ) from exc
         if not exact_isinstance(data, dict):
             raise ConfigurationError(f"corrupt job file {path}: not a mapping")
         status_raw = exact_str(data.get("status") or JobStatus.PENDING.value)
@@ -475,11 +622,17 @@ class FileWorkQueue(AbstractWorkQueue):
             raise ConfigurationError(f"corrupt job file {path}: payload not a mapping")
         token_raw = data.get("lease_token")
         lease_token = exact_str(token_raw) if token_raw is not None else None
+        try:
+            attempt = int(data.get("attempt") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError(
+                f"corrupt job file {path}: bad attempt: {exception_text(exc)}"
+            ) from exc
         return JobRecord(
             job_id=exact_str(data.get("job_id") or path.stem),
             payload=payload,
             status=status,
-            attempt=int(data.get("attempt") or 0),
+            attempt=attempt,
             worker_id=(
                 exact_str(data.get("worker_id"))
                 if data.get("worker_id") is not None

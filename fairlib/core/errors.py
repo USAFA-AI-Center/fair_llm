@@ -62,7 +62,9 @@ __all__ = [
     "EgressPolicyDeniedError",
     "NetworkEgressDeniedError",
     "BudgetExceededError",
+    "RestartBudgetExceededError",
     "RestartBudgetExceeded",
+    "LeaseLostError",
     "CapabilityDeniedError",
     "GrantKind",
     "CapabilityAttenuationError",
@@ -597,7 +599,7 @@ class BudgetExceededError(FairlibError):
         self.estimate = estimate
 
 
-class RestartBudgetExceeded(FairlibError):
+class RestartBudgetExceededError(FairlibError):
     """Raised when a supervised run exhausts its restart cap (a crash loop).
 
     Attributes:
@@ -609,6 +611,25 @@ class RestartBudgetExceeded(FairlibError):
         super().__init__(message)
         self.max_restarts = max_restarts
         self.attempts = attempts
+
+
+# Deprecated alias kept for one release while callers migrate.
+RestartBudgetExceeded = RestartBudgetExceededError
+
+
+class LeaseLostError(FairlibError):
+    """Raised when a worker no longer holds the live claim generation.
+
+    Catch this to stop side effects after reclaim, stale renew, or a
+    fencing check fails.
+
+    Attributes:
+        job_id: The job whose lease is no longer held by this worker.
+    """
+
+    def __init__(self, message: str, *, job_id: str) -> None:
+        super().__init__(message)
+        self.job_id = job_id
 
 
 class CapabilityDeniedError(FairlibError):

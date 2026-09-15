@@ -52,7 +52,10 @@ __all__ = [
     "ToolBatchScheduledEvent",
     "NetworkEgressDeniedEvent",
     "BudgetExceededEvent",
-    "ResourceLimitCrossedEvent",
+    "JobClaimedEvent",
+    "JobReclaimedEvent",
+    "JobDeadLetterEvent",
+    "JobRestartEvent",
     "CapabilityDeniedEvent",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
@@ -564,17 +567,41 @@ class BudgetExceededEvent(FairlibEvent):
 
 
 @dataclass(frozen=True)
-class ResourceLimitCrossedEvent(FairlibEvent):
-    """Fired the first time an orchestration resource ledger crosses a limit.
+class JobClaimedEvent(FairlibEvent):
+    """Fired when a worker atomically claims a pending job."""
 
-    Distinct from BudgetExceededEvent: the ledger may track several resources
-    (USD, EXTERNAL calls, wall time) for one supervised run.
-    """
+    job_id: str
+    worker_id: str
+    attempt: int
+    lease_token: str
 
-    run_id: str
-    resource: str
-    limit: float
-    observed: float
+
+@dataclass(frozen=True)
+class JobReclaimedEvent(FairlibEvent):
+    """Fired when an expired claim is returned to pending for another worker."""
+
+    job_id: str
+    previous_worker_id: Optional[str]
+    attempt: int
+
+
+@dataclass(frozen=True)
+class JobDeadLetterEvent(FairlibEvent):
+    """Fired when a job exceeds max_attempts and is marked failed."""
+
+    job_id: str
+    attempt: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class JobRestartEvent(FairlibEvent):
+    """Fired when the orchestration runner plans a capped restart after a crash."""
+
+    job_id: str
+    attempt: int
+    reason: str
+    backoff_seconds: float
 
 
 @dataclass(frozen=True)

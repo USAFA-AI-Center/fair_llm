@@ -9,12 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Orchestration layer (issue 70): single-node durable `FileWorkQueue` with
-  atomic claim, `RunResourceLedger` that emits `ResourceLimitCrossedEvent` on
-  the first crossed limit (observe-only vs `CostBudget`), and
-  `CrashRestartSupervisor` with capped backoff + restart lineage. Reference
-  store is local files; replace with a networked backend for distributed use.
-  Demo: `demos/demo_orchestration_layer.py`.
+- Orchestration layer (issue 70): single-node `FileWorkQueue` with
+  cross-process leased claims (shared POSIX flock helper),
+  `CheckpointWorkRunner` that resumes from `AgentCheckpoint` and charges
+  the one `CostBudget`, typed claim/reclaim/dead-letter/restart events,
+  `LeaseLostError`, and opt-in `orchestration:` limits in `settings.yml`
+  (0 = unlimited on attempt/restart caps). Demo:
+  `demos/demo_orchestration_layer.py` (`FAIR_LLM_DEMO_MODEL`).
 
 - Token/cost budgeting for issue 53: `CostBudget` reserves and settles USD
   ceilings on the model-invocation seam (exact transported messages, including

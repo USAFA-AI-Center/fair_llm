@@ -173,7 +173,7 @@ def test_release_ledger_failure_does_not_mask_provider_error(
 
 def test_day_ledger_lock_uses_nonblocking_acquire(tmp_path: Path, monkeypatch):
     """Ledger flock is LOCK_NB with bounded retry, not unbounded LOCK_EX."""
-    import fairlib.core.budget as budget_mod
+    import fairlib.core.posix_file_lock as lock_mod
 
     ledger = tmp_path / "day.json"
     budget = CostBudget(
@@ -183,15 +183,15 @@ def test_day_ledger_lock_uses_nonblocking_acquire(tmp_path: Path, monkeypatch):
     )
     seen = []
 
-    real_flock = budget_mod.fcntl.flock
+    real_flock = lock_mod.fcntl.flock
 
     def _spy(fd, op):
         seen.append(op)
         return real_flock(fd, op)
 
-    monkeypatch.setattr(budget_mod.fcntl, "flock", _spy)
+    monkeypatch.setattr(lock_mod.fcntl, "flock", _spy)
     budget.settle_usd(0.5)
-    assert any(op & budget_mod.fcntl.LOCK_NB for op in seen if isinstance(op, int))
+    assert any(op & lock_mod.fcntl.LOCK_NB for op in seen if isinstance(op, int))
 
 
 def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
@@ -205,6 +205,7 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
     next reserve able to run once the peer releases.
     """
     import fairlib.core.budget as budget_mod
+    import fairlib.core.posix_file_lock as lock_mod
     from fairlib.core.model_invocation import ModelInvocation
 
     ledger = tmp_path / "day.json"
@@ -221,15 +222,15 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
     monkeypatch.setattr(budget_mod._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.05)
     monkeypatch.setattr(budget_mod._DayLedgerFileLock, "_LOCK_RETRY_S", 0.01)
 
-    real_flock = budget_mod.fcntl.flock
+    real_flock = lock_mod.fcntl.flock
     block_ex = {"on": False}
 
     def _flock(fd, op):
-        if block_ex["on"] and (op & budget_mod.fcntl.LOCK_EX):
+        if block_ex["on"] and (op & lock_mod.fcntl.LOCK_EX):
             raise BlockingIOError()
         return real_flock(fd, op)
 
-    monkeypatch.setattr(budget_mod.fcntl, "flock", _flock)
+    monkeypatch.setattr(lock_mod.fcntl, "flock", _flock)
 
     with ModelInvocation(
         None, identity=None, messages=messages, budget=budget, llm=llm
@@ -534,6 +535,7 @@ def test_cost_budget_attach_accepts_second_bus_and_publishes_to_both():
 def test_day_ledger_lock_busy_retries_then_raises(tmp_path: Path, monkeypatch):
     """Contended flock retries until the lock timeout ceiling, then raises."""
     import fairlib.core.budget as budget_mod
+    import fairlib.core.posix_file_lock as lock_mod
     from fairlib.core.errors import DayLedgerBusyError
 
     ledger = tmp_path / "day.json"
@@ -556,9 +558,9 @@ def test_day_ledger_lock_busy_retries_then_raises(tmp_path: Path, monkeypatch):
     def _flock(fd: int, op: int) -> None:
         raise BlockingIOError()
 
-    monkeypatch.setattr(budget_mod.time, "sleep", _sleep)
-    monkeypatch.setattr(budget_mod.time, "monotonic", _monotonic)
-    monkeypatch.setattr(budget_mod.fcntl, "flock", _flock)
+    monkeypatch.setattr(lock_mod.time, "sleep", _sleep)
+    monkeypatch.setattr(lock_mod.time, "monotonic", _monotonic)
+    monkeypatch.setattr(lock_mod.fcntl, "flock", _flock)
     with pytest.raises(DayLedgerBusyError, match="within 0.50s"):
         budget.reserve_before_call(0.1)
     assert sleeps
