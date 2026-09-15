@@ -14,8 +14,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
-from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Tuple
+from contextlib import contextmanager
+from contextvars import ContextVar
+from enum import Enum
+from typing import TYPE_CHECKING, Callable, Iterator, List, Optional, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError, DayLedgerBusyError, FairlibError
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
@@ -34,11 +38,14 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DIGEST_UNAVAILABLE",
+    "HoldOwner",
     "ModelIdentity",
     "ModelInvocation",
+    "StreamBudgetHold",
     "reply_usage",
     "request_digest",
     "resolve_model_identity",
+    "stream_budget_scope",
 ]
 
 logger = get_logger(__name__)
@@ -136,6 +143,122 @@ def reply_usage(reply: object) -> Optional[Usage]:
     except Exception:  # noqa: BLE001 - the reply is adapter data
         return None
     return usage if exact_isinstance(usage, Usage) else None
+
+
+class HoldOwner(Enum):
+    """Who owns a StreamBudgetHold's reservation at a point in its life.
+
+    A hold is a single-owner token: exactly one party owns the reservation,
+    and every transfer moves the owner. STREAM is the stream consumer that
+    reserved, the only state a claim is offered from; INVOCATION is a
+    ModelInvocation inside the stream that adopted it; RETIRED is a hold
+    whose amount the stream took back, which nothing may adopt.
+    """
+
+    STREAM = "stream"
+    INVOCATION = "invocation"
+    RETIRED = "retired"
+
+
+class StreamBudgetHold:
+    """The reservation a stream consumer holds for one request, owned by one party.
+
+    consume_model_stream reserves before it drives an adapter's astream. An
+    adapter that builds its stream on its own one-shot call opens a
+    ModelInvocation for the same request inside that stream; the invocation
+    claims the hold, adopts the stream's reservation as its own and settles
+    it, and the stream consumer then neither consumes nor settles, so the
+    budget is charged once per provider call however an adapter composes
+    astream with invoke. The reservation moves without being released, so a
+    concurrent caller on the same budget never sees its room free up. A
+    claim needs the same budget object and the same request digest; a
+    ModelInvocation for any other request accounts for itself and leaves
+    the streamed call to the stream.
+
+    The owner is the whole state: take and claim each move it under one
+    lock, so a cancelled stream and a claimant still running in a worker
+    thread never both own the amount, and a hold the stream has taken back
+    offers nothing to a call opened later in the same scope. The amount is
+    what the owner holds, never who owns it; a hold whose reservation
+    priced at zero is still the stream's to hand over.
+    """
+
+    def __init__(self, budget: Optional[object], amount: float, digest: str) -> None:
+        self._budget = budget
+        self._amount = amount
+        self._digest = digest
+        self._owner = HoldOwner.STREAM
+        self._lock = threading.Lock()
+
+    @property
+    def owner(self) -> HoldOwner:
+        """Who owns the reservation now."""
+        with self._lock:
+            return self._owner
+
+    @property
+    def claimed(self) -> bool:
+        """True once a ModelInvocation inside the stream owns the call's accounting."""
+        with self._lock:
+            return self._owner is HoldOwner.INVOCATION
+
+    def take(self) -> float:
+        """Return the amount the stream still holds and retire the hold.
+
+        The caller releases or consumes what it is given. Retiring is part
+        of the same move: the stream has taken its reservation back, so a
+        ModelInvocation opened afterwards in the scope has nothing to adopt
+        and reserves and is gated for its own call. A hold already adopted
+        or retired yields zero and keeps its owner.
+        """
+        with self._lock:
+            if self._owner is not HoldOwner.STREAM:
+                return 0.0
+            self._owner = HoldOwner.RETIRED
+            amount, self._amount = self._amount, 0.0
+            return amount
+
+    def claim(self, budget: object, digest: str) -> Optional[float]:
+        """Claim the request for an invocation on budget and return the amount it adopts.
+
+        A claim that succeeds returns the amount adopted, which is zero when
+        the stream's reservation for the request priced at zero; the
+        claimant owns the stream's gate decision and does not reserve
+        again. None means the hold is not this invocation's to adopt - it
+        belongs to another budget or another request, the request digest is
+        unavailable, or the stream already handed it to someone else or
+        took it back - and that invocation reserves for its own call.
+        """
+        with self._lock:
+            if (
+                self._owner is not HoldOwner.STREAM
+                or budget is not self._budget
+                or digest == DIGEST_UNAVAILABLE
+                or digest != self._digest
+            ):
+                return None
+            self._owner = HoldOwner.INVOCATION
+            amount, self._amount = self._amount, 0.0
+            return amount
+
+
+_STREAM_BUDGET_HOLD: ContextVar[Optional[StreamBudgetHold]] = ContextVar(
+    "fairlib_stream_budget_hold", default=None
+)
+
+
+@contextmanager
+def stream_budget_scope(hold: StreamBudgetHold) -> Iterator[None]:
+    """Publish hold to every ModelInvocation opened while the with-block runs.
+
+    The binding is a context variable, so it reaches a one-shot call the
+    adapter runs in a worker thread through asyncio.to_thread.
+    """
+    token = _STREAM_BUDGET_HOLD.set(hold)
+    try:
+        yield
+    finally:
+        _STREAM_BUDGET_HOLD.reset(token)
 
 
 class ModelInvocation:
@@ -286,6 +409,23 @@ class ModelInvocation:
         reserve = getattr(budget, "reserve_before_model", None)
         if not callable(reserve):
             return
+        # Inside a stream built on this one-shot call, the stream's
+        # reservation for the same request becomes this call's, with no
+        # release that would free the room for a concurrent caller.
+        hold = _STREAM_BUDGET_HOLD.get()
+        if hold is not None:
+            digest = (
+                self._digest
+                if self._bus is not None
+                else _materialize_request(self._messages)[0]
+            )
+            adopted = hold.claim(budget, digest)
+            if adopted is not None:
+                # A claim that succeeded adopts the stream's gate decision
+                # too, so a zero-priced reservation is adopted rather than
+                # gated a second time.
+                self._reserved_usd = adopted
+                return
         reserved = reserve(llm, self._messages)
         self._reserved_usd = max(0.0, float(reserved or 0.0))
 

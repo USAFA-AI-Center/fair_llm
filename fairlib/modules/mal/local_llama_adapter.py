@@ -13,7 +13,11 @@ from urllib.parse import urlsplit, urlunsplit
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
@@ -432,14 +436,14 @@ class OllamaAdapter(AbstractChatModel):
         super().bind_event_bus(bus)
         self._resilience.bind_event_bus(bus)
 
-    def get_model_capabilities(self) -> Dict[str, Any]:
+    def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's capabilities."""
-        # Ollama models do not support OpenAI-style function or tool calling.
-        return {
-            "function_calling": False,
-            "tool_calling": False,
-            "supports_streaming": True,
-            "supports_async": True,
-            "vision": self.vision,
-            "generation_options": frozenset(GENERATION_OPTION_NAMES),
-        }
+        # The adapter sends no OpenAI-style tool definitions, and the
+        # served model's context length is not read from the server.
+        return ModelCapabilities(
+            streaming=True,
+            tool_calling=False,
+            vision=self.vision,
+            max_context_window=None,
+            generation_options=frozenset(GENERATION_OPTION_NAMES),
+        )

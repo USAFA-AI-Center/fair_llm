@@ -18,6 +18,7 @@ from fairlib.core.errors import (
     CapabilityDeniedError,
     ToolInvocationError,
 )
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -291,7 +292,11 @@ def test_glob_respects_path_capability(tmp_path):
 
 def test_model_capability_enforced_on_planner():
     from fairlib.core.errors import CapabilityDeniedError
-    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+    from fairlib.core.interfaces.llm import (
+        AbstractChatModel,
+        ModelCapabilities,
+        ModelDescription,
+    )
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
     from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
@@ -317,8 +322,14 @@ def test_model_capability_enforced_on_planner():
                 yield Message(role="assistant", content="")
             return
 
-        def get_model_capabilities(self):
-            return {}
+        def get_model_capabilities(self) -> ModelCapabilities:
+            return ModelCapabilities(
+                streaming=False,
+                tool_calling=False,
+                vision=False,
+                max_context_window=None,
+                generation_options=frozenset(GENERATION_OPTION_NAMES),
+            )
 
         def describe_config(self):
             return ModelDescription(
@@ -462,7 +473,11 @@ def test_model_capability_blocks_grading_tool_ainvoke():
     import json
 
     from fairlib.core.errors import CapabilityDeniedError
-    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+    from fairlib.core.interfaces.llm import (
+        AbstractChatModel,
+        ModelCapabilities,
+        ModelDescription,
+    )
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
     from fairlib.modules.action.tools.grading_tool import (
@@ -504,8 +519,14 @@ def test_model_capability_blocks_grading_tool_ainvoke():
                 yield Message(role="assistant", content=grade_json)
             return
 
-        def get_model_capabilities(self):
-            return {}
+        def get_model_capabilities(self) -> ModelCapabilities:
+            return ModelCapabilities(
+                streaming=False,
+                tool_calling=False,
+                vision=False,
+                max_context_window=None,
+                generation_options=frozenset(GENERATION_OPTION_NAMES),
+            )
 
         def describe_config(self):
             return ModelDescription(

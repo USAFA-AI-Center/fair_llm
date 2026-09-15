@@ -12,7 +12,11 @@ from typing import Any, AsyncIterator, Dict, Iterable, Iterator, List, Optional
 import requests
 
 from fairlib.core.errors import AdapterError, DegradedResponse
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
@@ -107,7 +111,8 @@ class LoadBalancerAdapter(AbstractChatModel):
 
         Raises:
             ConfigurationError: If timeout is zero, negative, NaN, or
-                non-numeric.
+                non-numeric, or if generation_options names an option
+                outside the provider-neutral vocabulary.
         """
         self.manager_ip = manager_ip
         self.port = port
@@ -120,6 +125,17 @@ class LoadBalancerAdapter(AbstractChatModel):
             _DEFAULT_GENERATION_OPTIONS
             if generation_options is None
             else generation_options
+        )
+        # The record is built once here, so a declaration the record refuses
+        # is a wiring error at construction rather than on every call.
+        # Replies come back whole from the pooled servers, so streaming is
+        # not declared; the model name belongs to describe_config.
+        self._capabilities = ModelCapabilities(
+            streaming=False,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=self.generation_options,
         )
 
         self.default_gen_kwargs = {
@@ -393,16 +409,9 @@ class LoadBalancerAdapter(AbstractChatModel):
         result = await self.ainvoke(messages, **kwargs)
         yield result
 
-    def get_model_capabilities(self) -> Dict[str, Any]:
-        """Describe the adapter's capabilities."""
-        return {
-            "function_calling": False,
-            "streaming": False,
-            "tool_calling": False,
-            "distributed": True,
-            "model": self.model,
-            "generation_options": self.generation_options,
-        }
+    def get_model_capabilities(self) -> ModelCapabilities:
+        """Return the record built at construction."""
+        return self._capabilities
 
     def get_health_status(self) -> Dict[str, Any]:
         """

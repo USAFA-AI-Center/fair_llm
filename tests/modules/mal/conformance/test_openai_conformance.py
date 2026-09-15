@@ -15,6 +15,7 @@ from fairlib.conformance import (
     ChatModelConformanceCase,
     acheck_chat_model_conformance,
 )
+from fairlib.core.message import Message
 from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 
 _REPLY = "ready."
@@ -95,6 +96,11 @@ def _conforming_case() -> ChatModelConformanceCase:
         model=adapter,
         recorded_request=recorded_request,
         failure_mode=failure_mode,
+        vision_sample=Message(
+            role="user",
+            content="what is in this image?",
+            images=(b"\xff\xd8\xffconformance-frame",),
+        ),
         timeout_seconds=10,
     )
 

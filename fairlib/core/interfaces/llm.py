@@ -25,8 +25,9 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.generation_options import (
     GENERATION_OPTION_NAMES,
     canonical_option_names,
+    option_name_labels,
 )
-from fairlib.core.limits import exact_isinstance, exact_str
+from fairlib.core.limits import exact_str, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.model_invocation import (
     ModelIdentity,
@@ -52,6 +53,78 @@ class ModelDescription:
     model_name: str
     provider: str
     adapter_kwargs: Dict[str, Any]
+
+
+_CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision")
+
+
+@dataclass(frozen=True)
+class ModelCapabilities:
+    """What a chat model can do, declared by its adapter in provider-neutral terms.
+
+    Every field is required, so an adapter states the whole vocabulary and
+    a consumer branches on the record without knowing which provider it
+    holds. streaming is whether stream and astream deliver the reply as it
+    is generated rather than in one piece; tool_calling whether the
+    provider takes native tool definitions; vision whether the payload
+    path carries a message's images; max_context_window the model's
+    context length in tokens, or None when the adapter cannot know it;
+    generation_options the provider-neutral generation option names the
+    adapter carries to the provider (a subset of GENERATION_OPTION_NAMES).
+
+    A value of the wrong type, a window that is not a positive int, or an
+    option name outside the neutral vocabulary is refused with
+    ConfigurationError at construction; an unknown field is refused by the
+    dataclass itself. Each field must be exactly its declared type (a
+    subclass is refused), so the record never runs a value's own methods
+    while it is checked or rendered.
+    """
+
+    streaming: bool
+    tool_calling: bool
+    vision: bool
+    max_context_window: Optional[int]
+    generation_options: frozenset[str]
+
+    def __post_init__(self) -> None:
+        for name in _CAPABILITY_FLAGS:
+            value = getattr(self, name)
+            if type(value) is not bool:
+                raise ConfigurationError(
+                    f"ModelCapabilities.{name} must be a bool, got {type_name(value)}"
+                )
+        window = self.max_context_window
+        if window is not None and type(window) is not int:
+            raise ConfigurationError(
+                "ModelCapabilities.max_context_window must be a positive int or "
+                f"None, got {type_name(window)}"
+            )
+        # The magnitude is read through int's own bit_length, as optional_int
+        # does, so a window a later render could not format is refused here;
+        # the refusal names the size, never the value, for the same reason.
+        if window is not None and (window <= 0 or int.bit_length(window) > 64):
+            raise ConfigurationError(
+                "ModelCapabilities.max_context_window must be a positive int of "
+                f"at most 64 bits or None, got a {int.bit_length(window)}-bit "
+                f"{'negative' if window < 0 else 'non-negative'} int"
+            )
+        options = self.generation_options
+        if type(options) is not frozenset:
+            raise ConfigurationError(
+                "ModelCapabilities.generation_options must be a frozenset of "
+                f"str, got {type_name(options)}"
+            )
+        unknown = [
+            name
+            for name in options
+            if type(name) is not str or name not in GENERATION_OPTION_NAMES
+        ]
+        if unknown:
+            raise ConfigurationError(
+                "ModelCapabilities.generation_options names outside the neutral "
+                f"vocabulary ({', '.join(sorted(GENERATION_OPTION_NAMES))}): "
+                f"{option_name_labels(unknown)}"
+            )
 
 
 class AbstractLanguageModel(abc.ABC):
@@ -196,14 +269,13 @@ class AbstractChatModel(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def get_model_capabilities(self) -> Dict[str, Any]:
-        """
-        Returns a dictionary describing the capabilities of the model, so the
-        framework can introspect features such as function calling, tool use,
-        or structured outputs.
+    def get_model_capabilities(self) -> ModelCapabilities:
+        """Return the model's capabilities as a ModelCapabilities record.
 
-        Example:
-            return {"function_calling": True, "tool_calling": False}
+        The framework and its consumers branch on the record (streaming,
+        tool_calling, vision, max_context_window, generation_options), never
+        on the provider behind it. Every adapter declares the whole
+        vocabulary; the record refuses a partial or ill-typed declaration.
         """
         ...
 
@@ -236,16 +308,17 @@ class AbstractChatModel(abc.ABC):
         An adapter whose payload path cannot place images calls this where
         it builds provider messages, so image bytes are refused on the
         typed channel instead of silently dropped. A model whose
-        capability dict declares vision never refuses here; its payload
-        path carries the images instead.
+        capabilities declare vision never refuses here; its payload path
+        carries the images instead.
 
         Raises:
             ConfigurationError: When a message carries images and the
-                capability dict does not declare vision. The caller fixes
-                the setup: a vision-capable model, or messages without
-                images.
+                capabilities do not declare vision. The caller fixes the
+                setup: a vision-capable model, or messages without images.
         """
-        if self.get_model_capabilities().get("vision"):
+        # Only an exact True declares vision, so a forged record's value
+        # never has its own truth method run here.
+        if self.get_model_capabilities().vision is True:
             return
         if any(message.images for message in messages):
             raise ConfigurationError(
@@ -263,13 +336,12 @@ class AbstractChatModel(abc.ABC):
         object says about its own equality.
 
         A model declares the provider-neutral generation options it
-        carries under the generation_options key of its capability dict,
-        the way it declares vision. An option the provider has no field
-        for is refused on the typed channel here, so it is a wiring error
-        the caller can fix rather than a raw error out of the SDK, a
-        provider degradation for a local mistake, or a value the provider
-        quietly ignores. A model that declares nothing is left alone; the
-        conformance suite is what makes the declaration mandatory.
+        carries in the generation_options field of its capabilities, the
+        way it declares vision. An option the provider has no field for is
+        refused on the typed channel here, so it is a wiring error the
+        caller can fix rather than a raw error out of the SDK, a provider
+        degradation for a local mistake, or a value the provider quietly
+        ignores.
 
         Only the neutral vocabulary is policed. An explicit provider name
         a caller passes on purpose (max_output_tokens, num_predict,
@@ -282,10 +354,20 @@ class AbstractChatModel(abc.ABC):
                 setup: drop the option, or bind a model that carries it.
         """
         options = canonical_option_names(kwargs, f"{type(self).__name__} call options")
-        declared = self.get_model_capabilities().get("generation_options")
-        if declared is None:
+        declared = self.get_model_capabilities().generation_options
+        # A record built by the constructor declares a frozenset of neutral
+        # names. Anything else is a forged record that declares nothing, so
+        # every option passes as it did with no declaration; the container
+        # is classified before it is iterated and each entry before it is
+        # read, and only names in the neutral vocabulary count as carried,
+        # which also bounds the refusal below to that vocabulary.
+        if type(declared) is not frozenset:
             return options
-        carried = {exact_str(name) for name in declared if exact_isinstance(name, str)}
+        carried = {
+            exact_str(name)
+            for name in declared
+            if type(name) is str and name in GENERATION_OPTION_NAMES
+        }
         refused = sorted(
             name
             for name in options
@@ -311,9 +393,18 @@ class AbstractChatModel(abc.ABC):
             threshold: The fraction (0.0 to 1.0) of the context window at or
                 above which a warning is emitted. Defaults to 0.5.
         """
-        capabilities = self.get_model_capabilities()
-        max_context = capabilities.get("max_context_window")
-        if not max_context:
+        # A record built by the constructor never carries anything but None
+        # or a positive int of at most 64 bits. The reader applies the
+        # constructor's own rule (exactly int, then int's own bit length and
+        # sign) before any comparison, so a forged record's value of another
+        # type, an int subclass, or a non-positive int is an unknown window
+        # that is never compared or divided by and never runs its own methods.
+        max_context = self.get_model_capabilities().max_context_window
+        if (
+            type(max_context) is not int
+            or int.bit_length(max_context) > 64
+            or max_context <= 0
+        ):
             return
 
         total_tokens = sum(

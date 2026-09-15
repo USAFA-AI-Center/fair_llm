@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.tools import SideEffect, WorkerSummaryResult
 from fairlib.core.message import Action
 from fairlib.modules.action.executor import ToolExecutor
@@ -591,7 +592,11 @@ def test_failed_delegation_still_clears_worker_memory():
 def test_default_requested_bag_empty_paths_hosts_and_worker_model():
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityAttenuationError
-    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+    from fairlib.core.interfaces.llm import (
+        AbstractChatModel,
+        ModelCapabilities,
+        ModelDescription,
+    )
     from fairlib.core.interfaces.tools import AbstractTool, StringInput, TextResult
     from fairlib.core.message import Message
     from fairlib.modules.action.executor import ToolExecutor
@@ -626,8 +631,14 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
                 yield Message(role="assistant", content="ok")
             return
 
-        def get_model_capabilities(self):
-            return {}
+        def get_model_capabilities(self) -> ModelCapabilities:
+            return ModelCapabilities(
+                streaming=False,
+                tool_calling=False,
+                vision=False,
+                max_context_window=None,
+                generation_options=frozenset(GENERATION_OPTION_NAMES),
+            )
 
         def describe_config(self):
             return ModelDescription(
@@ -775,7 +786,11 @@ def test_bare_baseagent_model_attenuation_binds_ambient_scope():
     """Bare BaseAgent workers must run under the child model bag."""
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityDeniedError
-    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+    from fairlib.core.interfaces.llm import (
+        AbstractChatModel,
+        ModelCapabilities,
+        ModelDescription,
+    )
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -800,8 +815,14 @@ def test_bare_baseagent_model_attenuation_binds_ambient_scope():
                 yield Message(role="assistant", content="ok")
             return
 
-        def get_model_capabilities(self):
-            return {}
+        def get_model_capabilities(self) -> ModelCapabilities:
+            return ModelCapabilities(
+                streaming=False,
+                tool_calling=False,
+                vision=False,
+                max_context_window=None,
+                generation_options=frozenset(GENERATION_OPTION_NAMES),
+            )
 
         def describe_config(self):
             return ModelDescription(

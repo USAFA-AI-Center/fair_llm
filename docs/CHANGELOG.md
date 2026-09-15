@@ -16,60 +16,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   store is local files; replace with a networked backend for distributed use.
   Demo: `demos/demo_orchestration_layer.py`.
 
-### Changed
-
-- Breaking: the core data types are immutable. `Message`, `Thought`,
-  `Action`, `Observation`, `FinalAnswer` and `AgentCapability` are frozen
-  dataclasses, so an event subscriber, a lifecycle hook, or any other
-  holder of a message cannot change what memory stores. `Message.metadata`
-  is a read-only mapping over a private copy and `Message.tool_calls` a
-  tuple; `AgentCapability`'s list fields are tuples. Values nested inside
-  metadata or a tool call are not copied. Migration: build a changed copy
-  with `dataclasses.replace(message, content=...)`, and pass metadata at
-  construction or through `replace(message, metadata={**message.metadata,
-  key: value})`; compare `tool_calls` against a tuple. `Message.to_dict()`
-  returns the same plain dict and list as before (a dataclass nested in
-  metadata or a tool call still expands to a dict of its fields), so
-  stored sessions and request digests are unchanged, and a message still
-  pickles and deep-copies. A `Message` given metadata that is not a
-  mapping, or `tool_calls` that are not a list or tuple, or a container
-  whose own methods fail while it is copied, is refused with a
-  `ConfigurationError`, and so is an `AgentCapability` sequence field that
-  is not a list or tuple. `Message.to_dict()` and the session, checkpoint,
-  run-trace and vector-store saves built on it refuse a value they cannot
-  copy - a container whose own methods fail, or an object that cannot be
-  deep-copied - with a `ConfigurationError`.
-
-- Breaking: fairlib's enums are plain `Enum` classes (`SideEffect`,
-  `SessionStatus`, `DoneReason`, `GuardType`, `SummarizationReason`,
-  `LifecycleHookPoint`, `LifecycleHookAction`, `StreamSource`,
-  `StreamFinishReason`, `ModelInvocationOutcome`, `CitationCheckStatus`,
-  `SourceLookupStatus`, `CitationKind`, `GrantKind`, `BreakerState`,
-  `CheckStatus`, `FaultKind`, and `DegradedResponse.Kind` and
-  `ToolInvocationError.Kind`). A member no longer equals its string value.
-  Migration: compare against the member (`event.reason is
-  SummarizationReason.CAPABILITY_DENIED`), and read `.value` for the
-  string. An enum member is written as its value wherever fairlib hands
-  data on for storage or the wire: a message's, a session's, a
-  checkpoint's or a run trace's metadata, a FAISS or ChromaDB vector
-  store's document metadata, the run trace's event payloads (keys
-  included), the hook audit text, and request digests; a ChromaDB
-  metadata filter sends a member as its value too. Vector-store metadata
-  filters compare a member by its value, so a filter written with a member
-  matches metadata stored as the member or as its value (the form a
-  persisted store holds), and the reverse; every other value, a dataclass
-  included, compares with its own equality, and a metadata value or filter
-  whose own methods fail while the filter compares them is refused with a
-  `ConfigurationError`.
-  `plain_data` in
-  `fairlib.core.json_utils` is that one conversion: it follows the
-  `dataclasses.asdict` walk, adds read-only mappings and enum members, and
-  refuses a value it cannot copy with a `ConfigurationError`.
-
-## [0.6.3] - 2026-09-10
-
-### Added
-
 - Token/cost budgeting for issue 53: `CostBudget` reserves and settles USD
   ceilings on the model-invocation seam (exact transported messages, including
   streams and re-prompts), with optional shared day ledger; `SimpleAgent` and
@@ -80,6 +26,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Breaking: `get_model_capabilities()` returns a `ModelCapabilities` record
+  (`fairlib.core.interfaces.llm`, exported from `fairlib`) instead of a
+  provider-shaped dict. The record is a frozen dataclass with a closed,
+  required vocabulary: `streaming`, `tool_calling`, `vision`,
+  `max_context_window` (an int, or `None` when the adapter cannot know
+  it) and `generation_options` (a frozenset of the provider-neutral
+  option names the adapter carries). Every shipped adapter declares the
+  whole set; an ill-typed declaration (each field must be exactly its
+  declared type, a subclass included) is refused with a
+  `ConfigurationError` at construction, rendered without running the
+  value's own methods, and a partial declaration or an unknown field is
+  refused by the dataclass itself, so a consumer branches on the record
+  without knowing which provider it holds. The base-class image refusal,
+  generation-option check and context-window warning read the record (the
+  warning treats a window that is not positive as unknown), and the
+  chat-model conformance suite requires it (`capabilities` fails a model
+  that returns anything else). Migration: `caps["vision"]` and
+  `caps.get("vision")` become `caps.vision`; `supports_streaming` and
+  `streaming` are `streaming`; `supports_tool_calling` and `tool_calling`
+  are `tool_calling`; `caps.get("generation_options")` is
+  `caps.generation_options` and is never `None`; `"max_context_window" in
+  caps` is `caps.max_context_window is not None`. Dropped keys:
+  `supports_async` (every chat model implements the async entry points),
+  `function_calling` (an alias of `tool_calling`), `supports_system_prompt`
+  (declared by one adapter, read by nothing), and the load balancer's
+  `distributed` and `model` (identity lives in `describe_config()`). A
+  custom adapter returns `ModelCapabilities(...)` from
+  `get_model_capabilities()`; `dataclasses.replace` builds a variant.
+  New demo: `demos/demo_model_capabilities.py`.
+
+- The chat-model conformance check `vision_image_handling` passes a model
+  that does not declare vision only when it refuses images with a
+  `ConfigurationError`; a refusal that surfaces as any other fairlib error
+  (a provider degradation for a local wiring mistake) fails the check.
+  Every shipped adapter's conformance run now sends a vision sample.
+  `HuggingFaceAdapter` lets that refusal through its inference, streaming
+  and async-streaming wrappers instead of reporting it as a
+  `DegradedResponse`.
+
+- `checked_generation_options` and `ModelCapabilities` render a refused
+  option-name list through one renderer, `option_name_labels` in
+  `fairlib.core.generation_options`: at most five names in sorted order,
+  each quoted and capped at 80 characters, and the rest counted, so a
+  refusal's size is independent of how many names the caller supplied.
+
+- The context-window warning applies the record's own window rule
+  (exactly an int, positive, at most 64 bits) before any comparison, so a
+  forged record's or a duck-typed capabilities object's window of any
+  other shape is an unknown window rather than a raw comparison error.
+  `HuggingFaceAdapter` declares `streaming` as the bool of its `stream`
+  argument and counts a context-window candidate only when its type is
+  exactly int, so a bool or an int subclass from a tokenizer or config
+  never passes the sanity range and then refuses the record.
+
+- `LoadBalancerAdapter` builds its `ModelCapabilities` record when it is
+  constructed, so a `generation_options` name outside the provider-neutral
+  vocabulary is refused with a `ConfigurationError` at wiring rather than
+  on every call.
+
+- The base-class readers of a `ModelCapabilities` record classify every
+  value by exact type before operating on it: the image check declares
+  vision only for an exact `True`, and the generation-option check reads
+  a declaration only from an exact frozenset, counting only names in the
+  neutral vocabulary as carried. A forged record of any other shape is
+  read as declaring nothing, never as a raw error, and a refusal's size
+  is bounded by the vocabulary rather than by the declaration.
+
+- The conformance suite's `vision_image_handling` and
+  `generation_option_handling` checks classify a record's field values by
+  exact type inside their off-loop read, so a forged value's own methods
+  never run on the loop thread, and a declaration that is not a frozenset
+  is a failed finding that says so. The suite's details render only
+  fairlib's own names: the `capabilities` detail lists flags by the record
+  class's fields, and the `generation_option_handling` detail lists carried
+  names from the neutral vocabulary, so a record subclass, a forged field
+  table, or a foreign declared name never reaches a report line.
+
 - Breaking: the core data types are immutable. `Message`, `Thought`,
   `Action`, `Observation`, `FinalAnswer` and `AgentCapability` are frozen
   dataclasses, so an event subscriber, a lifecycle hook, or any other
@@ -127,6 +150,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fairlib.core.json_utils` is that one conversion: it follows the
   `dataclasses.asdict` walk, adds read-only mappings and enum members, and
   refuses a value it cannot copy with a `ConfigurationError`.
+
+### Fixed
+
+- A `CostBudget` bound on a model charges a streamed call once when the
+  adapter builds its `astream` on its own one-shot call, as
+  `LoadBalancerAdapter` does and as any adapter that awaits its own
+  `ainvoke` inside `astream` does. `consume_model_stream` publishes its
+  reservation as a `StreamBudgetHold` (`fairlib.core.model_invocation`)
+  keyed by the budget and the request digest; the `ModelInvocation` the
+  one-shot call opens for that request inside the stream adopts the
+  reservation as its own and settles the call, and the stream consumer
+  then neither consumes nor settles. The reservation moves without being
+  released, so a concurrent caller on the same budget never sees the room
+  free up. A `ModelInvocation` for any other request, or on another
+  budget, reserves and settles for itself and leaves the streamed call to
+  the stream; a stream that makes several one-shot calls is charged once
+  per call. The hold has one owner at a time, so a hold the stream takes
+  its reservation back from - the replay path for an adapter with no
+  native stream - is retired, and the replay reserves and is gated for
+  itself; what the reservation priced at, zero included, says nothing
+  about who owns it. The stream takes the hold before it decides whether
+  to settle, so a claim that lands while the stream is finishing cannot
+  leave the call settled twice.
 
 ## [0.6.3] - 2026-09-10
 
