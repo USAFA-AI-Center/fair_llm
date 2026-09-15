@@ -1,11 +1,12 @@
 """Demo: leased queue crash/resume with a real model and CostBudget.
 
-Shows CheckpointWorkRunner claiming a job, saving an AgentCheckpoint,
-simulating a crash (release to pending), reclaiming with backoff, resuming
-from the checkpoint, and printing settled spend from the bound CostBudget.
+Shows CheckpointWorkRunner claiming a job inside run_one, crashing mid-run
+(unexpected exception -> release + JobRestartEvent), then a second runner
+restoring the conversation from JsonSessionStore and finishing. Prints
+settled spend from the bound CostBudget.
 
 Requires FAIR_LLM_DEMO_MODEL (default qwen25-7b) and
-`pip install 'fair-llm[local]'` for HuggingFaceAdapter / torch.
+pip install 'fair-llm[local]' for HuggingFaceAdapter / torch.
 
 Run: PYTHONPATH=. python demos/demo_orchestration_layer.py
 """
@@ -16,6 +17,7 @@ import asyncio
 import os
 import tempfile
 from pathlib import Path
+from typing import Any, Union
 
 from fairlib import (
     CostBudget,
@@ -30,14 +32,43 @@ from fairlib import (
     WorkingMemory,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import JobClaimedEvent, JobRestartEvent
+from fairlib.core.events import JobClaimedEvent, JobReleasedEvent, JobRestartEvent
 from fairlib.core.interfaces.orchestration import OrchestrationLimits
+from fairlib.core.message import Message
+from fairlib.core.session import JsonSessionStore
 from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
-def _build_agent(budget: CostBudget) -> SimpleAgent:
+class _CrashOnceAgent(SimpleAgent):
+    """First arun records a partial turn then raises; resume runs normally."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._crashed = False
+
+    async def arun(
+        self,
+        user_input: Union[str, Message],
+        *,
+        resume: bool = False,
+        **kwargs: Any,
+    ) -> str:
+        if resume or self._crashed:
+            return await super().arun(user_input, resume=resume, **kwargs)
+        text = (
+            user_input.content if isinstance(user_input, Message) else str(user_input)
+        )
+        self.memory.add_message(Message(role="user", content=text))
+        self.memory.add_message(
+            Message(role="assistant", content="partial thought before crash")
+        )
+        self._crashed = True
+        raise RuntimeError("simulated worker death")
+
+
+def _build_agent(budget: CostBudget, *, crash_once: bool = False) -> SimpleAgent:
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=128)
     llm.bind_cost_budget(budget)
     registry = ToolRegistry()
@@ -47,7 +78,8 @@ def _build_agent(budget: CostBudget) -> SimpleAgent:
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a concise calculator assistant. Prefer the calculator tool."
     )
-    return SimpleAgent(
+    cls = _CrashOnceAgent if crash_once else SimpleAgent
+    return cls(
         llm=llm,
         planner=planner,
         tool_executor=executor,
@@ -61,8 +93,10 @@ async def main() -> None:
     print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
     bus = AgentEventBus()
     claims: list[JobClaimedEvent] = []
+    releases: list[JobReleasedEvent] = []
     restarts: list[JobRestartEvent] = []
     bus.subscribe(JobClaimedEvent, claims.append)
+    bus.subscribe(JobReleasedEvent, releases.append)
     bus.subscribe(JobRestartEvent, restarts.append)
 
     budget = CostBudget(
@@ -79,65 +113,48 @@ async def main() -> None:
         limits = OrchestrationLimits(
             claim_lease_seconds=30.0,
             max_attempts=0,
-            max_restarts=0,
             base_backoff_seconds=0.1,
             max_backoff_seconds=1.0,
         )
-        queue = FileWorkQueue(
-            root / "queue",
-            claim_lease_seconds=limits.claim_lease_seconds,
-            max_attempts=limits.max_attempts,
-            events=bus,
-            limits=limits,
-        )
+        queue = FileWorkQueue(root / "queue", events=bus, limits=limits)
+        sessions = JsonSessionStore(root / "sessions")
         queue.enqueue({"goal": "Calculate 10 + 5."}, job_id="job-calc")
         queue.enqueue({"goal": "Calculate 3 * 4."}, job_id="job-extra")
 
-        agent = _build_agent(budget)
+        agent = _build_agent(budget, crash_once=True)
         runner = CheckpointWorkRunner(
             queue,
             worker_id="demo-worker",
-            checkpoint_dir=root / "checkpoints",
+            sessions=sessions,
             limits=limits,
             events=bus,
-            renew_interval_seconds=5.0,
         )
 
-        # Claim, establish history, checkpoint, then simulate a crash.
-        first = queue.claim(worker_id="demo-worker")
+        print("run_one #1 (expect crash inside runner)...")
+        first = await runner.run_one(agent)
         print(
-            f"claimed job={first.job_id if first else None} "
-            f"attempt={first.attempt if first else None} "
-            f"lease={bool(first and first.lease_token)}"
-        )
-        if first is None:
-            print("demo_orchestration_layer: no job to claim")
-            return
-        queue.confirm_claim(
-            first.job_id,
-            worker_id="demo-worker",
-            lease_token=first.lease_token or "",
-        )
-        partial = await agent.arun("Calculate 10 + 5.")
-        print(f"pre-crash answer: {partial}")
-        restart = runner.simulate_crash_after_checkpoint(
-            first, agent, reason="simulated worker death"
+            f"after crash: job={first.job_id if first else None} "
+            f"status={first.status.value if first else None} "
+            f"attempt={first.attempt if first else None}"
         )
         print(
-            f"restart planned: attempt={restart.attempt} "
-            f"backoff={restart.backoff_seconds}s reason={restart.reason}"
+            f"JobReleasedEvent count={len(releases)} "
+            f"JobRestartEvent count={len(restarts)}"
         )
-        print(f"JobRestartEvent count={len(restarts)}")
+        if restarts:
+            r0 = restarts[0]
+            print(
+                f"restart: attempt={r0.attempt} backoff={r0.backoff_seconds}s "
+                f"reason={r0.reason}"
+            )
 
-        # Fresh agent + runner reclaim and resume from the checkpoint.
-        agent2 = _build_agent(budget)
+        agent2 = _build_agent(budget, crash_once=False)
         runner2 = CheckpointWorkRunner(
             queue,
             worker_id="demo-worker-2",
-            checkpoint_dir=root / "checkpoints",
+            sessions=sessions,
             limits=limits,
             events=bus,
-            renew_interval_seconds=5.0,
         )
         finished = await runner2.run_one(agent2)
         print(
@@ -149,6 +166,7 @@ async def main() -> None:
             last = agent2.memory.history[-1]
             preview = (last.content or "").replace("\n", " ")[:120]
             print(f"final memory turn: [{last.role}] {preview}")
+            print(f"history_len={len(agent2.memory.history)}")
 
         print(
             f"CostBudget session_spent_usd={budget.session_spent_usd:.6f} "

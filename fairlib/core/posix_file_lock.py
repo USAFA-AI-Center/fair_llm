@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Optional, Type
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import exception_text
 
 try:
     import fcntl
@@ -64,7 +65,7 @@ class PosixFileLock:
                 self._handle.close()
                 self._handle = None
                 raise ConfigurationError(
-                    f"could not lock {self._lock_path}: {exc}"
+                    f"could not lock {self._lock_path}: {exception_text(exc)}"
                 ) from exc
 
     def __exit__(self, *args: object) -> None:

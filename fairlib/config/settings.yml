@@ -232,17 +232,14 @@ limits:
     estimated_completion_tokens: 0  # completion tokens assumed in the pre-call estimate
     max_external_calls: 0        # EXTERNAL and EXTERNAL_READ tool calls per run; 0 = unlimited
     day_ledger_path: null        # shared JSON day ledger; null = process-local; opt-in costs bounded 0.5s flock wait per reserve/settle
-
-# --- Orchestration (issue 70) ---
-# Leased file work queue and CheckpointWorkRunner. claim_lease_seconds must be
-# > 0. max_attempts and max_restarts default to 0 (unlimited); set a positive
-# value to bound reclaim / restart loops. Backoff is used after reclaim.
-orchestration:
-  claim_lease_seconds: 300
-  max_attempts: 0
-  max_restarts: 0
-  base_backoff_seconds: 0.5
-  max_backoff_seconds: 30.0
+  orchestration:
+    # Leased file work queue and CheckpointWorkRunner. claim_lease_seconds must
+    # be > 0. max_attempts defaults to 0 (unlimited); set a positive value to
+    # bound reclaim / release crash loops. Backoff is used after a restart.
+    claim_lease_seconds: 300
+    max_attempts: 0
+    base_backoff_seconds: 0.5
+    max_backoff_seconds: 30.0
 
 # --- Logging ---
 # When safe_logs is true every fairlib log record, including any exception

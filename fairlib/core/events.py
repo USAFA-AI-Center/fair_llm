@@ -56,6 +56,9 @@ __all__ = [
     "JobReclaimedEvent",
     "JobDeadLetterEvent",
     "JobRestartEvent",
+    "JobQuarantinedEvent",
+    "JobReleasedEvent",
+    "JobCompletedEvent",
     "CapabilityDeniedEvent",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
@@ -573,7 +576,6 @@ class JobClaimedEvent(FairlibEvent):
     job_id: str
     worker_id: str
     attempt: int
-    lease_token: str
 
 
 @dataclass(frozen=True)
@@ -596,12 +598,42 @@ class JobDeadLetterEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class JobRestartEvent(FairlibEvent):
-    """Fired when the orchestration runner plans a capped restart after a crash."""
+    """Fired once when a job returns to pending for another attempt."""
 
     job_id: str
     attempt: int
     reason: str
     backoff_seconds: float
+
+
+@dataclass(frozen=True)
+class JobQuarantinedEvent(FairlibEvent):
+    """Fired when a corrupt job file is moved aside so the queue can continue."""
+
+    job_id: str
+    path: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class JobReleasedEvent(FairlibEvent):
+    """Fired when a live claim is returned to pending (or dead-lettered on cap)."""
+
+    job_id: str
+    worker_id: str
+    attempt: int
+    error: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class JobCompletedEvent(FairlibEvent):
+    """Fired when a claimed job is marked succeeded or failed."""
+
+    job_id: str
+    worker_id: Optional[str]
+    attempt: int
+    succeeded: bool
+    error: Optional[str] = None
 
 
 @dataclass(frozen=True)

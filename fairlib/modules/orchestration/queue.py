@@ -18,11 +18,20 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
-from fairlib.core.errors import ConfigurationError, LeaseLostError
+from fairlib.core.errors import (
+    ConfigurationError,
+    DuplicateJobError,
+    LeaseLostError,
+    WorkQueueBusyError,
+)
 from fairlib.core.events import (
     JobClaimedEvent,
+    JobCompletedEvent,
     JobDeadLetterEvent,
+    JobQuarantinedEvent,
     JobReclaimedEvent,
+    JobReleasedEvent,
+    JobRestartEvent,
 )
 from fairlib.core.interfaces.orchestration import (
     AbstractWorkQueue,
@@ -32,6 +41,7 @@ from fairlib.core.interfaces.orchestration import (
 )
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.posix_file_lock import PosixFileLock
+from fairlib.modules.orchestration.limits import resolve_orchestration_limits
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -42,6 +52,7 @@ _JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _QUEUE_LOCK_TIMEOUT_S = 30.0
 _QUEUE_LOCK_RETRY_S = 0.02
 _FILE_MODE = 0o600
+_DIR_MODE = 0o700
 
 
 def _safe_job_id(job_id: str) -> str:
@@ -71,6 +82,14 @@ def _normalize_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         ) from exc
 
 
+def _mkdir_private(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path, _DIR_MODE)
+    except OSError:
+        pass
+
+
 class FileWorkQueue(AbstractWorkQueue):
     """JSON files under root/{pending,claimed,done,corrupt}/ with leased claims."""
 
@@ -78,35 +97,21 @@ class FileWorkQueue(AbstractWorkQueue):
         self,
         root: Path | str,
         *,
-        claim_lease_seconds: Optional[float] = None,
-        max_attempts: Optional[int] = None,
         events: Optional["AbstractEventBus"] = None,
         limits: Optional[OrchestrationLimits] = None,
     ) -> None:
-        resolved = limits or OrchestrationLimits.from_settings()
-        lease = (
-            float(claim_lease_seconds)
-            if claim_lease_seconds is not None
-            else float(resolved.claim_lease_seconds)
-        )
-        attempts = (
-            int(max_attempts)
-            if max_attempts is not None
-            else int(resolved.max_attempts)
-        )
-        if lease <= 0:
-            raise ConfigurationError("claim_lease_seconds must be > 0.")
-        if attempts < 0:
-            raise ConfigurationError("max_attempts must be >= 0 (0 = unlimited).")
+        resolved = resolve_orchestration_limits(limits)
         self._root = Path(root)
         self._pending = self._root / "pending"
         self._claimed = self._root / "claimed"
         self._done = self._root / "done"
         self._corrupt = self._root / "corrupt"
+        _mkdir_private(self._root)
         for path in (self._pending, self._claimed, self._done, self._corrupt):
-            path.mkdir(parents=True, exist_ok=True)
-        self._claim_lease_seconds = lease
-        self._max_attempts = attempts
+            _mkdir_private(path)
+        self._claim_lease_seconds = float(resolved.claim_lease_seconds)
+        self._max_attempts = int(resolved.max_attempts)
+        self._limits = resolved
         self._events = events
         self._lock_path = self._root / ".queue.lock"
 
@@ -115,6 +120,7 @@ class FileWorkQueue(AbstractWorkQueue):
             self._lock_path,
             timeout_s=_QUEUE_LOCK_TIMEOUT_S,
             retry_s=_QUEUE_LOCK_RETRY_S,
+            busy_error=WorkQueueBusyError,
             busy_message=(
                 f"could not lock work queue at {self._lock_path} "
                 f"within {_QUEUE_LOCK_TIMEOUT_S:.2f}s"
@@ -140,7 +146,9 @@ class FileWorkQueue(AbstractWorkQueue):
         path = self._pending / f"{jid}.json"
         with self._queue_lock():
             if self._job_exists_unlocked(jid):
-                raise ConfigurationError(f"job_id '{jid}' already exists in the queue.")
+                raise DuplicateJobError(
+                    f"job_id '{jid}' already exists in the queue.", job_id=jid
+                )
             self._write_exclusive(path, record)
         return record
 
@@ -173,29 +181,11 @@ class FileWorkQueue(AbstractWorkQueue):
                 claim_marker = self._claimed / f"{record.job_id}.claim"
                 if claim_marker.exists():
                     continue
+                lease_token = uuid.uuid4().hex
                 try:
-                    fd = os.open(
-                        claim_marker,
-                        os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-                        _FILE_MODE,
+                    self._write_claim_marker(
+                        claim_marker, worker=worker, token=lease_token
                     )
-                except FileExistsError:
-                    continue
-                try:
-                    try:
-                        lease_token = uuid.uuid4().hex
-                        payload = json.dumps(
-                            {
-                                "worker_id": worker,
-                                "claimed_at": time.time(),
-                                "lease_token": lease_token,
-                            },
-                            sort_keys=True,
-                        )
-                        os.write(fd, payload.encode("utf-8"))
-                        os.fsync(fd)
-                    finally:
-                        os.close(fd)
                     claimed = JobRecord(
                         job_id=record.job_id,
                         payload=dict(record.payload),
@@ -205,6 +195,8 @@ class FileWorkQueue(AbstractWorkQueue):
                         last_error=record.last_error,
                         lineage=record.lineage + (worker,),
                         lease_token=lease_token,
+                        restart_reason=record.restart_reason,
+                        restart_backoff_seconds=record.restart_backoff_seconds,
                     )
                     claimed_path = self._claimed / f"{record.job_id}.json"
                     self._write(claimed_path, claimed)
@@ -214,7 +206,6 @@ class FileWorkQueue(AbstractWorkQueue):
                             job_id=claimed.job_id,
                             worker_id=worker,
                             attempt=claimed.attempt,
-                            lease_token=lease_token,
                         )
                     )
                     return claimed
@@ -259,7 +250,7 @@ class FileWorkQueue(AbstractWorkQueue):
         lease_token: str,
         error: Optional[str] = None,
     ) -> JobRecord:
-        """Return a live claim to pending (crash / yield path)."""
+        """Return a live claim to pending, or dead-letter when max_attempts is spent."""
         jid = _safe_job_id(job_id)
         worker = exact_str(worker_id)
         token = exact_str(lease_token)
@@ -273,6 +264,23 @@ class FileWorkQueue(AbstractWorkQueue):
             )
             claimed_path = self._claimed / f"{jid}.json"
             record = self._read(claimed_path)
+            reason = error or record.last_error or "released"
+            self._emit(
+                JobReleasedEvent(
+                    job_id=record.job_id,
+                    worker_id=worker,
+                    attempt=record.attempt,
+                    error=error,
+                )
+            )
+            if self._max_attempts > 0 and record.attempt >= self._max_attempts:
+                return self._dead_letter_unlocked(
+                    record,
+                    claim_marker=claim_marker,
+                    claimed_path=claimed_path,
+                    reason=reason,
+                )
+            backoff = self._limits.backoff_for_attempt(record.attempt)
             pending = JobRecord(
                 job_id=record.job_id,
                 payload=dict(record.payload),
@@ -282,10 +290,20 @@ class FileWorkQueue(AbstractWorkQueue):
                 last_error=error or record.last_error,
                 lineage=record.lineage,
                 lease_token=None,
+                restart_reason=reason,
+                restart_backoff_seconds=backoff,
             )
             self._write(self._pending / f"{jid}.json", pending)
             claimed_path.unlink(missing_ok=True)
             claim_marker.unlink(missing_ok=True)
+            self._emit(
+                JobRestartEvent(
+                    job_id=pending.job_id,
+                    attempt=pending.attempt,
+                    reason=reason,
+                    backoff_seconds=backoff,
+                )
+            )
             return pending
 
     def _require_live_claim_unlocked(
@@ -377,6 +395,15 @@ class FileWorkQueue(AbstractWorkQueue):
             claimed_path.unlink(missing_ok=True)
             claim_marker.unlink(missing_ok=True)
             (self._pending / f"{jid}.json").unlink(missing_ok=True)
+            self._emit(
+                JobCompletedEvent(
+                    job_id=finished.job_id,
+                    worker_id=finished.worker_id,
+                    attempt=finished.attempt,
+                    succeeded=succeeded,
+                    error=error,
+                )
+            )
             return finished
 
     def _claim_worker_id(self, claim_marker: Path) -> Optional[str]:
@@ -442,6 +469,37 @@ class FileWorkQueue(AbstractWorkQueue):
             return True
         return (time.time() - float(claimed_at)) > self._claim_lease_seconds
 
+    def _dead_letter_unlocked(
+        self,
+        record: JobRecord,
+        *,
+        claim_marker: Path,
+        claimed_path: Path,
+        reason: str,
+    ) -> JobRecord:
+        dead = JobRecord(
+            job_id=record.job_id,
+            payload=dict(record.payload),
+            status=JobStatus.FAILED,
+            attempt=record.attempt,
+            worker_id=record.worker_id,
+            last_error=reason,
+            lineage=record.lineage,
+        )
+        done_path = self._done / f"{record.job_id}.json"
+        self._write(done_path, dead)
+        claimed_path.unlink(missing_ok=True)
+        claim_marker.unlink(missing_ok=True)
+        (self._pending / f"{record.job_id}.json").unlink(missing_ok=True)
+        self._emit(
+            JobDeadLetterEvent(
+                job_id=dead.job_id,
+                attempt=dead.attempt,
+                reason=reason,
+            )
+        )
+        return dead
+
     def _reclaim_stale(self, job_id: str) -> None:
         """Drop a stale claim so the pending job can be taken again."""
         jid = _safe_job_id(job_id)
@@ -458,31 +516,18 @@ class FileWorkQueue(AbstractWorkQueue):
                 claim_marker.unlink(missing_ok=True)
                 return
             previous_worker = record.worker_id
+            reason = record.last_error or "lease expired"
             if self._max_attempts > 0 and record.attempt >= self._max_attempts:
-                reason = (
-                    record.last_error or f"max_attempts ({self._max_attempts}) exceeded"
-                )
-                dead = JobRecord(
-                    job_id=record.job_id,
-                    payload=dict(record.payload),
-                    status=JobStatus.FAILED,
-                    attempt=record.attempt,
-                    worker_id=record.worker_id,
-                    last_error=reason,
-                    lineage=record.lineage,
-                )
-                self._write(done_path, dead)
-                claimed_path.unlink(missing_ok=True)
-                claim_marker.unlink(missing_ok=True)
-                (self._pending / f"{jid}.json").unlink(missing_ok=True)
-                self._emit(
-                    JobDeadLetterEvent(
-                        job_id=dead.job_id,
-                        attempt=dead.attempt,
-                        reason=reason,
-                    )
+                self._dead_letter_unlocked(
+                    record,
+                    claim_marker=claim_marker,
+                    claimed_path=claimed_path,
+                    reason=reason
+                    if record.last_error
+                    else f"max_attempts ({self._max_attempts}) exceeded",
                 )
                 return
+            backoff = self._limits.backoff_for_attempt(record.attempt)
             pending_path = self._pending / f"{jid}.json"
             pending = JobRecord(
                 job_id=record.job_id,
@@ -492,6 +537,8 @@ class FileWorkQueue(AbstractWorkQueue):
                 worker_id=None,
                 last_error=record.last_error,
                 lineage=record.lineage,
+                restart_reason=reason,
+                restart_backoff_seconds=backoff,
             )
             self._write(pending_path, pending)
             claimed_path.unlink(missing_ok=True)
@@ -501,6 +548,14 @@ class FileWorkQueue(AbstractWorkQueue):
                     job_id=pending.job_id,
                     previous_worker_id=previous_worker,
                     attempt=pending.attempt,
+                )
+            )
+            self._emit(
+                JobRestartEvent(
+                    job_id=pending.job_id,
+                    attempt=pending.attempt,
+                    reason=reason,
+                    backoff_seconds=backoff,
                 )
             )
             return
@@ -515,8 +570,9 @@ class FileWorkQueue(AbstractWorkQueue):
         try:
             fd = os.open(tmp, flags | nofollow, _FILE_MODE)
         except FileExistsError as exc:
-            raise ConfigurationError(
-                f"job_id '{record.job_id}' already exists in the queue."
+            raise DuplicateJobError(
+                f"job_id '{record.job_id}' already exists in the queue.",
+                job_id=record.job_id,
             ) from exc
         try:
             with os.fdopen(fd, "wb") as handle:
@@ -526,8 +582,9 @@ class FileWorkQueue(AbstractWorkQueue):
             try:
                 os.link(tmp, path)
             except FileExistsError as exc:
-                raise ConfigurationError(
-                    f"job_id '{record.job_id}' already exists in the queue."
+                raise DuplicateJobError(
+                    f"job_id '{record.job_id}' already exists in the queue.",
+                    job_id=record.job_id,
                 ) from exc
             self._fsync_dir(path.parent)
         finally:
@@ -577,6 +634,8 @@ class FileWorkQueue(AbstractWorkQueue):
             "last_error": record.last_error,
             "lineage": list(record.lineage),
             "lease_token": record.lease_token,
+            "restart_reason": record.restart_reason,
+            "restart_backoff_seconds": record.restart_backoff_seconds,
         }
 
     def _read_or_quarantine(self, path: Path) -> Optional[JobRecord]:
@@ -598,6 +657,13 @@ class FileWorkQueue(AbstractWorkQueue):
             note.write_text(reason, encoding="utf-8")
         except OSError:
             pass
+        self._emit(
+            JobQuarantinedEvent(
+                job_id=path.stem,
+                path=str(target),
+                reason=reason,
+            )
+        )
 
     def _read(self, path: Path) -> JobRecord:
         try:
@@ -628,6 +694,14 @@ class FileWorkQueue(AbstractWorkQueue):
             raise ConfigurationError(
                 f"corrupt job file {path}: bad attempt: {exception_text(exc)}"
             ) from exc
+        backoff_raw = data.get("restart_backoff_seconds")
+        try:
+            restart_backoff = float(backoff_raw) if backoff_raw is not None else None
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError(
+                f"corrupt job file {path}: bad restart_backoff_seconds: "
+                f"{exception_text(exc)}"
+            ) from exc
         return JobRecord(
             job_id=exact_str(data.get("job_id") or path.stem),
             payload=payload,
@@ -645,4 +719,10 @@ class FileWorkQueue(AbstractWorkQueue):
             ),
             lineage=lineage,
             lease_token=lease_token,
+            restart_reason=(
+                exact_str(data.get("restart_reason"))
+                if data.get("restart_reason") is not None
+                else None
+            ),
+            restart_backoff_seconds=restart_backoff,
         )

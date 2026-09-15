@@ -62,9 +62,9 @@ __all__ = [
     "EgressPolicyDeniedError",
     "NetworkEgressDeniedError",
     "BudgetExceededError",
-    "RestartBudgetExceededError",
-    "RestartBudgetExceeded",
     "LeaseLostError",
+    "DuplicateJobError",
+    "WorkQueueBusyError",
     "CapabilityDeniedError",
     "GrantKind",
     "CapabilityAttenuationError",
@@ -599,24 +599,6 @@ class BudgetExceededError(FairlibError):
         self.estimate = estimate
 
 
-class RestartBudgetExceededError(FairlibError):
-    """Raised when a supervised run exhausts its restart cap (a crash loop).
-
-    Attributes:
-        max_restarts: The configured restart ceiling.
-        attempts: Crash restarts already recorded when the cap was hit.
-    """
-
-    def __init__(self, message: str, *, max_restarts: int, attempts: int) -> None:
-        super().__init__(message)
-        self.max_restarts = max_restarts
-        self.attempts = attempts
-
-
-# Deprecated alias kept for one release while callers migrate.
-RestartBudgetExceeded = RestartBudgetExceededError
-
-
 class LeaseLostError(FairlibError):
     """Raised when a worker no longer holds the live claim generation.
 
@@ -630,6 +612,18 @@ class LeaseLostError(FairlibError):
     def __init__(self, message: str, *, job_id: str) -> None:
         super().__init__(message)
         self.job_id = job_id
+
+
+class DuplicateJobError(FairlibError):
+    """Raised when enqueue reuses a job_id that already exists in the queue."""
+
+    def __init__(self, message: str, *, job_id: str) -> None:
+        super().__init__(message)
+        self.job_id = job_id
+
+
+class WorkQueueBusyError(FairlibError):
+    """Raised when the work-queue flock cannot be acquired within the wait bound."""
 
 
 class CapabilityDeniedError(FairlibError):
