@@ -193,6 +193,22 @@ class _ReadsRefused(Mapping):
         return 1
 
 
+class _ReadsRefusedDict(dict):
+    """A dict whose reads raise, so JSON encoding it reaches its items."""
+
+    def items(self) -> Any:
+        raise LookupError("dict read refused")
+
+    def keys(self) -> Any:
+        raise LookupError("dict read refused")
+
+    def __iter__(self) -> Iterator[str]:
+        raise LookupError("dict read refused")
+
+    def __getitem__(self, key: str) -> Any:
+        raise LookupError("dict read refused")
+
+
 class _ComparisonRefusedStr(str):
     """A str whose equality check raises."""
 
@@ -252,7 +268,9 @@ _UNPERSISTABLE: dict[str, Callable[[], AbstractCheckpoint]] = {
         _payload(metadata={"e": _ComparisonRefusedStr("v")})
     ),
     "history-length-too-long": _foreign(_payload(history_length=10**5000)),
-    "metadata-reads-refused": _foreign(_payload(metadata=_ReadsRefused())),
+    "metadata-reads-refused": _foreign(
+        _payload(metadata=_ReadsRefusedDict({"k": "v"}))
+    ),
 }
 
 
@@ -315,4 +333,34 @@ def test_save_propagates_a_fairlib_error_from_to_dict(tmp_path: Path) -> None:
     failing = _ForeignCheckpoint(error=_PluginConfigurationError("plugin says no"))
     with pytest.raises(_PluginConfigurationError, match="plugin says no"):
         store.save("s1", [], checkpoints=[failing])
+    assert not store.exists("s1")
+
+
+class _EndlessFields(Mapping):
+    """A mapping that offers field names without end, counting how many were read."""
+
+    def __init__(self, limit: int = 1000) -> None:
+        self.reads = 0
+        self._limit = limit
+
+    def __getitem__(self, key: str) -> Any:
+        return 1
+
+    def __iter__(self) -> Iterator[str]:
+        while True:
+            self.reads += 1
+            if self.reads > self._limit:
+                raise LookupError("read past the limit of this test mapping")
+            yield f"field_{self.reads}"
+
+    def __len__(self) -> int:
+        return self._limit
+
+
+def test_save_reads_a_bounded_number_of_payload_fields(tmp_path: Path) -> None:
+    store = JsonSessionStore(tmp_path)
+    payload = _EndlessFields()
+    with pytest.raises(ConfigurationError):
+        store.save("s1", [], checkpoints=[_ForeignCheckpoint(payload)])
+    assert payload.reads <= 6
     assert not store.exists("s1")

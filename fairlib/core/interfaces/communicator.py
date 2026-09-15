@@ -14,12 +14,12 @@ class AbstractCommunicator(abc.ABC):
     """
 
     @abc.abstractmethod
-    def send_message(self, recipient_agent_id: str, message: Message):
+    def send_message(self, recipient_agent_id: str, message: Message) -> None:
         """Sends a message to a specific agent."""
         ...
 
     @abc.abstractmethod
-    async def asend_message(self, recipient_agent_id: str, message: Message):
+    async def asend_message(self, recipient_agent_id: str, message: Message) -> None:
         """Asynchronously sends a message to a specific agent."""
         ...
 

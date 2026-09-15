@@ -138,6 +138,7 @@ def _recording_tool_with_schema(schema: object) -> AbstractTool:
 
 _SCHEMA_CASES = {
     "not-a-class": lambda: _recording_tool_with_schema(object()),
+    "class-not-a-model": lambda: _recording_tool_with_schema(str),
     "typing-any": lambda: _recording_tool_with_schema(Any),
     "missing": _SchemalessTool,
     "hostile-instance-check": lambda: _recording_tool_with_schema(_HostileSchema),

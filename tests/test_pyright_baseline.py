@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from scripts import pyright_baseline
 from scripts.pyright_baseline import ROOT, main, normalize_report
 
 
@@ -245,6 +246,10 @@ def test_check_verifytypes_refuses_a_missing_marker_or_a_package_outside_the_ven
     assert main(["check-verifytypes", str(unmarked), str(venv)]) == 1
     outside = _write_report(tmp_path, _verifytypes(venv, inside=False))
     assert main(["check-verifytypes", str(outside), str(venv)]) == 1
+    split = _verifytypes(venv)
+    split["typeCompleteness"]["moduleRootDirectory"] = "/elsewhere/fair_llm/fairlib"
+    split_report = _write_report(tmp_path, split)
+    assert main(["check-verifytypes", str(split_report), str(venv)]) == 1
 
 
 def test_check_verifytypes_refuses_empty_or_invalid_json(tmp_path: Path) -> None:
@@ -253,3 +258,80 @@ def test_check_verifytypes_refuses_empty_or_invalid_json(tmp_path: Path) -> None
     for content in ("", "{not json"):
         report.write_text(content, encoding="utf-8")
         assert main(["check-verifytypes", str(report), str(venv)]) == 1
+
+
+class _Completed:
+    def __init__(self, returncode: int, stdout: str = "", stderr: str = "") -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+def test_the_gate_runs_pyright_with_its_interpreter_and_reads_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, Any]] = []
+    report = _report(_diagnostic("fairlib/modules/a.py", "Argument is wrong"))
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> _Completed:
+        calls.append({"cmd": cmd, **kwargs})
+        return _Completed(1, stdout=json.dumps(report))
+
+    monkeypatch.setattr(pyright_baseline.subprocess, "run", fake_run)
+    baseline = tmp_path / "baseline.txt"
+    baseline.write_text(_baseline_text(f"1\t{_A}"), encoding="utf-8")
+    assert main(["--baseline", str(baseline)]) == 0
+    (call,) = calls
+    assert call["cmd"][1:4] == ["-m", "pyright", "--outputjson"]
+    assert "--pythonpath" in call["cmd"]
+    assert call["cwd"] == ROOT
+    assert call["env"]["PYRIGHT_PYTHON_IGNORE_WARNINGS"] == "1"
+
+
+def test_a_crashed_pyright_run_exits_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        pyright_baseline.subprocess,
+        "run",
+        lambda cmd, **kwargs: _Completed(2, stderr="internal error"),
+    )
+    baseline = tmp_path / "baseline.txt"
+    baseline.write_text(_baseline_text(f"1\t{_A}"), encoding="utf-8")
+    assert main(["--baseline", str(baseline)]) == 2
+
+
+def test_a_pyright_that_cannot_start_exits_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(cmd: list[str], **kwargs: Any) -> _Completed:
+        raise FileNotFoundError("pyright is not installed")
+
+    monkeypatch.setattr(pyright_baseline.subprocess, "run", refuse)
+    baseline = tmp_path / "baseline.txt"
+    baseline.write_text(_baseline_text(f"1\t{_A}"), encoding="utf-8")
+    assert main(["--baseline", str(baseline)]) == 2
+
+
+def test_a_missing_report_file_exits_2(tmp_path: Path) -> None:
+    baseline = tmp_path / "baseline.txt"
+    baseline.write_text(_baseline_text(f"1\t{_A}"), encoding="utf-8")
+    missing = tmp_path / "no-report.json"
+    assert main(["--report", str(missing), "--baseline", str(baseline)]) == 2
+
+
+def test_a_baseline_that_cannot_be_written_exits_2(tmp_path: Path) -> None:
+    report = _write_report(
+        tmp_path, _report(_diagnostic("fairlib/modules/a.py", "Argument is wrong"))
+    )
+    unwritable = tmp_path / "no-such-directory" / "baseline.txt"
+    argv = [
+        "--report",
+        str(report),
+        "--baseline",
+        str(unwritable),
+        "--update",
+        "--accept-new",
+    ]
+    assert main(argv) == 2
+    assert not unwritable.exists()

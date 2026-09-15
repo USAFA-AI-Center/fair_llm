@@ -6,6 +6,7 @@ can be rehydrated after a restart; checkpoints only record history positions.
 
 from __future__ import annotations
 
+import itertools
 import json
 import threading
 from dataclasses import dataclass, field
@@ -124,7 +125,12 @@ def _storable_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
         payload = checkpoint.to_dict()
         if not exact_isinstance(payload, Mapping):
             raise ConfigurationError("A checkpoint's to_dict must return a mapping.")
-        copied = {key: payload[key] for key in list(payload.keys())}
+        keys = list(itertools.islice(iter(payload), len(_CHECKPOINT_FIELDS) + 1))
+        if len(keys) > len(_CHECKPOINT_FIELDS):
+            raise ConfigurationError(
+                "A checkpoint payload carries more fields than an AgentCheckpoint has."
+            )
+        copied = {key: payload[key] for key in keys}
         if not all(type(key) is str for key in copied):
             raise ConfigurationError("A checkpoint payload's field names must be str.")
         fields = set(copied)
@@ -203,9 +209,10 @@ class JsonSessionStore(AbstractSessionStore):
     ) -> AbstractSessionRecord:
         """Write the session and return its record.
 
-        Checkpoints are stored as AgentCheckpoint instances; a checkpoint the
-        store cannot write and read back unchanged raises ConfigurationError
-        before anything is written.
+        Checkpoints are stored as AgentCheckpoint instances. A checkpoint that
+        is not exactly an AgentCheckpoint is checked first: one the store cannot
+        write and read back unchanged raises ConfigurationError before anything
+        is written.
         """
         stored_checkpoints = tuple(_storable_checkpoint(c) for c in checkpoints)
         existing_created_at = _utc_now()

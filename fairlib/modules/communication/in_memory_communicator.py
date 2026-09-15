@@ -18,11 +18,11 @@ class InMemoryCommunicator(AbstractCommunicator):
     appends to the recipient's queue and receiving pops the oldest entry.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._message_queues: Dict[str, List[Message]] = defaultdict(list)
         self._registered_agents: List[str] = []
 
-    def register_agent(self, agent_id: str):
+    def register_agent(self, agent_id: str) -> None:
         """Register an agent so broadcasts reach it."""
         if agent_id not in self._registered_agents:
             self._registered_agents.append(agent_id)

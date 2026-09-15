@@ -59,6 +59,11 @@ def _fairlib_imports() -> list[tuple[str, str, str]]:
                 found.extend(
                     (location, node.module, alias.name) for alias in node.names
                 )
+    if not found:
+        pytest.fail(
+            "No fairlib import found in any python block of README.md or docs/, "
+            "so the audit would check nothing."
+        )
     return found
 
 

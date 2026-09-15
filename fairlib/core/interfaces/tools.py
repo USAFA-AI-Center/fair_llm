@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from fairlib.core.errors import (
     AmbiguousToolError,
     ConfigurationError,
+    FairlibError,
     ToolInputValidationError,
     ToolInvocationError,
     ToolNotFoundError,
@@ -250,11 +251,14 @@ class AbstractTool(ABC):
         tool_name = name if type(name) is str else type_name(self, "tool")
         try:
             schema = getattr(self, "input_schema", None)
+            # The builtin isinstance on the input is the executor's own test.
             accepted = (
                 exact_isinstance(schema, type)
                 and issubclass(schema, BaseModel)
                 and isinstance(tool_input, schema)
             )
+        except FairlibError:
+            raise
         except Exception as exc:
             raise ToolInputValidationError(
                 f"Tool '{tool_name}' could not check tool_input against its "
