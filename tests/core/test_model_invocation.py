@@ -12,6 +12,7 @@ from fairlib.core.interfaces.llm import ModelCapabilities, ModelDescription
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,
+    HoldOwner,
     ModelInvocation,
     StreamBudgetHold,
     request_digest,
@@ -559,12 +560,50 @@ class TestStreamBudgetHold:
         assert hold.claim(budget, DIGEST_UNAVAILABLE) is None
         assert hold.claimed is False
 
-    def test_a_claim_after_take_owns_the_request_with_nothing_to_adopt(self):
+    def test_a_claim_after_take_finds_a_retired_hold(self):
         budget = object()
         hold = _held(budget)
         assert hold.take() == 2.0
+        assert hold.owner is HoldOwner.RETIRED
+        # The stream took its reservation back, so the call opened after it
+        # reserves and is gated for itself rather than adopting nothing.
+        assert hold.claim(budget, request_digest(_messages())) is None
+        assert hold.claimed is False
+        assert hold.owner is HoldOwner.RETIRED
+
+    def test_a_zero_priced_reservation_is_still_the_streams_to_hand_over(self):
+        budget = object()
+        hold = StreamBudgetHold(budget, 0.0, request_digest(_messages()))
+        assert hold.owner is HoldOwner.STREAM
+        # Zero is an amount, not a refusal: the stream gated this request at
+        # its own reserve and the claimant adopts that decision.
         assert hold.claim(budget, request_digest(_messages())) == 0.0
         assert hold.claimed is True
+        assert hold.owner is HoldOwner.INVOCATION
+
+    def test_a_take_after_a_claim_leaves_the_claimant_owning_the_call(self):
+        budget = object()
+        hold = _held(budget)
+        assert hold.claim(budget, request_digest(_messages())) == 2.0
+        assert hold.take() == 0.0
+        assert hold.owner is HoldOwner.INVOCATION
+        assert hold.claimed is True
+
+    def test_a_second_take_yields_nothing(self):
+        hold = _held(object())
+        assert hold.take() == 2.0
+        assert hold.take() == 0.0
+        assert hold.owner is HoldOwner.RETIRED
+
+    def test_a_retired_hold_never_claims_for_another_budget_or_request(self):
+        budget = object()
+        hold = _held(budget)
+        hold.take()
+        other = request_digest([Message(role="user", content="something else")])
+        assert hold.claim(object(), request_digest(_messages())) is None
+        assert hold.claim(budget, other) is None
+        assert hold.claim(budget, DIGEST_UNAVAILABLE) is None
+        assert hold.claimed is False
 
     def test_an_invocation_for_the_held_request_adopts_the_reservation(self):
         budget = _RecordingBudget(reserve=1.0)
@@ -603,6 +642,60 @@ class TestStreamBudgetHold:
         assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
         assert hold.claimed is False
         assert hold.take() == 2.0
+
+    def test_an_invocation_adopts_a_zero_priced_stream_reservation(self):
+        budget = _RecordingBudget(reserve=1.0)
+        hold = StreamBudgetHold(budget, 0.0, request_digest(_messages()))
+        with stream_budget_scope(hold):
+            with ModelInvocation(
+                None, identity=None, messages=_messages(), budget=budget, llm=object()
+            ):
+                pass
+        # The stream already gated this request; the claimant neither
+        # reserves nor is gated a second time.
+        assert budget.calls == []
+        assert hold.claimed is True
+
+    def test_an_invocation_after_the_stream_took_its_hold_reserves_and_is_gated(self):
+        budget = _RecordingBudget(reserve=1.0)
+        hold = _held(budget)
+        with stream_budget_scope(hold):
+            # The simulated-stream replay path: the stream drops its hold and
+            # then makes the call.
+            hold.take()
+            with ModelInvocation(
+                None, identity=None, messages=_messages(), budget=budget, llm=object()
+            ):
+                pass
+        assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
+        assert hold.claimed is False
+
+    def test_a_zero_priced_hold_the_stream_took_back_still_gates_the_call(self):
+        budget = _RecordingBudget(reserve=1.0)
+        hold = StreamBudgetHold(budget, 0.0, request_digest(_messages()))
+        with stream_budget_scope(hold):
+            hold.take()
+            with ModelInvocation(
+                None, identity=None, messages=_messages(), budget=budget, llm=object()
+            ):
+                pass
+        # Nothing about a zero amount says the room is still held.
+        assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
+        assert hold.claimed is False
+
+    def test_a_second_invocation_for_the_held_request_reserves_for_itself(self):
+        budget = _RecordingBudget(reserve=1.0)
+        hold = _held(budget)
+        with stream_budget_scope(hold):
+            with ModelInvocation(
+                None, identity=None, messages=_messages(), budget=budget, llm=object()
+            ):
+                pass
+            with ModelInvocation(
+                None, identity=None, messages=_messages(), budget=budget, llm=object()
+            ):
+                pass
+        assert budget.calls == [("consume", 2.0), ("reserve", 1.0), ("consume", 1.0)]
 
     def test_the_scope_ends_with_its_with_block(self):
         budget = _RecordingBudget(reserve=1.0)

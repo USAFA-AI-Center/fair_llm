@@ -208,7 +208,9 @@ async def _consume_model_stream_body(
         iterator = llm.astream(messages, **options)
         first_chunk: Optional[Message] = await iterator.__anext__()
     except NotImplementedError:
-        # ainvoke reserves via ModelInvocation; drop the stream-level hold.
+        # The replay is a call of its own: taking the reservation back
+        # retires the hold, so ainvoke's ModelInvocation reserves and is
+        # gated for the replay instead of adopting a hold with nothing in it.
         if budget is not None:
             _stream_budget_release(budget, hold.take())
         # Simulated mode: the start precedes the replay call so a replay

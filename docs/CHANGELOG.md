@@ -159,7 +159,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   free up. A `ModelInvocation` for any other request, or on another
   budget, reserves and settles for itself and leaves the streamed call to
   the stream; a stream that makes several one-shot calls is charged once
-  per call.
+  per call. The hold has one owner at a time, so a hold the stream takes
+  its reservation back from - the replay path for an adapter with no
+  native stream - is retired, and the replay reserves and is gated for
+  itself; what the reservation priced at, zero included, says nothing
+  about who owns it.
 
 ## [0.6.3] - 2026-09-10
 

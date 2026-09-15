@@ -7,6 +7,7 @@ from typing import Any, AsyncIterator, Iterator, List
 
 import pytest
 
+from fairlib.core.errors import BudgetExceededError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelStreamEndEvent, StreamSource
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
@@ -399,4 +400,79 @@ def test_an_invocation_for_a_side_request_leaves_the_streamed_call_charged():
     assert _consume(llm) == StreamResult("hello world", _USAGE)
     # 0.14 for the streamed call plus 0.01 for the side request.
     assert budget.session_spent_usd == pytest.approx(0.15)
+    assert budget.reserved_usd == pytest.approx(0.0)
+
+
+class _SpendingOneShotStreamModel(_OneShotStreamModel):
+    """A stream on its own one-shot call, with an unrelated call landing in the window.
+
+    The spend lands after the stream reserved and before the one-shot call
+    inside it accounts for itself, which is the window a concurrent caller
+    on a shared budget occupies.
+    """
+
+    def __init__(self, text: str, spend: float) -> None:
+        super().__init__(text)
+        self.spend = spend
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        budget = self.cost_budget
+        if budget is not None:
+            budget.settle_usd(self.spend)
+        return await asyncio.to_thread(self.invoke, messages)
+
+
+class _NoStreamSpendingModel(_SpendingOneShotStreamModel):
+    """Has no streaming path, so consume_model_stream replays it through ainvoke."""
+
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
+        raise NotImplementedError
+        yield  # pragma: no cover - the raise is the streaming contract
+
+
+def _zero_priced_budget(ceiling: float):
+    """Prices a short prompt at zero while the ceiling is real."""
+    from fairlib.core.budget import CostBudget, CostRates
+
+    return CostBudget(
+        session_usd_ceiling=ceiling,
+        rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.0),
+        estimated_completion_tokens=0,
+    )
+
+
+def test_a_zero_priced_stream_reservation_is_adopted_like_any_other():
+    budget = _zero_priced_budget(ceiling=2.0)
+    llm = _SpendingOneShotStreamModel("hello", spend=5.0)
+    llm.bind_cost_budget(budget)
+    messages = [Message(role="user", content="hi")]
+    assert budget.estimate_call_usd(llm, messages) == pytest.approx(0.0)
+    # The stream gated this request at its own reserve. What the estimate
+    # priced at does not decide who owns the reservation, so the call
+    # inside the stream adopts it and runs, exactly as it would have with a
+    # non-zero estimate.
+    result = asyncio.run(
+        consume_model_stream(llm, messages, events=None, source=StreamSource.PLANNER)
+    )
+    assert result.text == "hello"
+    assert budget.reserved_usd == pytest.approx(0.0)
+
+
+def test_a_replayed_stream_is_gated_even_when_the_stream_priced_at_zero():
+    budget = _zero_priced_budget(ceiling=2.0)
+    llm = _NoStreamSpendingModel("hello", spend=5.0)
+    llm.bind_cost_budget(budget)
+    messages = [Message(role="user", content="hi")]
+    assert budget.estimate_call_usd(llm, messages) == pytest.approx(0.0)
+    # The stream took its reservation back before replaying through ainvoke,
+    # so the replay reserves for itself and meets the ceiling the spend in
+    # the window crossed.
+    with pytest.raises(BudgetExceededError):
+        asyncio.run(
+            consume_model_stream(
+                llm, messages, events=None, source=StreamSource.PLANNER
+            )
+        )
     assert budget.reserved_usd == pytest.approx(0.0)
