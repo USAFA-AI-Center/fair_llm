@@ -130,7 +130,19 @@ class CheckpointWorkRunner(AbstractOrchestrationRunner):
             return None
 
         if job.attempt > 1:
-            restart = self.plan_restart(job, reason="reclaimed after crash/lease loss")
+            try:
+                restart = self.plan_restart(
+                    job, reason="reclaimed after crash/lease loss"
+                )
+            except RestartBudgetExceededError as exc:
+                # Settle the live claim — do not leave the job hung in claimed/.
+                return self._queue.complete(
+                    job.job_id,
+                    succeeded=False,
+                    error=exception_text(exc),
+                    worker_id=self._worker_id,
+                    lease_token=token,
+                )
             if restart.backoff_seconds > 0:
                 await asyncio.sleep(restart.backoff_seconds)
 
@@ -156,13 +168,19 @@ class CheckpointWorkRunner(AbstractOrchestrationRunner):
             return finished
         goal_text = exact_str(goal)
 
+        work = asyncio.create_task(
+            agent.arun(goal_text), name=f"arun-{job.job_id}"
+        )
+        lease_lost = asyncio.Event()
         renew_task = asyncio.create_task(
-            self._renew_loop(job.job_id, token), name=f"renew-{job.job_id}"
+            self._renew_loop(job.job_id, token, work, lease_lost),
+            name=f"renew-{job.job_id}",
         )
         error: Optional[str] = None
         succeeded = False
+        settled_on_lease_loss = False
         try:
-            await agent.arun(goal_text)
+            await work
             agent.save_state(
                 checkpoint_path,
                 metadata={"job_id": job.job_id, "attempt": job.attempt},
@@ -170,6 +188,12 @@ class CheckpointWorkRunner(AbstractOrchestrationRunner):
             # Persist checkpoint path on the job via a successful complete payload
             # is not needed when the runner owns checkpoint_dir by job_id.
             succeeded = True
+        except asyncio.CancelledError:
+            # Renew loop cancels work on LeaseLostError; do not complete.
+            if lease_lost.is_set():
+                settled_on_lease_loss = True
+                return self._queue.get(job.job_id)
+            raise
         except LeaseLostError as exc:
             error = exception_text(exc)
             raise
@@ -197,6 +221,8 @@ class CheckpointWorkRunner(AbstractOrchestrationRunner):
             except LeaseLostError:
                 return self._queue.get(job.job_id)
         finally:
+            if not settled_on_lease_loss and not work.done():
+                work.cancel()
             renew_task.cancel()
             try:
                 await renew_task
@@ -214,10 +240,23 @@ class CheckpointWorkRunner(AbstractOrchestrationRunner):
         except LeaseLostError:
             return self._queue.get(job.job_id)
 
-    async def _renew_loop(self, job_id: str, token: str) -> None:
+    async def _renew_loop(
+        self,
+        job_id: str,
+        token: str,
+        work: asyncio.Task,
+        lease_lost: asyncio.Event,
+    ) -> None:
         while True:
             await asyncio.sleep(self._renew_interval)
-            self._queue.renew(job_id, worker_id=self._worker_id, lease_token=token)
+            try:
+                self._queue.renew(
+                    job_id, worker_id=self._worker_id, lease_token=token
+                )
+            except LeaseLostError:
+                lease_lost.set()
+                work.cancel()
+                return
 
     def _checkpoint_path(self, job_id: str) -> Path:
         return self._checkpoint_dir / f"{job_id}.checkpoint.json"

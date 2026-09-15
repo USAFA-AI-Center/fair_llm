@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import multiprocessing
 import time
 from pathlib import Path
@@ -13,6 +14,37 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import JobClaimedEvent, JobDeadLetterEvent, JobReclaimedEvent
 from fairlib.core.interfaces.orchestration import JobStatus, OrchestrationLimits
 from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
+
+
+class _FakeAgent:
+    """Minimal agent stub for CheckpointWorkRunner.run_one tests."""
+
+    def __init__(self, *, hold_seconds: float = 0.0) -> None:
+        self.hold_seconds = hold_seconds
+        self.ticks = 0
+        self.cancelled = False
+        self.loaded = False
+        self.saved = False
+
+    async def arun(self, goal: str) -> str:
+        del goal
+        try:
+            deadline = time.time() + self.hold_seconds
+            while time.time() < deadline:
+                self.ticks += 1
+                await asyncio.sleep(0.02)
+            return "ok"
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+
+    def load_state(self, path: Path) -> None:
+        del path
+        self.loaded = True
+
+    def save_state(self, path: Path, metadata=None) -> None:
+        del path, metadata
+        self.saved = True
 
 
 def test_file_queue_atomic_claim_across_instances(tmp_path: Path):
@@ -291,3 +323,91 @@ def test_runner_plan_restart_respects_cap(tmp_path: Path):
 
     with pytest.raises(RestartBudgetExceededError):
         runner.plan_restart(JobRecord(job_id="j", payload={}, attempt=2), reason="loop")
+
+
+@pytest.mark.asyncio
+async def test_run_one_completes_when_restart_budget_exceeded_after_claim(
+    tmp_path: Path,
+):
+    """PR-001: RestartBudgetExceededError after claim must not leave a live claim."""
+    queue = FileWorkQueue(
+        tmp_path / "q", claim_lease_seconds=30.0, max_attempts=0
+    )
+    queue.enqueue({"goal": "do work"}, job_id="cap")
+    first = queue.claim(worker_id="old")
+    assert first is not None
+    assert first.attempt == 1
+    queue.release(
+        "cap",
+        worker_id="old",
+        lease_token=first.lease_token or "",
+        error="crash",
+    )
+    runner = CheckpointWorkRunner(
+        queue,
+        worker_id="w",
+        checkpoint_dir=tmp_path / "ck",
+        limits=OrchestrationLimits(
+            max_restarts=1, base_backoff_seconds=0.0, claim_lease_seconds=30.0
+        ),
+        renew_interval_seconds=60.0,
+    )
+    agent = _FakeAgent()
+    finished = await runner.run_one(agent)
+    assert finished is not None
+    assert finished.status is JobStatus.FAILED
+    assert "restart budget" in (finished.last_error or "").lower()
+    assert queue.claim(worker_id="late") is None
+    claimed_dir = tmp_path / "q" / "claimed"
+    assert not list(claimed_dir.glob("*.json"))
+    assert not list(claimed_dir.glob("*.claim"))
+
+
+@pytest.mark.asyncio
+async def test_run_one_cancels_arun_on_mid_work_lease_loss(tmp_path: Path):
+    """PR-002: renew LeaseLostError must cancel agent.arun (no mid-work continuation)."""
+    queue = FileWorkQueue(
+        tmp_path / "q", claim_lease_seconds=0.08, max_attempts=0
+    )
+    queue.enqueue({"goal": "long"}, job_id="lease")
+    runner = CheckpointWorkRunner(
+        queue,
+        worker_id="keeper",
+        checkpoint_dir=tmp_path / "ck",
+        limits=OrchestrationLimits(
+            max_restarts=0, base_backoff_seconds=0.0, claim_lease_seconds=0.08
+        ),
+        renew_interval_seconds=0.04,
+    )
+    agent = _FakeAgent(hold_seconds=2.0)
+    run_task = asyncio.create_task(runner.run_one(agent))
+
+    # Wait until keeper holds the claim, then steal after lease expiry.
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        got = queue.get("lease")
+        if got is not None and got.status is JobStatus.CLAIMED:
+            break
+        await asyncio.sleep(0.01)
+    else:
+        run_task.cancel()
+        pytest.fail("keeper never claimed")
+
+    await asyncio.sleep(0.12)
+    thief = FileWorkQueue(
+        tmp_path / "q", claim_lease_seconds=0.08, max_attempts=0
+    )
+    stolen = thief.claim(worker_id="thief")
+    assert stolen is not None
+    assert stolen.worker_id == "thief"
+
+    ticks_at_steal = agent.ticks
+    result = await asyncio.wait_for(run_task, timeout=3.0)
+    assert agent.cancelled is True
+    # No further productive ticks after cancel (allow one in-flight sleep wake).
+    assert agent.ticks <= ticks_at_steal + 2
+    # Keeper must not have completed successfully under the stolen lease.
+    assert result is None or result.status is not JobStatus.SUCCEEDED
+    final = queue.get("lease")
+    assert final is not None
+    assert final.worker_id == "thief"
