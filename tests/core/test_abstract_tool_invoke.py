@@ -1,11 +1,13 @@
 """AbstractTool.invoke matches executor wrap contract."""
 
 import asyncio
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import ToolInputValidationError, ToolInvocationError
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -80,3 +82,92 @@ def test_invoke_rejects_non_tool_output() -> None:
     tool = _BadReturnTool()
     with pytest.raises(ToolInvocationError, match="non-ToolOutput"):
         asyncio.run(tool.invoke(_OkInput(msg="x")))
+
+
+class _OtherInput(BaseModel):
+    msg: str
+
+
+class _OkInputChild(_OkInput):
+    pass
+
+
+class _RecordingTool(AbstractTool):
+    name = "recording"
+    description = "records whether acall ran"
+    input_schema = _OkInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def acall(self, tool_input: _OkInput) -> ToolOutput:
+        self.calls += 1
+        return TextResult(result=tool_input.msg)
+
+
+class _SchemalessTool(AbstractTool):
+    name = "schemaless"
+    description = "declares no input_schema"
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def acall(self, tool_input: BaseModel) -> ToolOutput:
+        self.calls += 1
+        return TextResult(result="ran")
+
+
+class _InstanceCheckRefused(type(BaseModel)):
+    def __instancecheck__(cls, instance: object) -> bool:
+        raise LookupError("instance check refused")
+
+
+class _HostileSchema(BaseModel, metaclass=_InstanceCheckRefused):
+    msg: str
+
+
+def _recording_tool_with_schema(schema: object) -> AbstractTool:
+    tool = _RecordingTool()
+    tool.input_schema = schema  # type: ignore[assignment]
+    return tool
+
+
+_SCHEMA_CASES = {
+    "not-a-class": lambda: _recording_tool_with_schema(object()),
+    "typing-any": lambda: _recording_tool_with_schema(Any),
+    "missing": _SchemalessTool,
+    "hostile-instance-check": lambda: _recording_tool_with_schema(_HostileSchema),
+}
+
+
+def test_invoke_refuses_an_input_that_is_not_its_input_schema() -> None:
+    tool = _RecordingTool()
+    with pytest.raises(ToolInputValidationError) as ei:
+        asyncio.run(tool.invoke(_OtherInput(msg="x")))
+    assert ei.value.tool_name == "recording"
+    assert tool.calls == 0
+
+
+@pytest.mark.parametrize(
+    "make_tool", list(_SCHEMA_CASES.values()), ids=list(_SCHEMA_CASES)
+)
+def test_invoke_refuses_a_tool_without_a_model_input_schema(
+    make_tool: Callable[[], AbstractTool],
+) -> None:
+    tool = make_tool()
+    with pytest.raises(ToolInputValidationError) as ei:
+        asyncio.run(tool.invoke(_OkInput(msg="x")))
+    assert ei.value.tool_name == tool.name
+    assert getattr(tool, "calls") == 0
+
+
+def test_invoke_accepts_a_subclass_of_its_input_schema() -> None:
+    tool = _RecordingTool()
+    result = asyncio.run(tool.invoke(_OkInputChild(msg="child")))
+    assert isinstance(result, TextResult)
+    assert result.result == "child"
+    assert tool.calls == 1

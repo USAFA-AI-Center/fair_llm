@@ -1,5 +1,14 @@
+from collections.abc import Callable, Iterator, Mapping
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Self
+
+import pytest
+
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.message import Message
 from fairlib.core.session import JsonSessionStore, SessionRegistry, SessionStatus
 from fairlib.modules.memory.base import WorkingMemory
@@ -124,3 +133,186 @@ def test_an_enum_in_checkpoint_metadata_saves_as_its_value(tmp_path):
         metadata={"reason": SummarizationReason.CAPABILITY_DENIED},
     ).save(tmp_path / "checkpoint.json")
     assert json.loads(path.read_text())["metadata"] == {"reason": "capability_denied"}
+
+
+_CREATED_AT = "2026-09-15T00:00:00+00:00"
+_VALID_PAYLOAD: dict[str, Any] = {
+    "version": 1,
+    "history_length": 3,
+    "checkpoint_id": "cp-1",
+    "created_at": _CREATED_AT,
+}
+
+
+def _payload(**changes: Any) -> dict[str, Any]:
+    payload = dict(_VALID_PAYLOAD)
+    payload.update(changes)
+    return payload
+
+
+def _without(key: str) -> dict[str, Any]:
+    payload = dict(_VALID_PAYLOAD)
+    del payload[key]
+    return payload
+
+
+class _ForeignCheckpoint(AbstractCheckpoint):
+    """A checkpoint that is not an AgentCheckpoint and hands back a fixed payload."""
+
+    def __init__(self, payload: Any = None, error: Exception | None = None) -> None:
+        self._payload = payload
+        self._error = error
+
+    def to_dict(self) -> dict[str, Any]:
+        if self._error is not None:
+            raise self._error
+        return self._payload
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        return cls(dict(data))
+
+    def save(self, path: str | Path) -> Path:
+        return Path(path)
+
+    @classmethod
+    def load(cls, path: str | Path) -> Self:
+        return cls({})
+
+
+class _ReadsRefused(Mapping):
+    """A mapping whose every read raises."""
+
+    def __getitem__(self, key: str) -> Any:
+        raise LookupError("mapping read refused")
+
+    def __iter__(self) -> Iterator[str]:
+        raise LookupError("mapping read refused")
+
+    def __len__(self) -> int:
+        return 1
+
+
+class _ComparisonRefusedStr(str):
+    """A str whose equality check raises."""
+
+    def __eq__(self, other: object) -> bool:
+        raise ValueError("comparison refused")
+
+    __hash__ = str.__hash__
+
+
+class _TruncatedAgentCheckpoint(AgentCheckpoint):
+    """An AgentCheckpoint subclass whose to_dict drops the required fields."""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"version": 1}
+
+
+class _PlainDict(dict):
+    pass
+
+
+class _PlainStr(str):
+    pass
+
+
+def _foreign(payload: Any) -> Callable[[], AbstractCheckpoint]:
+    return lambda: _ForeignCheckpoint(payload)
+
+
+_UNPERSISTABLE: dict[str, Callable[[], AbstractCheckpoint]] = {
+    "not-a-mapping": _foreign(["version", 1]),
+    "empty": _foreign({}),
+    "no-version": _foreign(_without("version")),
+    "version-2": _foreign(_payload(version=2)),
+    "version-bool": _foreign(_payload(version=True)),
+    "version-float": _foreign(_payload(version=1.0)),
+    "no-history-length": _foreign(_without("history_length")),
+    "history-length-str": _foreign(_payload(history_length="3")),
+    "history-length-bool": _foreign(_payload(history_length=True)),
+    "no-checkpoint-id": _foreign(_without("checkpoint_id")),
+    "no-created-at": _foreign(_without("created_at")),
+    "unknown-key": _foreign(_payload(label="x")),
+    "metadata-not-a-mapping": _foreign(_payload(metadata=5)),
+    "metadata-set": _foreign(_payload(metadata={"s": {1}})),
+    "metadata-object": _foreign(_payload(metadata={"o": object()})),
+    "metadata-tuple": _foreign(_payload(metadata={"t": (1, 2)})),
+    "metadata-int-key": _foreign(_payload(metadata={1: "a"})),
+    "payload-reads-refused": _foreign(_ReadsRefused()),
+    "agent-checkpoint-subclass": lambda: _TruncatedAgentCheckpoint(history_length=1),
+    "nested-set": _foreign(_payload(metadata={"a": [{1}]})),
+    "nested-tuple": _foreign(_payload(metadata={"a": {"b": (1,)}})),
+    "nested-int-key": _foreign(_payload(metadata={"a": {1: "x"}})),
+    "nested-bool-key": _foreign(_payload(metadata={"a": {True: 1}})),
+    "decimal": _foreign(_payload(metadata={"d": Decimal("1.5")})),
+    "nan": _foreign(_payload(metadata={"n": float("nan")})),
+    "infinity": _foreign(_payload(metadata={"n": float("inf")})),
+    "value-comparison-refused": _foreign(
+        _payload(metadata={"e": _ComparisonRefusedStr("v")})
+    ),
+    "history-length-too-long": _foreign(_payload(history_length=10**5000)),
+    "metadata-reads-refused": _foreign(_payload(metadata=_ReadsRefused())),
+}
+
+
+@pytest.mark.parametrize(
+    "make_checkpoint", list(_UNPERSISTABLE.values()), ids=list(_UNPERSISTABLE)
+)
+def test_save_refuses_a_checkpoint_it_cannot_persist(
+    tmp_path: Path, make_checkpoint: Callable[[], AbstractCheckpoint]
+) -> None:
+    store = JsonSessionStore(tmp_path)
+    with pytest.raises(ConfigurationError):
+        store.save("s1", [], checkpoints=[make_checkpoint()])
+    assert not store.exists("s1")
+
+
+def test_save_stores_a_foreign_checkpoint_in_the_checkpoint_shape(
+    tmp_path: Path,
+) -> None:
+    metadata = _PlainDict(
+        {
+            _PlainStr("label"): [1, {"nested": None, "flag": True, "ratio": 1.5}],
+            "big": 2**100,
+        }
+    )
+    expected = {
+        "label": [1, {"nested": None, "flag": True, "ratio": 1.5}],
+        "big": 2**100,
+    }
+    store = JsonSessionStore(tmp_path)
+    cases = (
+        ("bare", _payload(), {}),
+        ("with-metadata", _payload(metadata=metadata), expected),
+    )
+    for session_id, payload, expected_metadata in cases:
+        record = store.save(session_id, [], checkpoints=[_ForeignCheckpoint(payload)])
+        saved = record.checkpoints[0]
+        loaded = store.load(session_id).checkpoints[0]
+        for checkpoint in (saved, loaded):
+            assert type(checkpoint) is AgentCheckpoint
+            assert checkpoint.history_length == 3
+            assert checkpoint.checkpoint_id == "cp-1"
+            assert checkpoint.created_at == _CREATED_AT
+            assert checkpoint.metadata == expected_metadata
+        assert saved.metadata is not metadata
+
+
+def test_save_refuses_a_checkpoint_whose_to_dict_raises(tmp_path: Path) -> None:
+    store = JsonSessionStore(tmp_path)
+    failing = _ForeignCheckpoint(error=ValueError("payload refused"))
+    with pytest.raises(ConfigurationError, match="payload refused"):
+        store.save("s1", [], checkpoints=[failing])
+    assert not store.exists("s1")
+
+
+def test_save_propagates_a_fairlib_error_from_to_dict(tmp_path: Path) -> None:
+    class _PluginConfigurationError(ConfigurationError):
+        pass
+
+    store = JsonSessionStore(tmp_path)
+    failing = _ForeignCheckpoint(error=_PluginConfigurationError("plugin says no"))
+    with pytest.raises(_PluginConfigurationError, match="plugin says no"):
+        store.save("s1", [], checkpoints=[failing])
+    assert not store.exists("s1")

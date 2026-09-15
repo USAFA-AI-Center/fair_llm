@@ -15,17 +15,23 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, MutableMapping, Optional, Self
 
 from fairlib.core.base_agent import BaseAgent
-from fairlib.core.checkpoint import AgentCheckpoint
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.checkpoint import CHECKPOINT_VERSION, AgentCheckpoint
+from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.session import (
     AbstractSessionRecord,
     AbstractSessionRegistry,
     AbstractSessionStore,
 )
 from fairlib.core.json_utils import plain_data
+from fairlib.core.limits import exact_isinstance, exception_text
 from fairlib.core.message import Message
 
 SESSION_RECORD_VERSION = 2
+_CHECKPOINT_FIELDS = frozenset(
+    {"version", "history_length", "checkpoint_id", "created_at", "metadata"}
+)
+_REQUIRED_CHECKPOINT_FIELDS = _CHECKPOINT_FIELDS - {"metadata"}
 
 
 class SessionStatus(Enum):
@@ -100,6 +106,75 @@ class SessionRecord(AbstractSessionRecord):
         )
 
 
+def _storable_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
+    """Return checkpoint as an AgentCheckpoint the store writes and reads back unchanged.
+
+    An AgentCheckpoint passes through. Any other checkpoint, an AgentCheckpoint
+    subclass included, is rebuilt from its to_dict payload: the payload must
+    carry the AgentCheckpoint fields with their exact types and the current
+    version, and must come back equal from a strict JSON round trip, so no
+    field is defaulted or coerced and the stored copy shares nothing with the
+    caller's objects. A fairlib error raised while the payload is read
+    propagates; any other failure is a ConfigurationError, raised before the
+    store writes anything.
+    """
+    if type(checkpoint) is AgentCheckpoint:
+        return checkpoint
+    try:
+        payload = checkpoint.to_dict()
+        if not exact_isinstance(payload, Mapping):
+            raise ConfigurationError("A checkpoint's to_dict must return a mapping.")
+        copied = {key: payload[key] for key in list(payload.keys())}
+        if not all(type(key) is str for key in copied):
+            raise ConfigurationError("A checkpoint payload's field names must be str.")
+        fields = set(copied)
+        missing = sorted(_REQUIRED_CHECKPOINT_FIELDS - fields)
+        unknown = sorted(fields - _CHECKPOINT_FIELDS)
+        if missing or unknown:
+            raise ConfigurationError(
+                "A checkpoint payload must carry the AgentCheckpoint fields; "
+                f"missing {missing}, unknown {unknown}."
+            )
+        version = copied["version"]
+        if type(version) is not int or version != CHECKPOINT_VERSION:
+            raise ConfigurationError(
+                f"A checkpoint payload's version must be the int {CHECKPOINT_VERSION}."
+            )
+        if type(copied["history_length"]) is not int:
+            raise ConfigurationError(
+                "A checkpoint payload's history_length must be an int."
+            )
+        if type(copied["checkpoint_id"]) is not str:
+            raise ConfigurationError(
+                "A checkpoint payload's checkpoint_id must be a str."
+            )
+        if type(copied["created_at"]) is not str:
+            raise ConfigurationError("A checkpoint payload's created_at must be a str.")
+        if "metadata" in copied and not exact_isinstance(copied["metadata"], Mapping):
+            raise ConfigurationError(
+                "A checkpoint payload's metadata must be a mapping."
+            )
+        plain = json.loads(json.dumps(copied, allow_nan=False))
+        if plain != copied:
+            raise ConfigurationError(
+                "A checkpoint payload must be plain JSON data that reads back "
+                "unchanged."
+            )
+    except FairlibError:
+        raise
+    except Exception as exc:
+        raise ConfigurationError(
+            f"A checkpoint payload could not be stored: {exception_text(exc)}"
+        ) from exc
+    return AgentCheckpoint(
+        history_length=plain["history_length"],
+        checkpoint_id=plain["checkpoint_id"],
+        version=plain["version"],
+        created_at=plain["created_at"],
+        metadata=plain.get("metadata", {}),
+    )
+
+
 class JsonSessionStore(AbstractSessionStore):
     """Small file-backed session store using one JSON file per session."""
 
@@ -122,10 +197,17 @@ class JsonSessionStore(AbstractSessionStore):
         session_id: str,
         messages: Iterable[Message],
         *,
-        checkpoints: Iterable[AgentCheckpoint] = (),
+        checkpoints: Iterable[AbstractCheckpoint] = (),
         metadata: Optional[Mapping[str, Any]] = None,
         status: SessionStatus = SessionStatus.IDLE,
     ) -> AbstractSessionRecord:
+        """Write the session and return its record.
+
+        Checkpoints are stored as AgentCheckpoint instances; a checkpoint the
+        store cannot write and read back unchanged raises ConfigurationError
+        before anything is written.
+        """
+        stored_checkpoints = tuple(_storable_checkpoint(c) for c in checkpoints)
         existing_created_at = _utc_now()
         existing_status = status
         if self.exists(session_id):
@@ -140,7 +222,7 @@ class JsonSessionStore(AbstractSessionStore):
         record = SessionRecord(
             session_id=session_id,
             messages=tuple(messages),
-            checkpoints=tuple(checkpoints),
+            checkpoints=stored_checkpoints,
             metadata=dict(metadata or {}),
             status=existing_status,
             created_at=existing_created_at,

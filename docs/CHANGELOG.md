@@ -19,6 +19,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `AbstractTool.acall` takes `tool_input: Any`. A tool annotates its own input
+  schema (`acall(self, tool_input: WeatherInput)`), which type checkers accept
+  as an override.
+
+- `AbstractTool.invoke` raises `ToolInputValidationError` when `tool_input` is
+  not an instance of the tool's `input_schema`, or when the tool has no
+  `BaseModel` subclass as its `input_schema`; unlike `ToolExecutor`, it does
+  not re-validate a different model. Migration: pass an instance of
+  `tool.input_schema`.
+
+- `AbstractChatModel.astream` and `AbstractLanguageModel.astream` are declared
+  as plain methods returning an async iterator. `async def` generator
+  implementations conform; call sites iterate the result with `async for` and
+  do not await the call.
+
+- `JsonSessionStore.save` accepts any `AbstractCheckpoint`. A checkpoint that
+  is not an `AgentCheckpoint` (including a subclass) is stored as one when its
+  `to_dict()` carries the `AgentCheckpoint` fields with their types and the
+  current `version`, and the whole payload is plain JSON data; otherwise
+  `save` raises `ConfigurationError` before writing. A `to_dict()` that raises
+  a fairlib error propagates it; any other exception it raises becomes
+  `ConfigurationError`. Loaded checkpoints are `AgentCheckpoint` instances.
+
 - Breaking: `get_model_capabilities()` returns a `ModelCapabilities` record
   (`fairlib.core.interfaces.llm`, exported from `fairlib`) instead of a
   provider-shaped dict. The record is a frozen dataclass with a closed,

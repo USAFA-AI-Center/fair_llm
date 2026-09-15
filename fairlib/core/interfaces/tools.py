@@ -11,16 +11,29 @@ strings themselves and never hand-format error strings.
 
 from abc import ABC, abstractmethod
 from enum import Enum
-from typing import Dict, List, Optional, Sequence, Tuple, Type, TypeVar, Union, cast
+from typing import (
+    Any,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Type,
+    TypeVar,
+    Union,
+    cast,
+)
 
 from pydantic import BaseModel
 
 from fairlib.core.errors import (
     AmbiguousToolError,
     ConfigurationError,
+    ToolInputValidationError,
     ToolInvocationError,
     ToolNotFoundError,
 )
+from fairlib.core.limits import exact_isinstance, exception_text, type_name
 from fairlib.core.message import FINAL_ANSWER_TOOL
 
 
@@ -191,12 +204,15 @@ class AbstractTool(ABC):
     network_egress: Optional[Union[Sequence[Tuple[str, int]], object]] = None
 
     @abstractmethod
-    async def acall(self, tool_input: BaseModel) -> ToolOutput:
+    async def acall(self, tool_input: Any) -> ToolOutput:
         """Run the tool's logic over a validated input model.
 
         Args:
             tool_input: An instance of this tool's input_schema, already
-                validated by the executor.
+                validated by the executor. The base declares it as Any so a
+                tool annotates its own schema, for example
+                acall(self, tool_input: WeatherInput), and type checkers
+                accept that as the override.
 
         Returns:
             An instance of this tool's output_schema. The executor renders it
@@ -218,13 +234,39 @@ class AbstractTool(ABC):
 
     async def invoke(self, tool_input: BaseModel) -> ToolOutput:
         """Run acall with typed ToolInvocationError wrapping and the
-        ToolOutput isinstance guard, and nothing else.
+        ToolOutput isinstance guard, after checking the input's type.
 
         This is a test and authoring convenience, not the production dispatch
         path. Compared to ToolExecutor.aexecute it skips input normalization,
         security-manager input scans, network egress enforcement, and event
         emission. Use ToolExecutor or the agent loop for real tool calls.
+
+        The one check it makes first: input_schema must be a BaseModel
+        subclass and tool_input an instance of it, or ToolInputValidationError
+        is raised before acall runs. Unlike the executor, invoke does not
+        re-validate a different model into the schema.
         """
+        name = getattr(self, "name", None)
+        tool_name = name if type(name) is str else type_name(self, "tool")
+        try:
+            schema = getattr(self, "input_schema", None)
+            accepted = (
+                exact_isinstance(schema, type)
+                and issubclass(schema, BaseModel)
+                and isinstance(tool_input, schema)
+            )
+        except Exception as exc:
+            raise ToolInputValidationError(
+                f"Tool '{tool_name}' could not check tool_input against its "
+                f"input_schema: {exception_text(exc)}",
+                tool_name=tool_name,
+            ) from exc
+        if not accepted:
+            raise ToolInputValidationError(
+                f"Tool '{tool_name}' takes an instance of its BaseModel "
+                f"input_schema, got {type_name(tool_input)}",
+                tool_name=tool_name,
+            )
         try:
             result = await self.acall(tool_input)
         except ToolInvocationError:
