@@ -19,7 +19,7 @@ BASE_SHA ?= $(shell git merge-base HEAD origin/main 2>/dev/null)
 # Local/qa-deep: 1. CI Dependabot PRs: 0 (lock updates without requirements.txt).
 CHECK_REQUIREMENTS_DRIFT ?= 1
 
-.PHONY: qa-fast qa qa-security qa-deep qa-integrity package-smoke requirements \
+.PHONY: qa-fast qa qa-types qa-security qa-deep qa-integrity package-smoke requirements \
 	qa-gitleaks qa-actionlint qa-semgrep install-security-cli
 
 qa-fast:
@@ -27,7 +27,12 @@ qa-fast:
 	$(RUFF) check fairlib/ tests/ demos/ scripts/
 	$(RUFF) format --check fairlib/ tests/ demos/ scripts/
 
-qa: qa-fast
+# pyright (standard mode) on fairlib/ against scripts/pyright-baseline.txt.
+# Needs the [all,test] install: missing optional packages change inferred types.
+qa-types:
+	$(PYTHON) scripts/pyright_baseline.py
+
+qa: qa-fast qa-types
 	$(PYTHON) -m pip check
 	$(PYTEST) tests/ -q \
 		--cov=fairlib \

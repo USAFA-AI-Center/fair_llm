@@ -23,6 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from `fairlib` must be exported, and an exported name is imported from
   `fairlib`, not a deep module path.
 
+- The `mcp` extra installs the MCP SDK that `fairlib.modules.mcp` imports; `all`
+  includes it.
+
+- `make qa` runs pyright (standard mode) over `fairlib/` against the committed
+  baseline `scripts/pyright-baseline.txt`. A new error, a stale entry, or any
+  error in `fairlib/core/interfaces/` or `fairlib/__init__.py` fails the gate;
+  a change that fixes errors shrinks the baseline with
+  `python scripts/pyright_baseline.py --update`.
+
 ### Changed
 
 - `AbstractTool.acall` takes `tool_input: Any`. A tool annotates its own input

@@ -51,6 +51,7 @@ pip install fair-llm                # slim: OpenAI, Anthropic, Gemini, Ollama ad
 pip install "fair-llm[local]"       # + local HuggingFace models (torch, transformers)
 pip install "fair-llm[rag]"         # + RAG (chromadb, sentence-transformers, faiss)
 pip install "fair-llm[documents]"   # + document ingestion (pdfplumber, pdf2image, pytesseract)
+pip install "fair-llm[mcp]"         # + Model Context Protocol SDK (mcp)
 pip install "fair-llm[all]"         # everything above
 ```
 
@@ -70,7 +71,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[all,test]"
 ```
 
-The same extras apply (`-e .`, `-e ".[local]"`, `-e ".[rag]"`, `-e ".[documents]"`)
+The same extras apply (`-e .`, `-e ".[local]"`, `-e ".[rag]"`, `-e ".[documents]"`, `-e ".[mcp]"`)
 if you want a lighter development install. Prefer `pyproject.toml` + `uv.lock`
 as the resolved source of truth. `requirements.txt` is generated from
 `uv.lock` by `make requirements` and is never hand-edited; refresh it at

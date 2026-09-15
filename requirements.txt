@@ -18,7 +18,7 @@ build==1.2.2.post1
 cachecontrol==0.14.4
 cachetools==5.5.2
 certifi==2026.7.22
-cffi==2.1.1 ; platform_python_implementation != 'PyPy'
+cffi==2.1.1
 charset-normalizer==3.4.2
 chromadb==1.0.13
 click==8.5.0
@@ -52,6 +52,7 @@ httpcore==1.0.9
 httpcore2==2.3.0
 httptools==0.8.0
 httpx==0.28.1
+httpx-sse==0.4.3
 httpx2==2.3.0
 huggingface-hub==1.4.1
 humanfriendly==10.0
@@ -71,6 +72,7 @@ lxml==5.4.0
 markdown-it-py==4.2.0
 markupsafe==3.0.2
 matplotlib==3.10.3
+mcp==1.30.0
 mdurl==0.1.2
 mmh3==5.1.0
 mpmath==1.3.0
@@ -79,8 +81,10 @@ multidict==6.5.1
 multiprocess==0.70.16
 narwhals==2.26.0
 networkx==3.6.1
+nodeenv==1.10.0
+nodejs-wheel-binaries==24.19.0
 numpy==2.3.0
-nvidia-cublas-cu12==12.9.2.10 ; platform_machine == 'x86_64' and sys_platform == 'linux'
+nvidia-cublas-cu12==12.6.4.1 ; platform_machine == 'x86_64' and sys_platform == 'linux'
 nvidia-cuda-cupti-cu12==12.6.80 ; platform_machine == 'x86_64' and sys_platform == 'linux'
 nvidia-cuda-nvrtc-cu12==12.6.77 ; platform_machine == 'x86_64' and sys_platform == 'linux'
 nvidia-cuda-runtime-cu12==12.6.77 ; platform_machine == 'x86_64' and sys_platform == 'linux'
@@ -128,10 +132,12 @@ pyarrow==25.0.1
 pyasn1==0.6.1
 pyasn1-modules==0.4.2
 pybase64==1.4.1
-pycparser==3.0 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
+pycparser==3.0
 pydantic==2.11.7
 pydantic-core==2.33.2
+pydantic-settings==2.15.0
 pygments==2.21.0
+pyjwt==2.14.0
 pyparsing==3.2.3
 pypdf==6.16.1
 pypdf2==3.0.1
@@ -139,6 +145,7 @@ pypdfium2==5.13.0
 pypika==0.48.9
 pyproject-hooks==1.2.0
 pyreadline3==3.5.4 ; sys_platform == 'win32'
+pyright==1.1.411
 pytesseract==0.3.13
 pytest==9.1.1
 pytest-asyncio==1.4.0
@@ -146,8 +153,10 @@ pytest-cov==7.1.0
 python-dateutil==2.9.0.post0
 python-docx==1.2.0
 python-dotenv==1.1.0
+python-multipart==0.0.32
 python-pptx==1.0.0
 pytz==2025.2
+pywin32==312 ; sys_platform == 'win32'
 pyyaml==6.0.2
 referencing==0.36.2
 regex==2026.9.3
@@ -167,6 +176,8 @@ six==1.17.0
 sniffio==1.3.1
 sortedcontainers==2.4.0
 soupsieve==2.9.2
+sse-starlette==3.4.11
+starlette==1.6.0
 sympy==1.14.0
 tenacity==9.1.4
 threadpoolctl==3.6.0

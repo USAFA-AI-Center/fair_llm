@@ -1,0 +1,154 @@
+# pyright standard-mode errors on fairlib/. One entry per line: count, path,
+# rule and message, separated by tabs. Record fixes with
+# python scripts/pyright_baseline.py --update
+1	fairlib/chaos/harness.py	reportOptionalMemberAccess	"emit" is not a known attribute of "None"
+1	fairlib/conformance/tools.py	reportArgumentType	Argument of type "Path | None" cannot be assigned to parameter "root" of type "Path" in function "_fingerprint" Type "Path | None" is not assignable to type "Path" "None" is not assignable to "Path"
+1	fairlib/conformance/tools.py	reportArgumentType	Argument of type "ToolOutput | object" cannot be assigned to parameter "result" of type "ToolOutput" in function "_rendered" Type "ToolOutput | object" is not assignable to type "ToolOutput" "object" is not assignable to "ToolOutput"
+1	fairlib/core/base_agent.py	reportArgumentType	Argument of type "AbstractCheckpoint | Mapping[str, Any]" cannot be assigned to parameter "data" of type "Mapping[str, Any]" in function "from_dict" Type "AbstractCheckpoint | Mapping[str, Any]" is not assignable to type "Mapping[str, Any]" "AbstractCheckpoint" is not assignable to "Mapping[str, Any]"
+1	fairlib/core/base_agent.py	reportArgumentType	Argument of type "object" cannot be assigned to parameter "obj" of type "Sized" in function "len" "object" is incompatible with protocol "Sized" "__len__" is not present
+1	fairlib/core/budget.py	reportOptionalMemberAccess	"LOCK_UN" is not a known attribute of "None"
+1	fairlib/core/budget.py	reportOptionalMemberAccess	"flock" is not a known attribute of "None"
+1	fairlib/core/event_bus.py	reportArgumentType	Argument of type "tuple[SubscriptionHandle, (E@subscribe) -> None]" cannot be assigned to parameter "object" of type "Tuple[SubscriptionHandle, (FairlibEvent) -> None]" in function "append" Type "(E@subscribe) -> None" is not assignable to type "(FairlibEvent) -> None" Parameter 1: type "FairlibEvent" is incompatible with type "E@subscribe" Type "FairlibEvent" is not assignable to type "E@subscribe"
+1	fairlib/core/json_utils.py	reportAttributeAccessIssue	Cannot access attribute "default_factory" for class "DataclassInstance" Attribute "default_factory" is unknown
+1	fairlib/core/json_utils.py	reportAttributeAccessIssue	Cannot access attribute "default_factory" for class "type[DataclassInstance]" Attribute "default_factory" is unknown
+1	fairlib/core/json_utils.py	reportAttributeAccessIssue	Cannot access attribute "items" for class "DataclassInstance" Attribute "items" is unknown
+1	fairlib/core/json_utils.py	reportAttributeAccessIssue	Cannot access attribute "items" for class "type[DataclassInstance]" Attribute "items" is unknown
+3	fairlib/core/json_utils.py	reportCallIssue	Expected 0 positional arguments
+1	fairlib/core/json_utils.py	reportGeneralTypeIssues	"DataclassInstance" is not iterable "__iter__" method not defined
+1	fairlib/core/json_utils.py	reportGeneralTypeIssues	"type" is not iterable "__iter__" method not defined
+1	fairlib/core/json_utils.py	reportGeneralTypeIssues	"type[DataclassInstance]" is not iterable "__iter__" method not defined
+1	fairlib/core/json_utils.py	reportGeneralTypeIssues	Generic class type cannot be assigned
+1	fairlib/core/json_utils.py	reportIndexIssue	"__setitem__" method not defined on type "DataclassInstance"
+1	fairlib/core/json_utils.py	reportIndexIssue	"__setitem__" method not defined on type "type[Unknown]"
+1	fairlib/core/json_utils.py	reportInvalidTypeArguments	Expected no type arguments for class "DataclassInstance"
+1	fairlib/core/limits.py	reportArgumentType	Argument of type "object" cannot be assigned to parameter "x" of type "ConvertibleToFloat" in function "__new__" Type "object" is not assignable to type "ConvertibleToFloat" "object" is not assignable to "str" "object" is incompatible with protocol "Buffer" "__buffer__" is not present "object" is incompatible with protocol "SupportsFloat" "__float__" is not present "object" is incompatible with protocol "SupportsIndex" "__index__" is not present
+1	fairlib/core/limits.py	reportArgumentType	Argument of type "object" cannot be assigned to parameter "x" of type "ConvertibleToInt" in function "__new__" Type "object" is not assignable to type "ConvertibleToInt" "object" is not assignable to "str" "object" is incompatible with protocol "Buffer" "__buffer__" is not present "object" is incompatible with protocol "SupportsInt" "__int__" is not present "object" is incompatible with protocol "SupportsIndex" "__index__" is not present
+1	fairlib/core/limits.py	reportArgumentType	Argument of type "object" cannot be assigned to parameter "x" of type "ConvertibleToInt" in function "__new__" Type "object" is not assignable to type "ConvertibleToInt" "object" is not assignable to "str" "object" is incompatible with protocol "Buffer" "__buffer__" is not present "object" is incompatible with protocol "SupportsInt" "__int__" is not present "object" is incompatible with protocol "SupportsIndex" "__index__" is not present ...
+1	fairlib/core/model_invocation.py	reportArgumentType	Argument of type "object | float" cannot be assigned to parameter "x" of type "ConvertibleToFloat" in function "__new__" Type "object | float" is not assignable to type "ConvertibleToFloat" Type "object" is not assignable to type "ConvertibleToFloat" "object" is not assignable to "str" "object" is incompatible with protocol "Buffer" "__buffer__" is not present "object" is incompatible with protocol "SupportsFloat" "__float__" is not present "object" is incompatible with protocol "SupportsIndex"
+1	fairlib/core/model_invocation.py	reportArgumentType	Argument of type "object | float" cannot be assigned to parameter "x" of type "ConvertibleToFloat" in function "__new__" Type "object | float" is not assignable to type "ConvertibleToFloat" Type "object" is not assignable to type "ConvertibleToFloat" "object" is not assignable to "str" "object" is incompatible with protocol "Buffer" "__buffer__" is not present "object" is incompatible with protocol "SupportsFloat" "__float__" is not present "object" is incompatible with protocol "SupportsIndex" ...
+1	fairlib/core/session.py	reportArgumentType	Argument of type "object" cannot be assigned to parameter "iterable" of type "Iterable[_T@list]" in function "__init__" "object" is incompatible with protocol "Iterable[_T@list]" "__iter__" is not present
+1	fairlib/core/streaming.py	reportArgumentType	Argument of type "object | float" cannot be assigned to parameter "x" of type "ConvertibleToFloat" in function "__new__" Type "object | float" is not assignable to type "ConvertibleToFloat" Type "object" is not assignable to type "ConvertibleToFloat" "object" is not assignable to "str" "object" is incompatible with protocol "Buffer" "__buffer__" is not present "object" is incompatible with protocol "SupportsFloat" "__float__" is not present "object" is incompatible with protocol "SupportsIndex"
+1	fairlib/core/streaming.py	reportArgumentType	Argument of type "object | float" cannot be assigned to parameter "x" of type "ConvertibleToFloat" in function "__new__" Type "object | float" is not assignable to type "ConvertibleToFloat" Type "object" is not assignable to type "ConvertibleToFloat" "object" is not assignable to "str" "object" is incompatible with protocol "Buffer" "__buffer__" is not present "object" is incompatible with protocol "SupportsFloat" "__float__" is not present "object" is incompatible with protocol "SupportsIndex" ...
+1	fairlib/core/streaming.py	reportAssignmentType	Type "object" is not assignable to declared type "Message | None" Type "object" is not assignable to type "Message | None" "object" is not assignable to "Message" "object" is not assignable to "None"
+1	fairlib/core/streaming.py	reportAttributeAccessIssue	Cannot access attribute "content" for class "object" Attribute "content" is unknown
+1	fairlib/core/streaming.py	reportOptionalMemberAccess	"content" is not a known attribute of "None"
+2	fairlib/core/streaming.py	reportPossiblyUnboundVariable	"iterator" is possibly unbound
+4	fairlib/modules/action/tools/builtin_tools/data_extractor.py	reportArgumentType	Argument of type "_AttributeValue | Unknown" cannot be assigned to parameter "url" of type "AnyStr@urljoin | None" in function "urljoin" Type "_AttributeValue | Unknown" is not assignable to type "str | None" Type "AttributeValueList" is not assignable to type "str | None" "AttributeValueList" is not assignable to "str" "AttributeValueList" is not assignable to "None"
+1	fairlib/modules/action/tools/builtin_tools/data_extractor.py	reportArgumentType	Argument of type "str | None" cannot be assigned to parameter "content_type" of type "str" in function "_extract_data" Type "str | None" is not assignable to type "str" "None" is not assignable to "str"
+1	fairlib/modules/action/tools/builtin_tools/data_extractor.py	reportArgumentType	Expression of type "type[ExtractedData]" cannot be assigned to parameter of type "BaseModel" Type "type[ExtractedData]" is not assignable to type "BaseModel"
+2	fairlib/modules/action/tools/builtin_tools/data_extractor.py	reportAttributeAccessIssue	Cannot access attribute "find_all" for class "NavigableString" Attribute "find_all" is unknown
+2	fairlib/modules/action/tools/builtin_tools/data_extractor.py	reportAttributeAccessIssue	Cannot access attribute "find_all" for class "PageElement" Attribute "find_all" is unknown
+6	fairlib/modules/action/tools/builtin_tools/data_extractor.py	reportAttributeAccessIssue	Cannot access attribute "get" for class "NavigableString" Attribute "get" is unknown
+6	fairlib/modules/action/tools/builtin_tools/data_extractor.py	reportAttributeAccessIssue	Cannot access attribute "get" for class "PageElement" Attribute "get" is unknown
+5	fairlib/modules/action/tools/builtin_tools/data_extractor.py	reportAttributeAccessIssue	Cannot access attribute "lower" for class "AttributeValueList" Attribute "lower" is unknown
+2	fairlib/modules/action/tools/builtin_tools/data_extractor.py	reportAttributeAccessIssue	Cannot access attribute "startswith" for class "AttributeValueList" Attribute "startswith" is unknown
+3	fairlib/modules/action/tools/builtin_tools/data_extractor.py	reportOptionalMemberAccess	"lower" is not a known attribute of "None"
+1	fairlib/modules/action/tools/graphing_tool.py	reportArgumentType	Argument of type "DataFrame | Series | Unknown" cannot be assigned to parameter "values" of type "Series" in function "_is_date_column" Type "DataFrame | Series | Unknown" is not assignable to type "Series" "DataFrame" is not assignable to "Series"
+1	fairlib/modules/action/tools/graphing_tool.py	reportArgumentType	Argument of type "DataFrame | Series | Unknown" cannot be assigned to parameter "values" of type "Series" in function "_is_month_column" Type "DataFrame | Series | Unknown" is not assignable to type "Series" "DataFrame" is not assignable to "Series"
+1	fairlib/modules/action/tools/graphing_tool.py	reportArgumentType	Argument of type "Dict[str, Any]" cannot be assigned to parameter "value" of type "str" in function "__setitem__" "Dict[str, Any]" is not assignable to "str"
+1	fairlib/modules/action/tools/graphing_tool.py	reportArgumentType	Argument of type "Literal['columns']" cannot be assigned to parameter "key" of type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]" in function "__getitem__" Type "Literal['columns']" is not assignable to type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]" "Literal['columns']" is incompatible with protocol "SupportsIndex" "__index__" is not present "Literal['columns']" is not assignable to "slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]"
+1	fairlib/modules/action/tools/graphing_tool.py	reportArgumentType	Argument of type "Literal['rows']" cannot be assigned to parameter "key" of type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]" in function "__getitem__" Type "Literal['rows']" is not assignable to type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]" "Literal['rows']" is incompatible with protocol "SupportsIndex" "__index__" is not present "Literal['rows']" is not assignable to "slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]"
+2	fairlib/modules/action/tools/graphing_tool.py	reportArgumentType	Argument of type "Literal[0]" cannot be assigned to parameter "key" of type "str" in function "__getitem__" "Literal[0]" is not assignable to "str"
+1	fairlib/modules/action/tools/graphing_tool.py	reportArgumentType	Argument of type "dict[str, Any | str]" cannot be assigned to parameter "value" of type "str" in function "__setitem__" "dict[str, Any | str]" is not assignable to "str"
+1	fairlib/modules/action/tools/graphing_tool.py	reportArgumentType	Expression of type "None" cannot be assigned to parameter of type "List[str]" "None" is not assignable to "List[str]"
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "ArrowExtensionArray" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "BooleanArray" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "DatetimeIndex" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "ExtensionArray" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "FloatingArray" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "Index" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "IntegerArray" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "NAType" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "NaTType" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "Number" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "Timedelta" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "TimedeltaIndex" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "Timestamp" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "float" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "ndarray[_AnyShape, dtype[Any]]" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "ndarray[_AnyShape, dtype[signedinteger[_64Bit]]]" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "between" for class "number[Any, int | float | complex]" Attribute "between" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportAttributeAccessIssue	Cannot access attribute "get" for class "str" Attribute "get" is unknown
+1	fairlib/modules/action/tools/graphing_tool.py	reportOptionalMemberAccess	"chat" is not a known attribute of "None"
+2	fairlib/modules/agent/factory.py	reportArgumentType	Argument of type "BaseAgent" cannot be assigned to parameter "agent" of type "SimpleAgent" in function "_export_agent_node" "BaseAgent" is not assignable to "SimpleAgent"
+1	fairlib/modules/agent/simple_agent.py	reportArgumentType	Argument of type "Message | None" cannot be assigned to parameter "message" of type "Message" in function "add_message" Type "Message | None" is not assignable to type "Message" "None" is not assignable to "Message"
+1	fairlib/modules/agent/simple_agent.py	reportGeneralTypeIssues	"None" is not iterable "__iter__" method not defined
+1	fairlib/modules/agent/tool_retry.py	reportOptionalMemberAccess	"retry_after" is not a known attribute of "None"
+1	fairlib/modules/agent/worker_tool.py	reportAttributeAccessIssue	Cannot access attribute "model_name" for class "object" Attribute "model_name" is unknown
+1	fairlib/modules/agent/worker_tool.py	reportAttributeAccessIssue	Cannot access attribute "subtask" for class "BaseModel" Attribute "subtask" is unknown
+1	fairlib/modules/agent/worker_tool.py	reportAttributeAccessIssue	Cannot access attribute "values" for class "object" Attribute "values" is unknown
+1	fairlib/modules/learning/model_selector.py	reportReturnType	Type "str | None" is not assignable to return type "str" Type "str | None" is not assignable to type "str" "None" is not assignable to "str"
+1	fairlib/modules/mal/anthropic_adapter.py	reportArgumentType	Argument of type "List[Dict[str, Any]]" cannot be assigned to parameter "messages" of type "Iterable[MessageParam]" in function "create" "List[Dict[str, Any]]" is not assignable to "Iterable[MessageParam]" Type parameter "_T_co@Iterable" is covariant, but "Dict[str, Any]" is not a subtype of "MessageParam" "Dict[str, Any]" is not assignable to "MessageParam"
+1	fairlib/modules/mal/anthropic_adapter.py	reportArgumentType	Argument of type "List[Dict[str, Any]]" cannot be assigned to parameter "messages" of type "Iterable[MessageParam]" in function "stream" "List[Dict[str, Any]]" is not assignable to "Iterable[MessageParam]" Type parameter "_T_co@Iterable" is covariant, but "Dict[str, Any]" is not a subtype of "MessageParam" "Dict[str, Any]" is not assignable to "MessageParam"
+1	fairlib/modules/mal/anthropic_adapter.py	reportCallIssue	No overloads for "create" match the provided arguments
+1	fairlib/modules/mal/anthropic_adapter.py	reportPossiblyUnboundVariable	"Anthropic" is possibly unbound
+1	fairlib/modules/mal/anthropic_adapter.py	reportPossiblyUnboundVariable	"AsyncAnthropic" is possibly unbound
+2	fairlib/modules/mal/anthropic_adapter.py	reportPossiblyUnboundVariable	"anthropic" is possibly unbound
+1	fairlib/modules/mal/circuit_breaker.py	reportAssignmentType	Type "WeakSet[Unknown]" is not assignable to declared type "Set[CircuitBreakerRegistry]" "WeakSet[Unknown]" is not assignable to "Set[CircuitBreakerRegistry]"
+1	fairlib/modules/mal/circuit_breaker.py	reportAttributeAccessIssue	Cannot assign to attribute "_breaker_counted" for class "BaseException" Attribute "_breaker_counted" is unknown
+1	fairlib/modules/mal/gemini_adapter.py	reportPossiblyUnboundVariable	"genai" is possibly unbound
+5	fairlib/modules/mal/gemini_adapter.py	reportPossiblyUnboundVariable	"genai_types" is possibly unbound
+1	fairlib/modules/mal/huggingface_adapter.py	reportArgumentType	Argument of type "Overload[(key: str, default: None = None, /) -> (int | None), (key: str, default: int, /) -> int, (key: str, default: _T@get, /) -> (int | _T@get)]" cannot be assigned to parameter "key" of type "(_T@max) -> SupportsRichComparison" in function "max" No overloaded function matches type "(str) -> SupportsRichComparison"
+1	fairlib/modules/mal/huggingface_adapter.py	reportArgumentType	Argument of type "list[Any]" cannot be assigned to parameter "value" of type "str" in function "__setitem__" "list[Any]" is not assignable to "str"
+1	fairlib/modules/mal/huggingface_adapter.py	reportCallIssue	No overloads for "max" match the provided arguments
+3	fairlib/modules/mal/huggingface_adapter.py	reportOptionalCall	Object of type "None" cannot be called
+1	fairlib/modules/mal/huggingface_adapter.py	reportOptionalMemberAccess	"__version__" is not a known attribute of "None"
+1	fairlib/modules/mal/huggingface_adapter.py	reportOptionalMemberAccess	"bfloat16" is not a known attribute of "None"
+4	fairlib/modules/mal/huggingface_adapter.py	reportOptionalMemberAccess	"cuda" is not a known attribute of "None"
+1	fairlib/modules/mal/huggingface_adapter.py	reportOptionalMemberAccess	"dtype" is not a known attribute of "None"
+1	fairlib/modules/mal/huggingface_adapter.py	reportOptionalMemberAccess	"float16" is not a known attribute of "None"
+2	fairlib/modules/mal/huggingface_adapter.py	reportOptionalMemberAccess	"from_pretrained" is not a known attribute of "None"
+13	fairlib/modules/mal/local_llama_adapter.py	reportPossiblyUnboundVariable	"httpx" is possibly unbound
+4	fairlib/modules/mal/openai_adapter.py	reportArgumentType	Argument of type "List[Dict[str, Any]]" cannot be assigned to parameter "messages" of type "Iterable[ChatCompletionMessageParam]" in function "create" "List[Dict[str, Any]]" is not assignable to "Iterable[ChatCompletionMessageParam]" Type parameter "_T_co@Iterable" is covariant, but "Dict[str, Any]" is not a subtype of "ChatCompletionMessageParam" Type "Dict[str, Any]" is not assignable to type "ChatCompletionMessageParam" "Dict[str, Any]" is not assignable to "ChatCompletionDeveloperMessageParam" "Dict[str, Any]" is not assignable to "ChatCompletionSystemMessageParam" "Dict[str, Any]" is not assignable to "ChatCompletionUserMessageParam" "Dict[str, Any]" is not assignable to "ChatCompletionAssistantMessageParam" "Dict[str, Any]" is not assignable to "ChatCompletionToolMessageParam" ...
+1	fairlib/modules/mal/openai_adapter.py	reportArgumentType	Argument of type "list[Any]" cannot be assigned to parameter "value" of type "str" in function "__setitem__" "list[Any]" is not assignable to "str"
+4	fairlib/modules/mal/openai_adapter.py	reportCallIssue	No overloads for "create" match the provided arguments
+2	fairlib/modules/mal/openai_adapter.py	reportOptionalCall	Object of type "None" cannot be called
+1	fairlib/modules/mal/resilience.py	reportOptionalOperand	Operator "*" not supported for "None"
+1	fairlib/modules/mcp/client/mcp_client.py	reportInvalidTypeForm	Variable not allowed in type expression
+5	fairlib/modules/mcp/client/mcp_client.py	reportOptionalCall	Object of type "None" cannot be called
+1	fairlib/modules/mcp/client/mcp_client.py	reportOptionalMemberAccess	"call_tool" is not a known attribute of "None"
+1	fairlib/modules/mcp/client/mcp_client.py	reportOptionalMemberAccess	"list_tools" is not a known attribute of "None"
+7	fairlib/modules/mcp/client/mcp_client.py	reportOptionalMemberAccess	"set" is not a known attribute of "None"
+2	fairlib/modules/mcp/client/mcp_client.py	reportOptionalMemberAccess	"wait" is not a known attribute of "None"
+1	fairlib/modules/mcp/client/mcp_tool_adapter.py	reportArgumentType	Argument of type "Unknown | None" cannot be assigned to parameter "key" of type "str" in function "get" Type "Unknown | None" is not assignable to type "str" "None" is not assignable to "str"
+1	fairlib/modules/mcp/client/mcp_tool_adapter.py	reportCallIssue	No overloads for "get" match the provided arguments
+1	fairlib/modules/mcp/client/mcp_tool_registry.py	reportArgumentType	Argument of type "AbstractTool" cannot be assigned to parameter "value" of type "MCPToolAdapter" in function "__setitem__" "AbstractTool" is not assignable to "MCPToolAdapter"
+1	fairlib/modules/mcp/server/mcp_server.py	reportArgumentType	Argument of type "str" cannot be assigned to parameter "role" of type "Role" in function "__init__" Type "str" is not assignable to type "Role" "str" is not assignable to type "Literal['user']" "str" is not assignable to type "Literal['assistant']"
+1	fairlib/modules/mcp/server/mcp_server.py	reportArgumentType	Argument of type "str" cannot be assigned to parameter "uri" of type "AnyUrl" in function "__init__" "str" is not assignable to "AnyUrl"
+6	fairlib/modules/mcp/server/mcp_server.py	reportInvalidTypeForm	Variable not allowed in type expression
+11	fairlib/modules/mcp/server/mcp_server.py	reportOptionalCall	Object of type "None" cannot be called
+1	fairlib/modules/mcp/server/mcp_server.py	reportOptionalMemberAccess	"call_tool" is not a known attribute of "None"
+1	fairlib/modules/mcp/server/mcp_server.py	reportOptionalMemberAccess	"create_initialization_options" is not a known attribute of "None"
+1	fairlib/modules/mcp/server/mcp_server.py	reportOptionalMemberAccess	"get_prompt" is not a known attribute of "None"
+1	fairlib/modules/mcp/server/mcp_server.py	reportOptionalMemberAccess	"list_prompts" is not a known attribute of "None"
+1	fairlib/modules/mcp/server/mcp_server.py	reportOptionalMemberAccess	"list_resources" is not a known attribute of "None"
+1	fairlib/modules/mcp/server/mcp_server.py	reportOptionalMemberAccess	"list_tools" is not a known attribute of "None"
+1	fairlib/modules/mcp/server/mcp_server.py	reportOptionalMemberAccess	"read_resource" is not a known attribute of "None"
+1	fairlib/modules/mcp/server/mcp_server.py	reportOptionalMemberAccess	"run" is not a known attribute of "None"
+1	fairlib/modules/memory/embedder.py	reportOptionalCall	Object of type "None" cannot be called
+1	fairlib/modules/memory/summarization.py	reportArgumentType	Argument of type "object" cannot be assigned to parameter "x" of type "ConvertibleToInt" in function "__new__" Type "object" is not assignable to type "ConvertibleToInt" "object" is not assignable to "str" "object" is incompatible with protocol "Buffer" "__buffer__" is not present "object" is incompatible with protocol "SupportsInt" "__int__" is not present "object" is incompatible with protocol "SupportsIndex" "__index__" is not present
+1	fairlib/modules/memory/summarization.py	reportArgumentType	Argument of type "object" cannot be assigned to parameter "x" of type "ConvertibleToInt" in function "__new__" Type "object" is not assignable to type "ConvertibleToInt" "object" is not assignable to "str" "object" is incompatible with protocol "Buffer" "__buffer__" is not present "object" is incompatible with protocol "SupportsInt" "__int__" is not present "object" is incompatible with protocol "SupportsIndex" "__index__" is not present ...
+1	fairlib/modules/memory/vector_faiss.py	reportAttributeAccessIssue	"StandardGpuResources" is not a known attribute of module "faiss"
+1	fairlib/modules/memory/vector_faiss.py	reportAttributeAccessIssue	"index_cpu_to_gpu" is not a known attribute of module "faiss"
+1	fairlib/modules/memory/vector_faiss.py	reportCallIssue	Argument missing for parameter "xids"
+1	fairlib/modules/memory/vector_faiss.py	reportCallIssue	Arguments missing for parameters "k", "distances", "labels"
+1	fairlib/modules/memory/vector_faiss.py	reportOptionalMemberAccess	"add_with_ids" is not a known attribute of "None"
+8	fairlib/modules/memory/vector_faiss.py	reportPossiblyUnboundVariable	"faiss" is possibly unbound
+1	fairlib/modules/memory/vector_faiss.py	reportPossiblyUnboundVariable	"torch" is possibly unbound
+1	fairlib/modules/planning/multi_action_planner.py	reportOperatorIssue	Operator ">" not supported for types "int" and "int | None" Operator ">" not supported for types "int" and "None"
+2	fairlib/modules/planning/simple_react_planner.py	reportAssignmentType	Type "object" is not assignable to declared type "str | None" Type "object" is not assignable to type "str | None" "object" is not assignable to "str" "object" is not assignable to "None"
+4	fairlib/modules/planning/simple_react_planner.py	reportAssignmentType	Type "object" is not assignable to declared type "str | dict[Unknown, Unknown] | None" Type "object" is not assignable to type "str | dict[Unknown, Unknown] | None" "object" is not assignable to "str" "object" is not assignable to "dict[Unknown, Unknown]" "object" is not assignable to "None"
+1	fairlib/utils/autograder_utils.py	reportArgumentType	Argument of type "SentenceTransformerEmbedder" cannot be assigned to parameter "embedder" of type "AbstractEmbedder" in function "__init__" "SentenceTransformerEmbedder" is not assignable to "AbstractEmbedder"
+1	fairlib/utils/autograder_utils.py	reportPossiblyUnboundVariable	"aggregated_score" is possibly unbound
+1	fairlib/utils/chunking.py	reportReturnType	Type "FixedSizeChunker" is not assignable to return type "ChunkingStrategy" "FixedSizeChunker" is incompatible with protocol "ChunkingStrategy" "name" is not read-only in protocol "name" is writable in protocol
+2	fairlib/utils/chunking.py	reportReturnType	Type "SemanticChunker" is not assignable to return type "ChunkingStrategy" "SemanticChunker" is incompatible with protocol "ChunkingStrategy" "name" is not read-only in protocol "name" is writable in protocol
+1	fairlib/utils/chunking.py	reportReturnType	Type "SentenceChunker" is not assignable to return type "ChunkingStrategy" "SentenceChunker" is incompatible with protocol "ChunkingStrategy" "name" is not read-only in protocol "name" is writable in protocol
+1	fairlib/utils/document_processor.py	reportArgumentType	Argument of type "int | None" cannot be assigned to parameter "max_chars" of type "int" in function "split_text" Type "int | None" is not assignable to type "int" "None" is not assignable to "int"
+2	fairlib/utils/document_processor.py	reportArgumentType	Argument of type "str | None" cannot be assigned to parameter "folder_path" of type "str" in function "_find_supported_files" Type "str | None" is not assignable to type "str" "None" is not assignable to "str"
+2	fairlib/utils/document_processor.py	reportAttributeAccessIssue	Cannot access attribute "text" for class "BaseShape" Attribute "text" is unknown
+1	fairlib/utils/document_processor.py	reportOptionalCall	Object of type "None" cannot be called
+4	fairlib/utils/document_processor.py	reportOptionalMemberAccess	"document_processing" is not a known attribute of "None"
+3	fairlib/utils/document_processor.py	reportOptionalMemberAccess	"image_to_string" is not a known attribute of "None"
+1	fairlib/utils/document_processor.py	reportOptionalMemberAccess	"open" is not a known attribute of "None"
+1	fairlib/utils/document_processor.py	reportOptionalMemberAccess	"paths" is not a known attribute of "None"
+2	fairlib/utils/document_processor.py	reportPossiblyUnboundVariable	"settings" is possibly unbound
