@@ -163,7 +163,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its reservation back from - the replay path for an adapter with no
   native stream - is retired, and the replay reserves and is gated for
   itself; what the reservation priced at, zero included, says nothing
-  about who owns it.
+  about who owns it. The stream takes the hold before it decides whether
+  to settle, so a claim that lands while the stream is finishing cannot
+  leave the call settled twice.
 
 ## [0.6.3] - 2026-09-10
 

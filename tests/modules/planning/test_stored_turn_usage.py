@@ -7,6 +7,7 @@ from typing import Any, AsyncIterator, Iterator, List
 
 import pytest
 
+from fairlib.core import streaming
 from fairlib.core.errors import BudgetExceededError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelStreamEndEvent, StreamSource
@@ -17,6 +18,7 @@ from fairlib.core.interfaces.llm import (
     ModelDescription,
 )
 from fairlib.core.message import DoneReason, FinalAnswer, Message, ToolCallBatch, Usage
+from fairlib.core.model_invocation import StreamBudgetHold
 from fairlib.core.streaming import StreamResult, consume_model_stream
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
@@ -475,4 +477,39 @@ def test_a_replayed_stream_is_gated_even_when_the_stream_priced_at_zero():
                 llm, messages, events=None, source=StreamSource.PLANNER
             )
         )
+    assert budget.reserved_usd == pytest.approx(0.0)
+
+
+class _ClaimInTheWindowHold(StreamBudgetHold):
+    """Claims the hold for an invocation as the stream reaches its take.
+
+    A call running in another thread can claim between the stream reading
+    who owns the reservation and the stream taking it, so the claim lands
+    in that window here and settles the call the way a real invocation
+    inside the stream does.
+    """
+
+    def __init__(self, budget: Any, amount: float, digest: str) -> None:
+        super().__init__(budget, amount, digest)
+        self._claimant_budget = budget
+        self._claimant_digest = digest
+
+    def take(self) -> float:
+        adopted = self.claim(self._claimant_budget, self._claimant_digest)
+        if adopted is not None and self._claimant_budget is not None:
+            self._claimant_budget.consume_reservation(adopted, _USAGE)
+        return super().take()
+
+
+def test_a_claim_landing_as_the_stream_takes_its_hold_charges_the_call_once(
+    monkeypatch,
+):
+    budget = _stream_budget()
+    llm = _ReplyModel("hello world", streams=True)
+    llm.bind_cost_budget(budget)
+    monkeypatch.setattr(streaming, "StreamBudgetHold", _ClaimInTheWindowHold)
+    assert _consume(llm) == StreamResult("hello world", _USAGE)
+    # The claimant settled the call, so the stream settles nothing further:
+    # one provider call, one charge, whenever the claim lands.
+    assert budget.session_spent_usd == pytest.approx(0.14)
     assert budget.reserved_usd == pytest.approx(0.0)

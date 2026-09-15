@@ -393,14 +393,17 @@ async def _consume_model_stream_body(
             usage=usage,
         )
     )
-    # A ModelInvocation that claimed the hold inside the stream already
-    # settled this call. Otherwise consume the stream reserve atomically
-    # (usage None => estimate floor).
-    if budget is not None and not hold.claimed:
+    # Taking the hold resolves ownership before the stream decides whether
+    # to settle: once taken it is no longer the stream's to claim, so the
+    # decision reads a settled owner rather than a snapshot a claim running
+    # in another thread can invalidate between the two calls. A
+    # ModelInvocation that claimed the hold inside the stream settles this
+    # call itself (usage None => estimate floor).
+    if budget is not None:
         reserved = hold.take()
         if reserved > 0.0:
             _stream_budget_consume(budget, reserved, usage)
-        elif usage is not None:
+        elif not hold.claimed and usage is not None:
             settle = getattr(budget, "settle_usage", None)
             if callable(settle):
                 settle(usage)
