@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Mapping, Optional, Sequence
 
+from fairlib.core.errors import ConfigurationError
+
 
 class JobStatus(Enum):
     """Lifecycle of one queued job."""
@@ -62,13 +64,13 @@ class OrchestrationLimits:
 
     def __post_init__(self) -> None:
         if float(self.claim_lease_seconds) <= 0:
-            raise ValueError("claim_lease_seconds must be > 0.")
+            raise ConfigurationError("claim_lease_seconds must be > 0.")
         if int(self.max_attempts) < 0:
-            raise ValueError("max_attempts must be >= 0 (0 = unlimited).")
+            raise ConfigurationError("max_attempts must be >= 0 (0 = unlimited).")
         if float(self.base_backoff_seconds) < 0:
-            raise ValueError("base_backoff_seconds must be >= 0.")
+            raise ConfigurationError("base_backoff_seconds must be >= 0.")
         if float(self.max_backoff_seconds) < 0:
-            raise ValueError("max_backoff_seconds must be >= 0.")
+            raise ConfigurationError("max_backoff_seconds must be >= 0.")
 
     def backoff_for_attempt(self, attempt: int) -> float:
         """Exponential backoff for the given attempt number (1-based)."""

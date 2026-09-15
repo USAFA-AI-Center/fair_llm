@@ -404,9 +404,9 @@ def test_orchestration_limits_frozen_and_validated():
     limits = OrchestrationLimits(max_attempts=2)
     with pytest.raises(Exception):
         limits.max_attempts = 99  # type: ignore[misc]
-    with pytest.raises(ValueError):
+    with pytest.raises(ConfigurationError):
         OrchestrationLimits(claim_lease_seconds=-1)
-    with pytest.raises(ValueError):
+    with pytest.raises(ConfigurationError):
         OrchestrationLimits(max_attempts=-1)
 
 

@@ -41,6 +41,10 @@ from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
+class _SimulatedWorkerDeath(Exception):
+    """Demo-only crash marker (not FairlibError, so the runner releases)."""
+
+
 class _CrashOnceAgent(SimpleAgent):
     """First arun records a partial turn then raises; resume runs normally."""
 
@@ -65,7 +69,7 @@ class _CrashOnceAgent(SimpleAgent):
             Message(role="assistant", content="partial thought before crash")
         )
         self._crashed = True
-        raise RuntimeError("simulated worker death")
+        raise _SimulatedWorkerDeath("simulated worker death")
 
 
 def _build_agent(budget: CostBudget, *, crash_once: bool = False) -> SimpleAgent:
