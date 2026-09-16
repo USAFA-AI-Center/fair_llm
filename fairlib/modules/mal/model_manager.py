@@ -63,21 +63,19 @@ class ModelManager(AbstractModelManager):
         expected_type = (
             AbstractChatModel if model_type == "chat" else AbstractLanguageModel
         )
+        interface_error = (
+            f"Model {model_id!r} does not implement the {model_type!r} model interface."
+        )
         with self._model_lock:
             model = self._models.get(model_id)
             if model is None:
                 model = self._build_model(model_id, self.settings.models[model_id])
                 if not isinstance(model, expected_type):
-                    raise ConfigurationError(
-                        f"Model {model_id!r} does not implement the "
-                        f"{model_type!r} model interface."
-                    )
+                    raise ConfigurationError(interface_error)
                 self._models[model_id] = model
 
         if not isinstance(model, expected_type):
-            raise ConfigurationError(
-                f"Model {model_id!r} does not implement the {model_type!r} model interface."
-            )
+            raise ConfigurationError(interface_error)
         return model
 
     def _resolve_factory(self, provider: str) -> AdapterFactory:
@@ -137,11 +135,21 @@ class ModelManager(AbstractModelManager):
     def _build_model(self, model_id: str, config: ModelSettings) -> Model:
         provider = config.provider.lower()
         factory = self._resolve_factory(provider)
-        kwargs = self._adapter_kwargs(config)
+        try:
+            kwargs = self._adapter_kwargs(config)
+        except ConfigurationError as exc:
+            raise ConfigurationError(
+                f"Invalid configuration for model {model_id!r}: {exc}"
+            ) from exc
         try:
             signature(factory).bind(**kwargs)
         except TypeError as exc:
             raise ConfigurationError(
                 f"Invalid configuration for model {model_id!r}: {exc}"
             ) from exc
-        return factory(**kwargs)
+        try:
+            return factory(**kwargs)
+        except ConfigurationError as exc:
+            raise ConfigurationError(
+                f"Invalid configuration for model {model_id!r}: {exc}"
+            ) from exc

@@ -297,7 +297,7 @@ def test_rejects_non_mapping_adapter_options(options):
         )
     )
 
-    with pytest.raises(ConfigurationError, match="options.*mapping"):
+    with pytest.raises(ConfigurationError, match="local.*options.*mapping"):
         manager.get_model("local")
 
 
@@ -335,6 +335,27 @@ def test_rejects_adapter_kwargs_that_do_not_bind(config, message):
     manager = ModelManager(_settings({"chosen": config}))
 
     with pytest.raises(ConfigurationError, match=rf"chosen.*{message}"):
+        manager.get_model("chosen")
+
+
+@pytest.mark.parametrize("provider", manager_module._PROVIDERS)
+def test_rejects_misspelled_kwarg_for_every_production_adapter(provider):
+    kwargs = {"temperture": 0.2}
+    if provider in {"load_balancer", "loadbalancer"}:
+        kwargs["manager_ip"] = "model-host"
+    manager = ModelManager(
+        _settings(
+            {
+                "chosen": ModelSettings(
+                    provider=provider,
+                    model_name="model",
+                    kwargs=kwargs,
+                )
+            }
+        )
+    )
+
+    with pytest.raises(ConfigurationError, match="chosen.*temperture"):
         manager.get_model("chosen")
 
 

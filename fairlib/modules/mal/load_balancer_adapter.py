@@ -11,7 +11,7 @@ from typing import Any, AsyncIterator, Dict, Iterable, Iterator, List, Optional
 
 import requests
 
-from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
@@ -138,6 +138,12 @@ class LoadBalancerAdapter(AbstractChatModel):
             generation_options=self.generation_options,
         )
 
+        unsupported = sorted(set(kwargs) - self.generation_options)
+        if unsupported:
+            raise ConfigurationError(
+                f"Unsupported LoadBalancerAdapter option(s): "
+                f"{', '.join(map(repr, unsupported))}."
+            )
         self.default_gen_kwargs = {
             "temperature": kwargs.pop("temperature", 0.7),
             "max_tokens": kwargs.pop("max_tokens", 512),

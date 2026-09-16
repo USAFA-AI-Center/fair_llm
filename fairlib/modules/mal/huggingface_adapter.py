@@ -114,6 +114,23 @@ MODEL_REGISTRY = {
     "openchat": "openchat/openchat-3.5-1210",
 }
 
+_INIT_OPTIONS = frozenset(
+    {
+        "batch_size",
+        "device_map",
+        "do_sample",
+        "dtype",
+        "max_new_tokens",
+        "temperature",
+        "timeout",
+        "top_k",
+        "top_p",
+        "torch_dtype",
+        "trust_remote_code",
+        "verbose",
+    }
+)
+
 
 class HuggingFaceAdapter(AbstractChatModel):
     """Chat adapter for local HuggingFace causal language models on transformers v4 or v5."""
@@ -127,6 +144,11 @@ class HuggingFaceAdapter(AbstractChatModel):
         revision: Optional[str] = None,
         **kwargs,
     ):
+        unsupported = sorted(set(kwargs) - _INIT_OPTIONS)
+        if unsupported:
+            raise ConfigurationError(
+                f"Unsupported HuggingFaceAdapter option(s): {', '.join(map(repr, unsupported))}."
+            )
 
         self.model_name = MODEL_REGISTRY.get(model_name.lower(), model_name)
         self.verbose = kwargs.pop("verbose", True)

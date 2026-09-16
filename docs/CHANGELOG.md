@@ -38,7 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `options` argument; Hugging Face accepts `revision`; and their
   `describe_config().adapter_kwargs` records these values under `options`.
   Consumers of saved agent configuration should accept this additional nested
-  metadata when reading newly written records.
+  metadata when reading newly written records. Hugging Face forwards
+  `trust_remote_code` to both model loaders, non-mapping `options` values are
+  rejected, and variadic adapter arguments are checked for unsupported names.
 
 - `BaseAgent.arun` now accepts keyword-only `resume: bool = False`. Custom
   subclasses that do not implement resume behavior may ignore it, but must add

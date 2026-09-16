@@ -73,6 +73,18 @@ class TestConstructor:
         assert adapter.model == "mistralai/Mistral-7B-Instruct-v0.3"
         assert adapter.base_url == "http://10.0.0.1:8123"
 
+    def test_rejects_unknown_constructor_option(self):
+        with pytest.raises(ConfigurationError, match="temperture"):
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="m",
+                preload_model=False,
+                verbose=False,
+                temperture=0.2,
+            )
+
     def test_custom_port(self):
         with patch(f"{MODULE}.requests") as mock_requests:
             mock_requests.exceptions = _real_requests.exceptions

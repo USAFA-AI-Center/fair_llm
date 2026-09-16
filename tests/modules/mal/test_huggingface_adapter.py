@@ -375,6 +375,10 @@ class TestModelRegistry:
 class TestConstructorValidation:
     """ImportError without torch/transformers, env var auth token."""
 
+    def test_rejects_unknown_constructor_option(self):
+        with pytest.raises(ConfigurationError, match="temperture"):
+            _make_adapter(temperture=0.2)
+
     def test_import_error_without_torch(self):
         with (
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", False),
