@@ -120,13 +120,17 @@ class BaseAgent(ABC):
         raise ConfigurationError("agent.memory does not expose a mutable history list.")
 
     @abstractmethod
-    async def arun(self, user_input: Union[str, Message]) -> str:
+    async def arun(
+        self, user_input: Union[str, Message], *, resume: bool = False
+    ) -> str:
         """Run the agent's reasoning loop on one user turn.
 
         Args:
             user_input: A plain string, or a pre-built Message with role="user"
                 when the caller wants to attach importance or metadata to the
                 turn before it enters memory.
+            resume: Continue restored conversation state without adding a new
+                user turn. Agents without resume behavior may ignore this flag.
 
         Returns:
             The agent's final response text.

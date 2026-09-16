@@ -52,6 +52,13 @@ __all__ = [
     "ToolBatchScheduledEvent",
     "NetworkEgressDeniedEvent",
     "BudgetExceededEvent",
+    "JobClaimedEvent",
+    "JobReclaimedEvent",
+    "JobDeadLetterEvent",
+    "JobRestartEvent",
+    "JobQuarantinedEvent",
+    "JobReleasedEvent",
+    "JobCompletedEvent",
     "CapabilityDeniedEvent",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
@@ -560,6 +567,73 @@ class BudgetExceededEvent(FairlibEvent):
     limit: float
     observed: float
     estimate: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class JobClaimedEvent(FairlibEvent):
+    """Fired when a worker atomically claims a pending job."""
+
+    job_id: str
+    worker_id: str
+    attempt: int
+
+
+@dataclass(frozen=True)
+class JobReclaimedEvent(FairlibEvent):
+    """Fired when an expired claim is returned to pending for another worker."""
+
+    job_id: str
+    previous_worker_id: Optional[str]
+    attempt: int
+
+
+@dataclass(frozen=True)
+class JobDeadLetterEvent(FairlibEvent):
+    """Fired when a job exceeds max_attempts and is marked failed."""
+
+    job_id: str
+    attempt: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class JobRestartEvent(FairlibEvent):
+    """Fired once when a job returns to pending for another attempt."""
+
+    job_id: str
+    attempt: int
+    reason: str
+    backoff_seconds: float
+
+
+@dataclass(frozen=True)
+class JobQuarantinedEvent(FairlibEvent):
+    """Fired when a corrupt job file is moved aside so the queue can continue."""
+
+    job_id: str
+    path: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class JobReleasedEvent(FairlibEvent):
+    """Fired when a live claim is returned to pending (or dead-lettered on cap)."""
+
+    job_id: str
+    worker_id: str
+    attempt: int
+    error: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class JobCompletedEvent(FairlibEvent):
+    """Fired when a claimed job is marked succeeded or failed."""
+
+    job_id: str
+    worker_id: Optional[str]
+    attempt: int
+    succeeded: bool
+    error: Optional[str] = None
 
 
 @dataclass(frozen=True)

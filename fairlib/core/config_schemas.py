@@ -489,6 +489,22 @@ class BudgetLimits(BaseModel):
     """Optional path to a JSON day-spend ledger shared across processes."""
 
 
+class OrchestrationSettings(BaseModel):
+    """Leased work-queue and runner caps. 0 on max_attempts = unlimited."""
+
+    claim_lease_seconds: float = Field(default=300.0, gt=0)
+    """Seconds a claim stays live without renew(); must be > 0."""
+
+    max_attempts: int = Field(default=0, ge=0)
+    """Claim generations before dead-letter; 0 means unlimited."""
+
+    base_backoff_seconds: float = Field(default=0.5, ge=0)
+    """Initial exponential backoff after a reclaim/restart."""
+
+    max_backoff_seconds: float = Field(default=30.0, ge=0)
+    """Cap on exponential backoff after a reclaim/restart."""
+
+
 class LimitsSettings(BaseModel):
     """Every cap in fairlib, grouped by the component that reads it.
 
@@ -510,6 +526,7 @@ class LimitsSettings(BaseModel):
     graphing: GraphingLimits = Field(default_factory=GraphingLimits)
     events: EventLimits = Field(default_factory=EventLimits)
     budget: BudgetLimits = Field(default_factory=BudgetLimits)
+    orchestration: OrchestrationSettings = Field(default_factory=OrchestrationSettings)
 
 
 class LoggingSettings(BaseModel):
