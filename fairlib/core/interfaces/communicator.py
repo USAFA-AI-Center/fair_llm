@@ -34,6 +34,6 @@ class AbstractCommunicator(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def broadcast(self, message: Message):
+    def broadcast(self, message: Message) -> None:
         """Sends a message to all agents in the system."""
         ...

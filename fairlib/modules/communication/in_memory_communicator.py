@@ -27,7 +27,7 @@ class InMemoryCommunicator(AbstractCommunicator):
         if agent_id not in self._registered_agents:
             self._registered_agents.append(agent_id)
 
-    def send_message(self, recipient_agent_id: str, message: Message):
+    def send_message(self, recipient_agent_id: str, message: Message) -> None:
         """Append a message to the recipient's queue."""
         sender_id = message.metadata.get("sender_id", "unknown")
         logger.info(
@@ -35,7 +35,7 @@ class InMemoryCommunicator(AbstractCommunicator):
         )
         self._message_queues[recipient_agent_id].append(message)
 
-    async def asend_message(self, recipient_agent_id: str, message: Message):
+    async def asend_message(self, recipient_agent_id: str, message: Message) -> None:
         """Async form of send_message."""
         self.send_message(recipient_agent_id, message)
 
@@ -54,7 +54,7 @@ class InMemoryCommunicator(AbstractCommunicator):
         """Async form of receive_message."""
         return self.receive_message(agent_id)
 
-    def broadcast(self, message: Message):
+    def broadcast(self, message: Message) -> None:
         """Send a message to every registered agent except the sender."""
         sender_id = message.metadata.get("sender_id", "unknown")
         logger.info(

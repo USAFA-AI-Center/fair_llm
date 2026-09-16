@@ -14,7 +14,9 @@ class CrossEncoderRerankingRetriever(AbstractRetriever):
     Wraps another retriever and re-ranks its candidates with a CrossEncoder.
     """
 
-    def __init__(self, base: AbstractRetriever, cross_encoder, rerank_k: int = 20):
+    def __init__(
+        self, base: AbstractRetriever, cross_encoder, rerank_k: int = 20
+    ) -> None:
         self.base = base
         self.cross_encoder = cross_encoder
         self.rerank_k = int(rerank_k)
