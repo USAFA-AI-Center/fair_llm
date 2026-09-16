@@ -131,7 +131,6 @@ async def main() -> None:
             worker_id="demo-worker",
             sessions=sessions,
             limits=limits,
-            events=bus,
         )
 
         print("run_one #1 (expect crash inside runner)...")
@@ -158,7 +157,6 @@ async def main() -> None:
             worker_id="demo-worker-2",
             sessions=sessions,
             limits=limits,
-            events=bus,
         )
         finished = await runner2.run_one(agent2)
         print(

@@ -45,15 +45,6 @@ class JobRecord:
 
 
 @dataclass(frozen=True)
-class RestartRecord:
-    """One restart recorded when a job returns to pending."""
-
-    attempt: int
-    reason: str
-    backoff_seconds: float
-
-
-@dataclass(frozen=True)
 class OrchestrationLimits:
     """Opt-in orchestration caps. 0 on max_attempts means unlimited."""
 
@@ -148,7 +139,8 @@ class AbstractWorkQueue(abc.ABC):
         """Return a live claim to pending, or dead-letter when max_attempts is spent.
 
         Records restart metadata and emits JobRestartEvent when the job stays
-        pending for another attempt.
+        pending for another attempt. A capped release emits JobReleasedEvent
+        followed by JobDeadLetterEvent.
         """
         ...
 

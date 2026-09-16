@@ -84,10 +84,7 @@ def _normalize_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
 
 def _mkdir_private(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(path, _DIR_MODE)
-    except OSError:
-        pass
+    os.chmod(path, _DIR_MODE)
 
 
 class FileWorkQueue(AbstractWorkQueue):
