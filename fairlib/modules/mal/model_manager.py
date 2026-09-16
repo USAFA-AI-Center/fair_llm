@@ -1,5 +1,6 @@
 """Settings-driven registry and factory for MAL model adapters."""
 
+from collections.abc import Mapping
 from importlib import import_module
 from inspect import signature
 from threading import Lock
@@ -97,19 +98,25 @@ class ModelManager(AbstractModelManager):
         timeout = self.settings.llm.timeout
         if timeout is not None:
             kwargs.setdefault("timeout", timeout)
+        options = {}
+        if provider in {"openai", "anthropic", "gemini", "ollama"}:
+            configured_options = kwargs.pop("options", {})
+            if configured_options is not None and not isinstance(
+                configured_options, Mapping
+            ):
+                raise ConfigurationError("Model 'options' must be a mapping or null.")
+            options = dict(configured_options or {})
         if provider in {"openai", "anthropic", "gemini"}:
             kwargs.setdefault("model_name", config.model_name)
             api_key = getattr(self.settings.api_keys, f"{provider}_api_key")
             if api_key:
                 kwargs.setdefault("api_key", api_key)
-            options = dict(kwargs.pop("options", {}))
             options.setdefault("temperature", config.temperature)
             if config.max_tokens is not None:
                 options.setdefault("max_tokens", config.max_tokens)
             kwargs["options"] = options
         elif provider == "ollama":
             kwargs.setdefault("model_name", config.model_name)
-            options = dict(kwargs.pop("options", {}))
             options.setdefault("temperature", config.temperature)
             if config.max_tokens is not None:
                 options.setdefault("max_tokens", config.max_tokens)

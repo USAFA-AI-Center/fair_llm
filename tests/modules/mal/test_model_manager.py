@@ -263,6 +263,44 @@ def test_explicit_adapter_kwargs_override_derived_defaults(monkeypatch):
     ]
 
 
+def test_null_adapter_options_use_configured_defaults(monkeypatch):
+    calls = []
+    monkeypatch.setitem(manager_module._PROVIDERS, "ollama", _recording_factory(calls))
+    manager = ModelManager(
+        _settings(
+            {
+                "local": ModelSettings(
+                    provider="ollama",
+                    model_name="model",
+                    kwargs={"options": None},
+                )
+            }
+        )
+    )
+
+    manager.get_model("local")
+
+    assert calls[0]["options"] == {"temperature": 0.7, "max_tokens": 2000}
+
+
+@pytest.mark.parametrize("options", [7, "abc", []])
+def test_rejects_non_mapping_adapter_options(options):
+    manager = ModelManager(
+        _settings(
+            {
+                "local": ModelSettings(
+                    provider="ollama",
+                    model_name="model",
+                    kwargs={"options": options},
+                )
+            }
+        )
+    )
+
+    with pytest.raises(ConfigurationError, match="options.*mapping"):
+        manager.get_model("local")
+
+
 def test_rejects_unknown_model_id_type_and_provider():
     manager = ModelManager(
         _settings({"bad": ModelSettings(provider="unknown", model_name="model")})

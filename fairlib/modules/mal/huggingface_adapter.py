@@ -169,6 +169,8 @@ class HuggingFaceAdapter(AbstractChatModel):
             loading_args["token"] = self.auth_token
         if revision is not None:
             loading_args["revision"] = revision
+        if "trust_remote_code" in kwargs:
+            loading_args["trust_remote_code"] = kwargs.pop("trust_remote_code")
 
         self.tokenizer = self._load_tokenizer(loading_args)
 

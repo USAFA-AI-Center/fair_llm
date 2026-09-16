@@ -431,6 +431,19 @@ class TestConstructorValidation:
         )
         assert "revision" not in mocks["pipeline"].call_args.kwargs
 
+    def test_trust_remote_code_reaches_both_loaders(self):
+        _, mocks = _make_adapter(trust_remote_code=True)
+
+        assert (
+            mocks["tokenizer_cls"].from_pretrained.call_args.kwargs["trust_remote_code"]
+            is True
+        )
+        assert (
+            mocks["model_cls"].from_pretrained.call_args.kwargs["trust_remote_code"]
+            is True
+        )
+        assert "trust_remote_code" not in mocks["pipeline"].call_args.kwargs
+
 
 # TestStreaming
 
