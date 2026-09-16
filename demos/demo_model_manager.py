@@ -14,8 +14,6 @@ from fairlib import (
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import AbstractChatModel
 
-LOCAL_PROVIDERS = {"ollama", "huggingface", "hf", "local"}
-
 
 def _agent(model: AbstractChatModel) -> SimpleAgent:
     tools = ToolRegistry()
@@ -37,17 +35,8 @@ async def main(model_ids: list[str]) -> None:
     for model_id in manager.list_models():
         print(f"- {model_id}")
 
-    if not model_ids:
-        model_ids = [
-            model_id
-            for model_id in manager.list_models()
-            if manager.settings.models[model_id].provider.lower() in LOCAL_PROVIDERS
-        ][:2]
     if len(model_ids) != 2:
-        raise ConfigurationError(
-            "Provide exactly two local model ids, or configure at least two "
-            "Ollama/HuggingFace entries."
-        )
+        raise ConfigurationError("Provide exactly two installed local model ids.")
 
     prompt = (
         "Answer now with tool_name: final_answer and a one-sentence tool_input "
@@ -63,6 +52,6 @@ async def main(model_ids: list[str]) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("model_ids", nargs="*")
+    parser.add_argument("model_ids", nargs=2, help="installed local model aliases")
     args = parser.parse_args()
     asyncio.run(main(args.model_ids))

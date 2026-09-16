@@ -1,6 +1,7 @@
 """Settings-driven registry and factory for MAL model adapters."""
 
 from importlib import import_module
+from inspect import signature
 from threading import Lock
 from typing import Callable, Dict, List, Tuple, Union
 
@@ -56,36 +57,44 @@ class ModelManager(AbstractModelManager):
         if model_id not in self.settings.models:
             raise ConfigurationError(f"Model {model_id!r} is not configured.")
 
-        # ponytail: this serializes first construction across aliases; use
-        # per-alias single-flight locks if parallel cold starts become necessary.
-        with self._model_lock:
-            model = self._models.get(model_id)
-            if model is None:
-                model = self._build_model(self.settings.models[model_id])
-                self._models[model_id] = model
-
+        # This serializes first construction across aliases; use per-alias
+        # single-flight locks if parallel cold starts become necessary.
         expected_type = (
             AbstractChatModel if model_type == "chat" else AbstractLanguageModel
         )
+        with self._model_lock:
+            model = self._models.get(model_id)
+            if model is None:
+                model = self._build_model(model_id, self.settings.models[model_id])
+                if not isinstance(model, expected_type):
+                    raise ConfigurationError(
+                        f"Model {model_id!r} does not implement the "
+                        f"{model_type!r} model interface."
+                    )
+                self._models[model_id] = model
+
         if not isinstance(model, expected_type):
             raise ConfigurationError(
                 f"Model {model_id!r} does not implement the {model_type!r} model interface."
             )
         return model
 
-    def _build_model(self, config: ModelSettings) -> Model:
-        provider = config.provider.lower()
+    def _resolve_factory(self, provider: str) -> AdapterFactory:
+        """Resolve a provider without importing unrelated adapter stacks."""
         factory_entry = _PROVIDERS.get(provider)
         if factory_entry is None:
-            raise ConfigurationError(f"Unsupported model provider {config.provider!r}.")
-        factory = (
+            raise ConfigurationError(f"Unsupported model provider {provider!r}.")
+        return (
             getattr(import_module(factory_entry[0]), factory_entry[1])
             if isinstance(factory_entry, tuple)
             else factory_entry
         )
 
+    def _adapter_kwargs(self, config: ModelSettings) -> dict:
+        """Translate one model setting into adapter constructor arguments."""
+        provider = config.provider.lower()
         kwargs = dict(config.kwargs)
-        timeout = getattr(getattr(self.settings, "llm", None), "timeout", None)
+        timeout = self.settings.llm.timeout
         if timeout is not None:
             kwargs.setdefault("timeout", timeout)
         if provider in {"openai", "anthropic", "gemini"}:
@@ -116,4 +125,16 @@ class ModelManager(AbstractModelManager):
             if config.max_tokens is not None:
                 kwargs.setdefault("max_tokens", config.max_tokens)
 
+        return kwargs
+
+    def _build_model(self, model_id: str, config: ModelSettings) -> Model:
+        provider = config.provider.lower()
+        factory = self._resolve_factory(provider)
+        kwargs = self._adapter_kwargs(config)
+        try:
+            signature(factory).bind(**kwargs)
+        except TypeError as exc:
+            raise ConfigurationError(
+                f"Invalid configuration for model {model_id!r}: {exc}"
+            ) from exc
         return factory(**kwargs)

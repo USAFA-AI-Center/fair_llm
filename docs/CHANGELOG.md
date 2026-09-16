@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Settings-driven `ModelManager` implementation and public
+  `AbstractModelManager`/`ModelManager` exports, with lazy provider loading and
+  cached adapter construction (issue 139).
+
 - Orchestration layer (issue 70): single-node `FileWorkQueue` with
   cross-process leased claims (shared POSIX flock helper),
   `CheckpointWorkRunner` that resumes conversation state from
@@ -28,6 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pip install 'fair-llm[local]'` for HuggingFaceAdapter / torch).
 
 ### Changed
+
+- `ModelSettings.kwargs` now carries provider-specific constructor arguments.
+  OpenAI, Anthropic, and Gemini adapters accept generation defaults through an
+  `options` argument; Hugging Face accepts `revision`; and their
+  `describe_config().adapter_kwargs` records these values under `options`.
+  Consumers of saved agent configuration should accept this additional nested
+  metadata when reading newly written records.
 
 - `BaseAgent.arun` now accepts keyword-only `resume: bool = False`. Custom
   subclasses that do not implement resume behavior may ignore it, but must add

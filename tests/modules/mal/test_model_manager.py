@@ -2,6 +2,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from inspect import signature
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -88,6 +89,22 @@ def test_production_registry_maps_every_supported_provider():
             "LoadBalancerAdapter",
         ),
     }
+
+
+@pytest.mark.parametrize("provider", manager_module._PROVIDERS)
+def test_derived_kwargs_bind_to_production_adapter_signatures(provider):
+    config = ModelSettings(
+        provider=provider,
+        model_name="model",
+        kwargs={"manager_ip": "model-host"}
+        if provider in {"load_balancer", "loadbalancer"}
+        else {},
+    )
+    manager = ModelManager(_settings({"chosen": config}))
+
+    factory = manager._resolve_factory(provider)
+
+    signature(factory).bind(**manager._adapter_kwargs(config))
 
 
 def test_importing_manager_does_not_import_provider_stacks():
@@ -259,14 +276,48 @@ def test_rejects_unknown_model_id_type_and_provider():
         manager.get_model("bad")
 
 
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        (
+            ModelSettings(
+                provider="ollama",
+                model_name="model",
+                kwargs={"hsot": "http://localhost:11434"},
+            ),
+            "hsot",
+        ),
+        (
+            ModelSettings(provider="load_balancer", model_name="model"),
+            "manager_ip",
+        ),
+    ],
+)
+def test_rejects_adapter_kwargs_that_do_not_bind(config, message):
+    manager = ModelManager(_settings({"chosen": config}))
+
+    with pytest.raises(ConfigurationError, match=rf"chosen.*{message}"):
+        manager.get_model("chosen")
+
+
 def test_rejects_model_that_does_not_implement_requested_interface(monkeypatch):
-    monkeypatch.setitem(manager_module._PROVIDERS, "ollama", lambda **_kwargs: object())
+    calls = []
+
+    def build(**_kwargs):
+        calls.append(None)
+        return object()
+
+    monkeypatch.setitem(manager_module._PROVIDERS, "ollama", build)
     manager = ModelManager(
         _settings({"local": ModelSettings(provider="ollama", model_name="model")})
     )
 
     with pytest.raises(ConfigurationError, match="does not implement"):
         manager.get_model("local")
+    with pytest.raises(ConfigurationError, match="does not implement"):
+        manager.get_model("local")
+
+    assert len(calls) == 2
 
 
 class _TextModel(AbstractLanguageModel):
