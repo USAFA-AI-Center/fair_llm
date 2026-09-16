@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -25,7 +26,7 @@ from fairlib.core.interfaces.session import (
     AbstractSessionStore,
 )
 from fairlib.core.json_utils import plain_data
-from fairlib.core.limits import exact_isinstance, exception_text
+from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
 from fairlib.core.message import Message
 
 SESSION_RECORD_VERSION = 2
@@ -107,17 +108,64 @@ class SessionRecord(AbstractSessionRecord):
         )
 
 
-def _storable_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
-    """Return checkpoint as an AgentCheckpoint the store writes and reads back unchanged.
+def _json_copy(value: object) -> Any:
+    """Return value rebuilt from its real storage as plain JSON data.
 
-    An AgentCheckpoint passes through. Any other checkpoint, an AgentCheckpoint
-    subclass included, is rebuilt from its to_dict payload: the payload must
-    carry the AgentCheckpoint fields with their exact types and the current
-    version, and must come back equal from a strict JSON round trip, so no
-    field is defaulted or coerced and the stored copy shares nothing with the
-    caller's objects. A fairlib error raised while the payload is read
-    propagates; any other failure is a ConfigurationError, raised before the
-    store writes anything.
+    A checkpoint payload comes from a plugin, and a subclass of a JSON type
+    can override the methods that would read it - items, iteration,
+    rendering, equality, hashing - to describe content other than what it
+    stores. The copy classifies each value by its real type and reads it
+    through the base type's own methods (dict.items, list.__iter__,
+    str.__str__, int.__int__, float.__float__), so none of the value's own
+    methods runs and the result holds only exact dict, list, str, int,
+    float, bool, and None. A subclass of one of those types is copied as
+    the base value it stores. Anything else, a dict key that is not a str,
+    a float that is not finite, and two keys that store the same text are
+    refused with ConfigurationError.
+    """
+    if value is None or exact_isinstance(value, bool):
+        return value
+    if exact_isinstance(value, str):
+        return exact_str(value)
+    if exact_isinstance(value, int):
+        return int.__int__(value)
+    if exact_isinstance(value, float):
+        number = float.__float__(value)
+        if not math.isfinite(number):
+            raise ConfigurationError("A checkpoint payload's floats must be finite.")
+        return number
+    if exact_isinstance(value, list):
+        return [_json_copy(item) for item in list.__iter__(value)]
+    if exact_isinstance(value, dict):
+        copied: dict[str, Any] = {}
+        for key, item in dict.items(value):
+            if not exact_isinstance(key, str):
+                raise ConfigurationError(
+                    f"A checkpoint payload's keys must be str, not {type_name(key)}."
+                )
+            copied[exact_str(key)] = _json_copy(item)
+        if len(copied) != dict.__len__(value):
+            raise ConfigurationError(
+                "A checkpoint payload holds two keys that store the same text."
+            )
+        return copied
+    raise ConfigurationError(
+        f"A checkpoint payload holds {type_name(value)}, which is not plain JSON data."
+    )
+
+
+def _storable_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
+    """Return checkpoint as an AgentCheckpoint for the store to write.
+
+    An AgentCheckpoint passes through as it is. Any other checkpoint, an
+    AgentCheckpoint subclass included, is rebuilt from its to_dict payload:
+    the payload must carry the AgentCheckpoint fields with their exact types
+    and the current version, metadata when present must be a dict, and the
+    fields are copied with _json_copy, so the stored copy is exact JSON data
+    that reads back equal, nothing in it is defaulted or coerced, and it
+    shares nothing with the caller's objects. A fairlib error raised while
+    the payload is read propagates; any other failure is a
+    ConfigurationError, raised before the store writes anything.
     """
     if type(checkpoint) is AgentCheckpoint:
         return checkpoint
@@ -156,16 +204,13 @@ def _storable_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
             )
         if type(copied["created_at"]) is not str:
             raise ConfigurationError("A checkpoint payload's created_at must be a str.")
-        if "metadata" in copied and not exact_isinstance(copied["metadata"], Mapping):
-            raise ConfigurationError(
-                "A checkpoint payload's metadata must be a mapping."
-            )
-        plain = json.loads(json.dumps(copied, allow_nan=False))
-        if plain != copied:
-            raise ConfigurationError(
-                "A checkpoint payload must be plain JSON data that reads back "
-                "unchanged."
-            )
+        metadata = copied.get("metadata", {})
+        if not exact_isinstance(metadata, dict):
+            raise ConfigurationError("A checkpoint payload's metadata must be a dict.")
+        stored = _json_copy({**copied, "metadata": metadata})
+        # The copy holds exact JSON types only, so it reads back equal; the
+        # encoder still refuses an int too long to write as decimal text.
+        json.dumps(stored, allow_nan=False)
     except FairlibError:
         raise
     except Exception as exc:
@@ -173,11 +218,11 @@ def _storable_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
             f"A checkpoint payload could not be stored: {exception_text(exc)}"
         ) from exc
     return AgentCheckpoint(
-        history_length=plain["history_length"],
-        checkpoint_id=plain["checkpoint_id"],
-        version=plain["version"],
-        created_at=plain["created_at"],
-        metadata=plain.get("metadata", {}),
+        history_length=stored["history_length"],
+        checkpoint_id=stored["checkpoint_id"],
+        version=stored["version"],
+        created_at=stored["created_at"],
+        metadata=stored["metadata"],
     )
 
 

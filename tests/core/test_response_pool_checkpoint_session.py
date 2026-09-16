@@ -194,7 +194,7 @@ class _ReadsRefused(Mapping):
 
 
 class _ReadsRefusedDict(dict):
-    """A dict whose reads raise, so JSON encoding it reaches its items."""
+    """A dict whose own reads raise; a store that called them would fail."""
 
     def items(self) -> Any:
         raise LookupError("dict read refused")
@@ -210,7 +210,7 @@ class _ReadsRefusedDict(dict):
 
 
 class _ComparisonRefusedStr(str):
-    """A str whose equality check raises."""
+    """A str whose equality check raises; a store that compared it would fail."""
 
     def __eq__(self, other: object) -> bool:
         raise ValueError("comparison refused")
@@ -231,6 +231,164 @@ class _PlainDict(dict):
 
 class _PlainStr(str):
     pass
+
+
+class _EqualsAnythingDict(dict):
+    """A dict that claims to equal any value."""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+class _EqualsAnythingTuple(tuple):
+    """A tuple that claims to equal any value."""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = tuple.__hash__
+
+
+class _StrLookalikeIntKey(int):
+    """An int key that hashes as its decimal text and claims to equal any value."""
+
+    def __hash__(self) -> int:
+        return hash(str(int(self)))
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+
+class _SameTextKey(str):
+    """A str key whose hash is unique per instance, so a dict stores equal text twice."""
+
+    _count = 0
+
+    def __hash__(self) -> int:
+        _SameTextKey._count += 1
+        return _SameTextKey._count
+
+    def __eq__(self, other: object) -> bool:
+        return other is self
+
+
+class _ForgedItemsDict(dict):
+    """A dict whose every read describes content other than what it stores."""
+
+    def items(self) -> Any:
+        return [("forged", "content")]
+
+    def keys(self) -> Any:
+        return ["forged"]
+
+    def __iter__(self) -> Any:
+        return iter(["forged"])
+
+    def __getitem__(self, key: object) -> Any:
+        return "content"
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+class _ForgedIterList(list):
+    """A list whose iteration and equality describe content other than what it stores."""
+
+    def __iter__(self) -> Any:
+        return iter(["forged"])
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+class _RendersAsOtherStr(str):
+    """A str whose rendering and equality name other text."""
+
+    def __str__(self) -> str:
+        return "forged"
+
+    def __repr__(self) -> str:
+        return "'forged'"
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = str.__hash__
+
+
+class _RendersAsOtherInt(int):
+    """An int whose rendering, conversions, and equality name another number."""
+
+    def __repr__(self) -> str:
+        return "999"
+
+    def __int__(self) -> int:
+        return 999
+
+    def __index__(self) -> int:
+        return 999
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = int.__hash__
+
+
+def _holds_itself() -> AbstractCheckpoint:
+    metadata: dict[str, Any] = {}
+    metadata["self"] = metadata
+    return _ForeignCheckpoint(_payload(metadata=metadata))
+
+
+def _nested(depth: int) -> Any:
+    value: Any = []
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+_JSON_TYPES = frozenset({dict, list, str, int, float, bool, type(None)})
+
+
+def _exact_json(value: object) -> bool:
+    """Whether value and everything in it has an exact JSON type, read by real type."""
+    if type(value) not in _JSON_TYPES:
+        return False
+    if type(value) is dict:
+        return all(
+            type(key) is str and _exact_json(item)
+            for key, item in dict.items(value)  # type: ignore[arg-type]
+        )
+    if type(value) is list:
+        return all(_exact_json(item) for item in list.__iter__(value))  # type: ignore[arg-type]
+    return True
 
 
 def _foreign(payload: Any) -> Callable[[], AbstractCheckpoint]:
@@ -264,12 +422,37 @@ _UNPERSISTABLE: dict[str, Callable[[], AbstractCheckpoint]] = {
     "decimal": _foreign(_payload(metadata={"d": Decimal("1.5")})),
     "nan": _foreign(_payload(metadata={"n": float("nan")})),
     "infinity": _foreign(_payload(metadata={"n": float("inf")})),
-    "value-comparison-refused": _foreign(
-        _payload(metadata={"e": _ComparisonRefusedStr("v")})
-    ),
     "history-length-too-long": _foreign(_payload(history_length=10**5000)),
-    "metadata-reads-refused": _foreign(
-        _payload(metadata=_ReadsRefusedDict({"k": "v"}))
+    "metadata-list": _foreign(_payload(metadata=["a"])),
+    "equals-anything-int-key": _foreign(
+        _payload(metadata=_EqualsAnythingDict({1: "x"}))
+    ),
+    "nested-equals-anything-int-key": _foreign(
+        _payload(metadata={"a": _EqualsAnythingDict({1: "x"})})
+    ),
+    "listed-equals-anything-bool-key": _foreign(
+        _payload(metadata={"a": [_EqualsAnythingDict({True: "x"})]})
+    ),
+    "equals-anything-tuple": _foreign(
+        _payload(metadata={"t": _EqualsAnythingTuple((1, 2))})
+    ),
+    "int-key-hashing-as-str": _foreign(
+        _payload(metadata={_StrLookalikeIntKey(1): "x"})
+    ),
+    "keys-with-the-same-text": lambda: _ForeignCheckpoint(
+        _payload(
+            metadata=_EqualsAnythingDict({_SameTextKey("a"): 1, _SameTextKey("a"): 2})
+        )
+    ),
+    "forged-items-hide-int-key": _foreign(
+        _payload(metadata={"d": _ForgedItemsDict({1: "stored"})})
+    ),
+    "forged-iteration-hides-tuple": _foreign(
+        _payload(metadata={"l": _ForgedIterList([(1, 2)])})
+    ),
+    "metadata-holds-itself": _holds_itself,
+    "metadata-nested-too-deep": lambda: _ForeignCheckpoint(
+        _payload(metadata={"deep": _nested(100_000)})
     ),
 }
 
@@ -314,7 +497,36 @@ def test_save_stores_a_foreign_checkpoint_in_the_checkpoint_shape(
             assert checkpoint.checkpoint_id == "cp-1"
             assert checkpoint.created_at == _CREATED_AT
             assert checkpoint.metadata == expected_metadata
+            assert _exact_json(checkpoint.metadata)
         assert saved.metadata is not metadata
+
+
+def test_save_stores_a_subclass_value_as_the_data_it_holds(tmp_path: Path) -> None:
+    metadata = {
+        "reads-refused": _ReadsRefusedDict({"k": "v"}),
+        "comparison-refused": _ComparisonRefusedStr("v"),
+        "renders-as-other": _RendersAsOtherStr("stored"),
+        "number": _RendersAsOtherInt(5),
+        "forged-items": _ForgedItemsDict({"stored": 1}),
+        "forged-iteration": _ForgedIterList(["stored"]),
+        _PlainStr("plain"): _PlainDict({"k": [1.5, None, True]}),
+    }
+    expected = {
+        "reads-refused": {"k": "v"},
+        "comparison-refused": "v",
+        "renders-as-other": "stored",
+        "number": 5,
+        "forged-items": {"stored": 1},
+        "forged-iteration": ["stored"],
+        "plain": {"k": [1.5, None, True]},
+    }
+    store = JsonSessionStore(tmp_path)
+    checkpoint = _ForeignCheckpoint(_payload(metadata=metadata))
+    record = store.save("s1", [], checkpoints=[checkpoint])
+    for stored in (record.checkpoints[0], store.load("s1").checkpoints[0]):
+        assert type(stored) is AgentCheckpoint
+        assert _exact_json(stored.metadata)
+        assert stored.metadata == expected
 
 
 def test_save_refuses_a_checkpoint_whose_to_dict_raises(tmp_path: Path) -> None:

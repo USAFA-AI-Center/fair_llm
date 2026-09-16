@@ -67,8 +67,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `JsonSessionStore.save` accepts any `AbstractCheckpoint`. A checkpoint that
   is not an `AgentCheckpoint` (including a subclass) is stored as one when its
   `to_dict()` carries the `AgentCheckpoint` fields with their types and the
-  current `version`, and the whole payload is plain JSON data; otherwise
-  `save` raises `ConfigurationError` before writing. A `to_dict()` that raises
+  current `version`, and its `metadata` is a dict of plain JSON data (dicts
+  with `str` keys, lists, `str`, `int`, finite `float`, `bool` and `None`);
+  otherwise `save` raises `ConfigurationError` before writing. A value whose
+  type subclasses one of these is stored as the base value it holds, read
+  without calling its own methods. A `to_dict()` that raises
   a fairlib error propagates it; any other exception it raises becomes
   `ConfigurationError`. Loaded checkpoints are `AgentCheckpoint` instances.
 

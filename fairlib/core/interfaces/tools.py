@@ -247,7 +247,10 @@ class AbstractTool(ABC):
         is raised before acall runs. Unlike the executor, invoke does not
         re-validate a different model into the schema.
         """
-        name = getattr(self, "name", None)
+        try:
+            name = getattr(self, "name", None)
+        except Exception:  # a name that cannot be read labels by the tool's type
+            name = None
         tool_name = name if type(name) is str else type_name(self, "tool")
         try:
             schema = getattr(self, "input_schema", None)
@@ -276,11 +279,11 @@ class AbstractTool(ABC):
         except ToolInvocationError:
             raise
         except Exception as exc:
-            raise ToolInvocationError.wrap(self.name, exc) from exc
+            raise ToolInvocationError.wrap(tool_name, exc) from exc
         if not isinstance(result, ToolOutput):
             raise ToolInvocationError(
-                f"Tool '{self.name}' returned non-ToolOutput: {type(result).__name__}",
-                tool_name=self.name,
+                f"Tool '{tool_name}' returned non-ToolOutput: {type(result).__name__}",
+                tool_name=tool_name,
                 raw_output=str(result),
             )
         return result

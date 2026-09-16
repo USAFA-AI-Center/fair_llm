@@ -172,3 +172,58 @@ def test_invoke_accepts_a_subclass_of_its_input_schema() -> None:
     assert isinstance(result, TextResult)
     assert result.result == "child"
     assert tool.calls == 1
+
+
+class _NamelessRaising(AbstractTool):
+    description = "raises without a name"
+    input_schema = _OkInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: _OkInput) -> ToolOutput:
+        raise ValueError("boom")
+
+
+class _NamelessBadReturn(_NamelessRaising):
+    async def acall(self, tool_input: _OkInput) -> ToolOutput:
+        return object()  # type: ignore[return-value]
+
+
+class _NonStrName(_NamelessRaising):
+    name = 5  # type: ignore[assignment]
+
+
+class _NameReadRefused(_NamelessRaising):
+    @property
+    def name(self) -> str:  # type: ignore[override]
+        raise ValueError("name read refused")
+
+
+class _NameReadRefusedBadReturn(_NameReadRefused):
+    async def acall(self, tool_input: _OkInput) -> ToolOutput:
+        return object()  # type: ignore[return-value]
+
+
+@pytest.mark.parametrize(
+    "tool_class",
+    [
+        _NamelessRaising,
+        _NamelessBadReturn,
+        _NonStrName,
+        _NameReadRefused,
+        _NameReadRefusedBadReturn,
+    ],
+)
+def test_invoke_labels_a_tool_without_a_str_name_by_its_type(
+    tool_class: type[AbstractTool],
+) -> None:
+    with pytest.raises(ToolInvocationError) as ei:
+        asyncio.run(tool_class().invoke(_OkInput(msg="x")))
+    assert type(ei.value) is ToolInvocationError
+    assert ei.value.tool_name == tool_class.__name__
+
+
+def test_invoke_labels_a_refused_name_read_on_the_input_check() -> None:
+    with pytest.raises(ToolInputValidationError) as ei:
+        asyncio.run(_NameReadRefused().invoke(_OtherInput(msg="x")))
+    assert ei.value.tool_name == "_NameReadRefused"
