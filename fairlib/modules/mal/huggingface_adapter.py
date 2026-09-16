@@ -124,6 +124,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         quantized: bool = False,
         stream: bool = False,
         auth_token: Optional[str] = None,
+        revision: Optional[str] = None,
         **kwargs,
     ):
 
@@ -163,7 +164,11 @@ class HuggingFaceAdapter(AbstractChatModel):
                 stream,
             )
 
-        loading_args = {"token": self.auth_token} if self.auth_token else {}
+        loading_args = {}
+        if self.auth_token:
+            loading_args["token"] = self.auth_token
+        if revision is not None:
+            loading_args["revision"] = revision
 
         self.tokenizer = self._load_tokenizer(loading_args)
 

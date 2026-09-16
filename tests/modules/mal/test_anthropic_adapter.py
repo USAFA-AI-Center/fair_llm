@@ -24,7 +24,7 @@ from fairlib.core.message import Message
 # ---------------------------------------------------------------------------
 
 
-def _make_adapter(api_key="test-key", model_name="claude-3-opus-20240229"):
+def _make_adapter(api_key="test-key", model_name="claude-3-opus-20240229", **kwargs):
     """Construct an AnthropicAdapter with mocked clients."""
     with (
         patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
@@ -38,7 +38,7 @@ def _make_adapter(api_key="test-key", model_name="claude-3-opus-20240229"):
 
         from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
 
-        adapter = AnthropicAdapter(api_key=api_key, model_name=model_name)
+        adapter = AnthropicAdapter(api_key=api_key, model_name=model_name, **kwargs)
 
         return adapter, {
             "sync_client": mock_sync_client,
@@ -132,6 +132,20 @@ class TestPrepareMessages:
 
 
 class TestAInvoke:
+    def test_constructor_defaults_apply_and_call_options_override(self):
+        adapter, mocks = _make_adapter(options={"temperature": 0.2, "max_tokens": 64})
+        response = MagicMock()
+        response.content = [MagicMock(text="ok")]
+        mocks["async_client"].messages.create = AsyncMock(return_value=response)
+
+        asyncio.run(
+            adapter.ainvoke([Message(role="user", content="hi")], temperature=0.4)
+        )
+
+        call = mocks["async_client"].messages.create.call_args.kwargs
+        assert call["extra_body"]["temperature"] == 0.4
+        assert call["max_tokens"] == 64
+
     def test_ainvoke_returns_message(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
@@ -374,7 +388,7 @@ def test_describe_config():
         adapter="AnthropicAdapter",
         model_name="claude-3-opus-20240229",
         provider="anthropic",
-        adapter_kwargs={},
+        adapter_kwargs={"options": {}},
     )
 
 

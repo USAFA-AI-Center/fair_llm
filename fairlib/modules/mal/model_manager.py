@@ -1,30 +1,35 @@
 """Settings-driven registry and factory for MAL model adapters."""
 
-from typing import Callable, Dict, List, Union
+from importlib import import_module
+from threading import Lock
+from typing import Callable, Dict, List, Tuple, Union
 
 from fairlib.core.config import settings
 from fairlib.core.config_schemas import AppSettings, ModelSettings
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import AbstractChatModel, AbstractLanguageModel
 from fairlib.core.interfaces.model_manager import AbstractModelManager
-from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
-from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
-from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
-from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 
 Model = Union[AbstractChatModel, AbstractLanguageModel]
 AdapterFactory = Callable[..., Model]
+LazyFactory = Tuple[str, str]
 
-_PROVIDERS: Dict[str, AdapterFactory] = {
-    "openai": OpenAIAdapter,
-    "anthropic": AnthropicAdapter,
-    "ollama": OllamaAdapter,
-    "huggingface": HuggingFaceAdapter,
-    "hf": HuggingFaceAdapter,
-    "local": HuggingFaceAdapter,
-    "load_balancer": LoadBalancerAdapter,
-    "loadbalancer": LoadBalancerAdapter,
+_PROVIDERS: Dict[str, Union[AdapterFactory, LazyFactory]] = {
+    "openai": ("fairlib.modules.mal.openai_adapter", "OpenAIAdapter"),
+    "anthropic": ("fairlib.modules.mal.anthropic_adapter", "AnthropicAdapter"),
+    "gemini": ("fairlib.modules.mal.gemini_adapter", "GeminiAdapter"),
+    "ollama": ("fairlib.modules.mal.local_llama_adapter", "OllamaAdapter"),
+    "huggingface": ("fairlib.modules.mal.huggingface_adapter", "HuggingFaceAdapter"),
+    "hf": ("fairlib.modules.mal.huggingface_adapter", "HuggingFaceAdapter"),
+    "local": ("fairlib.modules.mal.huggingface_adapter", "HuggingFaceAdapter"),
+    "load_balancer": (
+        "fairlib.modules.mal.load_balancer_adapter",
+        "LoadBalancerAdapter",
+    ),
+    "loadbalancer": (
+        "fairlib.modules.mal.load_balancer_adapter",
+        "LoadBalancerAdapter",
+    ),
 }
 
 
@@ -34,6 +39,7 @@ class ModelManager(AbstractModelManager):
     def __init__(self, app_settings: AppSettings = settings) -> None:
         self.settings = app_settings
         self._models: Dict[str, Model] = {}
+        self._model_lock = Lock()
 
     def list_models(self) -> List[str]:
         """Return configured model aliases in settings order."""
@@ -50,10 +56,13 @@ class ModelManager(AbstractModelManager):
         if model_id not in self.settings.models:
             raise ConfigurationError(f"Model {model_id!r} is not configured.")
 
-        model = self._models.get(model_id)
-        if model is None:
-            model = self._build_model(self.settings.models[model_id])
-            self._models[model_id] = model
+        # ponytail: this serializes first construction across aliases; use
+        # per-alias single-flight locks if parallel cold starts become necessary.
+        with self._model_lock:
+            model = self._models.get(model_id)
+            if model is None:
+                model = self._build_model(self.settings.models[model_id])
+                self._models[model_id] = model
 
         expected_type = (
             AbstractChatModel if model_type == "chat" else AbstractLanguageModel
@@ -66,19 +75,29 @@ class ModelManager(AbstractModelManager):
 
     def _build_model(self, config: ModelSettings) -> Model:
         provider = config.provider.lower()
-        factory = _PROVIDERS.get(provider)
-        if factory is None:
+        factory_entry = _PROVIDERS.get(provider)
+        if factory_entry is None:
             raise ConfigurationError(f"Unsupported model provider {config.provider!r}.")
+        factory = (
+            getattr(import_module(factory_entry[0]), factory_entry[1])
+            if isinstance(factory_entry, tuple)
+            else factory_entry
+        )
 
         kwargs = dict(config.kwargs)
-        if provider == "openai":
+        timeout = getattr(getattr(self.settings, "llm", None), "timeout", None)
+        if timeout is not None:
+            kwargs.setdefault("timeout", timeout)
+        if provider in {"openai", "anthropic", "gemini"}:
             kwargs.setdefault("model_name", config.model_name)
-            if self.settings.api_keys.openai_api_key:
-                kwargs.setdefault("api_key", self.settings.api_keys.openai_api_key)
-        elif provider == "anthropic":
-            kwargs.setdefault("model_name", config.model_name)
-            if self.settings.api_keys.anthropic_api_key:
-                kwargs.setdefault("api_key", self.settings.api_keys.anthropic_api_key)
+            api_key = getattr(self.settings.api_keys, f"{provider}_api_key")
+            if api_key:
+                kwargs.setdefault("api_key", api_key)
+            options = dict(kwargs.pop("options", {}))
+            options.setdefault("temperature", config.temperature)
+            if config.max_tokens is not None:
+                options.setdefault("max_tokens", config.max_tokens)
+            kwargs["options"] = options
         elif provider == "ollama":
             kwargs.setdefault("model_name", config.model_name)
             options = dict(kwargs.pop("options", {}))

@@ -1,3 +1,7 @@
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -5,13 +9,17 @@ import pytest
 
 from fairlib.core.config_schemas import APIKeys, ModelSettings
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, AbstractLanguageModel
 from fairlib.modules.mal import model_manager as manager_module
 from fairlib.modules.mal.model_manager import ModelManager
 
 
-def _settings(models, **api_keys):
-    return SimpleNamespace(models=models, api_keys=APIKeys(**api_keys))
+def _settings(models, llm_timeout=120, **api_keys):
+    return SimpleNamespace(
+        models=models,
+        api_keys=APIKeys(**api_keys),
+        llm=SimpleNamespace(timeout=llm_timeout),
+    )
 
 
 def _recording_factory(calls):
@@ -39,18 +47,89 @@ def test_lists_configured_models_and_caches_by_id(monkeypatch):
     assert len(calls) == 1
 
 
+def test_concurrent_first_access_builds_one_adapter(monkeypatch):
+    calls = []
+
+    def build(**kwargs):
+        calls.append(kwargs)
+        time.sleep(0.05)
+        return MagicMock(spec=AbstractChatModel)
+
+    monkeypatch.setitem(manager_module._PROVIDERS, "ollama", build)
+    manager = ModelManager(
+        _settings({"local": ModelSettings(provider="ollama", model_name="qwen:7b")})
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        models = list(pool.map(lambda _: manager.get_model("local"), range(2)))
+
+    assert models[0] is models[1]
+    assert len(calls) == 1
+
+
+def test_production_registry_maps_every_supported_provider():
+    assert manager_module._PROVIDERS == {
+        "openai": ("fairlib.modules.mal.openai_adapter", "OpenAIAdapter"),
+        "anthropic": ("fairlib.modules.mal.anthropic_adapter", "AnthropicAdapter"),
+        "gemini": ("fairlib.modules.mal.gemini_adapter", "GeminiAdapter"),
+        "ollama": ("fairlib.modules.mal.local_llama_adapter", "OllamaAdapter"),
+        "huggingface": (
+            "fairlib.modules.mal.huggingface_adapter",
+            "HuggingFaceAdapter",
+        ),
+        "hf": ("fairlib.modules.mal.huggingface_adapter", "HuggingFaceAdapter"),
+        "local": ("fairlib.modules.mal.huggingface_adapter", "HuggingFaceAdapter"),
+        "load_balancer": (
+            "fairlib.modules.mal.load_balancer_adapter",
+            "LoadBalancerAdapter",
+        ),
+        "loadbalancer": (
+            "fairlib.modules.mal.load_balancer_adapter",
+            "LoadBalancerAdapter",
+        ),
+    }
+
+
+def test_importing_manager_does_not_import_provider_stacks():
+    command = (
+        "import sys; import fairlib.modules.mal.model_manager; "
+        "assert not ({'torch', 'transformers'} & sys.modules.keys())"
+    )
+    subprocess.run([sys.executable, "-c", command], check=True)
+
+
 @pytest.mark.parametrize(
     ("provider", "api_keys", "expected"),
     [
         (
             "openai",
             {"openai_api_key": "openai-key"},
-            {"model_name": "model", "api_key": "openai-key", "timeout": 3},
+            {
+                "model_name": "model",
+                "api_key": "openai-key",
+                "timeout": 3,
+                "options": {"temperature": 0.2, "max_tokens": 64},
+            },
         ),
         (
             "anthropic",
             {"anthropic_api_key": "anthropic-key"},
-            {"model_name": "model", "api_key": "anthropic-key", "timeout": 3},
+            {
+                "model_name": "model",
+                "api_key": "anthropic-key",
+                "timeout": 3,
+                "options": {"temperature": 0.2, "max_tokens": 64},
+            },
+        ),
+        (
+            "gemini",
+            {"gemini_api_key": "gemini-key"},
+            {
+                "model_name": "model",
+                "api_key": "gemini-key",
+                "timeout": 3,
+                "options": {"temperature": 0.2, "max_tokens": 64},
+            },
         ),
         (
             "ollama",
@@ -58,6 +137,7 @@ def test_lists_configured_models_and_caches_by_id(monkeypatch):
             {
                 "model_name": "model",
                 "host": "http://model-host:11434",
+                "timeout": 120,
                 "options": {"temperature": 0.2, "max_tokens": 64},
             },
         ),
@@ -67,6 +147,7 @@ def test_lists_configured_models_and_caches_by_id(monkeypatch):
             {
                 "model_name": "model",
                 "quantized": True,
+                "timeout": 120,
                 "temperature": 0.2,
                 "max_new_tokens": 64,
             },
@@ -77,6 +158,7 @@ def test_lists_configured_models_and_caches_by_id(monkeypatch):
             {
                 "model": "model",
                 "manager_ip": "model-host",
+                "timeout": 120,
                 "temperature": 0.2,
                 "max_tokens": 64,
             },
@@ -91,6 +173,7 @@ def test_builds_each_provider_with_entry_kwargs(
     provider_kwargs = {
         "openai": {"timeout": 3},
         "anthropic": {"timeout": 3},
+        "gemini": {"timeout": 3},
         "ollama": {"host": "http://model-host:11434"},
         "huggingface": {"quantized": True},
         "load_balancer": {"manager_ip": "model-host"},
@@ -113,6 +196,21 @@ def test_builds_each_provider_with_entry_kwargs(
     manager.get_model("chosen")
 
     assert calls == [expected]
+
+
+def test_global_llm_timeout_is_forwarded(monkeypatch):
+    calls = []
+    monkeypatch.setitem(manager_module._PROVIDERS, "ollama", _recording_factory(calls))
+    manager = ModelManager(
+        _settings(
+            {"local": ModelSettings(provider="ollama", model_name="model")},
+            llm_timeout=17,
+        )
+    )
+
+    manager.get_model("local")
+
+    assert calls[0]["timeout"] == 17
 
 
 def test_explicit_adapter_kwargs_override_derived_defaults(monkeypatch):
@@ -138,6 +236,7 @@ def test_explicit_adapter_kwargs_override_derived_defaults(monkeypatch):
     assert calls == [
         {
             "model_name": "override",
+            "timeout": 120,
             "options": {
                 "temperature": 0.1,
                 "num_predict": 10,
@@ -168,3 +267,43 @@ def test_rejects_model_that_does_not_implement_requested_interface(monkeypatch):
 
     with pytest.raises(ConfigurationError, match="does not implement"):
         manager.get_model("local")
+
+
+class _TextModel(AbstractLanguageModel):
+    def invoke(self, prompt, **kwargs):
+        return prompt
+
+    async def ainvoke(self, prompt, **kwargs):
+        return prompt
+
+    def stream(self, prompt, **kwargs):
+        yield prompt
+
+    async def astream(self, prompt, **kwargs):
+        yield prompt
+
+
+def test_get_model_accepts_text_model(monkeypatch):
+    text_model = _TextModel()
+    monkeypatch.setitem(manager_module._PROVIDERS, "text-test", lambda **_: text_model)
+    manager = ModelManager(
+        _settings(
+            {"text": ModelSettings(provider="text-test", model_name="completion")}
+        )
+    )
+
+    assert manager.get_model("text", "text") is text_model
+
+
+def test_get_model_rejects_chat_adapter_for_text_request(monkeypatch):
+    monkeypatch.setitem(
+        manager_module._PROVIDERS,
+        "chat-test",
+        lambda **_: MagicMock(spec=AbstractChatModel),
+    )
+    manager = ModelManager(
+        _settings({"chat": ModelSettings(provider="chat-test", model_name="chat")})
+    )
+
+    with pytest.raises(ConfigurationError, match="'text' model interface"):
+        manager.get_model("chat", "text")

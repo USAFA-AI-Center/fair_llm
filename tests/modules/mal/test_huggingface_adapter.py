@@ -420,6 +420,17 @@ class TestConstructorValidation:
             adapter, _ = _make_adapter(auth_token="explicit-token")
             assert adapter.auth_token == "explicit-token"
 
+    def test_revision_pins_tokenizer_and_model_downloads(self):
+        _, mocks = _make_adapter(revision="immutable-commit")
+
+        assert mocks["tokenizer_cls"].from_pretrained.call_args.kwargs["revision"] == (
+            "immutable-commit"
+        )
+        assert mocks["model_cls"].from_pretrained.call_args.kwargs["revision"] == (
+            "immutable-commit"
+        )
+        assert "revision" not in mocks["pipeline"].call_args.kwargs
+
 
 # TestStreaming
 

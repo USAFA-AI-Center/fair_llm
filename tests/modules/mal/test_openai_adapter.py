@@ -19,7 +19,7 @@ from fairlib.core.message import Message
 # ---------------------------------------------------------------------------
 
 
-def _make_adapter(api_key="test-key", model_name="gpt-4o"):
+def _make_adapter(api_key="test-key", model_name="gpt-4o", **kwargs):
     """Construct an OpenAIAdapter with mocked OpenAI clients."""
     with (
         patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", True),
@@ -33,7 +33,7 @@ def _make_adapter(api_key="test-key", model_name="gpt-4o"):
 
         from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 
-        adapter = OpenAIAdapter(api_key=api_key, model_name=model_name)
+        adapter = OpenAIAdapter(api_key=api_key, model_name=model_name, **kwargs)
 
         return adapter, {
             "sync_client": mock_sync_client,
@@ -86,7 +86,7 @@ class TestConstructor:
             adapter="OpenAIAdapter",
             model_name="gpt-4o",
             provider="openai",
-            adapter_kwargs={},
+            adapter_kwargs={"options": {}},
         )
 
 
@@ -143,6 +143,18 @@ class TestPrepareMessages:
 
 
 class TestInvoke:
+    def test_constructor_defaults_apply_and_call_options_override(self):
+        adapter, mocks = _make_adapter(options={"temperature": 0.2, "max_tokens": 64})
+        response = MagicMock()
+        response.choices = [MagicMock(message=MagicMock(content="ok", tool_calls=None))]
+        mocks["sync_client"].chat.completions.create.return_value = response
+
+        adapter.invoke([Message(role="user", content="hi")], temperature=0.4)
+
+        call = mocks["sync_client"].chat.completions.create.call_args.kwargs
+        assert call["temperature"] == 0.4
+        assert call["max_tokens"] == 64
+
     def test_invoke_returns_message(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
