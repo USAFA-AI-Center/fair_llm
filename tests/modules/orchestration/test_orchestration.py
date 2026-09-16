@@ -11,6 +11,7 @@ from typing import Optional
 
 import pytest
 
+import fairlib.modules.orchestration.queue as queue_module
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
     ConfigurationError,
@@ -198,18 +199,21 @@ def test_file_queue_orphan_pending_prefers_done(tmp_path: Path):
     assert queue.claim(worker_id="w2") is None
 
 
-def test_file_queue_renew_prevents_lease_reclaim(tmp_path: Path):
+def test_file_queue_renew_prevents_lease_reclaim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     """renew extends lease so a live worker is not reclaimed."""
+    now = 100.0
+    monkeypatch.setattr(queue_module.time, "time", lambda: now)
     queue = FileWorkQueue(
         tmp_path / "q", limits=OrchestrationLimits(claim_lease_seconds=0.2)
     )
     queue.enqueue({"y": 2}, job_id="job2")
     claimed = queue.claim(worker_id="a")
     assert claimed is not None
-    deadline = time.time() + 0.45
-    while time.time() < deadline:
-        queue.renew("job2", worker_id="a", lease_token=claimed.lease_token)
-        time.sleep(0.05)
+    now = 100.15
+    queue.renew("job2", worker_id="a", lease_token=claimed.lease_token)
+    now = 100.25
     assert queue.claim(worker_id="b") is None
     done = queue.complete(
         "job2",

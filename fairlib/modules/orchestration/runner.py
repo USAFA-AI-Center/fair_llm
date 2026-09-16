@@ -119,8 +119,7 @@ class CheckpointWorkRunner:
                 settled_on_lease_loss = True
                 return await asyncio.to_thread(self._queue.get, job.job_id)
             raise
-        except LeaseLostError as exc:
-            error = exception_text(exc)
+        except LeaseLostError:
             raise
         except FairlibError as exc:
             # Typed failure is a result: complete failed, do not retry.

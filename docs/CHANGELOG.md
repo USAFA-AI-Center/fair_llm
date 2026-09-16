@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `BaseAgent.arun` now accepts keyword-only `resume: bool = False`. Custom
+  subclasses that do not implement resume behavior may ignore it, but must add
+  the keyword before use with `CheckpointWorkRunner`.
+
 - Breaking: `get_model_capabilities()` returns a `ModelCapabilities` record
   (`fairlib.core.interfaces.llm`, exported from `fairlib`) instead of a
   provider-shaped dict. The record is a frozen dataclass with a closed,
