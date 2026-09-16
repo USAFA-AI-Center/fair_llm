@@ -273,6 +273,7 @@ class SimpleAgent(BaseAgent):
         self,
         user_input: Union[str, Message],
         *,
+        resume: bool = False,
         validator: Optional[Validator] = None,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
@@ -304,6 +305,8 @@ class SimpleAgent(BaseAgent):
                 with role="user". The Message form lets callers attach
                 importance="pinned" or metadata to the user turn so
                 those signals survive summarization in SummarizingMemory.
+            resume: When True, continue from existing memory without
+                appending another user turn (orchestration crash resume).
             validator: Optional async callable receiving the final
                 answer string and returning a Verdict. Pure pass/fail
                 oracle on the response; extra context is the consumer's
@@ -394,6 +397,7 @@ class SimpleAgent(BaseAgent):
         try:
             return await self._arun_with_security_bound(
                 user_input,
+                resume=resume,
                 validator=validator,
                 action_verifier=action_verifier,
                 lifecycle_hooks=lifecycle_hooks,
@@ -408,6 +412,7 @@ class SimpleAgent(BaseAgent):
         self,
         user_input: Union[str, Message],
         *,
+        resume: bool = False,
         validator: Optional[Validator] = None,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
@@ -425,7 +430,7 @@ class SimpleAgent(BaseAgent):
         )
         if callable(begin):
             begin()
-        if self.stateless:
+        if self.stateless and not resume:
             self.memory.clear()
 
         user_msg, current_request = normalize_user_input(user_input)
@@ -440,8 +445,9 @@ class SimpleAgent(BaseAgent):
 
         # Fast path: no validator.
         if validator is None:
+            initial_turn = [] if resume else [user_msg]
             response, _ = await self._arun_loop(
-                initial_turn_messages=[user_msg],
+                initial_turn_messages=initial_turn,
                 initial_request=current_request,
                 commit_final_answer=True,
                 generation_options=generation_options,
@@ -459,7 +465,8 @@ class SimpleAgent(BaseAgent):
         # The user message is committed up front; the first cycle commits its
         # tool observations as it goes and hands back the final answer so a
         # rejection drops it cleanly.
-        self.memory.add_message(user_msg)
+        if not resume:
+            self.memory.add_message(user_msg)
 
         response, final_msg = await self._arun_loop(
             initial_turn_messages=[],

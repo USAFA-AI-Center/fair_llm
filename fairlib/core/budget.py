@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import math
 import threading
-import time
 import weakref
 from collections import deque
 from dataclasses import dataclass
@@ -38,17 +37,13 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
+from fairlib.core.posix_file_lock import PosixFileLock
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
     from fairlib.core.interfaces.llm import AbstractChatModel
 
 logger = get_logger(__name__)
-
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - non-POSIX
-    fcntl = None  # type: ignore[assignment]
 
 __all__ = [
     "BudgetScope",
@@ -811,57 +806,24 @@ class _NullFileLock:
         return None
 
 
-class _DayLedgerFileLock:
-    """POSIX flock on a sibling .lock file; fail closed if locking is unavailable.
-
-    Uses LOCK_NB with a bounded 0.5 s retry so a stuck peer cannot freeze the
-    calling thread for an unbounded wait. Enabling a shared day ledger therefore
-    costs that bounded blocking wait per reserve or settle on whatever thread
-    holds CostBudget._lock (including under a running asyncio loop).
-    """
+class _DayLedgerFileLock(PosixFileLock):
+    """Day-ledger flock; class attrs kept for tests that monkeypatch timeouts."""
 
     _LOCK_TIMEOUT_S = 0.5
     _LOCK_RETRY_S = 0.02
 
     def __init__(self, ledger_path: Path) -> None:
-        self._lock_path = ledger_path.with_suffix(ledger_path.suffix + ".lock")
-        self._handle = None
-
-    def __enter__(self) -> "_DayLedgerFileLock":
-        if fcntl is None:
-            raise ConfigurationError(
-                "day ledger cross-process locking requires fcntl (POSIX)."
-            )
-        self._lock_path.parent.mkdir(parents=True, exist_ok=True)
-        self._handle = open(self._lock_path, "a+", encoding="utf-8")
-        deadline = time.monotonic() + self._LOCK_TIMEOUT_S
-        while True:
-            try:
-                fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    self._handle.close()
-                    self._handle = None
-                    raise DayLedgerBusyError(
-                        f"could not lock day ledger at {self._lock_path} "
-                        f"within {self._LOCK_TIMEOUT_S:.2f}s"
-                    )
-                time.sleep(self._LOCK_RETRY_S)
-            except OSError as exc:
-                self._handle.close()
-                self._handle = None
-                raise ConfigurationError(
-                    f"could not lock day ledger at {self._lock_path}: {exc}"
-                ) from exc
-
-    def __exit__(self, *args: object) -> None:
-        if self._handle is not None:
-            try:
-                fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
-            finally:
-                self._handle.close()
-                self._handle = None
+        lock_path = ledger_path.with_suffix(ledger_path.suffix + ".lock")
+        super().__init__(
+            lock_path,
+            timeout_s=self._LOCK_TIMEOUT_S,
+            retry_s=self._LOCK_RETRY_S,
+            busy_error=DayLedgerBusyError,
+            busy_message=(
+                f"could not lock day ledger at {lock_path} "
+                f"within {self._LOCK_TIMEOUT_S:.2f}s"
+            ),
+        )
 
 
 def _utc_day_key() -> str:

@@ -62,6 +62,9 @@ __all__ = [
     "EgressPolicyDeniedError",
     "NetworkEgressDeniedError",
     "BudgetExceededError",
+    "LeaseLostError",
+    "DuplicateJobError",
+    "WorkQueueBusyError",
     "CapabilityDeniedError",
     "GrantKind",
     "CapabilityAttenuationError",
@@ -594,6 +597,33 @@ class BudgetExceededError(FairlibError):
         self.limit = limit
         self.observed = observed
         self.estimate = estimate
+
+
+class LeaseLostError(FairlibError):
+    """Raised when a worker no longer holds the live claim generation.
+
+    Catch this to stop side effects after reclaim, stale renew, or a
+    fencing check fails.
+
+    Attributes:
+        job_id: The job whose lease is no longer held by this worker.
+    """
+
+    def __init__(self, message: str, *, job_id: str) -> None:
+        super().__init__(message)
+        self.job_id = job_id
+
+
+class DuplicateJobError(FairlibError):
+    """Raised when enqueue reuses a job_id that already exists in the queue."""
+
+    def __init__(self, message: str, *, job_id: str) -> None:
+        super().__init__(message)
+        self.job_id = job_id
+
+
+class WorkQueueBusyError(FairlibError):
+    """Raised when the work-queue flock cannot be acquired within the wait bound."""
 
 
 class CapabilityDeniedError(FairlibError):

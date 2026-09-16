@@ -42,6 +42,12 @@ def test_shipped_defaults_are_unlimited_and_off() -> None:
     settings = config_mod.settings
     for group in type(settings.limits).model_fields:
         section = getattr(settings.limits, group)
+        if group == "orchestration":
+            assert section.max_attempts == 0
+            assert section.claim_lease_seconds > 0
+            assert section.base_backoff_seconds >= 0
+            assert section.max_backoff_seconds >= 0
+            continue
         for name in type(section).model_fields:
             value = getattr(section, name)
             # Numeric caps use 0 = unlimited; optional paths use None = off.
