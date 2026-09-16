@@ -169,6 +169,7 @@ _LAZY_LOAD_MAP = {
     "AbstractChatModel": "fairlib.core.interfaces.llm",
     "ModelDescription": "fairlib.core.interfaces.llm",
     "ModelCapabilities": "fairlib.core.interfaces.llm",
+    "AbstractModelManager": "fairlib.core.interfaces.model_manager",
     "AbstractPlanner": "fairlib.core.interfaces.planner",
     "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
@@ -233,6 +234,7 @@ _LAZY_LOAD_MAP = {
     "OllamaAdapter": "fairlib.modules.mal.local_llama_adapter",
     "HuggingFaceAdapter": "fairlib.modules.mal.huggingface_adapter",
     "LoadBalancerAdapter": "fairlib.modules.mal.load_balancer_adapter",
+    "ModelManager": "fairlib.modules.mal.model_manager",
     "BreakerState": "fairlib.modules.mal.circuit_breaker",
     "CircuitBreakerRegistry": "fairlib.modules.mal.circuit_breaker",
     # Tool Components
@@ -455,6 +457,7 @@ __all__ = [
     "AbstractChatModel",
     "ModelDescription",
     "ModelCapabilities",
+    "AbstractModelManager",
     "AbstractPlanner",
     "AbstractStreamFilter",
     "AbstractTool",
@@ -519,6 +522,7 @@ __all__ = [
     "OllamaAdapter",
     "HuggingFaceAdapter",
     "LoadBalancerAdapter",
+    "ModelManager",
     "BreakerState",
     "CircuitBreakerRegistry",
     # Tool Components
@@ -619,6 +623,7 @@ if TYPE_CHECKING:
         ModelCapabilities,
         ModelDescription,
     )
+    from fairlib.core.interfaces.model_manager import AbstractModelManager
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.interfaces.streaming import AbstractStreamFilter
     from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
@@ -750,6 +755,7 @@ if TYPE_CHECKING:
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
     from fairlib.modules.mal.openai_adapter import OpenAIAdapter
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+    from fairlib.modules.mal.model_manager import ModelManager
     from fairlib.modules.mal.circuit_breaker import BreakerState, CircuitBreakerRegistry
 
     # Tool Components

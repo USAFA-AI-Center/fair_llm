@@ -19,6 +19,8 @@ PROMOTED_NAMES = [
     "attenuate",
     "BreakerState",
     "CircuitBreakerRegistry",
+    "AbstractModelManager",
+    "ModelManager",
     "load_agent",
     "save_agent_config",
     "DocumentProcessor",

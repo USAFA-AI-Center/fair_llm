@@ -1,4 +1,4 @@
-from typing import Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -46,6 +46,9 @@ class ModelSettings(BaseModel):
 
     max_tokens: Optional[int] = 2000
     """Maximum number of tokens to generate."""
+
+    kwargs: Dict[str, Any] = Field(default_factory=dict)
+    """Additional keyword arguments passed to the selected MAL adapter."""
 
 
 class SecuritySettings(BaseModel):
