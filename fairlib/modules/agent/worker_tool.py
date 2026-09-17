@@ -162,7 +162,6 @@ class WorkerAgentTool(AbstractTool):
         worker_bag: Optional[CapabilityBag] = None,
         communicator: Optional[AbstractCommunicator] = None,
         parent_agent_id: str = "manager",
-        delegation_timeout_seconds: Optional[float] = None,
     ) -> None:
         """Wrap a worker agent as a tool.
 
@@ -197,9 +196,6 @@ class WorkerAgentTool(AbstractTool):
             communicator: Optional message bus for posting the condensed
                 summary to the parent without the worker transcript.
             parent_agent_id: Communicator recipient id for the summary.
-            delegation_timeout_seconds: Optional wall-clock budget for
-                worker.arun. None reads limits.agent.max_worker_delegation_seconds;
-                0 means unlimited.
         """
         if not isinstance(worker, BaseAgent):
             raise ConfigurationError(
@@ -210,13 +206,6 @@ class WorkerAgentTool(AbstractTool):
             raise ConfigurationError(
                 f"WorkerAgentTool side_effect must be a SideEffect member; "
                 f"got {side_effect!r}."
-            )
-        if (
-            delegation_timeout_seconds is not None
-            and float(delegation_timeout_seconds) < 0
-        ):
-            raise ConfigurationError(
-                "WorkerAgentTool delegation_timeout_seconds must be >= 0."
             )
         self._validate_input_schema(input_schema)
         # A stateful worker plans delegation N against the history of the
@@ -239,11 +228,6 @@ class WorkerAgentTool(AbstractTool):
         self.worker_bag = worker_bag
         self.communicator = communicator
         self.parent_agent_id = parent_agent_id
-        self.delegation_timeout_seconds = (
-            None
-            if delegation_timeout_seconds is None
-            else float(delegation_timeout_seconds)
-        )
         if network_egress is not None:
             self.network_egress = network_egress
             self.reaches_network = True
@@ -518,33 +502,11 @@ class WorkerAgentTool(AbstractTool):
                 # Ambient contextvar is the single source of truth for the
                 # delegation: model/path/host guards read it even when the
                 # worker has no tool_executor to install onto.
-                async def _run_worker() -> object:
-                    if child_manager is not None:
-                        with security_manager_scope(child_manager):
-                            return await self.worker.arun(subtask)
-                    return await self.worker.arun(subtask)
-
-                timeout = self.delegation_timeout_seconds
-                if timeout is None:
-                    timeout = (
-                        limit("limits", "agent", "max_worker_delegation_seconds")
-                        or None
-                    )
-                try:
-                    if timeout:
-                        answer = await asyncio.wait_for(
-                            _run_worker(), timeout=float(timeout)
-                        )
-                    else:
-                        answer = await _run_worker()
-                except asyncio.TimeoutError as exc:
-                    raise ToolInvocationError(
-                        f"Worker '{self.name}' exceeded delegation timeout "
-                        f"of {timeout}s.",
-                        tool_name=self.name,
-                        kind=ToolInvocationError.Kind.TIMEOUT,
-                        retryable=False,
-                    ) from exc
+                if child_manager is not None:
+                    with security_manager_scope(child_manager):
+                        answer = await self.worker.arun(subtask)
+                else:
+                    answer = await self.worker.arun(subtask)
                 if not isinstance(answer, str):
                     raise ToolInvocationError(
                         f"Worker '{self.name}' returned "

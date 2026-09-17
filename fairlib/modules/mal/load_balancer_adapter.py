@@ -6,6 +6,9 @@ optionally sends a warm-up request, and retries once on timeout or 503.
 """
 
 import asyncio
+import ipaddress
+import math
+import re
 import time
 from typing import Any, AsyncIterator, Dict, Iterable, Iterator, List, Optional
 from urllib.parse import urlsplit
@@ -18,7 +21,7 @@ from fairlib.core.interfaces.llm import (
     ModelCapabilities,
     ModelDescription,
 )
-from fairlib.core.limits import exact_isinstance, exact_str, exception_text
+from fairlib.core.limits import exact_isinstance, exact_str, exception_text, limit_float
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -71,16 +74,77 @@ def _model_list(data: Dict[str, Any]) -> List[str]:
 # accepts in practice; a deployment that takes more is declared by the
 # wirer through the constructor.
 _DEFAULT_GENERATION_OPTIONS = frozenset({"max_tokens", "temperature", "top_p"})
-_MAX_RETRY_AFTER_SECONDS = 60.0
+_HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(?:\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*$"
+)
+
+
+def _parse_retry_after(response: Any) -> Optional[float]:
+    """Finite Retry-After seconds from response headers, or None when absent/invalid."""
+    try:
+        headers = getattr(response, "headers", None)
+        if headers is None:
+            return None
+        raw = headers.get("Retry-After")
+        if raw is None:
+            return None
+        value = float(raw)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return max(value, 0.0)
 
 
 def _retry_delay(response: Any, default: float) -> float:
-    """Return a bounded numeric Retry-After delay."""
-    try:
-        value = float(response.headers.get("Retry-After"))
-    except (AttributeError, TypeError, ValueError):
+    """Return a numeric Retry-After delay, capped by agent max_tool_retry_after_seconds."""
+    value = _parse_retry_after(response)
+    if value is None:
         return default
-    return min(max(value, 0.0), _MAX_RETRY_AFTER_SECONDS)
+    cap = limit_float("limits", "agent", "max_tool_retry_after_seconds")
+    return min(value, cap) if cap > 0 else value
+
+
+def _validate_manager_host(manager_ip: str) -> None:
+    """Accept only an IP address or an RFC 1123 hostname (no userinfo/path/port)."""
+    try:
+        endpoint = urlsplit(f"//{manager_ip}")
+        explicit_port = endpoint.port
+        hostname = endpoint.hostname
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError(
+            "LoadBalancerAdapter manager_ip must be a hostname or IP address."
+        ) from exc
+    if (
+        type(manager_ip) is not str
+        or not hostname
+        or any(char.isspace() for char in manager_ip)
+        or endpoint.username is not None
+        or endpoint.password is not None
+        or explicit_port is not None
+        or endpoint.path
+        or endpoint.query
+        or endpoint.fragment
+    ):
+        raise ConfigurationError(
+            "LoadBalancerAdapter manager_ip must be a hostname or IP address "
+            "without a scheme, port, path, or credentials."
+        )
+    host = (
+        manager_ip[1:-1]
+        if manager_ip.startswith("[") and manager_ip.endswith("]")
+        else manager_ip
+    )
+    try:
+        ipaddress.ip_address(host)
+        return
+    except ValueError:
+        pass
+    if not _HOSTNAME_RE.fullmatch(manager_ip):
+        raise ConfigurationError(
+            "LoadBalancerAdapter manager_ip must be a hostname or IP address "
+            "without a scheme, port, path, or credentials."
+        )
 
 
 class LoadBalancerAdapter(AbstractChatModel):
@@ -125,29 +189,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                 non-numeric, or if generation_options names an option
                 outside the provider-neutral vocabulary.
         """
-        try:
-            endpoint = urlsplit(f"//{manager_ip}")
-            explicit_port = endpoint.port
-            hostname = endpoint.hostname
-        except (TypeError, ValueError) as exc:
-            raise ConfigurationError(
-                "LoadBalancerAdapter manager_ip must be a hostname or IP address."
-            ) from exc
-        if (
-            type(manager_ip) is not str
-            or not hostname
-            or any(char.isspace() for char in manager_ip)
-            or endpoint.username is not None
-            or endpoint.password is not None
-            or explicit_port is not None
-            or endpoint.path
-            or endpoint.query
-            or endpoint.fragment
-        ):
-            raise ConfigurationError(
-                "LoadBalancerAdapter manager_ip must be a hostname or IP address "
-                "without a scheme, port, path, or credentials."
-            )
+        _validate_manager_host(manager_ip)
         self.manager_ip = manager_ip
         self.port = port
         self.model = model
@@ -315,19 +357,13 @@ class LoadBalancerAdapter(AbstractChatModel):
                         logger.warning("Retrying in %s seconds...", delay)
                         time.sleep(delay)
                         continue
-                    # Build the typed signal directly, carrying the error body
-                    # and any Retry-After the server sent.
-                    retry_after = response.headers.get("Retry-After")
-                    try:
-                        retry_after = float(retry_after) if retry_after else None
-                    except (TypeError, ValueError):
-                        retry_after = None
+                    # Same parse as the retry sleep so consumers see the delay we used.
                     raise DegradedResponse.for_kind(
                         DegradedResponse.Kind.SERVER_ERROR,
                         f"Service unavailable after retry: {error_msg}",
                         provider="load_balancer",
                         raw_output=error_msg,
-                        retry_after=retry_after,
+                        retry_after=_parse_retry_after(response),
                         status_code=503,
                     )
 

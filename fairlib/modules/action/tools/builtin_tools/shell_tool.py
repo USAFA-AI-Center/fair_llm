@@ -5,36 +5,23 @@ The shell tool: run a shell command, confined and security-screened.
 
 The command is screened by the injected security manager before it runs, and
 it executes with the granted root as its working directory under a wall-clock
-timeout with output captured. Absolute path tokens must resolve under the
-root (and under any active capability-bag path grants). Cancellation and
-timeout kill the subprocess process group.
+timeout with output captured. Containment is command screening plus a working
+directory and a timeout, not kernel-level isolation: a command can still reach
+paths outside the root by absolute path.
 """
 
-from __future__ import annotations
-
 import asyncio
-import os
-import re
-import signal
+import subprocess
 from pathlib import Path
 from typing import Optional
 
 from pydantic import BaseModel, Field
 
-from fairlib.core.errors import (
-    CapabilityDeniedError,
-    ConfigurationError,
-    ToolInvocationError,
-)
+from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.core.limits import limit
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import _RootedTool
-
-# Absolute, home-relative, or parent-traversal path tokens that bypass cwd.
-_PATH_ESCAPE_TOKEN = re.compile(
-    r"(?<![\w./-])(~/?(?:[^\s;|&<>()'\"`]+)?|/(?:[^\s;|&<>()'\"`]+)|(?:\.\./)+(?:[^\s;|&<>()'\"`]*)?)"
-)
 
 
 def _to_text(value: "str | bytes | None") -> str:
@@ -48,11 +35,6 @@ def _to_text(value: "str | bytes | None") -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return value
-
-
-def _path_escape_tokens(command: str) -> list[str]:
-    """Filesystem path tokens that can escape a cwd-only sandbox."""
-    return [m.group(1) for m in _PATH_ESCAPE_TOKEN.finditer(command)]
 
 
 class ShellInput(BaseModel):
@@ -104,8 +86,7 @@ class ShellTool(_RootedTool):
     description = (
         "Run a shell command from the allowed directory. Returns the exit code "
         "and the captured stdout and stderr. Commands run with the allowed "
-        "directory as their working directory; absolute paths outside that "
-        "directory are refused."
+        "directory as their working directory."
     )
     input_schema = ShellInput
     output_schema = ShellResult
@@ -133,75 +114,18 @@ class ShellTool(_RootedTool):
             )
         self._security = security
 
-    def _assert_command_confined(self, command: str) -> None:
-        """Refuse absolute/escaping path tokens outside root or path grants."""
-        try:
-            self._security.check_path_capability(str(self._root))
-        except CapabilityDeniedError as exc:
-            raise ToolInvocationError(
-                str(exc),
-                tool_name=self.name,
-                kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
-                retryable=False,
-                raw_output=command,
-            ) from exc
-
-        for token in _path_escape_tokens(command):
-            if token in {"~", "/"}:
-                # Bare home/root references are outside any project root.
-                raise ToolInvocationError(
-                    f"Command path '{token}' resolves outside the tool's permitted root.",
-                    tool_name=self.name,
-                    raw_output=command,
-                )
-            expanded = Path(token).expanduser()
-            if expanded.is_absolute():
-                resolved = expanded.resolve()
-            else:
-                resolved = (self._root / token).resolve()
-            if resolved != self._root and not resolved.is_relative_to(self._root):
-                raise ToolInvocationError(
-                    f"Command path '{token}' resolves outside the tool's permitted root.",
-                    tool_name=self.name,
-                    raw_output=command,
-                )
-            try:
-                self._security.check_path_capability(str(resolved))
-            except CapabilityDeniedError as exc:
-                raise ToolInvocationError(
-                    str(exc),
-                    tool_name=self.name,
-                    kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
-                    retryable=False,
-                    raw_output=command,
-                ) from exc
-
-    @staticmethod
-    async def _terminate_process_group(proc: asyncio.subprocess.Process) -> None:
-        """SIGTERM the session, then SIGKILL if it does not exit promptly."""
-        if proc.returncode is not None or proc.pid is None:
-            return
-
-        def _signal(sig: signal.Signals) -> None:
-            try:
-                os.killpg(proc.pid, sig)
-            except (ProcessLookupError, PermissionError, OSError):
-                try:
-                    proc.send_signal(sig)
-                except (ProcessLookupError, OSError):
-                    pass
-
-        _signal(signal.SIGTERM)
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=0.5)
-            return
-        except (asyncio.TimeoutError, ProcessLookupError):
-            pass
-        _signal(signal.SIGKILL)
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=0.5)
-        except (asyncio.TimeoutError, ProcessLookupError):
-            pass
+    def _run(
+        self, command: str, timeout: "int | None"
+    ) -> "subprocess.CompletedProcess[str]":
+        """Run the screened command in the root; the blocking call the thread carries."""
+        return subprocess.run(  # nosec B602 - a shell tool runs shell commands by design; commands are screened by the injected security manager and run with the granted root as cwd
+            command,
+            shell=True,
+            cwd=str(self._root),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
 
     async def acall(self, tool_input: ShellInput) -> ToolOutput:
         command = tool_input.command
@@ -211,7 +135,6 @@ class ShellTool(_RootedTool):
                 tool_name=self.name,
                 raw_output=command,
             )
-        self._assert_command_confined(command)
         timeout = tool_input.timeout
         if timeout is None:
             timeout = limit("limits", "shell", "default_timeout_seconds") or None
@@ -230,62 +153,27 @@ class ShellTool(_RootedTool):
                     tool_name=self.name,
                 )
         try:
-            proc = await asyncio.create_subprocess_shell(
-                command,
-                cwd=str(self._root),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
-            )
-        except OSError as exc:
-            raise ToolInvocationError(
-                f"Could not run command: {exc}",
-                tool_name=self.name,
-                raw_output=str(exc),
-            ) from exc
-
-        timed_out = False
-        try:
-            try:
-                if timeout is not None:
-                    stdout_b, stderr_b = await asyncio.wait_for(
-                        proc.communicate(), timeout=float(timeout)
-                    )
-                else:
-                    stdout_b, stderr_b = await proc.communicate()
-            except asyncio.TimeoutError:
-                timed_out = True
-                await self._terminate_process_group(proc)
-                try:
-                    stdout_b, stderr_b = await asyncio.wait_for(
-                        proc.communicate(), timeout=1.0
-                    )
-                except (asyncio.TimeoutError, Exception):
-                    stdout_b, stderr_b = b"", b""
-            except asyncio.CancelledError:
-                await self._terminate_process_group(proc)
-                raise
-        except ToolInvocationError:
-            raise
-        except OSError as exc:
-            raise ToolInvocationError(
-                f"Could not run command: {exc}",
-                tool_name=self.name,
-                raw_output=str(exc),
-            ) from exc
-
-        if timed_out:
+            # The command blocks until it exits; a thread keeps the event
+            # loop free for everything else on it meanwhile.
+            completed = await asyncio.to_thread(self._run, command, timeout)
+        except subprocess.TimeoutExpired as exc:
             return ShellResult(
                 command=command,
                 exit_code=-1,
-                stdout=_to_text(stdout_b),
-                stderr=_to_text(stderr_b),
+                stdout=_to_text(exc.stdout),
+                stderr=_to_text(exc.stderr),
                 timed_out=True,
             )
+        except OSError as exc:
+            raise ToolInvocationError(
+                f"Could not run command: {exc}",
+                tool_name=self.name,
+                raw_output=str(exc),
+            ) from exc
         return ShellResult(
             command=command,
-            exit_code=proc.returncode if proc.returncode is not None else -1,
-            stdout=_to_text(stdout_b),
-            stderr=_to_text(stderr_b),
+            exit_code=completed.returncode,
+            stdout=completed.stdout,
+            stderr=completed.stderr,
             timed_out=False,
         )

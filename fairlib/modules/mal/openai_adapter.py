@@ -119,14 +119,9 @@ class OpenAIAdapter(AbstractChatModel):
         return prepared_messages
 
     def _request_options(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        """Merge call options and use the token-budget name required by o-series."""
+        """Merge call options and alias neutral max_tokens onto the SDK name."""
         options = {**self.options, **self._checked_call_options(kwargs)}
-        if (
-            len(self.model_name) > 1
-            and self.model_name[0] == "o"
-            and self.model_name[1].isdigit()
-            and "max_tokens" in options
-        ):
+        if "max_tokens" in options:
             options.setdefault("max_completion_tokens", options.pop("max_tokens"))
         return options
 

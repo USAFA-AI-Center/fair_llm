@@ -9,11 +9,7 @@ from typing import Callable, Dict, List, Tuple, Union
 from fairlib.core.config import settings
 from fairlib.core.config_schemas import AppSettings, ModelSettings
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    AbstractLanguageModel,
-    _credential_option_path,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel, AbstractLanguageModel
 from fairlib.core.interfaces.model_manager import AbstractModelManager
 
 Model = Union[AbstractChatModel, AbstractLanguageModel]
@@ -113,31 +109,27 @@ class ModelManager(AbstractModelManager):
             ):
                 raise ConfigurationError("Model 'options' must be a mapping or null.")
             options = dict(configured_options or {})
-            credential_path = _credential_option_path(options)
-            if credential_path is not None:
-                raise ConfigurationError(
-                    f"Adapter options must not contain credential field "
-                    f"{credential_path!r}; configure credentials through api_keys."
-                )
         if provider in {"openai", "anthropic", "gemini"}:
             kwargs.setdefault("model_name", config.model_name)
             api_key = getattr(self.settings.api_keys, f"{provider}_api_key")
             if api_key:
                 kwargs.setdefault("api_key", api_key)
-            if provider != "anthropic":
+            if config.temperature is not None:
                 options.setdefault("temperature", config.temperature)
             if config.max_tokens is not None:
                 options.setdefault("max_tokens", config.max_tokens)
             kwargs["options"] = options
         elif provider == "ollama":
             kwargs.setdefault("model_name", config.model_name)
-            options.setdefault("temperature", config.temperature)
+            if config.temperature is not None:
+                options.setdefault("temperature", config.temperature)
             if config.max_tokens is not None:
                 options.setdefault("max_tokens", config.max_tokens)
             kwargs["options"] = options
         elif provider in {"huggingface", "hf", "local"}:
             kwargs.setdefault("model_name", config.model_name)
-            kwargs.setdefault("temperature", config.temperature)
+            if config.temperature is not None:
+                kwargs.setdefault("temperature", config.temperature)
             if config.max_tokens is not None:
                 kwargs.setdefault("max_new_tokens", config.max_tokens)
         elif provider in {"load_balancer", "loadbalancer"}:
@@ -153,7 +145,9 @@ class ModelManager(AbstractModelManager):
                         "Load-balancer generation_options must be iterable."
                     ) from exc
                 kwargs["generation_options"] = declared_options
-            if declared_options is None or "temperature" in declared_options:
+            if config.temperature is not None and (
+                declared_options is None or "temperature" in declared_options
+            ):
                 kwargs.setdefault("temperature", config.temperature)
             if config.max_tokens is not None and (
                 declared_options is None or "max_tokens" in declared_options

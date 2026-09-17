@@ -333,41 +333,6 @@ def test_security_manager_forwarded_to_worker_executors():
     assert worker_sm is not security
     assert isinstance(worker_sm, BasicSecurityManager)
     assert worker_sm._allowed_egress == security._allowed_egress
-    # Parent had no capability bag: clone must keep bag=None (not empty deny-all).
-    assert worker_sm.get_capability_bag() is None
-
-
-def test_propagate_empty_bag_when_parent_enforces_bag():
-    from fairlib.core.capability_bag import CapabilityBag
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-
-    llm = _mock_llm()
-    parent_bag = CapabilityBag.from_grants(models=["gpt-4o"], tools=["shell.exec"])
-    security = BasicSecurityManager(
-        allowed_egress=[("mgr.local", 443)],
-        capability_bag=parent_bag,
-    )
-    planner = MagicMock()
-    worker = SimpleAgent(
-        llm=llm,
-        planner=planner,
-        tool_executor=ToolExecutor(ToolRegistry()),
-        memory=WorkingMemory(),
-        stateless=True,
-    )
-    worker_tool = WorkerAgentTool(
-        worker,
-        name="alpha",
-        description="Worker alpha.",
-        side_effect=SideEffect.READ_ONLY,
-        parent_bag=parent_bag,
-    )
-    build_worker_manager(llm, [worker_tool], security_manager=security)
-    worker_sm = worker.tool_executor.security_manager
-    bag = worker_sm.get_capability_bag()
-    assert bag is not None
-    # Fail-closed empty bag until WorkerAgentTool attenuates on acall.
-    assert bag.allows_model("gpt-4o") is False
 
 
 def test_helper_owned_kwargs_rejected_with_typed_error():

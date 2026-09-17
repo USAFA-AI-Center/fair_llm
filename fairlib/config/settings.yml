@@ -31,7 +31,6 @@ models:
   anthropic_claude:
     provider: "anthropic"
     model_name: "claude-opus-4-8"
-    temperature: 0.7
     max_tokens: 2000
 
   # Google Gemini models
@@ -192,7 +191,6 @@ limits:
     max_tool_retry_after_seconds: 0      # ceiling on a tool-supplied retry_after
     max_steps_ceiling: 0                 # largest max_steps the agent factory accepts
     max_worker_raw_output_chars: 0       # a worker's rejected answer kept on the error
-    max_worker_delegation_seconds: 300   # wall-clock budget for one worker.arun; 0 = unlimited
     max_correction_chars: 0              # parse-error wording quoted in the correction
     length_retry_max_tokens_step: 0      # added to max_tokens when a LENGTH-cut planner turn is retried; 0 = keep the budget
     length_retry_max_tokens_ceiling: 0   # largest max_tokens the length retry may reach; 0 = no ceiling
@@ -251,8 +249,8 @@ logging:
 
 # --- Text Hygiene ---
 # Cleaning applied to untrusted text before it reaches a prompt or log.
-# On by default for MCP/untrusted paths; set false only when you intentionally
-# want raw server- or document-authored text.
+# Off by default; turn on to strip invisible characters and collapse
+# server- or document-authored text to one visible line.
 text_hygiene:
-  strip_invisible: true
-  collapse_untrusted: true
+  strip_invisible: false
+  collapse_untrusted: false

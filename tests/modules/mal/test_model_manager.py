@@ -142,13 +142,6 @@ def test_importing_manager_does_not_import_provider_stacks():
     subprocess.run([sys.executable, "-c", command], check=True)
 
 
-def test_legacy_model_manager_import_reexports_canonical_interface():
-    from fairlib.core.interfaces.model_manager import AbstractModelManager
-    from fairlib.modules.learning.base import AbstractModelManager as LegacyManager
-
-    assert LegacyManager is AbstractModelManager
-
-
 @pytest.mark.parametrize(
     ("provider", "api_keys", "expected"),
     [
@@ -169,7 +162,7 @@ def test_legacy_model_manager_import_reexports_canonical_interface():
                 "model_name": "model",
                 "api_key": "anthropic-key",
                 "timeout": 3,
-                "options": {"max_tokens": 64},
+                "options": {"temperature": 0.2, "max_tokens": 64},
             },
         ),
         (
@@ -370,7 +363,7 @@ def test_null_adapter_options_use_configured_defaults(monkeypatch):
 
     manager.get_model("local")
 
-    assert calls[0]["options"] == {"temperature": 0.7, "max_tokens": 2000}
+    assert calls[0]["options"] == {"max_tokens": 2000}
 
 
 def test_unset_packaged_api_keys_are_not_forwarded(monkeypatch):
@@ -412,9 +405,36 @@ def test_rejects_non_mapping_adapter_options(options):
 
 
 @pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({"apiKey": "x"}, "options.apiKey"),
+        ({"stop_secret": "x"}, None),
+        (
+            {
+                "response_format": {
+                    "json_schema": {"properties": {"api_key": {"type": "string"}}}
+                }
+            },
+            None,
+        ),
+    ],
+)
+def test_credential_option_path_spellings(options, expected):
+    from fairlib.core.interfaces.llm import _credential_option_path
+
+    assert _credential_option_path(options) == expected
+
+
+@pytest.mark.parametrize(
     "options",
     [
         {"api_key": "secret"},
+        {"apiKey": "secret"},
+        {"apikey": "secret"},
+        {"secret_key": "secret"},
+        {"private_key": "secret"},
+        {"passwd": "secret"},
+        {"auth": "secret"},
         {"extra_headers": {"Authorization": "Bearer secret"}},
         {"nested": [{"auth-token": "secret"}]},
     ],

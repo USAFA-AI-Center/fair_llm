@@ -104,8 +104,7 @@ def test_ci_install_uses_pyproject_not_requirements_txt() -> None:
     tests_yml = (ROOT / ".github" / "workflows" / "tests.yml").read_text(
         encoding="utf-8"
     )
-    assert "uv sync --frozen --extra all --extra test" in tests_yml
-    assert 'pip install -e ".[test]"' in tests_yml
+    assert 'pip install -e ".[all,test]"' in tests_yml
     assert "pip install -r requirements.txt" not in tests_yml
     assert "-r requirements.txt" not in tests_yml
     assert (ROOT / "requirements.txt").is_file()

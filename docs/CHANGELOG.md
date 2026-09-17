@@ -33,34 +33,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Actor-critic remediation on the issue-139 branch: HF stream cancel now
-  serializes generation and refuses overlapping generate after a stuck
-  worker; shell cancel terminates the process group and rejects path
-  escapes; validator Verdict typing is enforced; session IDs reject
-  lossy sanitization; Ollama loop hops close displaced clients; worker
-  capability propagation no longer installs a permanent empty deny bag
-  when the parent has none; worker delegations have a wall-clock budget;
-  text hygiene ships on; urllib3/aiohttp/transformers pins rise past
-  advisory floors; pip-audit drops stale ignore attributions; CI installs
-  via `uv sync --frozen`; sync-folder checkout is SHA-pinned.
+- `ModelSettings.kwargs` carries provider-specific constructor arguments.
+  OpenAI, Anthropic, Gemini, and Ollama adapters take generation defaults
+  through `options`; Hugging Face accepts `revision` and honors `do_sample`;
+  `describe_config().adapter_kwargs` records nested `options` where applicable.
+  Non-mapping `options` values and credential-bearing nested option keys are
+  rejected before config export.
 
-- `ModelSettings.kwargs` now carries provider-specific constructor arguments.
-  OpenAI, Anthropic, and Gemini adapters accept generation defaults through an
-  `options` argument; Hugging Face accepts `revision`; and their
-  `describe_config().adapter_kwargs` records these values under `options`.
-  Consumers of saved agent configuration should accept this additional nested
-  metadata when reading newly written records. Hugging Face forwards
-  `trust_remote_code` to both model loaders, non-mapping `options` values are
-  rejected, `do_sample` is honored, and variadic adapter arguments are checked
-  for unsupported names. Credential-bearing nested options are rejected before
-  config export, and narrowed load-balancer generation declarations no longer
-  receive undeclared defaults. The Anthropic default now targets Opus 4.8
-  without implicit legacy sampling, OpenAI o-series token budgets use
-  `max_completion_tokens`, Hugging Face chat prompts avoid duplicate special
-  tokens, stream workers propagate generation failures and stop cooperatively
-  when consumers leave, and load-balancer retries honor bounded server
-  backpressure. Packaged provider credentials are now null so adapter
-  environment-variable fallback remains active.
+- Packaged `api_keys` entries are null so each adapter's environment-variable
+  fallback remains active when a key is unset.
+
+- The packaged Anthropic example targets `claude-opus-4-8`.
+  `ModelSettings.temperature` is optional; only an explicitly configured value
+  is forwarded to adapters.
+
+- OpenAI adapters alias the neutral `max_tokens` option to
+  `max_completion_tokens` for chat completions.
+
+- Load-balancer adapters validate `manager_ip` as an IP address or RFC 1123
+  hostname, narrow undeclared generation defaults when `generation_options` is
+  set, and apply one finite Retry-After parse for both sleep and
+  `DegradedResponse.retry_after` (capped by
+  `limits.agent.max_tool_retry_after_seconds` when that cap is non-zero).
 
 - `BaseAgent.arun` now accepts keyword-only `resume: bool = False`. Custom
   subclasses that do not implement resume behavior may ignore it, but must add

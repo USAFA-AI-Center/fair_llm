@@ -58,6 +58,49 @@ class ModelDescription:
 _CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision")
 
 
+def _normalize_option_key(key: str) -> str:
+    """Collapse user spellings (apiKey, api-key, api.key) to one alphanumeric token."""
+    return "".join(ch for ch in key.casefold() if ch.isalnum())
+
+
+_CREDENTIAL_OPTION_KEYS = frozenset(
+    {
+        "apikey",
+        "authorization",
+        "authtoken",
+        "accesstoken",
+        "bearertoken",
+        "cookie",
+        "credentials",
+        "credential",
+        "proxyauthorization",
+        "refreshtoken",
+        "secret",
+        "secretkey",
+        "privatekey",
+        "password",
+        "passwd",
+        "token",
+        "auth",
+    }
+)
+_CREDENTIAL_OPTION_SUFFIXES = (
+    "apikey",
+    "authorization",
+    "credentials",
+    "credential",
+    "password",
+    "passwd",
+    "token",
+    "secretkey",
+    "privatekey",
+)
+# Output / JSON schemas describe field names; they do not carry field values.
+_CREDENTIAL_OPTION_SKIP_KEYS = frozenset(
+    {"responseschema", "responsejsonschema", "jsonschema", "schema"}
+)
+
+
 def _credential_option_path(
     value: object, path: str = "options", seen: Optional[set[int]] = None
 ) -> str | None:
@@ -78,32 +121,11 @@ def _credential_option_path(
                     f"Persisted model option {path!r} must use exact string keys."
                 )
             nested_path = f"{path}.{key}"
-            normalized = key.casefold().replace("-", "_")
-            if normalized in {"response_schema", "response_json_schema"}:
-                # Output schemas describe field names; they do not carry field values.
+            normalized = _normalize_option_key(key)
+            if normalized in _CREDENTIAL_OPTION_SKIP_KEYS:
                 continue
-            if normalized in {
-                "api_key",
-                "authorization",
-                "auth_token",
-                "access_token",
-                "bearer_token",
-                "cookie",
-                "credentials",
-                "proxy_authorization",
-                "refresh_token",
-                "secret",
-                "password",
-                "token",
-            } or normalized.endswith(
-                (
-                    "_api_key",
-                    "_authorization",
-                    "_credentials",
-                    "_secret",
-                    "_password",
-                    "_token",
-                )
+            if normalized in _CREDENTIAL_OPTION_KEYS or any(
+                normalized.endswith(suffix) for suffix in _CREDENTIAL_OPTION_SUFFIXES
             ):
                 return nested_path
             found = _credential_option_path(nested, nested_path, seen)

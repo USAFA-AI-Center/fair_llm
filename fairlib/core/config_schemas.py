@@ -41,8 +41,8 @@ class ModelSettings(BaseModel):
     model_name: str
     """The provider's model identifier."""
 
-    temperature: float = 0.7
-    """Sampling temperature, 0.0 to 2.0."""
+    temperature: Optional[float] = None
+    """Sampling temperature, 0.0 to 2.0. None means the adapter default applies."""
 
     max_tokens: Optional[int] = 2000
     """Maximum number of tokens to generate."""
@@ -362,9 +362,6 @@ class AgentLimits(BaseModel):
     max_worker_raw_output_chars: int = Field(default=0, ge=0)
     """Characters of a worker's rejected answer kept as raw_output on the error."""
 
-    max_worker_delegation_seconds: float = Field(default=300.0, ge=0)
-    """Wall-clock budget for one WorkerAgentTool delegation. 0 = unlimited."""
-
     max_correction_chars: int = Field(default=0, ge=0)
     """Characters of a parse error's wording quoted in the correction message."""
 
@@ -545,10 +542,10 @@ class LoggingSettings(BaseModel):
 class TextHygieneSettings(BaseModel):
     """Cleaning applied to untrusted text before it reaches a prompt or log."""
 
-    strip_invisible: bool = True
+    strip_invisible: bool = False
     """If True, control, format, and other invisible characters are removed."""
 
-    collapse_untrusted: bool = True
+    collapse_untrusted: bool = False
     """If True, untrusted text bound for a prompt line is collapsed to one visible line."""
 
 

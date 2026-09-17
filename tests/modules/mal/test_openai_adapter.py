@@ -201,7 +201,8 @@ class TestInvoke:
 
         call = mocks["sync_client"].chat.completions.create.call_args.kwargs
         assert call["temperature"] == 0.4
-        assert call["max_tokens"] == 64
+        assert call["max_completion_tokens"] == 64
+        assert "max_tokens" not in call
 
     def test_invoke_returns_message(self):
         adapter, mocks = _make_adapter()
@@ -269,10 +270,14 @@ class TestInvoke:
         )
         call_kwargs = mocks["sync_client"].chat.completions.create.call_args.kwargs
         assert call_kwargs["temperature"] == 0.2
-        assert call_kwargs["max_tokens"] == 100
+        assert call_kwargs["max_completion_tokens"] == 100
+        assert "max_tokens" not in call_kwargs
 
-    def test_o_series_uses_max_completion_tokens(self):
-        adapter, mocks = _make_adapter(model_name="o3", options={"max_tokens": 100})
+    @pytest.mark.parametrize("model_name", ["o3-mini", "gpt-5", "gpt-4o"])
+    def test_max_tokens_aliases_to_max_completion_tokens(self, model_name):
+        adapter, mocks = _make_adapter(
+            model_name=model_name, options={"max_tokens": 100}
+        )
         response = MagicMock()
         response.choices = [
             MagicMock(message=MagicMock(content="reply", tool_calls=None))

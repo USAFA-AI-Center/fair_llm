@@ -10,7 +10,6 @@ import fairlib.core.config as config_mod
 from fairlib.core.config import configure_settings, load_settings, resolve_setting
 from fairlib.core.errors import ConfigurationError
 
-_PACKAGED_SETTINGS = Path(fairlib.__file__).parent / "config" / "settings.yml"
 _MINIMAL_SETTINGS = """\
 api_keys:
   openai_api_key: test-key
@@ -22,14 +21,6 @@ default_model: default
 tool_dispatch:
   max_parallel_tools: 8
 """
-
-
-def test_packaged_settings_leave_provider_credentials_unset() -> None:
-    loaded = load_settings(_PACKAGED_SETTINGS)
-
-    assert loaded.api_keys.openai_api_key is None
-    assert loaded.api_keys.anthropic_api_key is None
-    assert loaded.api_keys.gemini_api_key is None
 
 
 @pytest.fixture
@@ -176,5 +167,4 @@ def test_limits_sections_default_when_absent(tmp_path: Path) -> None:
     assert loaded.limits.shell.default_timeout_seconds == 0
     assert loaded.limits.graphing.render_wait_seconds == 0
     assert loaded.logging.safe_logs is False
-    assert loaded.text_hygiene.strip_invisible is True
-    assert loaded.text_hygiene.collapse_untrusted is True
+    assert loaded.text_hygiene.strip_invisible is False

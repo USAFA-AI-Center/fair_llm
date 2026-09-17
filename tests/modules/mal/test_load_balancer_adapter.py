@@ -84,6 +84,21 @@ class TestConstructor:
                 verbose=False,
             )
 
+    @pytest.mark.parametrize(
+        "manager_ip",
+        ["%2e%2e", r"host\x", "host;rm", "host with space"],
+    )
+    def test_rejects_confusable_manager_hosts(self, manager_ip):
+        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+        with pytest.raises(ConfigurationError, match="hostname or IP"):
+            LoadBalancerAdapter(
+                manager_ip=manager_ip,
+                model="m",
+                preload_model=False,
+                verbose=False,
+            )
+
     def test_rejects_unknown_constructor_option(self):
         with pytest.raises(ConfigurationError, match="temperture"):
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
@@ -390,7 +405,37 @@ class TestRetryLogic:
         with patch(f"{MODULE}.time.sleep") as sleep:
             adapter.invoke([Message(role="user", content="hi")])
 
-        sleep.assert_called_once_with(60.0)
+        sleep.assert_called_once_with(90.0)
+
+    def test_retry_after_nan_uses_default_and_stays_in_mal(self, adapter_and_mocks):
+        adapter, mock_requests = adapter_and_mocks
+        mock_503 = MagicMock()
+        mock_503.status_code = 503
+        mock_503.json.return_value = {"error": "queue full"}
+        mock_503.headers = {"Retry-After": "nan"}
+        mock_requests.post.side_effect = [mock_503, _success_response("after retry")]
+
+        with patch(f"{MODULE}.time.sleep") as sleep:
+            adapter.invoke([Message(role="user", content="hi")])
+
+        sleep.assert_called_once_with(5.0)
+
+    def test_exhausted_503_reports_same_retry_after_as_sleep_parse(
+        self, adapter_and_mocks
+    ):
+        adapter, mock_requests = adapter_and_mocks
+        mock_503 = MagicMock()
+        mock_503.status_code = 503
+        mock_503.json.return_value = {"error": "queue full"}
+        mock_503.text = "queue full"
+        mock_503.headers = {"Retry-After": "-5"}
+        mock_requests.post.side_effect = [mock_503, mock_503]
+
+        with patch(f"{MODULE}.time.sleep") as sleep:
+            with pytest.raises(DegradedResponse) as ei:
+                adapter.invoke([Message(role="user", content="hi")])
+        sleep.assert_called_once_with(0.0)
+        assert ei.value.retry_after == 0.0
 
     def test_non_retryable_400_is_attempted_once(self, adapter_and_mocks):
         adapter, mock_requests = adapter_and_mocks
