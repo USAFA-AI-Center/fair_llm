@@ -124,10 +124,24 @@ class ModelManager(AbstractModelManager):
             kwargs.setdefault("temperature", config.temperature)
             if config.max_tokens is not None:
                 kwargs.setdefault("max_new_tokens", config.max_tokens)
-        else:
+        elif provider in {"load_balancer", "loadbalancer"}:
             kwargs.setdefault("model", config.model_name)
-            kwargs.setdefault("temperature", config.temperature)
-            if config.max_tokens is not None:
+            generation_options = kwargs.get("generation_options")
+            if generation_options is None:
+                declared_options = None
+            else:
+                try:
+                    declared_options = frozenset(generation_options)
+                except Exception as exc:
+                    raise ConfigurationError(
+                        "Load-balancer generation_options must be iterable."
+                    ) from exc
+                kwargs["generation_options"] = declared_options
+            if declared_options is None or "temperature" in declared_options:
+                kwargs.setdefault("temperature", config.temperature)
+            if config.max_tokens is not None and (
+                declared_options is None or "max_tokens" in declared_options
+            ):
                 kwargs.setdefault("max_tokens", config.max_tokens)
 
         return kwargs

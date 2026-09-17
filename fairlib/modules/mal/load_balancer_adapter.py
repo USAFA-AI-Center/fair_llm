@@ -144,10 +144,10 @@ class LoadBalancerAdapter(AbstractChatModel):
                 f"Unsupported LoadBalancerAdapter option(s): "
                 f"{', '.join(map(repr, unsupported))}."
             )
-        self.default_gen_kwargs = {
-            "temperature": kwargs.pop("temperature", 0.7),
-            "max_tokens": kwargs.pop("max_tokens", 512),
-        }
+        self.default_gen_kwargs = {}
+        for name, default in (("temperature", 0.7), ("max_tokens", 512)):
+            if name in self.generation_options:
+                self.default_gen_kwargs[name] = kwargs.pop(name, default)
         self.default_gen_kwargs.update(kwargs)
 
         if self.verbose:

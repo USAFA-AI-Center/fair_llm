@@ -4,7 +4,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from inspect import signature
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -357,6 +357,77 @@ def test_rejects_misspelled_kwarg_for_every_production_adapter(provider):
 
     with pytest.raises(ConfigurationError, match="chosen.*temperture"):
         manager.get_model("chosen")
+
+
+def test_load_balancer_narrowed_options_exclude_derived_defaults():
+    config = ModelSettings(
+        provider="load_balancer",
+        model_name="mistralai/Mistral-7B-Instruct-v0.3",
+        kwargs={
+            "manager_ip": "10.0.0.1",
+            "preload_model": False,
+            "generation_options": ["top_p"],
+        },
+    )
+    manager = ModelManager(_settings({"lb_narrow": config}))
+
+    with patch("fairlib.modules.mal.load_balancer_adapter.requests") as requests:
+        requests.get.return_value.json.return_value = {
+            "supported_models": ["mistralai/Mistral-7B-Instruct-v0.3"]
+        }
+        adapter = manager.get_model("lb_narrow")
+
+    assert adapter.generation_options == frozenset({"top_p"})
+    assert adapter.default_gen_kwargs == {}
+
+
+def test_load_balancer_explicit_unsupported_kwarg_stays_rejected():
+    config = ModelSettings(
+        provider="load_balancer",
+        model_name="model",
+        kwargs={
+            "manager_ip": "model-host",
+            "generation_options": ["top_p"],
+            "frequency_penalty": 1.0,
+        },
+    )
+    manager = ModelManager(_settings({"lb_narrow": config}))
+
+    with pytest.raises(ConfigurationError, match="lb_narrow.*frequency_penalty"):
+        manager.get_model("lb_narrow")
+
+
+def test_load_balancer_non_iterable_generation_options_is_typed():
+    config = ModelSettings(
+        provider="load_balancer",
+        model_name="model",
+        kwargs={"manager_ip": "model-host", "generation_options": 7},
+    )
+    manager = ModelManager(_settings({"lb_bad": config}))
+
+    with pytest.raises(
+        ConfigurationError, match="lb_bad.*generation_options.*iterable"
+    ):
+        manager.get_model("lb_bad")
+
+
+def test_load_balancer_hostile_generation_options_failure_is_typed():
+    class HostileOptions:
+        def __iter__(self):
+            raise RuntimeError("do not escape")
+
+    config = ModelSettings(
+        provider="load_balancer",
+        model_name="model",
+        kwargs={
+            "manager_ip": "model-host",
+            "generation_options": HostileOptions(),
+        },
+    )
+    manager = ModelManager(_settings({"lb_bad": config}))
+
+    with pytest.raises(ConfigurationError, match="lb_bad.*generation_options"):
+        manager.get_model("lb_bad")
 
 
 def test_rejects_model_that_does_not_implement_requested_interface(monkeypatch):

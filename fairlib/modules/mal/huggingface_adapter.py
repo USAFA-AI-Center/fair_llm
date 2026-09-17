@@ -215,8 +215,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 model_kwargs["torch_dtype"] = dtype
 
         # v5 accepts attn_implementation on from_pretrained, and sdpa selects
-        # PyTorch's fused attention kernel; v4 rejects the kwarg. Callers may
-        # override it through kwargs.
+        # PyTorch's fused attention kernel; v4 rejects the kwarg.
         if TRANSFORMERS_V5:
             model_kwargs.setdefault("attn_implementation", "sdpa")
 
