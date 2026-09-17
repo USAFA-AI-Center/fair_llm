@@ -25,6 +25,7 @@ from typing import Optional, TypeGuard, TypeVar, cast, overload
 
 __all__ = [
     "bounded",
+    "clamp_retry_after_seconds",
     "exact_bytes",
     "exact_isinstance",
     "exact_str",

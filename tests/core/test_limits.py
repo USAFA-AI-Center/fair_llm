@@ -59,6 +59,17 @@ def test_shipped_defaults_are_unlimited_and_off() -> None:
     assert settings.text_hygiene.collapse_untrusted is False
 
 
+def test_clamp_retry_after_seconds_is_public() -> None:
+    # N-26: helper is used across MAL and agent; keep __all__ honest.
+    import fairlib.core.limits as limits
+
+    assert "clamp_retry_after_seconds" in limits.__all__
+    assert limits.__all__ == sorted(limits.__all__)
+    ns: dict[str, object] = {}
+    exec("from fairlib.core.limits import *", ns)
+    assert "clamp_retry_after_seconds" in ns
+
+
 def test_limit_and_switch_read_shipped_defaults() -> None:
     assert limit("limits", "observation", "max_result_chars") == 0
     assert switch("logging", "safe_logs") is False
