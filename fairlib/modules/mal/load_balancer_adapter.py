@@ -96,13 +96,19 @@ def _parse_retry_after(response: Any) -> Optional[float]:
     return max(value, 0.0)
 
 
-def _retry_delay(response: Any, default: float) -> float:
-    """Return a numeric Retry-After delay, capped by agent max_tool_retry_after_seconds."""
+def _capped_retry_after(response: Any) -> Optional[float]:
+    """Finite Retry-After seconds, capped by max_tool_retry_after_seconds when set."""
     value = _parse_retry_after(response)
     if value is None:
-        return default
+        return None
     cap = limit_float("limits", "agent", "max_tool_retry_after_seconds")
     return min(value, cap) if cap > 0 else value
+
+
+def _retry_delay(response: Any, default: float) -> float:
+    """Sleep delay from Retry-After: capped header value, or default when absent."""
+    value = _capped_retry_after(response)
+    return default if value is None else value
 
 
 def _validate_manager_host(manager_ip: str) -> None:
@@ -349,21 +355,22 @@ class LoadBalancerAdapter(AbstractChatModel):
                         )
                     except (ValueError, AttributeError):
                         error_msg = response.text or "No online nodes available"
+                    # One capped parse feeds both sleep and DegradedResponse.retry_after.
+                    reported = _capped_retry_after(response)
+                    delay = 5.0 if reported is None else reported
                     if attempt == 0 and retry:
-                        delay = _retry_delay(response, 5.0)
                         logger.warning(
                             "Queue full or no nodes available: %s", error_msg
                         )
                         logger.warning("Retrying in %s seconds...", delay)
                         time.sleep(delay)
                         continue
-                    # Same parse as the retry sleep so consumers see the delay we used.
                     raise DegradedResponse.for_kind(
                         DegradedResponse.Kind.SERVER_ERROR,
                         f"Service unavailable after retry: {error_msg}",
                         provider="load_balancer",
                         raw_output=error_msg,
-                        retry_after=_parse_retry_after(response),
+                        retry_after=reported,
                         status_code=503,
                     )
 

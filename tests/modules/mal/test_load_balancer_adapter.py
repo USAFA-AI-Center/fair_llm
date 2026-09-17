@@ -437,6 +437,24 @@ class TestRetryLogic:
         sleep.assert_called_once_with(0.0)
         assert ei.value.retry_after == 0.0
 
+    def test_exhausted_503_capped_retry_after_matches_sleep(self, adapter_and_mocks):
+        # S-10: when max_tool_retry_after_seconds caps the header, sleep and
+        # DegradedResponse.retry_after must report that same capped delay.
+        adapter, mock_requests = adapter_and_mocks
+        mock_503 = MagicMock()
+        mock_503.status_code = 503
+        mock_503.json.return_value = {"error": "queue full"}
+        mock_503.text = "queue full"
+        mock_503.headers = {"Retry-After": "3600"}
+        mock_requests.post.side_effect = [mock_503, mock_503]
+
+        with patch(f"{MODULE}.limit_float", return_value=60.0):
+            with patch(f"{MODULE}.time.sleep") as sleep:
+                with pytest.raises(DegradedResponse) as ei:
+                    adapter.invoke([Message(role="user", content="hi")])
+        sleep.assert_called_once_with(60.0)
+        assert ei.value.retry_after == 60.0
+
     def test_non_retryable_400_is_attempted_once(self, adapter_and_mocks):
         adapter, mock_requests = adapter_and_mocks
         mock_400 = MagicMock()
