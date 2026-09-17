@@ -3,6 +3,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from inspect import signature
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -68,6 +69,32 @@ def test_concurrent_first_access_builds_one_adapter(monkeypatch):
     assert len(calls) == 1
 
 
+def test_independent_aliases_build_concurrently(monkeypatch):
+    entered = {"a": Event(), "b": Event()}
+    release = Event()
+
+    def build(**kwargs):
+        entered[kwargs["model_name"]].set()
+        assert release.wait(2)
+        return MagicMock(spec=AbstractChatModel)
+
+    monkeypatch.setitem(manager_module._PROVIDERS, "ollama", build)
+    manager = ModelManager(
+        _settings(
+            {
+                name: ModelSettings(provider="ollama", model_name=name)
+                for name in entered
+            }
+        )
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(manager.get_model, name) for name in entered]
+        assert all(event.wait(1) for event in entered.values())
+        release.set()
+        assert all(future.result() is not None for future in futures)
+
+
 def test_production_registry_maps_every_supported_provider():
     assert manager_module._PROVIDERS == {
         "openai": ("fairlib.modules.mal.openai_adapter", "OpenAIAdapter"),
@@ -115,6 +142,13 @@ def test_importing_manager_does_not_import_provider_stacks():
     subprocess.run([sys.executable, "-c", command], check=True)
 
 
+def test_legacy_model_manager_import_reexports_canonical_interface():
+    from fairlib.core.interfaces.model_manager import AbstractModelManager
+    from fairlib.modules.learning.base import AbstractModelManager as LegacyManager
+
+    assert LegacyManager is AbstractModelManager
+
+
 @pytest.mark.parametrize(
     ("provider", "api_keys", "expected"),
     [
@@ -135,7 +169,7 @@ def test_importing_manager_does_not_import_provider_stacks():
                 "model_name": "model",
                 "api_key": "anthropic-key",
                 "timeout": 3,
-                "options": {"temperature": 0.2, "max_tokens": 64},
+                "options": {"max_tokens": 64},
             },
         ),
         (
@@ -207,6 +241,62 @@ def test_builds_each_provider_with_entry_kwargs(
                 )
             },
             **api_keys,
+        )
+    )
+
+    manager.get_model("chosen")
+
+    assert calls == [expected]
+
+
+@pytest.mark.parametrize(
+    ("provider", "expected"),
+    [
+        (
+            "hf",
+            {
+                "model_name": "model",
+                "timeout": 120,
+                "temperature": 0.2,
+                "max_new_tokens": 64,
+            },
+        ),
+        (
+            "local",
+            {
+                "model_name": "model",
+                "timeout": 120,
+                "temperature": 0.2,
+                "max_new_tokens": 64,
+            },
+        ),
+        (
+            "loadbalancer",
+            {
+                "model": "model",
+                "manager_ip": "model-host",
+                "timeout": 120,
+                "temperature": 0.2,
+                "max_tokens": 64,
+            },
+        ),
+    ],
+)
+def test_builds_provider_aliases_with_canonical_kwargs(monkeypatch, provider, expected):
+    calls = []
+    monkeypatch.setitem(manager_module._PROVIDERS, provider, _recording_factory(calls))
+    kwargs = {"manager_ip": "model-host"} if provider == "loadbalancer" else {}
+    manager = ModelManager(
+        _settings(
+            {
+                "chosen": ModelSettings(
+                    provider=provider,
+                    model_name="model",
+                    temperature=0.2,
+                    max_tokens=64,
+                    kwargs=kwargs,
+                )
+            }
         )
     )
 
@@ -299,6 +389,32 @@ def test_rejects_non_mapping_adapter_options(options):
 
     with pytest.raises(ConfigurationError, match="local.*options.*mapping"):
         manager.get_model("local")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"api_key": "secret"},
+        {"extra_headers": {"Authorization": "Bearer secret"}},
+        {"nested": [{"auth-token": "secret"}]},
+    ],
+)
+def test_rejects_credentials_in_nested_adapter_options(options):
+    manager = ModelManager(
+        _settings(
+            {
+                "remote": ModelSettings(
+                    provider="openai",
+                    model_name="model",
+                    kwargs={"options": options},
+                )
+            },
+            openai_api_key="configured-separately",
+        )
+    )
+
+    with pytest.raises(ConfigurationError, match="remote.*credential"):
+        manager.get_model("remote")
 
 
 def test_rejects_unknown_model_id_type_and_provider():

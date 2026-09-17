@@ -137,6 +137,24 @@ class TestConstructionOptions:
         with pytest.raises(ConfigurationError, match="does not accept"):
             _make_adapter(options={"http_options": {"base_url": "https://x"}})
 
+    def test_credential_option_is_rejected_before_config_export(self):
+        with pytest.raises(ConfigurationError, match="credential.*refresh_token"):
+            _make_adapter(
+                options={"safety_settings": [{"refresh_token": "do-not-export"}]}
+            )
+
+    def test_response_schema_may_define_credential_named_fields(self):
+        schema = {
+            "type": "object",
+            "properties": {"token": {"type": "string"}},
+        }
+        adapter, _, _ = _make_adapter(options={"response_json_schema": schema})
+
+        assert (
+            adapter.describe_config().adapter_kwargs["options"]["response_json_schema"]
+            == schema
+        )
+
     def test_a_lying_str_key_cannot_pass_the_allowlist(self):
         class _Lying(str):
             def __eq__(self, other):

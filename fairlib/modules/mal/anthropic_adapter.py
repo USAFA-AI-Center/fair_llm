@@ -63,7 +63,7 @@ class AnthropicAdapter(AbstractChatModel):
     def __init__(
         self,
         api_key: Optional[str] = None,
-        model_name: str = "claude-3-opus-20240229",
+        model_name: str = "claude-opus-4-8",
         timeout: Optional[float] = None,
         options: Optional[Dict[str, Any]] = None,
     ):
@@ -108,7 +108,7 @@ class AnthropicAdapter(AbstractChatModel):
             api_key=resolved_api_key, timeout=self.timeout
         )
         self.model_name = model_name
-        self.options = self._checked_call_options(options or {})
+        self.options = self._checked_persisted_options(options or {})
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(

@@ -40,7 +40,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Consumers of saved agent configuration should accept this additional nested
   metadata when reading newly written records. Hugging Face forwards
   `trust_remote_code` to both model loaders, non-mapping `options` values are
-  rejected, and variadic adapter arguments are checked for unsupported names.
+  rejected, `do_sample` is honored, and variadic adapter arguments are checked
+  for unsupported names. Credential-bearing nested options are rejected before
+  config export, and narrowed load-balancer generation declarations no longer
+  receive undeclared defaults. The Anthropic default now targets Opus 4.8
+  without implicit legacy sampling, OpenAI o-series token budgets use
+  `max_completion_tokens`, Hugging Face chat prompts avoid duplicate special
+  tokens, and load-balancer retries honor bounded server backpressure.
 
 - `BaseAgent.arun` now accepts keyword-only `resume: bool = False`. Custom
   subclasses that do not implement resume behavior may ignore it, but must add

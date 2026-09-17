@@ -8,6 +8,7 @@ optionally sends a warm-up request, and retries once on timeout or 503.
 import asyncio
 import time
 from typing import Any, AsyncIterator, Dict, Iterable, Iterator, List, Optional
+from urllib.parse import urlsplit
 
 import requests
 
@@ -70,6 +71,16 @@ def _model_list(data: Dict[str, Any]) -> List[str]:
 # accepts in practice; a deployment that takes more is declared by the
 # wirer through the constructor.
 _DEFAULT_GENERATION_OPTIONS = frozenset({"max_tokens", "temperature", "top_p"})
+_MAX_RETRY_AFTER_SECONDS = 60.0
+
+
+def _retry_delay(response: Any, default: float) -> float:
+    """Return a bounded numeric Retry-After delay."""
+    try:
+        value = float(response.headers.get("Retry-After"))
+    except (AttributeError, TypeError, ValueError):
+        return default
+    return min(max(value, 0.0), _MAX_RETRY_AFTER_SECONDS)
 
 
 class LoadBalancerAdapter(AbstractChatModel):
@@ -114,6 +125,29 @@ class LoadBalancerAdapter(AbstractChatModel):
                 non-numeric, or if generation_options names an option
                 outside the provider-neutral vocabulary.
         """
+        try:
+            endpoint = urlsplit(f"//{manager_ip}")
+            explicit_port = endpoint.port
+            hostname = endpoint.hostname
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError(
+                "LoadBalancerAdapter manager_ip must be a hostname or IP address."
+            ) from exc
+        if (
+            type(manager_ip) is not str
+            or not hostname
+            or any(char.isspace() for char in manager_ip)
+            or endpoint.username is not None
+            or endpoint.password is not None
+            or explicit_port is not None
+            or endpoint.path
+            or endpoint.query
+            or endpoint.fragment
+        ):
+            raise ConfigurationError(
+                "LoadBalancerAdapter manager_ip must be a hostname or IP address "
+                "without a scheme, port, path, or credentials."
+            )
         self.manager_ip = manager_ip
         self.port = port
         self.model = model
@@ -121,11 +155,16 @@ class LoadBalancerAdapter(AbstractChatModel):
         self.verbose = verbose
 
         self.base_url = f"http://{manager_ip}:{port}"
-        self.generation_options = frozenset(
-            _DEFAULT_GENERATION_OPTIONS
-            if generation_options is None
-            else generation_options
-        )
+        try:
+            self.generation_options = frozenset(
+                _DEFAULT_GENERATION_OPTIONS
+                if generation_options is None
+                else generation_options
+            )
+        except Exception as exc:
+            raise ConfigurationError(
+                "LoadBalancerAdapter generation_options must be iterable."
+            ) from exc
         # The record is built once here, so a declaration the record refuses
         # is a wiring error at construction rather than on every call.
         # Replies come back whole from the pooled servers, so streaming is
@@ -269,11 +308,12 @@ class LoadBalancerAdapter(AbstractChatModel):
                     except (ValueError, AttributeError):
                         error_msg = response.text or "No online nodes available"
                     if attempt == 0 and retry:
+                        delay = _retry_delay(response, 5.0)
                         logger.warning(
                             "Queue full or no nodes available: %s", error_msg
                         )
-                        logger.warning("Retrying in 5 seconds...")
-                        time.sleep(5)
+                        logger.warning("Retrying in %s seconds...", delay)
+                        time.sleep(delay)
                         continue
                     # Build the typed signal directly, carrying the error body
                     # and any Retry-After the server sent.
@@ -321,12 +361,19 @@ class LoadBalancerAdapter(AbstractChatModel):
                 else:
                     error_msg = exception_text(e)
 
-                if attempt == 0 and retry:
+                transient = (
+                    status is None
+                    or status == 429
+                    or (isinstance(status, int) and status >= 500)
+                )
+                if attempt == 0 and retry and transient:
+                    delay = _retry_delay(getattr(e, "response", None), 2.0)
                     logger.warning("Request failed: %s", error_msg)
-                    logger.warning("Retrying once...")
-                    time.sleep(2)
+                    logger.warning("Retrying in %s seconds...", delay)
+                    time.sleep(delay)
                     continue
-                exc = RuntimeError(f"Request failed after retry: {error_msg}")
+                suffix = " after retry" if attempt else ""
+                exc = RuntimeError(f"Request failed{suffix}: {error_msg}")
                 raise DegradedResponse.classify(
                     exc, provider="load_balancer", status_code=status
                 ) from exc

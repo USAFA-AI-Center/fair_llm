@@ -58,6 +58,70 @@ class ModelDescription:
 _CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision")
 
 
+def _credential_option_path(
+    value: object, path: str = "options", seen: Optional[set[int]] = None
+) -> str | None:
+    """Return the first nested option path whose key names a credential."""
+    if type(value) not in {dict, list, tuple, str, int, float, bool, type(None)}:
+        raise ConfigurationError(
+            f"Persisted model option {path!r} must use plain JSON-compatible values."
+        )
+    if seen is None:
+        seen = set()
+    if type(value) is dict:
+        if id(value) in seen:
+            raise ConfigurationError(f"Persisted model option {path!r} is cyclic.")
+        seen.add(id(value))
+        for key, nested in value.items():
+            if type(key) is not str:
+                raise ConfigurationError(
+                    f"Persisted model option {path!r} must use exact string keys."
+                )
+            nested_path = f"{path}.{key}"
+            normalized = key.casefold().replace("-", "_")
+            if normalized in {"response_schema", "response_json_schema"}:
+                # Output schemas describe field names; they do not carry field values.
+                continue
+            if normalized in {
+                "api_key",
+                "authorization",
+                "auth_token",
+                "access_token",
+                "bearer_token",
+                "cookie",
+                "credentials",
+                "proxy_authorization",
+                "refresh_token",
+                "secret",
+                "password",
+                "token",
+            } or normalized.endswith(
+                (
+                    "_api_key",
+                    "_authorization",
+                    "_credentials",
+                    "_secret",
+                    "_password",
+                    "_token",
+                )
+            ):
+                return nested_path
+            found = _credential_option_path(nested, nested_path, seen)
+            if found is not None:
+                return found
+        seen.remove(id(value))
+    elif type(value) in {list, tuple}:
+        if id(value) in seen:
+            raise ConfigurationError(f"Persisted model option {path!r} is cyclic.")
+        seen.add(id(value))
+        for index, nested in enumerate(value):
+            found = _credential_option_path(nested, f"{path}[{index}]", seen)
+            if found is not None:
+                return found
+        seen.remove(id(value))
+    return None
+
+
 @dataclass(frozen=True)
 class ModelCapabilities:
     """What a chat model can do, declared by its adapter in provider-neutral terms.
@@ -378,6 +442,18 @@ class AbstractChatModel(abc.ABC):
                 f"{type(self).__name__} does not carry the generation "
                 f"option(s) {', '.join(refused)}; it carries "
                 f"{', '.join(sorted(carried)) or 'none'}."
+            )
+        return options
+
+    def _checked_persisted_options(self, kwargs: Mapping[str, Any]) -> Dict[str, Any]:
+        """Validate call options that describe_config may persist."""
+        options = self._checked_call_options(kwargs)
+        credential_path = _credential_option_path(options)
+        if credential_path is not None:
+            raise ConfigurationError(
+                f"{type(self).__name__} options must not contain credential field "
+                f"{credential_path!r}; configure credentials through the adapter's "
+                "dedicated constructor argument."
             )
         return options
 

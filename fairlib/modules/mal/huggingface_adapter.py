@@ -229,7 +229,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             "max_new_tokens": kwargs.pop("max_new_tokens", 2048),
             "temperature": kwargs.pop("temperature", 0.7),
             "top_p": kwargs.pop("top_p", 0.9),
-            "do_sample": True,
+            "do_sample": kwargs.pop("do_sample", True),
         }
 
         try:
@@ -615,12 +615,16 @@ class HuggingFaceAdapter(AbstractChatModel):
                     merged_kwargs.setdefault("max_time", self.timeout)
                 gen_config = GenerationConfig(**merged_kwargs)
                 result = self.generator(
-                    prompt_string, generation_config=gen_config, return_full_text=False
+                    prompt_string,
+                    generation_config=gen_config,
+                    return_full_text=False,
+                    add_special_tokens=False,
                 )
             else:
                 generation_args = {
                     **self._generation_kwargs(kwargs),
                     "return_full_text": False,
+                    "add_special_tokens": False,
                 }
                 if self.timeout is not None:
                     generation_args.setdefault("max_time", self.timeout)
@@ -679,9 +683,9 @@ class HuggingFaceAdapter(AbstractChatModel):
         # queue.Empty when no chunk arrives in time.
         try:
             prompt_string = self._format_prompt(messages)
-            inputs = self.tokenizer(prompt_string, return_tensors="pt").to(
-                self.model.device
-            )
+            inputs = self.tokenizer(
+                prompt_string, return_tensors="pt", add_special_tokens=False
+            ).to(self.model.device)
             # skip_special_tokens keeps streamed text identical to the
             # invoke output, which strips specials when decoding.
             streamer = TextIteratorStreamer(
@@ -737,9 +741,9 @@ class HuggingFaceAdapter(AbstractChatModel):
                 from transformers import AsyncTextIteratorStreamer
 
                 prompt_string = self._format_prompt(messages)
-                inputs = self.tokenizer(prompt_string, return_tensors="pt").to(
-                    self.model.device
-                )
+                inputs = self.tokenizer(
+                    prompt_string, return_tensors="pt", add_special_tokens=False
+                ).to(self.model.device)
 
                 # Same deadlines and special-token stripping as stream.
                 async_streamer = AsyncTextIteratorStreamer(

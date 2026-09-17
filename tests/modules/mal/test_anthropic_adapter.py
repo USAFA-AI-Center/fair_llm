@@ -16,7 +16,7 @@ import pytest
 # AsyncAnthropic won't exist as module-level names to patch against.
 pytest.importorskip("anthropic", reason="anthropic SDK not installed")
 
-from fairlib.core.errors import AdapterError
+from fairlib.core.errors import AdapterError, ConfigurationError
 from fairlib.core.message import Message
 
 # ---------------------------------------------------------------------------
@@ -84,6 +84,16 @@ class TestConstructor:
     def test_model_name_stored(self):
         adapter, _ = _make_adapter(model_name="claude-3-haiku-20240307")
         assert adapter.model_name == "claude-3-haiku-20240307"
+
+    def test_default_model_is_current_opus(self):
+        with (
+            patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
+            patch("fairlib.modules.mal.anthropic_adapter.Anthropic"),
+            patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic"),
+        ):
+            from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
+
+            assert AnthropicAdapter(api_key="test-key").model_name == "claude-opus-4-8"
 
 
 # TestPrepareMessages
@@ -383,13 +393,20 @@ def test_ainvoke_temperature_reaches_api_via_extra_body():
 def test_describe_config():
     from fairlib.core.interfaces.llm import ModelDescription
 
-    adapter, _ = _make_adapter(model_name="claude-3-opus-20240229")
+    adapter, _ = _make_adapter(
+        model_name="claude-3-opus-20240229", options={"temperature": 0.2}
+    )
     assert adapter.describe_config() == ModelDescription(
         adapter="AnthropicAdapter",
         model_name="claude-3-opus-20240229",
         provider="anthropic",
-        adapter_kwargs={"options": {}},
+        adapter_kwargs={"options": {"temperature": 0.2}},
     )
+
+
+def test_credential_option_is_rejected_before_config_export():
+    with pytest.raises(ConfigurationError, match="credential.*api_key"):
+        _make_adapter(options={"api_key": "secret"})
 
 
 def test_images_are_refused_on_the_typed_channel():

@@ -9,7 +9,11 @@ from typing import Callable, Dict, List, Tuple, Union
 from fairlib.core.config import settings
 from fairlib.core.config_schemas import AppSettings, ModelSettings
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.llm import AbstractChatModel, AbstractLanguageModel
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    AbstractLanguageModel,
+    _credential_option_path,
+)
 from fairlib.core.interfaces.model_manager import AbstractModelManager
 
 Model = Union[AbstractChatModel, AbstractLanguageModel]
@@ -42,6 +46,7 @@ class ModelManager(AbstractModelManager):
         self.settings = app_settings
         self._models: Dict[str, Model] = {}
         self._model_lock = Lock()
+        self._model_locks: Dict[str, Lock] = {}
 
     def list_models(self) -> List[str]:
         """Return configured model aliases in settings order."""
@@ -58,8 +63,6 @@ class ModelManager(AbstractModelManager):
         if model_id not in self.settings.models:
             raise ConfigurationError(f"Model {model_id!r} is not configured.")
 
-        # This serializes first construction across aliases; use per-alias
-        # single-flight locks if parallel cold starts become necessary.
         expected_type = (
             AbstractChatModel if model_type == "chat" else AbstractLanguageModel
         )
@@ -68,11 +71,17 @@ class ModelManager(AbstractModelManager):
         )
         with self._model_lock:
             model = self._models.get(model_id)
-            if model is None:
-                model = self._build_model(model_id, self.settings.models[model_id])
-                if not isinstance(model, expected_type):
-                    raise ConfigurationError(interface_error)
-                self._models[model_id] = model
+            model_lock = self._model_locks.setdefault(model_id, Lock())
+        if model is None:
+            with model_lock:
+                with self._model_lock:
+                    model = self._models.get(model_id)
+                if model is None:
+                    model = self._build_model(model_id, self.settings.models[model_id])
+                    if not isinstance(model, expected_type):
+                        raise ConfigurationError(interface_error)
+                    with self._model_lock:
+                        self._models[model_id] = model
 
         if not isinstance(model, expected_type):
             raise ConfigurationError(interface_error)
@@ -104,12 +113,19 @@ class ModelManager(AbstractModelManager):
             ):
                 raise ConfigurationError("Model 'options' must be a mapping or null.")
             options = dict(configured_options or {})
+            credential_path = _credential_option_path(options)
+            if credential_path is not None:
+                raise ConfigurationError(
+                    f"Adapter options must not contain credential field "
+                    f"{credential_path!r}; configure credentials through api_keys."
+                )
         if provider in {"openai", "anthropic", "gemini"}:
             kwargs.setdefault("model_name", config.model_name)
             api_key = getattr(self.settings.api_keys, f"{provider}_api_key")
             if api_key:
                 kwargs.setdefault("api_key", api_key)
-            options.setdefault("temperature", config.temperature)
+            if provider != "anthropic":
+                options.setdefault("temperature", config.temperature)
             if config.max_tokens is not None:
                 options.setdefault("max_tokens", config.max_tokens)
             kwargs["options"] = options

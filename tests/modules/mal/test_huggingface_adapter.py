@@ -261,6 +261,7 @@ class TestInvoke:
         adapter.invoke([Message(role="user", content="hi")])
         _, kwargs = mocks["generator"].call_args
         assert kwargs["return_full_text"] is False
+        assert kwargs["add_special_tokens"] is False
 
     def test_max_tokens_is_aliased_to_max_new_tokens(self):
         adapter, mocks = _make_adapter()
@@ -498,6 +499,11 @@ class TestStreaming:
                 assert all(m.role == "assistant" for m in results)
                 mock_thread.start.assert_called_once()
                 mock_thread.join.assert_called_once()
+                mocks["tokenizer"].assert_called_once_with(
+                    "<formatted_prompt>",
+                    return_tensors="pt",
+                    add_special_tokens=False,
+                )
 
     def test_astream_v4_fallback(self):
         """On v4, astream falls back to ainvoke."""
@@ -1543,13 +1549,14 @@ class TestLogAndRaise:
 
 
 def test_describe_config_exports_generation_kwargs():
-    adapter, _ = _make_adapter(model_name="test-model")
+    adapter, _ = _make_adapter(model_name="test-model", do_sample=False)
     described = adapter.describe_config()
     assert described.model_name == "test-model"
     assert described.adapter == "HuggingFaceAdapter"
     assert described.provider == "huggingface"
     assert "temperature" in described.adapter_kwargs
     assert "max_new_tokens" in described.adapter_kwargs
+    assert described.adapter_kwargs["do_sample"] is False
 
 
 class _HostileGenerationException(Exception):

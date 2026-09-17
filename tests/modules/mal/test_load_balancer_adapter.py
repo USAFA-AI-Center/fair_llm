@@ -73,6 +73,17 @@ class TestConstructor:
         assert adapter.model == "mistralai/Mistral-7B-Instruct-v0.3"
         assert adapter.base_url == "http://10.0.0.1:8123"
 
+    def test_rejects_manager_url_credentials(self):
+        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+        with pytest.raises(ConfigurationError, match="without.*credentials"):
+            LoadBalancerAdapter(
+                manager_ip="user:password@manager.example",
+                model="m",
+                preload_model=False,
+                verbose=False,
+            )
+
     def test_rejects_unknown_constructor_option(self):
         with pytest.raises(ConfigurationError, match="temperture"):
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
@@ -368,6 +379,34 @@ class TestRetryLogic:
         result = adapter.invoke([Message(role="user", content="hi")])
         assert result.content == "after retry"
 
+    def test_503_retry_honors_bounded_retry_after(self, adapter_and_mocks):
+        adapter, mock_requests = adapter_and_mocks
+        mock_503 = MagicMock()
+        mock_503.status_code = 503
+        mock_503.json.return_value = {"error": "queue full"}
+        mock_503.headers = {"Retry-After": "90"}
+        mock_requests.post.side_effect = [mock_503, _success_response("after retry")]
+
+        with patch(f"{MODULE}.time.sleep") as sleep:
+            adapter.invoke([Message(role="user", content="hi")])
+
+        sleep.assert_called_once_with(60.0)
+
+    def test_non_retryable_400_is_attempted_once(self, adapter_and_mocks):
+        adapter, mock_requests = adapter_and_mocks
+        mock_400 = MagicMock()
+        mock_400.status_code = 400
+        mock_400.json.return_value = {"error": "bad request"}
+        error = _real_requests.exceptions.HTTPError("400 Client Error")
+        error.response = mock_400
+        mock_400.raise_for_status.side_effect = error
+        mock_requests.post.return_value = mock_400
+
+        with pytest.raises(DegradedResponse):
+            adapter.invoke([Message(role="user", content="hi")])
+
+        assert mock_requests.post.call_count == 1
+
     def test_503_exhausted_raises_degraded_server_error(self, adapter_and_mocks):
         adapter, mock_requests = adapter_and_mocks
         mock_503 = MagicMock()
@@ -537,11 +576,28 @@ class TestGenerationOptionDeclaration:
         with pytest.raises(ConfigurationError, match="'repetition_penalty'"):
             self._build(generation_options={"temperature", "repetition_penalty"})
 
+    def test_non_iterable_declaration_is_refused_on_typed_channel(self):
+        with pytest.raises(ConfigurationError, match="generation_options.*iterable"):
+            self._build(generation_options=7)
+
+    def test_hostile_iterable_failure_is_refused_on_typed_channel(self):
+        class HostileOptions:
+            def __iter__(self):
+                raise RuntimeError("do not escape")
+
+        with pytest.raises(ConfigurationError, match="generation_options.*iterable"):
+            self._build(generation_options=HostileOptions())
+
     def test_the_declared_set_is_the_record_built_at_construction(self):
         adapter = self._build(generation_options=["temperature", "max_tokens"])
         record = adapter.get_model_capabilities()
         assert record.generation_options == frozenset({"temperature", "max_tokens"})
         assert adapter.get_model_capabilities() is record
+
+    def test_narrowed_options_exclude_unrequested_generation_defaults(self):
+        adapter = self._build(generation_options=["top_p"])
+
+        assert adapter.default_gen_kwargs == {}
 
 
 # TestStreamBudget

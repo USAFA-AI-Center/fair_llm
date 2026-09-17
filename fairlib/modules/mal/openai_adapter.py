@@ -81,7 +81,7 @@ class OpenAIAdapter(AbstractChatModel):
         self.sync_client = OpenAI(api_key=resolved_api_key, timeout=self.timeout)
         self.async_client = AsyncOpenAI(api_key=resolved_api_key, timeout=self.timeout)
         self.model_name = model_name
-        self.options = self._checked_call_options(options or {})
+        self.options = self._checked_persisted_options(options or {})
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
@@ -118,6 +118,18 @@ class OpenAIAdapter(AbstractChatModel):
             prepared_messages.append(msg_dict)
         return prepared_messages
 
+    def _request_options(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """Merge call options and use the token-budget name required by o-series."""
+        options = {**self.options, **self._checked_call_options(kwargs)}
+        if (
+            len(self.model_name) > 1
+            and self.model_name[0] == "o"
+            and self.model_name[1].isdigit()
+            and "max_tokens" in options
+        ):
+            options.setdefault("max_completion_tokens", options.pop("max_tokens"))
+        return options
+
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
         Invoke the model synchronously; the SDK-native timeout bounds the call.
@@ -128,7 +140,7 @@ class OpenAIAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        kwargs = {**self.options, **self._checked_call_options(kwargs)}
+        kwargs = self._request_options(kwargs)
         openai_messages = self._prepare_messages(messages)
         with self._invocation(messages) as call:
             try:
@@ -157,7 +169,7 @@ class OpenAIAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        kwargs = {**self.options, **self._checked_call_options(kwargs)}
+        kwargs = self._request_options(kwargs)
 
         async def _call() -> Message:
             openai_messages = self._prepare_messages(messages)
@@ -188,7 +200,7 @@ class OpenAIAdapter(AbstractChatModel):
                 yielding an error chunk.
         """
         self._enforce_model_capability()
-        kwargs = {**self.options, **self._checked_call_options(kwargs)}
+        kwargs = self._request_options(kwargs)
         openai_messages = self._prepare_messages(messages)
         try:
             stream = self.sync_client.chat.completions.create(
@@ -212,7 +224,7 @@ class OpenAIAdapter(AbstractChatModel):
                 yielding an error chunk.
         """
         self._enforce_model_capability()
-        kwargs = {**self.options, **self._checked_call_options(kwargs)}
+        kwargs = self._request_options(kwargs)
 
         async def _call() -> AsyncIterator[Message]:
             openai_messages = self._prepare_messages(messages)
