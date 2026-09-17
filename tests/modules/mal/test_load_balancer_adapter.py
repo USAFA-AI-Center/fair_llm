@@ -99,6 +99,45 @@ class TestConstructor:
                 verbose=False,
             )
 
+    def test_rejects_bare_ipv6_with_bracket_hint(self):
+        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+        with pytest.raises(ConfigurationError, match=r"\[::1\]"):
+            LoadBalancerAdapter(
+                manager_ip="::1",
+                model="m",
+                preload_model=False,
+                verbose=False,
+            )
+
+    @pytest.mark.parametrize(
+        "manager_ip",
+        [
+            "model_manager",
+            "lb_node.internal",
+            "manager.example.",
+            "localhost.",
+            "[::1]",
+        ],
+    )
+    def test_accepts_underscore_trailing_dot_and_bracketed_ipv6(self, manager_ip):
+        with patch(f"{MODULE}.requests") as mock_requests:
+            mock_requests.exceptions = _real_requests.exceptions
+            mock_validate = MagicMock()
+            mock_validate.json.return_value = {"supported_models": ["m"]}
+            mock_validate.raise_for_status = MagicMock()
+            mock_requests.get.return_value = mock_validate
+
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            adapter = LoadBalancerAdapter(
+                manager_ip=manager_ip,
+                model="m",
+                preload_model=False,
+                verbose=False,
+            )
+            assert adapter.manager_ip == manager_ip
+
     def test_rejects_unknown_constructor_option(self):
         with pytest.raises(ConfigurationError, match="temperture"):
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
@@ -440,7 +479,7 @@ class TestRetryLogic:
         assert ei.value.retry_after == 0.0
 
     def test_exhausted_503_capped_retry_after_matches_sleep(self, adapter_and_mocks):
-        # When max_tool_retry_after_seconds caps the header, sleep and
+        # When limits.mal.max_retry_after_seconds caps the header, sleep and
         # DegradedResponse.retry_after must report that same capped delay.
         adapter, mock_requests = adapter_and_mocks
         mock_503 = MagicMock()

@@ -75,6 +75,11 @@ def limit_float(*path: str) -> float:
     return float(value) if value else 0.0
 
 
+def clamp_retry_after_seconds(value: float, cap: float) -> float:
+    """Clamp a finite retry-after duration by cap when cap > 0; else unbound."""
+    return min(value, cap) if cap > 0 else value
+
+
 def switch(*path: str) -> bool:
     """Return the boolean switch at path under settings; missing means off."""
     return bool(_read(path))

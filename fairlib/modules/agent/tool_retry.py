@@ -10,7 +10,12 @@ from fairlib.core.events import ToolCallRetryEvent, defensive_copy
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
 from fairlib.core.interfaces.tools import SideEffect
-from fairlib.core.limits import exact_isinstance, exception_text, limit_float
+from fairlib.core.limits import (
+    clamp_retry_after_seconds,
+    exact_isinstance,
+    exception_text,
+    limit_float,
+)
 from fairlib.core.message import Action
 
 __all__ = ["clamp_tool_retry_after", "retry_retryable_tool_failures"]
@@ -36,7 +41,7 @@ def clamp_tool_retry_after(retry_after: Optional[float]) -> Optional[float]:
     if not math.isfinite(value) or value <= 0:
         return None
     cap = limit_float("limits", "agent", "max_tool_retry_after_seconds")
-    return min(value, cap) if cap > 0 else value
+    return clamp_retry_after_seconds(value, cap)
 
 
 async def retry_retryable_tool_failures(

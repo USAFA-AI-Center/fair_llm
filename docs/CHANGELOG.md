@@ -51,10 +51,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `max_completion_tokens` for chat completions.
 
 - Load-balancer adapters validate `manager_ip` as an IP address or RFC 1123
-  hostname, narrow undeclared generation defaults when `generation_options` is
-  set, and apply one finite Retry-After parse for both sleep and
-  `DegradedResponse.retry_after` (capped by
-  `limits.agent.max_tool_retry_after_seconds` when that cap is non-zero).
+  hostname (underscore labels and one trailing-dot FQDN accepted; bare IPv6
+  must be bracketed), narrow undeclared generation defaults when
+  `generation_options` is set, refuse undeclared `do_sample` /
+  `max_new_tokens` at construction, and apply one finite Retry-After parse for
+  both sleep and `DegradedResponse.retry_after` (capped by
+  `limits.mal.max_retry_after_seconds` when that cap is non-zero, else the
+  adapter timeout).
 
 - `BaseAgent.arun` now accepts keyword-only `resume: bool = False`. Custom
   subclasses that do not implement resume behavior may ignore it, but must add

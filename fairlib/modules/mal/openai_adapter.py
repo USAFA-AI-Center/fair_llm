@@ -81,7 +81,9 @@ class OpenAIAdapter(AbstractChatModel):
         self.sync_client = OpenAI(api_key=resolved_api_key, timeout=self.timeout)
         self.async_client = AsyncOpenAI(api_key=resolved_api_key, timeout=self.timeout)
         self.model_name = model_name
-        self.options = self._checked_persisted_options(options or {})
+        self.options = self._normalize_token_budget(
+            self._checked_persisted_options(options or {})
+        )
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
@@ -90,6 +92,18 @@ class OpenAIAdapter(AbstractChatModel):
             provider="openai",
             adapter_kwargs={"options": dict(self.options)},
         )
+
+    def _normalize_token_budget(self, options: Dict[str, Any]) -> Dict[str, Any]:
+        """Alias max_tokens onto max_completion_tokens; refuse both spellings."""
+        if "max_tokens" in options and "max_completion_tokens" in options:
+            raise ConfigurationError(
+                "OpenAIAdapter options cannot set both 'max_tokens' and "
+                "'max_completion_tokens'; use one token-budget name."
+            )
+        if "max_tokens" in options:
+            options = dict(options)
+            options["max_completion_tokens"] = options.pop("max_tokens")
+        return options
 
     def _prepare_messages(self, messages: List[Message]) -> List[Dict[str, Any]]:
         """Convert Message objects to the dict shape the OpenAI API expects."""
@@ -119,16 +133,9 @@ class OpenAIAdapter(AbstractChatModel):
         return prepared_messages
 
     def _request_options(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        """Merge call options and alias neutral max_tokens onto the SDK name."""
-        options = {**self.options, **self._checked_call_options(kwargs)}
-        if "max_tokens" in options and "max_completion_tokens" in options:
-            raise ConfigurationError(
-                "OpenAIAdapter options cannot set both 'max_tokens' and "
-                "'max_completion_tokens'; use one token-budget name."
-            )
-        if "max_tokens" in options:
-            options["max_completion_tokens"] = options.pop("max_tokens")
-        return options
+        """Merge call options; call-time max_tokens overrides a stored budget."""
+        call = self._normalize_token_budget(self._checked_call_options(kwargs))
+        return {**self.options, **call}
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """

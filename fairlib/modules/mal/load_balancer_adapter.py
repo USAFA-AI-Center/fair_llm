@@ -21,17 +21,19 @@ from fairlib.core.interfaces.llm import (
     ModelCapabilities,
     ModelDescription,
 )
-from fairlib.core.limits import exact_isinstance, exact_str, exception_text, limit_float
+from fairlib.core.limits import (
+    clamp_retry_after_seconds,
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    limit_float,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_openai_json
 
 logger = get_logger(__name__)
-
-_EXPORT_GEN_KWARGS = frozenset(
-    {"temperature", "max_tokens", "max_new_tokens", "top_p", "do_sample"}
-)
 
 
 def _json_dict(response: Any, what: str) -> Dict[str, Any]:
@@ -74,13 +76,20 @@ def _model_list(data: Dict[str, Any]) -> List[str]:
 # accepts in practice; a deployment that takes more is declared by the
 # wirer through the constructor.
 _DEFAULT_GENERATION_OPTIONS = frozenset({"max_tokens", "temperature", "top_p"})
+# Underscore labels and one trailing-dot FQDN are accepted; they cannot
+# smuggle credentials or a path past the checks above.
 _HOSTNAME_RE = re.compile(
-    r"^(?=.{1,253}$)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(?:\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*$"
+    r"^(?=.{1,253}$)(?![_-])[A-Za-z0-9_-]{1,63}(?<![_-])"
+    r"(?:\.(?![_-])[A-Za-z0-9_-]{1,63}(?<![_-]))*$"
 )
 
 
 def _parse_retry_after(response: Any) -> Optional[float]:
-    """Finite Retry-After seconds from response headers, or None when absent/invalid."""
+    """Finite Retry-After seconds from response headers.
+
+    Returns None when absent or non-numeric/non-finite; a negative header
+    clamps to 0.0.
+    """
     try:
         headers = getattr(response, "headers", None)
         if headers is None:
@@ -97,16 +106,16 @@ def _parse_retry_after(response: Any) -> Optional[float]:
 
 
 def _capped_retry_after(response: Any, timeout: Optional[float]) -> Optional[float]:
-    """Finite Retry-After seconds, bounded by tool cap or the request timeout."""
+    """Finite Retry-After seconds, bounded by MAL cap or the request timeout."""
     value = _parse_retry_after(response)
     if value is None:
         return None
-    cap = limit_float("limits", "agent", "max_tool_retry_after_seconds")
+    cap = limit_float("limits", "mal", "max_retry_after_seconds")
     # Cap>0 shortens back-off; otherwise the adapter's own timeout is the
     # wall-clock bound so a hostile header cannot sleep forever or OverflowError.
-    bound = cap if cap > 0 else timeout
-    if bound is None or bound <= 0:
-        bound = 60.0
+    if cap > 0:
+        return clamp_retry_after_seconds(value, cap)
+    bound = timeout if timeout is not None and timeout > 0 else 60.0
     return min(value, bound)
 
 
@@ -118,6 +127,23 @@ def _retry_delay(response: Any, default: float, timeout: Optional[float]) -> flo
 
 def _validate_manager_host(manager_ip: str) -> None:
     """Accept only an IP address or an RFC 1123 hostname (no userinfo/path/port)."""
+    if type(manager_ip) is not str or any(char.isspace() for char in manager_ip):
+        raise ConfigurationError(
+            "LoadBalancerAdapter manager_ip must be a hostname or IP address."
+        )
+    # Bare IPv6 must be bracketed so urlsplit does not treat ':' as a port.
+    if ":" in manager_ip and not (
+        manager_ip.startswith("[") and manager_ip.endswith("]")
+    ):
+        try:
+            ipaddress.ip_address(manager_ip)
+        except ValueError:
+            pass
+        else:
+            raise ConfigurationError(
+                "LoadBalancerAdapter manager_ip IPv6 literals must be wrapped "
+                "in brackets, for example '[::1]'."
+            )
     try:
         endpoint = urlsplit(f"//{manager_ip}")
         explicit_port = endpoint.port
@@ -127,9 +153,7 @@ def _validate_manager_host(manager_ip: str) -> None:
             "LoadBalancerAdapter manager_ip must be a hostname or IP address."
         ) from exc
     if (
-        type(manager_ip) is not str
-        or not hostname
-        or any(char.isspace() for char in manager_ip)
+        not hostname
         or endpoint.username is not None
         or endpoint.password is not None
         or explicit_port is not None
@@ -151,7 +175,8 @@ def _validate_manager_host(manager_ip: str) -> None:
         return
     except ValueError:
         pass
-    if not _HOSTNAME_RE.fullmatch(manager_ip):
+    name = manager_ip[:-1] if manager_ip.endswith(".") else manager_ip
+    if not _HOSTNAME_RE.fullmatch(name):
         raise ConfigurationError(
             "LoadBalancerAdapter manager_ip must be a hostname or IP address "
             "without a scheme, port, path, or credentials."
@@ -260,7 +285,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         gen_kwargs = {
             key: value
             for key, value in self.default_gen_kwargs.items()
-            if key in _EXPORT_GEN_KWARGS
+            if key in self.generation_options
         }
         return ModelDescription(
             adapter=type(self).__name__,

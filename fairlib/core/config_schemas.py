@@ -45,7 +45,7 @@ class ModelSettings(BaseModel):
     """Sampling temperature, 0.0 to 2.0. None means the adapter default applies."""
 
     max_tokens: Optional[int] = 2000
-    """Maximum number of tokens to generate."""
+    """Maximum tokens to generate. The 2000 default is forwarded when unset."""
 
     kwargs: Dict[str, Any] = Field(default_factory=dict)
     """Additional keyword arguments passed to the selected MAL adapter."""
@@ -412,6 +412,13 @@ class MCPLimits(BaseModel):
     """Characters of a server-declared tool name."""
 
 
+class MalLimits(BaseModel):
+    """Caps on model-adapter provider traffic. 0 = unlimited."""
+
+    max_retry_after_seconds: float = Field(default=0.0, ge=0)
+    """Ceiling on a provider-supplied Retry-After delay."""
+
+
 class DocumentLimits(BaseModel):
     """Caps on document ingestion. 0 = unlimited."""
 
@@ -522,6 +529,7 @@ class LimitsSettings(BaseModel):
     logging: LoggingLimits = Field(default_factory=LoggingLimits)
     memory: MemoryLimits = Field(default_factory=MemoryLimits)
     mcp: MCPLimits = Field(default_factory=MCPLimits)
+    mal: MalLimits = Field(default_factory=MalLimits)
     documents: DocumentLimits = Field(default_factory=DocumentLimits)
     autograder: AutograderLimits = Field(default_factory=AutograderLimits)
     files: FileLimits = Field(default_factory=FileLimits)
