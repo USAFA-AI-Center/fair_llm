@@ -408,7 +408,10 @@ def test_rejects_non_mapping_adapter_options(options):
     ("options", "expected"),
     [
         ({"apiKey": "x"}, "options.apiKey"),
-        ({"stop_secret": "x"}, None),
+        ({"client_secret": "x"}, "options.client_secret"),
+        ({"aws_secret_access_key": "x"}, "options.aws_secret_access_key"),
+        ({"basic_auth": "x"}, "options.basic_auth"),
+        ({"stop": ["END"]}, None),
         (
             {
                 "response_format": {
@@ -435,6 +438,14 @@ def test_credential_option_path_spellings(options, expected):
         {"private_key": "secret"},
         {"passwd": "secret"},
         {"auth": "secret"},
+        {"client_secret": "secret"},
+        {"clientSecret": "secret"},
+        {"aws_secret_access_key": "secret"},
+        {"api_secret": "secret"},
+        {"signing_secret": "secret"},
+        {"proxy_auth": "secret"},
+        {"bearer": "secret"},
+        {"\uff41\uff50\uff49\uff3f\uff4b\uff45\uff59": "secret"},  # fullwidth api_key
         {"extra_headers": {"Authorization": "Bearer secret"}},
         {"nested": [{"auth-token": "secret"}]},
     ],

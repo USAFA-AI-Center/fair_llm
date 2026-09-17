@@ -290,6 +290,26 @@ class TestInvoke:
         assert call_kwargs["max_completion_tokens"] == 100
         assert "max_tokens" not in call_kwargs
 
+    def test_call_max_tokens_conflicts_with_constructor_max_completion_tokens(self):
+        adapter, mocks = _make_adapter(options={"max_completion_tokens": 4000})
+        with pytest.raises(
+            ConfigurationError, match="max_tokens.*max_completion_tokens"
+        ):
+            adapter.invoke([Message(role="user", content="hi")], max_tokens=100)
+        mocks["sync_client"].chat.completions.create.assert_not_called()
+
+    def test_both_token_budget_names_in_one_call_raise(self):
+        adapter, mocks = _make_adapter()
+        with pytest.raises(
+            ConfigurationError, match="max_tokens.*max_completion_tokens"
+        ):
+            adapter.invoke(
+                [Message(role="user", content="hi")],
+                max_tokens=100,
+                max_completion_tokens=200,
+            )
+        mocks["sync_client"].chat.completions.create.assert_not_called()
+
     def test_invoke_preserves_tool_calls(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()

@@ -18,7 +18,7 @@ except ImportError:
     AsyncOpenAI = None
     OPENAI_INSTALLED = False
 
-from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
@@ -121,8 +121,13 @@ class OpenAIAdapter(AbstractChatModel):
     def _request_options(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
         """Merge call options and alias neutral max_tokens onto the SDK name."""
         options = {**self.options, **self._checked_call_options(kwargs)}
+        if "max_tokens" in options and "max_completion_tokens" in options:
+            raise ConfigurationError(
+                "OpenAIAdapter options cannot set both 'max_tokens' and "
+                "'max_completion_tokens'; use one token-budget name."
+            )
         if "max_tokens" in options:
-            options.setdefault("max_completion_tokens", options.pop("max_tokens"))
+            options["max_completion_tokens"] = options.pop("max_tokens")
         return options
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:

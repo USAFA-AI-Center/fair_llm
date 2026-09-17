@@ -96,18 +96,23 @@ def _parse_retry_after(response: Any) -> Optional[float]:
     return max(value, 0.0)
 
 
-def _capped_retry_after(response: Any) -> Optional[float]:
-    """Finite Retry-After seconds, capped by max_tool_retry_after_seconds when set."""
+def _capped_retry_after(response: Any, timeout: Optional[float]) -> Optional[float]:
+    """Finite Retry-After seconds, bounded by tool cap or the request timeout."""
     value = _parse_retry_after(response)
     if value is None:
         return None
     cap = limit_float("limits", "agent", "max_tool_retry_after_seconds")
-    return min(value, cap) if cap > 0 else value
+    # Cap>0 shortens back-off; otherwise the adapter's own timeout is the
+    # wall-clock bound so a hostile header cannot sleep forever or OverflowError.
+    bound = cap if cap > 0 else timeout
+    if bound is None or bound <= 0:
+        bound = 60.0
+    return min(value, bound)
 
 
-def _retry_delay(response: Any, default: float) -> float:
+def _retry_delay(response: Any, default: float, timeout: Optional[float]) -> float:
     """Sleep delay from Retry-After: capped header value, or default when absent."""
-    value = _capped_retry_after(response)
+    value = _capped_retry_after(response, timeout)
     return default if value is None else value
 
 
@@ -302,9 +307,12 @@ class LoadBalancerAdapter(AbstractChatModel):
             logger.info("Pre-loading model '%s' on a node...", self.model)
 
         dummy_messages = [{"role": "user", "content": "Hello"}]
+        probe_kwargs = (
+            {"max_tokens": 1} if "max_tokens" in self.generation_options else {}
+        )
 
         try:
-            self._send_chat_request(dummy_messages, max_tokens=1)
+            self._send_chat_request(dummy_messages, **probe_kwargs)
             if self.verbose:
                 logger.info("Model '%s' is loaded and ready", self.model)
         except Exception as e:
@@ -356,7 +364,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                     except (ValueError, AttributeError):
                         error_msg = response.text or "No online nodes available"
                     # One capped parse feeds both sleep and DegradedResponse.retry_after.
-                    reported = _capped_retry_after(response)
+                    reported = _capped_retry_after(response, self.timeout)
                     delay = 5.0 if reported is None else reported
                     if attempt == 0 and retry:
                         logger.warning(
@@ -404,13 +412,16 @@ class LoadBalancerAdapter(AbstractChatModel):
                 else:
                     error_msg = exception_text(e)
 
+                status_code = int(status) if exact_isinstance(status, int) else None
                 transient = (
-                    status is None
-                    or status == 429
-                    or (isinstance(status, int) and status >= 500)
+                    status_code is None
+                    or status_code == 429
+                    or (status_code is not None and status_code >= 500)
                 )
                 if attempt == 0 and retry and transient:
-                    delay = _retry_delay(getattr(e, "response", None), 2.0)
+                    delay = _retry_delay(
+                        getattr(e, "response", None), 2.0, self.timeout
+                    )
                     logger.warning("Request failed: %s", error_msg)
                     logger.warning("Retrying in %s seconds...", delay)
                     time.sleep(delay)

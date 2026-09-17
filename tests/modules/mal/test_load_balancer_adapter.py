@@ -396,14 +396,16 @@ class TestRetryLogic:
 
     def test_503_retry_honors_bounded_retry_after(self, adapter_and_mocks):
         adapter, mock_requests = adapter_and_mocks
+        adapter.timeout = 120.0
         mock_503 = MagicMock()
         mock_503.status_code = 503
         mock_503.json.return_value = {"error": "queue full"}
         mock_503.headers = {"Retry-After": "90"}
         mock_requests.post.side_effect = [mock_503, _success_response("after retry")]
 
-        with patch(f"{MODULE}.time.sleep") as sleep:
-            adapter.invoke([Message(role="user", content="hi")])
+        with patch(f"{MODULE}.limit_float", return_value=0.0):
+            with patch(f"{MODULE}.time.sleep") as sleep:
+                adapter.invoke([Message(role="user", content="hi")])
 
         sleep.assert_called_once_with(90.0)
 
@@ -438,7 +440,7 @@ class TestRetryLogic:
         assert ei.value.retry_after == 0.0
 
     def test_exhausted_503_capped_retry_after_matches_sleep(self, adapter_and_mocks):
-        # S-10: when max_tool_retry_after_seconds caps the header, sleep and
+        # When max_tool_retry_after_seconds caps the header, sleep and
         # DegradedResponse.retry_after must report that same capped delay.
         adapter, mock_requests = adapter_and_mocks
         mock_503 = MagicMock()
@@ -454,6 +456,25 @@ class TestRetryLogic:
                     adapter.invoke([Message(role="user", content="hi")])
         sleep.assert_called_once_with(60.0)
         assert ei.value.retry_after == 60.0
+
+    def test_exhausted_503_timeout_bounds_retry_after_when_cap_off(
+        self, adapter_and_mocks
+    ):
+        adapter, mock_requests = adapter_and_mocks
+        adapter.timeout = 30.0
+        mock_503 = MagicMock()
+        mock_503.status_code = 503
+        mock_503.json.return_value = {"error": "queue full"}
+        mock_503.text = "queue full"
+        mock_503.headers = {"Retry-After": "1e308"}
+        mock_requests.post.side_effect = [mock_503, mock_503]
+
+        with patch(f"{MODULE}.limit_float", return_value=0.0):
+            with patch(f"{MODULE}.time.sleep") as sleep:
+                with pytest.raises(DegradedResponse) as ei:
+                    adapter.invoke([Message(role="user", content="hi")])
+        sleep.assert_called_once_with(30.0)
+        assert ei.value.retry_after == 30.0
 
     def test_non_retryable_400_is_attempted_once(self, adapter_and_mocks):
         adapter, mock_requests = adapter_and_mocks
@@ -661,6 +682,33 @@ class TestGenerationOptionDeclaration:
         adapter = self._build(generation_options=["top_p"])
 
         assert adapter.default_gen_kwargs == {}
+
+    def test_preload_omits_max_tokens_when_not_declared(self):
+        with patch(f"{MODULE}.requests") as mock_requests:
+            mock_requests.exceptions = _real_requests.exceptions
+            validate = MagicMock()
+            validate.json.return_value = {
+                "supported_models": ["mistralai/Mistral-7B-Instruct-v0.3"]
+            }
+            validate.raise_for_status = MagicMock()
+            mock_requests.get.return_value = validate
+            preload = MagicMock()
+            preload.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+            preload.raise_for_status = MagicMock()
+            preload.status_code = 200
+            mock_requests.post.return_value = preload
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="mistralai/Mistral-7B-Instruct-v0.3",
+                generation_options=["top_p"],
+                preload_model=True,
+                verbose=False,
+            )
+            payload = mock_requests.post.call_args.kwargs["json"]
+            assert "max_tokens" not in payload
+            assert set(payload) == {"model", "messages"}
 
 
 # TestStreamBudget
