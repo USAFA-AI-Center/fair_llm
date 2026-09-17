@@ -108,14 +108,13 @@ class JsonSessionStore(AbstractSessionStore):
         self.directory.mkdir(parents=True, exist_ok=True)
 
     def _path(self, session_id: str) -> Path:
-        safe = "".join(
-            ch if ch.isalnum() or ch in {"-", "_", "."} else "_" for ch in session_id
-        )
-        if not safe:
+        if not session_id or any(
+            not (ch.isalnum() or ch in {"-", "_", "."}) for ch in session_id
+        ):
             raise ConfigurationError(
-                "session_id must contain at least one safe character."
+                "session_id may only contain alphanumerics, '-', '_', and '.'."
             )
-        return self.directory / f"{safe}.json"
+        return self.directory / f"{session_id}.json"
 
     def save(
         self,
@@ -158,9 +157,15 @@ class JsonSessionStore(AbstractSessionStore):
     def _load_record(self, session_id: str) -> SessionRecord:
         """Load with the concrete SessionRecord type for internal field access."""
 
-        return SessionRecord.from_dict(
+        record = SessionRecord.from_dict(
             json.loads(self._path(session_id).read_text(encoding="utf-8"))
         )
+        if record.session_id != session_id:
+            raise ConfigurationError(
+                f"Session file for '{session_id}' contains mismatched "
+                f"session_id '{record.session_id}'."
+            )
+        return record
 
     def exists(self, session_id: str) -> bool:
         return self._path(session_id).exists()

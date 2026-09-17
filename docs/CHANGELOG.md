@@ -33,6 +33,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Actor-critic remediation on the issue-139 branch: HF stream cancel now
+  serializes generation and refuses overlapping generate after a stuck
+  worker; shell cancel terminates the process group and rejects path
+  escapes; validator Verdict typing is enforced; session IDs reject
+  lossy sanitization; Ollama loop hops close displaced clients; worker
+  capability propagation no longer installs a permanent empty deny bag
+  when the parent has none; worker delegations have a wall-clock budget;
+  text hygiene ships on; urllib3/aiohttp/transformers pins rise past
+  advisory floors; pip-audit drops stale ignore attributions; CI installs
+  via `uv sync --frozen`; sync-folder checkout is SHA-pinned.
+
 - `ModelSettings.kwargs` now carries provider-specific constructor arguments.
   OpenAI, Anthropic, and Gemini adapters accept generation defaults through an
   `options` argument; Hugging Face accepts `revision`; and their
@@ -46,7 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receive undeclared defaults. The Anthropic default now targets Opus 4.8
   without implicit legacy sampling, OpenAI o-series token budgets use
   `max_completion_tokens`, Hugging Face chat prompts avoid duplicate special
-  tokens, and load-balancer retries honor bounded server backpressure.
+  tokens, stream workers propagate generation failures and stop cooperatively
+  when consumers leave, and load-balancer retries honor bounded server
+  backpressure. Packaged provider credentials are now null so adapter
+  environment-variable fallback remains active.
 
 - `BaseAgent.arun` now accepts keyword-only `resume: bool = False`. Custom
   subclasses that do not implement resume behavior may ignore it, but must add

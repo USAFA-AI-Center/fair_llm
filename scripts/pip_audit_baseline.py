@@ -30,6 +30,38 @@ _ID_RE = re.compile(
     r"|PYSEC-\d{4}-\d+"
     r")$"
 )
+_ATTR_RE = re.compile(
+    r"^("
+    r"CVE-\d{4}-\d{4,}"
+    r"|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}"
+    r"|PYSEC-\d{4}-\d+"
+    r")\s+#\s*([A-Za-z0-9_.-]+)==(\S+)\s*$"
+)
+
+
+def parse_ignore_entries_from_text(
+    text: str,
+) -> tuple[list[tuple[str, str | None, str | None]], str | None]:
+    """Parse ignore rows as (id, package_or_None, version_or_None)."""
+    entries: list[tuple[str, str | None, str | None]] = []
+    seen: set[str] = set()
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        attr = _ATTR_RE.fullmatch(line)
+        if attr is not None:
+            vid, package, version = attr.group(1), attr.group(2), attr.group(3)
+        else:
+            id_part = line.split("#", 1)[0].strip()
+            if not _ID_RE.fullmatch(id_part):
+                return [], f"invalid pip-audit ignore id: {line!r}"
+            vid, package, version = id_part, None, None
+        if vid in seen:
+            return [], f"duplicate pip-audit ignore id: {vid!r}"
+        seen.add(vid)
+        entries.append((vid, package, version))
+    return entries, None
 
 
 def parse_ignore_ids_from_text(text: str) -> tuple[list[str], str | None]:
@@ -38,20 +70,44 @@ def parse_ignore_ids_from_text(text: str) -> tuple[list[str], str | None]:
     Lines may carry an attribution comment after the ID:
       CVE-2025-66034  # fonttools==4.58.5
     """
-    ids: list[str] = []
-    seen: set[str] = set()
-    for raw in text.splitlines():
+    entries, err = parse_ignore_entries_from_text(text)
+    if err is not None:
+        return [], err
+    return [vid for vid, _pkg, _ver in entries], None
+
+
+def locked_package_versions(req_text: str) -> dict[str, str]:
+    """Map normalized package name -> version from a uv export requirements text."""
+    versions: dict[str, str] = {}
+    for raw in req_text.splitlines():
         line = raw.strip()
-        if not line or line.startswith("#"):
+        if not line or line.startswith("#") or line.startswith("-"):
             continue
-        id_part = line.split("#", 1)[0].strip()
-        if not _ID_RE.fullmatch(id_part):
-            return [], f"invalid pip-audit ignore id: {line!r}"
-        if id_part in seen:
-            return [], f"duplicate pip-audit ignore id: {id_part!r}"
-        seen.add(id_part)
-        ids.append(id_part)
-    return ids, None
+        # name==version or name[extra]==version
+        if "==" not in line:
+            continue
+        left, _, version = line.partition("==")
+        name = left.split("[", 1)[0].strip().lower().replace("_", "-")
+        version = version.split(";", 1)[0].strip()
+        if name and version:
+            versions[name] = version
+    return versions
+
+
+def active_ignore_ids(
+    entries: list[tuple[str, str | None, str | None]],
+    locked: dict[str, str],
+) -> list[str]:
+    """Keep only IDs whose package==version still matches the lock (or lack attribution)."""
+    active: list[str] = []
+    for vid, package, version in entries:
+        if package is None or version is None:
+            active.append(vid)
+            continue
+        key = package.lower().replace("_", "-")
+        if locked.get(key) == version:
+            active.append(vid)
+    return active
 
 
 def load_ignore_ids(path: Path = IGNORE_FILE) -> tuple[list[str], str | None]:
@@ -62,6 +118,22 @@ def load_ignore_ids(path: Path = IGNORE_FILE) -> tuple[list[str], str | None]:
     except OSError as exc:
         return [], f"pip-audit ignore file unreadable: {path}: {exc}"
     return parse_ignore_ids_from_text(text)
+
+
+def load_active_ignore_ids(
+    path: Path, req_text: str
+) -> tuple[list[str], str | None]:
+    """Load ignore IDs, dropping attributions that no longer match the lock."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return [], f"pip-audit ignore file not found: {path}"
+    except OSError as exc:
+        return [], f"pip-audit ignore file unreadable: {path}: {exc}"
+    entries, err = parse_ignore_entries_from_text(text)
+    if err is not None:
+        return [], err
+    return active_ignore_ids(entries, locked_package_versions(req_text)), None
 
 
 def export_locked_requirements() -> tuple[str | None, str | None]:
@@ -120,7 +192,20 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"uv export failed: {export_err}\n")
         return 1
 
-    ignore_args = [item for vid in ids for item in ("--ignore-vuln", vid)]
+    active_ids, active_err = load_active_ignore_ids(args.ignore_file, req_text)
+    if active_err is not None:
+        sys.stderr.write(active_err + "\n")
+        return 1
+    dropped = len(ids) - len(active_ids)
+    if dropped:
+        sys.stderr.write(
+            f"Dropped {dropped} stale pip-audit ignore id(s) whose "
+            "package==version no longer matches the lock.\n"
+        )
+
+    ignore_args = [
+        item for vid in active_ids for item in ("--ignore-vuln", vid)
+    ]
     with tempfile.NamedTemporaryFile(
         mode="w",
         suffix=".txt",
@@ -148,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
     sys.stderr.write(
         "+ uv export --locked --extra all --extra test --no-emit-project "
         f"--no-hashes | {label} -r <locked> --no-deps "
-        f"({len(ids)} ignore ids)\n"
+        f"({len(active_ids)} active ignore ids; {len(ids)} listed)\n"
     )
     try:
         return int(subprocess.call(cmd))

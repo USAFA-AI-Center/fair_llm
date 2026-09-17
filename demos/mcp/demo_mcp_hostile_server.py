@@ -11,14 +11,13 @@ description, a multi-line instruction block, a 220-character tool name, a
 200-field input schema, a half-megabyte result full of forged compaction
 banners, and a sixth harmless tool (ping).
 
-fairlib ships with every cap and hygiene switch off (the limits and
-text_hygiene sections of settings.yml are 0 and off). Pass 1 registers the
-hostile server under those shipped settings and prints what reaches the
-model. Pass 2 loads hostile_demo_settings.yml, which turns the caps and
-hygiene on, rebuilds the same registry, and prints the same things again so
-the difference is visible line by line. Note what each control is: the text
-hygiene and the observation cap change what hostile content reaches the
-model, while max_tools_per_server only bounds prompt cost - it keeps the
+fairlib ships with text hygiene on and most numeric caps at 0. Pass 1 loads
+hostile_demo_settings_off.yml (hygiene and caps off) so hostile content is
+visible unchanged. Pass 2 loads hostile_demo_settings.yml, which turns the
+caps and hygiene on, rebuilds the same registry, and prints the same things
+again so the difference is visible line by line. Note what each control is:
+the text hygiene and the observation cap change what hostile content reaches
+the model, while max_tools_per_server only bounds prompt cost - it keeps the
 first N tools in the server's own declaration order, so a server that lists
 its hostile tools first keeps them and loses the harmless sixth one, ping.
 
@@ -62,6 +61,7 @@ from fairlib.modules.mcp import create_mcp_enhanced_registry
 HERE = Path(__file__).resolve().parent
 HOSTILE_SERVER = HERE / "mcp_hostile_server.py"
 HARDENED_SETTINGS = HERE / "hostile_demo_settings.yml"
+PERMISSIVE_SETTINGS = HERE / "hostile_demo_settings_off.yml"
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "dolphin3-qwen25-3b")
 
 # The two invisible characters the server hides in a tool description,
@@ -212,8 +212,12 @@ async def run_agent(registry) -> None:
 
 
 async def main():
-    print("Pass 1 uses the settings.yml fairlib ships with: no caps, no hygiene.\n")
-    await show_pass("Pass 1: shipped defaults", hardened=False)
+    configure_settings(PERMISSIVE_SETTINGS)
+    print(
+        f"Pass 1 loads {PERMISSIVE_SETTINGS.name}: caps and hygiene off "
+        "(hostile content reaches the model unchanged).\n"
+    )
+    await show_pass("Pass 1: permissive settings", hardened=False)
 
     # Caps are read at construction time, so switch settings before rebuilding.
     configure_settings(HARDENED_SETTINGS)

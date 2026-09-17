@@ -172,13 +172,11 @@ class OllamaAdapter(AbstractChatModel):
         uses it, and touching that pool from another loop raises a raw
         RuntimeError. A direct async caller that hops loops (one
         asyncio.run per call, say) would otherwise hit that; a real
-        client that has crossed is dropped and rebuilt on the running
-        loop (the abandoned client holds only sockets to the local
-        server, and its loop may already be closed, so it is not closed
-        here). A test double installed on self.client is never replaced -
-        only a genuine httpx.AsyncClient is loop-bound. The sync bridges
-        do not use this path: each call there runs on a per-call
-        ephemeral client, so the bridges never mutate this state.
+        client that has crossed is closed (best-effort) and rebuilt on
+        the running loop. A test double installed on self.client is never
+        replaced - only a genuine httpx.AsyncClient is loop-bound. The
+        sync bridges do not use this path: each call there runs on a
+        per-call ephemeral client, so the bridges never mutate this state.
         """
         loop = asyncio.get_running_loop()
         if (
@@ -186,7 +184,39 @@ class OllamaAdapter(AbstractChatModel):
             and self._client_loop is not loop
             and isinstance(self.client, httpx.AsyncClient)
         ):
+            old = self.client
             self.client = httpx.AsyncClient(timeout=self.timeout)
+            # Close pools immediately when the prior loop is already dead
+            # (typical asyncio.run hop); also schedule aclose on this loop.
+            try:
+                transport = getattr(old, "_transport", None)
+                if transport is not None and hasattr(transport, "close"):
+                    transport.close()
+                for mounted in (getattr(old, "_mounts", None) or {}).values():
+                    if mounted is not None and hasattr(mounted, "close"):
+                        mounted.close()
+            except Exception:
+                logger.debug(
+                    "Failed closing displaced Ollama AsyncClient transport",
+                    exc_info=True,
+                )
+
+            async def _close_abandoned(client: httpx.AsyncClient = old) -> None:
+                try:
+                    await client.aclose()
+                except Exception:
+                    logger.debug(
+                        "Failed closing displaced Ollama AsyncClient",
+                        exc_info=True,
+                    )
+
+            try:
+                loop.create_task(_close_abandoned())
+            except Exception:
+                logger.debug(
+                    "Could not schedule close of displaced Ollama AsyncClient",
+                    exc_info=True,
+                )
         self._client_loop = loop
         return self.client
 

@@ -12,8 +12,9 @@ from fairlib.core.text_hygiene import (
     strip_invisible_text,
 )
 
-# The shipped default is hygiene off; these tests exercise the enabled
-# transforms. The off-state tests below opt out explicitly.
+# The shipped default is hygiene on; these tests also force hygiene_on so
+# transforms stay enabled even if a prior test flipped the singleton.
+# The off-state tests below opt out explicitly.
 pytestmark = pytest.mark.usefixtures("hygiene_on")
 
 

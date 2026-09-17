@@ -66,6 +66,17 @@ def test_acall_returns_worker_answer_as_summary_result():
     assert worker.seen == ["add 2 and 2"]
 
 
+def test_acall_enforces_delegation_timeout():
+    class _SlowWorker(BaseAgent):
+        async def arun(self, user_input):
+            await asyncio.sleep(5)
+            return "done"
+
+    tool = _tool(_SlowWorker(), delegation_timeout_seconds=0.05)
+    with pytest.raises(ToolInvocationError, match="delegation timeout"):
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+
+
 def test_default_side_effect_is_conservative_external():
     assert _tool().side_effect is SideEffect.EXTERNAL
 

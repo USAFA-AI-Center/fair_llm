@@ -256,6 +256,34 @@ async def test_validator_raises_bubbles_as_validator_error(
 
 
 @pytest.mark.asyncio
+async def test_validator_non_verdict_return_is_validator_error(
+    real_memory_components, build_agent
+):
+    agent = build_agent(real_memory_components)
+    _planner_returns_final_answer(real_memory_components, "response")
+
+    async def _validator(_response):
+        return {"approved": True}
+
+    with pytest.raises(ValidatorError, match="expected Verdict"):
+        await agent.arun("hello", validator=_validator, max_retries=2)
+
+
+@pytest.mark.asyncio
+async def test_validator_truthy_non_bool_approved_is_validator_error(
+    real_memory_components, build_agent
+):
+    agent = build_agent(real_memory_components)
+    _planner_returns_final_answer(real_memory_components, "response")
+
+    async def _validator(_response):
+        return Verdict(approved="false", feedback="")  # type: ignore[arg-type]
+
+    with pytest.raises(ValidatorError, match="non-bool approved"):
+        await agent.arun("hello", validator=_validator, max_retries=0)
+
+
+@pytest.mark.asyncio
 async def test_validator_raises_fairlib_error_propagates_uncaught(
     real_memory_components, build_agent
 ):

@@ -30,8 +30,13 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install package and audit tooling
-        run: pip install -e ".[all,test]"
+      - name: Install uv
+        run: pip install "uv>=0.8"
+
+      - name: Install package and audit tooling from lock
+        run: |
+          uv sync --frozen --extra all --extra test
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: pip-audit baseline
         run: python scripts/pip_audit_baseline.py

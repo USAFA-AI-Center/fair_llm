@@ -85,12 +85,15 @@ def _propagate_security_manager(
                     tool.name,
                 )
             else:
-                # Clone egress/patterns but install an empty bag until
-                # WorkerAgentTool attenuates on acall. Pre-installing the
-                # manager bag would let a direct worker.arun() bypass spawn
-                # attenuation (fail-open). Empty bag is fail-closed.
+                # Clone egress/patterns. When the parent enforces a bag,
+                # install an empty bag until WorkerAgentTool attenuates on
+                # acall (fail-closed against direct worker.arun). When the
+                # parent has no bag, keep None so model/tool checks stay
+                # unenforced (back-compat) instead of permanent default-deny.
+                parent_bag = security_manager.get_capability_bag()
+                bag_for_clone = CapabilityBag() if parent_bag is not None else None
                 executor.security_manager = security_manager.with_capability_bag(
-                    CapabilityBag()
+                    bag_for_clone
                 )
         nested: list[AbstractTool] = []
         worker_planner = getattr(tool.worker, "planner", None)

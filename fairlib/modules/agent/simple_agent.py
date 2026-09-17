@@ -1044,7 +1044,7 @@ class SimpleAgent(BaseAgent):
         wrapped in ValidatorError, which aborts the retry loop.
         """
         try:
-            return await validator(response)
+            result = await validator(response)
         except FairlibError:
             raise
         except Exception as exc:
@@ -1053,6 +1053,25 @@ class SimpleAgent(BaseAgent):
                 f"{exception_type_name(exc)}: {exception_text(exc)}.",
                 attempt=attempt,
             ) from exc
+        if not isinstance(result, Verdict):
+            raise ValidatorError(
+                f"Validator returned {type(result).__name__} on attempt "
+                f"{attempt}; expected Verdict.",
+                attempt=attempt,
+            )
+        if not isinstance(result.approved, bool):
+            raise ValidatorError(
+                f"Validator returned non-bool approved "
+                f"({type(result.approved).__name__}) on attempt {attempt}.",
+                attempt=attempt,
+            )
+        if not isinstance(result.feedback, str):
+            raise ValidatorError(
+                f"Validator returned non-str feedback "
+                f"({type(result.feedback).__name__}) on attempt {attempt}.",
+                attempt=attempt,
+            )
+        return result
 
     @staticmethod
     def _turn_was_truncated(exc: PlannerParseError) -> bool:

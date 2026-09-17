@@ -527,12 +527,16 @@ class TestClientAcrossLoops:
         adapter.client = httpx.AsyncClient()
 
         async def lookup():
-            return adapter._live_client()
+            client = adapter._live_client()
+            # Flush the scheduled aclose of any displaced client.
+            await asyncio.sleep(0)
+            return client
 
         first = asyncio.run(lookup())
         second = asyncio.run(lookup())
         assert first is not second
         assert second is adapter.client
+        assert first.is_closed
         asyncio.run(adapter.client.aclose())
 
     def test_a_test_double_is_never_replaced(self):

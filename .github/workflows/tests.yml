@@ -33,8 +33,13 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install dependencies
-        run: pip install -e ".[all,test]"
+      - name: Install uv
+        run: pip install "uv>=0.8"
+
+      - name: Install dependencies from lock
+        run: |
+          uv sync --frozen --extra all --extra test
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: make qa (lint, format, pip check, coverage floor)
         env:
@@ -58,8 +63,13 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install slim core + test extras
-        run: pip install -e ".[test]"
+      - name: Install uv
+        run: pip install "uv>=0.8"
+
+      - name: Install slim core + test extras from lock
+        run: |
+          uv sync --frozen --extra test
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: make qa-fast
         env:

@@ -1,0 +1,23 @@
+# Permissive settings for demo_mcp_hostile_server.py pass 1.
+# Hygiene and caps ship on by default; this file turns them off so the
+# hostile server content is visible before pass 2 reloads hardened settings.
+api_keys: {}
+models:
+  default:
+    provider: huggingface
+    model_name: dolphin3-qwen25-3b
+default_model: default
+
+limits:
+  observation:
+    max_result_chars: 0
+  mcp:
+    max_schema_text_chars: 0
+    max_tool_name_chars: 0
+
+logging:
+  safe_logs: false
+
+text_hygiene:
+  strip_invisible: false
+  collapse_untrusted: false

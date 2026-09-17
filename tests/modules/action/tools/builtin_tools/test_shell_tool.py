@@ -9,6 +9,8 @@ typed output rather than raised.
 
 from __future__ import annotations
 
+import asyncio
+import os
 from pathlib import Path
 from typing import Any, Optional
 
@@ -136,3 +138,46 @@ async def test_timeout_ceiling_reads_settings(root, restore_settings_singleton):
         await tool.acall(ShellInput(command="echo hi"))
     out = await tool.acall(ShellInput(command="echo hi", timeout=1))
     assert "hi" in out.render()
+
+
+@pytest.mark.asyncio
+async def test_rejects_absolute_path_outside_root(root, tmp_path):
+    outside = tmp_path.parent / "shell_outside_leak.txt"
+    outside.write_text("LEAK\n")
+    tool = ShellTool(root, AllowAllSecurity())
+    with pytest.raises(ToolInvocationError, match="outside the tool's permitted root"):
+        await tool.acall(ShellInput(command=f"cat {outside}"))
+
+
+@pytest.mark.asyncio
+async def test_rejects_parent_traversal_outside_root(root):
+    tool = ShellTool(root, AllowAllSecurity())
+    with pytest.raises(ToolInvocationError, match="outside the tool's permitted root"):
+        await tool.acall(ShellInput(command="cat ../hello.txt"))
+
+
+@pytest.mark.asyncio
+async def test_cancellation_terminates_subprocess(root):
+    tool = ShellTool(root, AllowAllSecurity())
+    pid_file = root / "sleep.pid"
+    task = asyncio.create_task(
+        tool.acall(ShellInput(command="sh -c 'echo $$ > sleep.pid; exec sleep 30'"))
+    )
+    for _ in range(50):
+        if pid_file.exists() and pid_file.read_text().strip().isdigit():
+            break
+        if task.done():
+            break
+        await asyncio.sleep(0.05)
+    assert pid_file.exists(), f"subprocess did not start; task={task}"
+    child_pid = int(pid_file.read_text().strip())
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.5)
+    try:
+        os.kill(child_pid, 0)
+        still_alive = True
+    except ProcessLookupError:
+        still_alive = False
+    assert still_alive is False

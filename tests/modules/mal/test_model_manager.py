@@ -373,6 +373,26 @@ def test_null_adapter_options_use_configured_defaults(monkeypatch):
     assert calls[0]["options"] == {"temperature": 0.7, "max_tokens": 2000}
 
 
+def test_unset_packaged_api_keys_are_not_forwarded(monkeypatch):
+    """Null settings keys must leave api_key unset so adapters can use env vars."""
+    calls = []
+    monkeypatch.setitem(manager_module._PROVIDERS, "openai", _recording_factory(calls))
+    manager = ModelManager(
+        _settings(
+            {
+                "openai_gpt4": ModelSettings(
+                    provider="openai",
+                    model_name="gpt-4o",
+                )
+            }
+        )
+    )
+
+    manager.get_model("openai_gpt4")
+
+    assert "api_key" not in calls[0]
+
+
 @pytest.mark.parametrize("options", [7, "abc", []])
 def test_rejects_non_mapping_adapter_options(options):
     manager = ModelManager(

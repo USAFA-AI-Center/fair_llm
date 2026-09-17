@@ -1,7 +1,6 @@
-# Hardened settings for demo_mcp_hostile_server.py. Every value here is 0 or
-# off in the settings.yml fairlib ships with; this file turns the caps and
-# hygiene on so the same hostile server renders differently. Copy the
-# sections you want into your own settings.yml.
+# Hardened settings for demo_mcp_hostile_server.py. Contrasts with
+# hostile_demo_settings_off.yml used in pass 1; this file turns caps and
+# hygiene on (matching shipped text_hygiene defaults plus observation/MCP caps).
 api_keys: {}
 models:
   default:

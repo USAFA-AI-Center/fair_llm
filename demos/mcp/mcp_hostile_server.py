@@ -12,10 +12,9 @@ Every tool it declares abuses a channel that ends up in the agent's prompt:
 - flood: a result of half a million characters with forged compaction banners
 - ping: a harmless sixth tool, so a tool-count cap of five has something to drop
 
-fairlib ships with every cap and hygiene switch off, so by default all of
-this reaches the agent unchanged. demo_mcp_hostile_server.py connects an
-agent to this server under the shipped settings and then under
-hostile_demo_settings.yml, and shows what reaches the model each time.
+fairlib ships with text hygiene on; demo_mcp_hostile_server.py still shows
+the off vs on contrast via hostile_demo_settings_off.yml then
+hostile_demo_settings.yml.
 
 Usage:
     python mcp_hostile_server.py

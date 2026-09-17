@@ -1,5 +1,8 @@
+import pytest
+
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.message import Message
 from fairlib.core.session import JsonSessionStore, SessionRegistry, SessionStatus
 from fairlib.modules.memory.base import WorkingMemory
@@ -68,6 +71,26 @@ def test_json_session_store_roundtrip_and_registry_recovery(tmp_path):
     assert record.checkpoints[0].checkpoint_id == cp.checkpoint_id
     assert recovered.memory.history[0].content == "persist me"
     assert recovered.memory.history[0].metadata == {"k": "v"}
+
+
+def test_json_session_store_rejects_lossy_session_id(tmp_path):
+    store = JsonSessionStore(tmp_path)
+    with pytest.raises(ConfigurationError, match="session_id may only contain"):
+        store.save("tenant/a", [])
+    with pytest.raises(ConfigurationError, match="session_id may only contain"):
+        store._path("tenant?a")
+
+
+def test_json_session_store_rejects_mismatched_stored_id(tmp_path):
+    store = JsonSessionStore(tmp_path)
+    store.save("session-a", [])
+    path = store._path("session-a")
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("session-a", "session-b"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="mismatched"):
+        store.load("session-a")
 
 
 def test_json_session_store_search_and_interrupt_recovery(tmp_path):
