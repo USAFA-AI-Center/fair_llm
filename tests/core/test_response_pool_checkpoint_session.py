@@ -576,3 +576,26 @@ def test_save_reads_a_bounded_number_of_payload_fields(tmp_path: Path) -> None:
         store.save("s1", [], checkpoints=[_ForeignCheckpoint(payload)])
     assert payload.reads <= 6
     assert not store.exists("s1")
+
+
+def test_save_stores_a_list_as_it_stood_when_the_copy_began(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fairlib.core import session
+
+    grown = ["first"]
+    real_exact_str = session.exact_str
+
+    def grow_while_copying(value: object) -> str:
+        # Stands in for another thread appending to the list mid-copy.
+        if value == "first" or value == "later":
+            if len(grown) < 1000:
+                grown.append("later")
+        return real_exact_str(value)
+
+    monkeypatch.setattr(session, "exact_str", grow_while_copying)
+    store = JsonSessionStore(tmp_path)
+    checkpoint = _ForeignCheckpoint(_payload(metadata={"grown": grown}))
+    record = store.save("s1", [], checkpoints=[checkpoint])
+    assert record.checkpoints[0].metadata["grown"] == ["first"]
+    assert store.load("s1").checkpoints[0].metadata["grown"] == ["first"]

@@ -115,13 +115,14 @@ def _json_copy(value: object) -> Any:
     can override the methods that would read it - items, iteration,
     rendering, equality, hashing - to describe content other than what it
     stores. The copy classifies each value by its real type and reads it
-    through the base type's own methods (dict.items, list.__iter__,
+    through the base type's own methods (dict.items, list.copy,
     str.__str__, int.__int__, float.__float__), so none of the value's own
     methods runs and the result holds only exact dict, list, str, int,
     float, bool, and None. A subclass of one of those types is copied as
-    the base value it stores. Anything else, a dict key that is not a str,
-    a float that is not finite, and two keys that store the same text are
-    refused with ConfigurationError.
+    the base value it stores. A list is copied as it stands at one moment,
+    so the work stays bounded while another thread appends to it. Anything
+    else, a dict key that is not a str, a float that is not finite, and two
+    keys that store the same text are refused with ConfigurationError.
     """
     if value is None or exact_isinstance(value, bool):
         return value
@@ -135,7 +136,7 @@ def _json_copy(value: object) -> Any:
             raise ConfigurationError("A checkpoint payload's floats must be finite.")
         return number
     if exact_isinstance(value, list):
-        return [_json_copy(item) for item in list.__iter__(value)]
+        return [_json_copy(item) for item in list.copy(value)]
     if exact_isinstance(value, dict):
         copied: dict[str, Any] = {}
         for key, item in dict.items(value):
