@@ -60,7 +60,7 @@ def test_shipped_defaults_are_unlimited_and_off() -> None:
 
 
 def test_clamp_retry_after_seconds_is_public() -> None:
-    # N-26: helper is used across MAL and agent; keep __all__ honest.
+    # The helper is used across MAL and agent; keep __all__ honest.
     import fairlib.core.limits as limits
 
     assert "clamp_retry_after_seconds" in limits.__all__
