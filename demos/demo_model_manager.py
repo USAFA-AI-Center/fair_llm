@@ -158,24 +158,18 @@ async def _run_named(
     path: Path,
     *,
     intro: str,
-    show: str = "file",
     diff_from: Path | None = None,
     cache_role: str = "tutor",
-) -> ModelManager:
+) -> None:
     print(f"\n=== {path.name} ===")
     print(intro)
-    if show == "file":
+    if diff_from is None:
         print(path.read_text(encoding="utf-8").rstrip())
-    elif show == "diff":
-        if diff_from is None:
-            raise ConfigurationError(
-                "demo_model_manager: show='diff' requires diff_from"
-            )
+    else:
         _print_diff(diff_from, path)
     manager = ModelManager(load_settings(path))
     print(f"  aliases: {manager.list_models()}")
     await tutoring_review(manager, cache_role=cache_role)
-    return manager
 
 
 async def main() -> None:
@@ -206,7 +200,6 @@ async def main() -> None:
                 "The deployment moves to the lab GPU box; the application is not "
                 "edited, one settings row is:"
             ),
-            show="diff",
             diff_from=laptop,
             cache_role="student",
         )
