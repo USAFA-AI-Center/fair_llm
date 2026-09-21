@@ -1,22 +1,24 @@
 """Settings-driven registry and factory for MAL model adapters.
 
-``ModelManager`` is the concrete ``AbstractModelManager``: application code
-asks for a configured alias and receives a ready adapter, without importing
-provider modules or knowing how each adapter is constructed.
+ModelManager is the concrete AbstractModelManager: application code asks for a
+configured alias and receives a ready adapter, without importing provider
+modules or knowing how each adapter is constructed.
 
-Configuration lives in ``AppSettings.models`` (and related ``api_keys`` /
-``llm`` fields). Each alias maps to a ``ModelSettings`` row with a provider
-name, model name, and optional kwargs. Providers are registered lazily in
-``_PROVIDERS`` as ``(module, class)`` pairs so unused adapter stacks are not
-imported at process start.
+Configuration lives in AppSettings.models (and related api_keys / llm fields).
+Each alias maps to a ModelSettings row with a provider name, model name, and
+optional kwargs. Providers are registered lazily in _PROVIDERS as
+(module, class) pairs so unused adapter stacks are not imported at process
+start.
 
-Adapters are built on first ``get_model`` for an alias, validated against the
-requested interface (``chat`` vs ``text``), then cached. A process-wide lock
-guards the cache map; each alias also has its own lock so concurrent first
-lookups for different aliases do not serialize, while a double-checked
-pattern prevents duplicate construction for the same alias. Construction
-failures and signature mismatches surface as ``ConfigurationError`` with the
-alias name attached.
+Adapters are built on first get_model for an alias, validated against the
+requested interface (chat vs text), then cached. The map lock and the cache
+belong to this manager instance; share one manager to share adapters. Each
+alias also has its own lock so concurrent first lookups for different aliases
+do not serialize, while a double-checked pattern prevents duplicate
+construction for the same alias. A ConfigurationError raised while deriving
+kwargs, binding the constructor signature, or constructing the adapter is
+re-raised with the alias name attached; other exception types from the
+adapter constructor pass through unchanged.
 """
 
 from collections.abc import Mapping
@@ -57,7 +59,7 @@ _PROVIDERS: Dict[str, Union[AdapterFactory, LazyFactory]] = {
 class ModelManager(AbstractModelManager):
     """Resolve configured model aliases into cached MAL adapters.
 
-    Typical use::
+    Typical use:
 
         manager = ModelManager()  # or ModelManager(app_settings)
         for alias in manager.list_models():
@@ -69,9 +71,9 @@ class ModelManager(AbstractModelManager):
     row into adapter kwargs (API keys, timeout, temperature, max tokens, and
     provider-specific option bags), binds those kwargs against the adapter
     constructor so typos fail before construction, then calls the factory.
-    Successful instances stay in ``_models`` for the life of the manager;
-    later ``get_model`` calls return the same object after re-checking the
-    requested interface.
+    Successful instances stay in _models for the life of the manager; later
+    get_model calls return the same object after re-checking the requested
+    interface.
     """
 
     def __init__(self, app_settings: AppSettings = settings) -> None:
@@ -91,18 +93,18 @@ class ModelManager(AbstractModelManager):
     def get_model(
         self, model_id: str, model_type: str = "chat"
     ) -> Union[AbstractChatModel, AbstractLanguageModel]:
-        """Return the cached adapter configured for ``model_id``.
+        """Return the cached adapter configured for model_id.
 
         Args:
-            model_id: Alias key from ``settings.models``.
-            model_type: ``"chat"`` (default) requires ``AbstractChatModel``;
-                ``"text"`` requires ``AbstractLanguageModel``.
+            model_id: Alias key from settings.models.
+            model_type: "chat" (default) requires AbstractChatModel;
+                "text" requires AbstractLanguageModel.
 
         Returns:
             The cached adapter instance for that alias.
 
         Raises:
-            ConfigurationError: Unknown ``model_type``, unknown alias, adapter
+            ConfigurationError: Unknown model_type, unknown alias, adapter
                 does not implement the requested interface, unsupported
                 provider, or invalid/mismatched constructor kwargs.
         """
@@ -119,26 +121,32 @@ class ModelManager(AbstractModelManager):
         interface_error = (
             f"Model {model_id!r} does not implement the {model_type!r} model interface."
         )
+        # Map lock is only held for a dictionary read or write. Per-alias lock
+        # is held across construction (local models can take minutes), so
+        # building one alias never blocks a lookup of another.
         with self._model_lock:
             model = self._models.get(model_id)
             model_lock = self._model_locks.setdefault(model_id, Lock())
         if model is None:
             with model_lock:
+                # Another thread may have finished building while we waited.
                 with self._model_lock:
                     model = self._models.get(model_id)
                 if model is None:
                     model = self._build_model(model_id, self.settings.models[model_id])
+                    # Failed interface check leaves nothing cached.
                     if not isinstance(model, expected_type):
                         raise ConfigurationError(interface_error)
                     with self._model_lock:
                         self._models[model_id] = model
 
+        # Cache hit was validated for the first caller's model_type, not this one.
         if not isinstance(model, expected_type):
             raise ConfigurationError(interface_error)
         return model
 
     def _resolve_factory(self, provider: str) -> AdapterFactory:
-        """Import and return the adapter factory for ``provider`` on demand."""
+        """Import and return the adapter factory for provider on demand."""
         factory_entry = _PROVIDERS.get(provider)
         if factory_entry is None:
             raise ConfigurationError(f"Unsupported model provider {provider!r}.")
@@ -149,8 +157,19 @@ class ModelManager(AbstractModelManager):
         )
 
     def _adapter_kwargs(self, config: ModelSettings) -> dict:
-        """Translate one model setting into adapter constructor arguments."""
+        """Translate one model setting into adapter constructor arguments.
+
+        Every write uses setdefault so an explicit entry under kwargs in the
+        settings row wins over the temperature and max_tokens fields. api_key
+        is only passed when set so the adapter's own environment lookup still
+        applies. openai, anthropic, gemini, and ollama take sampling through
+        an options bag; HuggingFace takes it as flat constructor arguments and
+        renames max_tokens to max_new_tokens. The load-balancer arm only
+        injects temperature and max_tokens when generation_options declares
+        them, so an entry that narrows the option set still builds.
+        """
         provider = config.provider.lower()
+        # Start from the row's kwargs so later setdefaults never overwrite them.
         kwargs = dict(config.kwargs)
         timeout = self.settings.llm.timeout
         if timeout is not None:
@@ -166,6 +185,7 @@ class ModelManager(AbstractModelManager):
         if provider in {"openai", "anthropic", "gemini"}:
             kwargs.setdefault("model_name", config.model_name)
             api_key = getattr(self.settings.api_keys, f"{provider}_api_key")
+            # Omit when unset so the adapter still reads its environment variable.
             if api_key:
                 kwargs.setdefault("api_key", api_key)
             if config.temperature is not None:
@@ -174,6 +194,7 @@ class ModelManager(AbstractModelManager):
                 options.setdefault("max_tokens", config.max_tokens)
             kwargs["options"] = options
         elif provider == "ollama":
+            # Same options-bag shape as the cloud chat adapters above.
             kwargs.setdefault("model_name", config.model_name)
             if config.temperature is not None:
                 options.setdefault("temperature", config.temperature)
@@ -181,6 +202,7 @@ class ModelManager(AbstractModelManager):
                 options.setdefault("max_tokens", config.max_tokens)
             kwargs["options"] = options
         elif provider in {"huggingface", "hf", "local"}:
+            # Flat constructor args; HF spells the budget as max_new_tokens.
             kwargs.setdefault("model_name", config.model_name)
             if config.temperature is not None:
                 kwargs.setdefault("temperature", config.temperature)
@@ -199,6 +221,7 @@ class ModelManager(AbstractModelManager):
                         "Load-balancer generation_options must be iterable."
                     ) from exc
                 kwargs["generation_options"] = declared_options
+            # Only inject fields the narrowed generation_options set still allows.
             if config.temperature is not None and (
                 declared_options is None or "temperature" in declared_options
             ):
@@ -211,7 +234,7 @@ class ModelManager(AbstractModelManager):
         return kwargs
 
     def _build_model(self, model_id: str, config: ModelSettings) -> Model:
-        """Construct one adapter; validate kwargs, then cache-caller owns storage."""
+        """Construct one adapter; the caller stores the result in the cache."""
         provider = config.provider.lower()
         factory = self._resolve_factory(provider)
         try:
@@ -221,6 +244,8 @@ class ModelManager(AbstractModelManager):
                 f"Invalid configuration for model {model_id!r}: {exc}"
             ) from exc
         try:
+            # Refuse a typo in the settings row before any client, socket, or
+            # model weight is created.
             signature(factory).bind(**kwargs)
         except TypeError as exc:
             raise ConfigurationError(
