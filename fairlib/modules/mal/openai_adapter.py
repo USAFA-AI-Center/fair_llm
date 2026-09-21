@@ -5,18 +5,34 @@ OpenAI's chat completion models, conforming to the AbstractChatModel interface.
 """
 
 import os
-from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    cast,
+)
 
-try:
+if TYPE_CHECKING:
     import openai
     from openai import AsyncOpenAI, OpenAI
+    from openai.types.chat import ChatCompletionMessageParam
 
     OPENAI_INSTALLED = True
-except ImportError:
-    openai = None
-    OpenAI = None
-    AsyncOpenAI = None
-    OPENAI_INSTALLED = False
+else:
+    try:
+        import openai
+        from openai import AsyncOpenAI, OpenAI
+
+        OPENAI_INSTALLED = True
+    except ImportError:
+        openai = None
+        OpenAI = None
+        AsyncOpenAI = None
+        OPENAI_INSTALLED = False
 
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -87,10 +103,12 @@ class OpenAIAdapter(AbstractChatModel):
             adapter_kwargs={},
         )
 
-    def _prepare_messages(self, messages: List[Message]) -> List[Dict[str, Any]]:
+    def _prepare_messages(
+        self, messages: List[Message]
+    ) -> List["ChatCompletionMessageParam"]:
         """Convert Message objects to the dict shape the OpenAI API expects."""
         self._refuse_images_without_vision(messages)
-        prepared_messages = []
+        prepared_messages: List[Dict[str, Any]] = []
         for msg in messages:
             # OpenAI accepts role="tool" only when tool_call_id pairs it with
             # a prior assistant tool_calls entry, so an unkeyed tool result
@@ -100,7 +118,10 @@ class OpenAIAdapter(AbstractChatModel):
                     {"role": "system", "content": msg.content or ""}
                 )
                 continue
-            msg_dict = {"role": msg.role, "content": msg.content or ""}
+            msg_dict: Dict[str, Any] = {
+                "role": msg.role,
+                "content": msg.content or "",
+            }
             if msg.name:
                 msg_dict["name"] = msg.name
 
@@ -112,7 +133,10 @@ class OpenAIAdapter(AbstractChatModel):
                 msg_dict["tool_call_id"] = msg.tool_call_id
 
             prepared_messages.append(msg_dict)
-        return prepared_messages
+        # The wire shape is wider than the SDK's per-role dicts in one way:
+        # a tool result keeps its name, which OpenAI-compatible servers read
+        # and the SDK's tool message does not declare.
+        return cast("List[ChatCompletionMessageParam]", prepared_messages)
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """

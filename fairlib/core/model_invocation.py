@@ -28,6 +28,7 @@ from fairlib.core.limits import (
     exact_str,
     exception_text,
     exception_type_name,
+    optional_float,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
@@ -427,7 +428,7 @@ class ModelInvocation:
                 self._reserved_usd = adopted
                 return
         reserved = reserve(llm, self._messages)
-        self._reserved_usd = max(0.0, float(reserved or 0.0))
+        self._reserved_usd = max(0.0, optional_float(reserved) or 0.0)
 
     def _release_budget(self) -> None:
         budget = self._budget

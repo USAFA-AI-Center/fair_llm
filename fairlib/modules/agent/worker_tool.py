@@ -23,7 +23,7 @@ worker's internal transcript cannot pollute the parent's context.
 import asyncio
 import uuid
 from contextvars import ContextVar
-from typing import FrozenSet, Optional, Sequence, Tuple, Type, Union
+from typing import FrozenSet, Mapping, Optional, Sequence, Tuple, Type, Union
 from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, Field
@@ -32,6 +32,7 @@ from fairlib.core.base_agent import BaseAgent
 from fairlib.core.capability_bag import CapabilityBag, attenuate
 from fairlib.core.errors import (
     ConfigurationError,
+    ToolInputValidationError,
     ToolInvocationError,
 )
 from fairlib.core.interfaces.communicator import AbstractCommunicator
@@ -42,7 +43,7 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
     WorkerSummaryResult,
 )
-from fairlib.core.limits import bounded, exception_text, limit
+from fairlib.core.limits import bounded, exception_text, limit, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.core.security_context import (
@@ -301,7 +302,14 @@ class WorkerAgentTool(AbstractTool):
         the delegation mechanics (lock, cycle check, contract checks)
         unchanged. The default forwards the subtask field verbatim.
         """
-        return tool_input.subtask
+        subtask = getattr(tool_input, "subtask", None)
+        if not isinstance(subtask, str):
+            raise ToolInputValidationError(
+                f"Worker tool '{self.name}' needs an input with a str subtask; "
+                f"got {type_name(tool_input)}.",
+                tool_name=self.name,
+            )
+        return subtask
 
     def _worker_model_id(self) -> Optional[str]:
         """Resolve the worker LLM model id for default spawn grants."""
@@ -314,7 +322,7 @@ class WorkerAgentTool(AbstractTool):
         describe = getattr(llm, "describe_config", None)
         if callable(describe):
             try:
-                name = describe().model_name
+                name = getattr(describe(), "model_name", None)
             except Exception as exc:
                 logger.warning(
                     "Worker tool '%s': describe_config failed while resolving "
@@ -349,7 +357,8 @@ class WorkerAgentTool(AbstractTool):
             )
         if registry is not None:
             get_all = getattr(registry, "get_all_tools", None)
-            tools = get_all().values() if callable(get_all) else ()
+            registered = get_all() if callable(get_all) else None
+            tools = registered.values() if isinstance(registered, Mapping) else ()
             for tool in tools:
                 tname = getattr(tool, "name", None)
                 if isinstance(tname, str) and tname:

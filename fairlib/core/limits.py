@@ -63,16 +63,34 @@ def _read(path: tuple[str, ...]) -> object:
     return value
 
 
+def _read_number(path: tuple[str, ...]) -> "int | float | str | None":
+    """Return the numeric setting at path, or None when it is unset or zero."""
+    value = _read(path)
+    if not value:
+        return None
+    if isinstance(value, (int, float, str)):
+        return value
+    from fairlib.core.errors import ConfigurationError
+
+    raise ConfigurationError(
+        "Setting path '"
+        + ".".join(path)
+        + "' holds a "
+        + type(value).__name__
+        + ", not a number."
+    )
+
+
 def limit(*path: str) -> int:
     """Return the integer cap at path under settings; 0 means unlimited."""
-    value = _read(path)
-    return int(value) if value else 0
+    value = _read_number(path)
+    return int(value) if value is not None else 0
 
 
 def limit_float(*path: str) -> float:
     """Return the float cap at path under settings; 0 means unlimited."""
-    value = _read(path)
-    return float(value) if value else 0.0
+    value = _read_number(path)
+    return float(value) if value is not None else 0.0
 
 
 def switch(*path: str) -> bool:

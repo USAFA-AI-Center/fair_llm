@@ -98,9 +98,21 @@ The gate fails when:
 Exit code 2 means pyright produced no usable report or the baseline file is
 missing or malformed.
 
-The gate needs the `[all,test]` install: a missing optional package changes
-pyright's inferred types, so the slim CI job does not run it. A pyright or
-dependency bump that moves diagnostics updates the baseline in the same PR.
+The baseline holds no entries: `fairlib/` type-checks clean, so every pyright
+error is new and fails the gate.
+
+The gate needs the `[all,test]` install. An optional SDK is imported for the
+type checker under `if TYPE_CHECKING:`, beside the runtime guard that lets
+fairlib import without it, so a package missing from the environment is an
+unresolved-import error rather than a quiet change in inferred types; the slim
+CI job does not run the gate for that reason. A pyright or dependency bump
+that moves diagnostics is fixed in the same PR.
+
+`typings/` is pyright's stub directory. `typings/faiss/__init__.pyi` records
+the part of faiss that fairlib calls, with the signatures a caller gets at
+runtime: faiss ships no type information, and it replaces `add_with_ids` and
+`search` on its generated classes when it is imported, so its source shows
+signatures no caller can use. A new faiss call adds its signature to the stub.
 
 ## Coverage floor
 

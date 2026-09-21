@@ -23,7 +23,10 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractToolRegistry
 
     from ..action.tools.composite_registry import CompositeToolRegistry
+    from .client.mcp_client import MCPClient
+    from .client.mcp_tool_adapter import MCPToolAdapter
     from .client.mcp_tool_registry import MCPToolRegistry
+    from .server.mcp_server import MCPServer
 
 
 async def create_mcp_enhanced_registry(

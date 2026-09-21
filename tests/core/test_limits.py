@@ -8,7 +8,14 @@ import pytest
 import fairlib.core.config as config_mod
 from fairlib.core.config import configure_settings
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.limits import bounded, exact_str, limit, switch, unlimited
+from fairlib.core.limits import (
+    bounded,
+    exact_str,
+    limit,
+    limit_float,
+    switch,
+    unlimited,
+)
 
 _HARDENED = """\
 api_keys:
@@ -330,3 +337,10 @@ class TestOptionalScalars:
         assert optional_str(7) is None
         assert optional_str(["length"]) is None
         assert optional_str({"r": "length"}) is None
+
+
+@pytest.mark.parametrize("reader", [limit, limit_float], ids=["limit", "limit_float"])
+def test_a_path_that_holds_no_number_is_a_configuration_error(reader) -> None:
+    """A settings group is not a cap, and says so by type."""
+    with pytest.raises(ConfigurationError, match="not a number"):
+        reader("limits")

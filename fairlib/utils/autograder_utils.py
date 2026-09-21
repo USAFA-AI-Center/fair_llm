@@ -319,7 +319,8 @@ class GradeAggregator:
                 aggregated_score = round(
                     GradeAggregator._calculate_trimmed_mean(scores)
                 )
-            elif method == "robust_median":
+            else:
+                # robust_median, the only method left after the check above.
                 aggregated_score = GradeAggregator._calculate_robust_median(scores)
 
             # Graders should agree on max_score; take the most common value.

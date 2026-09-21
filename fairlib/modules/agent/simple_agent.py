@@ -535,7 +535,7 @@ class SimpleAgent(BaseAgent):
         generation_options: Optional[Mapping[str, Any]] = None,
         action_verifier: Optional[AbstractActionVerifier] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
-    ) -> Tuple[str, Optional[Message]]:
+    ) -> Tuple[str, Message]:
         """Core ReAct loop. Used by both arun() entry paths internally.
 
         initial_turn_messages is the pending-commit buffer at loop start.
@@ -552,9 +552,9 @@ class SimpleAgent(BaseAgent):
         read them).
 
         Returns:
-            (response_text, final_answer_msg). final_answer_msg is None
-            when commit_final_answer was True (the caller does not need
-            it; the framework already committed it).
+            (response_text, final_answer_msg). final_answer_msg is already
+            in memory when commit_final_answer was True; otherwise the
+            caller commits it on approval.
         """
         turn_messages: List[Message] = list(initial_turn_messages)
         current_request = initial_request
@@ -629,12 +629,15 @@ class SimpleAgent(BaseAgent):
                     step=step,
                     generation_options=run_options,
                 )
-                if isinstance(plan_result, FinalAnswer):
-                    normalized_step = None
-                else:
-                    normalized_step = normalize_step(
+                # A final answer ends the turn as it is; any other plan is
+                # normalized to its thought and its batch of actions.
+                turn_outcome = (
+                    plan_result
+                    if isinstance(plan_result, FinalAnswer)
+                    else normalize_step(
                         plan_result, max_actions_per_turn=self._max_actions_per_turn
                     )
+                )
                 _consecutive_parse_failures = 0
             except CapabilityDeniedError as exc:
                 self._emit_capability_denied(exc)
@@ -731,9 +734,9 @@ class SimpleAgent(BaseAgent):
                 )
                 raise
 
-            if isinstance(plan_result, FinalAnswer):
+            if isinstance(turn_outcome, FinalAnswer):
                 return self._finalize_answer(
-                    final_answer=plan_result,
+                    final_answer=turn_outcome,
                     step=step,
                     tool_attempts=_tool_attempts,
                     tool_successes=_tool_successes,
@@ -744,7 +747,7 @@ class SimpleAgent(BaseAgent):
 
             # Every non-final step: dispatch the batch, build observations,
             # update guards, commit once. A single call is a batch of one.
-            thought, actions = normalized_step
+            thought, actions = turn_outcome
             logger.info("Thought: %s", thought.text)
             logger.info(
                 "Action: %d tool call(s) [%s]",
@@ -988,7 +991,7 @@ class SimpleAgent(BaseAgent):
         commit_final_answer: bool,
         turn_messages: List[Message],
         veto: bool = False,
-    ) -> Tuple[str, Optional[Message]]:
+    ) -> Tuple[str, Message]:
         """Complete a turn that ends in a FinalAnswer.
 
         Both the pre-model lifecycle-hook veto and the planner's own
@@ -996,9 +999,9 @@ class SimpleAgent(BaseAgent):
         the run attempted tools and none succeeded, serialize the answer
         through the planner's memory format, flush the pending turn buffer,
         and return (text, final_msg). commit_final_answer decides whether the
-        final message is committed now (second element None) or handed back to
-        the validator path to commit on approval. veto only changes the log
-        line; the completion sequence is identical.
+        final message is committed here or left for the validator path to
+        commit on approval; it is returned either way. veto only changes the
+        log line; the completion sequence is identical.
         """
         final_answer_text = final_answer.text
         logger.info("Thought: %s", final_answer_text)
@@ -1023,7 +1026,7 @@ class SimpleAgent(BaseAgent):
             turn_messages.append(final_msg)
             for msg in turn_messages:
                 self.memory.add_message(msg)
-            return final_answer_text, None
+            return final_answer_text, final_msg
         # The final answer is handed back for the caller to commit on approval.
         for msg in turn_messages:
             self.memory.add_message(msg)

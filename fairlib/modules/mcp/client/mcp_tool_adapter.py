@@ -141,7 +141,14 @@ def _model_from_json_schema(
         for index, (prop_name, prop_def) in enumerate(properties.items()):
             if not isinstance(prop_def, dict):
                 prop_def = {}
-            py_type = _JSON_TYPE_MAP.get(prop_def.get("type"), Any)
+            # A declared type that is not a single name (a list of types,
+            # for one) is an unknown type.
+            declared_type = prop_def.get("type")
+            py_type = (
+                _JSON_TYPE_MAP.get(declared_type, Any)
+                if isinstance(declared_type, str)
+                else Any
+            )
             # Server-declared text renders into the tool catalog; one line,
             # bounded by limits.mcp.max_schema_text_chars.
             raw_description = prop_def.get("description")

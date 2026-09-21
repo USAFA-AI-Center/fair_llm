@@ -562,3 +562,18 @@ def test_save_uploaded_file_strips_trailing_dots_and_spaces_before_bounding(
     assert os.path.basename(path) == "notes.txt"
     with pytest.raises(DocumentProcessingError):
         tool.save_uploaded_file({"name": " . . ", "content": b"x"})
+
+
+def test_init_falls_back_to_builtin_defaults_when_rag_system_is_unset(
+    tmp_path, restore_settings_singleton
+):
+    """A settings file with an empty rag_system section leaves the processor usable."""
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.rag_system = None
+    tool = dp_mod.DocumentProcessor({"files_directory": str(tmp_path / "files")})
+
+    assert tool.files_directory == str(tmp_path / "files")
+    assert tool.max_chunk_chars == 1000
+    assert ".pdf" in tool.supported_extensions
+    assert tool.enable_ocr is False

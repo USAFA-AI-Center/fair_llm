@@ -206,6 +206,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `dataclasses.asdict` walk, adds read-only mappings and enum members, and
   refuses a value it cannot copy with a `ConfigurationError`.
 
+- `fairlib/` type-checks clean: pyright (standard mode) reports no errors,
+  warnings or notes, and `scripts/pyright-baseline.txt` holds no entries, so
+  any pyright error fails `make qa`. An optional SDK import is visible to the
+  type checker through an `if TYPE_CHECKING:` import beside its runtime guard,
+  which keeps every module-level name and `*_INSTALLED` flag it had.
+  `typings/faiss/` records the faiss signatures a caller gets at runtime,
+  which the package's generated source does not show.
+- `fairlib.core.interfaces.memory.AbstractEmbedder` is
+  `fairlib.core.interfaces.embedder.AbstractEmbedder`: one class on both
+  import paths, so a shipped embedder is an instance of the interface
+  `FaissVectorStore` and `ChromaDBVectorStore` name.
+- `limit()` and `limit_float()` raise `ConfigurationError` for a settings
+  path that holds something other than a number.
+- The amount a model call reserves from a bound budget is kept only when the
+  budget's `reserve_before_model` returns a real finite number; any other
+  value reserves nothing. `CostBudget` returns a float and is unaffected.
+- `WorkerAgentTool._compose_task` raises `ToolInputValidationError` for an
+  input with no str `subtask`.
+- `GraphingTool` raises `ToolInvocationError` for a column name that appears
+  more than once, for JSON input that is not an object ("No data provided
+  for plotting"), and for instruction-driven plot code on a tool built
+  without a language model.
+- Annotations state what the code does: `ModelSelector.select_model` returns
+  `Optional[str]`; `MCPPromptSpec` message roles are `"user"` or
+  `"assistant"`; `ChunkingStrategy.name` is read-only;
+  `WebDataExtractorTool(output_model=...)` takes a model class;
+  `GraphingTool(allowed_libraries=...)` accepts None.
+
 ### Fixed
 
 - A `CostBudget` bound on a model charges a streamed call once when the
@@ -228,6 +256,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about who owns it. The stream takes the hold before it decides whether
   to settle, so a claim that lands while the stream is finishing cannot
   leave the call settled twice.
+
+- `BaseAgent.load_state` rewinds to a checkpoint that is not an
+  `AgentCheckpoint` by reading it through its `to_dict`.
+- `AgentFactory.export_multi` raises a `ConfigurationError` naming a worker
+  that is not a `SimpleAgent`, which has no planner or model for a config
+  document to record.
+- `MCPClient.call_tool` reads text only from the SDK's text blocks, so a
+  server block of another type carrying a non-str `text` field renders as
+  its own text and the call raises nothing but `MCPError`.
+- An MCP tool schema whose property declares a list of types keeps every
+  declared field; that property is typed `Any`.
+- `DocumentProcessor()` uses its built-in defaults when the settings file
+  leaves `rag_system` unset.
+- The chaos harness's breaker listener drops a state change when the harness
+  has no bus bound.
 
 ## [0.6.3] - 2026-09-10
 

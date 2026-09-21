@@ -84,14 +84,17 @@ def plain_data(
         ) from exc
 
 
+def _is_dataclass_instance(value: Any) -> bool:
+    """True for an instance of a dataclass, False for the dataclass itself."""
+    return is_dataclass(value) and not exact_isinstance(value, type)
+
+
 def _plain(
     value: Any, copy_leaves: bool, expand_dataclasses: bool, active: Set[int]
 ) -> Any:
     if exact_isinstance(value, Enum):
         return value.value
-    is_instance = (
-        expand_dataclasses and is_dataclass(value) and not exact_isinstance(value, type)
-    )
+    is_instance = expand_dataclasses and _is_dataclass_instance(value)
     if not (
         is_instance or exact_isinstance(value, (dict, MappingProxyType, list, tuple))
     ):

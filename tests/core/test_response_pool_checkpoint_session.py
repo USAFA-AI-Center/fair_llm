@@ -599,3 +599,16 @@ def test_save_stores_a_list_as_it_stood_when_the_copy_began(
     record = store.save("s1", [], checkpoints=[checkpoint])
     assert record.checkpoints[0].metadata["grown"] == ["first"]
     assert store.load("s1").checkpoints[0].metadata["grown"] == ["first"]
+
+
+def test_load_state_rewinds_to_a_foreign_checkpoint() -> None:
+    """A checkpoint that is not an AgentCheckpoint is read through its to_dict."""
+    agent = _CheckpointAgent()
+    agent.memory = WorkingMemory(max_size=10)
+    agent.memory.add_message(Message(role="user", content="one"))
+    agent.memory.add_message(Message(role="assistant", content="two"))
+
+    loaded = agent.load_state(_ForeignCheckpoint(_payload(history_length=1)))
+
+    assert loaded.history_length == 1
+    assert [m.content for m in agent.memory.history] == ["one"]

@@ -13,7 +13,7 @@ import time
 import weakref
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Awaitable, Callable, Dict, List, Optional, Set, TypeVar
+from typing import Awaitable, Callable, Dict, List, Optional, TypeVar
 
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.limits import exact_isinstance
@@ -33,7 +33,7 @@ _HEALTH_KINDS = frozenset(
     }
 )
 
-_all_registries: Set["CircuitBreakerRegistry"] = weakref.WeakSet()
+_all_registries: weakref.WeakSet[CircuitBreakerRegistry] = weakref.WeakSet()
 
 
 def counts_against_breaker(exc: BaseException) -> bool:
@@ -50,7 +50,7 @@ def breaker_already_counted(exc: BaseException) -> bool:
 
 def mark_breaker_counted(exc: BaseException) -> None:
     """Stamp an exception so outer layers do not double-count it."""
-    exc._breaker_counted = True
+    setattr(exc, "_breaker_counted", True)
 
 
 def maybe_record_breaker_failure(

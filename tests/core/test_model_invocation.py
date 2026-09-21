@@ -706,3 +706,14 @@ class TestStreamBudgetHold:
         ):
             pass
         assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
+
+
+def test_a_reservation_that_is_not_a_number_reserves_nothing():
+    """A duck-typed budget's answer is kept only when it is a real number."""
+    budget = _RecordingBudget(reserve="1.0")
+    with ModelInvocation(
+        None, identity=None, messages=_messages(), budget=budget, llm=object()
+    ):
+        pass
+    # Nothing was reserved, so there is nothing to consume or release.
+    assert budget.calls == [("reserve", "1.0")]

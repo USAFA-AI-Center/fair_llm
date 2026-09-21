@@ -310,9 +310,11 @@ class SimpleReActPlanner(BaseTextPlanner):
                 raw_output=repr(response_text),
             )
 
-        thought_text: Optional[str] = None
-        tool_name: Optional[str] = None
-        tool_input: Optional[Union[str, dict]] = None
+        # The JSON shape hands back whatever the model wrote under each key,
+        # so the three fields are untyped until they are coerced below.
+        thought_text: object = None
+        tool_name: object = None
+        tool_input: object = None
 
         # Prefer a leading JSON object over trailing KV scaffolding, as
         # ReActPlanner does.

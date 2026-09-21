@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Mapping, Optional, Union
+from typing import Any, Mapping, Optional, Sized, Union
 
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
@@ -87,6 +87,8 @@ class BaseAgent(ABC):
             loaded = AgentCheckpoint.load(checkpoint)
         elif isinstance(checkpoint, AgentCheckpoint):
             loaded = checkpoint
+        elif isinstance(checkpoint, AbstractCheckpoint):
+            loaded = AgentCheckpoint.from_dict(checkpoint.to_dict())
         else:
             loaded = AgentCheckpoint.from_dict(checkpoint)
         self._truncate_history_to(loaded.history_length)
@@ -99,7 +101,9 @@ class BaseAgent(ABC):
             return len(history)
         get_history = getattr(memory, "get_history", None)
         if callable(get_history):
-            return len(get_history())
+            messages = get_history()
+            if isinstance(messages, Sized):
+                return len(messages)
         raise ConfigurationError(
             "agent.memory does not expose history for checkpointing."
         )

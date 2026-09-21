@@ -7,7 +7,8 @@ start, contiguous chunk deltas, and exactly one end is written once.
 
 import asyncio
 import itertools
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional
+from enum import Enum
+from typing import Any, Callable, Dict, Final, List, Mapping, NamedTuple, Optional
 
 from fairlib.core.errors import AdapterError, DayLedgerBusyError, DegradedResponse
 from fairlib.core.events import (
@@ -20,7 +21,7 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.limits import exception_text, exception_type_name
+from fairlib.core.limits import exception_text, exception_type_name, optional_float
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import (
@@ -34,8 +35,15 @@ from fairlib.core.model_invocation import (
 # Process-wide monotonic stream ids; next() on itertools.count is atomic under CPython.
 _STREAM_IDS = itertools.count(1)
 
+
+class _StreamEnd(Enum):
+    """The single value that marks a stream with nothing left to yield."""
+
+    EXHAUSTED = "exhausted"
+
+
 # Loop sentinel distinct from any yielded value, so a yielded None cannot end the stream early.
-_STREAM_EXHAUSTED = object()
+_STREAM_EXHAUSTED: Final = _StreamEnd.EXHAUSTED
 
 logger = get_logger(__name__)
 
@@ -166,7 +174,7 @@ async def consume_model_stream(
         getattr(budget, "reserve_before_model", None) if budget is not None else None
     )
     if callable(reserve):
-        reserved = max(0.0, float(reserve(llm, messages) or 0.0))
+        reserved = max(0.0, optional_float(reserve(llm, messages)) or 0.0)
     digest = request_digest(messages) if budget is not None else DIGEST_UNAVAILABLE
     hold = StreamBudgetHold(budget, reserved, digest)
 
@@ -204,9 +212,13 @@ async def _consume_model_stream_body(
     budget: Optional[object],
     hold: StreamBudgetHold,
 ) -> StreamResult:
+    first_chunk: Message | _StreamEnd
     try:
         iterator = llm.astream(messages, **options)
-        first_chunk: Optional[Message] = await iterator.__anext__()
+        try:
+            first_chunk = await iterator.__anext__()
+        except StopAsyncIteration:
+            first_chunk = _STREAM_EXHAUSTED
     except NotImplementedError:
         # The replay is a call of its own: taking the reservation back
         # retires the hold, so ainvoke's ModelInvocation reserves and is
@@ -288,8 +300,6 @@ async def _consume_model_stream_body(
             )
         )
         return StreamResult(text, usage)
-    except StopAsyncIteration:
-        first_chunk = _STREAM_EXHAUSTED
 
     emit(ModelStreamStartEvent(stream_id=stream_id, source=source, step=step))
 

@@ -46,3 +46,12 @@ def test_shipped_adapters_stream_with_async_generators(
     except ImportError as exc:
         pytest.skip(f"{class_name} needs an optional extra: {exc}")
     assert inspect.isasyncgenfunction(getattr(module, class_name).astream)
+
+
+def test_the_embedder_interface_is_one_class_on_both_import_paths() -> None:
+    """A shipped embedder is an instance of the interface the vector stores name."""
+    from fairlib.core.interfaces import embedder, memory
+    from fairlib.modules.memory.embedder import DummyEmbedder
+
+    assert memory.AbstractEmbedder is embedder.AbstractEmbedder
+    assert isinstance(DummyEmbedder(), memory.AbstractEmbedder)
