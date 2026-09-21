@@ -134,8 +134,9 @@ def reserved_usd(answer: object) -> float:
     """Return the USD a budget's reserve_before_model says it reserved.
 
     A budget is any object with that method, so its answer is read by its
-    identity and its real type alone, never through its own truth test: None
-    and a real zero reserve nothing, a negative amount counts as zero, and
+    identity and its real type alone, never through its own truth test or
+    its own conversion (optional_float converts through the base type and
+    hands back an exact float): None and a real zero reserve nothing, a negative amount counts as zero, and
     anything that is not a finite real number is a ConfigurationError, because
     a reservation read as zero would let the call spend against a budget that
     never held room for it. Room a budget took before giving an answer that

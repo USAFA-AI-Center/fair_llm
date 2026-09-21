@@ -218,11 +218,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   import paths, so a shipped embedder is an instance of the interface that
   `FaissVectorStore` and `ChromaDBVectorStore` take as their `embedder`.
 - `limit()` and `limit_float()` raise `ConfigurationError` for a settings
-  path whose value no finite number can be read from: a settings group, text
-  that is not numeric, NaN, or an infinity.
+  path whose value no usable number can be read from: a settings group, text
+  that is not numeric, NaN, an infinity, or an int wider than a machine
+  word (no usable cap, and past the integer-string-conversion limit the next
+  message that renders it fails).
+- `optional_float` converts through `int`'s and `float`'s own `__float__`
+  and returns an exact `float`, so a subclass value (a `numpy.float64`
+  included) is kept as the plain float it stores, and a subclass cannot
+  raise from the conversion or answer with another number.
 - A model call reads what a bound budget's `reserve_before_model` returns
   through `fairlib.core.model_invocation.reserved_usd`, by its identity and
-  real type alone: None and a real zero reserve nothing, a negative amount
+  real type alone, never its own truth test or conversion: None and a real
+  zero reserve nothing, a negative amount
   counts as zero, and anything that is not a finite real number (text, a
   bool, NaN, an infinity, a `Decimal`, an object that reports itself as
   false) raises `ConfigurationError` before the model is called, so a
