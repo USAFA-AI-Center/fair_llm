@@ -21,7 +21,7 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.limits import exception_text, exception_type_name, optional_float
+from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import (
@@ -29,6 +29,7 @@ from fairlib.core.model_invocation import (
     StreamBudgetHold,
     reply_usage,
     request_digest,
+    reserved_usd,
     stream_budget_scope,
 )
 
@@ -174,7 +175,7 @@ async def consume_model_stream(
         getattr(budget, "reserve_before_model", None) if budget is not None else None
     )
     if callable(reserve):
-        reserved = max(0.0, optional_float(reserve(llm, messages)) or 0.0)
+        reserved = reserved_usd(reserve(llm, messages))
     digest = request_digest(messages) if budget is not None else DIGEST_UNAVAILABLE
     hold = StreamBudgetHold(budget, reserved, digest)
 

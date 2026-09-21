@@ -215,13 +215,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which the package's generated source does not show.
 - `fairlib.core.interfaces.memory.AbstractEmbedder` is
   `fairlib.core.interfaces.embedder.AbstractEmbedder`: one class on both
-  import paths, so a shipped embedder is an instance of the interface
-  `FaissVectorStore` and `ChromaDBVectorStore` name.
+  import paths, so a shipped embedder is an instance of the interface that
+  `FaissVectorStore` and `ChromaDBVectorStore` take as their `embedder`.
 - `limit()` and `limit_float()` raise `ConfigurationError` for a settings
-  path that holds something other than a number.
-- The amount a model call reserves from a bound budget is kept only when the
-  budget's `reserve_before_model` returns a real finite number; any other
-  value reserves nothing. `CostBudget` returns a float and is unaffected.
+  path whose value no number can be read from: a settings group, text that
+  is not numeric, or, for `limit()`, NaN or an infinity.
+- A model call reads what a bound budget's `reserve_before_model` returns
+  through `fairlib.core.model_invocation.reserved_usd`: None or zero reserves
+  nothing, a negative amount counts as zero, and anything that is not a
+  finite real number (text, a bool, NaN, an infinity, a `Decimal`) raises
+  `ConfigurationError` before the model is called, so a reservation is never
+  read as zero. `CostBudget` returns a float and is unaffected.
 - `WorkerAgentTool._compose_task` raises `ToolInputValidationError` for an
   input with no str `subtask`.
 - `GraphingTool` raises `ToolInvocationError` for a column name that appears
@@ -258,7 +262,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leave the call settled twice.
 
 - `BaseAgent.load_state` rewinds to a checkpoint that is not an
-  `AgentCheckpoint` by reading it through its `to_dict`.
+  `AgentCheckpoint` by reading it through its `to_dict`, and raises
+  `ConfigurationError` when that `to_dict` raises or hands back something
+  that is not a checkpoint payload; memory is left as it was.
+- `JsonSessionStore.save_agent` raises `ConfigurationError` when the agent's
+  memory returns a history that holds no messages to read (a non-iterable),
+  so such a memory is never saved as an empty session.
 - `AgentFactory.export_multi` raises a `ConfigurationError` naming a worker
   that is not a `SimpleAgent`, which has no planner or model for a config
   document to record.

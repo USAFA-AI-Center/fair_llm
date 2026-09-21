@@ -5,11 +5,34 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sized, Union
 
 from fairlib.core.checkpoint import AgentCheckpoint
-from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
+from fairlib.core.errors import (
+    ConfigurationError,
+    FairlibError,
+    InvalidAgentInputError,
+)
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.trace import AbstractAgentRunTrace
+from fairlib.core.limits import exception_text, type_name
 from fairlib.core.message import Message
 from fairlib.core.trace import TraceRecorder
+
+
+def _read_foreign_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
+    """Read a checkpoint fairlib did not write through its own to_dict.
+
+    The checkpoint's methods are plugin code, so a to_dict that raises or
+    hands back something that is not a checkpoint payload is reported as a
+    ConfigurationError rather than by whatever the plugin raised.
+    """
+    try:
+        return AgentCheckpoint.from_dict(checkpoint.to_dict())
+    except FairlibError:
+        raise
+    except Exception as exc:
+        raise ConfigurationError(
+            f"The {type_name(checkpoint)} checkpoint could not be read: "
+            f"{exception_text(exc)}"
+        ) from exc
 
 
 class BaseAgent(ABC):
@@ -88,7 +111,7 @@ class BaseAgent(ABC):
         elif isinstance(checkpoint, AgentCheckpoint):
             loaded = checkpoint
         elif isinstance(checkpoint, AbstractCheckpoint):
-            loaded = AgentCheckpoint.from_dict(checkpoint.to_dict())
+            loaded = _read_foreign_checkpoint(checkpoint)
         else:
             loaded = AgentCheckpoint.from_dict(checkpoint)
         self._truncate_history_to(loaded.history_length)

@@ -451,8 +451,12 @@ def _read_agent_history(agent: BaseAgent) -> list[Message]:
     get_history = getattr(memory, "get_history", None)
     if callable(get_history):
         messages = get_history()
-        if isinstance(messages, Iterable):
-            return list(messages)
+        if not isinstance(messages, Iterable):
+            raise ConfigurationError(
+                "agent.memory.get_history() returned a "
+                f"{type_name(messages)}, which holds no messages to save."
+            )
+        return list(messages)
     return []
 
 

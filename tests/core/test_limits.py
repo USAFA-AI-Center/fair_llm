@@ -344,3 +344,33 @@ def test_a_path_that_holds_no_number_is_a_configuration_error(reader) -> None:
     """A settings group is not a cap, and says so by type."""
     with pytest.raises(ConfigurationError, match="not a number"):
         reader("limits")
+
+
+@pytest.mark.parametrize(
+    ("reader", "value"),
+    [
+        (limit, "abc"),
+        (limit_float, "abc"),
+        (limit, float("nan")),
+        (limit, float("inf")),
+    ],
+    ids=["limit-text", "limit_float-text", "limit-nan", "limit-inf"],
+)
+def test_a_value_no_number_can_be_read_from_is_a_configuration_error(
+    monkeypatch: pytest.MonkeyPatch, reader, value
+) -> None:
+    import fairlib.core.limits as limits_mod
+
+    monkeypatch.setattr(limits_mod, "_read", lambda path: value)
+    with pytest.raises(ConfigurationError, match="not a number"):
+        reader("limits", "anything")
+
+
+def test_a_numeric_string_setting_reads_as_its_number(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fairlib.core.limits as limits_mod
+
+    monkeypatch.setattr(limits_mod, "_read", lambda path: "12")
+    assert limit("limits", "anything") == 12
+    assert limit_float("limits", "anything") == 12.0

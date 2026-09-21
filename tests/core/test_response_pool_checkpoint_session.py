@@ -612,3 +612,48 @@ def test_load_state_rewinds_to_a_foreign_checkpoint() -> None:
 
     assert loaded.history_length == 1
     assert [m.content for m in agent.memory.history] == ["one"]
+
+
+@pytest.mark.parametrize(
+    "checkpoint",
+    [
+        _ForeignCheckpoint(error=RuntimeError("to_dict refused")),
+        _ForeignCheckpoint(None),
+        _ForeignCheckpoint(_without("history_length")),
+        _ForeignCheckpoint(_payload(history_length="many")),
+    ],
+    ids=["to-dict-raises", "payload-none", "no-history-length", "length-not-a-number"],
+)
+def test_load_state_refuses_a_foreign_checkpoint_it_cannot_read(
+    checkpoint: AbstractCheckpoint,
+) -> None:
+    """A checkpoint fairlib did not write fails by type, and memory is untouched."""
+    agent = _CheckpointAgent()
+    agent.memory = WorkingMemory(max_size=10)
+    agent.memory.add_message(Message(role="user", content="one"))
+
+    with pytest.raises(ConfigurationError):
+        agent.load_state(checkpoint)
+
+    assert [m.content for m in agent.memory.history] == ["one"]
+
+
+class _HistoryIsNotIterable:
+    """A memory whose get_history hands back something that holds no messages."""
+
+    def get_history(self) -> object:
+        return 7
+
+
+def test_save_agent_refuses_a_memory_whose_history_cannot_be_read(
+    tmp_path: Path,
+) -> None:
+    """A history that cannot be read is an error, never an empty saved session."""
+    agent = _CheckpointAgent()
+    agent.memory = _HistoryIsNotIterable()
+    store = JsonSessionStore(tmp_path)
+
+    with pytest.raises(ConfigurationError, match="history"):
+        store.save_agent("session-one", agent)
+
+    assert list(tmp_path.iterdir()) == []

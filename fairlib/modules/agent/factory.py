@@ -43,7 +43,7 @@ from fairlib.core.events import PromptsReloadedEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
-from fairlib.core.limits import exception_text, limit
+from fairlib.core.limits import exception_text, limit, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.models import PromptCapture, PromptContent
@@ -161,7 +161,7 @@ def _exportable_worker(name: str, tool: WorkerAgentTool) -> SimpleAgent:
     worker = tool.worker
     if not isinstance(worker, SimpleAgent):
         raise ConfigurationError(
-            f"Worker '{name}' is a {type(worker).__name__}; only a SimpleAgent "
+            f"Worker '{name}' is a {type_name(worker)}; only a SimpleAgent "
             "has the planner and model an agent config records."
         )
     return worker

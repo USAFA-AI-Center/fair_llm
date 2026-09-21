@@ -41,6 +41,9 @@ __all__ = [
 ]
 
 
+_N = TypeVar("_N", int, float)
+
+
 def _read(path: tuple[str, ...]) -> object:
     try:
         from fairlib.core.config import settings
@@ -63,13 +66,16 @@ def _read(path: tuple[str, ...]) -> object:
     return value
 
 
-def _read_number(path: tuple[str, ...]) -> "int | float | str | None":
-    """Return the numeric setting at path, or None when it is unset or zero."""
+def _read_number(path: tuple[str, ...], convert: "type[_N]") -> "Optional[_N]":
+    """Return the setting at path as convert reads it, or None when unset or zero."""
     value = _read(path)
     if not value:
         return None
     if isinstance(value, (int, float, str)):
-        return value
+        try:
+            return convert(value)
+        except (ValueError, OverflowError):
+            pass
     from fairlib.core.errors import ConfigurationError
 
     raise ConfigurationError(
@@ -77,20 +83,20 @@ def _read_number(path: tuple[str, ...]) -> "int | float | str | None":
         + ".".join(path)
         + "' holds a "
         + type(value).__name__
-        + ", not a number."
+        + " that is not a number."
     )
 
 
 def limit(*path: str) -> int:
     """Return the integer cap at path under settings; 0 means unlimited."""
-    value = _read_number(path)
-    return int(value) if value is not None else 0
+    value = _read_number(path, int)
+    return value if value is not None else 0
 
 
 def limit_float(*path: str) -> float:
     """Return the float cap at path under settings; 0 means unlimited."""
-    value = _read_number(path)
-    return float(value) if value is not None else 0.0
+    value = _read_number(path, float)
+    return value if value is not None else 0.0
 
 
 def switch(*path: str) -> bool:

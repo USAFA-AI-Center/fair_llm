@@ -708,12 +708,29 @@ class TestStreamBudgetHold:
         assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
 
 
-def test_a_reservation_that_is_not_a_number_reserves_nothing():
-    """A duck-typed budget's answer is kept only when it is a real number."""
-    budget = _RecordingBudget(reserve="1.0")
+@pytest.mark.parametrize(
+    "answer",
+    ["1.0", True, float("inf"), float("nan"), object()],
+    ids=["str", "bool", "inf", "nan", "object"],
+)
+def test_a_reservation_that_is_not_a_finite_number_is_refused(answer):
+    """A budget that cannot say what it reserved stops the call; it is never read as zero."""
+    budget = _RecordingBudget(reserve=answer)
+    with pytest.raises(ConfigurationError, match="reserve_before_model"):
+        with ModelInvocation(
+            None, identity=None, messages=_messages(), budget=budget, llm=object()
+        ):
+            pass
+    assert budget.calls == [("reserve", answer)]
+
+
+@pytest.mark.parametrize(
+    "answer", [None, 0, 0.0, -2.5], ids=["none", "0", "0.0", "neg"]
+)
+def test_a_reservation_of_nothing_reserves_nothing(answer):
+    budget = _RecordingBudget(reserve=answer)
     with ModelInvocation(
         None, identity=None, messages=_messages(), budget=budget, llm=object()
     ):
         pass
-    # Nothing was reserved, so there is nothing to consume or release.
-    assert budget.calls == [("reserve", "1.0")]
+    assert budget.calls == [("reserve", answer)]
