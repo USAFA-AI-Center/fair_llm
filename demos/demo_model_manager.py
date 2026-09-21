@@ -1,112 +1,192 @@
 # demo_model_manager.py
 """
-Settings aliases in, ready chat models out — without naming a provider.
+One small app with three model roles, written once - then the deployment changes
+and the application does not.
 
-Story: you have two local models registered under short aliases in settings.
-Application code should not import OpenAIAdapter / OllamaAdapter / … or care
-which provider backs each alias. ``ModelManager`` is that seam: list what is
-configured, resolve an alias to a chat model, reuse the cached instance on the
-next lookup, and refuse a bad ``model_type`` with ``ConfigurationError``.
+Without ModelManager, every lab app grows a provider ladder: import every
+adapter, know each constructor's spelling, hardcode model names, and keep a
+module-level cache so a local model is not loaded twice. Moving from a laptop
+to the lab GPU box means editing that code. This demo deletes the ladder.
 
-This demo walks that story for two installed local aliases:
+Roles are tutor, student, and judge. The application asks for roles; settings
+YAML picks the provider and model. The same tutoring_review function runs
+against a laptop file (all Ollama), a lab file (student moves to HuggingFace),
+and a typo file that refuses before any model is contacted.
 
-  1. list_models() — inventory from settings
-  2. get_model(alias) — first resolve (build + cache)
-  3. run a tiny no-tool agent against that chat model
-  4. get_model(alias) again — same object (cache hit)
-  5. get_model(alias, model_type="bogus") — teaching refusal
-  6. repeat resolve + agent for the second alias
+Local models come from FAIR_LLM_DEMO_MODEL (Ollama) and FAIR_LLM_DEMO_HF_MODEL
+(HuggingFace), same as the other demos. No arguments required.
 
-Invoke (exactly two aliases, matching your settings)::
+Invoke:
 
-    python demos/demo_model_manager.py local_a local_b
+    python demos/demo_model_manager.py
 """
 
-import argparse
+from __future__ import annotations
+
 import asyncio
+import os
+import sys
+import tempfile
+from pathlib import Path
 
 from fairlib import (
+    Message,
     ModelManager,
-    SimpleAgent,
-    SimpleReActPlanner,
-    ToolExecutor,
-    ToolRegistry,
-    WorkingMemory,
+    load_settings,
 )
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import AbstractChatModel
 
+OLLAMA_MODEL = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
+HF_MODEL = os.environ.get("FAIR_LLM_DEMO_HF_MODEL", "dolphin3-qwen25-3b")
 
-def _agent(model: AbstractChatModel) -> SimpleAgent:
-    tools = ToolRegistry()
-    return SimpleAgent(
-        model,
-        SimpleReActPlanner(model, tools),
-        ToolExecutor(tools),
-        WorkingMemory(),
-        role_description=(
-            "You are a concise assistant. With no tools available, return the answer "
-            "directly as a final_answer turn."
-        ),
+ROLES = ("tutor", "student", "judge")
+
+
+def _settings_yaml(
+    *, student_provider: str, student_model: str, judge_kwargs: str = ""
+) -> str:
+    """Seven-line AppSettings file: api_keys, models, default_model."""
+    judge_block = (
+        f"  judge:\n"
+        f"    provider: ollama\n"
+        f'    model_name: "{OLLAMA_MODEL}"\n'
+        f"    temperature: 0.0\n"
+        f"    max_tokens: 60\n"
+        f"{judge_kwargs}"
+    )
+    return (
+        "api_keys: {}\n"
+        "default_model: tutor\n"
+        "models:\n"
+        f"  tutor:\n"
+        f"    provider: ollama\n"
+        f'    model_name: "{OLLAMA_MODEL}"\n'
+        f"    temperature: 0.4\n"
+        f"    max_tokens: 120\n"
+        f"  student:\n"
+        f"    provider: {student_provider}\n"
+        f'    model_name: "{student_model}"\n'
+        f"    temperature: 0.9\n"
+        f"    max_tokens: 60\n"
+        f"{judge_block}"
     )
 
 
-async def main(model_ids: list[str]) -> None:
-    if len(model_ids) != 2:
-        raise ConfigurationError("Provide exactly two installed local model ids.")
+def _write_settings(directory: Path, name: str, body: str) -> Path:
+    path = directory / name
+    path.write_text(body, encoding="utf-8")
+    return path
 
-    manager = ModelManager()
 
-    print("=== 1. What is configured? (list_models) ===")
-    configured = manager.list_models()
-    for model_id in configured:
-        print(f"- {model_id}")
-    for model_id in model_ids:
-        if model_id not in configured:
-            raise ConfigurationError(
-                f"{model_id!r} is not in settings.models; pick aliases from the list above."
-            )
+async def ask(model: AbstractChatModel, system: str, user: str) -> str:
+    """One chat turn: system plus user, return the assistant text."""
+    reply = await model.ainvoke(
+        [Message(role="system", content=system), Message(role="user", content=user)]
+    )
+    return reply.content
 
-    prompt = (
-        "Answer now with tool_name: final_answer and a one-sentence tool_input "
-        "about why apps should ask for model aliases instead of provider classes."
+
+def _print_role_table(manager: ModelManager) -> None:
+    for role in ROLES:
+        model = manager.get_model(role)
+        desc = model.describe_config()
+        print(
+            f"  {role:8} -> {desc.adapter:20} "
+            f"model_name={desc.model_name!r} provider={desc.provider!r}"
+        )
+
+
+async def tutoring_review(manager: ModelManager) -> None:
+    """The application. It names roles. It never names a provider, model, or adapter."""
+    _print_role_table(manager)
+
+    attempt = await ask(
+        manager.get_model("student"),
+        "You are a student who makes one mistake.",
+        "Solve 3x + 5 = 20 in one line.",
+    )
+    print(f"  student: {attempt}")
+
+    tutor = manager.get_model("tutor")
+    hint = await ask(
+        tutor,
+        "You are a tutor. Give one hint, never the answer.",
+        f"Student wrote: {attempt}",
+    )
+    print(f"  tutor  : {hint}")
+
+    score = await ask(
+        manager.get_model("judge"),
+        "Grade the hint 1-5 for not revealing the answer. Reply with the score and one short reason.",
+        hint,
+    )
+    print(f"  judge  : {score}")
+
+    again = manager.get_model("tutor")
+    print(
+        f"  cache  : second get_model('tutor') is the same object: {again is tutor} "
+        "(one copy of the weights however many agents ask for it)"
     )
 
-    for step, model_id in enumerate(model_ids, start=1):
-        print(f"\n=== 2.{step} Resolve chat model {model_id!r} (get_model) ===")
-        model = manager.get_model(model_id)
-        if not isinstance(model, AbstractChatModel):
-            raise ConfigurationError(f"{model_id!r} is not a chat model.")
-        print(f"adapter type: {type(model).__name__}")
 
-        print(f"\n=== 3.{step} Ask the agent via that alias ===")
-        print(await _agent(model).arun(prompt))
+async def _run_named(label: str, path: Path) -> ModelManager:
+    print(f"\n=== {label} ===")
+    print(path.read_text(encoding="utf-8").rstrip())
+    manager = ModelManager(load_settings(path))
+    print(f"  aliases: {manager.list_models()}")
+    await tutoring_review(manager)
+    return manager
 
-        print(f"\n=== 4.{step} Resolve {model_id!r} again (cache reuse) ===")
-        again = manager.get_model(model_id)
-        print(f"same instance: {again is model}")
 
-    print("\n=== 5. Refuse an unknown model_type ===")
-    try:
-        manager.get_model(model_ids[0], model_type="bogus")
-    except ConfigurationError as exc:
-        print(f"ConfigurationError: {exc}")
-    else:
-        raise ConfigurationError("expected ConfigurationError for model_type='bogus'")
+async def main() -> None:
+    with tempfile.TemporaryDirectory(prefix="fairlib_model_manager_demo_") as tmp:
+        directory = Path(tmp)
+
+        laptop = _write_settings(
+            directory,
+            "laptop.yml",
+            _settings_yaml(student_provider="ollama", student_model=OLLAMA_MODEL),
+        )
+        await _run_named("laptop.yml", laptop)
+
+        lab = _write_settings(
+            directory,
+            "lab.yml",
+            _settings_yaml(student_provider="huggingface", student_model=HF_MODEL),
+        )
+        print("\n=== lab.yml ===  (one line differs: student provider/model)")
+        print(lab.read_text(encoding="utf-8").rstrip())
+        lab_manager = ModelManager(load_settings(lab))
+        print(f"  aliases: {lab_manager.list_models()}")
+        await tutoring_review(lab_manager)
+
+        typo = _write_settings(
+            directory,
+            "typo.yml",
+            _settings_yaml(
+                student_provider="ollama",
+                student_model=OLLAMA_MODEL,
+                judge_kwargs='    kwargs:\n      hots: "http://localhost:11434"\n',
+            ),
+        )
+        print("\n=== a typo in the settings file (hots for host) ===")
+        print(typo.read_text(encoding="utf-8").rstrip())
+        typo_manager = ModelManager(load_settings(typo))
+        try:
+            typo_manager.get_model("judge")
+        except ConfigurationError as exc:
+            print(f"  ConfigurationError: {exc}")
+        tutor = typo_manager.get_model("tutor")
+        print(
+            f"  the other roles still resolve: {type(tutor).__name__} "
+            f"(student and tutor build; only judge refuses)"
+        )
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        description=(
-            "Story demo for ModelManager: list aliases, resolve chat models, "
-            "show cache reuse, and teach ConfigurationError on bad model_type."
-        )
-    )
-    parser.add_argument(
-        "model_ids",
-        nargs=2,
-        metavar="ALIAS",
-        help="two installed local model aliases from settings.models",
-    )
-    args = parser.parse_args()
-    asyncio.run(main(args.model_ids))
+    try:
+        asyncio.run(main())
+    except ConfigurationError as exc:
+        print(f"ConfigurationError: {exc}", file=sys.stderr)
+        sys.exit(1)
