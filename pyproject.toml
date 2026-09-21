@@ -59,7 +59,7 @@ dependencies = [
     "kubernetes==33.1.0",
     "lxml==5.4.0",
     "markdown-it-py==4.2.0",
-    "markupsafe==3.0.2",
+    "markupsafe==3.0.3",
     "matplotlib>=3.10.3",
     "mdurl==0.1.2",
     "mmh3==5.1.0",
