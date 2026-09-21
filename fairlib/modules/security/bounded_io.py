@@ -1,0 +1,415 @@
+"""Reading and writing the pipes between a bounded child and its parent.
+
+The parent of a bounded run holds four pipes to the child: the request
+pipe it writes, the child's two output streams, and the reply pipe. Each
+pump here moves bytes through one of them without ever blocking, so one
+loop can serve all four, and each reading pump stops at a byte budget, so
+nothing the child writes can grow the parent's memory past what was
+configured. The descriptors a pump is given are already non-blocking; the
+pumps never open or close one.
+
+Whatever the child writes is untrusted. The pumps only count and keep
+bytes, and the reply's frames are decoded by the protocol's own decoder,
+which never raises. ReplyReader then judges the decoded frames: every
+field is checked for its exact type, child-supplied text is rendered as
+plain bounded text, and every error is built here, never taken from the
+child.
+"""
+
+import os
+from typing import Mapping, Optional, TypeGuard
+
+from fairlib.core.errors import (
+    FairlibError,
+    ResourceBoundExceededError,
+    SandboxWorkerError,
+)
+from fairlib.core.limits import (
+    bounded,
+    exact_str,
+    exception_text,
+    exception_type_name,
+    optional_int,
+    optional_str,
+)
+from fairlib.core.sandbox import (
+    Bound,
+    ComputeBounds,
+    IsolationLevel,
+    JsonValue,
+    RaisedInChild,
+    isolation_satisfies,
+)
+from fairlib.modules.security import sandbox_worker as protocol
+from fairlib.modules.security.sandbox_worker import (
+    FRAME_ERROR_TOO_LARGE,
+    READ_CHUNK_BYTES,
+    FrameDecoder,
+)
+
+__all__ = [
+    "DRAIN_BYTES",
+    "MAX_REPLY_FRAMES",
+    "OutputPump",
+    "ReplyPump",
+    "ReplyReader",
+    "RequestPump",
+    "is_json_value",
+]
+
+DRAIN_BYTES = 1 << 20
+"""The most a drain takes from one pipe after the child's group was killed.
+
+A drain collects what a finished child left in a pipe. This is the largest
+buffer an unprivileged process can give a pipe under the kernel's default
+ceiling, so a drain of this size takes everything that can be waiting, and
+a writer that left the group and outlived the kill cannot keep the drain
+reading for as long as it cares to write."""
+
+MAX_REPLY_FRAMES = 2
+"""A reply is a handshake frame and a result frame, and nothing after them."""
+
+
+def _read_available(fd: int, want: int, channel: str) -> Optional[bytes]:
+    """Read up to want bytes without blocking.
+
+    Returns None when nothing is waiting, and empty bytes at the end of the
+    stream.
+    """
+    try:
+        return os.read(fd, want)
+    except BlockingIOError:
+        return None
+    except OSError as exc:
+        raise SandboxWorkerError(
+            f"Reading the bounded child's {channel} failed: "
+            f"{exception_type_name(exc)}: {exception_text(exc)}"
+        ) from exc
+
+
+class RequestPump:
+    """Writes the request frame to the child a piece at a time, never blocking.
+
+    A child that stopped reading, or never started, leaves the pump
+    unfinished and the parent free to reach its deadline. A child that
+    closed its end, or died, ends the pump without an error: what that
+    means is for the child's exit to say.
+    """
+
+    def __init__(self, fd: int, frame: bytes) -> None:
+        self._fd = fd
+        self._unsent = memoryview(frame)
+
+    @property
+    def done(self) -> bool:
+        """True when nothing is left to write."""
+        return len(self._unsent) == 0
+
+    def pump(self) -> None:
+        """Write as much of the frame as the pipe takes now."""
+        if self.done:
+            return
+        try:
+            sent = os.write(self._fd, self._unsent)
+        except BlockingIOError:
+            return
+        except BrokenPipeError:
+            self._unsent = self._unsent[len(self._unsent) :]
+            return
+        except OSError as exc:
+            raise SandboxWorkerError(
+                "Writing the request to the bounded child failed: "
+                f"{exception_type_name(exc)}: {exception_text(exc)}"
+            ) from exc
+        self._unsent = self._unsent[sent:]
+
+
+class OutputPump:
+    """Keeps one output stream of the child, up to a byte cap.
+
+    A cap of 0 means unlimited. Each read asks for no more than one byte
+    past the cap; that byte is how a stream over its budget is told from
+    one that ended exactly at it, and it is dropped, so the bytes kept are
+    never more than the cap.
+    """
+
+    def __init__(self, fd: int, name: str, cap: int) -> None:
+        self.fd = fd
+        self.name = name
+        self._cap = cap
+        self._kept = bytearray()
+        self._ended = False
+        self._over_budget = False
+        self._drain_cut = False
+
+    @property
+    def over_budget(self) -> bool:
+        """True when the stream held more than its cap."""
+        return self._over_budget
+
+    @property
+    def cut(self) -> bool:
+        """True when the bytes kept are not the whole stream."""
+        return self._over_budget or self._drain_cut
+
+    @property
+    def finished(self) -> bool:
+        """True when the stream ended or went over its budget."""
+        return self._ended or self._over_budget
+
+    @property
+    def kept_bytes(self) -> int:
+        """The number of bytes kept."""
+        return len(self._kept)
+
+    def text(self) -> str:
+        """The bytes kept, as text; a byte that is not UTF-8 is replaced."""
+        return bytes(self._kept).decode("utf-8", errors="replace")
+
+    def pump(self) -> int:
+        """Read once; return the number of bytes that arrived."""
+        return self._take(READ_CHUNK_BYTES)
+
+    def drain(self) -> None:
+        """Take what is waiting in the pipe now, up to DRAIN_BYTES, without blocking."""
+        allowance = DRAIN_BYTES
+        while allowance > 0 and not self.finished:
+            arrived = self._take(min(READ_CHUNK_BYTES, allowance))
+            if arrived == 0:
+                return
+            allowance -= arrived
+        if not self.finished and _read_available(self.fd, 1, self.name):
+            self._drain_cut = True
+
+    def _take(self, most: int) -> int:
+        if self.finished:
+            return 0
+        want = most
+        if self._cap != 0:
+            want = min(most, self._cap + 1 - len(self._kept))
+        chunk = _read_available(self.fd, want, self.name)
+        if chunk is None:
+            return 0
+        if not chunk:
+            self._ended = True
+            return 0
+        self._kept.extend(chunk)
+        if self._cap != 0 and len(self._kept) > self._cap:
+            del self._kept[self._cap :]
+            self._over_budget = True
+        return len(chunk)
+
+
+class ReplyPump:
+    """Reads the child's reply frames under the reply cap.
+
+    The cap counts every byte of the reply, both frames and their length
+    prefixes; 0 means unlimited. A frame whose stated length is over the
+    cap is refused when its prefix arrives, before any of it is buffered.
+    The first thing wrong with the stream is kept as problem and is final:
+    nothing is read afterwards.
+    """
+
+    def __init__(self, fd: int, cap: int) -> None:
+        self.fd = fd
+        self._cap = cap
+        self._decoder = FrameDecoder(cap)
+        self._frames: list[dict[str, object]] = []
+        self._received = 0
+        self._ended = False
+        self._problem: Optional[str] = None
+
+    @property
+    def frames(self) -> list[dict[str, object]]:
+        """The frames decoded so far, in order."""
+        return list(self._frames)
+
+    @property
+    def problem(self) -> Optional[str]:
+        """Why the reply stream is refused; None while it is well formed."""
+        return self._problem
+
+    @property
+    def finished(self) -> bool:
+        """True when the stream ended or was refused."""
+        return self._ended or self._problem is not None
+
+    def pump(self) -> int:
+        """Read once; return the number of bytes that arrived."""
+        return self._take(READ_CHUNK_BYTES)
+
+    def drain(self) -> None:
+        """Take what is waiting in the pipe now, up to DRAIN_BYTES, without blocking."""
+        allowance = DRAIN_BYTES
+        while allowance > 0 and not self.finished:
+            arrived = self._take(min(READ_CHUNK_BYTES, allowance))
+            if arrived == 0:
+                return
+            allowance -= arrived
+
+    def finish(self) -> None:
+        """Judge the stream as ended: a frame cut short is a problem."""
+        if self._problem is None:
+            error = self._decoder.finish()
+            if error is not None:
+                self._problem = f"the reply is malformed ({error})"
+
+    def _take(self, most: int) -> int:
+        if self.finished:
+            return 0
+        want = most
+        if self._cap != 0:
+            want = min(most, self._cap + 1 - self._received)
+        chunk = _read_available(self.fd, want, "reply")
+        if chunk is None:
+            return 0
+        if not chunk:
+            self._ended = True
+            return 0
+        self._received += len(chunk)
+        if self._cap != 0 and self._received > self._cap:
+            self._problem = self._over_cap()
+            return len(chunk)
+        self._frames.extend(self._decoder.feed(chunk))
+        error = self._decoder.error
+        if error == FRAME_ERROR_TOO_LARGE:
+            self._problem = self._over_cap()
+        elif error is not None:
+            self._problem = f"the reply is malformed ({error})"
+        elif len(self._frames) > MAX_REPLY_FRAMES:
+            self._problem = f"the reply holds more than {MAX_REPLY_FRAMES} frames"
+        return len(chunk)
+
+    def _over_cap(self) -> str:
+        return (
+            f"the reply is over the cap of {self._cap} bytes "
+            "(limits.compute.reply_bytes)"
+        )
+
+
+def is_json_value(value: object) -> TypeGuard[JsonValue]:
+    """Whether value is plain JSON data all the way down, checked without recursion."""
+    pending: list[object] = [value]
+    while pending:
+        item = pending.pop()
+        if item is None or type(item) in (bool, int, float, str):
+            continue
+        if type(item) is list:
+            pending.extend(item)
+        elif type(item) is dict:
+            if any(type(key) is not str for key in item):
+                return False
+            pending.extend(item.values())
+        else:
+            return False
+    return True
+
+
+class ReplyReader:
+    """Reads the child's frames as untrusted data and says what they amount to."""
+
+    def __init__(
+        self,
+        entry_point: str,
+        bounds: ComputeBounds,
+        required: IsolationLevel,
+        text_chars: int,
+        pid: int,
+    ) -> None:
+        self._entry_point = entry_point
+        self._bounds = bounds
+        self._required = required
+        self._text_chars = text_chars
+        self._pid = pid
+
+    def _refuse(self, reason: str) -> SandboxWorkerError:
+        return SandboxWorkerError(
+            f"The bounded child's reply to {self._entry_point} was refused: {reason}."
+        )
+
+    def handshake(self, frame: Mapping[str, object]) -> IsolationLevel:
+        """Check the handshake and return the isolation level it attests."""
+        if frame.get(protocol.FIELD_FRAME) != protocol.FRAME_HANDSHAKE:
+            raise self._refuse("its first frame is not the handshake")
+        version = optional_int(frame.get(protocol.FIELD_PROTOCOL))
+        if version != protocol.PROTOCOL_VERSION:
+            raise self._refuse(
+                f"the handshake is not protocol version {protocol.PROTOCOL_VERSION}"
+            )
+        if frame.get(protocol.FIELD_GROUP_LEADER) is not True:
+            raise self._refuse(
+                "the child does not lead its process group, so the group "
+                "cannot be killed as one"
+            )
+        if optional_int(frame.get(protocol.FIELD_PID)) != self._pid:
+            raise self._refuse("the handshake names another process")
+        self._check_memory(frame)
+        return self._level(frame.get(protocol.FIELD_ISOLATION))
+
+    def _check_memory(self, frame: Mapping[str, object]) -> None:
+        wanted = self._bounds.memory_bytes
+        if wanted == 0:
+            return
+        applied = optional_int(frame.get(protocol.FIELD_ADDRESS_SPACE_BYTES))
+        if applied is None or not 0 <= applied <= wanted:
+            raise self._refuse(
+                f"a memory bound of {wanted} bytes was asked for and the "
+                "handshake does not attest an address-space limit within it"
+            )
+
+    def _level(self, claimed: object) -> IsolationLevel:
+        name = optional_str(claimed)
+        for level in IsolationLevel:
+            if level.value == name and isolation_satisfies(level, self._required):
+                return level
+        raise self._refuse(
+            "the handshake attests no isolation level that satisfies "
+            f"{self._required.value}"
+        )
+
+    def status(self, frame: Mapping[str, object]) -> str:
+        """Check that a frame is a result frame and return its status."""
+        if frame.get(protocol.FIELD_FRAME) != protocol.FRAME_RESULT:
+            raise self._refuse("a frame that should be the result is not one")
+        status = optional_str(frame.get(protocol.FIELD_STATUS))
+        if status is None or status not in protocol.STATUSES:
+            raise self._refuse("the result frame carries no known status")
+        return status
+
+    def failure(self, status: str, frame: Mapping[str, object]) -> FairlibError:
+        """The error a status other than ok or raised amounts to."""
+        if status == protocol.STATUS_MEMORY and self._bounds.memory_bytes != 0:
+            return ResourceBoundExceededError(
+                f"The bounded run of {self._entry_point} reached its memory "
+                f"bound of {self._bounds.memory_bytes} bytes.",
+                bound=Bound.MEMORY,
+                limit=self._bounds.memory_bytes,
+            )
+        text = self._text(frame.get(protocol.FIELD_TEXT))
+        return SandboxWorkerError(
+            f"The bounded child did not complete {self._entry_point}: {status}: {text}"
+        )
+
+    def value(self, frame: Mapping[str, object]) -> JsonValue:
+        """The value of an ok result."""
+        if protocol.FIELD_VALUE not in frame:
+            raise self._refuse("an ok result carries no value")
+        value = frame[protocol.FIELD_VALUE]
+        if not is_json_value(value):
+            raise self._refuse("an ok result's value is not plain JSON data")
+        return value
+
+    def raised(self, frame: Mapping[str, object]) -> RaisedInChild:
+        """What a raised result says the entry point raised."""
+        raised = frame.get(protocol.FIELD_RAISED)
+        if type(raised) is not dict:
+            raise self._refuse("a raised result does not say what was raised")
+        name = optional_str(raised.get(protocol.FIELD_TYPE_NAME))
+        text = optional_str(raised.get(protocol.FIELD_TEXT))
+        if name is None or text is None:
+            raise self._refuse("a raised result's type name or text is not text")
+        return RaisedInChild(type_name=self._text(name), text=self._text(text))
+
+    def _text(self, value: object) -> str:
+        text = optional_str(value)
+        return bounded(exact_str("" if text is None else text), self._text_chars)

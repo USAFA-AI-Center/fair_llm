@@ -1,0 +1,1359 @@
+"""Tests of the parent side of a bounded run.
+
+Every case goes through the real child and the shipped diagnostic entry
+points unless it needs a child that misbehaves, in which case a small fake
+worker script is written under the test's own directory and its path is
+injected. Every process a test starts leads its own group, and every group
+is force-killed when the test ends; nothing here limits, signals or confines
+the pytest process. Work directories are made under the test's directory, so
+one left behind fails the test that left it.
+"""
+
+from __future__ import annotations
+
+import errno
+import json
+import logging
+import os
+import selectors
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any, Iterator, Optional
+
+import pytest
+
+import fairlib.core.config as config_mod
+from fairlib.core.errors import (
+    ConfigurationError,
+    ResourceBoundExceededError,
+    SandboxUnavailableError,
+    SandboxWorkerError,
+)
+from fairlib.core.sandbox import (
+    Bound,
+    BoundedResult,
+    ComputeBounds,
+    IsolationLevel,
+    RaisedInChild,
+)
+from fairlib.modules.security import bounded_io, bounded_runner
+from fairlib.modules.security import sandbox_worker as protocol
+from fairlib.modules.security.bounded_io import OutputPump, ReplyPump, RequestPump
+from fairlib.modules.security.bounded_runner import BoundedRunner
+
+SELFTEST = "fairlib.modules.security.sandbox_selftest"
+
+# The class itself, for the tests that replace subprocess.Popen with a spy.
+_REAL_POPEN = subprocess.Popen
+
+# Generous on purpose: a loaded machine must not fail a test that is about
+# what happened, not how fast.
+PATIENCE_SECONDS = 60.0
+
+# Longer than any test waits, so a process that is still there was not ended
+# by its own timer.
+OUTLIVES_THE_TEST = PATIENCE_SECONDS * 4
+
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="bounded runs are verified on Linux only: they need POSIX rlimits, "
+    "process groups and /proc",
+)
+
+
+def _entry(name: str) -> str:
+    return f"{SELFTEST}:{name}"
+
+
+def _stat_fields(pid: int) -> Optional[list[str]]:
+    """The fields of /proc/pid/stat after the command name: state, ppid, pgrp, ..."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    return text.rsplit(")", 1)[1].split()
+
+
+def _pid_alive(pid: int) -> bool:
+    fields = _stat_fields(pid)
+    return fields is not None and fields[0] != "Z"
+
+
+def _group_members(pgid: int) -> list[int]:
+    """Every live process whose process group is pgid."""
+    members = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        fields = _stat_fields(int(name))
+        if fields is not None and fields[0] != "Z" and int(fields[2]) == pgid:
+            members.append(int(name))
+    return members
+
+
+def _wait_gone(pids: list[int], timeout: float = PATIENCE_SECONDS) -> list[int]:
+    """Wait until no pid is alive; return the ones still alive at the deadline."""
+    deadline = time.monotonic() + timeout
+    alive = [pid for pid in pids if _pid_alive(pid)]
+    while alive and time.monotonic() < deadline:
+        time.sleep(0.05)
+        alive = [pid for pid in alive if _pid_alive(pid)]
+    return alive
+
+
+def _wait_group_gone(pgid: int, timeout: float = PATIENCE_SECONDS) -> list[int]:
+    deadline = time.monotonic() + timeout
+    members = _group_members(pgid)
+    while members and time.monotonic() < deadline:
+        time.sleep(0.05)
+        members = _group_members(pgid)
+    return members
+
+
+def _force_kill(pids: list[int]) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def _read_pids(pid_file: Path, timeout: float = PATIENCE_SECONDS) -> list[int]:
+    """The pids a diagnostic entry point wrote, once the file holds whole JSON."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            pids = json.loads(pid_file.read_text())
+        except (OSError, ValueError):
+            time.sleep(0.05)
+            continue
+        return [int(pid) for pid in pids]
+    raise AssertionError(f"{pid_file} never held a list of pids")
+
+
+class _WorkRoot:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.expect_leak = False
+
+
+@pytest.fixture(autouse=True)
+def work_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_WorkRoot]:
+    """Put every work directory under the test's directory and demand none is left."""
+    root = _WorkRoot(tmp_path / "work")
+    root.path.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root.path))
+    yield root
+    left = sorted(item.name for item in root.path.iterdir())
+    if root.expect_leak:
+        for item in root.path.iterdir():
+            os.chmod(item, 0o700)
+            shutil.rmtree(item, ignore_errors=True)
+    else:
+        assert left == []
+
+
+@pytest.fixture
+def spawned(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[subprocess.Popen]]:
+    """Record every process started during the test; force-kill each group at the end."""
+    started: list[subprocess.Popen] = []
+    real = subprocess.Popen
+
+    def recording(*args: Any, **kwargs: Any) -> subprocess.Popen:
+        process = real(*args, **kwargs)
+        started.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", recording)
+    try:
+        yield started
+    finally:
+        for process in started:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
+@pytest.fixture
+def compute(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Set fields of limits.compute for one test."""
+
+    def configure(**fields: Any) -> None:
+        for name, value in fields.items():
+            monkeypatch.setattr(config_mod.settings.limits.compute, name, value)
+
+    return configure
+
+
+def _run(
+    name: str,
+    arguments: Optional[dict[str, Any]] = None,
+    bounds: Optional[ComputeBounds] = None,
+    **options: Any,
+) -> BoundedResult:
+    return BoundedRunner().run(
+        _entry(name),
+        {} if arguments is None else arguments,
+        ComputeBounds() if bounds is None else bounds,
+        **options,
+    )
+
+
+_FAKE_PRELUDE = """
+import json, os, signal, sys, time
+
+def read_request():
+    head = b""
+    while len(head) < 8:
+        head += os.read(0, 8 - len(head))
+    size = int(head, 16)
+    body = b""
+    while len(body) < size:
+        body += os.read(0, size - len(body))
+    return json.loads(body)
+
+def frame(message):
+    payload = json.dumps(message).encode("ascii")
+    return b"%08x" % len(payload) + payload
+
+def handshake(**changes):
+    message = {
+        "frame": "handshake", "protocol": 1, "isolation": "bounded",
+        "pid": os.getpid(), "group_leader": True, "address_space_bytes": None,
+        "core_bytes": 0, "dumpable": 0, "threads_pinned": [],
+        "wall_backstop_seconds": 0.0, "int_max_str_digits": 4300,
+    }
+    message.update(changes)
+    return frame(message)
+
+def result(status="ok", **fields):
+    message = {"frame": "result", "status": status}
+    message.update(fields)
+    return frame(message)
+
+def send(fd, data):
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+"""
+
+_READ_REQUEST = "fd = read_request()['result_fd']\n"
+
+
+def _fake_worker(tmp_path: Path, body: str, read_request: bool = True) -> BoundedRunner:
+    """A runner whose child is a script that speaks the protocol as body says."""
+    script = tmp_path / "fake_worker.py"
+    source = _FAKE_PRELUDE + (_READ_REQUEST if read_request else "") + body
+    script.write_text(source, encoding="ascii")
+    return BoundedRunner(worker_path=str(script))
+
+
+def _run_fake(
+    tmp_path: Path,
+    body: str,
+    bounds: Optional[ComputeBounds] = None,
+    arguments: Optional[dict[str, Any]] = None,
+    read_request: bool = True,
+) -> BoundedResult:
+    runner = _fake_worker(tmp_path, body, read_request)
+    return runner.run(
+        _entry("echo"),
+        {"value": 1} if arguments is None else arguments,
+        ComputeBounds(wall_seconds=PATIENCE_SECONDS) if bounds is None else bounds,
+    )
+
+
+@linux_only
+class TestRoundTrip:
+    @pytest.mark.parametrize(
+        "value",
+        [None, 0, "text", 2.5, True, [], {"a": [1, 2.5, "x", True, None, {"b": []}]}],
+    )
+    def test_a_value_comes_back_unchanged(self, spawned, value):
+        result = _run("echo", {"value": value})
+        assert type(result) is BoundedResult
+        assert result.value == value and type(result.value) is type(value)
+        assert result.completed and result.raised is None
+        assert result.isolation is IsolationLevel.BOUNDED
+        assert result.exit_status == 0
+        assert result.truncated == frozenset()
+        assert 0 < result.duration_seconds < PATIENCE_SECONDS
+        assert len(spawned) == 1
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_what_the_entry_point_raises_is_the_raised_field(self):
+        result = _run("raise_error", {"message": "boom"})
+        assert result.raised == RaisedInChild("ConfigurationError", "boom")
+        assert result.value is None and not result.completed
+        assert result.exit_status == 0
+
+    def test_an_interpreter_exit_inside_the_entry_point_is_a_raise(self):
+        result = _run("exit_interpreter", {"code": 3})
+        assert result.raised is not None
+        assert result.raised.type_name == "SystemExit"
+
+    def test_the_two_output_streams_are_captured_apart(self):
+        result = _run("write_both", {"out_text": "to out", "err_text": "to err"})
+        assert result.stdout == "to out"
+        assert result.stderr == "to err"
+        assert result.value is None and result.completed
+
+    def test_output_that_is_not_utf8_is_replaced_not_refused(self, tmp_path):
+        body = "os.write(1, b'\\xff\\xfeok')\nsend(fd, handshake() + result(value=1))\n"
+        result = _run_fake(tmp_path, body)
+        assert result.stdout == "\ufffd\ufffdok"
+
+    def test_a_request_larger_than_a_pipe_buffer_round_trips(self):
+        text = "x" * (1 << 20)
+        assert _run("echo", {"value": text}).value == text
+
+    def test_a_reply_larger_than_a_pipe_buffer_round_trips(self):
+        value = _run("large_value", {"megabytes": 4}).value
+        assert type(value) is str and len(value) == 4 << 20
+
+    def test_a_raised_text_is_cut_at_the_configured_characters(self, monkeypatch):
+        monkeypatch.setattr(
+            config_mod.settings.limits.observation, "max_result_chars", 10
+        )
+        result = _run("raise_error", {"message": "m" * 100})
+        assert result.raised == RaisedInChild("Configu...", "mmmmmmm...")
+
+    def test_runs_from_several_threads_at_once_keep_to_themselves(self):
+        results: dict[int, Any] = {}
+
+        def call(number: int) -> None:
+            results[number] = _run("echo", {"value": number}).value
+
+        threads = [threading.Thread(target=call, args=(n,)) for n in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(PATIENCE_SECONDS)
+        assert results == {n: n for n in range(6)}
+
+    def test_the_parents_integer_digit_limit_crosses(self):
+        before = sys.get_int_max_str_digits()
+        sys.set_int_max_str_digits(5000)
+        try:
+            report = _run("report_environment").value
+        finally:
+            sys.set_int_max_str_digits(before)
+        assert isinstance(report, dict)
+        assert report["int_max_str_digits"] == 5000
+
+
+@linux_only
+class TestWhatTheChildInherits:
+    def test_the_environment_is_scratch_and_nothing_is_inherited(
+        self, monkeypatch, work_root
+    ):
+        monkeypatch.setenv("FAIR_BOUNDED_MARKER", "inherited")
+        monkeypatch.setenv("FAIR_LLM_SETTINGS", "/nonexistent/settings.yml")
+        report = _run("report_environment").value
+        assert isinstance(report, dict)
+        keys = set(report["environ_keys"])
+        assert {"HOME", "TMPDIR", "MPLCONFIGDIR"} <= keys
+        # LC_CTYPE is the interpreter's own locale coercion; the thread
+        # variables are the child's own pinning.
+        allowed = {"HOME", "TMPDIR", "MPLCONFIGDIR", "LC_CTYPE"}
+        allowed |= set(protocol.PINNED_THREAD_VARIABLES)
+        assert keys <= allowed
+        assert report["isolated_flag"] is True
+        cwd = Path(report["cwd"])
+        assert cwd.parent == work_root.path
+        assert not cwd.exists()
+
+    def test_the_child_holds_no_descriptor_of_the_parent(self):
+        ours_read, ours_write = os.pipe()
+        try:
+            os.set_inheritable(ours_read, True)
+            os.set_inheritable(ours_write, True)
+            ours = {
+                os.readlink(f"/proc/self/fd/{fd}") for fd in (ours_read, ours_write)
+            }
+            report = _run("report_environment").value
+        finally:
+            os.close(ours_read)
+            os.close(ours_write)
+        assert isinstance(report, dict)
+        held = report["open_fds"]
+        assert {"0", "1", "2"} <= set(held)
+        assert ours.isdisjoint(held.values())
+        assert held["0"] == "/dev/null"
+        assert report["stdin_at_eof"] is True
+        # Whatever else is open is the child's own private channel: it is
+        # close-on-exec, so nothing the entry point starts holds it.
+        private = set(held) - {"0", "1", "2"}
+        assert all(report["cloexec_fds"][name] for name in private)
+
+    def test_a_process_the_entry_point_starts_holds_only_the_standard_three(self):
+        assert _run("grandchild_descriptors").value == [0, 1, 2]
+
+
+@linux_only
+class TestResourceBounds:
+    def test_a_cpu_overrun_is_the_cpu_bound(self):
+        started = time.monotonic()
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "spin",
+                {"seconds": OUTLIVES_THE_TEST},
+                ComputeBounds(cpu_seconds=2.0, wall_seconds=PATIENCE_SECONDS),
+            )
+        assert caught.value.bound is Bound.CPU
+        assert caught.value.limit == 2.0
+        assert time.monotonic() - started < PATIENCE_SECONDS
+
+    def test_a_memory_overrun_is_the_memory_bound(self):
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "allocate",
+                {"megabytes": 1024},
+                ComputeBounds(memory_bytes=1 << 28, wall_seconds=PATIENCE_SECONDS),
+            )
+        assert caught.value.bound is Bound.MEMORY
+        assert caught.value.limit == 1 << 28
+
+    def test_a_wall_overrun_is_the_wall_bound(self, spawned):
+        started = time.monotonic()
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "sleep",
+                {"seconds": OUTLIVES_THE_TEST},
+                ComputeBounds(wall_seconds=1.0),
+            )
+        elapsed = time.monotonic() - started
+        assert caught.value.bound is Bound.WALL
+        assert caught.value.limit == 1.0
+        assert 1.0 <= elapsed < PATIENCE_SECONDS
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_a_child_that_kills_itself_is_not_a_wall_overrun(self):
+        with pytest.raises(SandboxWorkerError, match="SIGKILL"):
+            _run(
+                "kill_self",
+                {"signal_number": int(signal.SIGKILL)},
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+            )
+
+    def test_a_leader_ended_by_its_own_wall_backstop_is_the_wall_bound(self):
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "kill_self",
+                {"signal_number": int(signal.SIGALRM)},
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+            )
+        assert caught.value.bound is Bound.WALL
+
+    @pytest.mark.parametrize("number", [signal.SIGALRM, signal.SIGXCPU])
+    def test_a_bound_signal_with_no_such_bound_set_is_a_worker_error(self, number):
+        with pytest.raises(SandboxWorkerError, match=number.name):
+            _run("kill_self", {"signal_number": int(number)})
+
+    def test_the_grace_is_waited_out_by_a_leader_that_ignores_sigterm(self, compute):
+        compute(kill_grace_seconds=1.0)
+        started = time.monotonic()
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "sleep",
+                {"seconds": OUTLIVES_THE_TEST, "ignore_sigterm": True},
+                ComputeBounds(wall_seconds=1.0),
+            )
+        elapsed = time.monotonic() - started
+        assert caught.value.bound is Bound.WALL
+        assert 2.0 <= elapsed < PATIENCE_SECONDS
+
+    def test_the_grace_ends_as_soon_as_the_leader_exits(self, compute):
+        compute(kill_grace_seconds=PATIENCE_SECONDS)
+        started = time.monotonic()
+        with pytest.raises(ResourceBoundExceededError):
+            _run(
+                "sleep",
+                {"seconds": OUTLIVES_THE_TEST},
+                ComputeBounds(wall_seconds=1.0),
+            )
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
+
+    def test_a_completed_call_never_waits_the_grace(self, compute):
+        compute(kill_grace_seconds=PATIENCE_SECONDS)
+        started = time.monotonic()
+        assert _run("echo", {"value": 1}).value == 1
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
+
+
+@linux_only
+class TestTheWholeGroupDies:
+    def test_sigterm_ignoring_grandchildren_holding_stdout_die_with_the_wall(
+        self, tmp_path, compute
+    ):
+        """The acceptance line: the call returns near wall plus grace and nothing survives."""
+        compute(kill_grace_seconds=0.5)
+        pid_file = tmp_path / "pids.json"
+        pids: list[int] = []
+        started = time.monotonic()
+        try:
+            with pytest.raises(ResourceBoundExceededError) as caught:
+                _run(
+                    "spawn_children",
+                    {
+                        "count": 3,
+                        "ignore_sigterm": True,
+                        "hold_stdout": True,
+                        "seconds": OUTLIVES_THE_TEST,
+                        "linger": True,
+                        "pid_file": str(pid_file),
+                    },
+                    ComputeBounds(wall_seconds=3.0),
+                )
+            elapsed = time.monotonic() - started
+            pids = _read_pids(pid_file)
+            assert caught.value.bound is Bound.WALL
+            assert elapsed < 3.0 + 0.5 + 10.0
+            assert len(pids) == 3
+            assert _wait_gone(pids) == []
+        finally:
+            _force_kill(pids or _read_pids(pid_file, 1.0))
+
+    def test_a_normal_reply_does_not_wait_for_a_lingering_pipe_holder(
+        self, tmp_path, spawned
+    ):
+        pid_file = tmp_path / "pids.json"
+        pids: list[int] = []
+        started = time.monotonic()
+        try:
+            result = _run(
+                "spawn_children",
+                {
+                    "count": 1,
+                    "ignore_sigterm": True,
+                    "hold_stdout": True,
+                    "seconds": OUTLIVES_THE_TEST,
+                    "linger": False,
+                    "pid_file": str(pid_file),
+                },
+            )
+            elapsed = time.monotonic() - started
+            pids = _read_pids(pid_file)
+            assert result.value == pids and len(pids) == 1
+            assert elapsed < PATIENCE_SECONDS / 2
+            assert _wait_gone(pids) == []
+            assert _wait_group_gone(spawned[0].pid) == []
+        finally:
+            _force_kill(pids)
+
+    def test_a_process_in_its_own_session_survives_the_group_kill(self, tmp_path):
+        """The residual of a resource bound with no isolation, recorded.
+
+        The call returns on time, and the process that left the group is
+        still running afterwards. An isolated child cannot leave its
+        group, so the same case run at the isolated level asserts the
+        process is gone.
+        """
+        pid_file = tmp_path / "pids.json"
+        pids: list[int] = []
+        started = time.monotonic()
+        try:
+            result = _run(
+                "setsid_escapee",
+                {"seconds": PATIENCE_SECONDS, "pid_file": str(pid_file)},
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+            )
+            elapsed = time.monotonic() - started
+            pids = _read_pids(pid_file)
+            assert result.value == pids[0]
+            assert elapsed < PATIENCE_SECONDS / 2
+            assert _pid_alive(pids[0])
+        finally:
+            _force_kill(pids)
+
+
+@linux_only
+class TestOutputBudget:
+    @pytest.mark.parametrize("stream", ["stdout", "stderr"])
+    def test_a_flood_is_the_output_bound_and_the_kept_bytes_are_the_cap(
+        self, stream, caplog, spawned
+    ):
+        caplog.set_level(logging.INFO, logger=bounded_runner.__name__)
+        started = time.monotonic()
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "flood",
+                {"megabytes": 256, "stream": stream, "seconds": PATIENCE_SECONDS},
+                ComputeBounds(output_bytes=4096, wall_seconds=PATIENCE_SECONDS),
+            )
+        assert caught.value.bound is Bound.OUTPUT
+        assert caught.value.limit == 4096
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
+        assert f"{stream}_bytes=4096" in caplog.text
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_output_within_the_cap_is_returned_whole(self):
+        result = _run(
+            "print_then_return",
+            {"text": "hello"},
+            ComputeBounds(output_bytes=6),
+        )
+        assert result.stdout == "hello\n"
+        assert result.truncated == frozenset()
+
+    def test_a_pump_keeps_exactly_the_cap_and_marks_the_cut(self):
+        read_end, write_end = os.pipe()
+        try:
+            os.set_blocking(read_end, False)
+            os.write(write_end, b"a" * 5000)
+            pump = OutputPump(read_end, "stdout", 4096)
+            while not pump.finished:
+                pump.pump()
+            assert pump.kept_bytes == 4096
+            assert pump.over_budget and pump.cut
+            assert pump.text() == "a" * 4096
+        finally:
+            os.close(read_end)
+            os.close(write_end)
+
+    def test_a_pump_with_no_cap_reads_to_the_end(self):
+        read_end, write_end = os.pipe()
+        try:
+            os.set_blocking(read_end, False)
+            os.write(write_end, b"abc")
+            pump = OutputPump(read_end, "stdout", 0)
+            pump.pump()
+            assert not pump.finished
+            os.close(write_end)
+            write_end = -1
+            pump.drain()
+            assert pump.finished and not pump.cut
+            assert pump.text() == "abc"
+        finally:
+            os.close(read_end)
+            if write_end >= 0:
+                os.close(write_end)
+
+    def test_a_drain_stops_at_its_own_limit_when_a_writer_outlives_the_group(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(bounded_io, "DRAIN_BYTES", 1000)
+        read_end, write_end = os.pipe()
+        try:
+            os.set_blocking(read_end, False)
+            os.write(write_end, b"b" * 3000)
+            pump = OutputPump(read_end, "stderr", 0)
+            pump.drain()
+            assert pump.kept_bytes == 1000
+            assert pump.cut and not pump.over_budget
+        finally:
+            os.close(read_end)
+            os.close(write_end)
+
+
+class TestPumps:
+    def test_a_request_pump_never_blocks_on_a_reader_that_does_not_read(self):
+        read_end, write_end = os.pipe()
+        try:
+            os.set_blocking(write_end, False)
+            pump = RequestPump(write_end, b"r" * (1 << 20))
+            for _ in range(8):
+                pump.pump()
+            assert not pump.done
+            received = 0
+            while not pump.done:
+                received += len(os.read(read_end, 1 << 16))
+                pump.pump()
+            os.set_blocking(read_end, False)
+            try:
+                while True:
+                    chunk = os.read(read_end, 1 << 16)
+                    if not chunk:
+                        break
+                    received += len(chunk)
+            except BlockingIOError:
+                pass
+            assert received == 1 << 20
+        finally:
+            os.close(read_end)
+            os.close(write_end)
+
+    def test_a_request_pump_treats_a_closed_reader_as_done_not_as_an_error(self):
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        try:
+            os.set_blocking(write_end, False)
+            pump = RequestPump(write_end, b"request")
+            pump.pump()
+            assert pump.done
+        finally:
+            os.close(write_end)
+
+    def test_a_reply_pump_refuses_a_third_frame_and_a_reply_over_its_cap(self):
+        frame = protocol.encode_frame({"frame": "result"})
+        assert frame is not None
+        for data, cap, word in (
+            (frame * 3, 0, "more than"),
+            (frame * 2, len(frame) + 3, "cap"),
+            (b"zzzzzzzz", 0, "bad_prefix"),
+            (frame[:-2], 0, "truncated"),
+        ):
+            read_end, write_end = os.pipe()
+            try:
+                os.set_blocking(read_end, False)
+                os.write(write_end, data)
+                os.close(write_end)
+                pump = ReplyPump(read_end, cap)
+                pump.drain()
+                pump.finish()
+                assert pump.problem is not None and word in pump.problem
+            finally:
+                os.close(read_end)
+
+
+@linux_only
+class TestCancel:
+    def test_a_cancel_set_before_the_run_starts_nothing(self, spawned):
+        cancel = threading.Event()
+        cancel.set()
+        with pytest.raises(SandboxWorkerError, match="cancel"):
+            _run("echo", {"value": 1}, cancel=cancel)
+        assert spawned == []
+
+    def test_a_cancel_during_the_run_kills_the_group_promptly(self, spawned):
+        cancel = threading.Event()
+        timer = threading.Timer(1.0, cancel.set)
+        started = time.monotonic()
+        timer.start()
+        try:
+            with pytest.raises(SandboxWorkerError, match="cancel"):
+                _run("sleep", {"seconds": OUTLIVES_THE_TEST}, cancel=cancel)
+        finally:
+            timer.cancel()
+        assert 1.0 <= time.monotonic() - started < PATIENCE_SECONDS / 2
+        assert len(spawned) == 1
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_an_interrupt_in_the_parent_still_kills_the_group(self, spawned):
+        class Interrupting(threading.Event):
+            calls = 0
+
+            def is_set(self) -> bool:
+                self.calls += 1
+                if self.calls > 5:
+                    raise KeyboardInterrupt
+                return False
+
+        with pytest.raises(KeyboardInterrupt):
+            _run("sleep", {"seconds": OUTLIVES_THE_TEST}, cancel=Interrupting())
+        assert len(spawned) == 1
+        assert _wait_group_gone(spawned[0].pid) == []
+
+
+_SUPERVISOR_SOURCE = """
+import sys
+from fairlib.core.sandbox import ComputeBounds
+from fairlib.modules.security.bounded_runner import BoundedRunner
+
+BoundedRunner().run(
+    "fairlib.modules.security.sandbox_selftest:spawn_children",
+    {
+        "count": 2, "ignore_sigterm": True, "hold_stdout": True,
+        "seconds": float(sys.argv[2]), "linger": True, "pid_file": sys.argv[1],
+    },
+    ComputeBounds(),
+)
+"""
+
+
+@linux_only
+class TestParentDeath:
+    def test_the_childs_group_ends_when_its_parent_is_killed(self, tmp_path):
+        """The parent dies with no chance to clean up; the child's own watch ends the group."""
+        script = tmp_path / "supervisor.py"
+        script.write_text(_SUPERVISOR_SOURCE, encoding="ascii")
+        scratch = tmp_path / "supervisor_tmp"
+        scratch.mkdir()
+        pid_file = tmp_path / "pids.json"
+        supervisor = subprocess.Popen(
+            [sys.executable, str(script), str(pid_file), repr(OUTLIVES_THE_TEST)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            env={**os.environ, "TMPDIR": str(scratch)},
+        )
+        pids: list[int] = []
+        group = 0
+        try:
+            pids = _read_pids(pid_file)
+            fields = _stat_fields(pids[0])
+            assert fields is not None
+            worker, group = int(fields[1]), int(fields[2])
+            assert worker == group != supervisor.pid
+            worker_fields = _stat_fields(worker)
+            assert worker_fields is not None
+            assert int(worker_fields[1]) == supervisor.pid
+            assert supervisor.poll() is None
+            os.kill(supervisor.pid, signal.SIGKILL)
+            assert _wait_group_gone(group) == []
+            assert _wait_gone(pids + [worker]) == []
+        finally:
+            for target in (group, supervisor.pid):
+                if target > 0:
+                    try:
+                        os.killpg(target, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+            _force_kill(pids)
+            supervisor.wait(PATIENCE_SECONDS)
+            assert supervisor.stderr is not None
+            supervisor.stderr.close()
+
+
+@linux_only
+class TestRefusalsBeforeAnythingIsStarted:
+    @pytest.mark.parametrize(
+        "entry_point",
+        [
+            "",
+            "no_colon",
+            "pkg.mod:",
+            ":function",
+            "pkg..mod:function",
+            "pkg.mod:function:again",
+            "pkg.mod:1function",
+            "pkg mod:function",
+            "pkg.mod:function\n",
+            "pkg/mod:function",
+        ],
+    )
+    def test_a_malformed_entry_point(self, spawned, entry_point):
+        with pytest.raises(SandboxWorkerError, match="package.module:function"):
+            BoundedRunner().run(entry_point, {}, ComputeBounds())
+        assert spawned == []
+
+    def test_an_entry_point_that_is_not_text(self, spawned):
+        not_text: Any = b"os:getcwd"
+        with pytest.raises(SandboxWorkerError, match="package.module:function"):
+            BoundedRunner().run(not_text, {}, ComputeBounds())
+        assert spawned == []
+
+    @pytest.mark.parametrize("entry_point", ["__main__:f", "__main__.sub:f"])
+    def test_the_main_module(self, spawned, entry_point):
+        with pytest.raises(SandboxWorkerError, match="__main__"):
+            BoundedRunner().run(entry_point, {}, ComputeBounds())
+        assert spawned == []
+
+    @pytest.mark.parametrize(
+        "entry_point",
+        ["no_such_package_here.module:f", "fairlib.no_such_module_here:f"],
+    )
+    def test_a_module_that_cannot_be_found(self, spawned, entry_point):
+        with pytest.raises(SandboxWorkerError, match="cannot be found"):
+            BoundedRunner().run(entry_point, {}, ComputeBounds())
+        assert spawned == []
+
+    def test_a_parent_package_that_fails_to_import(
+        self, spawned, tmp_path, monkeypatch
+    ):
+        package = tmp_path / "breaks_on_import"
+        package.mkdir()
+        (package / "__init__.py").write_text("raise RuntimeError('broken')\n")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        with pytest.raises(SandboxWorkerError, match="RuntimeError"):
+            BoundedRunner().run("breaks_on_import.module:f", {}, ComputeBounds())
+        assert spawned == []
+
+    def test_a_package_missing_a_module_of_its_own_is_not_called_missing(
+        self, spawned, tmp_path, monkeypatch
+    ):
+        package = tmp_path / "needs_something"
+        package.mkdir()
+        (package / "__init__.py").write_text("import no_such_dependency_here\n")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        with pytest.raises(SandboxWorkerError, match="no_such_dependency_here"):
+            BoundedRunner().run("needs_something.module:f", {}, ComputeBounds())
+        assert spawned == []
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [{"value": object()}, {"value": float("nan")}, {1: "key is not text"}],
+    )
+    def test_arguments_that_are_not_plain_json(self, spawned, arguments):
+        with pytest.raises(SandboxWorkerError, match="JSON"):
+            BoundedRunner().run(_entry("echo"), arguments, ComputeBounds())
+        assert spawned == []
+
+    def test_a_request_over_the_configured_cap(self, spawned, compute):
+        compute(request_bytes=1000)
+        with pytest.raises(SandboxWorkerError, match="request_bytes"):
+            _run("echo", {"value": "x" * 2000})
+        assert spawned == []
+        assert _run("echo", {"value": "x"}).value == "x"
+
+    def test_a_request_longer_than_the_child_reads(self, spawned, monkeypatch):
+        monkeypatch.setattr(protocol, "MAX_REQUEST_BYTES", 500)
+        with pytest.raises(SandboxWorkerError, match="500"):
+            _run("echo", {"value": "x" * 2000})
+        assert spawned == []
+
+    def test_the_isolated_level_is_refused_in_this_slice(self, spawned):
+        with pytest.raises(SandboxUnavailableError) as caught:
+            _run("echo", {"value": 1}, required=IsolationLevel.ISOLATED)
+        assert caught.value.required is IsolationLevel.ISOLATED
+        assert caught.value.available == frozenset({IsolationLevel.BOUNDED})
+        assert spawned == []
+
+    def test_a_level_or_bounds_of_the_wrong_type(self, spawned):
+        no_bounds: Any = None
+        with pytest.raises(ConfigurationError):
+            _run("echo", {"value": 1}, required="bounded")
+        with pytest.raises(ConfigurationError):
+            BoundedRunner().run(_entry("echo"), {"value": 1}, no_bounds)
+        assert spawned == []
+
+    def test_a_worker_path_that_is_not_a_file(self, spawned, tmp_path):
+        runner = BoundedRunner(worker_path=str(tmp_path / "missing_worker.py"))
+        with pytest.raises(SandboxWorkerError, match="missing_worker.py"):
+            runner.run(_entry("echo"), {"value": 1}, ComputeBounds())
+        assert spawned == []
+
+    def test_a_refusal_is_logged_once(self, caplog):
+        caplog.set_level(logging.INFO, logger=bounded_runner.__name__)
+        with pytest.raises(SandboxWorkerError):
+            BoundedRunner().run("x" * 5000, {}, ComputeBounds())
+        records = [r for r in caplog.records if r.name == bounded_runner.__name__]
+        assert len(records) == 1
+        assert "SandboxWorkerError" in records[0].getMessage()
+        assert len(records[0].getMessage()) < 1000
+
+
+@linux_only
+class TestTheWorkersRefusals:
+    def test_a_module_only_the_parent_can_import(self, spawned, tmp_path, monkeypatch):
+        (tmp_path / "parent_only_entry.py").write_text(
+            "from fairlib.core.sandbox import bounded_entry_point\n"
+            "@bounded_entry_point\n"
+            "def f():\n"
+            "    return 1\n"
+        )
+        monkeypatch.syspath_prepend(str(tmp_path))
+        with pytest.raises(SandboxWorkerError, match="did not import"):
+            BoundedRunner().run("parent_only_entry:f", {}, ComputeBounds())
+        assert len(spawned) == 1
+
+    def test_a_function_that_is_not_registered_is_never_called(self, tmp_path):
+        marker = tmp_path / "called"
+        with pytest.raises(SandboxWorkerError, match="not_registered"):
+            _run("unregistered_function", {"marker_path": str(marker)})
+        assert not marker.exists()
+
+    @pytest.mark.parametrize("name", ["return_object", "return_nan"])
+    def test_a_return_value_that_is_not_json(self, name):
+        with pytest.raises(SandboxWorkerError, match="not_serializable"):
+            _run(name)
+
+    def test_a_memory_error_with_no_memory_bound_is_an_ordinary_raise(self):
+        result = _run("raise_memory_error")
+        assert result.raised is not None
+        assert result.raised.type_name == "MemoryError"
+
+    def test_a_run_is_logged_once_with_its_outcome(self, caplog):
+        caplog.set_level(logging.INFO, logger=bounded_runner.__name__)
+        _run("print_then_return", {"text": "hello"}, ComputeBounds(wall_seconds=30.0))
+        records = [r for r in caplog.records if r.name == bounded_runner.__name__]
+        assert len(records) == 1
+        line = records[0].getMessage()
+        assert _entry("print_then_return") in line
+        assert "outcome=completed" in line and "wall=30.0" in line
+        assert "stdout_bytes=6" in line and "hello" not in line
+
+
+_SLEEP_FOREVER = f"time.sleep({OUTLIVES_THE_TEST})\n"
+
+_HOSTILE_REPLIES = {
+    "garbage_bytes": "send(fd, b'this is not a frame at all')\n",
+    "garbage_then_silence": "send(fd, b'this is not a frame')\n" + _SLEEP_FOREVER,
+    "a_third_frame": "send(fd, handshake() + result(value=1) + result(value=2))\n",
+    "a_third_frame_then_silence": (
+        "send(fd, handshake() + result(value=1) + result(value=2))\n" + _SLEEP_FOREVER
+    ),
+    "a_repeated_handshake": "send(fd, handshake() + handshake())\n",
+    "a_result_before_the_handshake": "send(fd, result(value=1) + handshake())\n",
+    "an_ok_result_with_no_handshake": "send(fd, result(value=1))\n",
+    "a_handshake_and_no_result": "send(fd, handshake())\n",
+    "a_nan_token": (
+        'payload = b\'{"frame": "result", "status": "ok", "value": NaN}\'\n'
+        "send(fd, handshake() + b'%08x' % len(payload) + payload)\n"
+    ),
+    "invalid_utf8": (
+        'payload = b\'{"frame": "result", "status": "ok", "value": "\\xff"}\'\n'
+        "send(fd, handshake() + b'%08x' % len(payload) + payload)\n"
+    ),
+    "a_frame_cut_short": "send(fd, handshake() + result(value=1)[:-3])\n",
+    "a_frame_that_is_a_list": "send(fd, handshake() + b'00000002[]')\n",
+    "a_nesting_bomb": (
+        "payload = b'[' * 200000\n"
+        "send(fd, handshake() + b'%08x' % len(payload) + payload)\n"
+    ),
+    "group_leader_false": "send(fd, handshake(group_leader=False) + result(value=1))\n",
+    "group_leader_not_a_bool": "send(fd, handshake(group_leader=1) + result(value=1))\n",
+    "a_wrong_protocol_version": "send(fd, handshake(protocol=2) + result(value=1))\n",
+    "a_protocol_version_that_is_a_bool": (
+        "send(fd, handshake(protocol=True) + result(value=1))\n"
+    ),
+    "another_process_id": "send(fd, handshake(pid=1) + result(value=1))\n",
+    "an_unknown_isolation": "send(fd, handshake(isolation='total') + result(value=1))\n",
+    "an_unknown_status": "send(fd, handshake() + result(status='fine', value=1))\n",
+    "a_status_that_is_not_text": "send(fd, handshake() + result(status=7, value=1))\n",
+    "an_unknown_frame_kind": (
+        "send(fd, handshake() + frame({'frame': 'extra', 'status': 'ok'}))\n"
+    ),
+    "ok_with_no_value": "send(fd, handshake() + result())\n",
+    "raised_that_is_not_an_object": (
+        "send(fd, handshake() + result(status='raised', raised='text'))\n"
+    ),
+    "raised_with_fields_that_are_not_text": (
+        "send(fd, handshake() + result(status='raised', "
+        "raised={'type_name': 1, 'text': None}))\n"
+    ),
+    "ok_from_a_child_that_exits_nonzero": (
+        "send(fd, handshake() + result(value=1))\nos._exit(9)\n"
+    ),
+    "memory_with_no_memory_bound": (
+        "send(fd, handshake() + result(status='memory', text='out'))\nos._exit(68)\n"
+    ),
+    "no_frames_and_an_exit_code": "os._exit(3)\n",
+}
+
+
+@linux_only
+class TestHostileReplies:
+    @pytest.mark.parametrize("case", sorted(_HOSTILE_REPLIES))
+    def test_a_reply_that_breaks_the_protocol_is_a_worker_error(
+        self, case, tmp_path, spawned
+    ):
+        started = time.monotonic()
+        with pytest.raises(SandboxWorkerError):
+            _run_fake(tmp_path, _HOSTILE_REPLIES[case], ComputeBounds())
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
+        assert len(spawned) == 1
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_the_fake_worker_is_a_faithful_stand_in_when_it_behaves(self, tmp_path):
+        result = _run_fake(
+            tmp_path, "send(fd, handshake() + result(value=[1, None]))\n"
+        )
+        assert result.value == [1, None]
+        assert result.isolation is IsolationLevel.BOUNDED
+
+    def test_an_exit_with_no_frames_names_the_code_and_quotes_stderr(self, tmp_path):
+        body = "os.write(2, b'the reason line')\nos._exit(3)\n"
+        with pytest.raises(SandboxWorkerError) as caught:
+            _run_fake(tmp_path, body)
+        assert "code 3" in str(caught.value)
+        assert "the reason line" in str(caught.value)
+
+    def test_child_supplied_text_in_an_error_is_bounded(self, tmp_path):
+        body = "os.write(2, b'e' * 60000)\nos._exit(3)\n"
+        with pytest.raises(SandboxWorkerError) as caught:
+            _run_fake(tmp_path, body)
+        assert len(str(caught.value)) < 2000
+
+    def test_a_status_text_is_rendered_as_plain_bounded_text(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(
+            config_mod.settings.limits.observation, "max_result_chars", 20
+        )
+        body = (
+            "send(fd, handshake() + result(status='internal', text='t' * 5000))\n"
+            "os._exit(70)\n"
+        )
+        with pytest.raises(SandboxWorkerError) as caught:
+            _run_fake(tmp_path, body)
+        assert "t" * 17 + "..." in str(caught.value)
+        assert "t" * 18 not in str(caught.value)
+
+    def test_a_reply_over_the_reply_cap(self, tmp_path, compute, spawned):
+        compute(reply_bytes=2048)
+        body = "send(fd, handshake() + result(value='v' * 100000))\n" + _SLEEP_FOREVER
+        started = time.monotonic()
+        with pytest.raises(SandboxWorkerError, match="reply_bytes"):
+            _run_fake(tmp_path, body, ComputeBounds())
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_a_reply_under_the_reply_cap_is_accepted(self, compute):
+        compute(reply_bytes=1 << 16)
+        assert _run("echo", {"value": "small"}).value == "small"
+
+    def test_a_memory_bound_the_handshake_does_not_attest(self, tmp_path):
+        body = "send(fd, handshake() + result(value=1))\n"
+        bounds = ComputeBounds(memory_bytes=1 << 30, wall_seconds=PATIENCE_SECONDS)
+        with pytest.raises(SandboxWorkerError, match="address"):
+            _run_fake(tmp_path, body, bounds)
+
+    def test_a_child_that_never_reads_its_request_is_the_wall_bound(self, tmp_path):
+        started = time.monotonic()
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run_fake(
+                tmp_path,
+                _SLEEP_FOREVER,
+                ComputeBounds(wall_seconds=1.0),
+                {"value": "x" * (1 << 20)},
+                read_request=False,
+            )
+        assert caught.value.bound is Bound.WALL
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
+
+    def test_a_child_that_closes_its_request_pipe_early_is_judged_by_its_exit(
+        self, tmp_path
+    ):
+        body = "os.close(0)\ntime.sleep(0.5)\nos._exit(5)\n"
+        with pytest.raises(SandboxWorkerError, match="code 5"):
+            _run_fake(
+                tmp_path,
+                body,
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                {"value": "x" * (1 << 20)},
+                read_request=False,
+            )
+
+    def test_ok_said_after_the_wall_killed_the_run_is_ignored(self, tmp_path, compute):
+        compute(kill_grace_seconds=PATIENCE_SECONDS)
+        body = (
+            "def late(number, stack):\n"
+            "    send(fd, handshake() + result(value='too late'))\n"
+            "    os._exit(0)\n"
+            "signal.signal(signal.SIGTERM, late)\n" + _SLEEP_FOREVER
+        )
+        started = time.monotonic()
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run_fake(tmp_path, body, ComputeBounds(wall_seconds=1.0))
+        assert caught.value.bound is Bound.WALL
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
+
+    def test_a_work_directory_the_child_locked_is_still_removed(self, tmp_path):
+        body = (
+            "os.makedirs('locked/inner/deeper')\n"
+            "open('locked/inner/file', 'w').close()\n"
+            "os.chmod('locked/inner/deeper', 0)\n"
+            "os.chmod('locked/inner', 0)\n"
+            "os.chmod('locked', 0)\n"
+            "send(fd, handshake() + result(value=1))\n"
+        )
+        assert _run_fake(tmp_path, body).value == 1
+
+
+def _os_error(number: int) -> OSError:
+    return OSError(number, os.strerror(number))
+
+
+@linux_only
+class TestEveryOsFailureIsTyped:
+    def test_the_result_pipe_cannot_be_made(self, monkeypatch, spawned):
+        def refuse() -> tuple[int, int]:
+            raise _os_error(errno.EMFILE)
+
+        monkeypatch.setattr(os, "pipe", refuse)
+        with pytest.raises(SandboxWorkerError, match="result pipe"):
+            _run("echo", {"value": 1})
+        assert spawned == []
+
+    def test_the_work_directory_cannot_be_made(self, monkeypatch, spawned):
+        def refuse(*args: Any, **kwargs: Any) -> str:
+            raise _os_error(errno.ENOSPC)
+
+        monkeypatch.setattr(tempfile, "mkdtemp", refuse)
+        with pytest.raises(SandboxWorkerError, match="work directory"):
+            _run("echo", {"value": 1})
+        assert spawned == []
+
+    @pytest.mark.parametrize("number", [errno.EAGAIN, errno.ENOMEM, errno.ENOENT])
+    def test_the_child_cannot_be_started(self, monkeypatch, number):
+        def refuse(*args: Any, **kwargs: Any) -> subprocess.Popen:
+            raise _os_error(number)
+
+        monkeypatch.setattr(subprocess, "Popen", refuse)
+        with pytest.raises(SandboxWorkerError, match="could not be started"):
+            _run("echo", {"value": 1})
+
+    def test_the_selector_cannot_be_made(self, monkeypatch, spawned):
+        def refuse() -> selectors.BaseSelector:
+            raise _os_error(errno.EMFILE)
+
+        monkeypatch.setattr(selectors, "DefaultSelector", refuse)
+        with pytest.raises(SandboxWorkerError, match="could not be watched"):
+            _run("sleep", {"seconds": OUTLIVES_THE_TEST})
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_a_read_fails(self, monkeypatch, spawned):
+        real = os.read
+
+        def refuse(fd: int, size: int) -> bytes:
+            # Starting a process reads a pipe of its own; fail only the
+            # reads that come after the child exists.
+            if spawned:
+                raise _os_error(errno.EIO)
+            return real(fd, size)
+
+        monkeypatch.setattr(os, "read", refuse)
+        with pytest.raises(SandboxWorkerError, match="Reading"):
+            _run("print_then_return", {"text": "hello"})
+        monkeypatch.undo()
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_the_request_write_fails(self, monkeypatch, spawned):
+        def refuse(fd: int, data: bytes) -> int:
+            raise _os_error(errno.EIO)
+
+        monkeypatch.setattr(os, "write", refuse)
+        with pytest.raises(SandboxWorkerError, match="Writing the request"):
+            _run("echo", {"value": 1})
+        monkeypatch.undo()
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_the_work_directory_cannot_be_removed(self, monkeypatch, work_root):
+        def refuse(path: str, *args: Any, **kwargs: Any) -> None:
+            raise _os_error(errno.EBUSY)
+
+        work_root.expect_leak = True
+        monkeypatch.setattr(shutil, "rmtree", refuse)
+        with pytest.raises(SandboxWorkerError, match="could not be removed"):
+            _run("echo", {"value": 1})
+        monkeypatch.undo()
+
+    def test_a_cleanup_failure_behind_a_tripped_bound_is_still_logged(
+        self, monkeypatch, work_root, caplog
+    ):
+        def refuse(path: str, *args: Any, **kwargs: Any) -> None:
+            raise _os_error(errno.EBUSY)
+
+        work_root.expect_leak = True
+        caplog.set_level(logging.WARNING, logger=bounded_runner.__name__)
+        monkeypatch.setattr(shutil, "rmtree", refuse)
+        with pytest.raises(ResourceBoundExceededError):
+            _run(
+                "sleep",
+                {"seconds": OUTLIVES_THE_TEST},
+                ComputeBounds(wall_seconds=1.0),
+            )
+        monkeypatch.undo()
+        assert "could not be removed" in caplog.text
+
+    def test_another_part_of_the_process_reaped_the_child(self, monkeypatch):
+        def reaped(*args: Any) -> None:
+            raise ChildProcessError(errno.ECHILD, os.strerror(errno.ECHILD))
+
+        monkeypatch.setattr(os, "waitid", reaped)
+        with pytest.raises(SandboxWorkerError, match="reaped"):
+            _run("echo", {"value": 1})
+
+    def test_the_child_cannot_be_reaped_in_time(self, monkeypatch, spawned):
+        def stuck(self: subprocess.Popen, timeout: Optional[float] = None) -> int:
+            raise subprocess.TimeoutExpired(self.args, 0.0)
+
+        monkeypatch.setattr(_REAL_POPEN, "wait", stuck)
+        with pytest.raises(SandboxWorkerError, match="could not be reaped"):
+            _run("echo", {"value": 1})
+        monkeypatch.undo()
+        assert spawned[0].wait(PATIENCE_SECONDS) == 0
+
+    @pytest.mark.parametrize("error", [ProcessLookupError, PermissionError])
+    def test_a_group_that_is_already_gone_is_not_an_error(self, monkeypatch, error):
+        def gone(pgid: int, number: int) -> None:
+            raise error()
+
+        monkeypatch.setattr(os, "killpg", gone)
+        assert _run("echo", {"value": 1}).value == 1
+
+    def test_with_no_process_descriptor_the_exit_is_polled(self, monkeypatch):
+        def refuse(pid: int, flags: int = 0) -> int:
+            raise _os_error(errno.EMFILE)
+
+        monkeypatch.setattr(os, "pidfd_open", refuse)
+        assert _run("echo", {"value": 1}).value == 1
+        monkeypatch.delattr(os, "pidfd_open")
+        assert _run("echo", {"value": 2}).value == 2
+        with pytest.raises(ResourceBoundExceededError):
+            _run(
+                "sleep",
+                {"seconds": OUTLIVES_THE_TEST},
+                ComputeBounds(wall_seconds=1.0),
+            )
+
+
+_NO_POSIX_SOURCE = """
+import os, signal, sys
+sys.modules["resource"] = None
+for module, name in ((os, "killpg"), (os, "waitid"), (signal, "SIGKILL")):
+    delattr(module, name)
+from fairlib.core.errors import SandboxUnavailableError
+from fairlib.core.sandbox import ComputeBounds, IsolationLevel
+from fairlib.modules.security.bounded_runner import BoundedRunner
+
+runner = BoundedRunner()
+assert runner.available_levels() == frozenset()
+try:
+    runner.run("fairlib.modules.security.sandbox_selftest:echo", {"value": 1}, ComputeBounds())
+except SandboxUnavailableError as exc:
+    assert exc.required is IsolationLevel.BOUNDED and exc.available == frozenset()
+    sys.stdout.write("refused")
+"""
+
+
+class TestAvailability:
+    @linux_only
+    def test_this_platform_reaches_the_bounded_level_only(self):
+        levels = BoundedRunner().available_levels()
+        assert levels == frozenset({IsolationLevel.BOUNDED})
+
+    def test_the_module_imports_and_refuses_where_the_posix_pieces_are_absent(self):
+        done = subprocess.run(
+            [sys.executable, "-c", _NO_POSIX_SOURCE],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=PATIENCE_SECONDS * 2,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout == "refused"
+
+    @linux_only
+    def test_a_platform_off_the_verified_list_refuses_though_the_probe_passes(
+        self, monkeypatch, spawned
+    ):
+        monkeypatch.setattr(bounded_runner, "VERIFIED_PLATFORMS", ("plan9",))
+        runner = BoundedRunner()
+        assert runner.available_levels() == frozenset()
+        with pytest.raises(SandboxUnavailableError) as caught:
+            runner.run(_entry("echo"), {"value": 1}, ComputeBounds())
+        assert caught.value.required is IsolationLevel.BOUNDED
+        assert caught.value.available == frozenset()
+        assert spawned == []
+
+
+class TestTheSourcesStayClean:
+    _EVERYWHERE = ("pickle", "marshal", "preexec_fn", "multiprocessing")
+    # Descriptor numbers pass 1023 only in a long-lived parent, so the call
+    # that cannot take them is kept out of the parent's modules.
+    _IN_THE_PARENT = ("select.select",)
+
+    @pytest.mark.parametrize(
+        "name, parent_side",
+        [
+            ("bounded_runner.py", True),
+            ("bounded_io.py", True),
+            ("sandbox_worker.py", False),
+            ("sandbox_selftest.py", False),
+        ],
+    )
+    def test_no_forbidden_symbol_appears(self, name, parent_side):
+        source = (Path(protocol.__file__).parent / name).read_text(encoding="utf-8")
+        forbidden = self._EVERYWHERE + (self._IN_THE_PARENT if parent_side else ())
+        assert [word for word in forbidden if word in source] == []
