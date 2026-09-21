@@ -483,6 +483,7 @@ class TestBoundedRunEvent:
             "RAISED": "raised",
             "BOUND_TRIPPED": "bound_tripped",
             "REFUSED": "refused",
+            "FAILED": "failed",
         }
         assert [item.name for item in dataclasses.fields(BoundedRunEvent)] == [
             "entry_point",

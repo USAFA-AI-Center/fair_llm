@@ -552,3 +552,82 @@ def test_model_capability_blocks_grading_tool_ainvoke():
         with pytest.raises(ToolInvocationError) as exc_info:
             asyncio.run(tool.acall(payload))
     assert isinstance(exc_info.value.__cause__, CapabilityDeniedError)
+
+
+# A capability-bag clone of a BasicSecurityManager subclass keeps serving
+# bounded runs. The child below goes through the real worker; its group is
+# force-killed when the test ends and its work directory must be gone.
+
+import signal
+import subprocess
+import sys
+import tempfile
+from typing import Any, Iterator
+
+from fairlib.core.sandbox import BoundedResult, IsolationLevel
+
+_bounded_linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="bounded runs are verified on Linux only: they need POSIX rlimits, "
+    "process groups and /proc",
+)
+
+
+@pytest.fixture
+def bounded_work_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Path]:
+    """Put every work directory under the test's directory and demand none is left."""
+    root = tmp_path / "work"
+    root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    yield root
+    assert sorted(item.name for item in root.iterdir()) == []
+
+
+@pytest.fixture
+def bounded_spawned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[list[subprocess.Popen]]:
+    """Record every process started during the test; force-kill each group at the end."""
+    started: list[subprocess.Popen] = []
+    real = subprocess.Popen
+
+    def recording(*args: Any, **kwargs: Any) -> subprocess.Popen:
+        process = real(*args, **kwargs)
+        started.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", recording)
+    try:
+        yield started
+    finally:
+        for process in started:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
+@_bounded_linux_only
+def test_basic_security_manager_subclass_clone_serves_run_bounded(
+    bounded_work_root, bounded_spawned
+):
+    """The clone with_capability_bag returns keeps the subclass and its bounded runs."""
+
+    class Hardened(BasicSecurityManager):
+        def sandbox_code_execution(self, code, language="python"):
+            return "hardened-sandbox"
+
+    parent = Hardened(capability_bag=CapabilityBag.from_grants(tools=["echo"]))
+    derived = parent.with_capability_bag(CapabilityBag.from_grants(tools=[]))
+    assert type(derived) is Hardened
+    assert derived is not parent
+    result = derived.run_bounded(
+        "fairlib.modules.security.sandbox_selftest:echo", {"value": {"k": [1, 2]}}
+    )
+    assert type(result) is BoundedResult
+    assert result.completed
+    assert result.value == {"k": [1, 2]}
+    assert result.isolation is IsolationLevel.BOUNDED
+    assert len(bounded_spawned) == 1

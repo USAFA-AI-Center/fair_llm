@@ -3,11 +3,16 @@
 This module provides a basic implementation of the AbstractSecurityManager.
 """
 
+import asyncio
 import copy
+import os
 import re
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, List, Optional, Pattern, Sequence, Tuple
+from functools import partial
+from typing import Any, List, Mapping, Optional, Pattern, Sequence, Tuple, Union
 
 from fairlib.core.budget import BudgetScope
 from fairlib.core.capability_bag import CapabilityBag
@@ -17,14 +22,61 @@ from fairlib.core.errors import (
     ConfigurationError,
     EgressPolicyDeniedError,
     GrantKind,
+    ResourceBoundExceededError,
+    SandboxUnavailableError,
+    SandboxWorkerError,
 )
-from fairlib.core.events import BudgetExceededEvent
+from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
+from fairlib.core.sandbox import BoundedResult, ComputeBounds, IsolationLevel, JsonValue
+from fairlib.modules.security.bounded_runner import BoundedRunner
 
 logger = get_logger(__name__)
+
+# The one process-wide pool that runs bounded children for arun_bounded.
+# Managers are created freely, one per worker dispatch, so a pool per
+# manager would multiply threads; and bounded calls never share asyncio's
+# default to_thread executor, so they cannot starve its other users.
+_POOL: Optional[ThreadPoolExecutor] = None
+_POOL_THREADS: Optional[int] = None
+_POOL_LOCK = threading.Lock()
+_POOL_THREAD_PREFIX = "fairlib-bounded"
+
+
+def _bounded_pool() -> ThreadPoolExecutor:
+    """The process-wide pool, created on first use; its size follows asyncio's default rule."""
+    global _POOL
+    with _POOL_LOCK:
+        if _POOL is None:
+            if _POOL_THREADS is None:
+                cpus = os.cpu_count()
+                threads = min(32, (1 if cpus is None else cpus) + 4)
+            else:
+                threads = _POOL_THREADS
+            _POOL = ThreadPoolExecutor(
+                max_workers=threads, thread_name_prefix=_POOL_THREAD_PREFIX
+            )
+        return _POOL
+
+
+_BoundedFailure = Union[
+    ResourceBoundExceededError, SandboxUnavailableError, SandboxWorkerError
+]
+
+
+@dataclass(frozen=True)
+class _BoundedReport:
+    """What one bounded run produced and the event that describes it.
+
+    Built on whichever thread ran the child; delivered (the event emitted,
+    the result returned or the error raised) on the caller's thread.
+    """
+
+    outcome: Union[BoundedResult, _BoundedFailure]
+    event: BoundedRunEvent
 
 
 def _normalize_allowed_egress(
@@ -122,6 +174,10 @@ class BasicSecurityManager(AbstractSecurityManager):
         # reset it when a worker agent begins its own arun().
         self._owns_external_run = True
         self._events = events
+        # A runner holds no per-run state, so the shallow copy that
+        # with_capability_bag makes shares it correctly. The manager stores
+        # no bounds: the effective bounds are computed at each call.
+        self._bounded_runner = BoundedRunner()
         logger.info("BasicSecurityManager initialized.")
 
     @classmethod
@@ -371,3 +427,153 @@ class BasicSecurityManager(AbstractSecurityManager):
     async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
         """Async form of sandbox_code_execution; the same warning applies."""
         return self.sandbox_code_execution(code, language)
+
+    def run_bounded(
+        self,
+        entry_point: str,
+        arguments: Mapping[str, JsonValue],
+        *,
+        bounds: Optional[ComputeBounds] = None,
+        required: IsolationLevel = IsolationLevel.BOUNDED,
+    ) -> BoundedResult:
+        """Run a registered entry point in a bounded child and wait for it.
+
+        The effective bounds are the per-call value clamped to limits.compute
+        at call time. One BoundedRunEvent is emitted on this thread for
+        every run whose effective bounds could be computed, whatever its
+        outcome. The error texts are the runner's; the manager adds none.
+        """
+        # The effective bounds come first, and a ConfigurationError from
+        # them propagates with no event: the event carries the effective
+        # bounds, so a run whose bounds cannot be computed never exists.
+        effective = ComputeBounds.effective(bounds)
+        report = self._bounded_report(entry_point, arguments, effective, required, None)
+        return self._deliver_bounded(report)
+
+    async def arun_bounded(
+        self,
+        entry_point: str,
+        arguments: Mapping[str, JsonValue],
+        *,
+        bounds: Optional[ComputeBounds] = None,
+        required: IsolationLevel = IsolationLevel.BOUNDED,
+    ) -> BoundedResult:
+        """Run a registered entry point in a bounded child off the event loop.
+
+        The synchronous core runs on one process-wide thread pool of its
+        own, so bounded calls never share asyncio's default to_thread
+        executor. The wall clock starts when the child is spawned, so time
+        spent queued for a pool thread is outside the bound. A child running
+        with wall 0 keeps its thread until it ends and blocks interpreter
+        exit, as any unbounded thread does.
+
+        A cancelled await stops the child: the runner's cancel event is set
+        and the runner kills the whole process group inside its own finally,
+        so the pool thread ends on its own. A cancel that arrives while the
+        call is still queued cancels it before it starts, and nothing is
+        spawned. A cancelled await emits no event, because the caller that
+        would have received it is gone. Otherwise the event is emitted on the
+        loop thread after the await, and the result or error is delivered
+        exactly as by run_bounded.
+        """
+        effective = ComputeBounds.effective(bounds)
+        cancel = threading.Event()
+        loop = asyncio.get_running_loop()
+        future = loop.run_in_executor(
+            _bounded_pool(),
+            partial(
+                self._bounded_report,
+                entry_point,
+                arguments,
+                effective,
+                required,
+                cancel,
+            ),
+        )
+        try:
+            report = await future
+        except asyncio.CancelledError:
+            cancel.set()
+            raise
+        return self._deliver_bounded(report)
+
+    def _bounded_report(
+        self,
+        entry_point: str,
+        arguments: Mapping[str, JsonValue],
+        effective: ComputeBounds,
+        required: IsolationLevel,
+        cancel: Optional[threading.Event],
+    ) -> _BoundedReport:
+        """Run the child and describe what happened, without emitting anything.
+
+        Shared by the sync and async forms: the event is built here, on the
+        thread that ran the child, and emitted by the caller on its own.
+        """
+        # For the three error outcomes the event's isolation is the level
+        # the caller required: every level the child could have run at
+        # satisfies it. The measured duration includes the pre-spawn lookup;
+        # the runner's own measure is on the result only.
+        started = time.monotonic()
+        try:
+            result = self._bounded_runner.run(
+                entry_point, arguments, effective, required=required, cancel=cancel
+            )
+        except ResourceBoundExceededError as exc:
+            return _BoundedReport(
+                exc,
+                BoundedRunEvent(
+                    entry_point=entry_point,
+                    isolation=required,
+                    bounds=effective,
+                    outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED,
+                    duration_seconds=time.monotonic() - started,
+                    bound=exc.bound,
+                ),
+            )
+        except SandboxUnavailableError as exc:
+            # Nothing was spawned, so the run took no time.
+            return _BoundedReport(
+                exc,
+                BoundedRunEvent(
+                    entry_point=entry_point,
+                    isolation=required,
+                    bounds=effective,
+                    outcome=BoundedRunEvent.Outcome.REFUSED,
+                    duration_seconds=0.0,
+                ),
+            )
+        except SandboxWorkerError as exc:
+            return _BoundedReport(
+                exc,
+                BoundedRunEvent(
+                    entry_point=entry_point,
+                    isolation=required,
+                    bounds=effective,
+                    outcome=BoundedRunEvent.Outcome.FAILED,
+                    duration_seconds=time.monotonic() - started,
+                ),
+            )
+        if result.completed:
+            outcome = BoundedRunEvent.Outcome.COMPLETED
+        else:
+            outcome = BoundedRunEvent.Outcome.RAISED
+        return _BoundedReport(
+            result,
+            BoundedRunEvent(
+                entry_point=entry_point,
+                isolation=result.isolation,
+                bounds=effective,
+                outcome=outcome,
+                duration_seconds=result.duration_seconds,
+            ),
+        )
+
+    def _deliver_bounded(self, report: _BoundedReport) -> BoundedResult:
+        """Emit the report's event on this thread, then return its result or raise its error."""
+        if self._events is not None:
+            self._events.emit(report.event)
+        outcome = report.outcome
+        if isinstance(outcome, BoundedResult):
+            return outcome
+        raise outcome

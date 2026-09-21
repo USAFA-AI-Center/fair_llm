@@ -573,7 +573,7 @@ class BudgetExceededEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class BoundedRunEvent(FairlibEvent):
-    """One bounded run ended: it completed, raised, tripped a bound, or was refused.
+    """One bounded run ended: it completed, raised, tripped a bound, was refused, or failed.
 
     A security manager emits exactly one of these per bounded run, on the
     caller's side of the process boundary, whatever asked for the run. The
@@ -598,13 +598,16 @@ class BoundedRunEvent(FairlibEvent):
         COMPLETED: the entry point returned. RAISED: the entry point
         raised inside the child. BOUND_TRIPPED: a resource bound stopped
         the run. REFUSED: the run was refused before its entry point was
-        called.
+        called. FAILED: the child failed for a reason that is neither a
+        bound nor a refusal; it could not be spawned, it died, or its reply
+        was missing, malformed or over its cap (a SandboxWorkerError).
         """
 
         COMPLETED = "completed"
         RAISED = "raised"
         BOUND_TRIPPED = "bound_tripped"
         REFUSED = "refused"
+        FAILED = "failed"
 
     entry_point: str
     isolation: IsolationLevel

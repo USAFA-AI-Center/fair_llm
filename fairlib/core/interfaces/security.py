@@ -5,7 +5,10 @@ an agent.
 """
 
 import abc
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional
+
+from fairlib.core.errors import SandboxUnavailableError
+from fairlib.core.sandbox import BoundedResult, ComputeBounds, IsolationLevel, JsonValue
 
 if TYPE_CHECKING:
     from fairlib.core.capability_bag import CapabilityBag
@@ -15,10 +18,20 @@ class AbstractSecurityManager(abc.ABC):
     """
     An abstract interface for a class that handles security-sensitive operations.
 
-    A concrete implementation has two duties: sandboxing, an isolated
-    environment for running model-generated code that cannot reach or harm
-    the host; and input validation, inspecting data from external sources
-    (users, tools) so it is safe and conforms to the expected format.
+    A manager gives two guarantees. The first is bounded compute for
+    fairlib's own code: run_bounded and arun_bounded run a registered entry
+    point in a child process under a ComputeBounds. That is a resource
+    bound, not isolation. A BOUNDED child runs as the same user with no
+    isolation; it can read the user's files, SSH keys and .env; read the
+    parent's environment through /proc/<ppid>/environ; open any socket,
+    including a reachable docker.sock; signal or kill the agent; and escape
+    the group kill with setsid(). RLIMIT_CPU is per process, not per tree;
+    disk is not bounded. BOUNDED is for fairlib's own compute, never for
+    model-written code. The second is sandboxed execution of model-written
+    code through sandbox_code_execution, an isolated environment that cannot
+    reach or harm the host. Alongside both, input validation inspects data
+    from external sources (users, tools) so it is safe and conforms to the
+    expected format.
     """
 
     def check_external_tool_budget(self, *, tool_name: str = "") -> None:
@@ -101,6 +114,81 @@ class AbstractSecurityManager(abc.ABC):
     def requires_declared_egress(self) -> bool:
         """True when EXTERNAL tools must declare network_egress before dispatch."""
         return False
+
+    def run_bounded(
+        self,
+        entry_point: str,
+        arguments: Mapping[str, JsonValue],
+        *,
+        bounds: Optional[ComputeBounds] = None,
+        required: IsolationLevel = IsolationLevel.BOUNDED,
+    ) -> BoundedResult:
+        """Run a registered entry point in a child process under resource bounds.
+
+        The call blocks until the child has ended and returns what its
+        entry point produced: a BoundedResult carrying the returned JSON
+        value, or the exception the entry point raised inside the child. A
+        refusal and a tripped bound raise instead of returning.
+
+        Args:
+            entry_point: A caller constant of the form package.module:function
+                naming a function registered with bounded_entry_point in an
+                installed package. It is never derived from model or tool
+                input.
+            arguments: The keyword arguments the entry point receives, as
+                plain JSON data.
+            bounds: A per-call opinion on the bounds, which the manager
+                clamps to limits.compute; a per-call value tightens and never
+                widens, the all-zero value included. None means the settings
+                apply as they stand.
+            required: The isolation level the run must reach; the manager
+                refuses rather than run at a weaker one.
+
+        No tool name is a parameter here: the dispatch boundary relabels an
+        error with the dispatching tool's name, as validate_network_egress
+        already says.
+
+        Raises:
+            SandboxUnavailableError: This manager does not implement bounded
+                runs, this platform cannot enforce them, or required is a
+                level the manager does not reach. The default implementation
+                always raises it; it never degrades to an in-process call.
+            ResourceBoundExceededError: A bound stopped the run.
+            SandboxWorkerError: The child could not be spawned, died, or
+                replied with something missing, malformed or over its cap.
+            ConfigurationError: The bounds cannot be enforced as written.
+        """
+        raise SandboxUnavailableError(
+            f"{type(self).__name__} does not implement run_bounded; use a "
+            "security manager that implements bounded runs, such as "
+            "BasicSecurityManager.",
+            required=required,
+            available=(),
+        )
+
+    async def arun_bounded(
+        self,
+        entry_point: str,
+        arguments: Mapping[str, JsonValue],
+        *,
+        bounds: Optional[ComputeBounds] = None,
+        required: IsolationLevel = IsolationLevel.BOUNDED,
+    ) -> BoundedResult:
+        """Run a registered entry point in a child process without blocking the loop.
+
+        The asynchronous form of run_bounded, with the same parameters,
+        return value and errors. The synchronous core runs on a worker
+        thread, and a cancelled await stops the child. The default
+        implementation always raises SandboxUnavailableError; it never
+        degrades to an in-process call.
+        """
+        raise SandboxUnavailableError(
+            f"{type(self).__name__} does not implement arun_bounded; use a "
+            "security manager that implements bounded runs, such as "
+            "BasicSecurityManager.",
+            required=required,
+            available=(),
+        )
 
     def get_capability_bag(self) -> Optional["CapabilityBag"]:
         """Return the attached capability bag, or None when grants are not enforced."""

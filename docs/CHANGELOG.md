@@ -73,8 +73,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every other failure of a bounded child, and `SandboxUnavailableError` (a
   `ConfigurationError`) carries the `required` level and the `available` set.
   `BoundedRunEvent` (entry point, isolation level, effective bounds, outcome
-  `COMPLETED` / `RAISED` / `BOUND_TRIPPED` / `REFUSED`, the tripped bound,
-  duration) is a bus event the trace recorder records.
+  `COMPLETED` / `RAISED` / `BOUND_TRIPPED` / `REFUSED` / `FAILED`, the
+  tripped bound, duration) is a bus event the trace recorder records.
+  `AbstractSecurityManager.run_bounded` / `arun_bounded` run a registered
+  entry point (`@bounded_entry_point`, named `package.module:function`, in an
+  installed package) with JSON arguments in a child process under
+  `ComputeBounds` and return a `BoundedResult`; `BasicSecurityManager`
+  implements both and computes the effective bounds from `limits.compute` at
+  call time. The child starts in its own session with a scratch environment
+  and no inherited descriptors, and ends itself when its parent goes away. A
+  tripped bound kills the whole process group (SIGTERM, the configured grace,
+  then SIGKILL) and raises `ResourceBoundExceededError`. Each run emits one
+  `BoundedRunEvent` on the caller's side (outcome `COMPLETED`, `RAISED`,
+  `BOUND_TRIPPED`, `REFUSED` or `FAILED`). The guarantee is a resource bound,
+  not isolation: a bounded child runs as the same user and can read that
+  user's files, open sockets and signal other processes, so it is for
+  fairlib's own compute, not model-written code;
+  `required=IsolationLevel.ISOLATED` raises `SandboxUnavailableError`, as does
+  a manager that does not implement the method and a platform with no
+  `resource` module. `arun_bounded` runs the child on one process-wide thread
+  pool of its own, so bounded calls never starve `asyncio.to_thread` users.
 
 ### Changed
 

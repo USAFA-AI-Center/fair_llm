@@ -122,3 +122,555 @@ def test_sandbox_code_execution_renders_a_hostile_exception():
     )
     out = mgr.sandbox_code_execution(code, language="python")
     assert out == "Error during execution: <unrenderable Boom>"
+
+
+# Bounded runs through the manager. Every case below that spawns a child goes
+# through the real worker and the shipped diagnostic entry points; every
+# process a test starts leads its own group and is force-killed when the test
+# ends. Nothing here limits, signals or confines the pytest process.
+
+import asyncio
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Iterator, Optional
+
+import fairlib.core.config as config_mod
+import fairlib.modules.security.basic_security_manager as manager_mod
+from fairlib.core.errors import (
+    ConfigurationError,
+    ResourceBoundExceededError,
+    SandboxUnavailableError,
+    SandboxWorkerError,
+)
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import BoundedRunEvent
+from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.sandbox import (
+    Bound,
+    BoundedResult,
+    ComputeBounds,
+    IsolationLevel,
+)
+
+SELFTEST = "fairlib.modules.security.sandbox_selftest"
+
+# Generous on purpose: a loaded machine must not fail a test that is about
+# what happened, not how fast.
+PATIENCE_SECONDS = 60.0
+
+# Longer than any test waits, so a process that is still there was not ended
+# by its own timer.
+OUTLIVES_THE_TEST = PATIENCE_SECONDS * 4
+
+Outcome = BoundedRunEvent.Outcome
+
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="bounded runs are verified on Linux only: they need POSIX rlimits, "
+    "process groups and /proc",
+)
+
+
+def _entry(name: str) -> str:
+    return f"{SELFTEST}:{name}"
+
+
+def _stat_fields(pid: int) -> Optional[list[str]]:
+    """The fields of /proc/pid/stat after the command name: state, ppid, pgrp, ..."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    return text.rsplit(")", 1)[1].split()
+
+
+def _pid_alive(pid: int) -> bool:
+    fields = _stat_fields(pid)
+    return fields is not None and fields[0] != "Z"
+
+
+def _group_members(pgid: int) -> list[int]:
+    """Every live process whose process group is pgid."""
+    members = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        fields = _stat_fields(int(name))
+        if fields is not None and fields[0] != "Z" and int(fields[2]) == pgid:
+            members.append(int(name))
+    return members
+
+
+def _wait_group_gone(pgid: int, timeout: float = PATIENCE_SECONDS) -> list[int]:
+    deadline = time.monotonic() + timeout
+    members = _group_members(pgid)
+    while members and time.monotonic() < deadline:
+        time.sleep(0.05)
+        members = _group_members(pgid)
+    return members
+
+
+@pytest.fixture(autouse=True)
+def work_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """Put every work directory under the test's directory and demand none is left."""
+    root = tmp_path / "work"
+    root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    yield root
+    assert sorted(item.name for item in root.iterdir()) == []
+
+
+@pytest.fixture
+def spawned(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[subprocess.Popen]]:
+    """Record every process started during the test; force-kill each group at the end."""
+    started: list[subprocess.Popen] = []
+    real = subprocess.Popen
+
+    def recording(*args: Any, **kwargs: Any) -> subprocess.Popen:
+        process = real(*args, **kwargs)
+        started.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", recording)
+    try:
+        yield started
+    finally:
+        for process in started:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
+@pytest.fixture
+def compute(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Set fields of limits.compute for one test."""
+
+    def configure(**fields: Any) -> None:
+        for name, value in fields.items():
+            monkeypatch.setattr(config_mod.settings.limits.compute, name, value)
+
+    return configure
+
+
+@pytest.fixture
+def bounded_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[int], None]]:
+    """Give one test a fresh process-wide pool of a chosen size; shut it down after.
+
+    The pool is created lazily on the first async call after this fixture
+    sets its size, and it is shut down waiting for its threads, so a test
+    that leaves a thread busy fails to finish rather than leaking it.
+    """
+
+    def configure(threads: int) -> None:
+        monkeypatch.setattr(manager_mod, "_POOL_THREADS", threads)
+        monkeypatch.setattr(manager_mod, "_POOL", None)
+
+    configure(4)
+    yield configure
+    pool = manager_mod._POOL
+    if pool is not None:
+        pool.shutdown(wait=True)
+
+
+def _bus() -> tuple[AgentEventBus, list[BoundedRunEvent]]:
+    events: list[BoundedRunEvent] = []
+    bus = AgentEventBus()
+    bus.subscribe(BoundedRunEvent, events.append)
+    return bus, events
+
+
+async def _wait_for_spawn(spawned: list[subprocess.Popen], count: int) -> None:
+    deadline = time.monotonic() + PATIENCE_SECONDS
+    while len(spawned) < count and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)
+    assert len(spawned) >= count
+
+
+class _MinimalManager(AbstractSecurityManager):
+    """A double that implements only the abstract methods."""
+
+    def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
+        return None
+
+    async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
+        return None
+
+    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
+        return True
+
+
+class TestAbstractDefault:
+    def test_a_minimal_double_still_constructs(self):
+        assert isinstance(_MinimalManager(), AbstractSecurityManager)
+
+    def test_run_bounded_refuses_with_the_required_level(self):
+        with pytest.raises(SandboxUnavailableError) as info:
+            _MinimalManager().run_bounded("x:y", {})
+        assert info.value.required is IsolationLevel.BOUNDED
+        assert info.value.available == frozenset()
+        assert "_MinimalManager" in str(info.value)
+        assert "run_bounded" in str(info.value)
+        assert "BasicSecurityManager" in str(info.value)
+
+    def test_run_bounded_echoes_an_isolated_requirement(self):
+        with pytest.raises(SandboxUnavailableError) as info:
+            _MinimalManager().run_bounded("x:y", {}, required=IsolationLevel.ISOLATED)
+        assert info.value.required is IsolationLevel.ISOLATED
+        assert info.value.available == frozenset()
+
+    def test_arun_bounded_refuses_the_same_way(self):
+        with pytest.raises(SandboxUnavailableError) as info:
+            asyncio.run(_MinimalManager().arun_bounded("x:y", {}))
+        assert info.value.required is IsolationLevel.BOUNDED
+        assert info.value.available == frozenset()
+        assert "_MinimalManager" in str(info.value)
+        assert "arun_bounded" in str(info.value)
+        with pytest.raises(SandboxUnavailableError) as isolated:
+            asyncio.run(
+                _MinimalManager().arun_bounded(
+                    "x:y", {}, required=IsolationLevel.ISOLATED
+                )
+            )
+        assert isolated.value.required is IsolationLevel.ISOLATED
+
+
+@linux_only
+class TestRunBounded:
+    def test_echo_returns_a_completed_result(self, spawned):
+        result = BasicSecurityManager().run_bounded(
+            _entry("echo"), {"value": {"a": [1, 2, "three", None]}}
+        )
+        assert type(result) is BoundedResult
+        assert result.completed
+        assert result.value == {"a": [1, 2, "three", None]}
+        assert result.isolation is IsolationLevel.BOUNDED
+        assert len(spawned) == 1
+
+    def test_no_bounds_means_the_settings_apply(self, spawned, compute):
+        compute(wall_seconds=1.0)
+        started = time.monotonic()
+        with pytest.raises(ResourceBoundExceededError) as info:
+            BasicSecurityManager().run_bounded(_entry("sleep"), {"seconds": 30.0})
+        assert time.monotonic() - started < 11.0
+        assert info.value.bound is Bound.WALL
+        assert info.value.limit == 1.0
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_a_per_call_value_is_clamped_to_the_settings(self, spawned, compute):
+        compute(wall_seconds=1.0)
+        bus, events = _bus()
+        started = time.monotonic()
+        with pytest.raises(ResourceBoundExceededError) as info:
+            BasicSecurityManager(events=bus).run_bounded(
+                _entry("sleep"),
+                {"seconds": 30.0},
+                bounds=ComputeBounds(wall_seconds=100.0),
+            )
+        assert time.monotonic() - started < 11.0
+        assert info.value.bound is Bound.WALL
+        assert info.value.limit == 1.0
+        assert len(events) == 1
+        assert events[0].bounds.wall_seconds == 1.0
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_bounds_that_cannot_be_enforced_never_start_a_run(self, spawned):
+        bus, events = _bus()
+        with pytest.raises(ConfigurationError, match="wall clock"):
+            BasicSecurityManager(events=bus).run_bounded(
+                _entry("echo"), {"value": 1}, bounds=ComputeBounds(memory_bytes=1)
+            )
+        assert spawned == []
+        assert events == []
+
+    def test_an_isolated_requirement_is_refused_before_any_spawn(self, spawned):
+        bus, events = _bus()
+        with pytest.raises(SandboxUnavailableError) as info:
+            BasicSecurityManager(events=bus).run_bounded(
+                _entry("echo"), {"value": 1}, required=IsolationLevel.ISOLATED
+            )
+        assert info.value.required is IsolationLevel.ISOLATED
+        assert info.value.available == frozenset({IsolationLevel.BOUNDED})
+        assert spawned == []
+        assert len(events) == 1
+        event = events[0]
+        assert event.outcome is Outcome.REFUSED
+        assert event.isolation is IsolationLevel.ISOLATED
+        assert event.duration_seconds == 0.0
+        assert event.bound is None
+
+
+def _check_event(event: BoundedRunEvent, name: str, passed: Optional[ComputeBounds]):
+    assert event.entry_point == _entry(name)
+    assert event.bounds == ComputeBounds.effective(passed)
+    assert type(event.outcome) is Outcome
+
+
+@linux_only
+class TestOneEventPerRun:
+    def test_completed(self, spawned):
+        bus, events = _bus()
+        result = BasicSecurityManager(events=bus).run_bounded(
+            _entry("echo"), {"value": "hi"}
+        )
+        assert result.value == "hi"
+        assert len(events) == 1
+        _check_event(events[0], "echo", None)
+        assert events[0].outcome is Outcome.COMPLETED
+        assert events[0].isolation is IsolationLevel.BOUNDED
+        assert events[0].duration_seconds == result.duration_seconds
+        assert events[0].bound is None
+
+    def test_raised(self, spawned):
+        bus, events = _bus()
+        result = BasicSecurityManager(events=bus).run_bounded(
+            _entry("raise_error"), {"message": "from the child"}
+        )
+        assert not result.completed
+        assert result.raised is not None
+        assert result.raised.type_name == "ConfigurationError"
+        assert len(events) == 1
+        _check_event(events[0], "raise_error", None)
+        assert events[0].outcome is Outcome.RAISED
+        assert events[0].bound is None
+
+    def test_bound_tripped(self, spawned):
+        bus, events = _bus()
+        bounds = ComputeBounds(wall_seconds=1.0)
+        with pytest.raises(ResourceBoundExceededError):
+            BasicSecurityManager(events=bus).run_bounded(
+                _entry("sleep"), {"seconds": OUTLIVES_THE_TEST}, bounds=bounds
+            )
+        assert len(events) == 1
+        _check_event(events[0], "sleep", bounds)
+        assert events[0].outcome is Outcome.BOUND_TRIPPED
+        assert events[0].bound is Bound.WALL
+        assert events[0].isolation is IsolationLevel.BOUNDED
+        assert events[0].duration_seconds > 0.0
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_refused(self, spawned):
+        bus, events = _bus()
+        with pytest.raises(SandboxUnavailableError):
+            BasicSecurityManager(events=bus).run_bounded(
+                _entry("echo"), {"value": 1}, required=IsolationLevel.ISOLATED
+            )
+        assert len(events) == 1
+        _check_event(events[0], "echo", None)
+        assert events[0].outcome is Outcome.REFUSED
+
+    def test_failed(self, spawned, tmp_path):
+        bus, events = _bus()
+        marker = tmp_path / "called"
+        with pytest.raises(SandboxWorkerError, match="not_registered"):
+            BasicSecurityManager(events=bus).run_bounded(
+                _entry("unregistered_function"), {"marker_path": str(marker)}
+            )
+        assert not marker.exists()
+        assert len(events) == 1
+        _check_event(events[0], "unregistered_function", None)
+        assert events[0].outcome is Outcome.FAILED
+        assert events[0].bound is None
+        assert events[0].isolation is IsolationLevel.BOUNDED
+        assert events[0].duration_seconds > 0.0
+
+
+@linux_only
+class TestWithoutABus:
+    def test_every_path_returns_or_raises_the_same(self, spawned, tmp_path):
+        manager = BasicSecurityManager()
+        assert manager.run_bounded(_entry("echo"), {"value": 7}).value == 7
+        raised = manager.run_bounded(_entry("raise_error"), {"message": "m"})
+        assert raised.raised is not None
+        assert raised.raised.type_name == "ConfigurationError"
+        with pytest.raises(ResourceBoundExceededError) as tripped:
+            manager.run_bounded(
+                _entry("sleep"),
+                {"seconds": OUTLIVES_THE_TEST},
+                bounds=ComputeBounds(wall_seconds=1.0),
+            )
+        assert tripped.value.bound is Bound.WALL
+        with pytest.raises(SandboxUnavailableError) as refused:
+            manager.run_bounded(
+                _entry("echo"), {"value": 1}, required=IsolationLevel.ISOLATED
+            )
+        assert refused.value.available == frozenset({IsolationLevel.BOUNDED})
+        marker = tmp_path / "called"
+        with pytest.raises(SandboxWorkerError, match="not_registered"):
+            manager.run_bounded(
+                _entry("unregistered_function"), {"marker_path": str(marker)}
+            )
+        assert not marker.exists()
+        for process in spawned:
+            assert _wait_group_gone(process.pid) == []
+
+
+@linux_only
+class TestEventThread:
+    def test_the_sync_event_fires_on_the_callers_thread(self, spawned):
+        idents: list[int] = []
+        bus = AgentEventBus()
+        bus.subscribe(
+            BoundedRunEvent, lambda event: idents.append(threading.get_ident())
+        )
+        BasicSecurityManager(events=bus).run_bounded(_entry("echo"), {"value": 1})
+        assert idents == [threading.get_ident()]
+
+    def test_the_async_event_fires_on_the_loop_thread(self, spawned, bounded_pool):
+        idents: list[int] = []
+        bus = AgentEventBus()
+        bus.subscribe(
+            BoundedRunEvent, lambda event: idents.append(threading.get_ident())
+        )
+
+        async def scenario() -> int:
+            await BasicSecurityManager(events=bus).arun_bounded(
+                _entry("echo"), {"value": 1}
+            )
+            return threading.get_ident()
+
+        loop_ident = asyncio.run(scenario())
+        assert idents == [loop_ident]
+
+
+@linux_only
+class TestArunBounded:
+    def test_echo_returns_the_same_result_shape(self, spawned, bounded_pool):
+        bus, events = _bus()
+        result = asyncio.run(
+            BasicSecurityManager(events=bus).arun_bounded(
+                _entry("echo"), {"value": [1, {"b": None}]}
+            )
+        )
+        assert type(result) is BoundedResult
+        assert result.completed
+        assert result.value == [1, {"b": None}]
+        assert result.isolation is IsolationLevel.BOUNDED
+        assert len(events) == 1
+        assert events[0].outcome is Outcome.COMPLETED
+
+    def test_a_tripped_bound_raises_after_the_await(self, spawned, bounded_pool):
+        bus, events = _bus()
+        bounds = ComputeBounds(wall_seconds=1.0)
+        started = time.monotonic()
+        with pytest.raises(ResourceBoundExceededError) as info:
+            asyncio.run(
+                BasicSecurityManager(events=bus).arun_bounded(
+                    _entry("sleep"), {"seconds": OUTLIVES_THE_TEST}, bounds=bounds
+                )
+            )
+        assert time.monotonic() - started < 11.0
+        assert info.value.bound is Bound.WALL
+        assert len(events) == 1
+        _check_event(events[0], "sleep", bounds)
+        assert events[0].outcome is Outcome.BOUND_TRIPPED
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_a_refusal_and_a_worker_failure_raise_after_the_await(
+        self, spawned, bounded_pool, tmp_path
+    ):
+        bus, events = _bus()
+        manager = BasicSecurityManager(events=bus)
+        with pytest.raises(SandboxUnavailableError):
+            asyncio.run(
+                manager.arun_bounded(
+                    _entry("echo"), {"value": 1}, required=IsolationLevel.ISOLATED
+                )
+            )
+        marker = tmp_path / "called"
+        with pytest.raises(SandboxWorkerError, match="not_registered"):
+            asyncio.run(
+                manager.arun_bounded(
+                    _entry("unregistered_function"), {"marker_path": str(marker)}
+                )
+            )
+        assert [event.outcome for event in events] == [Outcome.REFUSED, Outcome.FAILED]
+
+    def test_more_calls_than_pool_threads_all_complete(
+        self, spawned, bounded_pool, compute
+    ):
+        bounded_pool(2)
+        compute(wall_seconds=3.0)
+        manager = BasicSecurityManager()
+
+        async def scenario() -> tuple[list[BoundedResult], list[str]]:
+            results = await asyncio.gather(
+                *(
+                    manager.arun_bounded(_entry("sleep"), {"seconds": 0.8})
+                    for _ in range(5)
+                )
+            )
+            names = [thread.name for thread in threading.enumerate()]
+            return list(results), names
+
+        started = time.monotonic()
+        results, names = asyncio.run(scenario())
+        elapsed = time.monotonic() - started
+        # Two threads serve five children of 0.8 s: three rounds, so the
+        # serial time exceeds a wall of 3.0 s that had started at queue time.
+        assert elapsed >= 2.0
+        assert elapsed < 3.0 * 11
+        assert len(results) == 5
+        assert all(result.completed for result in results)
+        assert all(0.8 <= result.value < 3.0 for result in results)
+        assert len(spawned) == 5
+        pool_threads = [name for name in names if name.startswith("fairlib-bounded")]
+        assert len(pool_threads) == 2
+
+    def test_a_cancel_while_queued_spawns_nothing(self, spawned, bounded_pool):
+        bounded_pool(1)
+        manager = BasicSecurityManager()
+
+        async def scenario() -> BoundedResult:
+            first = asyncio.ensure_future(
+                manager.arun_bounded(_entry("sleep"), {"seconds": 2.0})
+            )
+            await _wait_for_spawn(spawned, 1)
+            second = asyncio.ensure_future(
+                manager.arun_bounded(_entry("sleep"), {"seconds": 2.0})
+            )
+            await asyncio.sleep(0.1)
+            second.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await second
+            return await first
+
+        result = asyncio.run(scenario())
+        assert result.completed
+        assert len(spawned) == 1
+
+    def test_a_cancel_after_the_start_kills_the_group(
+        self, spawned, bounded_pool, compute
+    ):
+        compute(kill_grace_seconds=0)
+        manager = BasicSecurityManager()
+
+        async def scenario() -> None:
+            task = asyncio.ensure_future(
+                manager.arun_bounded(_entry("sleep"), {"seconds": OUTLIVES_THE_TEST})
+            )
+            await _wait_for_spawn(spawned, 1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        asyncio.run(scenario())
+        assert len(spawned) == 1
+        assert _wait_group_gone(spawned[0].pid) == []
+
+
+@linux_only
+class TestBindEventBus:
+    def test_a_bus_bound_after_construction_receives_the_event(self, spawned):
+        manager = BasicSecurityManager()
+        bus, events = _bus()
+        manager.bind_event_bus(bus)
+        manager.run_bounded(_entry("echo"), {"value": 1})
+        assert len(events) == 1
+        assert events[0].outcome is Outcome.COMPLETED
