@@ -151,9 +151,13 @@ class AbstractLanguageModel(abc.ABC):
         ...
 
     @abc.abstractmethod
-    async def astream(self, prompt: str, **kwargs: Any) -> AsyncGenerator[str, None]:
+    def astream(self, prompt: str, **kwargs: Any) -> AsyncGenerator[str, None]:
         """
         Creates an asynchronous generator that streams chunks of the model's response.
+
+        Declared as a plain method returning the generator; an implementation
+        written as an async generator (async def with yield) conforms, and
+        callers iterate the result with async for rather than awaiting it.
         """
         ...
 
@@ -244,11 +248,15 @@ class AbstractChatModel(abc.ABC):
         ...
 
     @abc.abstractmethod
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
+    def astream(self, messages: List[Message], **kwargs: Any) -> AsyncIterator[Message]:
         """
         Creates an asynchronous iterator that streams chunks of the model's response.
+
+        Declared as a plain method returning the iterator; an implementation
+        written as an async generator (async def with yield) conforms, and
+        callers iterate the result with async for rather than awaiting it.
+        An async generator raises its failures at the first __anext__, not at
+        the call.
 
         Args:
             messages: A list of Message objects representing the conversation.

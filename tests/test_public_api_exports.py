@@ -93,6 +93,26 @@ def test_lazy_map_keys_have_type_checking_imports() -> None:
     assert not missing, f"Missing TYPE_CHECKING imports: {missing}"
 
 
+def test_all_is_the_lazy_map_plus_the_eager_imports() -> None:
+    import fairlib
+
+    init_path = Path(fairlib.__file__).with_name("__init__.py")
+    tree = ast.parse(init_path.read_text(encoding="utf-8"))
+    eager: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
+            "fairlib"
+        ):
+            eager.update(alias.asname or alias.name for alias in node.names)
+    lazy = set(fairlib._LAZY_LOAD_MAP)
+    assert not lazy & eager, f"Names both lazy and eager: {sorted(lazy & eager)}"
+    exported = set(fairlib.__all__)
+    assert exported == lazy | eager, (
+        f"Listed but never bound: {sorted(exported - (lazy | eager))}; "
+        f"bound but not listed: {sorted((lazy | eager) - exported)}"
+    )
+
+
 def test_conformance_suite_importable_from_fairlib() -> None:
     from fairlib import (
         CHAT_MODEL_CHECKS,

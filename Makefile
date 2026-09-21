@@ -19,7 +19,7 @@ BASE_SHA ?= $(shell git merge-base HEAD origin/main 2>/dev/null)
 # Local/qa-deep: 1. CI Dependabot PRs: 0 (lock updates without requirements.txt).
 CHECK_REQUIREMENTS_DRIFT ?= 1
 
-.PHONY: qa-fast qa qa-security qa-deep qa-integrity package-smoke requirements \
+.PHONY: qa-fast qa qa-types qa-security qa-deep qa-integrity package-smoke requirements \
 	qa-gitleaks qa-actionlint qa-semgrep install-security-cli
 
 qa-fast:
@@ -27,7 +27,12 @@ qa-fast:
 	$(RUFF) check fairlib/ tests/ demos/ scripts/
 	$(RUFF) format --check fairlib/ tests/ demos/ scripts/
 
-qa: qa-fast
+# pyright (standard mode) on fairlib/ against scripts/pyright-baseline.txt.
+# Needs the [all,test] install: missing optional packages change inferred types.
+qa-types:
+	$(PYTHON) scripts/pyright_baseline.py
+
+qa: qa-fast qa-types
 	$(PYTHON) -m pip check
 	$(PYTEST) tests/ -q \
 		--cov=fairlib \
@@ -96,13 +101,25 @@ qa-integrity:
 		diff -u -I '^#' requirements.txt "$$tmpdir/requirements.txt"; \
 	fi
 
+# The interpreter is resolved to an absolute path before any cd, so both the
+# relative .venv/bin/python and a bare PYTHON=python (CI) keep working.
+# pyright --verifytypes exits 1 below 100% completeness with or without the
+# marker, so its exit is ignored and its JSON report is checked instead.
 package-smoke:
 	@set -e; \
+	py=$$($(PYTHON) -c 'import sys; print(sys.executable)'); \
+	root="$(CURDIR)"; \
 	tmpdir=$$(mktemp -d); \
 	trap 'rm -rf "$$tmpdir"' EXIT; \
-	$(PYTHON) -m build --outdir "$$tmpdir/dist"; \
-	$(PYTHON) -m venv "$$tmpdir/venv"; \
+	"$$py" -m build --outdir "$$tmpdir/dist"; \
+	"$$py" -m venv "$$tmpdir/venv"; \
 	"$$tmpdir/venv/bin/pip" install -q "$$tmpdir/dist"/*.whl; \
-	"$$tmpdir/venv/bin/python" -c "import fairlib; print('fairlib import ok', getattr(fairlib, '__version__', 'unknown'))"
+	"$$tmpdir/venv/bin/python" -c "import fairlib; print('fairlib import ok', getattr(fairlib, '__version__', 'unknown'))"; \
+	"$$py" -c "import sys, zipfile; sys.exit(0 if 'fairlib/py.typed' in zipfile.ZipFile(sys.argv[1]).namelist() else 'the wheel does not contain fairlib/py.typed')" "$$tmpdir"/dist/*.whl; \
+	( cd "$$tmpdir" && VIRTUAL_ENV="$$tmpdir/venv" PATH="$$tmpdir/venv/bin:$$PATH" \
+		PYRIGHT_PYTHON_IGNORE_WARNINGS=1 "$$py" -m pyright --verifytypes fairlib \
+		--ignoreexternal --outputjson > "$$tmpdir/verifytypes.json" ) || true; \
+	"$$py" "$$root/scripts/pyright_baseline.py" check-verifytypes \
+		"$$tmpdir/verifytypes.json" "$$tmpdir/venv"
 
 qa-deep: qa qa-security qa-semgrep qa-integrity package-smoke

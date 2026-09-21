@@ -7,7 +7,8 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 | Target | What it runs | CI counterpart |
 |--------|--------------|----------------|
 | `make qa-fast` | `git diff --check $(BASE_SHA)`, `ruff check`, `ruff format --check` | Tests / `unit-tests` + `slim-install-tests` |
-| `make qa` | `qa-fast` + `pip check` + pytest with `--cov-fail-under=85` | Tests / `unit-tests` |
+| `make qa-types` | pyright (standard mode) on `fairlib/` against `scripts/pyright-baseline.txt` (see Type gate) | Tests / `unit-tests` (inside `make qa`) |
+| `make qa` | `qa-fast` + `qa-types` + `pip check` + pytest with `--cov-fail-under=85` | Tests / `unit-tests` |
 | `make install-security-cli` | Pinned checksummed gitleaks + actionlint into `.tools/bin` | Security / `gitleaks-and-actionlint` |
 | `make qa-gitleaks` | `gitleaks detect --redact` (history scan when `BASE_SHA` set) | Security / `gitleaks-and-actionlint` |
 | `make qa-actionlint` | `actionlint` on `.github/workflows` | Security / `gitleaks-and-actionlint` |
@@ -15,7 +16,7 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 | `make qa-security` | gitleaks + actionlint + locked `pip-audit` (local composite) | See Security jobs below (CI splits this) |
 | `make requirements` | `uv export --locked ... -o requirements.txt` | release refresh (not a CI gate) |
 | `make qa-integrity` | `uv lock --check` + optional requirements drift | Tests: lock check only (`CHECK_REQUIREMENTS_DRIFT=0`) |
-| `make package-smoke` | `python -m build --outdir <temp>` + wheel import | Tests / `package-smoke` |
+| `make package-smoke` | `python -m build --outdir <temp>` + wheel import in a clean venv + `fairlib/py.typed` in the wheel + `pyright --verifytypes fairlib` on the installed wheel (fails without the marker; prints type completeness) | Tests / `package-smoke` |
 | `make qa-deep` | `qa` + `qa-security` + `qa-semgrep` + `qa-integrity` + `package-smoke` | all of the above |
 
 Defaults use `.venv` via a single `PYTHON` (then `$(PYTHON) -m ruff` etc.). On CI:
@@ -73,6 +74,33 @@ Require these check names (exactly), approvals >= 1 with CODEOWNERS, dismiss sta
 Do **not** require any LLM / advisory-only job.
 
 Tracked: [#149](https://github.com/USAFA-AI-Center/fair_llm/issues/149).
+
+## Type gate
+
+`make qa-types` runs pyright in standard mode (the `[tool.pyright]` table in
+`pyproject.toml`: `fairlib/`, Python 3.11) through
+`scripts/pyright_baseline.py`, with the interpreter `make` uses, and compares
+its errors with the committed `scripts/pyright-baseline.txt`. Each entry is a
+count plus the file, rule and message, without line numbers, so moving code
+does not change it.
+
+The gate fails when:
+
+- a new error appears, or an entry's count grows (new debt: fix it);
+- an entry's error is gone or its count shrinks (a fix the file has not
+  recorded: run `python scripts/pyright_baseline.py --update` and commit the
+  smaller file);
+- any error sits in `fairlib/core/interfaces/` or `fairlib/__init__.py`, which
+  stay at zero whatever the file says.
+
+`--update` records fixes only. Recording a new error takes
+`--update --accept-new`, so baseline growth is a visible diff in review.
+Exit code 2 means pyright produced no usable report or the baseline file is
+missing or malformed.
+
+The gate needs the `[all,test]` install: a missing optional package changes
+pyright's inferred types, so the slim CI job does not run it. A pyright or
+dependency bump that moves diagnostics updates the baseline in the same PR.
 
 ## Coverage floor
 

@@ -27,7 +27,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (0 = unlimited). Demo: `demos/demo_token_cost_budgeting.py` (requires
   `pip install 'fair-llm[local]'` for HuggingFaceAdapter / torch).
 
+- `fairlib` ships a `py.typed` marker, so mypy and pyright read its
+  annotations in consumer projects. `make package-smoke` checks the marker in
+  the built wheel and reports `pyright --verifytypes fairlib` completeness from
+  a clean install.
+
+- `CrossEncoderRerankingRetriever`, `InMemoryCommunicator` and
+  `AbstractCommunicator` import from `fairlib`. A test holds every python
+  block in `README.md` and `docs/` to the top-level surface: a name imported
+  from `fairlib` must be exported, and an exported name is imported from
+  `fairlib`, not a deep module path.
+
+- The `mcp` extra installs the MCP SDK that `fairlib.modules.mcp` imports; `all`
+  includes it.
+
+- `make qa` runs pyright (standard mode) over `fairlib/` against the committed
+  baseline `scripts/pyright-baseline.txt`. A new error, a stale entry, or any
+  error in `fairlib/core/interfaces/` or `fairlib/__init__.py` fails the gate;
+  a change that fixes errors shrinks the baseline with
+  `python scripts/pyright_baseline.py --update`.
+
 ### Changed
+
+- `AbstractTool.acall` takes `tool_input: Any`. A tool annotates its own input
+  schema (`acall(self, tool_input: WeatherInput)`), which type checkers accept
+  as an override.
+
+- `AbstractTool.invoke` raises `ToolInputValidationError` when `tool_input` is
+  not an instance of the tool's `input_schema`, or when the tool has no
+  `BaseModel` subclass as its `input_schema`; unlike `ToolExecutor`, it does
+  not re-validate a different model. Migration: pass an instance of
+  `tool.input_schema`.
+
+- `AbstractChatModel.astream` and `AbstractLanguageModel.astream` are declared
+  as plain methods returning an async iterator. `async def` generator
+  implementations conform; call sites iterate the result with `async for` and
+  do not await the call.
+
+- `JsonSessionStore.save` accepts any `AbstractCheckpoint`. A checkpoint that
+  is not an `AgentCheckpoint` (including a subclass) is stored as one when its
+  `to_dict()` carries the `AgentCheckpoint` fields with their types and the
+  current `version`, and its `metadata` is a dict of plain JSON data (dicts
+  with `str` keys, lists, `str`, `int`, finite `float`, `bool` and `None`);
+  otherwise `save` raises `ConfigurationError` before writing. A value whose
+  type subclasses one of these is stored as the base value it holds, read
+  without calling its own methods. A list is stored as it stands at the
+  moment it is copied, so `save` does bounded work while another thread
+  appends to it. A `to_dict()` that raises
+  a fairlib error propagates it; any other exception it raises becomes
+  `ConfigurationError`. Loaded checkpoints are `AgentCheckpoint` instances.
 
 - `BaseAgent.arun` now accepts keyword-only `resume: bool = False`. Custom
   subclasses that do not implement resume behavior may ignore it, but must add
