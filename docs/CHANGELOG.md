@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `ModelManager.get_model()` (and `AbstractModelManager`) accepts optional
+  `model_id=None`, which resolves to `settings.default_model`. A dangling
+  default reports `default_model '<alias>' is not configured.`
+
 - `ModelSettings.kwargs` carries provider-specific constructor arguments.
   OpenAI, Anthropic, Gemini, and Ollama adapters take generation defaults
   through `options`; Hugging Face accepts `revision` and honors `do_sample`;

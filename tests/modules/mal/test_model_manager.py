@@ -16,9 +16,12 @@ from fairlib.modules.mal import model_manager as manager_module
 from fairlib.modules.mal.model_manager import ModelManager
 
 
-def _settings(models, llm_timeout=120, **api_keys):
+def _settings(models, llm_timeout=120, default_model=None, **api_keys):
+    if default_model is None and models:
+        default_model = next(iter(models))
     return SimpleNamespace(
         models=models,
+        default_model=default_model,
         api_keys=APIKeys(**api_keys),
         llm=SimpleNamespace(timeout=llm_timeout),
     )
@@ -47,6 +50,39 @@ def test_lists_configured_models_and_caches_by_id(monkeypatch):
     assert manager.list_models() == ["local_a", "local_b"]
     assert manager.get_model("local_a") is manager.get_model("local_a")
     assert len(calls) == 1
+
+
+def test_get_model_none_resolves_default_and_caches(monkeypatch):
+    calls = []
+    monkeypatch.setitem(manager_module._PROVIDERS, "ollama", _recording_factory(calls))
+    manager = ModelManager(
+        _settings(
+            {
+                "tutor": ModelSettings(provider="ollama", model_name="qwen:7b"),
+                "student": ModelSettings(provider="ollama", model_name="llama3"),
+            },
+            default_model="tutor",
+        )
+    )
+
+    assert manager.get_model() is manager.get_model("tutor")
+    assert manager.get_model() is manager.get_model()
+    assert len(calls) == 1
+
+
+def test_get_model_none_dangling_default_names_default_model(monkeypatch):
+    monkeypatch.setitem(manager_module._PROVIDERS, "ollama", _recording_factory([]))
+    manager = ModelManager(
+        _settings(
+            {"tutor": ModelSettings(provider="ollama", model_name="qwen:7b")},
+            default_model="nope",
+        )
+    )
+
+    with pytest.raises(
+        ConfigurationError, match=r"default_model 'nope' is not configured"
+    ):
+        manager.get_model()
 
 
 def test_concurrent_first_access_builds_one_adapter(monkeypatch):

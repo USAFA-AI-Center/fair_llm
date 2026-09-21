@@ -25,7 +25,7 @@ from collections.abc import Mapping
 from importlib import import_module
 from inspect import signature
 from threading import Lock
-from typing import Callable, Dict, List, Tuple, Union
+from typing import Callable, Dict, List, Optional, Tuple, Union
 
 from fairlib.core.config import settings
 from fairlib.core.config_schemas import AppSettings, ModelSettings
@@ -64,6 +64,7 @@ class ModelManager(AbstractModelManager):
         manager = ModelManager()  # or ModelManager(app_settings)
         for alias in manager.list_models():
             ...
+        chat = manager.get_model()                    # settings.default_model
         chat = manager.get_model("my_alias")           # AbstractChatModel
         text = manager.get_model("my_alias", "text")   # AbstractLanguageModel
 
@@ -91,12 +92,13 @@ class ModelManager(AbstractModelManager):
         return list(self.settings.models)
 
     def get_model(
-        self, model_id: str, model_type: str = "chat"
+        self, model_id: Optional[str] = None, model_type: str = "chat"
     ) -> Union[AbstractChatModel, AbstractLanguageModel]:
         """Return the cached adapter configured for model_id.
 
         Args:
-            model_id: Alias key from settings.models.
+            model_id: Alias key from settings.models. None resolves to
+                settings.default_model.
             model_type: "chat" (default) requires AbstractChatModel;
                 "text" requires AbstractLanguageModel.
 
@@ -104,15 +106,23 @@ class ModelManager(AbstractModelManager):
             The cached adapter instance for that alias.
 
         Raises:
-            ConfigurationError: Unknown model_type, unknown alias, adapter
-                does not implement the requested interface, unsupported
-                provider, or invalid/mismatched constructor kwargs.
+            ConfigurationError: Unknown model_type, unknown alias (or a
+                dangling default_model), adapter does not implement the
+                requested interface, unsupported provider, or
+                invalid/mismatched constructor kwargs.
         """
         if model_type not in {"chat", "text"}:
             raise ConfigurationError(
                 f"Unknown model type {model_type!r}; expected 'chat' or 'text'."
             )
+        from_default = model_id is None
+        if from_default:
+            model_id = self.settings.default_model
         if model_id not in self.settings.models:
+            if from_default:
+                raise ConfigurationError(
+                    f"default_model {model_id!r} is not configured."
+                )
             raise ConfigurationError(f"Model {model_id!r} is not configured.")
 
         expected_type = (
