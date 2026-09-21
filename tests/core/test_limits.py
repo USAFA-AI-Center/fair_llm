@@ -342,7 +342,7 @@ class TestOptionalScalars:
 @pytest.mark.parametrize("reader", [limit, limit_float], ids=["limit", "limit_float"])
 def test_a_path_that_holds_no_number_is_a_configuration_error(reader) -> None:
     """A settings group is not a cap, and says so by type."""
-    with pytest.raises(ConfigurationError, match="not a number"):
+    with pytest.raises(ConfigurationError, match="not a finite number"):
         reader("limits")
 
 
@@ -353,8 +353,19 @@ def test_a_path_that_holds_no_number_is_a_configuration_error(reader) -> None:
         (limit_float, "abc"),
         (limit, float("nan")),
         (limit, float("inf")),
+        (limit_float, float("nan")),
+        (limit_float, float("inf")),
+        (limit_float, "inf"),
     ],
-    ids=["limit-text", "limit_float-text", "limit-nan", "limit-inf"],
+    ids=[
+        "limit-text",
+        "limit_float-text",
+        "limit-nan",
+        "limit-inf",
+        "limit_float-nan",
+        "limit_float-inf",
+        "limit_float-inf-text",
+    ],
 )
 def test_a_value_no_number_can_be_read_from_is_a_configuration_error(
     monkeypatch: pytest.MonkeyPatch, reader, value
@@ -362,7 +373,7 @@ def test_a_value_no_number_can_be_read_from_is_a_configuration_error(
     import fairlib.core.limits as limits_mod
 
     monkeypatch.setattr(limits_mod, "_read", lambda path: value)
-    with pytest.raises(ConfigurationError, match="not a number"):
+    with pytest.raises(ConfigurationError, match="not a finite number"):
         reader("limits", "anything")
 
 

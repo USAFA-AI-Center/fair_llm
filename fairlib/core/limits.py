@@ -67,15 +67,17 @@ def _read(path: tuple[str, ...]) -> object:
 
 
 def _read_number(path: tuple[str, ...], convert: "type[_N]") -> "Optional[_N]":
-    """Return the setting at path as convert reads it, or None when unset or zero."""
+    """Return the finite number convert reads at path, or None when unset or zero."""
     value = _read(path)
     if not value:
         return None
     if isinstance(value, (int, float, str)):
         try:
-            return convert(value)
+            number = convert(value)
         except (ValueError, OverflowError):
-            pass
+            number = None
+        if number is not None and math.isfinite(number):
+            return number
     from fairlib.core.errors import ConfigurationError
 
     raise ConfigurationError(
@@ -83,7 +85,7 @@ def _read_number(path: tuple[str, ...], convert: "type[_N]") -> "Optional[_N]":
         + ".".join(path)
         + "' holds a "
         + type(value).__name__
-        + " that is not a number."
+        + " that is not a finite number."
     )
 
 

@@ -133,13 +133,16 @@ def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelI
 def reserved_usd(answer: object) -> float:
     """Return the USD a budget's reserve_before_model says it reserved.
 
-    A budget is any object with that method, so its answer is read without
-    trusting it: nothing (None or zero) reserves nothing, a negative amount
-    counts as zero, and anything that is not a finite real number is a
-    ConfigurationError, because a reservation read as zero would let the
-    call spend against a budget that never held room for it.
+    A budget is any object with that method, so its answer is read by its
+    identity and its real type alone, never through its own truth test: None
+    and a real zero reserve nothing, a negative amount counts as zero, and
+    anything that is not a finite real number is a ConfigurationError, because
+    a reservation read as zero would let the call spend against a budget that
+    never held room for it. Room a budget took before giving an answer that
+    is refused stays with that budget: no amount was stated, so there is none
+    to hand back.
     """
-    if not answer:
+    if answer is None:
         return 0.0
     amount = optional_float(answer)
     if amount is None:

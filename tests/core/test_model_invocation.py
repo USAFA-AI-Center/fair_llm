@@ -734,3 +734,32 @@ def test_a_reservation_of_nothing_reserves_nothing(answer):
     ):
         pass
     assert budget.calls == [("reserve", answer)]
+
+
+class _RefusesTruthiness:
+    """An answer whose own truth test cannot be asked."""
+
+    def __bool__(self) -> bool:
+        raise RuntimeError("truth test refused")
+
+
+class _ClaimsToBeNothing:
+    """An answer that is not a number and reports itself as false."""
+
+    def __bool__(self) -> bool:
+        return False
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [_RefusesTruthiness(), _ClaimsToBeNothing(), "", [], False],
+    ids=["truth-test-raises", "claims-false", "empty-str", "empty-list", "false"],
+)
+def test_a_reservation_is_read_by_its_type_never_by_its_own_truth_test(answer):
+    """Only None and a real zero reserve nothing; a falsy non-number is refused."""
+    budget = _RecordingBudget(reserve=answer)
+    with pytest.raises(ConfigurationError, match="reserve_before_model"):
+        with ModelInvocation(
+            None, identity=None, messages=_messages(), budget=budget, llm=object()
+        ):
+            pass

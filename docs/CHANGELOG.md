@@ -218,14 +218,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   import paths, so a shipped embedder is an instance of the interface that
   `FaissVectorStore` and `ChromaDBVectorStore` take as their `embedder`.
 - `limit()` and `limit_float()` raise `ConfigurationError` for a settings
-  path whose value no number can be read from: a settings group, text that
-  is not numeric, or, for `limit()`, NaN or an infinity.
+  path whose value no finite number can be read from: a settings group, text
+  that is not numeric, NaN, or an infinity.
 - A model call reads what a bound budget's `reserve_before_model` returns
-  through `fairlib.core.model_invocation.reserved_usd`: None or zero reserves
-  nothing, a negative amount counts as zero, and anything that is not a
-  finite real number (text, a bool, NaN, an infinity, a `Decimal`) raises
-  `ConfigurationError` before the model is called, so a reservation is never
-  read as zero. `CostBudget` returns a float and is unaffected.
+  through `fairlib.core.model_invocation.reserved_usd`, by its identity and
+  real type alone: None and a real zero reserve nothing, a negative amount
+  counts as zero, and anything that is not a finite real number (text, a
+  bool, NaN, an infinity, a `Decimal`, an object that reports itself as
+  false) raises `ConfigurationError` before the model is called, so a
+  reservation is never read as zero. Room a budget took before giving a
+  refused answer stays with that budget, since no amount was stated to hand
+  back. `CostBudget` returns a float and is unaffected.
 - `WorkerAgentTool._compose_task` raises `ToolInputValidationError` for an
   input with no str `subtask`.
 - `GraphingTool` raises `ToolInvocationError` for a column name that appears
