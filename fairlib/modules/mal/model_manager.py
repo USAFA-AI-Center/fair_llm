@@ -1,4 +1,23 @@
-"""Settings-driven registry and factory for MAL model adapters."""
+"""Settings-driven registry and factory for MAL model adapters.
+
+``ModelManager`` is the concrete ``AbstractModelManager``: application code
+asks for a configured alias and receives a ready adapter, without importing
+provider modules or knowing how each adapter is constructed.
+
+Configuration lives in ``AppSettings.models`` (and related ``api_keys`` /
+``llm`` fields). Each alias maps to a ``ModelSettings`` row with a provider
+name, model name, and optional kwargs. Providers are registered lazily in
+``_PROVIDERS`` as ``(module, class)`` pairs so unused adapter stacks are not
+imported at process start.
+
+Adapters are built on first ``get_model`` for an alias, validated against the
+requested interface (``chat`` vs ``text``), then cached. A process-wide lock
+guards the cache map; each alias also has its own lock so concurrent first
+lookups for different aliases do not serialize, while a double-checked
+pattern prevents duplicate construction for the same alias. Construction
+failures and signature mismatches surface as ``ConfigurationError`` with the
+alias name attached.
+"""
 
 from collections.abc import Mapping
 from importlib import import_module
@@ -36,7 +55,24 @@ _PROVIDERS: Dict[str, Union[AdapterFactory, LazyFactory]] = {
 
 
 class ModelManager(AbstractModelManager):
-    """Resolve configured model aliases into cached MAL adapters."""
+    """Resolve configured model aliases into cached MAL adapters.
+
+    Typical use::
+
+        manager = ModelManager()  # or ModelManager(app_settings)
+        for alias in manager.list_models():
+            ...
+        chat = manager.get_model("my_alias")           # AbstractChatModel
+        text = manager.get_model("my_alias", "text")   # AbstractLanguageModel
+
+    The manager does not talk to providers itself. It translates one settings
+    row into adapter kwargs (API keys, timeout, temperature, max tokens, and
+    provider-specific option bags), binds those kwargs against the adapter
+    constructor so typos fail before construction, then calls the factory.
+    Successful instances stay in ``_models`` for the life of the manager;
+    later ``get_model`` calls return the same object after re-checking the
+    requested interface.
+    """
 
     def __init__(self, app_settings: AppSettings = settings) -> None:
         self.settings = app_settings
@@ -45,13 +81,31 @@ class ModelManager(AbstractModelManager):
         self._model_locks: Dict[str, Lock] = {}
 
     def list_models(self) -> List[str]:
-        """Return configured model aliases in settings order."""
+        """Return configured model aliases in settings insertion order.
+
+        This is the inventory view: aliases present in settings, whether or
+        not an adapter has been constructed yet.
+        """
         return list(self.settings.models)
 
     def get_model(
         self, model_id: str, model_type: str = "chat"
     ) -> Union[AbstractChatModel, AbstractLanguageModel]:
-        """Return the cached adapter configured for model_id."""
+        """Return the cached adapter configured for ``model_id``.
+
+        Args:
+            model_id: Alias key from ``settings.models``.
+            model_type: ``"chat"`` (default) requires ``AbstractChatModel``;
+                ``"text"`` requires ``AbstractLanguageModel``.
+
+        Returns:
+            The cached adapter instance for that alias.
+
+        Raises:
+            ConfigurationError: Unknown ``model_type``, unknown alias, adapter
+                does not implement the requested interface, unsupported
+                provider, or invalid/mismatched constructor kwargs.
+        """
         if model_type not in {"chat", "text"}:
             raise ConfigurationError(
                 f"Unknown model type {model_type!r}; expected 'chat' or 'text'."
@@ -84,7 +138,7 @@ class ModelManager(AbstractModelManager):
         return model
 
     def _resolve_factory(self, provider: str) -> AdapterFactory:
-        """Resolve a provider without importing unrelated adapter stacks."""
+        """Import and return the adapter factory for ``provider`` on demand."""
         factory_entry = _PROVIDERS.get(provider)
         if factory_entry is None:
             raise ConfigurationError(f"Unsupported model provider {provider!r}.")
@@ -157,6 +211,7 @@ class ModelManager(AbstractModelManager):
         return kwargs
 
     def _build_model(self, model_id: str, config: ModelSettings) -> Model:
+        """Construct one adapter; validate kwargs, then cache-caller owns storage."""
         provider = config.provider.lower()
         factory = self._resolve_factory(provider)
         try:
