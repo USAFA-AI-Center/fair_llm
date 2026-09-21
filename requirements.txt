@@ -190,7 +190,7 @@ urllib3==2.5.0
 uv==0.12.13
 uvicorn==0.34.3
 uvloop==0.21.0 ; platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'
-watchfiles==1.1.0
+watchfiles==1.2.0
 websocket-client==1.8.0
 websockets==15.0.1
 xlsxwriter==3.2.5
