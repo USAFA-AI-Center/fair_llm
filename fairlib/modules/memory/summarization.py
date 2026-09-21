@@ -26,7 +26,7 @@ messages even when over-pinning would defeat compression.
 """
 
 from dataclasses import replace
-from typing import List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from fairlib.core.errors import AdapterError, CapabilityDeniedError, ConfigurationError
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
@@ -315,7 +315,9 @@ class SummarizingMemory(AbstractMemory):
         A raising estimator must not escape aget_history and break the agent
         loop; fall back to the heuristic instead.
         """
-        estimate = getattr(self.llm, "estimate_token_count", None)
+        estimate: Optional[Callable[[str], int]] = getattr(
+            self.llm, "estimate_token_count", None
+        )
         if callable(estimate):
             try:
                 estimated = int(estimate(text))

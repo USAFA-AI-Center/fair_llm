@@ -83,13 +83,10 @@ async def retry_retryable_tool_failures(
 
         retry_actions = [action for _, action in pending]
         retry_call_indices = [dispatch_indices[pos] for pos, _ in pending]
+        retry_errors = [updated[pos].error for pos, _ in pending]
         per_call_retry_afters = [
-            clamp_tool_retry_after(
-                updated[pos].error.retry_after
-                if updated[pos].error is not None
-                else None
-            )
-            for pos, _ in pending
+            clamp_tool_retry_after(error.retry_after if error is not None else None)
+            for error in retry_errors
         ]
         clamped_retry_after = max(
             (value for value in per_call_retry_afters if value is not None),

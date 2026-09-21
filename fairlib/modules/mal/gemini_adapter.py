@@ -8,6 +8,7 @@ parts typed by their own bytes.
 
 import os
 from typing import (
+    TYPE_CHECKING,
     Any,
     AsyncIterator,
     Dict,
@@ -19,13 +20,19 @@ from typing import (
     cast,
 )
 
-try:
+if TYPE_CHECKING:
     from google import genai
     from google.genai import types as genai_types
 
     GENAI_INSTALLED = True
-except ImportError:
-    GENAI_INSTALLED = False
+else:
+    try:
+        from google import genai
+        from google.genai import types as genai_types
+
+        GENAI_INSTALLED = True
+    except ImportError:
+        GENAI_INSTALLED = False
 
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import canonical_option_names

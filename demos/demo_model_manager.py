@@ -167,7 +167,10 @@ async def _run_named(
     if show == "file":
         print(path.read_text(encoding="utf-8").rstrip())
     elif show == "diff":
-        assert diff_from is not None
+        if diff_from is None:
+            raise ConfigurationError(
+                "demo_model_manager: show='diff' requires diff_from"
+            )
         _print_diff(diff_from, path)
     manager = ModelManager(load_settings(path))
     print(f"  aliases: {manager.list_models()}")

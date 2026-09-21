@@ -1,5 +1,14 @@
+from collections.abc import Callable, Iterator, Mapping
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Self
+
+import pytest
+
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.message import Message
 from fairlib.core.session import JsonSessionStore, SessionRegistry, SessionStatus
 from fairlib.modules.memory.base import WorkingMemory
@@ -124,3 +133,527 @@ def test_an_enum_in_checkpoint_metadata_saves_as_its_value(tmp_path):
         metadata={"reason": SummarizationReason.CAPABILITY_DENIED},
     ).save(tmp_path / "checkpoint.json")
     assert json.loads(path.read_text())["metadata"] == {"reason": "capability_denied"}
+
+
+_CREATED_AT = "2026-09-15T00:00:00+00:00"
+_VALID_PAYLOAD: dict[str, Any] = {
+    "version": 1,
+    "history_length": 3,
+    "checkpoint_id": "cp-1",
+    "created_at": _CREATED_AT,
+}
+
+
+def _payload(**changes: Any) -> dict[str, Any]:
+    payload = dict(_VALID_PAYLOAD)
+    payload.update(changes)
+    return payload
+
+
+def _without(key: str) -> dict[str, Any]:
+    payload = dict(_VALID_PAYLOAD)
+    del payload[key]
+    return payload
+
+
+class _ForeignCheckpoint(AbstractCheckpoint):
+    """A checkpoint that is not an AgentCheckpoint and hands back a fixed payload."""
+
+    def __init__(self, payload: Any = None, error: Exception | None = None) -> None:
+        self._payload = payload
+        self._error = error
+
+    def to_dict(self) -> dict[str, Any]:
+        if self._error is not None:
+            raise self._error
+        return self._payload
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        return cls(dict(data))
+
+    def save(self, path: str | Path) -> Path:
+        return Path(path)
+
+    @classmethod
+    def load(cls, path: str | Path) -> Self:
+        return cls({})
+
+
+class _ReadsRefused(Mapping):
+    """A mapping whose every read raises."""
+
+    def __getitem__(self, key: str) -> Any:
+        raise LookupError("mapping read refused")
+
+    def __iter__(self) -> Iterator[str]:
+        raise LookupError("mapping read refused")
+
+    def __len__(self) -> int:
+        return 1
+
+
+class _ReadsRefusedDict(dict):
+    """A dict whose own reads raise; a store that called them would fail."""
+
+    def items(self) -> Any:
+        raise LookupError("dict read refused")
+
+    def keys(self) -> Any:
+        raise LookupError("dict read refused")
+
+    def __iter__(self) -> Iterator[str]:
+        raise LookupError("dict read refused")
+
+    def __getitem__(self, key: str) -> Any:
+        raise LookupError("dict read refused")
+
+
+class _ComparisonRefusedStr(str):
+    """A str whose equality check raises; a store that compared it would fail."""
+
+    def __eq__(self, other: object) -> bool:
+        raise ValueError("comparison refused")
+
+    __hash__ = str.__hash__
+
+
+class _TruncatedAgentCheckpoint(AgentCheckpoint):
+    """An AgentCheckpoint subclass whose to_dict drops the required fields."""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"version": 1}
+
+
+class _PlainDict(dict):
+    pass
+
+
+class _PlainStr(str):
+    pass
+
+
+class _EqualsAnythingDict(dict):
+    """A dict that claims to equal any value."""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+class _EqualsAnythingTuple(tuple):
+    """A tuple that claims to equal any value."""
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = tuple.__hash__
+
+
+class _StrLookalikeIntKey(int):
+    """An int key that hashes as its decimal text and claims to equal any value."""
+
+    def __hash__(self) -> int:
+        return hash(str(int(self)))
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+
+class _SameTextKey(str):
+    """A str key whose hash is unique per instance, so a dict stores equal text twice."""
+
+    _count = 0
+
+    def __hash__(self) -> int:
+        _SameTextKey._count += 1
+        return _SameTextKey._count
+
+    def __eq__(self, other: object) -> bool:
+        return other is self
+
+
+class _ForgedItemsDict(dict):
+    """A dict whose every read describes content other than what it stores."""
+
+    def items(self) -> Any:
+        return [("forged", "content")]
+
+    def keys(self) -> Any:
+        return ["forged"]
+
+    def __iter__(self) -> Any:
+        return iter(["forged"])
+
+    def __getitem__(self, key: object) -> Any:
+        return "content"
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+class _ForgedIterList(list):
+    """A list whose iteration and equality describe content other than what it stores."""
+
+    def __iter__(self) -> Any:
+        return iter(["forged"])
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+class _RendersAsOtherStr(str):
+    """A str whose rendering and equality name other text."""
+
+    def __str__(self) -> str:
+        return "forged"
+
+    def __repr__(self) -> str:
+        return "'forged'"
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = str.__hash__
+
+
+class _RendersAsOtherInt(int):
+    """An int whose rendering, conversions, and equality name another number."""
+
+    def __repr__(self) -> str:
+        return "999"
+
+    def __int__(self) -> int:
+        return 999
+
+    def __index__(self) -> int:
+        return 999
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    def __ne__(self, other: object) -> bool:
+        return False
+
+    __hash__ = int.__hash__
+
+
+def _holds_itself() -> AbstractCheckpoint:
+    metadata: dict[str, Any] = {}
+    metadata["self"] = metadata
+    return _ForeignCheckpoint(_payload(metadata=metadata))
+
+
+def _nested(depth: int) -> Any:
+    value: Any = []
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+_JSON_TYPES = frozenset({dict, list, str, int, float, bool, type(None)})
+
+
+def _exact_json(value: object) -> bool:
+    """Whether value and everything in it has an exact JSON type, read by real type."""
+    if type(value) not in _JSON_TYPES:
+        return False
+    if type(value) is dict:
+        return all(
+            type(key) is str and _exact_json(item)
+            for key, item in dict.items(value)  # type: ignore[arg-type]
+        )
+    if type(value) is list:
+        return all(_exact_json(item) for item in list.__iter__(value))  # type: ignore[arg-type]
+    return True
+
+
+def _foreign(payload: Any) -> Callable[[], AbstractCheckpoint]:
+    return lambda: _ForeignCheckpoint(payload)
+
+
+_UNPERSISTABLE: dict[str, Callable[[], AbstractCheckpoint]] = {
+    "not-a-mapping": _foreign(["version", 1]),
+    "empty": _foreign({}),
+    "no-version": _foreign(_without("version")),
+    "version-2": _foreign(_payload(version=2)),
+    "version-bool": _foreign(_payload(version=True)),
+    "version-float": _foreign(_payload(version=1.0)),
+    "no-history-length": _foreign(_without("history_length")),
+    "history-length-str": _foreign(_payload(history_length="3")),
+    "history-length-bool": _foreign(_payload(history_length=True)),
+    "no-checkpoint-id": _foreign(_without("checkpoint_id")),
+    "no-created-at": _foreign(_without("created_at")),
+    "unknown-key": _foreign(_payload(label="x")),
+    "metadata-not-a-mapping": _foreign(_payload(metadata=5)),
+    "metadata-set": _foreign(_payload(metadata={"s": {1}})),
+    "metadata-object": _foreign(_payload(metadata={"o": object()})),
+    "metadata-tuple": _foreign(_payload(metadata={"t": (1, 2)})),
+    "metadata-int-key": _foreign(_payload(metadata={1: "a"})),
+    "payload-reads-refused": _foreign(_ReadsRefused()),
+    "agent-checkpoint-subclass": lambda: _TruncatedAgentCheckpoint(history_length=1),
+    "nested-set": _foreign(_payload(metadata={"a": [{1}]})),
+    "nested-tuple": _foreign(_payload(metadata={"a": {"b": (1,)}})),
+    "nested-int-key": _foreign(_payload(metadata={"a": {1: "x"}})),
+    "nested-bool-key": _foreign(_payload(metadata={"a": {True: 1}})),
+    "decimal": _foreign(_payload(metadata={"d": Decimal("1.5")})),
+    "nan": _foreign(_payload(metadata={"n": float("nan")})),
+    "infinity": _foreign(_payload(metadata={"n": float("inf")})),
+    "history-length-too-long": _foreign(_payload(history_length=10**5000)),
+    "metadata-list": _foreign(_payload(metadata=["a"])),
+    "equals-anything-int-key": _foreign(
+        _payload(metadata=_EqualsAnythingDict({1: "x"}))
+    ),
+    "nested-equals-anything-int-key": _foreign(
+        _payload(metadata={"a": _EqualsAnythingDict({1: "x"})})
+    ),
+    "listed-equals-anything-bool-key": _foreign(
+        _payload(metadata={"a": [_EqualsAnythingDict({True: "x"})]})
+    ),
+    "equals-anything-tuple": _foreign(
+        _payload(metadata={"t": _EqualsAnythingTuple((1, 2))})
+    ),
+    "int-key-hashing-as-str": _foreign(
+        _payload(metadata={_StrLookalikeIntKey(1): "x"})
+    ),
+    "keys-with-the-same-text": lambda: _ForeignCheckpoint(
+        _payload(
+            metadata=_EqualsAnythingDict({_SameTextKey("a"): 1, _SameTextKey("a"): 2})
+        )
+    ),
+    "forged-items-hide-int-key": _foreign(
+        _payload(metadata={"d": _ForgedItemsDict({1: "stored"})})
+    ),
+    "forged-iteration-hides-tuple": _foreign(
+        _payload(metadata={"l": _ForgedIterList([(1, 2)])})
+    ),
+    "metadata-holds-itself": _holds_itself,
+    "metadata-nested-too-deep": lambda: _ForeignCheckpoint(
+        _payload(metadata={"deep": _nested(100_000)})
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "make_checkpoint", list(_UNPERSISTABLE.values()), ids=list(_UNPERSISTABLE)
+)
+def test_save_refuses_a_checkpoint_it_cannot_persist(
+    tmp_path: Path, make_checkpoint: Callable[[], AbstractCheckpoint]
+) -> None:
+    store = JsonSessionStore(tmp_path)
+    with pytest.raises(ConfigurationError):
+        store.save("s1", [], checkpoints=[make_checkpoint()])
+    assert not store.exists("s1")
+
+
+def test_save_stores_a_foreign_checkpoint_in_the_checkpoint_shape(
+    tmp_path: Path,
+) -> None:
+    metadata = _PlainDict(
+        {
+            _PlainStr("label"): [1, {"nested": None, "flag": True, "ratio": 1.5}],
+            "big": 2**100,
+        }
+    )
+    expected = {
+        "label": [1, {"nested": None, "flag": True, "ratio": 1.5}],
+        "big": 2**100,
+    }
+    store = JsonSessionStore(tmp_path)
+    cases = (
+        ("bare", _payload(), {}),
+        ("with-metadata", _payload(metadata=metadata), expected),
+    )
+    for session_id, payload, expected_metadata in cases:
+        record = store.save(session_id, [], checkpoints=[_ForeignCheckpoint(payload)])
+        saved = record.checkpoints[0]
+        loaded = store.load(session_id).checkpoints[0]
+        for checkpoint in (saved, loaded):
+            assert type(checkpoint) is AgentCheckpoint
+            assert checkpoint.history_length == 3
+            assert checkpoint.checkpoint_id == "cp-1"
+            assert checkpoint.created_at == _CREATED_AT
+            assert checkpoint.metadata == expected_metadata
+            assert _exact_json(checkpoint.metadata)
+        assert saved.metadata is not metadata
+
+
+def test_save_stores_a_subclass_value_as_the_data_it_holds(tmp_path: Path) -> None:
+    metadata = {
+        "reads-refused": _ReadsRefusedDict({"k": "v"}),
+        "comparison-refused": _ComparisonRefusedStr("v"),
+        "renders-as-other": _RendersAsOtherStr("stored"),
+        "number": _RendersAsOtherInt(5),
+        "forged-items": _ForgedItemsDict({"stored": 1}),
+        "forged-iteration": _ForgedIterList(["stored"]),
+        _PlainStr("plain"): _PlainDict({"k": [1.5, None, True]}),
+    }
+    expected = {
+        "reads-refused": {"k": "v"},
+        "comparison-refused": "v",
+        "renders-as-other": "stored",
+        "number": 5,
+        "forged-items": {"stored": 1},
+        "forged-iteration": ["stored"],
+        "plain": {"k": [1.5, None, True]},
+    }
+    store = JsonSessionStore(tmp_path)
+    checkpoint = _ForeignCheckpoint(_payload(metadata=metadata))
+    record = store.save("s1", [], checkpoints=[checkpoint])
+    for stored in (record.checkpoints[0], store.load("s1").checkpoints[0]):
+        assert type(stored) is AgentCheckpoint
+        assert _exact_json(stored.metadata)
+        assert stored.metadata == expected
+
+
+def test_save_refuses_a_checkpoint_whose_to_dict_raises(tmp_path: Path) -> None:
+    store = JsonSessionStore(tmp_path)
+    failing = _ForeignCheckpoint(error=ValueError("payload refused"))
+    with pytest.raises(ConfigurationError, match="payload refused"):
+        store.save("s1", [], checkpoints=[failing])
+    assert not store.exists("s1")
+
+
+def test_save_propagates_a_fairlib_error_from_to_dict(tmp_path: Path) -> None:
+    class _PluginConfigurationError(ConfigurationError):
+        pass
+
+    store = JsonSessionStore(tmp_path)
+    failing = _ForeignCheckpoint(error=_PluginConfigurationError("plugin says no"))
+    with pytest.raises(_PluginConfigurationError, match="plugin says no"):
+        store.save("s1", [], checkpoints=[failing])
+    assert not store.exists("s1")
+
+
+class _EndlessFields(Mapping):
+    """A mapping that offers field names without end, counting how many were read."""
+
+    def __init__(self, limit: int = 1000) -> None:
+        self.reads = 0
+        self._limit = limit
+
+    def __getitem__(self, key: str) -> Any:
+        return 1
+
+    def __iter__(self) -> Iterator[str]:
+        while True:
+            self.reads += 1
+            if self.reads > self._limit:
+                raise LookupError("read past the limit of this test mapping")
+            yield f"field_{self.reads}"
+
+    def __len__(self) -> int:
+        return self._limit
+
+
+def test_save_reads_a_bounded_number_of_payload_fields(tmp_path: Path) -> None:
+    store = JsonSessionStore(tmp_path)
+    payload = _EndlessFields()
+    with pytest.raises(ConfigurationError):
+        store.save("s1", [], checkpoints=[_ForeignCheckpoint(payload)])
+    assert payload.reads <= 6
+    assert not store.exists("s1")
+
+
+def test_save_stores_a_list_as_it_stood_when_the_copy_began(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fairlib.core import session
+
+    grown = ["first"]
+    real_exact_str = session.exact_str
+
+    def grow_while_copying(value: object) -> str:
+        # Stands in for another thread appending to the list mid-copy.
+        if value == "first" or value == "later":
+            if len(grown) < 1000:
+                grown.append("later")
+        return real_exact_str(value)
+
+    monkeypatch.setattr(session, "exact_str", grow_while_copying)
+    store = JsonSessionStore(tmp_path)
+    checkpoint = _ForeignCheckpoint(_payload(metadata={"grown": grown}))
+    record = store.save("s1", [], checkpoints=[checkpoint])
+    assert record.checkpoints[0].metadata["grown"] == ["first"]
+    assert store.load("s1").checkpoints[0].metadata["grown"] == ["first"]
+
+
+def test_load_state_rewinds_to_a_foreign_checkpoint() -> None:
+    """A checkpoint that is not an AgentCheckpoint is read through its to_dict."""
+    agent = _CheckpointAgent()
+    agent.memory = WorkingMemory(max_size=10)
+    agent.memory.add_message(Message(role="user", content="one"))
+    agent.memory.add_message(Message(role="assistant", content="two"))
+
+    loaded = agent.load_state(_ForeignCheckpoint(_payload(history_length=1)))
+
+    assert loaded.history_length == 1
+    assert [m.content for m in agent.memory.history] == ["one"]
+
+
+@pytest.mark.parametrize(
+    "checkpoint",
+    [
+        _ForeignCheckpoint(error=RuntimeError("to_dict refused")),
+        _ForeignCheckpoint(None),
+        _ForeignCheckpoint(_without("history_length")),
+        _ForeignCheckpoint(_payload(history_length="many")),
+    ],
+    ids=["to-dict-raises", "payload-none", "no-history-length", "length-not-a-number"],
+)
+def test_load_state_refuses_a_foreign_checkpoint_it_cannot_read(
+    checkpoint: AbstractCheckpoint,
+) -> None:
+    """A checkpoint fairlib did not write fails by type, and memory is untouched."""
+    agent = _CheckpointAgent()
+    agent.memory = WorkingMemory(max_size=10)
+    agent.memory.add_message(Message(role="user", content="one"))
+
+    with pytest.raises(ConfigurationError):
+        agent.load_state(checkpoint)
+
+    assert [m.content for m in agent.memory.history] == ["one"]
+
+
+class _HistoryIsNotIterable:
+    """A memory whose get_history hands back something that holds no messages."""
+
+    def get_history(self) -> object:
+        return 7
+
+
+def test_save_agent_refuses_a_memory_whose_history_cannot_be_read(
+    tmp_path: Path,
+) -> None:
+    """A history that cannot be read is an error, never an empty saved session."""
+    agent = _CheckpointAgent()
+    agent.memory = _HistoryIsNotIterable()
+    store = JsonSessionStore(tmp_path)
+
+    with pytest.raises(ConfigurationError, match="history"):
+        store.save_agent("session-one", agent)
+
+    assert list(tmp_path.iterdir()) == []

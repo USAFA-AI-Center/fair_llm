@@ -7,7 +7,7 @@ the httpx library.
 import asyncio
 import base64
 import json
-from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
+from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, Iterator, List, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
@@ -26,12 +26,17 @@ from fairlib.modules.mal.usage_mapping import usage_from_ollama_json
 
 logger = get_logger(__name__)
 
-try:
+if TYPE_CHECKING:
     import httpx
 
     HTTPX_INSTALLED = True
-except ImportError:
-    HTTPX_INSTALLED = False
+else:
+    try:
+        import httpx
+
+        HTTPX_INSTALLED = True
+    except ImportError:
+        HTTPX_INSTALLED = False
 
 
 def _redact_host_userinfo(host: str) -> str:

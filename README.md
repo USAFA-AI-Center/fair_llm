@@ -51,6 +51,7 @@ pip install fair-llm                # slim: OpenAI, Anthropic, Gemini, Ollama ad
 pip install "fair-llm[local]"       # + local HuggingFace models (torch, transformers)
 pip install "fair-llm[rag]"         # + RAG (chromadb, sentence-transformers, faiss)
 pip install "fair-llm[documents]"   # + document ingestion (pdfplumber, pdf2image, pytesseract)
+pip install "fair-llm[mcp]"         # + Model Context Protocol SDK (mcp)
 pip install "fair-llm[all]"         # everything above
 ```
 
@@ -70,7 +71,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[all,test]"
 ```
 
-The same extras apply (`-e .`, `-e ".[local]"`, `-e ".[rag]"`, `-e ".[documents]"`)
+The same extras apply (`-e .`, `-e ".[local]"`, `-e ".[rag]"`, `-e ".[documents]"`, `-e ".[mcp]"`)
 if you want a lighter development install. Prefer `pyproject.toml` + `uv.lock`
 as the resolved source of truth. `requirements.txt` is generated from
 `uv.lock` by `make requirements` and is never hand-edited; refresh it at
@@ -84,8 +85,7 @@ hosts, and the default posture permits all egress until you opt into an allowlis
 Configure the allowlist in YAML (`security.allowed_egress`) or at construction:
 
 ```python
-from fairlib import settings
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib import BasicSecurityManager, settings
 
 security = BasicSecurityManager.from_settings(settings)
 ```
@@ -277,7 +277,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `planning/`: Reasoning engines - `ReActPlanner` (JSON-based, for powerful models), `SimpleReActPlanner` (key-value format, for smaller/local models), and `MultiActionReActPlanner` (several tool calls per turn), all sharing `BaseTextPlanner`. Planners contribute only their mandatory format rules and the live tool/worker catalog to the prompt - all other content (role, examples) is supplied by your application.
       * `mcp/`: Full **Model Context Protocol** support - `MCPClient`, `MCPToolAdapter`, `MCPToolRegistry`, `MCPServer`, and `create_mcp_enhanced_registry`. Supports both `stdio` and `SSE` transports.
       * `action/`: The `ToolExecutor`, `ToolRegistry`, `CompositeToolRegistry` (merges multiple registries for hybrid local+MCP setups), and the tool library - built-in tools (`SafeCalculatorTool`, `WebSearcherTool`, `WeatherTool`, `GraphingTool`, `WebDataExtractor`) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `AdvancedCalculusTool`).
-      * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`) and long-term/RAG memory components (`FaissVectorStore` - import via `fairlib.modules.memory.vector_faiss`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `retriever_rerank`).
+      * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`) and long-term/RAG memory components (`FaissVectorStore`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `CrossEncoderRerankingRetriever`), all importable from `fairlib`.
       * `perception/`: Input preprocessing components (`TextParser`, `EchoPreprocessor`).
       * `communication/`: Agent-to-agent communication (`InMemoryCommunicator`).
       * `learning/`: Model selection and learning utilities.

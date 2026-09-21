@@ -9,7 +9,7 @@ from urllib.parse import urljoin, urlparse
 
 import pandas as pd
 import requests
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 from pydantic import BaseModel, Field
 
 try:
@@ -53,6 +53,20 @@ def _prompt_text(text: str) -> str:
     server chose through its redirects.
     """
     return bounded(text, limit("limits", "extraction", "max_llm_text_chars"))
+
+
+def _attr_text(element: Tag, name: str) -> str:
+    """The named attribute as text, empty when the element does not carry it.
+
+    A multi-valued attribute (rel, class) reads as its values joined by a
+    space, which is how it was written in the markup.
+    """
+    value = element.get(name)
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return " ".join(value)
 
 
 def _prompt_context(context: str) -> str:
@@ -511,6 +525,8 @@ class HTMLDataParser:
 
         # Definition lists are commonly used for key-value data.
         for dl in soup.find_all("dl"):
+            if not isinstance(dl, Tag):
+                continue
             terms = [dt.get_text(strip=True) for dt in dl.find_all("dt")]
             definitions = [dd.get_text(strip=True) for dd in dl.find_all("dd")]
 
@@ -755,7 +771,7 @@ class WebDataExtractor(AbstractTool):
     def __init__(
         self,
         llm: AbstractChatModel,
-        output_model: BaseModel = ExtractedData,
+        output_model: type[BaseModel] = ExtractedData,
         *,
         security_manager: Optional[AbstractSecurityManager] = None,
         network_egress: Optional[Sequence[Tuple[str, int]]] = None,
@@ -889,7 +905,7 @@ class WebDataExtractor(AbstractTool):
         if not content:
             return [], strategies_tried
 
-        initial_extract = self._extract_data(url, content, content_type, context)
+        initial_extract = self._extract_data(url, content, content_type or "", context)
 
         # Documentation or an interface page is not data; keep going.
         if initial_extract and self._contains_actual_data(initial_extract[0]):
@@ -1196,10 +1212,12 @@ class WebDataExtractor(AbstractTool):
         ]
 
         for element in soup.find_all(["a", "button"]):
-            href = element.get("href", "")
+            if not isinstance(element, Tag):
+                continue
+            href = _attr_text(element, "href")
             text = element.get_text().strip().lower()
-            onclick = element.get("onclick", "").lower()
-            title = element.get("title", "").lower()
+            onclick = _attr_text(element, "onclick").lower()
+            title = _attr_text(element, "title").lower()
 
             combined_text = f"{text} {href.lower()} {onclick} {title}"
             if any(keyword in combined_text for keyword in data_keywords):
@@ -1214,7 +1232,9 @@ class WebDataExtractor(AbstractTool):
                     )
 
         for element in soup.find_all(attrs={"data-url": True}):
-            data_url = element.get("data-url")
+            if not isinstance(element, Tag):
+                continue
+            data_url = _attr_text(element, "data-url")
             if data_url:
                 potential_links.append(
                     {
@@ -1225,7 +1245,9 @@ class WebDataExtractor(AbstractTool):
 
         # Forms whose action looks like a data endpoint.
         for form in soup.find_all("form"):
-            action = form.get("action", "")
+            if not isinstance(form, Tag):
+                continue
+            action = _attr_text(form, "action")
             if action and any(
                 keyword in action.lower() for keyword in ["data", "download", "export"]
             ):
@@ -1238,7 +1260,9 @@ class WebDataExtractor(AbstractTool):
 
         # Iframes that embed a chart, table, or dashboard.
         for iframe in soup.find_all("iframe"):
-            src = iframe.get("src")
+            if not isinstance(iframe, Tag):
+                continue
+            src = _attr_text(iframe, "src")
             if src and any(
                 keyword in src.lower()
                 for keyword in ["data", "chart", "table", "dashboard"]

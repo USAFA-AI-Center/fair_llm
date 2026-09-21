@@ -11,17 +11,22 @@ import asyncio
 import os
 import queue
 from threading import Thread
-from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
+from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, Iterator, List, Optional
 
-try:
+if TYPE_CHECKING:
     import torch
 
     TORCH_INSTALLED = True
-except ImportError:
-    torch = None
-    TORCH_INSTALLED = False
+else:
+    try:
+        import torch
 
-try:
+        TORCH_INSTALLED = True
+    except ImportError:
+        torch = None
+        TORCH_INSTALLED = False
+
+if TYPE_CHECKING:
     import transformers
     from transformers import (
         AutoModelForCausalLM,
@@ -32,14 +37,26 @@ try:
     )
 
     TRANSFORMERS_INSTALLED = True
-except ImportError:
-    transformers = None
-    AutoModelForCausalLM = None
-    AutoTokenizer = None
-    TextIteratorStreamer = None
-    pipeline = None
-    BitsAndBytesConfig = None
-    TRANSFORMERS_INSTALLED = False
+else:
+    try:
+        import transformers
+        from transformers import (
+            AutoModelForCausalLM,
+            AutoTokenizer,
+            BitsAndBytesConfig,
+            TextIteratorStreamer,
+            pipeline,
+        )
+
+        TRANSFORMERS_INSTALLED = True
+    except ImportError:
+        transformers = None
+        AutoModelForCausalLM = None
+        AutoTokenizer = None
+        TextIteratorStreamer = None
+        pipeline = None
+        BitsAndBytesConfig = None
+        TRANSFORMERS_INSTALLED = False
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.interfaces.llm import (
@@ -459,7 +476,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         # Pick the most common non-FP8 dtype as cast target (usually bfloat16)
         non_fp8 = {k: v for k, v in dtype_counts.items() if "float8" not in k}
         if non_fp8:
-            target_name = max(non_fp8, key=non_fp8.get)
+            target_name = max(non_fp8, key=lambda dtype_name: non_fp8[dtype_name])
             # Map the string back to a torch dtype
             target_dtype = next(
                 p.dtype for p in self.model.parameters() if str(p.dtype) == target_name
@@ -493,7 +510,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             # prompted by text planners, so a tool observation is sent as
             # system text.
             role = "system" if msg.role == "tool" else msg.role
-            msg_dict = {"role": role, "content": msg.content or ""}
+            msg_dict: Dict[str, Any] = {"role": role, "content": msg.content or ""}
             if msg.name:
                 msg_dict["name"] = msg.name
             if msg.tool_calls:

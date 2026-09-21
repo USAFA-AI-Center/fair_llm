@@ -25,6 +25,9 @@ PROMOTED_NAMES = [
     "save_agent_config",
     "DocumentProcessor",
     "create_mcp_enhanced_registry",
+    "AbstractCommunicator",
+    "InMemoryCommunicator",
+    "CrossEncoderRerankingRetriever",
 ]
 
 

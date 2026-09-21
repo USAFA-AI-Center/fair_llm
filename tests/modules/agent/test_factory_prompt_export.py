@@ -8,6 +8,7 @@ import pytest
 from pydantic import BaseModel
 
 from fairlib.core.agent_config import deterministic_view
+from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.interfaces.tools import (
@@ -1979,3 +1980,24 @@ def test_checking_entry_names_in_a_large_config_is_linear():
     started = time.perf_counter()
     parse_agent_document(document)
     assert time.perf_counter() - started < 2.0
+
+
+class _BareWorker(BaseAgent):
+    """A worker that is a BaseAgent without being a SimpleAgent."""
+
+    async def arun(self, user_input: str | Message, *, resume: bool = False) -> str:
+        return "done"
+
+
+def test_export_multi_names_a_worker_that_is_not_a_simple_agent() -> None:
+    """Only a SimpleAgent has the planner and model a config document records."""
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    manager = build_worker_manager(
+        _mock_llm(),
+        [WorkerAgentTool(_BareWorker(), name="alpha", description="alpha worker")],
+    )
+
+    with pytest.raises(ConfigurationError, match="alpha"):
+        AgentFactory().export_multi(manager)

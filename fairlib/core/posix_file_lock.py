@@ -71,7 +71,8 @@ class PosixFileLock:
     def __exit__(self, *args: object) -> None:
         if self._handle is not None:
             try:
-                fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
+                if fcntl is not None:
+                    fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
             finally:
                 self._handle.close()
                 self._handle = None

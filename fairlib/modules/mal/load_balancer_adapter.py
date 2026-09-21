@@ -332,7 +332,7 @@ class LoadBalancerAdapter(AbstractChatModel):
             logger.info("Pre-loading model '%s' on a node...", self.model)
 
         dummy_messages = [{"role": "user", "content": "Hello"}]
-        probe_kwargs = (
+        probe_kwargs: Dict[str, Any] = (
             {"max_tokens": 1} if "max_tokens" in self.generation_options else {}
         )
 

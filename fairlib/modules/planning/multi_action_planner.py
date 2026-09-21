@@ -226,11 +226,12 @@ class MultiActionReActPlanner(BaseTextPlanner):
             )
 
         # Check the ceiling before examining any element.
-        if len(actions_data) > self._max_actions_per_turn:
+        ceiling = self._max_actions_per_turn
+        if ceiling is not None and len(actions_data) > ceiling:
             raise PlannerParseError(
                 "MultiActionReActPlanner: the turn requested "
                 f"{len(actions_data)} actions but max_actions_per_turn is "
-                f"{self._max_actions_per_turn}.",
+                f"{ceiling}.",
                 raw_output=response_text,
             )
 

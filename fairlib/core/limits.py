@@ -42,6 +42,9 @@ __all__ = [
 ]
 
 
+_N = TypeVar("_N", int, float)
+
+
 def _read(path: tuple[str, ...]) -> object:
     try:
         from fairlib.core.config import settings
@@ -64,16 +67,56 @@ def _read(path: tuple[str, ...]) -> object:
     return value
 
 
+def _renders_safely(number: "int | float") -> bool:
+    """True for a finite float, or an int no wider than a machine word.
+
+    The two checks are total: neither can raise for its type. An int past
+    64 bits is no usable cap, and the next message that renders it would hit
+    the integer-string-conversion limit, the bound optional_int keeps too.
+    """
+    if isinstance(number, float):
+        return math.isfinite(number)
+    return int.bit_length(number) <= 64
+
+
+def _read_number(path: tuple[str, ...], convert: "type[_N]") -> "Optional[_N]":
+    """Return the number convert reads at path, or None when unset or zero.
+
+    Raises ConfigurationError for a value no usable number can be read from:
+    a settings group, text that is not numeric, NaN, an infinity, or an int
+    wider than a machine word.
+    """
+    value = _read(path)
+    if not value:
+        return None
+    if isinstance(value, (int, float, str)):
+        try:
+            number = convert(value)
+        except (ValueError, OverflowError):
+            number = None
+        if number is not None and _renders_safely(number):
+            return number
+    from fairlib.core.errors import ConfigurationError
+
+    raise ConfigurationError(
+        "Setting path '"
+        + ".".join(path)
+        + "' holds a "
+        + type(value).__name__
+        + " that is not a finite number."
+    )
+
+
 def limit(*path: str) -> int:
     """Return the integer cap at path under settings; 0 means unlimited."""
-    value = _read(path)
-    return int(value) if value else 0
+    value = _read_number(path, int)
+    return value if value is not None else 0
 
 
 def limit_float(*path: str) -> float:
     """Return the float cap at path under settings; 0 means unlimited."""
-    value = _read(path)
-    return float(value) if value else 0.0
+    value = _read_number(path, float)
+    return value if value is not None else 0.0
 
 
 def clamp_retry_after_seconds(value: float, cap: float) -> float:
@@ -137,21 +180,27 @@ def optional_float(value: object) -> Optional[float]:
 
     The same drop-not-coerce rule as optional_int for a field typed as an
     optional real number; bool is excluded. A value that is not a finite
-    number is dropped too: an int too large for a C double (float() would
-    raise OverflowError) and NaN or an infinity (which break equality and
+    number is dropped too: an int too large for a C double (the conversion
+    raises OverflowError) and NaN or an infinity (which break equality and
     serialize as non-standard JSON tokens) are not usable measurements.
+    The value is converted through int's and float's own __float__, not the
+    value's, so a subclass cannot raise from the conversion or answer with
+    another number, and the result is an exact float whose comparisons and
+    arithmetic are float's own, the same way optional_int reads bit_length
+    through the base type.
     """
     if exact_isinstance(value, bool):
         return None
     if exact_isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if exact_isinstance(value, int):
+        number = float.__float__(value)
+    elif exact_isinstance(value, int):
         try:
-            number = float(value)
+            number = int.__float__(value)
         except OverflowError:
             return None
-        return number if math.isfinite(number) else None
-    return None
+    else:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def optional_str(value: object) -> Optional[str]:

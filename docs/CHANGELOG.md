@@ -31,6 +31,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (0 = unlimited). Demo: `demos/demo_token_cost_budgeting.py` (requires
   `pip install 'fair-llm[local]'` for HuggingFaceAdapter / torch).
 
+- `fairlib` ships a `py.typed` marker, so mypy and pyright read its
+  annotations in consumer projects. `make package-smoke` checks the marker in
+  the built wheel and reports `pyright --verifytypes fairlib` completeness from
+  a clean install.
+
+- `CrossEncoderRerankingRetriever`, `InMemoryCommunicator` and
+  `AbstractCommunicator` import from `fairlib`. A test holds every python
+  block in `README.md` and `docs/` to the top-level surface: a name imported
+  from `fairlib` must be exported, and an exported name is imported from
+  `fairlib`, not a deep module path.
+
+- The `mcp` extra installs the MCP SDK that `fairlib.modules.mcp` imports; `all`
+  includes it.
+
+- `make qa` runs pyright (standard mode) over `fairlib/` against the committed
+  baseline `scripts/pyright-baseline.txt`. A new error, a stale entry, or any
+  error in `fairlib/core/interfaces/` or `fairlib/__init__.py` fails the gate;
+  a change that fixes errors shrinks the baseline with
+  `python scripts/pyright_baseline.py --update`.
+
 ### Changed
 
 - `ModelManager.get_model()` (and `AbstractModelManager`) accepts optional
@@ -62,6 +82,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both sleep and `DegradedResponse.retry_after` (capped by
   `limits.mal.max_retry_after_seconds` when that cap is non-zero, else the
   adapter timeout).
+
+- `AbstractTool.acall` takes `tool_input: Any`. A tool annotates its own input
+  schema (`acall(self, tool_input: WeatherInput)`), which type checkers accept
+  as an override.
+
+- `AbstractTool.invoke` raises `ToolInputValidationError` when `tool_input` is
+  not an instance of the tool's `input_schema`, or when the tool has no
+  `BaseModel` subclass as its `input_schema`; unlike `ToolExecutor`, it does
+  not re-validate a different model. Migration: pass an instance of
+  `tool.input_schema`.
+
+- `AbstractChatModel.astream` and `AbstractLanguageModel.astream` are declared
+  as plain methods returning an async iterator. `async def` generator
+  implementations conform; call sites iterate the result with `async for` and
+  do not await the call.
+
+- `JsonSessionStore.save` accepts any `AbstractCheckpoint`. A checkpoint that
+  is not an `AgentCheckpoint` (including a subclass) is stored as one when its
+  `to_dict()` carries the `AgentCheckpoint` fields with their types and the
+  current `version`, and its `metadata` is a dict of plain JSON data (dicts
+  with `str` keys, lists, `str`, `int`, finite `float`, `bool` and `None`);
+  otherwise `save` raises `ConfigurationError` before writing. A value whose
+  type subclasses one of these is stored as the base value it holds, read
+  without calling its own methods. A list is stored as it stands at the
+  moment it is copied, so `save` does bounded work while another thread
+  appends to it. A `to_dict()` that raises
+  a fairlib error propagates it; any other exception it raises becomes
+  `ConfigurationError`. Loaded checkpoints are `AgentCheckpoint` instances.
 
 - `BaseAgent.arun` now accepts keyword-only `resume: bool = False`. Custom
   subclasses that do not implement resume behavior may ignore it, but must add
@@ -192,6 +240,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `dataclasses.asdict` walk, adds read-only mappings and enum members, and
   refuses a value it cannot copy with a `ConfigurationError`.
 
+- `fairlib/` type-checks clean: pyright (standard mode) reports no errors,
+  warnings or notes, and `scripts/pyright-baseline.txt` holds no entries, so
+  any pyright error fails `make qa`. An optional SDK import is visible to the
+  type checker through an `if TYPE_CHECKING:` import beside its runtime guard,
+  which keeps every module-level name and `*_INSTALLED` flag it had.
+  `typings/faiss/` records the faiss signatures a caller gets at runtime,
+  which the package's generated source does not show.
+- `fairlib.core.interfaces.memory.AbstractEmbedder` is
+  `fairlib.core.interfaces.embedder.AbstractEmbedder`: one class on both
+  import paths, so a shipped embedder is an instance of the interface that
+  `FaissVectorStore` and `ChromaDBVectorStore` take as their `embedder`.
+- `limit()` and `limit_float()` raise `ConfigurationError` for a settings
+  path whose value no usable number can be read from: a settings group, text
+  that is not numeric, NaN, an infinity, or an int wider than a machine
+  word (no usable cap, and past the integer-string-conversion limit the next
+  message that renders it fails).
+- `optional_float` converts through `int`'s and `float`'s own `__float__`
+  and returns an exact `float`, so a subclass value (a `numpy.float64`
+  included) is kept as the plain float it stores, and a subclass cannot
+  raise from the conversion or answer with another number.
+- A model call reads what a bound budget's `reserve_before_model` returns
+  through `fairlib.core.model_invocation.reserved_usd`, by its identity and
+  real type alone, never its own truth test or conversion: None and a real
+  zero reserve nothing, a negative amount counts as zero, and anything that
+  is not a finite real number (text, a bool, NaN, an infinity, a `Decimal`,
+  an object that reports itself as false) raises `ConfigurationError` before
+  the model is called, so a reservation is never read as zero. Room a budget
+  took before giving a refused answer stays with that budget, since no
+  amount was stated to hand back. `CostBudget` returns a float and is
+  unaffected.
+- `WorkerAgentTool._compose_task` raises `ToolInputValidationError` for an
+  input with no str `subtask`.
+- `GraphingTool` raises `ToolInvocationError` for a column name that appears
+  more than once, for JSON input that is not an object ("No data provided
+  for plotting"), and for instruction-driven plot code on a tool built
+  without a language model.
+- Annotations state what the code does: `ModelSelector.select_model` returns
+  `Optional[str]`; `MCPPromptSpec` message roles are `"user"` or
+  `"assistant"`; `ChunkingStrategy.name` is read-only;
+  `WebDataExtractorTool(output_model=...)` takes a model class;
+  `GraphingTool(allowed_libraries=...)` accepts None.
+
 ### Fixed
 
 - A `CostBudget` bound on a model charges a streamed call once when the
@@ -214,6 +304,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about who owns it. The stream takes the hold before it decides whether
   to settle, so a claim that lands while the stream is finishing cannot
   leave the call settled twice.
+
+- `BaseAgent.load_state` rewinds to a checkpoint that is not an
+  `AgentCheckpoint` by reading it through its `to_dict`, and raises
+  `ConfigurationError` when that `to_dict` raises or hands back something
+  that is not a checkpoint payload; memory is left as it was.
+- `JsonSessionStore.save_agent` raises `ConfigurationError` when the agent's
+  memory returns a history that holds no messages to read (a non-iterable),
+  so such a memory is never saved as an empty session.
+- `AgentFactory.export_multi` raises a `ConfigurationError` naming a worker
+  that is not a `SimpleAgent`, which has no planner or model for a config
+  document to record.
+- `MCPClient.call_tool` reads text only from the SDK's text blocks, so a
+  server block of another type carrying a non-str `text` field renders as
+  its own text and the call raises nothing but `MCPError`.
+- An MCP tool schema whose property declares a list of types keeps every
+  declared field; that property is typed `Any`.
+- `DocumentProcessor()` uses its built-in defaults when the settings file
+  leaves `rag_system` unset.
+- The chaos harness's breaker listener drops a state change when the harness
+  has no bus bound.
 
 ## [0.6.3] - 2026-09-10
 

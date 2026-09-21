@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import pickle
-from typing import Any, Dict, List, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
 
 import numpy as np
 
@@ -15,22 +15,29 @@ from fairlib.core.json_utils import plain_data
 from fairlib.core.types import Document
 from fairlib.modules.memory.filters import metadata_matches
 
-try:
+if TYPE_CHECKING:
     import faiss
 
-    try:
-        faiss.omp_set_num_threads(os.cpu_count() or 1)
-    except Exception:
-        pass
     _FAISS_AVAILABLE = True
-except ImportError:
-    _FAISS_AVAILABLE = False
+else:
+    try:
+        import faiss
 
+        try:
+            faiss.omp_set_num_threads(os.cpu_count() or 1)
+        except Exception:
+            pass
+        _FAISS_AVAILABLE = True
+    except ImportError:
+        _FAISS_AVAILABLE = False
+
+# torch is read only to ask whether a CUDA device is present.
 try:
     import torch
 
     _TORCH_AVAILABLE = True
 except Exception:
+    torch = None
     _TORCH_AVAILABLE = False
 
 
@@ -81,9 +88,12 @@ class FaissVectorStore(AbstractVectorStore):
             faiss.normalize_L2(embs)
 
         self._ensure_index(embs.shape[1])
+        index = self.index
+        if index is None:
+            raise ConfigurationError("FAISS index was not created before adding.")
         start_id = len(self._documents)
         ids = np.arange(start_id, start_id + len(documents), dtype="int64")
-        self.index.add_with_ids(embs, ids)
+        index.add_with_ids(embs, ids)
 
         self._documents.extend(documents)
         self._maybe_refresh_gpu()
@@ -230,11 +240,11 @@ class FaissVectorStore(AbstractVectorStore):
 
     def _maybe_move_to_gpu(self):
         """Create/refresh a GPU mirror if requested and available."""
-        if not self.use_gpu:
+        if not self.use_gpu or self.index is None:
             self.faiss_on_gpu = False
             self.gpu_index = None
             return
-        if not _TORCH_AVAILABLE or not torch.cuda.is_available():
+        if not _TORCH_AVAILABLE or torch is None or not torch.cuda.is_available():
             self.faiss_on_gpu = False
             self.gpu_index = None
             return

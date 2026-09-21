@@ -10,6 +10,7 @@ from typing import Any, List, Mapping, Optional, Sequence
 
 from ..message import Message
 from ..types import Document
+from .embedder import AbstractEmbedder as AbstractEmbedder
 
 
 class AbstractMemory(abc.ABC):
@@ -60,30 +61,6 @@ class AbstractArtifactReGrounder(abc.ABC):
     async def arefresh(self) -> Sequence[Message]:
         """Asynchronously return pinned messages carrying fresh artifact content."""
         return await asyncio.to_thread(self.refresh)
-
-
-class AbstractEmbedder(abc.ABC):
-    """
-    An interface for a class that can convert text into numerical vectors.
-    """
-
-    @abc.abstractmethod
-    def embed_documents(self, texts: List[str]) -> List[List[float]]:
-        """Synchronously embeds a list of documents."""
-        ...
-
-    async def aembed_documents(self, texts: List[str]) -> List[List[float]]:
-        """Asynchronously embeds a list of documents."""
-        return await asyncio.to_thread(self.embed_documents, texts)
-
-    @abc.abstractmethod
-    def embed_query(self, text: str) -> List[float]:
-        """Synchronously embeds a single query text."""
-        ...
-
-    async def aembed_query(self, text: str) -> List[float]:
-        """Asynchronously embeds a single query text."""
-        return await asyncio.to_thread(self.embed_query, text)
 
 
 class AbstractVectorStore(abc.ABC):

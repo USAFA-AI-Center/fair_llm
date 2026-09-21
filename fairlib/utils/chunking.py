@@ -12,7 +12,10 @@ from fairlib.core.errors import ConfigurationError
 class ChunkingStrategy(Protocol):
     """Protocol implemented by document chunkers."""
 
-    name: str
+    @property
+    def name(self) -> str:
+        """Short label identifying the strategy."""
+        ...
 
     def split_text(self, text: str, *, max_chars: int) -> list[str]:
         """Split text into chunks whose size is bounded where possible."""
@@ -87,8 +90,8 @@ def resolve_chunking_strategy(
 
     if strategy is None:
         return SemanticChunker()
-    if hasattr(strategy, "split_text"):
-        return strategy  # type: ignore[return-value]
+    if not isinstance(strategy, str) and hasattr(strategy, "split_text"):
+        return strategy
     normalized = str(strategy).strip().lower().replace("_", "-")
     if normalized in {"semantic", "meaning", "by-meaning"}:
         return SemanticChunker()

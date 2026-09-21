@@ -181,6 +181,7 @@ _LAZY_LOAD_MAP = {
     "AbstractEmbedder": "fairlib.core.interfaces.embedder",
     "AbstractPerception": "fairlib.core.interfaces.perception",
     "AbstractSecurityManager": "fairlib.core.interfaces.security",
+    "AbstractCommunicator": "fairlib.core.interfaces.communicator",
     "AbstractCheckpoint": "fairlib.core.interfaces.checkpoint",
     "AbstractSessionRecord": "fairlib.core.interfaces.session",
     "AbstractSessionRegistry": "fairlib.core.interfaces.session",
@@ -196,6 +197,7 @@ _LAZY_LOAD_MAP = {
     "WorkerAgentTool": "fairlib.modules.agent.worker_tool",
     "WorkerSubtaskInput": "fairlib.modules.agent.worker_tool",
     "build_worker_manager": "fairlib.modules.agent.worker_manager",
+    "InMemoryCommunicator": "fairlib.modules.communication.in_memory_communicator",
     "AgentFactory": "fairlib.modules.agent.factory",
     "save_agent_config": "fairlib.modules.agent.factory",
     "load_agent": "fairlib.modules.agent.factory",
@@ -224,6 +226,7 @@ _LAZY_LOAD_MAP = {
     "DummyEmbedder": "fairlib.modules.memory.embedder",
     "SimpleRetriever": "fairlib.modules.memory.retriever",
     "HybridRetrievalResult": "fairlib.modules.memory.retriever",
+    "CrossEncoderRerankingRetriever": "fairlib.modules.memory.retriever_rerank",
     "FixedSizeChunker": "fairlib.utils.chunking",
     "SemanticChunker": "fairlib.utils.chunking",
     "SentenceChunker": "fairlib.utils.chunking",
@@ -469,6 +472,7 @@ __all__ = [
     "AbstractEmbedder",
     "AbstractPerception",
     "AbstractSecurityManager",
+    "AbstractCommunicator",
     "AbstractCheckpoint",
     "AbstractSessionRecord",
     "AbstractSessionRegistry",
@@ -484,6 +488,7 @@ __all__ = [
     "WorkerAgentTool",
     "WorkerSubtaskInput",
     "build_worker_manager",
+    "InMemoryCommunicator",
     "AgentFactory",
     "save_agent_config",
     "load_agent",
@@ -512,6 +517,7 @@ __all__ = [
     "DummyEmbedder",
     "SimpleRetriever",
     "HybridRetrievalResult",
+    "CrossEncoderRerankingRetriever",
     "FixedSizeChunker",
     "SemanticChunker",
     "SentenceChunker",
@@ -652,6 +658,7 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.embedder import AbstractEmbedder
     from fairlib.core.interfaces.perception import AbstractPerception
     from fairlib.core.interfaces.security import AbstractSecurityManager
+    from fairlib.core.interfaces.communicator import AbstractCommunicator
     from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
     from fairlib.core.interfaces.session import (
         AbstractSessionRecord,
@@ -706,6 +713,9 @@ if TYPE_CHECKING:
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
     from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.communication.in_memory_communicator import (
+        InMemoryCommunicator,
+    )
     from fairlib.modules.agent.factory import (
         AgentFactory,
         extract_config,
@@ -737,6 +747,7 @@ if TYPE_CHECKING:
         SentenceTransformerEmbedder,
     )
     from fairlib.modules.memory.retriever import HybridRetrievalResult, SimpleRetriever
+    from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
     from fairlib.modules.memory.grounding import GroundedContextBuilder
     from fairlib.modules.memory.citation_verifier import CitationVerifier
     from fairlib.utils.chunking import (

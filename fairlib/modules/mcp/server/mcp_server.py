@@ -7,10 +7,12 @@ agent uses, so a tool behaves the same in process and over MCP.
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence, Tuple
+
+from pydantic import AnyUrl
 
 # The mcp package is an optional dependency.
-try:
+if TYPE_CHECKING:
     from mcp.server import Server
     from mcp.server.stdio import stdio_server
     from mcp.types import (
@@ -24,17 +26,32 @@ try:
     )
 
     MCP_INSTALLED = True
-except ImportError:
-    MCP_INSTALLED = False
-    Server = None
-    stdio_server = None
-    GetPromptResult = None
-    Prompt = None
-    PromptArgument = None
-    PromptMessage = None
-    Resource = None
-    TextContent = None
-    Tool = None
+else:
+    try:
+        from mcp.server import Server
+        from mcp.server.stdio import stdio_server
+        from mcp.types import (
+            GetPromptResult,
+            Prompt,
+            PromptArgument,
+            PromptMessage,
+            Resource,
+            TextContent,
+            Tool,
+        )
+
+        MCP_INSTALLED = True
+    except ImportError:
+        MCP_INSTALLED = False
+        Server = None
+        stdio_server = None
+        GetPromptResult = None
+        Prompt = None
+        PromptArgument = None
+        PromptMessage = None
+        Resource = None
+        TextContent = None
+        Tool = None
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractToolRegistry
@@ -42,6 +59,9 @@ from fairlib.core.log import get_logger
 from fairlib.modules.action.executor import ToolExecutor
 
 logger = get_logger(__name__)
+
+# The two roles MCP allows on a prompt message.
+_PromptRole = Literal["user", "assistant"]
 
 
 @dataclass(frozen=True)
@@ -61,16 +81,16 @@ class MCPPromptSpec:
 
     name: str
     description: str
-    messages: Tuple[Tuple[str, str], ...]
+    messages: Tuple[Tuple[_PromptRole, str], ...]
     arguments: Tuple[MCPPromptArgument, ...] = field(default_factory=tuple)
 
     def render(
         self, arguments: Optional[Dict[str, str]]
-    ) -> Tuple[Tuple[str, str], ...]:
+    ) -> Tuple[Tuple[_PromptRole, str], ...]:
         """Return the messages with placeholders filled from arguments. A
         placeholder with no matching argument leaves that text unchanged."""
         values = arguments or {}
-        rendered = []
+        rendered: List[Tuple[_PromptRole, str]] = []
         for role, text in self.messages:
             try:
                 rendered.append((role, text.format(**values)))
@@ -136,14 +156,13 @@ class MCPServer:
         self._resources: Dict[str, MCPResourceSpec] = {
             r.uri: r for r in (resources or [])
         }
-        self._server: Optional[Server] = None
+        self._server = Server(self._name)
         self._setup_server()
 
     def _setup_server(self) -> None:
-        """Create the Server and register handlers. Prompt and resource handlers
-        are registered only when there is something to serve, so the server
-        does not advertise a capability it cannot back."""
-        self._server = Server(self._name)
+        """Register handlers on the Server. Prompt and resource handlers are
+        registered only when there is something to serve, so the server does
+        not advertise a capability it cannot back."""
         self._setup_tool_handlers()
         if self._prompts:
             self._setup_prompt_handlers()
@@ -217,7 +236,7 @@ class MCPServer:
         async def handle_list_resources() -> List[Resource]:
             return [
                 Resource(
-                    uri=spec.uri,
+                    uri=AnyUrl(spec.uri),
                     name=spec.name,
                     description=spec.description,
                     mimeType=spec.mime_type,
@@ -226,7 +245,7 @@ class MCPServer:
             ]
 
         @self._server.read_resource()
-        async def handle_read_resource(uri) -> str:
+        async def handle_read_resource(uri: AnyUrl) -> str:
             spec = self._resources.get(str(uri))
             if spec is None:
                 raise ToolInvocationError(

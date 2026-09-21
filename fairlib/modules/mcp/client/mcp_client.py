@@ -13,25 +13,39 @@ if TYPE_CHECKING:
     from fairlib.core.config_schemas import MCPServerConfig
 
 # The mcp package is an optional dependency.
-try:
+if TYPE_CHECKING:
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
+    from mcp.types import TextContent
 
     MCP_INSTALLED = True
-except ImportError:
-    MCP_INSTALLED = False
-    ClientSession = None
-    StdioServerParameters = None
-    stdio_client = None
+else:
+    try:
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        from mcp.types import TextContent
+
+        MCP_INSTALLED = True
+    except ImportError:
+        MCP_INSTALLED = False
+        ClientSession = None
+        StdioServerParameters = None
+        stdio_client = None
+        TextContent = None
 
 # The SSE client is missing from older mcp releases.
-try:
+if TYPE_CHECKING:
     from mcp.client.sse import sse_client
 
     SSE_AVAILABLE = True
-except ImportError:
-    SSE_AVAILABLE = False
-    sse_client = None
+else:
+    try:
+        from mcp.client.sse import sse_client
+
+        SSE_AVAILABLE = True
+    except ImportError:
+        SSE_AVAILABLE = False
+        sse_client = None
 
 
 class MCPClient:
@@ -90,27 +104,29 @@ class MCPClient:
         if self._connected:
             return
 
-        self._shutdown_event = asyncio.Event()
-        self._ready_event = asyncio.Event()
+        shutdown_event = asyncio.Event()
+        ready_event = asyncio.Event()
+        self._shutdown_event = shutdown_event
+        self._ready_event = ready_event
         self._connection_error = None
 
         if self.config.transport == "stdio":
             self._connection_task = asyncio.create_task(
-                self._run_stdio_connection(), name=f"mcp-connection-{self.name}"
+                self._run_stdio_connection(ready_event, shutdown_event),
+                name=f"mcp-connection-{self.name}",
             )
         elif self.config.transport == "sse":
             self._connection_task = asyncio.create_task(
-                self._run_sse_connection(), name=f"mcp-connection-{self.name}"
+                self._run_sse_connection(ready_event, shutdown_event),
+                name=f"mcp-connection-{self.name}",
             )
         else:
             raise ConfigurationError(f"Unknown transport: {self.config.transport}")
 
         try:
-            await asyncio.wait_for(
-                self._ready_event.wait(), timeout=self.config.timeout
-            )
+            await asyncio.wait_for(ready_event.wait(), timeout=self.config.timeout)
         except asyncio.TimeoutError:
-            self._shutdown_event.set()
+            shutdown_event.set()
             raise MCPError(f"Connection to MCP server '{self.name}' timed out")
 
         if self._connection_error:
@@ -118,14 +134,17 @@ class MCPClient:
                 f"Failed to connect to MCP server '{self.name}': {self._connection_error}"
             )
 
-    async def _run_stdio_connection(self) -> None:
-        """Hold the stdio transport and session open until the shutdown event
-        fires. A failure is stored in _connection_error for connect to raise."""
+    async def _run_stdio_connection(
+        self, ready_event: asyncio.Event, shutdown_event: asyncio.Event
+    ) -> None:
+        """Hold the stdio transport and session open until shutdown_event
+        fires, setting ready_event once the session is up or has failed. A
+        failure is stored in _connection_error for connect to raise."""
         if not self.config.command:
             self._connection_error = ValueError(
                 "stdio transport requires 'command' in config"
             )
-            self._ready_event.set()
+            ready_event.set()
             return
 
         server_params = StdioServerParameters(
@@ -140,32 +159,34 @@ class MCPClient:
                     self.session = session
                     await session.initialize()
                     self._connected = True
-                    self._ready_event.set()
+                    ready_event.set()
 
-                    await self._shutdown_event.wait()
+                    await shutdown_event.wait()
 
         except Exception as e:
             self._connection_error = e
-            self._ready_event.set()
+            ready_event.set()
         finally:
             self.session = None
             self._connected = False
 
-    async def _run_sse_connection(self) -> None:
+    async def _run_sse_connection(
+        self, ready_event: asyncio.Event, shutdown_event: asyncio.Event
+    ) -> None:
         """SSE counterpart of _run_stdio_connection."""
         if not SSE_AVAILABLE:
             self._connection_error = ValueError(
                 "SSE transport not available. "
                 "Ensure you have the latest version of the 'mcp' library."
             )
-            self._ready_event.set()
+            ready_event.set()
             return
 
         if not self.config.url:
             self._connection_error = ValueError(
                 "SSE transport requires 'url' in config"
             )
-            self._ready_event.set()
+            ready_event.set()
             return
 
         try:
@@ -174,13 +195,13 @@ class MCPClient:
                     self.session = session
                     await session.initialize()
                     self._connected = True
-                    self._ready_event.set()
+                    ready_event.set()
 
-                    await self._shutdown_event.wait()
+                    await shutdown_event.wait()
 
         except Exception as e:
             self._connection_error = e
-            self._ready_event.set()
+            ready_event.set()
         finally:
             self.session = None
             self._connected = False
@@ -230,13 +251,14 @@ class MCPClient:
         Raises:
             MCPError: If not connected.
         """
-        if not self.is_connected:
+        session = self.session
+        if not self.is_connected or session is None:
             raise MCPError("Not connected to MCP server")
 
         if self._tools_cache is not None and not refresh:
             return self._tools_cache
 
-        response = await self.session.list_tools()
+        response = await session.list_tools()
 
         self._tools_cache = [
             {
@@ -263,12 +285,13 @@ class MCPClient:
         Raises:
             MCPError: If not connected or the call exceeds the configured timeout.
         """
-        if not self.is_connected:
+        session = self.session
+        if not self.is_connected or session is None:
             raise MCPError("Not connected to MCP server")
 
         try:
             result = await asyncio.wait_for(
-                self.session.call_tool(tool_name, arguments),
+                session.call_tool(tool_name, arguments),
                 timeout=self.config.timeout,
             )
 
@@ -277,7 +300,9 @@ class MCPClient:
                 if isinstance(contents, list):
                     text_parts = []
                     for c in contents:
-                        if hasattr(c, "text"):
+                        # Only a text block declares text as a string; any
+                        # other block may carry an extra field of that name.
+                        if isinstance(c, TextContent):
                             text_parts.append(c.text)
                         else:
                             text_parts.append(str(c))
