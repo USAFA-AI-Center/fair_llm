@@ -181,7 +181,12 @@ class ChaosScenario:
                 new_state,
                 failure_count: int,
             ) -> None:
-                self._bound_bus.emit(
+                # Read at call time so a harness rebound to another bus, or
+                # unbound, routes the change there or drops it.
+                bus = self._bound_bus
+                if bus is None:
+                    return
+                bus.emit(
                     BreakerStateChangeEvent(
                         provider=provider,
                         old_state=old_state.value,

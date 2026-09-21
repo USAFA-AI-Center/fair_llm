@@ -503,7 +503,8 @@ async def _check_returns_output_schema(case: ToolConformanceCase) -> Conformance
         return _failed(
             check, f"acall returned {type(result).__name__}, not a ToolOutput"
         )
-    if inspect.isclass(schema) and not exact_isinstance(result, schema):
+    # The tuple form classifies result without retyping it as the schema.
+    if inspect.isclass(schema) and not exact_isinstance(result, (schema,)):
         return _failed(
             check, f"acall returned {type(result).__name__}, not {schema.__name__}"
         )
@@ -591,7 +592,8 @@ async def _check_side_effect_behaviour(case: ToolConformanceCase) -> Conformance
         return _skipped(check, "no sample_input")
     if side_effect in (SideEffect.MUTATING, SideEffect.EXTERNAL):
         return _skipped(check, f"{side_effect.value}: idempotence is not required")
-    before = _fingerprint(case.watched_root) if case.watched_root else None
+    watched_root = case.watched_root
+    before = _fingerprint(watched_root) if watched_root is not None else None
     try:
         first, first_error = _rendered(await case.call(case.sample_input))
         second, second_error = _rendered(await case.call(case.sample_input))
@@ -606,9 +608,9 @@ async def _check_side_effect_behaviour(case: ToolConformanceCase) -> Conformance
             check,
             f"{side_effect.value} tool gave different observations for the same input",
         )
-    if before is not None and _fingerprint(case.watched_root) != before:
+    if watched_root is not None and _fingerprint(watched_root) != before:
         return _failed(
-            check, f"{side_effect.value} tool changed files under {case.watched_root}"
+            check, f"{side_effect.value} tool changed files under {watched_root}"
         )
     detail = "idempotent"
     if before is not None:

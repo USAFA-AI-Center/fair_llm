@@ -6,19 +6,37 @@ import io
 import os
 import traceback
 import zipfile
-from typing import Any, Callable, Dict, Iterator, List, Optional, TypeVar
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Protocol,
+    TypeVar,
+    runtime_checkable,
+)
 
 from PIL import Image
 
-try:
+if TYPE_CHECKING:
     import pdfplumber
     import pytesseract
     from pdf2image import convert_from_path
 
     PDF_LIBS_AVAILABLE = True
-except ImportError:
-    PDF_LIBS_AVAILABLE = False
-    pdfplumber, convert_from_path, pytesseract = None, None, None
+else:
+    try:
+        import pdfplumber
+        import pytesseract
+        from pdf2image import convert_from_path
+
+        PDF_LIBS_AVAILABLE = True
+    except ImportError:
+        PDF_LIBS_AVAILABLE = False
+        pdfplumber, convert_from_path, pytesseract = None, None, None
 
 import docx
 import pandas as pd
@@ -37,13 +55,26 @@ _T = TypeVar("_T")
 
 logger = get_logger(__name__)
 
-try:
+if TYPE_CHECKING:
     from fairlib import settings
 
     CONFIG_AVAILABLE = True
-except ImportError:
-    CONFIG_AVAILABLE = False
-    logger.warning("Could not import settings from fairlib!")
+else:
+    try:
+        from fairlib import settings
+
+        CONFIG_AVAILABLE = True
+    except ImportError:
+        CONFIG_AVAILABLE = False
+        logger.warning("Could not import settings from fairlib!")
+
+
+@runtime_checkable
+class _HasText(Protocol):
+    """A slide shape that exposes its text, as autoshapes and placeholders do."""
+
+    @property
+    def text(self) -> str: ...
 
 
 class DocumentProcessor:
@@ -65,12 +96,12 @@ class DocumentProcessor:
 
         # Defaults keep the processor usable in tests and lightweight
         # deployments where the global settings object is unavailable.
-        self.files_directory = self.config.get("files_directory", "./files")
+        self.files_directory: str = self.config.get("files_directory", "./files")
         self.supported_extensions = self.config.get(
             "supported_extensions",
             {".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".csv", ".sql"},
         )
-        self.max_chunk_chars = self.config.get("max_chunk_chars", 1000)
+        self.max_chunk_chars: int = self.config.get("max_chunk_chars", 1000)
         # Upload size cap in megabytes (limits.documents.max_upload_mb); kept
         # in bytes for the comparisons below. 0 means unlimited.
         max_upload_mb = self.config.get(
@@ -86,9 +117,14 @@ class DocumentProcessor:
             )
         )
 
-        if CONFIG_AVAILABLE and hasattr(settings, "rag_system"):
-            rag_config = settings.rag_system
-
+        # rag_system is optional in the settings schema; an empty section
+        # keeps the built-in defaults above.
+        rag_config = (
+            settings.rag_system
+            if CONFIG_AVAILABLE and hasattr(settings, "rag_system")
+            else None
+        )
+        if rag_config is not None:
             self.files_directory = self.config.get(
                 "files_directory", rag_config.paths.files_directory
             )
@@ -438,7 +474,7 @@ class DocumentProcessor:
                 slide_text_parts = []
 
                 for shape in slide.shapes:
-                    if hasattr(shape, "text") and shape.text:
+                    if isinstance(shape, _HasText) and shape.text:
                         slide_text_parts.append(shape.text.strip())
 
                 if self.enable_ocr and pytesseract:

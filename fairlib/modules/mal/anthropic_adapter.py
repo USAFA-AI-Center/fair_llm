@@ -2,15 +2,31 @@
 
 import asyncio
 import os
-from typing import Any, AsyncIterator, Dict, Iterator, List, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+)
 
-try:
+if TYPE_CHECKING:
     import anthropic
     from anthropic import Anthropic, AsyncAnthropic
+    from anthropic.types import MessageParam, ToolResultBlockParam
 
     ANTHROPIC_INSTALLED = True
-except ImportError:
-    ANTHROPIC_INSTALLED = False
+else:
+    try:
+        import anthropic
+        from anthropic import Anthropic, AsyncAnthropic
+
+        ANTHROPIC_INSTALLED = True
+    except ImportError:
+        ANTHROPIC_INSTALLED = False
 
 from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -116,7 +132,7 @@ class AnthropicAdapter(AbstractChatModel):
 
     def _prepare_messages(
         self, messages: List[Message]
-    ) -> Tuple[str, List[Dict[str, Any]]]:
+    ) -> Tuple[str, List["MessageParam"]]:
         """
         Split messages into the system prompt and the Anthropic messages list.
 
@@ -124,25 +140,14 @@ class AnthropicAdapter(AbstractChatModel):
             A tuple of the system prompt string and the message dicts.
         """
         self._refuse_images_without_vision(messages)
-        system_parts = []
-        non_system = []
-        for msg in messages:
-            if msg.role == "system":
-                system_parts.append(msg.content)
-            elif msg.role == "tool" and not msg.tool_call_id:
-                # An unkeyed tool result cannot form a tool_result block, so
-                # it joins the system prompt like a text observation.
-                system_parts.append(msg.content or "")
-            else:
-                non_system.append(msg)
-        system_prompt = "\n\n".join(system_parts)
-
+        system_parts: List[str] = []
         # Keyed tool results become native tool_result blocks. Anthropic
         # requires every result for one assistant turn inside a single user
         # turn, so a contiguous run of role="tool" messages coalesces into
-        # one entry.
-        anthropic_messages: List[Dict[str, Any]] = []
-        tool_result_run: List[Dict[str, Any]] = []
+        # one entry. System text and unkeyed tool results leave the message
+        # list, so they do not break a run.
+        anthropic_messages: List["MessageParam"] = []
+        tool_result_run: List["ToolResultBlockParam"] = []
 
         def _flush_tool_run() -> None:
             if tool_result_run:
@@ -151,22 +156,29 @@ class AnthropicAdapter(AbstractChatModel):
                 )
                 tool_result_run.clear()
 
-        for msg in non_system:
-            if msg.role == "tool":
-                tool_result_run.append(
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": msg.tool_call_id,
-                        "content": msg.content or "",
-                    }
-                )
+        for msg in messages:
+            if msg.role == "system":
+                system_parts.append(msg.content)
+            elif msg.role == "tool":
+                if not msg.tool_call_id:
+                    # An unkeyed tool result cannot form a tool_result block,
+                    # so it joins the system prompt like a text observation.
+                    system_parts.append(msg.content or "")
+                else:
+                    tool_result_run.append(
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": msg.tool_call_id,
+                            "content": msg.content or "",
+                        }
+                    )
             else:
                 _flush_tool_run()
                 anthropic_messages.append(
                     {"role": msg.role, "content": msg.content or ""}
                 )
         _flush_tool_run()
-        return system_prompt, anthropic_messages
+        return "\n\n".join(system_parts), anthropic_messages
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """

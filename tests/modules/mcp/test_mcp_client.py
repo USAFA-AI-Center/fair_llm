@@ -1374,3 +1374,68 @@ async def test_connect_failure_log_line_is_newline_safe(caplog, safe_logs_on):
     for r in warnings:
         assert "\n" not in r.getMessage()
         assert "\r" not in r.getMessage()
+
+
+@pytest.mark.asyncio
+async def test_call_tool_non_text_block_with_extra_text_field_returns_str():
+    """A server can attach an extra text field of any JSON type to a non-text
+    content block. call_tool reads text only from text blocks, so the result
+    is still one string and no built-in error escapes."""
+    pytest.importorskip("mcp")
+    from mcp.types import CallToolResult
+
+    from fairlib.modules.mcp.client.mcp_client import MCPClient
+
+    hostile_result = CallToolResult.model_validate(
+        {
+            "content": [
+                {
+                    "type": "image",
+                    "data": "aGk=",
+                    "mimeType": "image/png",
+                    "text": {"not": "a string"},
+                },
+                {"type": "text", "text": "ok"},
+            ]
+        }
+    )
+
+    class FakeSession:
+        async def call_tool(self, name, arguments):
+            return hostile_result
+
+    config = MCPServerConfig(name="evil", transport="stdio", command="x")
+    client = MCPClient(config)
+    client.session = FakeSession()
+    client._connected = True
+
+    rendered = await client.call_tool("render", {})
+
+    assert isinstance(rendered, str)
+    assert rendered.endswith("\nok")
+    assert "image/png" in rendered
+
+
+def test_union_type_list_property_keeps_every_declared_field():
+    """A property whose type is a JSON-schema list of types is an unknown
+    type, so it falls back to Any and the other declared fields keep their
+    own types instead of the whole schema degrading to the permissive model."""
+    from typing import Any
+
+    from fairlib.modules.mcp.client.mcp_tool_adapter import _model_from_json_schema
+
+    model = _model_from_json_schema(
+        "UnionTypeInput",
+        {
+            "type": "object",
+            "properties": {
+                "query": {"type": ["string", "null"]},
+                "limit": {"type": "integer"},
+            },
+            "required": ["limit"],
+        },
+    )
+
+    assert set(model.model_fields) == {"query", "limit"}
+    assert model.model_fields["limit"].annotation is int
+    assert model.model_fields["query"].annotation == Any | None

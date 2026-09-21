@@ -28,6 +28,8 @@ from fairlib.core.limits import (
     exact_str,
     exception_text,
     exception_type_name,
+    optional_float,
+    type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
@@ -44,6 +46,7 @@ __all__ = [
     "StreamBudgetHold",
     "reply_usage",
     "request_digest",
+    "reserved_usd",
     "resolve_model_identity",
     "stream_budget_scope",
 ]
@@ -125,6 +128,30 @@ def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelI
             "describe_config() must report a non-empty str provider."
         )
     return name_text, provider_text
+
+
+def reserved_usd(answer: object) -> float:
+    """Return the USD a budget's reserve_before_model says it reserved.
+
+    A budget is any object with that method, so its answer is read by its
+    identity and its real type alone, never through its own truth test or
+    its own conversion (optional_float converts through the base type and
+    hands back an exact float): None and a real zero reserve nothing, a negative amount counts as zero, and
+    anything that is not a finite real number is a ConfigurationError, because
+    a reservation read as zero would let the call spend against a budget that
+    never held room for it. Room a budget took before giving an answer that
+    is refused stays with that budget: no amount was stated, so there is none
+    to hand back.
+    """
+    if answer is None:
+        return 0.0
+    amount = optional_float(answer)
+    if amount is None:
+        raise ConfigurationError(
+            "reserve_before_model must return a finite number of USD; got "
+            f"{type_name(answer)}."
+        )
+    return max(0.0, amount)
 
 
 def reply_usage(reply: object) -> Optional[Usage]:
@@ -427,7 +454,7 @@ class ModelInvocation:
                 self._reserved_usd = adopted
                 return
         reserved = reserve(llm, self._messages)
-        self._reserved_usd = max(0.0, float(reserved or 0.0))
+        self._reserved_usd = reserved_usd(reserved)
 
     def _release_budget(self) -> None:
         budget = self._budget

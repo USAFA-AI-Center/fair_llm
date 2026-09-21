@@ -20,7 +20,11 @@ import pytest
 from pydantic import BaseModel, Field
 
 from fairlib.core.base_agent import BaseAgent
-from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.errors import (
+    ConfigurationError,
+    ToolInputValidationError,
+    ToolInvocationError,
+)
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.tools import SideEffect, WorkerSummaryResult
 from fairlib.core.message import Action
@@ -927,3 +931,15 @@ def test_nested_worker_cannot_recover_tool_absent_from_delegator():
     inner.worker_bag = CapabilityBag.from_grants(tools=["shell"])
     with pytest.raises(CapabilityAttenuationError):
         asyncio.run(inner.acall(WorkerSubtaskInput(subtask="x")))
+
+
+class _NoSubtaskInput(BaseModel):
+    note: str = "context only"
+
+
+def test_compose_task_refuses_an_input_without_a_str_subtask():
+    """The default task text comes from subtask; its absence is a typed failure."""
+    with pytest.raises(ToolInputValidationError) as raised:
+        _tool()._compose_task(_NoSubtaskInput())
+
+    assert raised.value.tool_name == "echo_worker"

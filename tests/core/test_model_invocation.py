@@ -706,3 +706,90 @@ class TestStreamBudgetHold:
         ):
             pass
         assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["1.0", True, float("inf"), float("nan"), object()],
+    ids=["str", "bool", "inf", "nan", "object"],
+)
+def test_a_reservation_that_is_not_a_finite_number_is_refused(answer):
+    """A budget that cannot say what it reserved stops the call; it is never read as zero."""
+    budget = _RecordingBudget(reserve=answer)
+    with pytest.raises(ConfigurationError, match="reserve_before_model"):
+        with ModelInvocation(
+            None, identity=None, messages=_messages(), budget=budget, llm=object()
+        ):
+            pass
+    assert budget.calls == [("reserve", answer)]
+
+
+@pytest.mark.parametrize(
+    "answer", [None, 0, 0.0, -2.5], ids=["none", "0", "0.0", "neg"]
+)
+def test_a_reservation_of_nothing_reserves_nothing(answer):
+    budget = _RecordingBudget(reserve=answer)
+    with ModelInvocation(
+        None, identity=None, messages=_messages(), budget=budget, llm=object()
+    ):
+        pass
+    assert budget.calls == [("reserve", answer)]
+
+
+class _RefusesTruthiness:
+    """An answer whose own truth test cannot be asked."""
+
+    def __bool__(self) -> bool:
+        raise RuntimeError("truth test refused")
+
+
+class _ClaimsToBeNothing:
+    """An answer that is not a number and reports itself as false."""
+
+    def __bool__(self) -> bool:
+        return False
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [_RefusesTruthiness(), _ClaimsToBeNothing(), "", [], False],
+    ids=["truth-test-raises", "claims-false", "empty-str", "empty-list", "false"],
+)
+def test_a_reservation_is_read_by_its_type_never_by_its_own_truth_test(answer):
+    """Only None and a real zero reserve nothing; a falsy non-number is refused."""
+    budget = _RecordingBudget(reserve=answer)
+    with pytest.raises(ConfigurationError, match="reserve_before_model"):
+        with ModelInvocation(
+            None, identity=None, messages=_messages(), budget=budget, llm=object()
+        ):
+            pass
+
+
+class _LiesInFloat(int):
+    def __float__(self) -> float:
+        return -999.0
+
+
+class _ComparisonRefused(float):
+    def __gt__(self, other: object) -> bool:
+        raise RuntimeError("comparison refused")
+
+    __lt__ = __ge__ = __le__ = __gt__
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [(_LiesInFloat(3), 3.0), (_ComparisonRefused(2.5), 2.5)],
+    ids=["int-subclass-lies-in-float", "float-subclass-refuses-comparison"],
+)
+def test_a_subclass_reservation_is_held_as_the_plain_float_it_stores(answer, expected):
+    """The amount fairlib holds and hands back is an exact float of the real value."""
+    budget = _RecordingBudget(reserve=answer)
+    with ModelInvocation(
+        None, identity=None, messages=_messages(), budget=budget, llm=object()
+    ):
+        pass
+    kind, amount = budget.calls[-1]
+    assert kind == "consume"
+    assert type(amount) is float
+    assert amount == expected

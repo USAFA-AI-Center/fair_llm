@@ -36,7 +36,7 @@ class MCPToolRegistry(AbstractToolRegistry):
                 collide with a local tool. An empty string disables it.
         """
         self._clients: Dict[str, MCPClient] = {}
-        self._tools: Dict[str, MCPToolAdapter] = {}
+        self._tools: Dict[str, AbstractTool] = {}
         # Catalog names owned by each server, keyed by exact server name.
         # This map is the only predicate for "does this tool belong to
         # server X". Deriving ownership by string-matching the composite

@@ -43,7 +43,7 @@ from fairlib.core.events import PromptsReloadedEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
-from fairlib.core.limits import exception_text, limit
+from fairlib.core.limits import exception_text, limit, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.models import PromptCapture, PromptContent
@@ -156,6 +156,17 @@ def _enrich_capture(agent: SimpleAgent, capture: PromptCapture) -> PromptCapture
     return capture.model_copy(update={"max_actions_per_turn": effective})
 
 
+def _exportable_worker(name: str, tool: WorkerAgentTool) -> SimpleAgent:
+    """Return the worker behind tool when a config document can record it."""
+    worker = tool.worker
+    if not isinstance(worker, SimpleAgent):
+        raise ConfigurationError(
+            f"Worker '{name}' is a {type_name(worker)}; only a SimpleAgent "
+            "has the planner and model an agent config records."
+        )
+    return worker
+
+
 def _export_tool_registry(agent: SimpleAgent) -> AbstractToolRegistry:
     """Return the executor registry after verifying planner alignment."""
     registry = agent.tool_executor.tool_registry
@@ -259,7 +270,7 @@ class AgentFactory:
             workers: Dict[str, AgentConfigDocument] = {}
             for name, tool in worker_tools:
                 workers[name] = self._export_agent_node(
-                    tool.worker,
+                    _exportable_worker(name, tool),
                     stack=(),
                     include_nested_workers=True,
                     description=tool.description,
@@ -476,7 +487,7 @@ class AgentFactory:
                 ) in registry.get_all_tools().items():
                     if isinstance(tool, WorkerAgentTool):
                         workers[name] = self._export_agent_node(
-                            tool.worker,
+                            _exportable_worker(name, tool),
                             stack=stack,
                             include_nested_workers=True,
                             description=tool.description,

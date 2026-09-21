@@ -2,7 +2,7 @@
 
 import itertools
 from collections import defaultdict
-from typing import Callable, Dict, List, Tuple, TypeVar
+from typing import Any, Callable, Dict, List, Tuple, TypeVar
 
 from fairlib.core.errors import EventBusError
 from fairlib.core.events import FairlibEvent
@@ -24,8 +24,11 @@ class AgentEventBus(AbstractEventBus):
     """
 
     def __init__(self) -> None:
+        # Each list holds the callbacks for its key's event type. subscribe
+        # pairs the two through its signature; the mapping itself cannot
+        # express that pairing, so a stored callback accepts any event.
         self._subscribers: Dict[
-            type, List[Tuple[SubscriptionHandle, Callable[[FairlibEvent], None]]]
+            type, List[Tuple[SubscriptionHandle, Callable[[Any], None]]]
         ] = defaultdict(list)
         self._handle_counter = itertools.count(1)
 

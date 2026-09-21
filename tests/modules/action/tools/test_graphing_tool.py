@@ -458,3 +458,38 @@ async def test_the_default_render_wait_is_as_long_as_it_takes(tmp_path):
         if gt_mod._PLOT_LOCK.locked():
             gt_mod._PLOT_LOCK.release()
     assert json.loads(result.render())["status"] == "success"
+
+
+@pytest.mark.parametrize("raw", ["42", "null", '"my data"'])
+def test_parse_input_json_that_is_not_an_object_carries_no_data(tmp_path, raw):
+    tool = gt_mod.GraphingTool(
+        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
+    )
+    with pytest.raises(ToolInvocationError, match="No data provided"):
+        tool._parse_input(raw)
+
+
+@pytest.mark.parametrize(
+    "columns, rows",
+    [
+        (["a", "a"], [[1, 2], [3, 4]]),
+        (["year", "year"], [[2001, 2], [2002, 4]]),
+    ],
+)
+def test_analyze_data_rejects_a_repeated_column_name(tmp_path, columns, rows):
+    tool = gt_mod.GraphingTool(
+        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
+    )
+    with pytest.raises(ToolInvocationError, match="more than once") as excinfo:
+        tool._analyze_data({"columns": columns, "rows": rows})
+    assert excinfo.value.tool_name == "graphing_tool"
+
+
+def test_llm_plot_code_without_an_llm_is_a_typed_failure(tmp_path):
+    tool = gt_mod.GraphingTool(
+        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
+    )
+    data = {"columns": ["a", "b"], "rows": [[1, 2], [3, 4]]}
+    analysis = tool._analyze_data(data)
+    with pytest.raises(ToolInvocationError, match="language model"):
+        tool._generate_plot_code_with_llm(data, analysis, "custom", "T")

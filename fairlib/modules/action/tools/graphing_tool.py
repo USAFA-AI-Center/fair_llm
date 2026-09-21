@@ -64,8 +64,8 @@ class GraphingTool(AbstractTool):
         security_manager: AbstractSecurityManager,
         llm: Optional[AbstractChatModel] = None,
         output_dir: str = "./outputs",
-        allowed_libraries: List[str] = None,
-    ):
+        allowed_libraries: Optional[List[str]] = None,
+    ) -> None:
         """
         Args:
             security_manager: Security manager whose sandbox runs the plotting code.
@@ -174,10 +174,15 @@ class GraphingTool(AbstractTool):
     def _parse_input(self, tool_input: str) -> Dict[str, Any]:
         """Parse the input and normalize its data to the columns and rows form."""
         try:
-            data = json.loads(tool_input)
+            parsed = json.loads(tool_input)
         except json.JSONDecodeError:
-            # Non-JSON input is a bare instruction with no data.
-            data = {"instructions": tool_input}
+            parsed = None
+
+        # Only a JSON object can carry data; anything else is a bare
+        # instruction with none.
+        data: Dict[str, Any] = (
+            parsed if isinstance(parsed, dict) else {"instructions": tool_input}
+        )
 
         if "data" not in data:
             # WebDataExtractor output: use its first dataset.
@@ -202,7 +207,7 @@ class GraphingTool(AbstractTool):
         return data
 
     def _convert_to_standard_format(
-        self, data_content: Dict[str, Any]
+        self, data_content: Dict[str, Any] | List[Any]
     ) -> Dict[str, Any]:
         """Convert parallel arrays, a list of records, or x/y keys to columns and rows."""
 
@@ -273,7 +278,15 @@ class GraphingTool(AbstractTool):
         }
 
         for col in columns:
-            sample_values = df[col].dropna().head(10)
+            column = df[col]
+            if not isinstance(column, pd.Series):
+                # A repeated name selects a frame of columns, which has no
+                # single type to classify.
+                raise ToolInvocationError(
+                    f"Column name {col!r} appears more than once",
+                    tool_name=self.name,
+                )
+            sample_values = column.dropna().head(10)
 
             if self._is_date_column(col, sample_values):
                 analysis["date_columns"].append(col)
@@ -284,13 +297,13 @@ class GraphingTool(AbstractTool):
                 analysis["date_columns"].append(col)
                 analysis["has_time_series"] = True
                 analysis["column_types"][col] = "month"
-            elif pd.api.types.is_numeric_dtype(df[col]):
+            elif pd.api.types.is_numeric_dtype(column):
                 analysis["numeric_columns"].append(col)
                 analysis["column_types"][col] = "numeric"
             else:
                 analysis["text_columns"].append(col)
                 analysis["column_types"][col] = "text"
-                if df[col].nunique() < len(df) * 0.5:
+                if column.nunique() < len(df) * 0.5:
                     analysis["has_categories"] = True
 
         analysis["suggested_plot_type"] = self._suggest_plot_type(analysis, df)
@@ -335,6 +348,9 @@ class GraphingTool(AbstractTool):
 
         if not s.empty and s.str.fullmatch(r"\d{4}").all():
             year = pd.to_numeric(s, errors="coerce")
+            # A series converts to a series; any other shape is not a year column.
+            if not isinstance(year, pd.Series):
+                return False
             return year.between(1900, 2100).all()
 
         try:
@@ -663,6 +679,14 @@ else:
 
         from fairlib import Message
 
+        llm = self.llm
+        if llm is None:
+            raise ToolInvocationError(
+                "Instruction-driven plot code needs a language model, and this "
+                "tool was built without one",
+                tool_name=self.name,
+            )
+
         prompt = f"""
 Generate Python code to create a data visualization based on the following:
 
@@ -688,7 +712,7 @@ Requirements:
 Generate only the Python code, no explanations:
 """
 
-        response = self.llm.chat([Message(role="system", content=prompt)])
+        response = llm.chat([Message(role="system", content=prompt)])
 
         code = response.strip()
         if code.startswith("```python"):

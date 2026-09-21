@@ -8,7 +8,7 @@ This file includes a DummyEmbedder for testing and a functional
 SentenceTransformerEmbedder for production use.
 """
 
-from typing import List
+from typing import TYPE_CHECKING, List
 
 from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.log import get_logger
@@ -19,13 +19,18 @@ logger = get_logger(__name__)
 # This block safely imports the 'sentence_transformers' library. If the library
 # is not installed, it sets a flag to False and the program can continue to run,
 # allowing the use of other components like the DummyEmbedder.
-try:
+if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 
     SENTENCE_TRANSFORMERS_AVAILABLE = True
-except ImportError:
-    SentenceTransformer = None
-    SENTENCE_TRANSFORMERS_AVAILABLE = False
+else:
+    try:
+        from sentence_transformers import SentenceTransformer
+
+        SENTENCE_TRANSFORMERS_AVAILABLE = True
+    except ImportError:
+        SentenceTransformer = None
+        SENTENCE_TRANSFORMERS_AVAILABLE = False
 
 
 class DummyEmbedder(AbstractEmbedder):

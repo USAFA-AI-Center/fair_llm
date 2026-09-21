@@ -8,7 +8,14 @@ import pytest
 import fairlib.core.config as config_mod
 from fairlib.core.config import configure_settings
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.limits import bounded, exact_str, limit, switch, unlimited
+from fairlib.core.limits import (
+    bounded,
+    exact_str,
+    limit,
+    limit_float,
+    switch,
+    unlimited,
+)
 
 _HARDENED = """\
 api_keys:
@@ -311,6 +318,39 @@ class TestOptionalScalars:
         # A genuinely small subclass value is still kept.
         assert optional_int(LyingInt(42)) == 42
 
+    def test_optional_float_converts_through_the_base_type(self):
+        from fairlib.core.limits import optional_float
+
+        # A subclass cannot answer for its own value: a __float__ that
+        # raises or lies is never asked, and the result is an exact float
+        # whose comparisons are float's own.
+        class RefusesFloat(int):
+            def __float__(self):
+                raise ValueError("conversion refused")
+
+        class LiesInFloat(int):
+            def __float__(self):
+                return -999.0
+
+        class HostileFloat(float):
+            def __float__(self):
+                return -1.0
+
+            def __gt__(self, other):
+                raise RuntimeError("comparison refused")
+
+            __lt__ = __ge__ = __le__ = __gt__
+
+        assert optional_float(RefusesFloat(5)) == 5.0
+        assert optional_float(LiesInFloat(5)) == 5.0
+        kept = optional_float(HostileFloat(2.5))
+        assert type(kept) is float
+        assert kept == 2.5
+        assert max(0.0, kept) == 2.5
+        assert type(optional_float(7)) is float
+        assert optional_float(RefusesFloat(10**400)) is None
+        assert optional_float(HostileFloat("inf")) is None
+
     def test_optional_str_keeps_pathological_text_verbatim(self):
         from fairlib.core.limits import optional_str
 
@@ -330,3 +370,71 @@ class TestOptionalScalars:
         assert optional_str(7) is None
         assert optional_str(["length"]) is None
         assert optional_str({"r": "length"}) is None
+
+
+@pytest.mark.parametrize("reader", [limit, limit_float], ids=["limit", "limit_float"])
+def test_a_path_that_holds_no_number_is_a_configuration_error(reader) -> None:
+    """A settings group is not a cap, and says so by type."""
+    with pytest.raises(ConfigurationError, match="not a finite number"):
+        reader("limits")
+
+
+@pytest.mark.parametrize(
+    ("reader", "value"),
+    [
+        (limit, "abc"),
+        (limit_float, "abc"),
+        (limit, float("nan")),
+        (limit, float("inf")),
+        (limit_float, float("nan")),
+        (limit_float, float("inf")),
+        (limit_float, "inf"),
+        (limit, 10**400),
+        (limit, "9" * 400),
+        (limit, "9" * 5000),
+        (limit_float, 10**400),
+        (limit, 2**64),
+    ],
+    ids=[
+        "limit-text",
+        "limit_float-text",
+        "limit-nan",
+        "limit-inf",
+        "limit_float-nan",
+        "limit_float-inf",
+        "limit_float-inf-text",
+        "limit-huge-int",
+        "limit-huge-digits",
+        "limit-digits-past-the-str-limit",
+        "limit_float-huge-int",
+        "limit-past-a-machine-word",
+    ],
+)
+def test_a_value_no_number_can_be_read_from_is_a_configuration_error(
+    monkeypatch: pytest.MonkeyPatch, reader, value
+) -> None:
+    import fairlib.core.limits as limits_mod
+
+    monkeypatch.setattr(limits_mod, "_read", lambda path: value)
+    with pytest.raises(ConfigurationError, match="not a finite number"):
+        reader("limits", "anything")
+
+
+def test_a_numeric_string_setting_reads_as_its_number(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fairlib.core.limits as limits_mod
+
+    monkeypatch.setattr(limits_mod, "_read", lambda path: "12")
+    assert limit("limits", "anything") == 12
+    assert limit_float("limits", "anything") == 12.0
+
+
+def test_the_widest_int_cap_that_renders_safely_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fairlib.core.limits as limits_mod
+
+    monkeypatch.setattr(limits_mod, "_read", lambda path: 2**64 - 1)
+    assert limit("limits", "anything") == 2**64 - 1
+    assert f"{limit('limits', 'anything')}" == str(2**64 - 1)

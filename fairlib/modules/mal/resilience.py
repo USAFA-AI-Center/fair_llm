@@ -90,13 +90,14 @@ class Resilience:
         self,
         exc: TimeoutError,
         *,
+        deadline: float,
         elapsed: float,
         operation: str,
     ) -> DegradedResponse:
-        if elapsed >= self.timeout * 0.9:
+        if elapsed >= deadline * 0.9:
             return DegradedResponse.for_kind(
                 DegradedResponse.Kind.TIMEOUT,
-                f"{self.provider} {operation} exceeded {self.timeout}s wall-clock deadline",
+                f"{self.provider} {operation} exceeded {deadline}s wall-clock deadline",
                 provider=self.provider,
             )
         return DegradedResponse.classify(exc, provider=self.provider)
@@ -112,15 +113,17 @@ class Resilience:
         async def _guarded() -> Message:
             return await self._breaker_registry.acall(self.provider, fn)
 
-        if self.timeout is None:
+        deadline = self.timeout
+        if deadline is None:
             return await _guarded()
         start = time.monotonic()
         try:
-            return await asyncio.wait_for(_guarded(), timeout=self.timeout)
+            return await asyncio.wait_for(_guarded(), timeout=deadline)
         except TimeoutError as exc:
             elapsed = time.monotonic() - start
             dr = self._timeout_or_classify(
                 exc,
+                deadline=deadline,
                 elapsed=elapsed,
                 operation=operation,
             )
@@ -145,7 +148,8 @@ class Resilience:
             iterator = fn().__aiter__()
             while True:
                 try:
-                    if self.timeout is None:
+                    deadline = self.timeout
+                    if deadline is None:
                         try:
                             chunk = await iterator.__anext__()
                         except StopAsyncIteration:
@@ -156,7 +160,7 @@ class Resilience:
                         start = time.monotonic()
                         try:
                             chunk = await asyncio.wait_for(
-                                iterator.__anext__(), timeout=self.timeout
+                                iterator.__anext__(), timeout=deadline
                             )
                         except StopAsyncIteration:
                             if breaker is not None:
@@ -165,6 +169,7 @@ class Resilience:
                         except TimeoutError as exc:
                             dr = self._timeout_or_classify(
                                 exc,
+                                deadline=deadline,
                                 elapsed=time.monotonic() - start,
                                 operation=operation,
                             )
