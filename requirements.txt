@@ -194,7 +194,7 @@ triton==3.3.1 ; platform_machine == 'x86_64' and sys_platform == 'linux'
 truststore==0.10.4
 typer==0.27.2
 typer-slim==0.21.2
-typing-extensions==4.14.0
+typing-extensions==4.16.0
 typing-inspection==0.4.1
 tzdata==2025.2
 urllib3==2.5.0
