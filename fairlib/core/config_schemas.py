@@ -44,8 +44,8 @@ class ModelSettings(BaseModel):
     temperature: Optional[float] = None
     """Sampling temperature, 0.0 to 2.0. None means the adapter default applies."""
 
-    max_tokens: Optional[int] = 2000
-    """Maximum tokens to generate. The 2000 default is forwarded when unset."""
+    max_tokens: Optional[int] = None
+    """Maximum tokens to generate. None means the adapter default applies."""
 
     kwargs: Dict[str, Any] = Field(default_factory=dict)
     """Additional keyword arguments passed to the selected MAL adapter."""

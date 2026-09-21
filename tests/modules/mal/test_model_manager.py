@@ -166,8 +166,48 @@ def test_derived_kwargs_bind_to_production_adapter_signatures(provider):
     manager = ModelManager(_settings({"chosen": config}))
 
     factory = manager._resolve_factory(provider)
+    kwargs = manager._adapter_kwargs(config)
 
-    signature(factory).bind(**manager._adapter_kwargs(config))
+    assert {"model_name", "timeout", "options"} <= set(kwargs)
+    signature(factory).bind(**kwargs)
+
+
+def test_unlisted_provider_builds_with_shared_constructor_shape(monkeypatch):
+    calls = []
+
+    def plugin_factory(*, model_name, timeout=None, options=None, **kwargs):
+        calls.append(
+            {
+                "model_name": model_name,
+                "timeout": timeout,
+                "options": options,
+                **kwargs,
+            }
+        )
+        return MagicMock(spec=AbstractChatModel)
+
+    monkeypatch.setitem(manager_module._PROVIDERS, "plugin", plugin_factory)
+    manager = ModelManager(
+        _settings(
+            {
+                "plugin": ModelSettings(
+                    provider="plugin",
+                    model_name="acme-1",
+                    temperature=0.1,
+                )
+            }
+        )
+    )
+
+    manager.get_model("plugin")
+
+    assert calls == [
+        {
+            "model_name": "acme-1",
+            "timeout": 120,
+            "options": {"temperature": 0.1},
+        }
+    ]
 
 
 def test_importing_manager_does_not_import_provider_stacks():
@@ -228,19 +268,17 @@ def test_importing_manager_does_not_import_provider_stacks():
                 "model_name": "model",
                 "quantized": True,
                 "timeout": 120,
-                "temperature": 0.2,
-                "max_new_tokens": 64,
+                "options": {"temperature": 0.2, "max_tokens": 64},
             },
         ),
         (
             "load_balancer",
             {},
             {
-                "model": "model",
+                "model_name": "model",
                 "manager_ip": "model-host",
                 "timeout": 120,
-                "temperature": 0.2,
-                "max_tokens": 64,
+                "options": {"temperature": 0.2, "max_tokens": 64},
             },
         ),
     ],
@@ -286,8 +324,7 @@ def test_builds_each_provider_with_entry_kwargs(
             {
                 "model_name": "model",
                 "timeout": 120,
-                "temperature": 0.2,
-                "max_new_tokens": 64,
+                "options": {"temperature": 0.2, "max_tokens": 64},
             },
         ),
         (
@@ -295,18 +332,16 @@ def test_builds_each_provider_with_entry_kwargs(
             {
                 "model_name": "model",
                 "timeout": 120,
-                "temperature": 0.2,
-                "max_new_tokens": 64,
+                "options": {"temperature": 0.2, "max_tokens": 64},
             },
         ),
         (
             "loadbalancer",
             {
-                "model": "model",
+                "model_name": "model",
                 "manager_ip": "model-host",
                 "timeout": 120,
-                "temperature": 0.2,
-                "max_tokens": 64,
+                "options": {"temperature": 0.2, "max_tokens": 64},
             },
         ),
     ],
@@ -376,7 +411,6 @@ def test_explicit_adapter_kwargs_override_derived_defaults(monkeypatch):
             "options": {
                 "temperature": 0.1,
                 "num_predict": 10,
-                "max_tokens": 2000,
             },
         }
     ]
@@ -399,7 +433,7 @@ def test_null_adapter_options_use_configured_defaults(monkeypatch):
 
     manager.get_model("local")
 
-    assert calls[0]["options"] == {"max_tokens": 2000}
+    assert calls[0]["options"] == {}
 
 
 def test_unset_packaged_api_keys_are_not_forwarded(monkeypatch):
@@ -586,6 +620,26 @@ def test_load_balancer_narrowed_options_exclude_derived_defaults():
 
     assert adapter.generation_options == frozenset({"top_p"})
     assert adapter.default_gen_kwargs == {}
+
+
+def test_load_balancer_narrowed_options_refuse_explicit_temperature():
+    config = ModelSettings(
+        provider="load_balancer",
+        model_name="mistralai/Mistral-7B-Instruct-v0.3",
+        temperature=0.2,
+        kwargs={
+            "manager_ip": "10.0.0.1",
+            "preload_model": False,
+            "generation_options": ["top_p"],
+        },
+    )
+    manager = ModelManager(_settings({"lb_narrow_contradiction": config}))
+
+    with pytest.raises(
+        ConfigurationError,
+        match="lb_narrow_contradiction.*Unsupported LoadBalancerAdapter option",
+    ):
+        manager.get_model("lb_narrow_contradiction")
 
 
 def test_load_balancer_explicit_unsupported_kwarg_stays_rejected():

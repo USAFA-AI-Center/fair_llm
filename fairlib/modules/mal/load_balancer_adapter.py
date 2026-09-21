@@ -10,6 +10,7 @@ import ipaddress
 import math
 import re
 import time
+from collections.abc import Mapping
 from typing import Any, AsyncIterator, Dict, Iterable, Iterator, List, Optional
 from urllib.parse import urlsplit
 
@@ -194,18 +195,21 @@ class LoadBalancerAdapter(AbstractChatModel):
     def __init__(
         self,
         manager_ip: str,
-        model: str,
+        model: Optional[str] = None,
         port: int = 8123,
         timeout: Optional[float] = None,
         verbose: bool = True,
         preload_model: bool = True,
         generation_options: Optional[Iterable[str]] = None,
+        options: Optional[Dict[str, Any]] = None,
+        model_name: Optional[str] = None,
         **kwargs,
     ):
         """
         Args:
             manager_ip: IP address of the vLLM load manager.
             model: Model identifier, such as mistralai/Mistral-7B-Instruct-v0.3.
+                Exactly one of ``model`` or ``model_name`` must be set.
             port: Port of the load manager.
             timeout: Per-attempt request timeout in seconds; None means no
                 deadline. With the single retry, one invoke can take up to
@@ -217,18 +221,37 @@ class LoadBalancerAdapter(AbstractChatModel):
                 OpenAI-compatible server, so the wirer declares what their
                 backend takes; the default is the portable set every such
                 server accepts.
+            options: Generation defaults under the neutral names; merged into
+                the keyword defaults before the unsupported-option check.
+            model_name: Shared spelling of ``model``; exactly one of the two.
             **kwargs: Default generation parameters such as temperature and
                 max_tokens.
 
         Raises:
             ConfigurationError: If timeout is zero, negative, NaN, or
-                non-numeric, or if generation_options names an option
-                outside the provider-neutral vocabulary.
+                non-numeric, if both or neither of model/model_name are set,
+                or if generation_options names an option outside the
+                provider-neutral vocabulary.
         """
+        if model is not None and model_name is not None:
+            raise ConfigurationError(
+                "LoadBalancerAdapter requires exactly one of 'model' or "
+                "'model_name'."
+            )
+        if model is not None:
+            resolved_model = model
+        elif model_name is not None:
+            resolved_model = model_name
+        else:
+            raise ConfigurationError(
+                "LoadBalancerAdapter requires exactly one of 'model' or "
+                "'model_name'."
+            )
+
         _validate_manager_host(manager_ip)
         self.manager_ip = manager_ip
         self.port = port
-        self.model = model
+        self.model = resolved_model
         self.timeout = Resilience.normalize_timeout(timeout)
         self.verbose = verbose
 
@@ -254,6 +277,20 @@ class LoadBalancerAdapter(AbstractChatModel):
             max_context_window=None,
             generation_options=self.generation_options,
         )
+
+        if options is not None:
+            if not isinstance(options, Mapping):
+                raise ConfigurationError(
+                    "LoadBalancerAdapter 'options' must be a mapping or null."
+                )
+            options = dict(options)
+            overlap = sorted(set(options) & set(kwargs))
+            if overlap:
+                raise ConfigurationError(
+                    "LoadBalancerAdapter options cannot also be set as "
+                    f"keywords: {', '.join(map(repr, overlap))}."
+                )
+            kwargs = {**options, **kwargs}
 
         unsupported = sorted(set(kwargs) - self.generation_options)
         if unsupported:

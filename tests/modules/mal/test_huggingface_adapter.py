@@ -379,6 +379,21 @@ class TestConstructorValidation:
         with pytest.raises(ConfigurationError, match="temperture"):
             _make_adapter(temperture=0.2)
 
+    def test_options_maps_max_tokens_to_max_new_tokens(self):
+        adapter, _ = _make_adapter(options={"max_tokens": 64, "temperature": 0.2})
+        assert adapter.default_gen_kwargs["max_new_tokens"] == 64
+        assert adapter.default_gen_kwargs["temperature"] == 0.2
+
+    def test_options_and_flat_max_new_tokens_are_refused(self):
+        with pytest.raises(
+            ConfigurationError, match="max_tokens.*max_new_tokens|max_new_tokens.*max_tokens"
+        ):
+            _make_adapter(options={"max_tokens": 64}, max_new_tokens=128)
+
+    def test_options_and_flat_keyword_overlap_are_refused(self):
+        with pytest.raises(ConfigurationError, match="also be set as keywords"):
+            _make_adapter(options={"temperature": 0.2}, temperature=0.1)
+
     def test_import_error_without_torch(self):
         with (
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", False),

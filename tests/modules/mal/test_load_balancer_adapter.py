@@ -150,6 +150,79 @@ class TestConstructor:
                 temperture=0.2,
             )
 
+    def test_model_name_alias_builds(self):
+        with patch(f"{MODULE}.requests") as mock_requests:
+            mock_requests.exceptions = _real_requests.exceptions
+            mock_validate = MagicMock()
+            mock_validate.json.return_value = {"supported_models": ["m"]}
+            mock_validate.raise_for_status = MagicMock()
+            mock_requests.get.return_value = mock_validate
+
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            adapter = LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model_name="m",
+                preload_model=False,
+                verbose=False,
+            )
+            assert adapter.model == "m"
+
+    def test_model_and_model_name_together_are_refused(self):
+        with pytest.raises(ConfigurationError, match="exactly one of 'model'"):
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="m",
+                model_name="m",
+                preload_model=False,
+                verbose=False,
+            )
+
+    def test_neither_model_nor_model_name_is_refused(self):
+        with pytest.raises(ConfigurationError, match="exactly one of 'model'"):
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                preload_model=False,
+                verbose=False,
+            )
+
+    def test_options_merge_into_generation_defaults(self):
+        with patch(f"{MODULE}.requests") as mock_requests:
+            mock_requests.exceptions = _real_requests.exceptions
+            mock_validate = MagicMock()
+            mock_validate.json.return_value = {"supported_models": ["m"]}
+            mock_validate.raise_for_status = MagicMock()
+            mock_requests.get.return_value = mock_validate
+
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            adapter = LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="m",
+                preload_model=False,
+                verbose=False,
+                options={"temperature": 0.3, "max_tokens": 128},
+            )
+            assert adapter.default_gen_kwargs["temperature"] == 0.3
+            assert adapter.default_gen_kwargs["max_tokens"] == 128
+
+    def test_options_outside_generation_options_are_refused(self):
+        with pytest.raises(ConfigurationError, match="Unsupported LoadBalancerAdapter"):
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="m",
+                preload_model=False,
+                verbose=False,
+                generation_options=["top_p"],
+                options={"temperature": 0.2},
+            )
+
     def test_custom_port(self):
         with patch(f"{MODULE}.requests") as mock_requests:
             mock_requests.exceptions = _real_requests.exceptions

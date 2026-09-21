@@ -57,6 +57,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `model_id=None`, which resolves to `settings.default_model`. A dangling
   default reports `default_model '<alias>' is not configured.`
 
+- `ModelManager._adapter_kwargs` uses one provider-free constructor contract:
+  `model_name`, optional `timeout`, `options` under the neutral generation
+  names, and `api_key` when set. HuggingFace and load-balancer adapters own
+  their spellings and refusals; the manager no longer branches per provider.
+
+- `ModelSettings.max_tokens` defaults to `None` (like `temperature`): None
+  means the adapter's own default applies. Packaged `settings.yml` rows still
+  state `max_tokens` explicitly.
+
+- `HuggingFaceAdapter` accepts `options=` with neutral generation names and
+  maps `max_tokens` to `max_new_tokens`; a name given both in `options` and as
+  a flat keyword is a `ConfigurationError`. Flat keywords remain for direct
+  callers.
+
+- `LoadBalancerAdapter` accepts `model_name` alongside `model` (exactly one)
+  and `options=` merged into keyword defaults before the unsupported-option
+  check, so an explicit default outside a narrowed `generation_options` is
+  refused rather than silently dropped.
+
 - `ModelSettings.kwargs` carries provider-specific constructor arguments.
   OpenAI, Anthropic, Gemini, and Ollama adapters take generation defaults
   through `options`; Hugging Face accepts `revision` and honors `do_sample`;
@@ -76,11 +95,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Load-balancer adapters validate `manager_ip` as an IP address or RFC 1123
   hostname (underscore labels and one trailing-dot FQDN accepted; bare IPv6
-  must be bracketed), narrow undeclared generation defaults when
-  `generation_options` is set, refuse undeclared `do_sample` /
-  `max_new_tokens` at construction, and apply one finite Retry-After parse for
-  both sleep and `DegradedResponse.retry_after` (capped by
-  `limits.mal.max_retry_after_seconds` when that cap is non-zero, else the
+  must be bracketed), refuse undeclared generation option names at
+  construction (including values forwarded via `options=`), refuse undeclared
+  `do_sample` / `max_new_tokens` at construction, and apply one finite
+  Retry-After parse for both sleep and `DegradedResponse.retry_after` (capped
+  by `limits.mal.max_retry_after_seconds` when that cap is non-zero, else the
   adapter timeout).
 
 - `AbstractTool.acall` takes `tool_input: Any`. A tool annotates its own input

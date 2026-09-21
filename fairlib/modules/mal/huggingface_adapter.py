@@ -11,6 +11,7 @@ import asyncio
 import os
 import queue
 from threading import Thread
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, Iterator, List, Optional
 
 if TYPE_CHECKING:
@@ -159,8 +160,34 @@ class HuggingFaceAdapter(AbstractChatModel):
         stream: bool = False,
         auth_token: Optional[str] = None,
         revision: Optional[str] = None,
+        options: Optional[Dict[str, Any]] = None,
         **kwargs,
     ):
+        if options is not None:
+            if not isinstance(options, Mapping):
+                raise ConfigurationError(
+                    "HuggingFaceAdapter 'options' must be a mapping or null."
+                )
+            options = dict(options)
+            if "max_tokens" in options:
+                if (
+                    "max_new_tokens" in options
+                    or "max_new_tokens" in kwargs
+                    or "max_tokens" in kwargs
+                ):
+                    raise ConfigurationError(
+                        "HuggingFaceAdapter cannot set both 'max_tokens' and "
+                        "'max_new_tokens'; use one token-budget name."
+                    )
+                options["max_new_tokens"] = options.pop("max_tokens")
+            overlap = sorted(set(options) & set(kwargs))
+            if overlap:
+                raise ConfigurationError(
+                    "HuggingFaceAdapter options cannot also be set as "
+                    f"keywords: {', '.join(map(repr, overlap))}."
+                )
+            kwargs = {**options, **kwargs}
+
         unsupported = sorted(set(kwargs) - _INIT_OPTIONS)
         if unsupported:
             raise ConfigurationError(

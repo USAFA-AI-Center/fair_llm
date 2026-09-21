@@ -68,13 +68,15 @@ class ModelManager(AbstractModelManager):
         chat = manager.get_model("my_alias")           # AbstractChatModel
         text = manager.get_model("my_alias", "text")   # AbstractLanguageModel
 
-    The manager does not talk to providers itself. It translates one settings
-    row into adapter kwargs (API keys, timeout, temperature, max tokens, and
-    provider-specific option bags), binds those kwargs against the adapter
-    constructor so typos fail before construction, then calls the factory.
-    Successful instances stay in _models for the life of the manager; later
-    get_model calls return the same object after re-checking the requested
-    interface.
+    The manager does not talk to providers itself. Every adapter constructor
+    takes the same shape: ``model_name``, optional ``timeout``, optional
+    ``options`` under the neutral generation names in
+    ``fairlib.core.generation_options``, plus ``api_key`` when the settings
+    row's provider has one set. Adapters own their own spellings and
+    refusals. The manager binds those kwargs against the constructor so
+    typos fail before construction, then calls the factory. Successful
+    instances stay in _models for the life of the manager; later get_model
+    calls return the same object after re-checking the requested interface.
     """
 
     def __init__(self, app_settings: AppSettings = settings) -> None:
@@ -167,80 +169,33 @@ class ModelManager(AbstractModelManager):
         )
 
     def _adapter_kwargs(self, config: ModelSettings) -> dict:
-        """Translate one model setting into adapter constructor arguments.
+        """Translate one model setting into shared adapter constructor kwargs.
 
-        Every write uses setdefault so an explicit entry under kwargs in the
-        settings row wins over the temperature and max_tokens fields. api_key
-        is only passed when set so the adapter's own environment lookup still
-        applies. openai, anthropic, gemini, and ollama take sampling through
-        an options bag; HuggingFace takes it as flat constructor arguments and
-        renames max_tokens to max_new_tokens. The load-balancer arm only
-        injects temperature and max_tokens when generation_options declares
-        them, so an entry that narrows the option set still builds.
+        Every adapter takes ``model_name``, optional ``timeout``, and
+        ``options`` under the neutral generation names. Explicit entries under
+        the row's kwargs win via setdefault. ``api_key`` is only passed when
+        set so the adapter's own environment lookup still applies. Adapters
+        own provider spellings and refusals; this method names no provider.
         """
-        provider = config.provider.lower()
-        # Start from the row's kwargs so later setdefaults never overwrite them.
         kwargs = dict(config.kwargs)
+        kwargs.setdefault("model_name", config.model_name)
         timeout = self.settings.llm.timeout
         if timeout is not None:
             kwargs.setdefault("timeout", timeout)
-        options = {}
-        if provider in {"openai", "anthropic", "gemini", "ollama"}:
-            configured_options = kwargs.pop("options", {})
-            if configured_options is not None and not isinstance(
-                configured_options, Mapping
-            ):
-                raise ConfigurationError("Model 'options' must be a mapping or null.")
-            options = dict(configured_options or {})
-        if provider in {"openai", "anthropic", "gemini"}:
-            kwargs.setdefault("model_name", config.model_name)
-            api_key = getattr(self.settings.api_keys, f"{provider}_api_key")
-            # Omit when unset so the adapter still reads its environment variable.
-            if api_key:
-                kwargs.setdefault("api_key", api_key)
-            if config.temperature is not None:
-                options.setdefault("temperature", config.temperature)
-            if config.max_tokens is not None:
-                options.setdefault("max_tokens", config.max_tokens)
-            kwargs["options"] = options
-        elif provider == "ollama":
-            # Same options-bag shape as the cloud chat adapters above.
-            kwargs.setdefault("model_name", config.model_name)
-            if config.temperature is not None:
-                options.setdefault("temperature", config.temperature)
-            if config.max_tokens is not None:
-                options.setdefault("max_tokens", config.max_tokens)
-            kwargs["options"] = options
-        elif provider in {"huggingface", "hf", "local"}:
-            # Flat constructor args; HF spells the budget as max_new_tokens.
-            kwargs.setdefault("model_name", config.model_name)
-            if config.temperature is not None:
-                kwargs.setdefault("temperature", config.temperature)
-            if config.max_tokens is not None:
-                kwargs.setdefault("max_new_tokens", config.max_tokens)
-        elif provider in {"load_balancer", "loadbalancer"}:
-            kwargs.setdefault("model", config.model_name)
-            generation_options = kwargs.get("generation_options")
-            if generation_options is None:
-                declared_options = None
-            else:
-                try:
-                    declared_options = frozenset(generation_options)
-                except Exception as exc:
-                    raise ConfigurationError(
-                        "Load-balancer generation_options must be iterable."
-                    ) from exc
-                kwargs["generation_options"] = declared_options
-            # Only inject fields the narrowed generation_options set still allows.
-            if config.temperature is not None and (
-                declared_options is None or "temperature" in declared_options
-            ):
-                kwargs.setdefault("temperature", config.temperature)
-            if config.max_tokens is not None and (
-                declared_options is None or "max_tokens" in declared_options
-            ):
-                kwargs.setdefault("max_tokens", config.max_tokens)
-
+        configured = kwargs.pop("options", None)
+        if configured is not None and not isinstance(configured, Mapping):
+            raise ConfigurationError("Model 'options' must be a mapping or null.")
+        options = dict(configured or {})
+        if config.temperature is not None:
+            options.setdefault("temperature", config.temperature)
+        if config.max_tokens is not None:
+            options.setdefault("max_tokens", config.max_tokens)
+        kwargs["options"] = options
+        api_key = getattr(
+            self.settings.api_keys, f"{config.provider.lower()}_api_key", None
+        )
+        if api_key:
+            kwargs.setdefault("api_key", api_key)
         return kwargs
 
     def _build_model(self, model_id: str, config: ModelSettings) -> Model:
