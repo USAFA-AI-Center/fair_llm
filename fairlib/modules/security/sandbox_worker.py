@@ -1,0 +1,974 @@
+"""The bounded child process, and the wire protocol it shares with its parent.
+
+A security manager starts this file as a script under an isolated
+interpreter. The child reads one request, confines itself, says what it
+applied, and only then imports and calls the entry point the request names.
+
+The protocol lives in this file because the child must be one file that
+imports the standard library only: an isolated interpreter does not put the
+script's directory on its path, so a sibling module is reachable only
+through the fairlib package, and importing that package loads configuration
+before the child has confined itself. The parent imports the constants and
+the pure helpers from here. Importing this module does nothing; every
+action sits under the main guard.
+
+Channels. The parent starts the child with four pipes and nothing else,
+and no socket: descriptors 0, 1 and 2, and the write end of a result pipe
+handed over by number. Descriptor 0 carries the request and then stays open
+as the liveness channel: the parent never closes its end while the run is
+wanted, and the end of that stream means the parent is gone. Before it
+imports the entry point the child moves the liveness channel to a private
+close-on-exec descriptor and points descriptor 0 at the null device, so the
+entry point and its children read an empty standard input. Descriptors 1
+and 2 are the entry point's own standard output and standard error, two
+separate pipes the child never touches. The reply travels on the result
+pipe alone, so nothing the entry point or a library writes can corrupt it.
+The request names the result pipe's descriptor in result_fd; the child
+moves it to a private close-on-exec descriptor and closes the number it was
+handed, so no process the entry point starts holds the result pipe, and the
+pipe reaches its end when the child exits whatever else is still running.
+
+Frames. Every message in either direction is one frame: eight lowercase
+hexadecimal digits giving the byte length of the payload, then the payload,
+a JSON object encoded as ASCII. A fixed text prefix lets a reader refuse
+stray bytes at once whatever byte cap it runs under. NaN and the infinities
+are refused in both directions.
+
+Request, one frame, every field required and no other field accepted (both
+ends ship in one package, so an unknown field is a defect, not a newer
+peer): protocol, entry_point (package.module:function), arguments (an
+object), bounds (an object of cpu_seconds, memory_bytes, wall_seconds,
+output_bytes, 0 meaning unlimited), kill_grace_seconds, int_max_str_digits,
+text_chars (the cap on a status text and on a raised message, 0 meaning
+unlimited), origin_paths (a list of strings, carried for a confinement this
+child does not apply) and result_fd (a descriptor number of 3 or more). The request is parsed under the interpreter's
+default integer digit limit, so a longer integer travels as a string. The
+parent enforces its configured request cap; the child refuses only a length
+above MAX_REQUEST_BYTES.
+
+Reply. A run that reaches the entry point's import writes exactly two
+frames. The first is the handshake, written by this file alone before any
+code of the entry point's module runs: frame, protocol, isolation, pid,
+group_leader, address_space_bytes and core_bytes (the limits read back from
+the kernel, null meaning none), dumpable (the flag read back, null when it
+could not be cleared), threads_pinned, wall_backstop_seconds and
+int_max_str_digits. The second is the result: frame, status, and value when
+the status is ok, raised (type_name and text) when it is raised, or text
+for every other status. It is written after the entry point's code ran and
+deserves no trust. A failure before the handshake writes the result frame
+alone. A request that gives the child no usable result descriptor - a
+malformed frame, or a result_fd that is missing, out of range or not open -
+leaves no reply channel: the child writes one line of reason to descriptor
+2, writes no frame, and exits with the bad_request code. The statuses are a closed set, and EXIT_CODES gives the exit code
+that goes with each.
+"""
+
+import importlib
+import json
+import math
+import os
+import re
+import signal
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Callable, Mapping, Optional, Union
+
+__all__ = [
+    "ENTRY_POINT_PATTERN",
+    "EXIT_CODES",
+    "FRAME_HANDSHAKE",
+    "FRAME_RESULT",
+    "ISOLATION_BOUNDED",
+    "MAX_FRAME_BYTES",
+    "MAX_REQUEST_BYTES",
+    "PINNED_THREAD_VARIABLES",
+    "PROTOCOL_VERSION",
+    "STATUSES",
+    "FrameDecoder",
+    "Reply",
+    "WorkerRequest",
+    "bounded_text",
+    "build_request",
+    "cpu_limit",
+    "describe_exception",
+    "encode_frame",
+    "parse_request",
+    "resolve_entry_point",
+    "result_fd_of",
+]
+
+PROTOCOL_VERSION = 1
+
+PREFIX_DIGITS = 8
+"""Hexadecimal digits in a frame's length prefix."""
+
+MAX_FRAME_BYTES = 16**PREFIX_DIGITS - 1
+"""The longest payload a prefix can state."""
+
+MAX_REQUEST_BYTES = 1 << 28
+"""The longest request the child reads. The parent's configured request cap
+is the policy; this is only the point past which a length cannot be a
+real request, and it keeps a corrupt prefix from making the child buffer
+gigabytes before any limit is in place."""
+
+READ_CHUNK_BYTES = 1 << 16
+"""Bytes asked of the kernel per read; the size of a pipe's buffer."""
+
+FRAME_HANDSHAKE = "handshake"
+FRAME_RESULT = "result"
+
+ISOLATION_BOUNDED = "bounded"
+"""The level this child reaches: resource bounds and nothing more."""
+
+STATUS_OK = "ok"
+STATUS_RAISED = "raised"
+STATUS_MEMORY = "memory"
+STATUS_NOT_REGISTERED = "not_registered"
+STATUS_NOT_IMPORTABLE = "not_importable"
+STATUS_BAD_REQUEST = "bad_request"
+STATUS_NOT_SERIALIZABLE = "not_serializable"
+STATUS_CONFINEMENT_FAILED = "confinement_failed"
+STATUS_INTERNAL = "internal"
+
+EXIT_CODES: Mapping[str, int] = MappingProxyType(
+    {
+        STATUS_OK: 0,
+        STATUS_RAISED: 0,
+        STATUS_BAD_REQUEST: 64,
+        STATUS_NOT_IMPORTABLE: 65,
+        STATUS_NOT_REGISTERED: 66,
+        STATUS_NOT_SERIALIZABLE: 67,
+        STATUS_MEMORY: 68,
+        STATUS_CONFINEMENT_FAILED: 69,
+        STATUS_INTERNAL: 70,
+    }
+)
+"""The exit code that accompanies each status. The entry point ran to its
+end under ok and raised, so both exit 0. The failure codes stay clear of 1
+and 2, which the interpreter uses itself, and of the shell's and the signal
+range from 126 up."""
+
+STATUSES: frozenset[str] = frozenset(EXIT_CODES)
+
+FIELD_FRAME = "frame"
+FIELD_PROTOCOL = "protocol"
+FIELD_ENTRY_POINT = "entry_point"
+FIELD_ARGUMENTS = "arguments"
+FIELD_BOUNDS = "bounds"
+FIELD_CPU_SECONDS = "cpu_seconds"
+FIELD_MEMORY_BYTES = "memory_bytes"
+FIELD_WALL_SECONDS = "wall_seconds"
+FIELD_OUTPUT_BYTES = "output_bytes"
+FIELD_KILL_GRACE_SECONDS = "kill_grace_seconds"
+FIELD_INT_MAX_STR_DIGITS = "int_max_str_digits"
+FIELD_TEXT_CHARS = "text_chars"
+FIELD_ORIGIN_PATHS = "origin_paths"
+FIELD_RESULT_FD = "result_fd"
+FIELD_ISOLATION = "isolation"
+FIELD_PID = "pid"
+FIELD_GROUP_LEADER = "group_leader"
+FIELD_ADDRESS_SPACE_BYTES = "address_space_bytes"
+FIELD_CORE_BYTES = "core_bytes"
+FIELD_DUMPABLE = "dumpable"
+FIELD_THREADS_PINNED = "threads_pinned"
+FIELD_WALL_BACKSTOP_SECONDS = "wall_backstop_seconds"
+FIELD_STATUS = "status"
+FIELD_VALUE = "value"
+FIELD_RAISED = "raised"
+FIELD_TYPE_NAME = "type_name"
+FIELD_TEXT = "text"
+
+_REQUEST_FIELDS: frozenset[str] = frozenset(
+    {
+        FIELD_PROTOCOL,
+        FIELD_ENTRY_POINT,
+        FIELD_ARGUMENTS,
+        FIELD_BOUNDS,
+        FIELD_KILL_GRACE_SECONDS,
+        FIELD_INT_MAX_STR_DIGITS,
+        FIELD_TEXT_CHARS,
+        FIELD_ORIGIN_PATHS,
+        FIELD_RESULT_FD,
+    }
+)
+
+_BOUND_FIELDS: frozenset[str] = frozenset(
+    {FIELD_CPU_SECONDS, FIELD_MEMORY_BYTES, FIELD_WALL_SECONDS, FIELD_OUTPUT_BYTES}
+)
+
+FRAME_ERROR_BAD_PREFIX = "bad_prefix"
+FRAME_ERROR_TOO_LARGE = "too_large"
+FRAME_ERROR_TRUNCATED = "truncated"
+FRAME_ERROR_NOT_UTF8 = "not_utf8"
+FRAME_ERROR_NOT_JSON = "not_json"
+FRAME_ERROR_NON_FINITE = "non_finite"
+FRAME_ERROR_NOT_OBJECT = "not_object"
+FRAME_ERROR_TOO_DEEP = "too_deep"
+
+ENTRY_POINT_PATTERN = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*",
+    re.ASCII,
+)
+"""The shape of an entry point: a dotted module path, a colon, one function
+name. Match it with fullmatch."""
+
+PINNED_THREAD_VARIABLES: tuple[str, ...] = (
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "BLIS_NUM_THREADS",
+)
+"""Environment variables the child sets to 1 before anything numeric is
+imported. A numeric library maps memory per thread, so one thread is what
+makes an address-space bound usable."""
+
+_HEX_DIGITS = frozenset(b"0123456789abcdef")
+_CUT_MARKER = "..."
+_MACHINE_WORD = 1 << 63
+_FIRST_FREE_FD = 3
+_MAX_FD = (1 << 31) - 1
+
+_PR_GET_DUMPABLE = 3
+_PR_SET_DUMPABLE = 4
+
+
+def encode_frame(message: Mapping[str, object]) -> Optional[bytes]:
+    """Return message as one frame, or None when it cannot be one.
+
+    A message cannot be a frame when it holds anything but plain JSON data
+    (NaN and the infinities included), when it nests too deeply to encode,
+    or when its payload is longer than a prefix can state.
+    """
+    try:
+        payload = json.dumps(dict(message), allow_nan=False).encode("ascii")
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if len(payload) > MAX_FRAME_BYTES:
+        return None
+    return b"%0*x" % (PREFIX_DIGITS, len(payload)) + payload
+
+
+class FrameDecoder:
+    """Turns a byte stream into frames, a chunk at a time, without raising.
+
+    Feed it whatever bytes arrived; it returns the frames they completed. A
+    malformed stream sets error to one of the FRAME_ERROR names and is
+    final: nothing fed afterwards is decoded. A length above max_frame_bytes
+    (0 means unlimited) is refused as soon as its prefix is read, before any
+    of its payload is buffered.
+    """
+
+    def __init__(self, max_frame_bytes: int = 0) -> None:
+        self._max_frame_bytes = max_frame_bytes
+        self._buffer = bytearray()
+        self._length: Optional[int] = None
+        self._error: Optional[str] = None
+
+    @property
+    def error(self) -> Optional[str]:
+        """Why the stream was refused; None while it is well formed."""
+        return self._error
+
+    def wanted(self) -> int:
+        """Bytes the prefix or payload in progress still needs; 0 after an error."""
+        if self._error is not None:
+            return 0
+        size = PREFIX_DIGITS if self._length is None else self._length
+        return size - len(self._buffer)
+
+    def finish(self) -> Optional[str]:
+        """The stream's error once it has ended: a frame cut short is one."""
+        if self._error is None and (self._length is not None or self._buffer):
+            self._error = FRAME_ERROR_TRUNCATED
+        return self._error
+
+    def feed(self, data: bytes) -> list[dict[str, object]]:
+        """Take more bytes of the stream; return the frames they completed."""
+        frames: list[dict[str, object]] = []
+        if self._error is not None:
+            return frames
+        self._buffer.extend(data)
+        while self._error is None:
+            if self._length is None:
+                if len(self._buffer) < PREFIX_DIGITS:
+                    break
+                self._take_prefix()
+                continue
+            if len(self._buffer) < self._length:
+                break
+            payload = bytes(self._buffer[: self._length])
+            del self._buffer[: self._length]
+            self._length = None
+            frame = self._decode(payload)
+            if frame is not None:
+                frames.append(frame)
+        if self._error is not None:
+            self._buffer.clear()
+        return frames
+
+    def _take_prefix(self) -> None:
+        prefix = bytes(self._buffer[:PREFIX_DIGITS])
+        del self._buffer[:PREFIX_DIGITS]
+        if not _HEX_DIGITS.issuperset(prefix):
+            self._error = FRAME_ERROR_BAD_PREFIX
+            return
+        length = int(prefix, 16)
+        if self._max_frame_bytes != 0 and length > self._max_frame_bytes:
+            self._error = FRAME_ERROR_TOO_LARGE
+            return
+        self._length = length
+
+    def _decode(self, payload: bytes) -> Optional[dict[str, object]]:
+        try:
+            text = payload.decode("utf-8")
+        except UnicodeDecodeError:
+            self._error = FRAME_ERROR_NOT_UTF8
+            return None
+        non_finite: list[str] = []
+        try:
+            parsed = json.loads(text, parse_constant=non_finite.append)
+        except RecursionError:
+            self._error = FRAME_ERROR_TOO_DEEP
+            return None
+        except ValueError:
+            self._error = FRAME_ERROR_NOT_JSON
+            return None
+        if non_finite:
+            self._error = FRAME_ERROR_NON_FINITE
+            return None
+        if type(parsed) is not dict:
+            self._error = FRAME_ERROR_NOT_OBJECT
+            return None
+        return parsed
+
+
+@dataclass(frozen=True)
+class WorkerRequest:
+    """A request the child accepted: every field present and in range."""
+
+    entry_point: str
+    module: str
+    function: str
+    arguments: dict[str, object]
+    cpu_seconds: float
+    memory_bytes: int
+    wall_seconds: float
+    output_bytes: int
+    kill_grace_seconds: float
+    int_max_str_digits: int
+    text_chars: int
+    origin_paths: tuple[str, ...]
+    result_fd: int
+
+
+def build_request(
+    *,
+    entry_point: str,
+    arguments: Mapping[str, object],
+    cpu_seconds: float,
+    memory_bytes: int,
+    wall_seconds: float,
+    output_bytes: int,
+    kill_grace_seconds: float,
+    int_max_str_digits: int,
+    text_chars: int,
+    origin_paths: "list[str] | tuple[str, ...]",
+    result_fd: int,
+) -> dict[str, object]:
+    """Return the request message for one run, ready for encode_frame.
+
+    Nothing is checked here: parse_request is the one place a request is
+    judged, and the child applies it to whatever arrives.
+    """
+    return {
+        FIELD_PROTOCOL: PROTOCOL_VERSION,
+        FIELD_ENTRY_POINT: entry_point,
+        FIELD_ARGUMENTS: dict(arguments),
+        FIELD_BOUNDS: {
+            FIELD_CPU_SECONDS: cpu_seconds,
+            FIELD_MEMORY_BYTES: memory_bytes,
+            FIELD_WALL_SECONDS: wall_seconds,
+            FIELD_OUTPUT_BYTES: output_bytes,
+        },
+        FIELD_KILL_GRACE_SECONDS: kill_grace_seconds,
+        FIELD_INT_MAX_STR_DIGITS: int_max_str_digits,
+        FIELD_TEXT_CHARS: text_chars,
+        FIELD_ORIGIN_PATHS: list(origin_paths),
+        FIELD_RESULT_FD: result_fd,
+    }
+
+
+def _seconds(value: object) -> Optional[float]:
+    """A finite number of seconds that is 0 or more, as a float; else None."""
+    if type(value) is int:
+        if not 0 <= value < _MACHINE_WORD:
+            return None
+        return float(value)
+    if type(value) is float and math.isfinite(value) and value >= 0:
+        return value
+    return None
+
+
+def _count(value: object) -> Optional[int]:
+    """A whole number that is 0 or more and fits a machine word; else None."""
+    if type(value) is int and 0 <= value < _MACHINE_WORD:
+        return value
+    return None
+
+
+def _digit_limit(value: object) -> Optional[int]:
+    """A value the interpreter accepts as its integer digit limit; else None."""
+    digits = _count(value)
+    if digits is None:
+        return None
+    if digits != 0 and digits < sys.int_info.str_digits_check_threshold:
+        return None
+    return digits
+
+
+def result_fd_of(frame: Mapping[str, object]) -> Optional[int]:
+    """Return the result descriptor a request frame names, or None.
+
+    A usable number is an int from 3 up that fits a C int: the three
+    standard descriptors are never the result pipe. The child asks this of
+    a request it refuses as well, because a refusal still needs somewhere
+    to be written.
+    """
+    number = frame.get(FIELD_RESULT_FD)
+    if type(number) is int and _FIRST_FREE_FD <= number <= _MAX_FD:
+        return number
+    return None
+
+
+def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
+    """Return the request a frame carries, or the reason it is refused.
+
+    Every field is required and no other field is accepted. A bool is not a
+    number here, a count is an int and never a float, and a number of
+    seconds is finite.
+    """
+    missing = sorted(_REQUEST_FIELDS.difference(frame))
+    if missing:
+        return f"The request has no {missing[0]} field."
+    unknown = sorted(str(name) for name in set(frame).difference(_REQUEST_FIELDS))
+    if unknown:
+        return f"The request has an unknown field: {bounded_text(unknown[0], 80)}."
+    version = frame[FIELD_PROTOCOL]
+    if type(version) is not int or version != PROTOCOL_VERSION:
+        return f"The request's protocol is not version {PROTOCOL_VERSION}."
+    entry_point = frame[FIELD_ENTRY_POINT]
+    if type(entry_point) is not str or (
+        ENTRY_POINT_PATTERN.fullmatch(entry_point) is None
+    ):
+        return "The request's entry_point is not of the form package.module:function."
+    arguments = frame[FIELD_ARGUMENTS]
+    if type(arguments) is not dict or any(type(key) is not str for key in arguments):
+        return "The request's arguments field is not an object with text keys."
+    bounds = frame[FIELD_BOUNDS]
+    if type(bounds) is not dict:
+        return "The request's bounds field is not an object."
+    seconds: dict[str, float] = {}
+    counts: dict[str, int] = {}
+    stray = sorted(str(name) for name in set(bounds).difference(_BOUND_FIELDS))
+    if stray:
+        return (
+            f"The request's bounds have an unknown field: {bounded_text(stray[0], 80)}."
+        )
+    for name in (FIELD_CPU_SECONDS, FIELD_WALL_SECONDS):
+        value = _seconds(bounds.get(name))
+        if value is None:
+            return (
+                f"The request's {name} bound is not a finite number that is 0 or more."
+            )
+        seconds[name] = value
+    for name in (FIELD_MEMORY_BYTES, FIELD_OUTPUT_BYTES):
+        count = _count(bounds.get(name))
+        if count is None:
+            return (
+                f"The request's {name} bound is not a whole number that is 0 or more."
+            )
+        counts[name] = count
+    grace = _seconds(frame[FIELD_KILL_GRACE_SECONDS])
+    if grace is None:
+        return (
+            "The request's kill_grace_seconds is not a finite number that is 0 or more."
+        )
+    digits = _digit_limit(frame[FIELD_INT_MAX_STR_DIGITS])
+    if digits is None:
+        return "The request's int_max_str_digits is not a digit limit this interpreter accepts."
+    text_chars = _count(frame[FIELD_TEXT_CHARS])
+    if text_chars is None:
+        return "The request's text_chars is not a whole number that is 0 or more."
+    paths = frame[FIELD_ORIGIN_PATHS]
+    if type(paths) is not list or any(type(path) is not str for path in paths):
+        return "The request's origin_paths field is not a list of text."
+    result_fd = result_fd_of(frame)
+    if result_fd is None:
+        return "The request's result_fd is not a descriptor number of 3 or more."
+    module, _, function = entry_point.partition(":")
+    return WorkerRequest(
+        entry_point=entry_point,
+        module=module,
+        function=function,
+        arguments=arguments,
+        cpu_seconds=seconds[FIELD_CPU_SECONDS],
+        memory_bytes=counts[FIELD_MEMORY_BYTES],
+        wall_seconds=seconds[FIELD_WALL_SECONDS],
+        output_bytes=counts[FIELD_OUTPUT_BYTES],
+        kill_grace_seconds=grace,
+        int_max_str_digits=digits,
+        text_chars=text_chars,
+        origin_paths=tuple(paths),
+        result_fd=result_fd,
+    )
+
+
+def bounded_text(text: str, cap: int) -> str:
+    """Return text cut to cap characters, the cut marked; 0 means no cap.
+
+    The cut looks like the one fairlib's own text bounding makes, so a
+    reader of the parent's result cannot tell which side made it.
+    """
+    if cap == 0 or len(text) <= cap:
+        return text
+    if cap > len(_CUT_MARKER):
+        return text[: cap - len(_CUT_MARKER)] + _CUT_MARKER
+    return text[:cap]
+
+
+def describe_exception(exc: BaseException, cap: int) -> tuple[str, str]:
+    """Return an exception's type name and message as plain bounded text.
+
+    The exception belongs to the entry point, so neither its type's name nor
+    its message is trusted to render: one that raises reads as a fixed
+    word, and a str subclass is flattened to a plain str.
+    """
+    try:
+        name = str.__str__(str(type(exc).__name__))
+    except Exception:  # a hostile metaclass must not break the reply
+        name = "exception"
+    try:
+        text = str.__str__(str(exc))
+    except Exception:  # a hostile message must not break the reply
+        text = f"<unrenderable {name}>"
+    return bounded_text(name, cap), bounded_text(text, cap)
+
+
+def cpu_limit(
+    used_seconds: float, cpu_seconds: float, hard_ceiling: Optional[int]
+) -> tuple[int, int]:
+    """Return the soft and hard CPU limits that grant cpu_seconds from now.
+
+    The kernel counts a process's CPU time from its start and in whole
+    seconds, so the grant is added to the time already used, both rounded
+    up. The hard limit sits one second above the soft one, which keeps the
+    soft limit's signal distinguishable from a kill. A hard limit already
+    in force (None means there is none) is never raised.
+    """
+    soft = math.ceil(used_seconds) + math.ceil(cpu_seconds)
+    hard = soft + 1
+    if hard_ceiling is not None:
+        soft = min(soft, hard_ceiling)
+        hard = min(hard, hard_ceiling)
+    return soft, hard
+
+
+@dataclass(frozen=True)
+class Reply:
+    """What the result frame says: a status and the one payload that goes with it."""
+
+    status: str
+    text: str = ""
+    value: object = None
+    type_name: str = ""
+
+    def message(self) -> dict[str, object]:
+        """Return the result frame's message."""
+        message: dict[str, object] = {
+            FIELD_FRAME: FRAME_RESULT,
+            FIELD_STATUS: self.status,
+        }
+        if self.status == STATUS_OK:
+            message[FIELD_VALUE] = self.value
+        elif self.status == STATUS_RAISED:
+            message[FIELD_RAISED] = {
+                FIELD_TYPE_NAME: self.type_name,
+                FIELD_TEXT: self.text,
+            }
+        else:
+            message[FIELD_TEXT] = self.text
+        return message
+
+
+_MEMORY_TEXT = "The child ran out of memory under its memory bound."
+
+
+def resolve_entry_point(
+    module: str, function: str, entry_point: str, memory_bound: bool, text_chars: int
+) -> "Union[Callable[..., object], Reply]":
+    """Import the module and return the registered function, or the refusal.
+
+    The function is returned only when it is the very object the registry
+    of bounded entry points holds; nothing else is ever called. The check
+    runs after the import, so it does not cover what the module does while
+    it is imported. A MemoryError under a memory bound is the memory status,
+    whichever import it came from.
+    """
+    try:
+        loaded = importlib.import_module(module)
+        from fairlib.core.sandbox import is_bounded_entry_point
+    except MemoryError:
+        if memory_bound:
+            return Reply(STATUS_MEMORY, _MEMORY_TEXT)
+        return Reply(
+            STATUS_NOT_IMPORTABLE,
+            f"Importing the module of {entry_point} ran out of memory.",
+        )
+    except BaseException as exc:  # the module's import is the caller's code
+        name, text = describe_exception(exc, text_chars)
+        return Reply(
+            STATUS_NOT_IMPORTABLE,
+            bounded_text(
+                f"The module of {entry_point} did not import in the isolated "
+                f"child: {name}: {text}",
+                text_chars,
+            ),
+        )
+    found = vars(loaded).get(function)
+    if found is None or not is_bounded_entry_point(found):
+        return Reply(
+            STATUS_NOT_REGISTERED,
+            bounded_text(
+                f"{entry_point} is not a function registered with "
+                "bounded_entry_point, so it was not called.",
+                text_chars,
+            ),
+        )
+    return found
+
+
+def _write_all(fd: int, data: bytes) -> bool:
+    """Write every byte to fd; False when the descriptor stopped taking them."""
+    view = memoryview(data)
+    try:
+        while view:
+            view = view[os.write(fd, view) :]
+    except OSError:
+        return False
+    return True
+
+
+def _limit_value(value: int, infinity: int) -> Optional[int]:
+    """A kernel limit as the handshake states it: None for no limit."""
+    return None if value == infinity else value
+
+
+class _Worker:
+    """One run of the child, from the first descriptor move to the exit code."""
+
+    def __init__(self) -> None:
+        self._result_fd = -1
+        self._owns_group = False
+        self._memory_frame: Optional[bytes] = None
+        self._attested: dict[str, object] = {}
+
+    def run(self) -> int:
+        """Serve one request and return the exit code."""
+        try:
+            request = self._read_request()
+            if self._result_fd < 0:
+                reason = request.text if isinstance(request, Reply) else ""
+                return self._refuse_without_channel(reason)
+            if isinstance(request, Reply):
+                return self._send(request)
+            refusal = self._confine(request)
+            if refusal is not None:
+                return self._send(refusal)
+            if not self._write(self._attested):
+                return EXIT_CODES[STATUS_INTERNAL]
+            return self._send(self._serve(request))
+        except MemoryError:
+            return self._send_out_of_memory()
+        except Exception as exc:  # a defect of this file still owes the parent a status
+            name, _ = describe_exception(exc, 80)
+            return self._send(Reply(STATUS_INTERNAL, f"The child failed: {name}."))
+
+    def _take_result_channel(self, frame: Mapping[str, object]) -> Optional[str]:
+        """Make the handed-over result descriptor private; return why it could not be.
+
+        The duplicate is close-on-exec and the inherited number is closed,
+        so a process the entry point starts never holds the result pipe.
+        """
+        number = result_fd_of(frame)
+        if number is None:
+            return "The request's result_fd is not a descriptor number of 3 or more."
+        try:
+            self._result_fd = os.dup(number)
+            os.close(number)
+        except OSError:
+            self._result_fd = -1
+            return f"The request's result_fd {number} is not an open descriptor."
+        return None
+
+    def _refuse_without_channel(self, reason: str) -> int:
+        """Say why on descriptor 2, the one place left, and return the exit code."""
+        line = bounded_text(reason, 200).encode("ascii", "replace") + b"\n"
+        _write_all(2, line)
+        return EXIT_CODES[STATUS_BAD_REQUEST]
+
+    def _read_request(self) -> Union[WorkerRequest, Reply]:
+        decoder = FrameDecoder(MAX_REQUEST_BYTES)
+        frames: list[dict[str, object]] = []
+        while not frames and decoder.error is None:
+            try:
+                chunk = os.read(0, READ_CHUNK_BYTES)
+            except OSError:
+                chunk = b""
+            if not chunk:
+                decoder.finish()
+                break
+            frames = decoder.feed(chunk)
+        if decoder.error is not None:
+            return Reply(
+                STATUS_BAD_REQUEST, f"The request frame is malformed: {decoder.error}."
+            )
+        if not frames:
+            return Reply(STATUS_BAD_REQUEST, "The request pipe closed with no request.")
+        unusable = self._take_result_channel(frames[0])
+        if unusable is not None:
+            return Reply(STATUS_BAD_REQUEST, unusable)
+        if len(frames) > 1 or decoder.wanted() != PREFIX_DIGITS:
+            return Reply(STATUS_BAD_REQUEST, "Bytes follow the one request frame.")
+        parsed = parse_request(frames[0])
+        if isinstance(parsed, str):
+            return Reply(STATUS_BAD_REQUEST, parsed)
+        return parsed
+
+    def _confine(self, request: WorkerRequest) -> Optional[Reply]:
+        """Apply every bound the child owns and record what took effect."""
+        dumpable = self._clear_dumpable()
+        for name in PINNED_THREAD_VARIABLES:
+            os.environ[name] = "1"
+        limits = self._apply_limits(request.memory_bytes)
+        if isinstance(limits, Reply):
+            return limits
+        sys.set_int_max_str_digits(request.int_max_str_digits)
+        self._owns_group = os.getpgid(0) == os.getpid()
+        backstop = self._arm_liveness(request)
+        if isinstance(backstop, Reply):
+            return backstop
+        if request.memory_bytes != 0:
+            self._memory_frame = encode_frame(
+                Reply(STATUS_MEMORY, _MEMORY_TEXT).message()
+            )
+        self._attested = {
+            FIELD_FRAME: FRAME_HANDSHAKE,
+            FIELD_PROTOCOL: PROTOCOL_VERSION,
+            FIELD_ISOLATION: ISOLATION_BOUNDED,
+            FIELD_PID: os.getpid(),
+            FIELD_GROUP_LEADER: self._owns_group,
+            FIELD_ADDRESS_SPACE_BYTES: limits[0],
+            FIELD_CORE_BYTES: limits[1],
+            FIELD_DUMPABLE: dumpable,
+            FIELD_THREADS_PINNED: list(PINNED_THREAD_VARIABLES),
+            FIELD_WALL_BACKSTOP_SECONDS: backstop,
+            FIELD_INT_MAX_STR_DIGITS: sys.get_int_max_str_digits(),
+        }
+        return None
+
+    def _clear_dumpable(self) -> Optional[int]:
+        """Clear the dumpable flag on Linux; return the flag read back, or None.
+
+        A process that is not dumpable feeds no core-dump helper when a
+        limit kills it and cannot be attached to by another process of the
+        same user. Failing to clear it is reported, not fatal.
+        """
+        if not sys.platform.startswith("linux"):
+            return None
+        try:
+            import ctypes
+
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0)
+            flag = libc.prctl(_PR_GET_DUMPABLE, 0, 0, 0, 0)
+        except (ImportError, OSError, AttributeError):
+            return None
+        return flag if type(flag) is int and flag >= 0 else None
+
+    def _apply_limits(
+        self, memory_bytes: int
+    ) -> "Union[tuple[Optional[int], Optional[int]], Reply]":
+        """Set the core and address-space limits; return both as read back."""
+        try:
+            import resource
+        except ImportError:
+            if memory_bytes != 0:
+                return Reply(
+                    STATUS_CONFINEMENT_FAILED,
+                    "This platform has no resource module, so the memory bound "
+                    "cannot be applied.",
+                )
+            return None, None
+        infinity = resource.RLIM_INFINITY
+        try:
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            if memory_bytes != 0:
+                hard = resource.getrlimit(resource.RLIMIT_AS)[1]
+                granted = memory_bytes if hard == infinity else min(memory_bytes, hard)
+                resource.setrlimit(resource.RLIMIT_AS, (granted, granted))
+            address_space = resource.getrlimit(resource.RLIMIT_AS)[0]
+            core = resource.getrlimit(resource.RLIMIT_CORE)[0]
+        except (OSError, ValueError) as exc:
+            name, text = describe_exception(exc, 200)
+            return Reply(
+                STATUS_CONFINEMENT_FAILED,
+                f"A resource limit could not be set: {name}: {text}",
+            )
+        return _limit_value(address_space, infinity), _limit_value(core, infinity)
+
+    def _arm_liveness(self, request: WorkerRequest) -> Union[float, Reply]:
+        """Hide the request pipe, watch it, and arm the wall-clock backstop.
+
+        Returns the seconds the backstop timer was armed with, 0 for none.
+        The timer's signal keeps its default action, so the kernel ends this
+        process whatever the interpreter is doing at the time.
+        """
+        try:
+            liveness_fd = os.dup(0)
+            null_fd = os.open(os.devnull, os.O_RDONLY)
+            os.dup2(null_fd, 0)
+            os.close(null_fd)
+            watchdog = threading.Thread(
+                target=self._watch, args=(liveness_fd,), daemon=True
+            )
+            watchdog.start()
+            if request.wall_seconds == 0:
+                return 0.0
+            backstop = request.wall_seconds + request.kill_grace_seconds
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+            signal.setitimer(signal.ITIMER_REAL, backstop)
+        except (OSError, ValueError, AttributeError, RuntimeError) as exc:
+            name, text = describe_exception(exc, 200)
+            return Reply(
+                STATUS_CONFINEMENT_FAILED,
+                f"The liveness watch could not be armed: {name}: {text}",
+            )
+        return backstop
+
+    def _watch(self, liveness_fd: int) -> None:
+        """Block until the parent's end of the request pipe is gone, then kill.
+
+        Bytes that arrive are ignored. A read that fails means the
+        descriptor was taken away, which is treated like the end of the
+        stream. The whole process group dies when this process leads it;
+        otherwise only this process does, so a child started without a
+        session of its own never signals its starter's group.
+        """
+        while True:
+            try:
+                if not os.read(liveness_fd, READ_CHUNK_BYTES):
+                    break
+            except OSError:
+                break
+        if self._owns_group:
+            os.killpg(0, signal.SIGKILL)
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    def _limit_cpu(self, cpu_seconds: float) -> Optional[Reply]:
+        if cpu_seconds == 0:
+            return None
+        try:
+            import resource
+
+            hard = resource.getrlimit(resource.RLIMIT_CPU)[1]
+            ceiling = None if hard == resource.RLIM_INFINITY else hard
+            signal.signal(signal.SIGXCPU, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGXCPU})
+            resource.setrlimit(
+                resource.RLIMIT_CPU,
+                cpu_limit(time.process_time(), cpu_seconds, ceiling),
+            )
+        except (ImportError, OSError, ValueError, AttributeError) as exc:
+            name, text = describe_exception(exc, 200)
+            return Reply(
+                STATUS_CONFINEMENT_FAILED,
+                f"The CPU bound could not be applied: {name}: {text}",
+            )
+        return None
+
+    def _serve(self, request: WorkerRequest) -> Reply:
+        """Import the entry point, bound its CPU, call it, and describe the outcome."""
+        memory_bound = request.memory_bytes != 0
+        target = resolve_entry_point(
+            request.module,
+            request.function,
+            request.entry_point,
+            memory_bound,
+            request.text_chars,
+        )
+        if isinstance(target, Reply):
+            return target
+        refusal = self._limit_cpu(request.cpu_seconds)
+        if refusal is not None:
+            return refusal
+        try:
+            value = target(**request.arguments)
+        except MemoryError as exc:
+            if memory_bound:
+                return Reply(STATUS_MEMORY, _MEMORY_TEXT)
+            name, text = describe_exception(exc, request.text_chars)
+            return Reply(STATUS_RAISED, text, type_name=name)
+        except BaseException as exc:  # whatever the entry point raised is the outcome
+            name, text = describe_exception(exc, request.text_chars)
+            return Reply(STATUS_RAISED, text, type_name=name)
+        return Reply(STATUS_OK, value=value)
+
+    def _write(self, message: Mapping[str, object]) -> bool:
+        frame = encode_frame(message)
+        return frame is not None and _write_all(self._result_fd, frame)
+
+    def _send(self, reply: Reply) -> int:
+        """Write the result frame and return the exit code that goes with it."""
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except Exception:  # the entry point may have closed or replaced it
+                pass
+        frame = encode_frame(reply.message())
+        if frame is None:
+            reply = Reply(
+                STATUS_NOT_SERIALIZABLE,
+                "The entry point's return value is not plain JSON data that "
+                "fits one frame.",
+            )
+            frame = encode_frame(reply.message())
+        if frame is None or not _write_all(self._result_fd, frame):
+            return EXIT_CODES[STATUS_INTERNAL]
+        return EXIT_CODES[reply.status]
+
+    def _send_out_of_memory(self) -> int:
+        """Report memory exhaustion with the frame encoded while memory was free."""
+        if self._memory_frame is None:
+            return self._send(Reply(STATUS_INTERNAL, "The child ran out of memory."))
+        if not _write_all(self._result_fd, self._memory_frame):
+            return EXIT_CODES[STATUS_INTERNAL]
+        return EXIT_CODES[STATUS_MEMORY]
+
+
+def main() -> int:
+    """Serve one request on the process's own descriptors; return the exit code."""
+    return _Worker().run()
+
+
+if __name__ == "__main__":
+    # The reply is written and the output streams are flushed by now. Leaving
+    # through the interpreter's shutdown would wait for any thread the entry
+    # point left running and run its exit handlers, holding a finished run
+    # open until a bound ends it.
+    os._exit(main())

@@ -1,0 +1,782 @@
+"""Tests that drive the real bounded child over its wire protocol.
+
+The helper here is test code that speaks the protocol by hand. Every child
+is started in its own session, and every session is force-killed when the
+test ends; nothing here limits or signals the pytest process.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import math
+import os
+import selectors
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any, Iterator, Optional
+
+import pytest
+
+from fairlib.modules.security import sandbox_worker as protocol
+from fairlib.modules.security.sandbox_worker import (
+    FrameDecoder,
+    build_request,
+    encode_frame,
+)
+
+WORKER_PATH = Path(protocol.__file__).resolve()
+SELFTEST = "fairlib.modules.security.sandbox_selftest"
+
+# Generous on purpose: a loaded machine must not fail a test that is about
+# what happened, not how fast.
+PATIENCE_SECONDS = 60.0
+
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="the bounded child is verified on Linux only: it needs POSIX "
+    "rlimits, process groups and /proc",
+)
+
+
+def _request(function: str, arguments: Optional[dict[str, Any]] = None, **fields: Any):
+    values: dict[str, Any] = {
+        "entry_point": function if ":" in function else f"{SELFTEST}:{function}",
+        "arguments": {} if arguments is None else arguments,
+        "cpu_seconds": 0.0,
+        "memory_bytes": 0,
+        "wall_seconds": 0.0,
+        "output_bytes": 0,
+        "kill_grace_seconds": 0.0,
+        "int_max_str_digits": 4300,
+        "text_chars": 0,
+        "origin_paths": [],
+        "result_fd": 3,
+    }
+    values.update(fields)
+    return build_request(**values)
+
+
+class _Child:
+    """One worker process and the four pipes a parent holds to it.
+
+    The result pipe is made here and its write end is handed over by number;
+    this side closes its own copy of that end once the child exists, so the
+    end of the result stream is observable.
+    """
+
+    def __init__(self, home: Path) -> None:
+        self.started = time.monotonic()
+        self.result_read, self.result_fd = os.pipe()
+        try:
+            self.proc = subprocess.Popen(
+                [sys.executable, "-I", str(WORKER_PATH)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+                close_fds=True,
+                pass_fds=(self.result_fd,),
+                cwd=str(home),
+                env={"HOME": str(home), "TMPDIR": str(home), "OMP_NUM_THREADS": "8"},
+            )
+        finally:
+            os.close(self.result_fd)
+        self.decoder = FrameDecoder()
+        self.frames: list[dict[str, Any]] = []
+        self.result_at_end = False
+        self.extra_pids: list[int] = []
+        self._captured = {"stdout": bytearray(), "stderr": bytearray()}
+        self._drains = [
+            threading.Thread(target=self._drain, args=(name,), daemon=True)
+            for name in self._captured
+        ]
+        for thread in self._drains:
+            thread.start()
+
+    def _drain(self, name: str) -> None:
+        stream = getattr(self.proc, name)
+        assert stream is not None
+        while True:
+            chunk = os.read(stream.fileno(), 65536)
+            if not chunk:
+                return
+            self._captured[name].extend(chunk)
+
+    def send(
+        self, payload: "bytes | dict[str, Any]", own_result_fd: bool = False
+    ) -> None:
+        if isinstance(payload, dict):
+            if not own_result_fd:
+                payload["result_fd"] = self.result_fd
+            encoded = encode_frame(payload)
+            assert encoded is not None
+            payload = encoded
+        stream = self.proc.stdin
+        assert stream is not None
+        try:
+            stream.write(payload)
+            stream.flush()
+        except BrokenPipeError:
+            pass
+
+    def read_frames(self, count: int, timeout: float = PATIENCE_SECONDS) -> None:
+        """Read the result pipe until count frames arrived, EOF, or the deadline."""
+        deadline = time.monotonic() + timeout
+        with selectors.DefaultSelector() as selector:
+            selector.register(self.result_read, selectors.EVENT_READ)
+            while len(self.frames) < count and self.decoder.error is None:
+                remaining = deadline - time.monotonic()
+                assert remaining > 0, f"no frame within {timeout} s: {self.stderr!r}"
+                if not selector.select(remaining):
+                    continue
+                chunk = os.read(self.result_read, 65536)
+                if not chunk:
+                    self.result_at_end = True
+                    return
+                self.frames.extend(self.decoder.feed(chunk))
+
+    def finish(self, timeout: float = PATIENCE_SECONDS) -> int:
+        """Read the result pipe to its end and wait for the leader to exit."""
+        self.read_frames(sys.maxsize, timeout)
+        code = self.proc.wait(timeout)
+        for thread in self._drains:
+            thread.join(timeout)
+        return code
+
+    def close_request_pipe(self) -> None:
+        stream = self.proc.stdin
+        assert stream is not None
+        stream.close()
+
+    @property
+    def stdout(self) -> str:
+        return bytes(self._captured["stdout"]).decode("utf-8", "replace")
+
+    @property
+    def stderr(self) -> str:
+        return bytes(self._captured["stderr"]).decode("utf-8", "replace")
+
+    def destroy(self) -> None:
+        for pid in self.extra_pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        self.proc.wait(PATIENCE_SECONDS)
+        os.close(self.result_read)
+        for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+
+@pytest.fixture
+def spawn(tmp_path: Path) -> Iterator[Any]:
+    children: list[_Child] = []
+
+    def start() -> _Child:
+        child = _Child(tmp_path)
+        children.append(child)
+        return child
+
+    try:
+        yield start
+    finally:
+        for child in children:
+            child.destroy()
+
+
+def _run(spawn: Any, payload: "bytes | dict[str, Any]") -> tuple[_Child, int]:
+    child = spawn()
+    child.send(payload)
+    return child, child.finish()
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return False
+    return state != "Z"
+
+
+def _snapshot() -> dict[str, Any]:
+    import resource
+
+    names = [n for n in dir(resource) if n.startswith("RLIMIT_")]
+    handlers = {}
+    for number in (signal.SIGALRM, signal.SIGXCPU, signal.SIGTERM, signal.SIGPIPE):
+        handlers[int(number)] = signal.getsignal(number)
+    return {
+        "rlimits": {n: resource.getrlimit(getattr(resource, n)) for n in names},
+        "fds": {
+            fd: os.readlink(f"/proc/self/fd/{fd}")
+            for fd in range(256)
+            if os.path.exists(f"/proc/self/fd/{fd}")
+        },
+        "env": dict(os.environ),
+        "digits": sys.get_int_max_str_digits(),
+        "handlers": handlers,
+        "timer": signal.getitimer(signal.ITIMER_REAL),
+        "threads": threading.active_count(),
+        "dumpable": Path("/proc/self/status").read_text().count("\n") > 0,
+    }
+
+
+class TestImportIsInert:
+    @linux_only
+    @pytest.mark.parametrize("name", ["sandbox_worker", "sandbox_selftest"])
+    def test_importing_changes_nothing_about_the_process(self, name):
+        dotted = f"fairlib.modules.security.{name}"
+        before = _snapshot()
+        sys.modules.pop(dotted, None)
+        module = importlib.import_module(dotted)
+        importlib.reload(module)
+        assert _snapshot() == before
+
+    @pytest.mark.parametrize("name", ["sandbox_worker", "sandbox_selftest"])
+    def test_importable_where_the_posix_only_modules_do_not_exist(self, name):
+        code = (
+            "import sys\n"
+            "for gone in ('resource', 'fcntl', 'pwd', 'grp', 'termios'):\n"
+            "    sys.modules[gone] = None\n"
+            f"import fairlib.modules.security.{name} as module\n"
+            "sys.stdout.write('imported ' + module.__name__)\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=PATIENCE_SECONDS * 2,
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout == f"imported fairlib.modules.security.{name}"
+
+    def test_the_worker_file_imports_the_standard_library_only(self):
+        code = (
+            "import importlib.util, sys\n"
+            f"spec = importlib.util.spec_from_file_location('w', {str(WORKER_PATH)!r})\n"
+            "module = importlib.util.module_from_spec(spec)\n"
+            "sys.modules['w'] = module\n"
+            "spec.loader.exec_module(module)\n"
+            "stdlib = sys.stdlib_module_names\n"
+            "foreign = sorted(m for m in sys.modules if m.split('.')[0] not in stdlib"
+            " and m != 'w' and not m.startswith('_'))\n"
+            "sys.stdout.write(repr(foreign))\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=PATIENCE_SECONDS,
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout == "[]"
+
+    @pytest.mark.parametrize("name", ["sandbox_worker", "sandbox_selftest"])
+    def test_no_object_serializer_is_named_in_the_source(self, name):
+        source = (WORKER_PATH.parent / f"{name}.py").read_text()
+        for word in ("pickle", "marshal", "shelve", "eval(", "exec("):
+            assert word not in source
+
+
+@linux_only
+class TestHandshakeAndResult:
+    def test_a_registered_target_answers_with_a_handshake_then_its_value(self, spawn):
+        child, code = _run(spawn, _request("echo", {"value": {"k": [1, None, "x"]}}))
+        assert code == 0 and child.decoder.finish() is None, child.stderr
+        handshake, result = child.frames
+        assert handshake["frame"] == protocol.FRAME_HANDSHAKE
+        assert handshake["protocol"] == protocol.PROTOCOL_VERSION
+        assert handshake["isolation"] == protocol.ISOLATION_BOUNDED
+        assert handshake["pid"] == child.proc.pid
+        assert handshake["group_leader"] is True
+        assert handshake["core_bytes"] == 0
+        assert handshake["dumpable"] == 0
+        assert handshake["address_space_bytes"] is None
+        assert handshake["wall_backstop_seconds"] == 0
+        assert handshake["int_max_str_digits"] == 4300
+        assert set(handshake["threads_pinned"]) == set(protocol.PINNED_THREAD_VARIABLES)
+        assert result == {
+            "frame": protocol.FRAME_RESULT,
+            "status": protocol.STATUS_OK,
+            "value": {"k": [1, None, "x"]},
+        }
+
+    def test_the_handshake_is_written_before_the_target_is_imported(self, spawn):
+        child = spawn()
+        child.send(_request("sleep", {"seconds": PATIENCE_SECONDS}))
+        child.read_frames(1)
+        assert [f["frame"] for f in child.frames] == [protocol.FRAME_HANDSHAKE]
+
+    def test_text_written_to_stdout_arrives_on_stdout_and_the_frames_stay_clean(
+        self, spawn
+    ):
+        child, code = _run(spawn, _request("print_then_return", {"text": "chatter"}))
+        assert code == 0 and child.decoder.finish() is None
+        assert len(child.frames) == 2
+        assert child.frames[1]["value"] == "chatter"
+        assert child.stdout == "chatter\n"
+        assert child.stderr == ""
+
+    def test_stdout_and_stderr_each_arrive_on_their_own_pipe(self, spawn):
+        child, code = _run(
+            spawn, _request("write_both", {"out_text": "to out", "err_text": "to err"})
+        )
+        assert code == 0 and len(child.frames) == 2
+        assert child.stdout == "to out"
+        assert child.stderr == "to err"
+
+    def test_a_json_null_return_is_a_value(self, spawn):
+        child, code = _run(spawn, _request("echo", {"value": None}))
+        assert code == 0
+        assert child.frames[1] == {"frame": "result", "status": "ok", "value": None}
+
+    def test_the_memory_limit_is_attested_and_the_backstop_is_armed(self, spawn):
+        child, code = _run(
+            spawn,
+            _request(
+                "report_environment",
+                memory_bytes=1 << 31,
+                wall_seconds=PATIENCE_SECONDS,
+                kill_grace_seconds=2.5,
+            ),
+        )
+        assert code == 0, child.stderr
+        handshake, result = child.frames
+        assert handshake["address_space_bytes"] == 1 << 31
+        assert handshake["wall_backstop_seconds"] == PATIENCE_SECONDS + 2.5
+        seen = result["value"]
+        assert seen["rlimits"]["as"] == [1 << 31, 1 << 31]
+        assert 0 < seen["itimer_remaining"] <= PATIENCE_SECONDS + 2.5
+        assert seen["sigalrm_default"] is True
+
+
+@linux_only
+class TestRefusals:
+    def _single_failure(self, child: _Child, code: int, status: str) -> dict[str, Any]:
+        assert code == protocol.EXIT_CODES[status], child.stderr
+        assert child.decoder.finish() is None
+        assert [f["frame"] for f in child.frames][-1] == protocol.FRAME_RESULT
+        failure = child.frames[-1]
+        assert failure["status"] == status
+        assert set(failure) == {"frame", "status", "text"}
+        assert failure["text"]
+        return failure
+
+    def _no_channel_failure(self, child: _Child, code: int) -> None:
+        """No frame at all: the exit code and one line on stderr carry the refusal."""
+        assert code == protocol.EXIT_CODES[protocol.STATUS_BAD_REQUEST], child.stderr
+        assert child.frames == [] and child.result_at_end
+        assert child.decoder.finish() is None
+        assert child.stderr.endswith("\n") and child.stderr.count("\n") == 1
+        assert "Traceback" not in child.stderr
+
+    def test_an_unregistered_stdlib_function_is_never_called(self, spawn):
+        child, code = _run(spawn, _request("os:getcwd"))
+        failure = self._single_failure(child, code, protocol.STATUS_NOT_REGISTERED)
+        assert len(child.frames) == 2
+        assert "os:getcwd" in failure["text"]
+
+    def test_an_undecorated_function_is_never_called(self, spawn, tmp_path):
+        marker = tmp_path / "called.marker"
+        child, code = _run(
+            spawn, _request("unregistered_function", {"marker_path": str(marker)})
+        )
+        self._single_failure(child, code, protocol.STATUS_NOT_REGISTERED)
+        assert not marker.exists()
+
+    def test_the_marker_proves_a_call_when_the_function_does_run(self, tmp_path):
+        from fairlib.modules.security import sandbox_selftest
+
+        marker = tmp_path / "called.marker"
+        sandbox_selftest.unregistered_function(str(marker))
+        assert marker.exists()
+
+    def test_a_missing_function_is_a_status(self, spawn):
+        child, code = _run(spawn, _request("no_such_function"))
+        self._single_failure(child, code, protocol.STATUS_NOT_REGISTERED)
+
+    def test_a_name_that_is_not_a_function_is_a_status(self, spawn):
+        child, code = _run(spawn, _request("os:sep"))
+        self._single_failure(child, code, protocol.STATUS_NOT_REGISTERED)
+
+    def test_a_module_that_does_not_exist(self, spawn):
+        child, code = _run(spawn, _request("no_such_package_anywhere.module:run"))
+        failure = self._single_failure(child, code, protocol.STATUS_NOT_IMPORTABLE)
+        assert len(child.frames) == 2
+        assert "ModuleNotFoundError" in failure["text"]
+
+    def test_a_module_the_isolated_child_cannot_reach(self, spawn, tmp_path):
+        (tmp_path / "only_in_cwd.py").write_text("def run():\n    return 1\n")
+        child, code = _run(spawn, _request("only_in_cwd:run"))
+        self._single_failure(child, code, protocol.STATUS_NOT_IMPORTABLE)
+
+    @pytest.mark.parametrize(
+        "mutate",
+        [
+            lambda r: r.update(extra_field=1),
+            lambda r: r.pop("bounds"),
+            lambda r: r.update(protocol=99),
+            lambda r: r.update(entry_point="not an entry point"),
+            lambda r: r.update(arguments=[1, 2]),
+            lambda r: r["bounds"].update(memory_bytes="many"),
+            lambda r: r.update(int_max_str_digits=5),
+        ],
+    )
+    def test_a_malformed_request_is_one_error_frame(self, spawn, mutate):
+        request = _request("echo", {"value": 1})
+        mutate(request)
+        child, code = _run(spawn, request)
+        self._single_failure(child, code, protocol.STATUS_BAD_REQUEST)
+        assert len(child.frames) == 1
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            b"%08x" % (protocol.MAX_REQUEST_BYTES + 1),
+            b"ffffffff",
+            b"GARBAGE!",
+            b"00000002[]",
+            b"00000005{NaN}",
+            b'0000000c{"a": "\xff\xfe\xfd"}',
+        ],
+    )
+    def test_a_frame_the_decoder_refuses_has_no_reply_channel(self, spawn, payload):
+        child, code = _run(spawn, payload)
+        self._no_channel_failure(child, code)
+
+    def test_a_request_pipe_closed_mid_frame_is_a_bad_request(self, spawn):
+        child = spawn()
+        child.send(b"00000040{")
+        child.close_request_pipe()
+        self._no_channel_failure(child, child.finish())
+
+    @pytest.mark.parametrize("result_fd", [None, True, 0, 1, 2, -1, "3", 3.0, 1000])
+    def test_a_result_descriptor_that_cannot_be_used_has_no_reply_channel(
+        self, spawn, result_fd
+    ):
+        request = _request("echo", {"value": 1})
+        if result_fd is None:
+            del request["result_fd"]
+        else:
+            request["result_fd"] = result_fd
+        child = spawn()
+        child.send(request, own_result_fd=True)
+        self._no_channel_failure(child, child.finish())
+
+    def test_the_handed_over_descriptor_number_is_closed_in_the_child(self, spawn):
+        child, code = _run(spawn, _request("report_environment"))
+        assert code == 0, child.stderr
+        seen = child.frames[1]["value"]
+        inherited = str(child.result_fd)
+        assert seen["cloexec_fds"].get(inherited, True) is True
+
+    def test_bytes_after_the_request_frame_are_refused(self, spawn):
+        child = spawn()
+        encoded = encode_frame(
+            _request("echo", {"value": 1}, result_fd=child.result_fd)
+        )
+        assert encoded is not None
+        child.send(encoded + encoded)
+        code = child.finish()
+        self._single_failure(child, code, protocol.STATUS_BAD_REQUEST)
+
+
+@linux_only
+class TestTargetOutcomes:
+    def test_an_exception_is_a_type_name_and_a_message_and_no_traceback(self, spawn):
+        child, code = _run(spawn, _request("raise_error", {"message": "boom"}))
+        assert code == 0, child.stderr
+        assert child.frames[1] == {
+            "frame": protocol.FRAME_RESULT,
+            "status": protocol.STATUS_RAISED,
+            "raised": {"type_name": "ConfigurationError", "text": "boom"},
+        }
+        wire = json.dumps(child.frames)
+        for leak in ("Traceback", "sandbox_selftest.py", "line "):
+            assert leak not in wire
+
+    def test_the_message_is_cut_at_the_cap_the_request_names(self, spawn):
+        child, _ = _run(
+            spawn, _request("raise_error", {"message": "x" * 50_000}, text_chars=120)
+        )
+        text = child.frames[1]["raised"]["text"]
+        assert len(text) == 120 and text.endswith("...")
+
+    def test_wrong_keyword_arguments_are_a_raise_of_the_call(self, spawn):
+        child, code = _run(spawn, _request("echo", {"no_such_parameter": 1}))
+        assert code == 0
+        assert child.frames[1]["raised"]["type_name"] == "TypeError"
+
+    def test_a_target_that_exits_the_interpreter_is_reported_as_a_raise(self, spawn):
+        child, code = _run(spawn, _request("exit_interpreter", {"code": 7}))
+        assert code == 0
+        assert child.frames[1]["raised"]["type_name"] == "SystemExit"
+
+    @pytest.mark.parametrize("function", ["return_object", "return_nan"])
+    def test_a_return_value_that_is_not_json(self, spawn, function):
+        child, code = _run(spawn, _request(function))
+        assert code == protocol.EXIT_CODES[protocol.STATUS_NOT_SERIALIZABLE]
+        assert child.frames[1]["status"] == protocol.STATUS_NOT_SERIALIZABLE
+        assert "value" not in child.frames[1]
+
+    def test_an_allocation_past_the_memory_bound_is_the_memory_status(self, spawn):
+        child, code = _run(
+            spawn,
+            _request(
+                "allocate",
+                {"megabytes": 1024},
+                memory_bytes=1 << 28,
+                wall_seconds=PATIENCE_SECONDS,
+            ),
+        )
+        assert child.frames[1]["status"] == protocol.STATUS_MEMORY, child.stderr
+        assert code == protocol.EXIT_CODES[protocol.STATUS_MEMORY]
+
+    def test_a_memory_error_with_no_memory_bound_is_an_ordinary_raise(self, spawn):
+        child, code = _run(spawn, _request("raise_memory_error"))
+        assert code == 0
+        assert child.frames[1]["raised"]["type_name"] == "MemoryError"
+
+    def test_a_memory_error_from_the_import_is_the_memory_status(self, monkeypatch):
+        def exhausted(name: str) -> None:
+            raise MemoryError
+
+        monkeypatch.setattr(protocol.importlib, "import_module", exhausted)
+        bounded = protocol.resolve_entry_point("os", "getcwd", "os:getcwd", True, 0)
+        unbounded = protocol.resolve_entry_point("os", "getcwd", "os:getcwd", False, 0)
+        assert isinstance(bounded, protocol.Reply)
+        assert bounded.status == protocol.STATUS_MEMORY
+        assert isinstance(unbounded, protocol.Reply)
+        assert unbounded.status == protocol.STATUS_NOT_IMPORTABLE
+
+    def test_a_flood_of_output_does_not_reach_the_result_pipe(self, spawn):
+        child, code = _run(
+            spawn, _request("flood", {"megabytes": 2, "stream": "stdout"})
+        )
+        assert code == 0 and len(child.frames) == 2
+        assert child.frames[1]["value"] == 2 * 1024 * 1024
+        assert len(child.stdout) == 2 * 1024 * 1024
+        assert child.stderr == ""
+
+
+@linux_only
+class TestWhatTheTargetSees:
+    def test_the_confinement_is_visible_from_inside(self, spawn):
+        child, code = _run(
+            spawn,
+            _request("report_environment", cpu_seconds=5.0, int_max_str_digits=1234),
+        )
+        assert code == 0, child.stderr
+        seen = child.frames[1]["value"]
+        assert seen["rlimits"]["core"] == [0, 0]
+        assert seen["dumpable"] == 0
+        assert seen["int_max_str_digits"] == 1234
+        assert seen["stdin_at_eof"] is True
+        assert seen["isolated_flag"] is True
+        for name in protocol.PINNED_THREAD_VARIABLES:
+            assert seen["thread_variables"][name] == "1"
+        # The interpreter itself adds LC_CTYPE when it coerces the C locale.
+        assert set(seen["environ_keys"]) - {"LC_CTYPE"} == {
+            "HOME",
+            "TMPDIR",
+            *protocol.PINNED_THREAD_VARIABLES,
+        }
+        assert seen["pid"] == seen["pgid"] == seen["sid"] == child.proc.pid
+
+    def test_the_cpu_limit_counts_from_the_cpu_already_used(self, spawn):
+        child, _ = _run(spawn, _request("report_environment", cpu_seconds=5.0))
+        seen = child.frames[1]["value"]
+        soft, hard = seen["rlimits"]["cpu"]
+        assert hard == soft + 1
+        # Some CPU was used before the limit was set, so its ceiling is at
+        # least one whole second; the target read the clock later still.
+        assert 5 + 1 <= soft <= math.ceil(seen["process_time"]) + 5
+
+    def test_no_cpu_limit_is_set_when_none_is_asked_for(self, spawn):
+        import resource
+
+        child, _ = _run(spawn, _request("report_environment"))
+        seen = child.frames[1]["value"]
+        assert seen["rlimits"]["cpu"] == list(resource.getrlimit(resource.RLIMIT_CPU))
+        assert seen["itimer_remaining"] == 0
+
+    def test_the_target_holds_no_descriptor_of_the_parent_but_the_channels(self, spawn):
+        child, _ = _run(spawn, _request("report_environment"))
+        seen = child.frames[1]["value"]
+        targets = {int(fd): target for fd, target in seen["open_fds"].items()}
+        assert targets[0] == "/dev/null"
+        assert targets[1].startswith("pipe:") and targets[2].startswith("pipe:")
+        assert len({targets[1], targets[2]}) == 2
+        private = {fd: t for fd, t in targets.items() if fd > 2}
+        assert len(private) == 2, targets
+        assert all(t.startswith("pipe:") for t in private.values())
+        assert all(seen["cloexec_fds"][str(fd)] is True for fd in private)
+
+    def test_a_grandchild_inherits_only_the_standard_three(self, spawn):
+        child, code = _run(spawn, _request("grandchild_descriptors"))
+        assert code == 0, child.stderr
+        assert sorted(int(fd) for fd in child.frames[1]["value"]) == [0, 1, 2]
+
+
+@linux_only
+class TestLiveness:
+    def test_closing_the_request_pipe_kills_the_whole_group(self, spawn, tmp_path):
+        pid_file = tmp_path / "pids.json"
+        child = spawn()
+        child.send(
+            _request(
+                "spawn_children",
+                {
+                    "count": 2,
+                    "ignore_sigterm": True,
+                    "hold_stdout": True,
+                    "seconds": PATIENCE_SECONDS * 4,
+                    "linger": True,
+                    "pid_file": str(pid_file),
+                },
+            )
+        )
+        deadline = time.monotonic() + PATIENCE_SECONDS
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        pids = json.loads(pid_file.read_text())
+        child.extra_pids.extend(pids)
+        assert len(pids) == 2 and all(_pid_alive(pid) for pid in pids)
+
+        closed = time.monotonic()
+        child.close_request_pipe()
+        assert child.proc.wait(PATIENCE_SECONDS) == -signal.SIGKILL
+        while any(_pid_alive(pid) for pid in pids):
+            assert time.monotonic() - closed < PATIENCE_SECONDS
+            time.sleep(0.05)
+        assert time.monotonic() - closed < PATIENCE_SECONDS
+        assert [f["frame"] for f in child.frames] == []
+
+    def test_the_alarm_backstop_ends_a_child_nobody_is_watching(self, spawn):
+        child = spawn()
+        child.send(
+            _request(
+                "sleep",
+                {"seconds": PATIENCE_SECONDS * 4},
+                wall_seconds=1.0,
+                kill_grace_seconds=0.5,
+            )
+        )
+        assert child.proc.wait(PATIENCE_SECONDS) == -signal.SIGALRM
+        elapsed = time.monotonic() - child.started
+        assert 1.5 <= elapsed < PATIENCE_SECONDS
+
+    def test_a_cpu_overrun_dies_by_the_kernel_signal(self, spawn):
+        child = spawn()
+        child.send(_request("spin", {"seconds": PATIENCE_SECONDS * 4}, cpu_seconds=1.0))
+        assert child.proc.wait(PATIENCE_SECONDS) == -signal.SIGXCPU
+
+    def test_a_setsid_grandchild_reports_its_pid_and_ends_itself(self, spawn):
+        child, code = _run(spawn, _request("setsid_escapee", {"seconds": 3.0}))
+        assert code == 0, child.stderr
+        pid = child.frames[1]["value"]
+        child.extra_pids.append(pid)
+        assert os.getsid(pid) == pid != child.proc.pid
+        deadline = time.monotonic() + PATIENCE_SECONDS
+        while _pid_alive(pid):
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+
+    def test_a_normal_reply_does_not_wait_for_a_lingering_pipe_holder(self, spawn):
+        child = spawn()
+        child.send(
+            _request(
+                "spawn_children",
+                {
+                    "count": 1,
+                    "ignore_sigterm": True,
+                    "hold_stdout": True,
+                    "seconds": PATIENCE_SECONDS * 4,
+                    "linger": False,
+                    "pid_file": "",
+                },
+            )
+        )
+        child.read_frames(2)
+        assert child.proc.wait(PATIENCE_SECONDS) == 0
+        (pid,) = child.frames[1]["value"]
+        child.extra_pids.append(pid)
+        assert _pid_alive(pid)
+        # The grandchild still holds the output pipes, yet the result pipe is
+        # at its end: only the worker ever held it.
+        child.read_frames(sys.maxsize)
+        assert child.result_at_end
+        assert child.decoder.finish() is None and len(child.frames) == 2
+
+
+_SHIM_SOURCE = """
+import json, os, subprocess, sys
+worker, request = sys.argv[1], json.loads(sys.argv[2])
+result_read, result_write = os.pipe()
+child = subprocess.Popen(
+    [sys.executable, "-I", worker],
+    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    pass_fds=(result_write,),
+)
+os.close(result_write)
+request["result_fd"] = result_write
+payload = json.dumps(request).encode("ascii")
+child.stdin.write(b"%08x" % len(payload) + payload)
+child.stdin.flush()
+with os.fdopen(result_read, "rb") as results:
+    size = int(results.read(8), 16)
+    handshake = json.loads(results.read(size))
+child.stdin.close()
+code = child.wait(60)
+sys.stdout.write(json.dumps({"leader": handshake["group_leader"], "code": code}))
+"""
+
+
+@linux_only
+class TestAChildThatLeadsNoGroup:
+    def test_the_watchdog_ends_only_itself_and_never_its_starters_group(self):
+        """The shim shares its process group with the worker and must outlive it."""
+        request = json.dumps(_request("sleep", {"seconds": PATIENCE_SECONDS * 4}))
+        shim = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                _SHIM_SOURCE,
+                str(WORKER_PATH),
+                request,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            out, err = shim.communicate(timeout=PATIENCE_SECONDS * 2)
+        finally:
+            try:
+                os.killpg(shim.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            shim.wait(PATIENCE_SECONDS)
+        assert shim.returncode == 0, err
+        assert json.loads(out) == {"leader": False, "code": -signal.SIGKILL}
