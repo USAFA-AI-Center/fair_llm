@@ -47,6 +47,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a change that fixes errors shrinks the baseline with
   `python scripts/pyright_baseline.py --update`.
 
+- The public types of the bounded subprocess seam (issue 48), in
+  `fairlib.core.sandbox` and exported from `fairlib`. `ComputeBounds` is a
+  frozen value (cpu seconds, address-space bytes, wall-clock seconds, output
+  bytes; 0 = unlimited on each) that refuses a negative, NaN, infinite, bool
+  or non-numeric field with `ConfigurationError`. `ComputeBounds.effective`
+  clamps a per-call value to the `limits.compute` ceiling field by field, so
+  a per-call value tightens and never widens, the all-zero value included,
+  and a memory bound with no wall clock is refused. `BoundedResult` carries
+  a JSON `value` or a `RaisedInChild`, never both, with the bounded output
+  streams, the `IsolationLevel` the child ran under, its exit status and its
+  duration. `IsolationLevel` (`BOUNDED`, `ISOLATED`) is unordered and compared
+  through `isolation_satisfies`; `Bound` names the cpu, memory, wall and output
+  bounds; `JsonValue` is the recursive JSON alias; `@bounded_entry_point`
+  registers a plain function by identity and returns it unchanged. The
+  `limits.compute` settings group (`cpu_seconds`, `memory_bytes`,
+  `wall_seconds`, `output_bytes`, `reply_bytes`, `request_bytes`,
+  `kill_grace_seconds`) ships with every value 0 = unlimited;
+  `kill_grace_seconds` is the one inverted field, where 0 means SIGKILL at
+  once, the strictest value. Errors: the manager-side
+  `ResourceBoundExceededError` (carrying `bound` and `limit`) is reported at a
+  tool boundary by `ToolInvocationError.classify` as the tool-side
+  `ResourceExhaustedError` with the kind `RESOURCE_EXHAUSTED`, which is not
+  retryable and whose observation names the bound; `SandboxWorkerError` covers
+  every other failure of a bounded child, and `SandboxUnavailableError` (a
+  `ConfigurationError`) carries the `required` level and the `available` set.
+  `BoundedRunEvent` (entry point, isolation level, effective bounds, outcome
+  `COMPLETED` / `RAISED` / `BOUND_TRIPPED` / `REFUSED`, the tripped bound,
+  duration) is a bus event the trace recorder records.
+
 ### Changed
 
 - `AbstractTool.acall` takes `tool_input: Any`. A tool annotates its own input

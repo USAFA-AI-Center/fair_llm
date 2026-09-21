@@ -153,3 +153,118 @@ def test_limits_sections_default_when_absent(tmp_path: Path) -> None:
     assert loaded.limits.graphing.render_wait_seconds == 0
     assert loaded.logging.safe_logs is False
     assert loaded.text_hygiene.strip_invisible is False
+
+
+_COMPUTE_FIELDS = (
+    "cpu_seconds",
+    "memory_bytes",
+    "wall_seconds",
+    "output_bytes",
+    "reply_bytes",
+    "request_bytes",
+    "kill_grace_seconds",
+)
+
+
+def test_compute_limits_default_to_zero_when_absent(tmp_path: Path) -> None:
+    """A consumer YAML without limits.compute validates with every value at 0."""
+    from fairlib.core.config_schemas import ComputeLimits
+
+    settings_file = tmp_path / "s.yml"
+    settings_file.write_text(_MINIMAL_SETTINGS, encoding="utf-8")
+    loaded = load_settings(settings_file)
+    assert tuple(ComputeLimits.model_fields) == _COMPUTE_FIELDS
+    assert type(loaded.limits.compute) is ComputeLimits
+    for name in _COMPUTE_FIELDS:
+        assert getattr(loaded.limits.compute, name) == 0, name
+
+
+def test_the_shipped_settings_file_sets_every_compute_value_to_zero() -> None:
+    import yaml
+
+    shipped = Path(fairlib.__file__).with_name("config") / "settings.yml"
+    block = yaml.safe_load(shipped.read_text(encoding="utf-8"))["limits"]["compute"]
+    assert block == {name: 0 for name in _COMPUTE_FIELDS}
+    groups = list(yaml.safe_load(shipped.read_text(encoding="utf-8"))["limits"])
+    assert groups[groups.index("graphing") + 1] == "compute"
+
+
+def test_compute_limits_come_after_graphing_on_the_limits_model() -> None:
+    from fairlib.core.config_schemas import LimitsSettings
+
+    groups = list(LimitsSettings.model_fields)
+    assert groups[groups.index("graphing") + 1] == "compute"
+
+
+def test_compute_limits_load_from_yaml(tmp_path: Path) -> None:
+    settings_file = tmp_path / "compute.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS
+        + "\nlimits:\n  compute:\n    cpu_seconds: 8\n    memory_bytes: 4294967296\n"
+        + "    wall_seconds: 10.5\n    output_bytes: 65536\n    reply_bytes: 1048576\n"
+        + "    request_bytes: 262144\n    kill_grace_seconds: 0.5\n",
+        encoding="utf-8",
+    )
+    compute = load_settings(settings_file).limits.compute
+    assert compute.cpu_seconds == 8.0
+    assert compute.memory_bytes == 4294967296
+    assert compute.wall_seconds == 10.5
+    assert compute.output_bytes == 65536
+    assert compute.reply_bytes == 1048576
+    assert compute.request_bytes == 262144
+    assert compute.kill_grace_seconds == 0.5
+
+
+@pytest.mark.parametrize("name", _COMPUTE_FIELDS)
+def test_a_negative_compute_limit_is_rejected(tmp_path: Path, name: str) -> None:
+    settings_file = tmp_path / "bad.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS + f"\nlimits:\n  compute:\n    {name}: -1\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="Invalid settings"):
+        load_settings(settings_file)
+
+
+@pytest.mark.parametrize("name", ["cpu_seconds", "wall_seconds", "kill_grace_seconds"])
+@pytest.mark.parametrize("value", [".inf", ".nan"])
+def test_a_compute_limit_that_is_no_finite_number_is_rejected(
+    tmp_path: Path, name: str, value: str
+) -> None:
+    settings_file = tmp_path / "bad.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS + f"\nlimits:\n  compute:\n    {name}: {value}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="Invalid settings"):
+        load_settings(settings_file)
+
+
+def test_an_unknown_compute_key_is_treated_like_a_sibling_group(tmp_path: Path) -> None:
+    """The limits groups share one policy for unknown keys; compute follows it."""
+
+    def outcome(group: str) -> str:
+        settings_file = tmp_path / f"{group}.yml"
+        settings_file.write_text(
+            _MINIMAL_SETTINGS + f"\nlimits:\n  {group}:\n    mystery_cap: 1\n",
+            encoding="utf-8",
+        )
+        try:
+            load_settings(settings_file)
+        except ConfigurationError:
+            return "refused"
+        return "loaded"
+
+    assert outcome("compute") == outcome("graphing")
+
+
+def test_the_compute_docstrings_state_the_zero_rule_and_the_grace_polarity() -> None:
+    from fairlib.core.config_schemas import ComputeLimits
+
+    assert "0 = unlimited" in (ComputeLimits.__doc__ or "")
+    source = Path(fairlib.__file__).with_name("core") / "config_schemas.py"
+    text = source.read_text(encoding="utf-8")
+    grace = text[text.index("kill_grace_seconds: float") :]
+    grace = grace[: grace.index('"""', grace.index('"""') + 3)]
+    assert "SIGKILL at once" in grace
+    assert "strictest" in grace

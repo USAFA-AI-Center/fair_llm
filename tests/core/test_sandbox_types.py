@@ -1,0 +1,517 @@
+"""fairlib.core.sandbox: the public types of the bounded subprocess seam."""
+
+import dataclasses
+import functools
+import itertools
+import math
+import operator
+from pathlib import Path
+from typing import Any, Iterator
+from unittest.mock import MagicMock
+
+import pytest
+
+import fairlib.core.config as config_mod
+from fairlib.core.config import configure_settings
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.sandbox import (
+    Bound,
+    BoundedResult,
+    ComputeBounds,
+    IsolationLevel,
+    RaisedInChild,
+    bounded_entry_point,
+    is_bounded_entry_point,
+    isolation_satisfies,
+)
+
+_BASE_SETTINGS = """\
+api_keys:
+  openai_api_key: test-key
+models:
+  default:
+    provider: openai
+    model_name: gpt-4o
+default_model: default
+"""
+
+_CEILING = (
+    _BASE_SETTINGS
+    + """\
+limits:
+  compute:
+    cpu_seconds: 8
+    memory_bytes: 4294967296
+    wall_seconds: 10.5
+    output_bytes: 65536
+"""
+)
+
+_MEMORY_WITHOUT_WALL = (
+    _BASE_SETTINGS
+    + """\
+limits:
+  compute:
+    memory_bytes: 4294967296
+"""
+)
+
+
+@pytest.fixture
+def restore_settings() -> Iterator[None]:
+    original = config_mod.settings.model_copy(deep=True)
+    yield
+    for field_name in type(original).model_fields:
+        setattr(config_mod.settings, field_name, getattr(original, field_name))
+
+
+def _configure(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "settings.yml"
+    path.write_text(text, encoding="utf-8")
+    configure_settings(path)
+
+
+class TestEnums:
+    def test_bound_members_and_wire_values(self) -> None:
+        assert {member.name: member.value for member in Bound} == {
+            "CPU": "cpu",
+            "MEMORY": "memory",
+            "WALL": "wall",
+            "OUTPUT": "output",
+        }
+
+    def test_isolation_level_members_and_wire_values(self) -> None:
+        assert {member.name: member.value for member in IsolationLevel} == {
+            "BOUNDED": "bounded",
+            "ISOLATED": "isolated",
+        }
+
+    def test_isolation_levels_are_unordered(self) -> None:
+        with pytest.raises(TypeError):
+            operator.lt(IsolationLevel.BOUNDED, IsolationLevel.ISOLATED)
+
+    @pytest.mark.parametrize(
+        ("achieved", "required", "expected"),
+        [
+            (IsolationLevel.BOUNDED, IsolationLevel.BOUNDED, True),
+            (IsolationLevel.ISOLATED, IsolationLevel.ISOLATED, True),
+            (IsolationLevel.ISOLATED, IsolationLevel.BOUNDED, True),
+            (IsolationLevel.BOUNDED, IsolationLevel.ISOLATED, False),
+        ],
+    )
+    def test_isolation_satisfies(
+        self, achieved: IsolationLevel, required: IsolationLevel, expected: bool
+    ) -> None:
+        assert isolation_satisfies(achieved, required) is expected
+
+    @pytest.mark.parametrize("bad", ["isolated", None, 1, ["isolated"]])
+    def test_isolation_satisfies_refuses_a_value_that_is_no_level(
+        self, bad: Any
+    ) -> None:
+        with pytest.raises(ConfigurationError):
+            isolation_satisfies(bad, IsolationLevel.BOUNDED)
+        with pytest.raises(ConfigurationError):
+            isolation_satisfies(IsolationLevel.ISOLATED, bad)
+
+
+class TestComputeBoundsConstruction:
+    def test_defaults_are_unlimited(self) -> None:
+        bounds = ComputeBounds()
+        assert bounds.cpu_seconds == 0
+        assert bounds.memory_bytes == 0
+        assert bounds.wall_seconds == 0
+        assert bounds.output_bytes == 0
+        assert bounds.is_unbounded() is True
+
+    def test_is_frozen(self) -> None:
+        bounds = ComputeBounds(wall_seconds=1.0)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            bounds.wall_seconds = 99.0
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"cpu_seconds": 1.0},
+            {"memory_bytes": 1},
+            {"wall_seconds": 0.5},
+            {"output_bytes": 1},
+        ],
+    )
+    def test_any_set_field_is_a_bound(self, kwargs: dict[str, Any]) -> None:
+        assert ComputeBounds(**kwargs).is_unbounded() is False
+
+    def test_a_partial_per_call_value_constructs(self) -> None:
+        """A memory bound with no wall clock can inherit one from settings."""
+        bounds = ComputeBounds(memory_bytes=1024)
+        assert bounds.memory_bytes == 1024
+        assert bounds.wall_seconds == 0
+
+    def test_whole_seconds_are_kept_as_exact_floats(self) -> None:
+        bounds = ComputeBounds(cpu_seconds=8, wall_seconds=10)
+        assert type(bounds.cpu_seconds) is float
+        assert type(bounds.wall_seconds) is float
+        assert bounds == ComputeBounds(cpu_seconds=8.0, wall_seconds=10.0)
+
+    @pytest.mark.parametrize(
+        "field", ["cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes"]
+    )
+    def test_negative_is_refused(self, field: str) -> None:
+        with pytest.raises(ConfigurationError, match=field):
+            ComputeBounds(**{field: -1})
+
+    @pytest.mark.parametrize("field", ["cpu_seconds", "wall_seconds"])
+    @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+    def test_nan_and_infinity_are_refused(self, field: str, value: float) -> None:
+        with pytest.raises(ConfigurationError, match=field):
+            ComputeBounds(**{field: value})
+
+    @pytest.mark.parametrize(
+        "field", ["cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes"]
+    )
+    @pytest.mark.parametrize("value", [True, False, "5", None, [5], 5j])
+    def test_a_value_that_is_no_number_is_refused(self, field: str, value: Any) -> None:
+        with pytest.raises(ConfigurationError, match=field):
+            ComputeBounds(**{field: value})
+
+    @pytest.mark.parametrize("field", ["memory_bytes", "output_bytes"])
+    @pytest.mark.parametrize("value", [1.5, 1024.0, math.inf, 2**80])
+    def test_a_byte_count_is_a_machine_word_int(self, field: str, value: Any) -> None:
+        with pytest.raises(ConfigurationError, match=field):
+            ComputeBounds(**{field: value})
+
+    def test_an_int_too_wide_for_a_float_is_refused(self) -> None:
+        with pytest.raises(ConfigurationError, match="wall_seconds"):
+            ComputeBounds(wall_seconds=10**400)
+
+
+_TABLE = [
+    # (mine, ceiling, expected): 0 stands for no bound on either side.
+    (0, 0, 0),
+    (0, 5, 5),
+    (5, 0, 5),
+    (3, 5, 3),
+    (5, 3, 3),
+    (5, 5, 5),
+]
+
+
+class TestClampedTo:
+    @pytest.mark.parametrize(("mine", "ceiling", "expected"), _TABLE)
+    @pytest.mark.parametrize(
+        "field", ["cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes"]
+    )
+    def test_field_wise_minimum_with_zero_as_no_bound(
+        self, field: str, mine: int, ceiling: int, expected: int
+    ) -> None:
+        clamped = ComputeBounds(**{field: mine}).clamped_to(
+            ComputeBounds(**{field: ceiling})
+        )
+        assert getattr(clamped, field) == expected
+
+    def test_each_field_clamps_on_its_own(self) -> None:
+        mine = ComputeBounds(cpu_seconds=2, memory_bytes=0, wall_seconds=60)
+        ceiling = ComputeBounds(
+            cpu_seconds=8, memory_bytes=1024, wall_seconds=10, output_bytes=0
+        )
+        assert mine.clamped_to(ceiling) == ComputeBounds(
+            cpu_seconds=2, memory_bytes=1024, wall_seconds=10, output_bytes=0
+        )
+
+    def test_a_clamp_never_widens(self) -> None:
+        ceiling = ComputeBounds(cpu_seconds=8, wall_seconds=10)
+        assert ComputeBounds().clamped_to(ceiling) == ceiling
+        assert (
+            ComputeBounds(cpu_seconds=100, wall_seconds=100).clamped_to(ceiling)
+            == ceiling
+        )
+
+    def test_commutative_and_associative(self) -> None:
+        values = [
+            ComputeBounds(),
+            ComputeBounds(cpu_seconds=3, wall_seconds=9),
+            ComputeBounds(cpu_seconds=5, memory_bytes=100),
+            ComputeBounds(memory_bytes=50, wall_seconds=2, output_bytes=7),
+        ]
+        for a, b in itertools.product(values, repeat=2):
+            assert a.clamped_to(b) == b.clamped_to(a)
+        for a, b, c in itertools.product(values, repeat=3):
+            assert a.clamped_to(b).clamped_to(c) == a.clamped_to(b.clamped_to(c))
+
+    def test_the_result_is_a_new_value(self) -> None:
+        mine = ComputeBounds(wall_seconds=60)
+        mine.clamped_to(ComputeBounds(wall_seconds=10))
+        assert mine.wall_seconds == 60
+
+    @pytest.mark.parametrize("bad", [None, {"wall_seconds": 1}, 5])
+    def test_a_ceiling_that_is_no_bounds_value_is_refused(self, bad: Any) -> None:
+        with pytest.raises(ConfigurationError):
+            ComputeBounds().clamped_to(bad)
+
+
+class TestRequireEnforceable:
+    def test_memory_without_wall_is_refused(self) -> None:
+        with pytest.raises(ConfigurationError, match="wall_seconds"):
+            ComputeBounds(memory_bytes=1024).require_enforceable()
+
+    def test_memory_with_wall_is_legal(self) -> None:
+        ComputeBounds(memory_bytes=1024, wall_seconds=5).require_enforceable()
+
+    def test_cpu_only_is_legal(self) -> None:
+        ComputeBounds(cpu_seconds=5).require_enforceable()
+
+    def test_memory_with_only_a_cpu_bound_is_refused(self) -> None:
+        with pytest.raises(ConfigurationError, match="wall_seconds"):
+            ComputeBounds(memory_bytes=1024, cpu_seconds=5).require_enforceable()
+
+    def test_unbounded_is_legal(self) -> None:
+        ComputeBounds().require_enforceable()
+
+
+class TestSettings:
+    def test_from_settings_reads_the_shipped_defaults(self) -> None:
+        assert ComputeBounds.from_settings() == ComputeBounds()
+
+    def test_from_settings_tracks_configure_settings(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(tmp_path, _CEILING)
+        assert ComputeBounds.from_settings() == ComputeBounds(
+            cpu_seconds=8,
+            memory_bytes=4294967296,
+            wall_seconds=10.5,
+            output_bytes=65536,
+        )
+
+    def test_from_settings_refuses_memory_without_wall(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(tmp_path, _MEMORY_WITHOUT_WALL)
+        with pytest.raises(ConfigurationError, match="wall_seconds"):
+            ComputeBounds.from_settings()
+
+    def test_effective_none_reads_settings(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        assert ComputeBounds.effective(None) == ComputeBounds()
+        _configure(tmp_path, _CEILING)
+        assert ComputeBounds.effective(None) == ComputeBounds.from_settings()
+        assert ComputeBounds.effective(None).wall_seconds == 10.5
+
+    def test_an_all_zero_value_does_not_widen_past_the_ceiling(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(tmp_path, _CEILING)
+        ceiling = ComputeBounds.from_settings()
+        assert ComputeBounds.effective(ComputeBounds()) == ceiling
+
+    def test_effective_clamps_a_per_call_value_to_the_ceiling(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(tmp_path, _CEILING)
+        requested = ComputeBounds(cpu_seconds=2, wall_seconds=600)
+        assert ComputeBounds.effective(requested) == ComputeBounds(
+            cpu_seconds=2,
+            memory_bytes=4294967296,
+            wall_seconds=10.5,
+            output_bytes=65536,
+        )
+
+    def test_effective_with_no_ceiling_is_the_requested_value(self) -> None:
+        requested = ComputeBounds(cpu_seconds=2, wall_seconds=6)
+        assert ComputeBounds.effective(requested) == requested
+
+    def test_a_partial_value_inherits_the_wall_clock_from_settings(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(
+            tmp_path, _BASE_SETTINGS + "limits:\n  compute:\n    wall_seconds: 30\n"
+        )
+        effective = ComputeBounds.effective(ComputeBounds(memory_bytes=2048))
+        assert effective == ComputeBounds(memory_bytes=2048, wall_seconds=30)
+
+    def test_effective_refuses_memory_without_a_wall_clock_anywhere(self) -> None:
+        with pytest.raises(ConfigurationError, match="wall_seconds"):
+            ComputeBounds.effective(ComputeBounds(memory_bytes=2048))
+
+    @pytest.mark.parametrize("bad", [0, False, "", {}, ()])
+    def test_effective_refuses_a_falsy_value_that_is_no_bounds(self, bad: Any) -> None:
+        """Only None means no opinion; nothing else falls through to settings."""
+        with pytest.raises(ConfigurationError):
+            ComputeBounds.effective(bad)
+
+
+def _result(**overrides: Any) -> BoundedResult:
+    fields: dict[str, Any] = {
+        "value": None,
+        "raised": None,
+        "stdout": "",
+        "stderr": "",
+        "truncated": frozenset(),
+        "isolation": IsolationLevel.BOUNDED,
+        "exit_status": 0,
+        "duration_seconds": 0.25,
+    }
+    fields.update(overrides)
+    return BoundedResult(**fields)
+
+
+class TestBoundedResult:
+    def test_a_completed_run_carries_its_value(self) -> None:
+        result = _result(value={"answer": [1, 2.5, "x", None, True]})
+        assert result.completed is True
+        assert result.value == {"answer": [1, 2.5, "x", None, True]}
+        assert result.raised is None
+
+    def test_a_completed_run_may_return_none(self) -> None:
+        result = _result(value=None)
+        assert result.completed is True
+        assert result.value is None
+
+    @pytest.mark.parametrize("value", [0, "", [], {}, False])
+    def test_an_empty_value_is_still_a_completed_run(self, value: Any) -> None:
+        assert _result(value=value).completed is True
+
+    def test_a_raise_in_the_child_carries_the_exception_and_no_value(self) -> None:
+        raised = RaisedInChild(type_name="ZeroDivisionError", text="division by zero")
+        result = _result(raised=raised)
+        assert result.completed is False
+        assert result.raised is raised
+        assert result.value is None
+
+    @pytest.mark.parametrize("value", [0, "", [], {}, False, "text", 1])
+    def test_a_value_and_a_raise_together_are_refused(self, value: Any) -> None:
+        raised = RaisedInChild(type_name="E", text="t")
+        with pytest.raises(ConfigurationError):
+            _result(value=value, raised=raised)
+
+    def test_raised_must_be_the_typed_record(self) -> None:
+        with pytest.raises(ConfigurationError):
+            _result(raised="ZeroDivisionError: division by zero")
+
+    def test_is_frozen(self) -> None:
+        result = _result(value=1)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            result.value = 2
+
+    def test_carries_streams_truncation_level_status_and_duration(self) -> None:
+        result = _result(
+            value=1,
+            stdout="out",
+            stderr="err",
+            truncated=frozenset({"stdout"}),
+            exit_status=None,
+        )
+        assert result.stdout == "out"
+        assert result.stderr == "err"
+        assert result.truncated == frozenset({"stdout"})
+        assert result.isolation is IsolationLevel.BOUNDED
+        assert result.exit_status is None
+        assert result.duration_seconds == 0.25
+
+    def test_raised_in_child_is_frozen(self) -> None:
+        raised = RaisedInChild(type_name="E", text="t")
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            raised.text = "other"
+
+
+class _CallableObject:
+    def __init__(self) -> None:
+        self._inner = lambda: 1
+
+    def __call__(self) -> int:
+        return self._inner()
+
+
+class TestEntryPointRegistry:
+    def test_a_plain_function_is_registered_and_returned_unchanged(self) -> None:
+        def target(x: int) -> int:
+            return x + 1
+
+        assert is_bounded_entry_point(target) is False
+        returned = bounded_entry_point(target)
+        assert returned is target
+        assert is_bounded_entry_point(target) is True
+        assert target(1) == 2
+
+    def test_registering_adds_no_attribute(self) -> None:
+        def target() -> None:
+            return None
+
+        before = dict(vars(target))
+        bounded_entry_point(target)
+        assert vars(target) == before
+
+    def test_a_wraps_wrapper_of_a_registered_function_is_not_registered(self) -> None:
+        @bounded_entry_point
+        def target() -> int:
+            return 1
+
+        @functools.wraps(target)
+        def wrapper() -> int:
+            return target()
+
+        assert wrapper.__wrapped__ is target
+        assert is_bounded_entry_point(wrapper) is False
+
+    def test_a_same_named_function_is_not_registered(self) -> None:
+        def make() -> Any:
+            def target() -> int:
+                return 1
+
+            return target
+
+        first, second = make(), make()
+        bounded_entry_point(first)
+        assert is_bounded_entry_point(second) is False
+
+    @pytest.mark.parametrize(
+        "candidate",
+        [
+            _CallableObject(),
+            MagicMock(),
+            functools.partial(int, "1"),
+            len,
+            int,
+            "pkg.module:function",
+            None,
+        ],
+    )
+    def test_anything_but_a_plain_function_is_refused(self, candidate: Any) -> None:
+        with pytest.raises(ConfigurationError):
+            bounded_entry_point(candidate)
+        assert is_bounded_entry_point(candidate) is False
+
+    def test_a_bound_method_is_refused(self) -> None:
+        with pytest.raises(ConfigurationError):
+            bounded_entry_point(_CallableObject().__call__)
+
+    def test_an_unhashable_candidate_reads_as_not_registered(self) -> None:
+        assert is_bounded_entry_point([]) is False
+        assert is_bounded_entry_point({}) is False
+
+
+class TestPublicApi:
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "JsonValue",
+            "Bound",
+            "IsolationLevel",
+            "isolation_satisfies",
+            "ComputeBounds",
+            "RaisedInChild",
+            "BoundedResult",
+            "bounded_entry_point",
+        ],
+    )
+    def test_exported_from_the_package(self, name: str) -> None:
+        import fairlib
+        import fairlib.core.sandbox as sandbox_mod
+
+        assert name in fairlib.__all__
+        assert getattr(fairlib, name) is getattr(sandbox_mod, name)
+
+    def test_the_settings_model_is_not_exported(self) -> None:
+        import fairlib
+
+        assert "ComputeLimits" not in fairlib.__all__

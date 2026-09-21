@@ -14,7 +14,10 @@ Hierarchy:
         ToolInvocationError
             ToolInputValidationError
             NetworkEgressDeniedError
+            ResourceExhaustedError
         EgressPolicyDeniedError
+        ResourceBoundExceededError
+        SandboxWorkerError
         CapabilityDeniedError
         MaxStepsExceeded
         InvalidAgentInputError
@@ -25,6 +28,7 @@ Hierarchy:
         EventBusError
         ConfigurationError
             CapabilityAttenuationError
+            SandboxUnavailableError
         DocumentProcessingError
         CitationVerificationError
         ToolLookupError
@@ -34,7 +38,7 @@ Hierarchy:
 """
 
 from enum import Enum
-from typing import TYPE_CHECKING, Any, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Iterable, List, Optional, Union
 
 from pydantic import ValidationError
 
@@ -50,6 +54,7 @@ from fairlib.core.text_hygiene import collapse_untrusted_text
 if TYPE_CHECKING:
     from fairlib.core.budget import BudgetScope
     from fairlib.core.message import Usage
+    from fairlib.core.sandbox import Bound, IsolationLevel
 
 __all__ = [
     "FairlibError",
@@ -61,6 +66,10 @@ __all__ = [
     "ToolInputValidationError",
     "EgressPolicyDeniedError",
     "NetworkEgressDeniedError",
+    "ResourceBoundExceededError",
+    "ResourceExhaustedError",
+    "SandboxWorkerError",
+    "SandboxUnavailableError",
     "BudgetExceededError",
     "LeaseLostError",
     "DuplicateJobError",
@@ -413,6 +422,7 @@ class ToolInvocationError(FairlibError):
         EGRESS_DENIED = "egress_denied"
         CAPABILITY_DENIED = "capability_denied"
         RATE_LIMIT = "rate_limit"
+        RESOURCE_EXHAUSTED = "resource_exhausted"
         TOOL_NOT_FOUND = "tool_not_found"
         UNKNOWN = "unknown"
 
@@ -459,6 +469,13 @@ class ToolInvocationError(FairlibError):
                 tool_name=tool_name,
                 kind=cls.Kind.CAPABILITY_DENIED,
                 retryable=False,
+            )
+
+        if exact_isinstance(exc, ResourceBoundExceededError):
+            return ResourceExhaustedError(
+                str(exc),
+                bound=exc.bound,
+                tool_name=tool_name,
             )
 
         kind = cls.Kind.UNKNOWN
@@ -561,6 +578,34 @@ class EgressPolicyDeniedError(FairlibError):
         super().__init__(message)
         self.host = host
         self.port = port
+
+
+class ResourceBoundExceededError(FairlibError):
+    """Raised by a security manager when a bounded run reaches one of its resource bounds.
+
+    This is the manager-side error: it is raised before any tool name is
+    known. The dispatch boundary wraps it into the tool-side
+    ResourceExhaustedError with the tool's name.
+
+    Attributes:
+        bound: Which bound stopped the run (a Bound member).
+        limit: The configured value of that bound: seconds for the CPU and
+            wall-clock bounds, bytes for the memory and output bounds.
+    """
+
+    def __init__(self, message: str, *, bound: "Bound", limit: float) -> None:
+        super().__init__(message)
+        self.bound = bound
+        self.limit = limit
+
+
+class SandboxWorkerError(FairlibError):
+    """Raised when a bounded child fails for a reason that is not a resource bound.
+
+    The child could not be spawned, its entry point could not be imported
+    or is not registered, its reply is missing, malformed or oversized, or
+    it died without replying.
+    """
 
 
 class GrantKind(Enum):
@@ -685,6 +730,67 @@ class NetworkEgressDeniedError(ToolInvocationError):
     @classmethod
     def classify(cls, exc: Exception, *, tool_name: str) -> ToolInvocationError:
         """Delegate to the base classifier; egress denials are constructed at the security check."""
+        return ToolInvocationError.classify(exc, tool_name=tool_name)
+
+    @classmethod
+    def wrap(cls, tool_name: str, exc: Exception) -> ToolInvocationError:
+        return ToolInvocationError.wrap(tool_name, exc)
+
+
+class ResourceExhaustedError(ToolInvocationError):
+    """Raised at a tool boundary when the tool's bounded run reached a resource bound.
+
+    This is the tool-side error: the dispatch boundary builds it from the
+    manager-side ResourceBoundExceededError once the tool's name is known.
+    It is never retryable, a wall-clock overrun included: the same call
+    under the same bounds reaches the same bound again, where a TIMEOUT
+    means a wait that may succeed later.
+
+    Attributes:
+        bound: Which bound stopped the run (a Bound member).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        bound: "Bound",
+        tool_name: str = "",
+    ) -> None:
+        super().__init__(
+            message,
+            tool_name=tool_name,
+            kind=ToolInvocationError.Kind.RESOURCE_EXHAUSTED,
+            retryable=False,
+        )
+        self.bound = bound
+
+    def with_tool_name(self, tool_name: str) -> "ResourceExhaustedError":
+        if self.tool_name == tool_name:
+            return self
+        return ResourceExhaustedError(
+            str(self),
+            bound=self.bound,
+            tool_name=tool_name,
+        )
+
+    def render_observation(self) -> str:
+        """The base failure text plus the bound that stopped the run.
+
+        The model reads which bound it was and that resending the same
+        call reaches it again, so its next step can be a different one.
+        """
+        text = super().render_observation()
+        text += (
+            f"\nThe run was stopped at its '{self.bound.value}' resource bound. "
+            "The same call will reach that bound again; change the input or "
+            "take a different approach."
+        )
+        return text
+
+    @classmethod
+    def classify(cls, exc: Exception, *, tool_name: str) -> ToolInvocationError:
+        """Delegate to the base classifier; the base maps a manager-side bound error to this type."""
         return ToolInvocationError.classify(exc, tool_name=tool_name)
 
     @classmethod
@@ -889,6 +995,33 @@ class CapabilityAttenuationError(ConfigurationError):
         super().__init__(message)
         self.parent = parent
         self.requested = requested
+
+
+class SandboxUnavailableError(ConfigurationError):
+    """Raised when a bounded run is asked for a guarantee that cannot be given here.
+
+    The security manager does not implement bounded runs, the platform
+    cannot enforce them, or the required isolation level is not one this
+    manager reaches. The run is refused; it never degrades to a weaker
+    guarantee or to an unbounded call.
+
+    Attributes:
+        required: The IsolationLevel the caller asked for.
+        available: The IsolationLevel members this manager reaches on this
+            platform, as a frozenset; empty when it reaches none. Levels are
+            unordered, so this is a set and not a single highest level.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        required: "IsolationLevel",
+        available: Iterable["IsolationLevel"] = (),
+    ) -> None:
+        super().__init__(message)
+        self.required = required
+        self.available: "frozenset[IsolationLevel]" = frozenset(available)
 
 
 class DocumentProcessingError(FairlibError):

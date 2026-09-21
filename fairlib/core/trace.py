@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from fairlib.core.events import (
     AgentStepEvent,
+    BoundedRunEvent,
     FairlibEvent,
     LoopGuardTrippedEvent,
     MemorySummarizedEvent,
@@ -58,6 +59,9 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     # One-shot calls get the same per-call accounting; the event carries a
     # request digest and counts, never the request or reply text.
     ModelInvocationEvent,
+    # One record per bounded child run: the entry point, the level, the
+    # effective bounds and how the run ended, never its arguments or result.
+    BoundedRunEvent,
 )
 
 

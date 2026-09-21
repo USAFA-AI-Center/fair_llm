@@ -457,6 +457,45 @@ class GraphingLimits(BaseModel):
     before it fails with a typed timeout; 0 waits as long as it takes."""
 
 
+class ComputeLimits(BaseModel):
+    """Ceilings on a bounded child process. 0 = unlimited on every cap.
+
+    A bounded run is held to these values; a per-call ComputeBounds can
+    tighten them and never widen them. kill_grace_seconds is a grace
+    period, not a cap, and its 0 is the strictest value rather than the
+    loosest.
+    """
+
+    cpu_seconds: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    """CPU seconds the child's leader process may use; 0 = unlimited. The
+    kernel counts per process, not per process tree, in whole seconds."""
+
+    memory_bytes: int = Field(default=0, ge=0)
+    """Bytes of address space the child may map; 0 = unlimited. This bounds
+    address space, not resident memory, and it requires wall_seconds: a
+    child below its address-space floor can spin instead of failing."""
+
+    wall_seconds: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    """Wall-clock seconds from spawn until the child's whole process group
+    is killed; 0 = unlimited."""
+
+    output_bytes: int = Field(default=0, ge=0)
+    """Bytes kept from each of the child's output streams before the run is
+    stopped; 0 = unlimited."""
+
+    reply_bytes: int = Field(default=0, ge=0)
+    """Bytes of the child's reply the parent reads; 0 = unlimited, which
+    lets a child exhaust the parent's memory."""
+
+    request_bytes: int = Field(default=0, ge=0)
+    """Bytes of one request the parent sends to the child; 0 = unlimited."""
+
+    kill_grace_seconds: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    """Seconds between SIGTERM and SIGKILL when a run is stopped. 0 means
+    SIGKILL at once, the strictest value, so this field does not follow
+    the 0 = unlimited rule and has no per-call override."""
+
+
 class EventLimits(BaseModel):
     """Thresholds on the event bus. 0 = off."""
 
@@ -524,6 +563,7 @@ class LimitsSettings(BaseModel):
     files: FileLimits = Field(default_factory=FileLimits)
     shell: ShellLimits = Field(default_factory=ShellLimits)
     graphing: GraphingLimits = Field(default_factory=GraphingLimits)
+    compute: ComputeLimits = Field(default_factory=ComputeLimits)
     events: EventLimits = Field(default_factory=EventLimits)
     budget: BudgetLimits = Field(default_factory=BudgetLimits)
     orchestration: OrchestrationSettings = Field(default_factory=OrchestrationSettings)

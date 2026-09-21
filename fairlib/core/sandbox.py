@@ -1,0 +1,334 @@
+"""Public types of the bounded subprocess seam.
+
+A security manager runs a registered entry point in a child process under
+a ComputeBounds and answers with a BoundedResult. The types here are the
+whole vocabulary of that contract: which bound tripped (Bound), which
+guarantee held (IsolationLevel), the bounds themselves, the result, and
+the registry that marks a function as one a bounded child may call.
+
+This module imports core.errors and core.limits only, so every layer can
+import it.
+"""
+
+from dataclasses import dataclass
+from enum import Enum
+from types import FunctionType
+from typing import Callable, Optional, TypeAlias, TypeVar, Union
+from weakref import WeakSet
+
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import (
+    limit,
+    limit_float,
+    optional_float,
+    optional_int,
+    type_name,
+)
+
+__all__ = [
+    "Bound",
+    "BoundedResult",
+    "ComputeBounds",
+    "IsolationLevel",
+    "JsonValue",
+    "RaisedInChild",
+    "bounded_entry_point",
+    "is_bounded_entry_point",
+    "isolation_satisfies",
+]
+
+
+JsonValue: TypeAlias = Union[
+    None, bool, int, float, str, list["JsonValue"], dict[str, "JsonValue"]
+]
+"""What crosses the process boundary in either direction: plain JSON data."""
+
+
+class Bound(Enum):
+    """Which resource bound stopped a bounded run."""
+
+    CPU = "cpu"
+    MEMORY = "memory"
+    WALL = "wall"
+    OUTPUT = "output"
+
+
+class IsolationLevel(Enum):
+    """Which guarantee a bounded child runs under.
+
+    BOUNDED is a resource bound and nothing more: the child runs as the
+    same user and can read that user's files, open sockets and signal other
+    processes. ISOLATED adds confinement of the filesystem, the network and
+    the environment on top of the resource bound.
+
+    The members are deliberately unordered. Compare levels with
+    isolation_satisfies, so a level added later is a new row in one table
+    and never a break in an ordering.
+    """
+
+    BOUNDED = "bounded"
+    ISOLATED = "isolated"
+
+
+_SATISFIES: frozenset[tuple[IsolationLevel, IsolationLevel]] = frozenset(
+    {
+        (IsolationLevel.BOUNDED, IsolationLevel.BOUNDED),
+        (IsolationLevel.ISOLATED, IsolationLevel.BOUNDED),
+        (IsolationLevel.ISOLATED, IsolationLevel.ISOLATED),
+    }
+)
+
+
+def isolation_satisfies(achieved: IsolationLevel, required: IsolationLevel) -> bool:
+    """Whether a child running at achieved gives every guarantee required asks for.
+
+    This is the one comparison between levels. A pair the table does not
+    list does not satisfy, so an unknown pairing refuses rather than runs.
+    """
+    for name, level in (("achieved", achieved), ("required", required)):
+        if type(level) is not IsolationLevel:
+            raise ConfigurationError(
+                f"{name} must be an IsolationLevel, not a {type_name(level)}."
+            )
+    return (achieved, required) in _SATISFIES
+
+
+_N = TypeVar("_N", int, float)
+
+
+def _tighter(mine: _N, ceiling: _N) -> _N:
+    """The smaller of two caps, where 0 stands for no cap at all."""
+    if mine == 0:
+        return ceiling
+    if ceiling == 0:
+        return mine
+    return min(mine, ceiling)
+
+
+@dataclass(frozen=True)
+class ComputeBounds:
+    """Resource bounds on one bounded run; 0 means unlimited on every field.
+
+    Attributes:
+        cpu_seconds: CPU time the child's leader process may use. The
+            kernel counts it per process, not per process tree, and in
+            whole seconds.
+        memory_bytes: Address space the child may map. This bounds address
+            space, not resident memory, and a numeric library maps far
+            more than it touches; limits.compute in settings.yml quotes
+            measured floors.
+        wall_seconds: Wall-clock time from spawn until the whole process
+            group is killed.
+        output_bytes: Bytes kept from each of the child's output streams
+            before the run is stopped.
+
+    A seconds field takes an int or a float and is stored as an exact
+    float; a byte count takes an int no wider than a machine word and is
+    stored as an exact int. A negative value, NaN, an infinity (it would
+    be a second spelling of 0), a bool, and any other type are refused
+    with ConfigurationError.
+
+    A value with memory_bytes set and no wall clock constructs, so that a
+    per-call value can inherit the wall clock from settings; whether the
+    combination can be enforced is require_enforceable's question, asked of
+    the effective bounds.
+    """
+
+    cpu_seconds: float = 0.0
+    memory_bytes: int = 0
+    wall_seconds: float = 0.0
+    output_bytes: int = 0
+
+    def __post_init__(self) -> None:
+        for name in ("cpu_seconds", "wall_seconds"):
+            seconds = optional_float(getattr(self, name))
+            if seconds is None or seconds < 0:
+                raise ConfigurationError(
+                    f"ComputeBounds.{name} must be a finite number of seconds "
+                    "that is 0 (unlimited) or greater."
+                )
+            object.__setattr__(self, name, seconds)
+        for name in ("memory_bytes", "output_bytes"):
+            count = optional_int(getattr(self, name))
+            if count is None or count < 0:
+                raise ConfigurationError(
+                    f"ComputeBounds.{name} must be a whole number of bytes "
+                    "that is 0 (unlimited) or greater."
+                )
+            object.__setattr__(self, name, int.__index__(count))
+
+    def is_unbounded(self) -> bool:
+        """True when every field is 0, so nothing about the run is bounded."""
+        return (
+            self.cpu_seconds == 0
+            and self.memory_bytes == 0
+            and self.wall_seconds == 0
+            and self.output_bytes == 0
+        )
+
+    def clamped_to(self, ceiling: "ComputeBounds") -> "ComputeBounds":
+        """Return these bounds tightened to ceiling; a clamp never widens.
+
+        Each field is the minimum of the two values with 0 standing for
+        plus infinity, so a field set on either side stays set and the
+        smaller cap wins. That operation is commutative and associative:
+        clamping in any order, or through any number of ceilings, gives
+        the same bounds.
+        """
+        if type(ceiling) is not ComputeBounds:
+            raise ConfigurationError(
+                f"A ceiling must be a ComputeBounds, not a {type_name(ceiling)}."
+            )
+        return ComputeBounds(
+            cpu_seconds=_tighter(self.cpu_seconds, ceiling.cpu_seconds),
+            memory_bytes=_tighter(self.memory_bytes, ceiling.memory_bytes),
+            wall_seconds=_tighter(self.wall_seconds, ceiling.wall_seconds),
+            output_bytes=_tighter(self.output_bytes, ceiling.output_bytes),
+        )
+
+    def require_enforceable(self) -> None:
+        """Raise ConfigurationError when these bounds cannot be enforced as written.
+
+        A memory bound needs a wall clock behind it: a child below its
+        address-space floor often spins instead of failing, and only the
+        wall clock ends that. A CPU bound alone is legal, because the
+        kernel enforces it on its own.
+        """
+        if self.memory_bytes != 0 and self.wall_seconds == 0:
+            raise ConfigurationError(
+                "A memory bound requires a wall clock: memory_bytes is "
+                f"{self.memory_bytes} and wall_seconds is 0. Set wall_seconds on "
+                "the bounds or under limits.compute."
+            )
+
+    @classmethod
+    def from_settings(cls) -> "ComputeBounds":
+        """Return the bounds configured under limits.compute, checked for enforceability."""
+        configured = cls(
+            cpu_seconds=limit_float("limits", "compute", "cpu_seconds"),
+            memory_bytes=limit("limits", "compute", "memory_bytes"),
+            wall_seconds=limit_float("limits", "compute", "wall_seconds"),
+            output_bytes=limit("limits", "compute", "output_bytes"),
+        )
+        configured.require_enforceable()
+        return configured
+
+    @classmethod
+    def effective(cls, requested: "Optional[ComputeBounds]") -> "ComputeBounds":
+        """Return the bounds a run is held to: requested, clamped to settings.
+
+        The one helper a tool and a security manager both call. None means
+        the caller has no opinion and the settings apply as they stand. Any
+        ComputeBounds is an opinion, the all-zero value included: it is
+        clamped to the settings ceiling like every other, so it cannot
+        widen past a configured bound. The result is checked with
+        require_enforceable.
+        """
+        ceiling = cls.from_settings()
+        if requested is None:
+            return ceiling
+        if type(requested) is not ComputeBounds:
+            raise ConfigurationError(
+                "Requested bounds must be a ComputeBounds or None, not a "
+                f"{type_name(requested)}."
+            )
+        clamped = requested.clamped_to(ceiling)
+        clamped.require_enforceable()
+        return clamped
+
+
+@dataclass(frozen=True)
+class RaisedInChild:
+    """An exception the entry point raised inside the child, as bounded text.
+
+    The exception object never crosses the process boundary; its type name
+    and message do.
+    """
+
+    type_name: str
+    text: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class BoundedResult:
+    """What a bounded run that ran to its end produced.
+
+    A refusal and a tripped bound raise instead, so a BoundedResult always
+    describes a child that finished on its own: either the entry point
+    returned, or it raised.
+
+    The raised field alone tells the two apart. When raised is None the
+    entry point returned and value is what it returned, which may itself
+    be None or any other empty JSON value. When raised is set the entry
+    point returned nothing, and value is None; a result carrying both a
+    value and a raise is refused with ConfigurationError. Read completed
+    rather than testing value. Every field is passed by keyword, and both
+    value and raised are always passed, so neither is ever set by omission.
+
+    Attributes:
+        value: The entry point's JSON return value; None when it raised.
+        raised: The exception the entry point raised; None when it returned.
+        stdout: The child's standard output, bounded.
+        stderr: The child's standard error, bounded.
+        truncated: The names of the streams that were cut at the bound.
+        isolation: The level the child ran under.
+        exit_status: The child's exit status; None when it has none.
+        duration_seconds: Wall-clock seconds from spawn to exit.
+    """
+
+    value: JsonValue
+    raised: Optional[RaisedInChild]
+    stdout: str
+    stderr: str
+    truncated: frozenset[str]
+    isolation: IsolationLevel
+    exit_status: Optional[int]
+    duration_seconds: float
+
+    def __post_init__(self) -> None:
+        if self.raised is None:
+            return
+        if type(self.raised) is not RaisedInChild:
+            raise ConfigurationError(
+                "BoundedResult.raised must be a RaisedInChild or None, not a "
+                f"{type_name(self.raised)}."
+            )
+        if self.value is not None:
+            raise ConfigurationError(
+                "A BoundedResult carries a value or a raise, never both."
+            )
+
+    @property
+    def completed(self) -> bool:
+        """True when the entry point returned, False when it raised."""
+        return self.raised is None
+
+
+_EntryPoint = TypeVar("_EntryPoint", bound=Callable[..., object])
+
+_ENTRY_POINTS: "WeakSet[FunctionType]" = WeakSet()
+
+
+def bounded_entry_point(func: _EntryPoint) -> _EntryPoint:
+    """Mark a plain function as one a bounded child may call; returns it unchanged.
+
+    Registration is by identity: the function object itself is recorded,
+    and nothing is written onto it. An attribute would be copied onto a
+    functools.wraps wrapper, and a mock answers any attribute lookup, so
+    neither could be told from the registered function. Only a plain
+    function is accepted; a callable object, a partial, a builtin, a bound
+    method and a mock are refused with ConfigurationError.
+    """
+    if type(func) is not FunctionType:
+        raise ConfigurationError(
+            f"A bounded entry point must be a plain function, not a {type_name(func)}."
+        )
+    _ENTRY_POINTS.add(func)
+    return func
+
+
+def is_bounded_entry_point(func: object) -> bool:
+    """Whether this exact function object was registered with bounded_entry_point."""
+    if type(func) is not FunctionType:
+        return False
+    return func in _ENTRY_POINTS

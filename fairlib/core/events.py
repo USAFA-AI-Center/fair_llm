@@ -14,6 +14,7 @@ from fairlib.core.errors import FairlibError
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Message, Usage
 from fairlib.core.prompts.models import PromptContent
+from fairlib.core.sandbox import Bound, ComputeBounds, IsolationLevel
 
 if TYPE_CHECKING:
     from fairlib.core.budget import BudgetScope
@@ -52,6 +53,7 @@ __all__ = [
     "ToolBatchScheduledEvent",
     "NetworkEgressDeniedEvent",
     "BudgetExceededEvent",
+    "BoundedRunEvent",
     "JobClaimedEvent",
     "JobReclaimedEvent",
     "JobDeadLetterEvent",
@@ -567,6 +569,49 @@ class BudgetExceededEvent(FairlibEvent):
     limit: float
     observed: float
     estimate: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class BoundedRunEvent(FairlibEvent):
+    """One bounded run ended: it completed, raised, tripped a bound, or was refused.
+
+    A security manager emits exactly one of these per bounded run, on the
+    caller's side of the process boundary, whatever asked for the run. The
+    event names the entry point and never carries its arguments or its
+    result.
+
+    Attributes:
+        entry_point: The package.module:function string the run named.
+        isolation: The level the child ran under; for a REFUSED run, the
+            level the caller required.
+        bounds: The effective bounds the run was held to, after the
+            per-call value was clamped to the settings ceiling.
+        outcome: How the run ended.
+        duration_seconds: Wall-clock seconds from spawn to the end of the
+            run; 0.0 for a run refused before any child was spawned.
+        bound: The bound that stopped a BOUND_TRIPPED run; None otherwise.
+    """
+
+    class Outcome(Enum):
+        """How a bounded run ended.
+
+        COMPLETED: the entry point returned. RAISED: the entry point
+        raised inside the child. BOUND_TRIPPED: a resource bound stopped
+        the run. REFUSED: the run was refused before its entry point was
+        called.
+        """
+
+        COMPLETED = "completed"
+        RAISED = "raised"
+        BOUND_TRIPPED = "bound_tripped"
+        REFUSED = "refused"
+
+    entry_point: str
+    isolation: IsolationLevel
+    bounds: ComputeBounds
+    outcome: Outcome
+    duration_seconds: float
+    bound: Optional[Bound] = None
 
 
 @dataclass(frozen=True)
