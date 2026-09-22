@@ -561,3 +561,12 @@ class TestIsJsonValueCycles:
     def test_a_shared_sub_value_is_not_a_cycle(self):
         shared = [1, 2]
         assert is_json_value({"x": shared, "y": shared, "z": [shared, shared]}) is True
+
+    def test_a_tuple_in_the_data_is_never_read_as_the_walk_marker(self):
+        cycle: list = [1]
+        cycle.append(cycle)
+        # A tuple is not JSON, whatever it holds; and the marker the walk
+        # uses is headed by a sentinel made for the call, so no data can
+        # forge it to skip a cycle.
+        assert is_json_value((object(), id(cycle))) is False
+        assert is_json_value([cycle, (object(), id(cycle))]) is False

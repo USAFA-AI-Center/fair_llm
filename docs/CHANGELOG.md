@@ -110,10 +110,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A tool runs in the bounded child by declaration. `AbstractTool.isolation =
   IsolationLevel.BOUNDED` (one class attribute, beside `side_effect`) or the
-  tool's name under `limits.compute.tools` makes every dispatch of it through
-  a `ToolExecutor` that holds a security manager run under the effective
-  compute bounds; a tool that declares nothing and is not named runs
-  in-process as before, and so does a declared tool while nothing is
+  tool's name under `limits.compute.tools` makes every dispatch of it
+  through a `ToolExecutor` that holds a security manager run under the
+  effective compute bounds; a tool that declares nothing and is not named
+  runs in-process as before, and so does a declared tool while nothing is
   configured. The policy is one function, `ComputeBounds.for_tool`, applied
   through `dispatch_bounds` by `AbstractSecurityManager.compute_bounds_for`
   (concrete on the ABC, so every manager answers alike): the tool's own
@@ -121,58 +121,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   widens, and an all-zero result means in-process. `limits.compute.tools`
   maps a tool name to its own `cpu_seconds`, `memory_bytes`, `wall_seconds`
   and `output_bytes` (0 inherits the ceiling) and ships empty;
-  `BasicSecurityManager(compute_bounds=, bounded_tools=)` is the programmatic
-  form of `limits.compute` and that map. `AbstractTool.bounded_construction()`
-  returns the keyword arguments that rebuild the tool inside the child, `{}`
-  by default, so a tool with constructor parameters overrides one method and
-  every other tool writes nothing. `IsolationLevel.ISOLATED` as a declaration
-  is refused with `SandboxUnavailableError` until a manager reaches it. The
-  bounded child holds no security manager, so enforcement a tool does inside
-  `acall` cannot travel there and is never silently dropped: a tool that
-  reaches the network (`reaches_network`, declared `network_egress` targets,
-  or an EXTERNAL side effect; the verified-no-egress sentinel is not reach,
-  and `declares_network_reach` on the tool contract is the one predicate the
+  `BasicSecurityManager(compute_bounds=, bounded_tools=)` is the
+  programmatic form of `limits.compute` and that map.
+  `AbstractTool.bounded_construction()` returns the keyword arguments that
+  rebuild the tool inside the child, `{}` by default, so a tool with
+  constructor parameters overrides one method and every other tool writes
+  nothing. `IsolationLevel.ISOLATED` as a declaration is refused with
+  `SandboxUnavailableError` until a manager reaches it. The bounded child
+  holds no security manager, so enforcement a tool does inside `acall`
+  cannot travel there and is never silently dropped: a tool that reaches the
+  network (`reaches_network`, declared `network_egress` targets, or an
+  EXTERNAL side effect; the verified-no-egress sentinel is not reach, and
+  `declares_network_reach` on the tool contract is the one predicate the
   policy and the conformance suite ask) cannot run bounded, and a manager
-  that holds a capability bag
-  refuses every bounded dispatch, both with `ConfigurationError` naming the
-  fix; a tool the policy leaves in-process is never refused. The tool
-  conformance suite checks the declaration (`isolation_declaration`,
-  including that contradiction), and `fairlib.core.limits.named_limits`
-  reads a settings group of named entries. The mechanism is
-  `AbstractSecurityManager.arun_tool_bounded` (concrete on the ABC, built on
-  `arun_bounded`): the tool's class path, its construction arguments and the
-  validated input cross to the child as JSON, the fairlib-shipped entry
-  point `fairlib.modules.security.bounded_tool:run_tool` rebuilds the tool
-  there, validates the input through its `input_schema`, runs `acall` on a
-  private loop and returns the `output_schema` value, which the parent
-  validates through the same schema. A tool whose class is defined in
-  `__main__`, nested, in a module a clean interpreter cannot import, or
-  whose class path does not resolve back to its own class, a constructor
-  parameter `bounded_construction()` does not supply or a key the
-  constructor does not take, or a construction value that is not JSON
+  that holds a capability bag refuses every bounded dispatch, both with
+  `ConfigurationError` naming the fix; a tool the policy leaves in-process
+  is never refused. The tool conformance suite checks the declaration
+  (`isolation_declaration`, including that contradiction), and
+  `fairlib.core.limits.named_limits` reads a settings group of named
+  entries. The mechanism is `AbstractSecurityManager.arun_tool_bounded`
+  (concrete on the ABC, built on `arun_bounded`): the tool's class path, its
+  construction arguments and the validated input cross to the child as JSON,
+  the fairlib-shipped entry point
+  `fairlib.modules.security.bounded_tool:run_tool` rebuilds the tool there,
+  validates the input through its `input_schema`, runs `acall` on a private
+  loop and returns the `output_schema` value, which the parent validates
+  through the same schema. A tool whose class is defined in `__main__`,
+  nested, in a module a clean interpreter cannot import, or whose class path
+  does not resolve back to its own class, a constructor parameter
+  `bounded_construction()` does not supply or a key the constructor does not
+  take, or a construction value that is not JSON
   (`fairlib.core.sandbox.is_json_value`, the one runtime statement of
   `JsonValue`, shared by the wire reader, the request and the conformance
   suite: finite numbers, str keys, and no container that contains itself),
-  is refused with `ConfigurationError` before any child starts,
-  surfaced at the dispatch boundary as a `ToolInvocationError`. A
-  `ToolInvocationError` raised inside the child keeps its kind: the reply's
-  `raised` mapping carries an optional `kind`, `RaisedInChild.kind` holds it,
-  and the parent raises a `ToolInvocationError` of that kind (an
-  input-validation failure stays one). Every bounded tool dispatch runs the
-  same shipped entry point, so `run_bounded` / `arun_bounded` take
-  `tool_name`, `BoundedRunEvent.tool_name` names the dispatching tool, and
-  the run's texts name the tool in place of the entry point; the executor
-  passes the name it dispatches under, so the policy's `limits.compute.tools`
-  lookup and the run's name are the registered name, whatever the tool
-  object says at dispatch time. Under a memory
-  bound the worker reports a thread that could not start (the interpreter's
-  RuntimeError for a stack it could not map) as the memory bound. The
-  shipped `SelftestTool` (`fairlib.modules.security.sandbox_selftest`) is
-  the bounded tool the proving suite runs through the real child. The
-  `ToolExecutor` asks the manager's policy before every dispatch and routes
-  a bounded one through `arun_tool_bounded`; with no manager bound and
-  bounds configured (in settings, for a declared or named tool) it refuses
-  with `SandboxUnavailableError` naming the fix, surfaced at the dispatch
+  is refused with `ConfigurationError` before any child starts, surfaced at
+  the dispatch boundary as a `ToolInvocationError`. A `ToolInvocationError`
+  raised inside the child keeps its kind: the reply's `raised` mapping
+  carries an optional `kind`, `RaisedInChild.kind` holds it, and the parent
+  raises a `ToolInvocationError` of that kind (an input-validation failure
+  stays one). Every bounded tool dispatch runs the same shipped entry point,
+  so `run_bounded` / `arun_bounded` take `tool_name`,
+  `BoundedRunEvent.tool_name` names the dispatching tool, and the run's
+  texts name the tool in place of the entry point; the executor passes the
+  name it dispatches under, so the policy's `limits.compute.tools` lookup
+  and the run's name are the registered name, whatever the tool object says
+  at dispatch time. Under a memory bound the worker reports a thread that
+  could not start (the interpreter's RuntimeError for a stack it could not
+  map) as the memory bound. The shipped `SelftestTool`
+  (`fairlib.modules.security.sandbox_selftest`) is the bounded tool the
+  proving suite runs through the real child. The `ToolExecutor` asks the
+  manager's policy before every dispatch and routes a bounded one through
+  `arun_tool_bounded`; with no manager bound and bounds configured (in
+  settings, for a declared or named tool) it refuses with
+  `SandboxUnavailableError` naming the fix, surfaced at the dispatch
   boundary as a `ToolInvocationError`, and never runs the tool in-process
   under configured bounds. The batch path takes the same branch.
 

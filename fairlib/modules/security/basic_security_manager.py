@@ -481,7 +481,9 @@ class BasicSecurityManager(AbstractSecurityManager):
 
         The shared policy (ComputeBounds.for_tool) applied to the settings
         plus this manager's compute_bounds= ceiling and bounded_tools= map,
-        both given at construction.
+        both given at construction. tool_name is the name the registry
+        dispatches the tool under, which the executor passes and this
+        policy keys on; None reads the tool's own name.
         """
         return dispatch_bounds(
             tool,

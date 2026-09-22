@@ -288,6 +288,11 @@ class _ExternalDeclared(_Declared):
     side_effect = SideEffect.EXTERNAL_READ
 
 
+class _TargetsDeclared(_Declared):
+    name = "targets_tool"
+    network_egress = (("example.org", 443),)
+
+
 class _Rooted(_Declared):
     """The shape of a rooted file tool, whose path grants are checked inside acall."""
 
@@ -302,7 +307,9 @@ class _Rooted(_Declared):
 
 
 class TestEnforcementThatCannotTravel:
-    @pytest.mark.parametrize("tool", [_NetworkDeclared(), _ExternalDeclared()])
+    @pytest.mark.parametrize(
+        "tool", [_NetworkDeclared(), _ExternalDeclared(), _TargetsDeclared()]
+    )
     def test_a_network_tool_declared_bounded_is_refused(self, compute, tool) -> None:
         compute(wall_seconds=5.0)
         manager = _RecordingManager(_result())
@@ -447,3 +454,5 @@ class TestTheRegistryKeyIsTheName:
         tool.name = _Odd("declared_tool")  # type: ignore[assignment]
         with pytest.raises(ConfigurationError, match="must be a str"):
             dispatch_bounds(tool)
+        with pytest.raises(ConfigurationError, match="tool_name must be a str"):
+            dispatch_bounds(_Declared(), tool_name=_Odd("declared_tool"))

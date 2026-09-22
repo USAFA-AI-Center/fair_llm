@@ -109,13 +109,6 @@ def isolation_satisfies(achieved: IsolationLevel, required: IsolationLevel) -> b
 _N = TypeVar("_N", int, float)
 
 
-@dataclass(frozen=True)
-class _Leave:
-    """A marker on the walk's stack: the children of one container are done."""
-
-    container_id: int
-
-
 def is_json_value(value: object) -> TypeGuard[JsonValue]:
     """Whether value is plain JSON data all the way down, checked without recursion.
 
@@ -129,13 +122,16 @@ def is_json_value(value: object) -> TypeGuard[JsonValue]:
     # A container that reaches itself has no JSON form and would never
     # finish walking, so the ids of the containers on the path being
     # expanded are kept; a container met again while it is still on the
-    # path is a cycle. A leave marker follows each container's children.
+    # path is a cycle. A leave marker follows each container's children:
+    # a tuple headed by a sentinel made for this call, so no value under
+    # test can pose as one (a tuple in the data is refused as not JSON).
+    leave = object()
     pending: list[object] = [value]
     on_path: set[int] = set()
     while pending:
         item = pending.pop()
-        if type(item) is _Leave:
-            on_path.discard(item.container_id)
+        if type(item) is tuple and len(item) == 2 and item[0] is leave:
+            on_path.discard(item[1])
             continue
         if type(item) is float:
             if not math.isfinite(item):
@@ -154,7 +150,7 @@ def is_json_value(value: object) -> TypeGuard[JsonValue]:
         if id(item) in on_path:
             return False
         on_path.add(id(item))
-        pending.append(_Leave(id(item)))
+        pending.append((leave, id(item)))
         pending.extend(children)
     return True
 

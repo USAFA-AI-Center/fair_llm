@@ -163,6 +163,11 @@ class AbstractSecurityManager(abc.ABC):
         missing: a tool that reaches the network (its egress check runs in
         acall), and any tool while this manager holds a capability bag (a
         path or host grant is checked in acall, and an empty bag denies).
+
+        tool_name is the name the registry dispatches the tool under, which
+        the executor passes; an override keys its policy on it, because a
+        tool's own name can differ from its registered name at dispatch
+        time. None reads the tool's own name.
         """
         return dispatch_bounds(
             tool, tool_name=tool_name, capability_bag=self.get_capability_bag()
