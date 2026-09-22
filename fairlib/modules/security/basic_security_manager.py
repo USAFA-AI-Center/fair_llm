@@ -444,10 +444,11 @@ class BasicSecurityManager(AbstractSecurityManager):
         The effective bounds are the per-call value clamped to limits.compute
         at call time. A request the manager cannot accept, because required
         is not an IsolationLevel or the bounds cannot be computed, raises
-        ConfigurationError before a run exists and emits nothing. One
-        BoundedRunEvent is emitted on this thread for every accepted run,
-        whatever its outcome. The error texts are the runner's; the manager
-        adds none.
+        ConfigurationError before a run exists and emits nothing. Every
+        accepted run, whatever its outcome, emits one BoundedRunEvent on
+        this thread to the bus this manager holds (events= at construction,
+        or bind_event_bus); a manager with no bus emits nothing. The error
+        texts are the runner's; the manager adds none.
         """
         effective = self._accept_bounded_request(bounds, required)
         report = self._bounded_report(entry_point, arguments, effective, required, None)
@@ -486,14 +487,19 @@ class BasicSecurityManager(AbstractSecurityManager):
         with wall 0 keeps its thread until it ends and blocks interpreter
         exit, as any unbounded thread does.
 
+        The run's one BoundedRunEvent goes to the bus this manager holds
+        (events= at construction, or bind_event_bus); a manager with no bus
+        emits nothing. It is emitted on the loop thread after the await, and
+        the result or error is delivered exactly as by run_bounded.
+
         A cancelled await stops the child: the runner's cancel event is set
         and the runner kills the whole process group inside its own finally,
         so the pool thread ends on its own. A cancel that arrives while the
-        call is still queued cancels it before it starts, and nothing is
-        spawned. A cancelled await emits no event, because the caller that
-        would have received it is gone. Otherwise the event is emitted on the
-        loop thread after the await, and the result or error is delivered
-        exactly as by run_bounded.
+        call is still queued cancels it before it starts: nothing is spawned
+        and no event is emitted. A cancel after the start still emits the
+        run's event, handed to the loop by the pool thread once the run has
+        ended; a loop closed by then leaves the audit log line as the only
+        record.
         """
         effective = self._accept_bounded_request(bounds, required)
         cancel = threading.Event()

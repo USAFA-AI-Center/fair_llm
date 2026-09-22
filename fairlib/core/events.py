@@ -575,9 +575,10 @@ class BudgetExceededEvent(FairlibEvent):
 class BoundedRunEvent(FairlibEvent):
     """One bounded run ended: it completed, raised, tripped a bound, was refused, or failed.
 
-    A security manager emits exactly one of these per bounded run it
-    accepted, on the caller's side of the process boundary, whatever asked
-    for the run. A request the manager refuses to accept at all, because
+    A security manager that holds a bus emits exactly one of these per
+    bounded run it accepted, on the caller's side of the process boundary,
+    whatever asked for the run; a manager with no bus bound emits nothing.
+    A request the manager refuses to accept at all, because
     its bounds cannot be computed or an argument has the wrong type, raises
     ConfigurationError before a run exists and emits nothing. The event
     names the entry point and never carries its arguments or its result.

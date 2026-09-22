@@ -25,13 +25,13 @@ effort against the entry point itself: with the parent gone, processes a
 delayed leader started survive until the watchdog runs; an entry point
 that arms SIGALRM or the real-time interval timer for its own use
 displaces the backstop; and an entry point that disables either shares
-this process and can. Before it
-imports the entry point the child moves the liveness channel to a private
-close-on-exec descriptor and points descriptor 0 at the null device, so the
-entry point and its children read an empty standard input. Descriptors 1
-and 2 are the entry point's own standard output and standard error, two
-separate pipes the child never touches. The reply travels on the result
-pipe alone, so nothing the entry point or a library writes can corrupt it.
+this process and can. Before it imports the entry point the child moves
+the liveness channel to a private close-on-exec descriptor and points
+descriptor 0 at the null device, so the entry point and its children read
+an empty standard input. Descriptors 1 and 2 are the entry point's own
+standard output and standard error, two separate pipes the child never
+touches. The reply travels on the result pipe alone, so nothing the entry
+point or a library writes can corrupt it.
 The request names the result pipe's descriptor in result_fd; the child
 moves it to a private close-on-exec descriptor and closes the number it was
 handed, so no process the entry point starts holds the result pipe, and the
