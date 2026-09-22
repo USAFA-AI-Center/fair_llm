@@ -805,6 +805,205 @@ class TestStreaming:
         ):
             asyncio.run(run())
 
+    def test_astream_cancelled_claim_does_not_strand_lock(self):
+        """Cancel while waiting to claim must not leave the lock held forever."""
+        adapter, mocks = _make_adapter(stream=True, timeout=2.0)
+        mock_inputs = MagicMock()
+        mock_inputs.to.return_value = {"input_ids": MagicMock()}
+        mocks["tokenizer"].return_value = mock_inputs
+        release_first = threading.Event()
+        first_holding = threading.Event()
+
+        def generate(**kwargs):
+            first_holding.set()
+            release_first.wait(5)
+            stop = kwargs["stopping_criteria"]
+            while not any(criterion(None, None) for criterion in stop):
+                if release_first.is_set():
+                    break
+                time.sleep(0.001)
+
+        mocks["model"].generate.side_effect = generate
+
+        class HoldAsyncStreamer:
+            def __init__(self, *_args, **_kwargs):
+                self._chunks = ["first"]
+                self._i = 0
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                if self._i >= len(self._chunks):
+                    # Hold the lock until the test releases the worker.
+                    await asyncio.to_thread(release_first.wait, 5)
+                    raise StopAsyncIteration
+                chunk = self._chunks[self._i]
+                self._i += 1
+                return chunk
+
+            def end(self):
+                pass
+
+        class QuickAsyncStreamer:
+            def __init__(self, *_args, **_kwargs):
+                self._chunks = iter(["ok"])
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                try:
+                    return next(self._chunks)
+                except StopIteration:
+                    raise StopAsyncIteration from None
+
+            def end(self):
+                pass
+
+        async def run():
+            streamer_box = {"cls": HoldAsyncStreamer}
+
+            def streamer_factory(*args, **kwargs):
+                return streamer_box["cls"](*args, **kwargs)
+
+            with (
+                patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True),
+                patch(
+                    "transformers.AsyncTextIteratorStreamer",
+                    side_effect=streamer_factory,
+                ),
+            ):
+                a = adapter.astream([Message(role="user", content="a")])
+                assert (await anext(a)).content == "first"
+                assert await asyncio.to_thread(first_holding.wait, 1)
+
+                b_task = asyncio.create_task(
+                    anext(adapter.astream([Message(role="user", content="b")]))
+                )
+                # Let B park in the cancellable claim wait.
+                await asyncio.sleep(0.1)
+                b_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await b_task
+
+                release_first.set()
+                await a.aclose()
+
+                # Give any orphaned pool thread a slice to notice cancel and release.
+                await asyncio.sleep(0.15)
+                assert not adapter._generation_lock.locked()
+
+                streamer_box["cls"] = QuickAsyncStreamer
+                third = await asyncio.wait_for(
+                    _collect_astream(adapter, [Message(role="user", content="c")]),
+                    timeout=1.0,
+                )
+                assert [m.content for m in third] == ["ok"]
+
+        asyncio.run(run())
+
+    def test_astream_cancel_during_join_does_not_overlap_generate(self):
+        """Cancel mid-join must not start a second overlapping generate."""
+        adapter, mocks = _make_adapter(stream=True, timeout=0.3)
+        mock_inputs = MagicMock()
+        mock_inputs.to.return_value = {"input_ids": MagicMock()}
+        mocks["tokenizer"].return_value = mock_inputs
+        release = threading.Event()
+        live = set()
+        lock = threading.Lock()
+        overlap = threading.Event()
+        generate_calls = 0
+
+        def stuck_generate(**_kwargs):
+            nonlocal generate_calls
+            tid = threading.current_thread().ident
+            with lock:
+                generate_calls += 1
+                if live:
+                    overlap.set()
+                live.add(tid)
+            try:
+                release.wait(5)
+            finally:
+                with lock:
+                    live.discard(tid)
+
+        mocks["model"].generate.side_effect = stuck_generate
+
+        class AsyncStreamer:
+            def __init__(self, *_args, **_kwargs):
+                self._chunks = iter(["first"])
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                try:
+                    return next(self._chunks)
+                except StopIteration:
+                    raise StopAsyncIteration from None
+
+            def end(self):
+                pass
+
+        async def run():
+            with (
+                patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True),
+                patch("transformers.AsyncTextIteratorStreamer", AsyncStreamer),
+            ):
+                a = adapter.astream([Message(role="user", content="a")])
+                assert (await anext(a)).content == "first"
+
+                close_task = asyncio.create_task(a.aclose())
+                # Cancel while join is pending in the thread pool.
+                await asyncio.sleep(0.05)
+                close_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await close_task
+
+                # Second claim must not overlap the still-live worker: either
+                # wait for join bookkeeping then TIMEOUT-refuse, or block until
+                # the worker exits. Overlapping generate is the failure.
+                second_err = None
+
+                async def second_claim():
+                    nonlocal second_err
+                    try:
+                        await _collect_astream(
+                            adapter, [Message(role="user", content="b")]
+                        )
+                    except DegradedResponse as exc:
+                        second_err = exc
+                    except asyncio.CancelledError:
+                        raise
+
+                second_task = asyncio.create_task(second_claim())
+                await asyncio.sleep(0.15)
+                assert not overlap.is_set()
+                release.set()
+                await asyncio.wait_for(second_task, timeout=2.0)
+                assert not overlap.is_set()
+                if second_err is not None:
+                    assert second_err.kind == DegradedResponse.Kind.TIMEOUT
+                    assert "still running after cancel" in str(second_err)
+                assert generate_calls >= 1
+
+        asyncio.run(run())
+
+    def test_claim_generation_times_out_under_contention(self):
+        """Bounded acquire raises TIMEOUT when another holder keeps the lock."""
+        adapter, _ = _make_adapter(stream=True, timeout=0.05)
+        assert adapter._generation_lock.acquire(blocking=False)
+        try:
+            with pytest.raises(DegradedResponse) as info:
+                adapter._claim_generation()
+            assert info.value.kind == DegradedResponse.Kind.TIMEOUT
+            assert "lock wait exceeded timeout" in str(info.value)
+            assert adapter._generation_lock.locked()
+        finally:
+            adapter._generation_lock.release()
+
     def test_plain_prompt_keeps_add_special_tokens(self):
         """No chat template: tokenize/generate must still request specials (BOS)."""
         adapter, mocks = _make_adapter(stream=True)

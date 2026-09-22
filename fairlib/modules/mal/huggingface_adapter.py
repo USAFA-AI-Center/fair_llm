@@ -10,11 +10,13 @@ import argparse
 import asyncio
 import os
 import queue
+import time
 from threading import Event, Lock, Thread
 from typing import (
     TYPE_CHECKING,
     Any,
     AsyncIterator,
+    Callable,
     Dict,
     Iterator,
     List,
@@ -73,7 +75,7 @@ from fairlib.core.interfaces.llm import (
     ModelCapabilities,
     ModelDescription,
 )
-from fairlib.core.limits import exact_isinstance, exception_text
+from fairlib.core.limits import exact_isinstance, exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -137,11 +139,17 @@ def _start_stream_worker(
         try:
             model.generate(**inputs, **worker_args)
         except BaseException as exc:  # noqa: BLE001 - hand off to the consumer
+            # BaseException is deliberate: KeyboardInterrupt/SystemExit from a
+            # worker are re-raised raw at the consumer; only Exception becomes
+            # DegradedResponse. Worker threads do not receive real interrupts.
             errors.append(exc)
             try:
                 streamer.end()
-            except Exception:
-                pass
+            except Exception as end_exc:
+                logger.debug(
+                    "streamer.end() after generate failure: %s",
+                    exception_type_name(end_exc),
+                )
 
     # Non-daemon: process exit waits if generate is stuck; callers must
     # serialize and observe is_alive after a bounded join.
@@ -359,9 +367,62 @@ class HuggingFaceAdapter(AbstractChatModel):
         self._generation_lock = Lock()
         self._active_generation_thread: Optional[Thread] = None
 
-    def _claim_generation(self) -> None:
-        """Serialize generate; refuse if a prior cancel left a live worker."""
-        self._generation_lock.acquire()
+    def _claim_generation(self, cancel: Optional[Event] = None) -> bool:
+        """Serialize generate; refuse if a prior cancel left a live worker.
+
+        Returns True if the caller holds ``_generation_lock``. When ``cancel``
+        is set mid-wait (astream cancellation), returns False and never leaves
+        the lock held: if this thread wins the lock after cancel, it releases.
+
+        When ``self.timeout`` is set, the wait is bounded and contention raises
+        the same TIMEOUT ``DegradedResponse`` as a stuck worker. ``timeout=None``
+        keeps a no-deadline wait (sync paths) or cancel-slice polling (astream).
+        """
+        deadline = (
+            None if self.timeout is None else time.monotonic() + float(self.timeout)
+        )
+        # Short slices so a cancelled astream waiter can stop waiting promptly.
+        slice_s = 0.05
+
+        while True:
+            if cancel is not None and cancel.is_set():
+                return False
+
+            if cancel is None:
+                if deadline is None:
+                    self._generation_lock.acquire()
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not self._generation_lock.acquire(
+                        timeout=remaining
+                    ):
+                        raise DegradedResponse.for_kind(
+                            DegradedResponse.Kind.TIMEOUT,
+                            "huggingface generation lock wait exceeded timeout; "
+                            "refusing concurrent generate on this adapter",
+                            provider="huggingface",
+                        )
+                break
+
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise DegradedResponse.for_kind(
+                        DegradedResponse.Kind.TIMEOUT,
+                        "huggingface generation lock wait exceeded timeout; "
+                        "refusing concurrent generate on this adapter",
+                        provider="huggingface",
+                    )
+                wait = min(slice_s, remaining)
+            else:
+                wait = slice_s
+            if self._generation_lock.acquire(timeout=wait):
+                break
+
+        if cancel is not None and cancel.is_set():
+            self._generation_lock.release()
+            return False
+
         stale = self._active_generation_thread
         if stale is not None and stale.is_alive():
             stale.join(timeout=self.timeout or 1.0)
@@ -374,6 +435,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                     provider="huggingface",
                 )
         self._active_generation_thread = None
+        return True
 
     def _release_generation(self) -> None:
         """Drop the generation lock; safe if claim never succeeded."""
@@ -396,6 +458,36 @@ class HuggingFaceAdapter(AbstractChatModel):
             self._active_generation_thread = thread
         else:
             self._active_generation_thread = None
+
+    async def _aclaim_generation(self) -> bool:
+        """Claim off the loop; cancel abandons wait without stranding the lock."""
+        cancel = Event()
+        loop = asyncio.get_running_loop()
+        fut = loop.run_in_executor(None, self._claim_generation, cancel)
+        try:
+            return await fut
+        except asyncio.CancelledError:
+            cancel.set()
+            try:
+                claimed = await asyncio.shield(fut)
+            except BaseException:
+                claimed = False
+            if claimed:
+                self._release_generation()
+            raise
+
+    async def _arun_generation_thread(
+        self, fn: Callable[..., Any], /, *args: Any
+    ) -> Any:
+        """Run bound join/claim work in a thread; cancel still waits for finish."""
+        loop = asyncio.get_running_loop()
+        fut = loop.run_in_executor(None, fn, *args)
+        try:
+            return await asyncio.shield(fut)
+        except asyncio.CancelledError:
+            if not fut.done():
+                await asyncio.shield(fut)
+            raise
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
@@ -875,9 +967,9 @@ class HuggingFaceAdapter(AbstractChatModel):
                         if text_chunk:
                             yield Message(role="assistant", content=text_chunk)
                 finally:
-                    # ponytail: transformers cancel is cooperative; bounded
-                    # join + is_alive tracking avoids a second overlapping
-                    # generate when a backend kernel ignores StoppingCriteria.
+                    # Transformers cancel is cooperative; bounded join +
+                    # is_alive tracking avoids a second overlapping generate
+                    # when a backend kernel ignores StoppingCriteria.
                     self._join_stream_worker(thread, stop)
                 if errors:
                     raise errors[0]
@@ -907,7 +999,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         ainvoke and yields one complete Message.
 
         Generation claim and worker join run in a thread pool so concurrent
-        astream calls wait off the event loop (issue 211 / PR 209 B-2).
+        astream calls wait off the event loop.
         """
         if not self.enable_streaming:
             raise NotImplementedError("Streaming not enabled for this instance")
@@ -920,8 +1012,11 @@ class HuggingFaceAdapter(AbstractChatModel):
             yield result
             return
 
-        await asyncio.to_thread(self._claim_generation)
+        claimed = False
         try:
+            claimed = await self._aclaim_generation()
+            if not claimed:
+                return
             try:
                 from transformers import AsyncTextIteratorStreamer
 
@@ -953,7 +1048,10 @@ class HuggingFaceAdapter(AbstractChatModel):
                         if text_chunk:
                             yield Message(role="assistant", content=text_chunk)
                 finally:
-                    await asyncio.to_thread(self._join_stream_worker, thread, stop)
+                    # Shielded: cancel must not unlock before join bookkeeping.
+                    await self._arun_generation_thread(
+                        self._join_stream_worker, thread, stop
+                    )
                 if errors:
                     raise errors[0]
             except (queue.Empty, asyncio.TimeoutError) as e:
@@ -969,7 +1067,8 @@ class HuggingFaceAdapter(AbstractChatModel):
             except Exception as e:
                 raise self._degraded(e, phase="async streaming") from e
         finally:
-            self._release_generation()
+            if claimed:
+                self._release_generation()
 
     def estimate_token_count(self, text: str) -> int:
         """Count tokens with the model's own tokenizer."""
