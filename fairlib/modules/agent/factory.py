@@ -52,11 +52,10 @@ from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.agent.simple_agent import SimpleAgent, require_shared_tool_registry
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.base_text_planner import BaseTextPlanner
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.parse_helpers import provider_from_llm
 from fairlib.modules.planning.react_planner import ReActPlanner
@@ -169,17 +168,8 @@ def _exportable_worker(name: str, tool: WorkerAgentTool) -> SimpleAgent:
 
 def _export_tool_registry(agent: SimpleAgent) -> AbstractToolRegistry:
     """Return the executor registry after verifying planner alignment."""
-    registry = agent.tool_executor.tool_registry
-    planner = agent.planner
-    if isinstance(planner, BaseTextPlanner):
-        planner_registry = planner.tool_registry
-        if planner_registry is not registry:
-            raise ConfigurationError(
-                "Cannot export agent config: planner.tool_registry and "
-                "tool_executor.tool_registry must be the same object. After "
-                "swapping the planner registry, update the executor to match."
-            )
-    return registry
+    require_shared_tool_registry(agent.planner, agent.tool_executor)
+    return agent.tool_executor.tool_registry
 
 
 class AgentFactory:

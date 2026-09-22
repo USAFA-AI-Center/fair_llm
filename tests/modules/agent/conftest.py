@@ -188,7 +188,7 @@ def _bridge_aexecute_to_batch(executor_mock):
 
 def _make_components(memory):
     components = {
-        "planner": MagicMock(spec=AbstractPlanner),
+        "planner": MagicMock(spec=AbstractPlanner, tool_registry=None),
         "tool_executor": MagicMock(spec=AbstractToolExecutor),
         "memory": memory,
         "llm": MagicMock(spec=AbstractChatModel),

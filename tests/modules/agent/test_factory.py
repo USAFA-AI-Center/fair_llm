@@ -198,11 +198,12 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
 
-    planner = ReActPlanner(llm=_FakeLLM(), tool_registry=ToolRegistry())
+    registry = ToolRegistry()
+    planner = ReActPlanner(llm=_FakeLLM(), tool_registry=registry)
     agent = SimpleAgent(
         _FakeLLM(),
         planner,
-        ToolExecutor(ToolRegistry()),
+        ToolExecutor(registry),
         WorkingMemory(),
     )
     history = [Message(role="user", content="hi")]
