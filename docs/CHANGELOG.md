@@ -95,7 +95,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pool of its own, so bounded calls never starve `asyncio.to_thread` users.
   `AdvancedCalculusTool` evaluates off the event loop; with `limits.compute`
   set, or `bounds=` passed, it evaluates in the bounded child and refuses
-  with `SandboxUnavailableError` when no security manager is bound.
+  with `SandboxUnavailableError` when no security manager is bound. Demo:
+  `demos/demo_bounded_tool_evaluation.py` (`FAIR_LLM_DEMO_MODEL`).
 
 ### Changed
 
