@@ -199,9 +199,10 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
     from fairlib.modules.planning.react_planner import ReActPlanner
 
     registry = ToolRegistry()
-    planner = ReActPlanner(llm=_FakeLLM(), tool_registry=registry)
+    llm = _FakeLLM()
+    planner = ReActPlanner(llm=llm, tool_registry=registry)
     agent = SimpleAgent(
-        _FakeLLM(),
+        llm,
         planner,
         ToolExecutor(registry),
         WorkingMemory(),

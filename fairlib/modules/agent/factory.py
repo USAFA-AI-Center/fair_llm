@@ -52,7 +52,11 @@ from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.agent.simple_agent import SimpleAgent, require_shared_tool_registry
+from fairlib.modules.agent.simple_agent import (
+    SimpleAgent,
+    require_shared_llm,
+    require_shared_tool_registry,
+)
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
@@ -454,6 +458,7 @@ class AgentFactory:
                     max_steps=agent.max_steps,
                     stateless=effective_stateless,
                 )
+            require_shared_llm(agent.planner, agent.llm)
             try:
                 described = agent.llm.describe_config()
             except FairlibError:

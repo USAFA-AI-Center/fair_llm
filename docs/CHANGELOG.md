@@ -429,6 +429,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `SimpleAgent` rejects construction with a `ConfigurationError` when the
+  planner's and the agent's `llm` are different objects, matching the
+  event-bus and registry guards (issue 118). Construction and config
+  export share this check, including after a planner llm swap. Same-object
+  wiring and planners without an llm remain supported.
+  `AbstractPlanner.llm` now declares the optional model, defaulting to
+  `None` for planners that expose none.
+
+- `SimpleAgent` rejects construction with a `ConfigurationError` when the
   planner's and executor's tool registries are different objects, matching
   the event-bus guard (issue 117). Construction and config export share this
   check, including for custom planners after a registry swap. Same-object
