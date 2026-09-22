@@ -35,7 +35,11 @@ from fairlib.core.interfaces.llm import (
     ModelCapabilities,
     ModelDescription,
 )
-from fairlib.core.limits import exception_text, exception_type_name
+from fairlib.core.limits import (
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -67,6 +71,19 @@ def _sdk_request_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
     if extra:
         out["extra_body"] = extra
     return out
+
+
+def _text_of_content(content: object) -> Optional[str]:
+    """Join every text block; None when the reply has none (thinking/tool-only)."""
+    if not content:
+        return None
+    texts = [
+        block.text
+        for block in content  # type: ignore[attr-defined]
+        if getattr(block, "type", None) == "text"
+        and exact_isinstance(getattr(block, "text", None), str)
+    ]
+    return "".join(texts) if texts else None
 
 
 class AnthropicAdapter(AbstractChatModel):
@@ -211,19 +228,23 @@ class AnthropicAdapter(AbstractChatModel):
                 )
             except anthropic.APIError as e:
                 raise DegradedResponse.classify(e, provider="anthropic") from e
-            # An empty content list or a non-text leading block (such as
-            # tool_use) is malformed for this chat contract; raise the typed
-            # signal rather than an IndexError.
-            if not response.content or not hasattr(response.content[0], "text"):
+            # Claude 5 may lead with a thinking block; take text blocks only.
+            # Empty / thinking-only / tool_use-only is malformed for chat.
+            text = _text_of_content(response.content)
+            if text is None:
+                stop_reason = getattr(response, "stop_reason", None)
+                message = "Anthropic returned a response with no text content block."
+                if stop_reason is not None:
+                    message = f"{message} stop_reason={stop_reason!r}."
                 raise DegradedResponse.for_kind(
                     DegradedResponse.Kind.MALFORMED_RESPONSE,
-                    "Anthropic returned a response with no text content block.",
+                    message,
                     provider="anthropic",
-                    raw_output=str(response.content),
+                    raw_output=f"{response.content!s} (stop_reason={stop_reason!r})",
                 )
             return Message(
                 role="assistant",
-                content=response.content[0].text,
+                content=text,
                 usage=usage_from_anthropic_response(response),
             )
 

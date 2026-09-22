@@ -303,6 +303,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `AnthropicAdapter` reads text blocks from a reply and skips a leading
+  thinking block, so Claude 5 replies are no longer raised as
+  `MALFORMED_RESPONSE`; a reply with no text block still is (issue 210).
+
 - A `CostBudget` bound on a model charges a streamed call once when the
   adapter builds its `astream` on its own one-shot call, as
   `LoadBalancerAdapter` does and as any adapter that awaits its own
