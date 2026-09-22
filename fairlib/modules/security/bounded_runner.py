@@ -14,7 +14,13 @@ same user: it can read that user's files, open sockets and signal other
 processes, and a process that leaves the process group, with setpgid or
 setsid, survives the kill. The number of processes the child creates is
 not bounded: a child that forks in a loop fills the process table until
-the wall clock ends it. Disk is not bounded, so the removal of the work
+the wall clock ends it. A child notices its parent's death through a
+watchdog thread, so an entry point inside one long C call outlives the
+parent until that call returns unless a wall clock ends it first, and the
+processes it started outlive it as long; the child's own wall-clock timer
+is displaced by an entry point that uses SIGALRM or the real-time interval
+timer itself, and an entry point that disables the watchdog or the timer
+shares the process and can. Disk is not bounded, so the removal of the work
 directory after the kill takes as long as the tree the child left takes to
 remove. It is for fairlib's own compute, never for code a model wrote.
 

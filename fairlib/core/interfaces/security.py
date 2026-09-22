@@ -29,10 +29,11 @@ class AbstractSecurityManager(abc.ABC):
     RLIMIT_CPU is per process, not per tree; the number of processes the
     child creates is not bounded; disk is not bounded, and the removal of the
     child's work directory after the kill is not time-bounded either. BOUNDED
-    is for fairlib's own compute, never for model-written code. The second is sandboxed execution of model-written
-    code through sandbox_code_execution, an isolated environment that cannot
-    reach or harm the host. Alongside both, input validation inspects data
-    from external sources (users, tools) so it is safe and conforms to the
+    is for fairlib's own compute, never for model-written code. The second
+    is sandboxed execution of model-written code through
+    sandbox_code_execution, an isolated environment that cannot reach or
+    harm the host. Alongside both, input validation inspects data from
+    external sources (users, tools) so it is safe and conforms to the
     expected format.
     """
 

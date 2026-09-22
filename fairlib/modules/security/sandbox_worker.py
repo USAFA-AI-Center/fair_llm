@@ -16,7 +16,16 @@ Channels. The parent starts the child with four pipes and nothing else,
 and no socket: descriptors 0, 1 and 2, and the write end of a result pipe
 handed over by number. Descriptor 0 carries the request and then stays open
 as the liveness channel: the parent never closes its end while the run is
-wanted, and the end of that stream means the parent is gone. Before it
+wanted, and the end of that stream means the parent is gone. A watchdog
+thread reads it, so the kill it triggers waits for the interpreter: an
+entry point inside one long C call that holds the interpreter lock delays
+it until that call returns, and the wall clock, when one is set, is the
+backstop that needs no cooperation from the interpreter. Both are best
+effort against the entry point itself: with the parent gone, processes a
+delayed leader started survive until the watchdog runs; an entry point
+that arms SIGALRM or the real-time interval timer for its own use
+displaces the backstop; and an entry point that disables either shares
+this process and can. Before it
 imports the entry point the child moves the liveness channel to a private
 close-on-exec descriptor and points descriptor 0 at the null device, so the
 entry point and its children read an empty standard input. Descriptors 1
@@ -891,7 +900,10 @@ class _Worker:
         descriptor was taken away, which is treated like the end of the
         stream. The whole process group dies when this process leads it;
         otherwise only this process does, so a child started without a
-        session of its own never signals its starter's group.
+        session of its own never signals its starter's group. This is a
+        Python thread: the kill runs once it holds the interpreter lock,
+        so an entry point inside one long C call delays it until that
+        call returns.
         """
         while True:
             try:

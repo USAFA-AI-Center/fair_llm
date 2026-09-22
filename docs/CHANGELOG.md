@@ -82,7 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ComputeBounds` and return a `BoundedResult`; `BasicSecurityManager`
   implements both and computes the effective bounds from `limits.compute` at
   call time. The child starts in its own session with a scratch environment
-  and no inherited descriptors, and ends itself when its parent goes away. A
+  and no inherited descriptors, and ends itself when its parent goes away
+  (through a watchdog thread, so an entry point inside one long C call
+  delays that until the call returns; a wall clock is the backstop). A
   tripped bound kills the whole process group (SIGTERM, the configured grace,
   then SIGKILL) and raises `ResourceBoundExceededError`. Each run emits one
   `BoundedRunEvent` on the caller's side (outcome `COMPLETED`, `RAISED`,
