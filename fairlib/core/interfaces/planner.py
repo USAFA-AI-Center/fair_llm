@@ -36,6 +36,9 @@ class AbstractPlanner(abc.ABC):
         When present, the executor paired with this planner must dispatch
         through the same registry object. None means the planner offers no
         tools; planners without a catalog can keep this default.
+
+        This default is read-only; planners that offer tools override this
+        property, adding a setter if their catalog may be swapped.
         """
         return None
 
