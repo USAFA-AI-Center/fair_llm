@@ -76,6 +76,7 @@ from fairlib.modules.action.tools.rag_tool import RAGQueryInput, RAGQueryTool
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.sandbox_selftest import SelftestTool
 
 _GRADE_JSON = json.dumps(
     {
@@ -281,6 +282,12 @@ CASES: Dict[str, Callable] = {
         AdvancedCalculusTool(),
         CalculusInput(expression="derivative(x**2 + sin(x), x)"),
         "2*x + cos(x)",
+    ),
+    "sandbox_selftest": lambda tmp: ToolConformanceCase(
+        SelftestTool(),
+        StringInput(input="echo:conformance suite output"),
+        "conformance suite output",
+        failing_input=StringInput(input="raise_tool:asked to fail"),
     ),
     "weather": lambda tmp: ToolConformanceCase(
         WeatherTool(), WeatherInput(query="What is the weather in Denver?"), "Denver"

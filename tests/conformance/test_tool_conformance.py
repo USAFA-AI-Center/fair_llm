@@ -989,3 +989,49 @@ def test_the_required_field_probe_validates_the_schema_once():
     )
     assert _status(report, "input_schema") is CheckStatus.PASSED
     assert len(_VALIDATE_CALLS) == 1
+
+
+class _BoundedEchoTool(EchoTool):
+    isolation = __import__(
+        "fairlib.core.sandbox", fromlist=["IsolationLevel"]
+    ).IsolationLevel.BOUNDED
+
+
+class _BadIsolationTool(EchoTool):
+    isolation = "bounded"
+
+
+class _BadConstructionTool(EchoTool):
+    def bounded_construction(self):
+        return {"root": object()}
+
+
+class _RaisingConstructionTool(EchoTool):
+    def bounded_construction(self):
+        raise RuntimeError("no")
+
+
+def test_isolation_declaration_passes_for_an_in_process_tool():
+    report = check_tool_conformance(_case(EchoTool()))
+    assert _status(report, "isolation_declaration") is CheckStatus.PASSED
+    assert _detail(report, "isolation_declaration") == "in-process"
+
+
+def test_isolation_declaration_passes_for_a_bounded_tool():
+    report = check_tool_conformance(_case(_BoundedEchoTool()))
+    assert _status(report, "isolation_declaration") is CheckStatus.PASSED
+    assert "bounded" in _detail(report, "isolation_declaration")
+
+
+@pytest.mark.parametrize(
+    ("tool", "fragment"),
+    [
+        (_BadIsolationTool(), "IsolationLevel"),
+        (_BadConstructionTool(), "mapping of str to JSON"),
+        (_RaisingConstructionTool(), "raised"),
+    ],
+)
+def test_isolation_declaration_fails_on_a_broken_declaration(tool, fragment):
+    report = check_tool_conformance(_case(tool))
+    assert _status(report, "isolation_declaration") is CheckStatus.FAILED
+    assert fragment in _detail(report, "isolation_declaration")

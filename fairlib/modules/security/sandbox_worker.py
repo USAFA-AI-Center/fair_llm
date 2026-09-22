@@ -189,6 +189,7 @@ FIELD_VALUE = "value"
 FIELD_RAISED = "raised"
 FIELD_TYPE_NAME = "type_name"
 FIELD_TEXT = "text"
+FIELD_KIND = "kind"
 
 _REQUEST_FIELDS: frozenset[str] = frozenset(
     {
@@ -587,6 +588,48 @@ def cpu_limit(
     return soft, hard
 
 
+_THREAD_START_FAILURE = "can't start new thread"
+
+
+def is_thread_start_failure(exc: BaseException) -> bool:
+    """True for the RuntimeError the interpreter raises when a thread cannot start.
+
+    Under an address-space bound a new thread's stack is the allocation
+    that fails, and the interpreter reports that as a RuntimeError with
+    this one message rather than as a MemoryError. The real type and the
+    base str are read, so a subclass cannot pose as it.
+    """
+    if type(exc) is not RuntimeError:
+        return False
+    try:
+        return str.__str__(str(exc)) == _THREAD_START_FAILURE
+    except Exception:  # a hostile message is not this one
+        return False
+
+
+def describe_tool_failure(exc: BaseException) -> str:
+    """Return the tool failure kind exc carries, or an empty string.
+
+    A ToolInvocationError raised by a tool running in this child carries a
+    kind the parent's dispatch boundary needs (an input-validation failure
+    stays one); every other exception carries none. The check reads the
+    exception's real type through fairlib's own helper, imported here
+    because this module is run as a script and imports fairlib only when
+    it must.
+    """
+    try:
+        from fairlib.core.errors import ToolInvocationError
+        from fairlib.core.limits import exact_isinstance
+    except BaseException:  # a broken install has no kinds to report
+        return ""
+    if not exact_isinstance(exc, ToolInvocationError):
+        return ""
+    kind = getattr(exc, "kind", None)
+    if not exact_isinstance(kind, ToolInvocationError.Kind):
+        return ""
+    return str.__str__(str(kind.value))
+
+
 @dataclass(frozen=True)
 class Reply:
     """What the result frame says: a status and the one payload that goes with it."""
@@ -595,6 +638,7 @@ class Reply:
     text: str = ""
     value: object = None
     type_name: str = ""
+    kind: str = ""
 
     def message(self) -> dict[str, object]:
         """Return the result frame's message."""
@@ -605,10 +649,13 @@ class Reply:
         if self.status == STATUS_OK:
             message[FIELD_VALUE] = self.value
         elif self.status == STATUS_RAISED:
-            message[FIELD_RAISED] = {
+            raised: dict[str, object] = {
                 FIELD_TYPE_NAME: self.type_name,
                 FIELD_TEXT: self.text,
             }
+            if self.kind:
+                raised[FIELD_KIND] = self.kind
+            message[FIELD_RAISED] = raised
         else:
             message[FIELD_TEXT] = self.text
         return message
@@ -960,8 +1007,14 @@ class _Worker:
             name, text = describe_exception(exc, request.text_chars)
             return Reply(STATUS_RAISED, text, type_name=name)
         except BaseException as exc:  # whatever the entry point raised is the outcome
+            if memory_bound and is_thread_start_failure(exc):
+                # A thread the entry point needed could not get its stack
+                # under the address-space bound: exhaustion, reported as
+                # the bound rather than as the RuntimeError it surfaces as.
+                return Reply(STATUS_MEMORY, _MEMORY_TEXT)
             name, text = describe_exception(exc, request.text_chars)
-            return Reply(STATUS_RAISED, text, type_name=name)
+            kind = describe_tool_failure(exc)
+            return Reply(STATUS_RAISED, text, type_name=name, kind=kind)
         return Reply(STATUS_OK, value=value)
 
     def _write(self, message: Mapping[str, object]) -> bool:

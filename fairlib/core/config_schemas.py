@@ -467,6 +467,29 @@ class GraphingLimits(BaseModel):
     before it fails with a typed timeout; 0 waits as long as it takes."""
 
 
+class ComputeToolLimits(BaseModel):
+    """The bounds of one tool named under limits.compute.tools.
+
+    Naming a tool here runs it in the bounded child whether or not the tool
+    declares an isolation level. Each field is that tool's own bound, held
+    beneath the global ceiling; 0 inherits the global value.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    cpu_seconds: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    """CPU seconds for this tool's child; 0 inherits limits.compute."""
+
+    memory_bytes: int = Field(default=0, ge=0)
+    """Address-space bytes for this tool's child; 0 inherits limits.compute."""
+
+    wall_seconds: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    """Wall-clock seconds for this tool's child; 0 inherits limits.compute."""
+
+    output_bytes: int = Field(default=0, ge=0)
+    """Output bytes kept for this tool's child; 0 inherits limits.compute."""
+
+
 class ComputeLimits(BaseModel):
     """Ceilings on a bounded child process. 0 = unlimited on every cap.
 
@@ -504,6 +527,11 @@ class ComputeLimits(BaseModel):
     """Seconds between SIGTERM and SIGKILL when a run is stopped. 0 means
     SIGKILL at once, the strictest value, so this field does not follow
     the 0 = unlimited rule and has no per-call override."""
+
+    tools: Dict[str, ComputeToolLimits] = Field(default_factory=dict)
+    """Tools that run bounded by name, each with its own bounds beneath the
+    ceiling above. A tool that declares IsolationLevel.BOUNDED needs no
+    entry; an entry bounds a tool that declares nothing."""
 
 
 class EventLimits(BaseModel):

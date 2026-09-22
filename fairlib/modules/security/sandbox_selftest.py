@@ -18,8 +18,16 @@ import subprocess
 import sys
 import time
 
-from fairlib.core.errors import ConfigurationError
-from fairlib.core.sandbox import JsonValue, bounded_entry_point
+from fairlib.core.errors import ConfigurationError, ToolInputValidationError
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
+)
+from fairlib.core.sandbox import IsolationLevel, JsonValue, bounded_entry_point
+from fairlib.core.security_context import current_security_manager
 
 _PIPE_ATOMIC_BYTES = 4096
 """A write this small to a pipe that select reports writable never blocks."""
@@ -350,3 +358,57 @@ def unregistered_function(marker_path: str) -> str:
     with open(marker_path, "w", encoding="ascii") as handle:
         handle.write("called")
     return marker_path
+
+
+class SelftestTool(AbstractTool):
+    """A tool that runs bounded and does what its input names, for proving the seam.
+
+    The input is a command, optionally followed by a colon and an argument:
+    echo:text returns the text; spin:seconds burns CPU for that long;
+    sleep:seconds blocks for that long; raise:text raises ConfigurationError;
+    raise_tool:text raises ToolInputValidationError, which carries a kind;
+    wrong_type returns something that is not a ToolOutput; manager reports
+    whether a security manager is bound inside the child. The prefix given
+    at construction is echoed ahead of the text, so a child built from
+    bounded_construction() shows the arguments reached it.
+    """
+
+    name = "sandbox_selftest_tool"
+    description = "Runs one selftest command inside the bounded child."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+    isolation = IsolationLevel.BOUNDED
+
+    def __init__(self, prefix: str = "") -> None:
+        if type(prefix) is not str:
+            raise ConfigurationError(
+                f"prefix must be a str, not a {type(prefix).__name__}."
+            )
+        self.prefix = prefix
+
+    def bounded_construction(self) -> dict[str, JsonValue]:
+        return {"prefix": self.prefix}
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        command, _, argument = tool_input.input.partition(":")
+        if command == "echo":
+            return TextResult(result=self.prefix + argument)
+        if command == "spin":
+            spin(float(argument))
+            return TextResult(result=f"spun {argument}")
+        if command == "sleep":
+            sleep(float(argument))
+            return TextResult(result=f"slept {argument}")
+        if command == "raise":
+            raise ConfigurationError(argument)
+        if command == "raise_tool":
+            raise ToolInputValidationError(argument, tool_name=self.name)
+        if command == "wrong_type":
+            return argument  # type: ignore[return-value]
+        if command == "manager":
+            bound = current_security_manager() is not None
+            return TextResult(result=f"manager bound: {bound}")
+        raise ToolInputValidationError(
+            f"unknown selftest command {command!r}", tool_name=self.name
+        )

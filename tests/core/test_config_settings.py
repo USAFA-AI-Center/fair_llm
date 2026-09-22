@@ -188,7 +188,8 @@ def test_compute_limits_default_to_zero_when_absent(tmp_path: Path) -> None:
     settings_file = tmp_path / "s.yml"
     settings_file.write_text(_MINIMAL_SETTINGS, encoding="utf-8")
     loaded = load_settings(settings_file)
-    assert tuple(ComputeLimits.model_fields) == _COMPUTE_FIELDS
+    assert tuple(ComputeLimits.model_fields) == _COMPUTE_FIELDS + ("tools",)
+    assert loaded.limits.compute.tools == {}
     assert type(loaded.limits.compute) is ComputeLimits
     for name in _COMPUTE_FIELDS:
         assert getattr(loaded.limits.compute, name) == 0, name
@@ -199,7 +200,7 @@ def test_the_shipped_settings_file_sets_every_compute_value_to_zero() -> None:
 
     shipped = Path(fairlib.__file__).with_name("config") / "settings.yml"
     block = yaml.safe_load(shipped.read_text(encoding="utf-8"))["limits"]["compute"]
-    assert block == {name: 0 for name in _COMPUTE_FIELDS}
+    assert block == {**{name: 0 for name in _COMPUTE_FIELDS}, "tools": {}}
     groups = list(yaml.safe_load(shipped.read_text(encoding="utf-8"))["limits"])
     assert groups[groups.index("graphing") + 1] == "compute"
 
@@ -283,3 +284,65 @@ def test_the_compute_docstrings_state_the_zero_rule_and_the_grace_polarity() -> 
     grace = grace[: grace.index('"""', grace.index('"""') + 3)]
     assert "SIGKILL at once" in grace
     assert "strictest" in grace
+
+
+_TOOLS_MAP = (
+    _MINIMAL_SETTINGS
+    + """\
+limits:
+  compute:
+    wall_seconds: 30
+    tools:
+      advanced_calculus_tool:
+        cpu_seconds: 8
+        wall_seconds: 10
+      other_tool: {}
+"""
+)
+
+
+def test_compute_tools_map_loads_each_entry(tmp_path: Path) -> None:
+    """A tool named under limits.compute.tools carries its own bounds; unset fields are 0."""
+    from fairlib.core.config_schemas import ComputeToolLimits
+
+    settings_file = tmp_path / "s.yml"
+    settings_file.write_text(_TOOLS_MAP, encoding="utf-8")
+    loaded = load_settings(settings_file)
+    entry = loaded.limits.compute.tools["advanced_calculus_tool"]
+    assert type(entry) is ComputeToolLimits
+    assert (entry.cpu_seconds, entry.wall_seconds, entry.memory_bytes) == (8, 10, 0)
+    other = loaded.limits.compute.tools["other_tool"]
+    assert (
+        other.cpu_seconds,
+        other.memory_bytes,
+        other.wall_seconds,
+        other.output_bytes,
+    ) == (
+        0,
+        0,
+        0,
+        0,
+    )
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "        cpu_seconds: -1",
+        "        memory_bytes: 1.5",
+        "        kill_grace_seconds: 1",
+        "        reply_bytes: 1",
+    ],
+)
+def test_compute_tools_map_refuses_a_bad_entry(tmp_path: Path, entry: str) -> None:
+    """A negative bound, a fractional byte count, or a field that is not a per-tool bound is refused."""
+    text = (
+        _MINIMAL_SETTINGS
+        + "limits:\n  compute:\n    tools:\n      some_tool:\n"
+        + entry
+        + "\n"
+    )
+    settings_file = tmp_path / "s.yml"
+    settings_file.write_text(text, encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="limits.compute.tools.some_tool"):
+        load_settings(settings_file)

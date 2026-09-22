@@ -15,6 +15,7 @@ from typing import (
     Any,
     Dict,
     List,
+    Mapping,
     Optional,
     Sequence,
     Tuple,
@@ -36,6 +37,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.limits import exact_isinstance, exception_text, type_name
 from fairlib.core.message import FINAL_ANSWER_TOOL
+from fairlib.core.sandbox import IsolationLevel, JsonValue
 
 
 class SideEffect(Enum):
@@ -203,6 +205,26 @@ class AbstractTool(ABC):
     # tools call validate_network_egress again inside acall for input-derived
     # hosts. Use VERIFIED_NO_AGENT_SIDE_EGRESS for stdio MCP.
     network_egress: Optional[Union[Sequence[Tuple[str, int]], object]] = None
+    # The isolation a dispatch of this tool runs under once a security
+    # manager with compute bounds is bound to the executor. None, the
+    # default, runs in-process always. IsolationLevel.BOUNDED runs acall in
+    # a bounded child process: fairlib rebuilds the tool there from its
+    # class and bounded_construction(), validates the input through
+    # input_schema and returns the output_schema value; the tool writes no
+    # sandbox code. With no bounds configured a BOUNDED tool runs in-process.
+    isolation: Optional[IsolationLevel] = None
+
+    def bounded_construction(self) -> Mapping[str, JsonValue]:
+        """Return the keyword arguments that rebuild this tool in a bounded child.
+
+        The child is a clean interpreter, so it constructs the tool's class
+        again from plain JSON data; a tool whose constructor takes no
+        arguments needs nothing here, which is the default. A tool with
+        constructor parameters returns the values that reproduce this
+        instance (a rooted file tool returns its root); a required
+        parameter with no override is refused before any child starts.
+        """
+        return {}
 
     @abstractmethod
     async def acall(self, tool_input: Any) -> ToolOutput:

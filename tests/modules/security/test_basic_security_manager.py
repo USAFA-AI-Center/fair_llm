@@ -743,3 +743,89 @@ class TestBindEventBus:
         manager.run_bounded(_entry("echo"), {"value": 1})
         assert len(events) == 1
         assert events[0].outcome is Outcome.COMPLETED
+
+
+class _DeclaringTool:
+    """The two attributes the policy reads, as a bare object."""
+
+    def __init__(self, name: str, isolation: object) -> None:
+        self.name = name
+        self.isolation = isolation
+
+
+class TestComputeBoundsFor:
+    def test_the_abstract_default_applies_the_settings_policy(self, compute) -> None:
+        from fairlib.core.sandbox import ComputeBounds, IsolationLevel
+
+        manager = _MinimalManager()
+        assert manager.compute_bounds_for(_DeclaringTool("t", None)) is None
+        assert (
+            manager.compute_bounds_for(_DeclaringTool("t", IsolationLevel.BOUNDED))
+            is None
+        )
+        compute(wall_seconds=4.0)
+        assert manager.compute_bounds_for(
+            _DeclaringTool("t", IsolationLevel.BOUNDED)
+        ) == ComputeBounds(wall_seconds=4)
+
+    def test_the_basic_manager_adds_its_programmatic_ceiling(self, compute) -> None:
+        from fairlib.core.sandbox import ComputeBounds, IsolationLevel
+
+        manager = BasicSecurityManager(compute_bounds=ComputeBounds(cpu_seconds=2))
+        assert manager.compute_bounds_for(_DeclaringTool("t", None)) is None
+        assert manager.compute_bounds_for(
+            _DeclaringTool("t", IsolationLevel.BOUNDED)
+        ) == ComputeBounds(cpu_seconds=2)
+        compute(cpu_seconds=1.0, wall_seconds=9.0)
+        assert manager.compute_bounds_for(
+            _DeclaringTool("t", IsolationLevel.BOUNDED)
+        ) == ComputeBounds(cpu_seconds=1, wall_seconds=9)
+
+    def test_the_basic_manager_bounds_a_named_undeclared_tool(self) -> None:
+        from fairlib.core.sandbox import ComputeBounds
+
+        manager = BasicSecurityManager(
+            bounded_tools={"third_party": ComputeBounds(wall_seconds=3)}
+        )
+        assert manager.compute_bounds_for(_DeclaringTool("other", None)) is None
+        assert manager.compute_bounds_for(
+            _DeclaringTool("third_party", None)
+        ) == ComputeBounds(wall_seconds=3)
+
+    def test_the_named_map_is_copied_at_construction(self) -> None:
+        from fairlib.core.sandbox import ComputeBounds
+
+        named = {"t": ComputeBounds(wall_seconds=3)}
+        manager = BasicSecurityManager(bounded_tools=named)
+        named.clear()
+        assert manager.compute_bounds_for(_DeclaringTool("t", None)) == ComputeBounds(
+            wall_seconds=3
+        )
+
+    @pytest.mark.parametrize("bad", [{"wall_seconds": 1}, 5, "10s"])
+    def test_a_ceiling_that_is_not_bounds_is_refused_at_construction(
+        self, bad: object
+    ) -> None:
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="compute_bounds"):
+            BasicSecurityManager(compute_bounds=bad)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("bad", [["t"], {"t": {"wall_seconds": 1}}, {3: None}])
+    def test_a_named_map_that_is_not_bounds_is_refused_at_construction(
+        self, bad: object
+    ) -> None:
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="bounded_tools"):
+            BasicSecurityManager(bounded_tools=bad)  # type: ignore[arg-type]
+
+    def test_a_clone_keeps_the_policy(self) -> None:
+        from fairlib.core.capability_bag import CapabilityBag
+        from fairlib.core.sandbox import ComputeBounds, IsolationLevel
+
+        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=2))
+        clone = manager.with_capability_bag(CapabilityBag())
+        assert clone.compute_bounds_for(
+            _DeclaringTool("t", IsolationLevel.BOUNDED)
+        ) == ComputeBounds(wall_seconds=2)

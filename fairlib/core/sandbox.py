@@ -13,13 +13,14 @@ import it.
 from dataclasses import dataclass
 from enum import Enum
 from types import FunctionType
-from typing import Callable, Optional, TypeAlias, TypeVar, Union, cast
+from typing import Callable, Mapping, Optional, TypeAlias, TypeVar, Union, cast
 from weakref import WeakSet
 
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, SandboxUnavailableError
 from fairlib.core.limits import (
     limit,
     limit_float,
+    named_limits,
     optional_float,
     optional_int,
     type_name,
@@ -94,6 +95,12 @@ def isolation_satisfies(achieved: IsolationLevel, required: IsolationLevel) -> b
 
 
 _N = TypeVar("_N", int, float)
+
+BOUNDED_TOOL_ENTRY_POINT = "fairlib.modules.security.bounded_tool:run_tool"
+"""The entry point that runs any tool inside the bounded child.
+
+A string, so the layer that names it never imports the module that
+implements it; the child imports it by this name."""
 
 
 def _tighter(mine: _N, ceiling: _N) -> _N:
@@ -216,6 +223,117 @@ class ComputeBounds:
         return configured
 
     @classmethod
+    def named_in_settings(cls, tool_name: str) -> "Optional[ComputeBounds]":
+        """Return the entry for tool_name under limits.compute.tools, or None.
+
+        An entry names a tool that runs bounded whether or not it declares
+        an isolation level, and carries that tool's own bounds; a field left
+        at 0 inherits the global value when the entry is clamped to
+        limits.compute by for_tool. The entry is the pydantic model the
+        schema declares, or a plain mapping under a test that patched the
+        setting; either shape is read.
+        """
+        if type(tool_name) is not str:
+            raise ConfigurationError(
+                f"A tool name must be a str, not a {type_name(tool_name)}."
+            )
+        entry = named_limits("limits", "compute", "tools").get(tool_name)
+        if entry is None:
+            return None
+
+        def field(name: str) -> object:
+            if isinstance(entry, Mapping):
+                return entry.get(name, 0)
+            return getattr(entry, name, 0)
+
+        cpu_seconds = optional_float(field("cpu_seconds"))
+        memory_bytes = optional_int(field("memory_bytes"))
+        wall_seconds = optional_float(field("wall_seconds"))
+        output_bytes = optional_int(field("output_bytes"))
+        if (
+            cpu_seconds is None
+            or memory_bytes is None
+            or wall_seconds is None
+            or output_bytes is None
+        ):
+            raise ConfigurationError(
+                f"limits.compute.tools.{tool_name} holds a value that is not a "
+                "finite number: seconds take a number, byte counts take a whole "
+                "number."
+            )
+        return cls(
+            cpu_seconds=cpu_seconds,
+            memory_bytes=memory_bytes,
+            wall_seconds=wall_seconds,
+            output_bytes=output_bytes,
+        )
+
+    @classmethod
+    def for_tool(
+        cls,
+        tool_name: str,
+        isolation: "Optional[IsolationLevel]",
+        *,
+        ceiling: "Optional[ComputeBounds]" = None,
+        named: "Optional[Mapping[str, ComputeBounds]]" = None,
+    ) -> "Optional[ComputeBounds]":
+        """Return the bounds a dispatch of tool_name runs under, or None for in-process.
+
+        This is the one policy every security manager applies, so the
+        executor gets the same answer whichever manager it holds. A tool
+        runs bounded when it declares IsolationLevel.BOUNDED or when its
+        name has an entry under limits.compute.tools (or in named, the
+        programmatic form of that map); otherwise the answer is None and
+        the tool runs in-process as it always has. The bounds are the
+        tool's own entry clamped to the ceiling, where the ceiling is
+        limits.compute tightened by the ceiling argument (the programmatic
+        form of limits.compute); a per-tool value tightens and never widens.
+        When the clamped result is unbounded the answer is None: nothing is
+        configured, so nothing runs in a child. IsolationLevel.ISOLATED is
+        refused with SandboxUnavailableError: no manager reaches it yet.
+
+        Args:
+            tool_name: The tool's name, the key of limits.compute.tools.
+            isolation: The tool's declared isolation, None for in-process.
+            ceiling: A ceiling to apply beneath limits.compute, or None.
+            named: Per-tool bounds keyed by name, consulted before the
+                settings map, or None.
+        """
+        if isolation is not None and type(isolation) is not IsolationLevel:
+            raise ConfigurationError(
+                f"isolation must be an IsolationLevel or None, not a "
+                f"{type_name(isolation)}."
+            )
+        if ceiling is not None and type(ceiling) is not ComputeBounds:
+            raise ConfigurationError(
+                f"A ceiling must be a ComputeBounds or None, not a {type_name(ceiling)}."
+            )
+        own = named.get(tool_name) if named is not None else None
+        if own is not None and type(own) is not ComputeBounds:
+            raise ConfigurationError(
+                f"The bounds named for tool {tool_name!r} must be a ComputeBounds, "
+                f"not a {type_name(own)}."
+            )
+        if own is None:
+            own = cls.named_in_settings(tool_name)
+        if isolation is None and own is None:
+            return None
+        if isolation is IsolationLevel.ISOLATED:
+            raise SandboxUnavailableError(
+                f"Tool {tool_name!r} declares IsolationLevel.ISOLATED, which no "
+                "security manager reaches yet; declare IsolationLevel.BOUNDED.",
+                required=IsolationLevel.ISOLATED,
+                available=(IsolationLevel.BOUNDED,),
+            )
+        effective = cls.effective(ceiling)
+        if own is not None:
+            effective = own.clamped_to(effective)
+            effective.require_enforceable()
+        if effective.is_unbounded():
+            return None
+        return effective
+
+    @classmethod
     def effective(cls, requested: "Optional[ComputeBounds]") -> "ComputeBounds":
         """Return the bounds a run is held to: requested, clamped to settings.
 
@@ -244,11 +362,14 @@ class RaisedInChild:
     """An exception the entry point raised inside the child, as bounded text.
 
     The exception object never crosses the process boundary; its type name
-    and message do.
+    and message do, and for a ToolInvocationError raised by a tool running
+    in the child, the value of its kind, so the dispatch boundary keeps the
+    classification (an input-validation failure stays one).
     """
 
     type_name: str
     text: str
+    kind: Optional[str] = None
 
     def __post_init__(self) -> None:
         for name in ("type_name", "text"):
@@ -257,6 +378,10 @@ class RaisedInChild:
                     f"RaisedInChild.{name} must be a str, not a "
                     f"{type_name(getattr(self, name))}."
                 )
+        if self.kind is not None and type(self.kind) is not str:
+            raise ConfigurationError(
+                f"RaisedInChild.kind must be a str or None, not a {type_name(self.kind)}."
+            )
 
 
 @dataclass(frozen=True, kw_only=True)

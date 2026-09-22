@@ -12,7 +12,17 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Any, List, Mapping, Optional, Pattern, Sequence, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    List,
+    Mapping,
+    Optional,
+    Pattern,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from fairlib.core.budget import BudgetScope
 from fairlib.core.capability_bag import CapabilityBag
@@ -33,6 +43,9 @@ from fairlib.core.limits import bounded, exception_text, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.sandbox import BoundedResult, ComputeBounds, IsolationLevel, JsonValue
 from fairlib.modules.security.bounded_runner import BoundedRunner
+
+if TYPE_CHECKING:
+    from fairlib.core.interfaces.tools import AbstractTool
 
 logger = get_logger(__name__)
 
@@ -152,6 +165,8 @@ class BasicSecurityManager(AbstractSecurityManager):
         capability_bag: Optional[CapabilityBag] = None,
         external_call_ceiling: int = 0,
         events: Optional[AbstractEventBus] = None,
+        compute_bounds: Optional[ComputeBounds] = None,
+        bounded_tools: Optional[Mapping[str, ComputeBounds]] = None,
     ) -> None:
         """
         Args:
@@ -166,7 +181,35 @@ class BasicSecurityManager(AbstractSecurityManager):
                 dispatches; 0 means unlimited.
             events: Optional bus for BudgetExceededEvent on first EXTERNAL
                 ceiling cross.
+            compute_bounds: The programmatic form of limits.compute: a
+                ceiling applied beneath the settings ceiling to every bounded
+                dispatch this manager decides. None means the settings apply
+                as they stand.
+            bounded_tools: The programmatic form of limits.compute.tools:
+                per-tool bounds keyed by tool name. A name here runs bounded
+                whether or not the tool declares an isolation level; its
+                bounds are clamped to the ceiling. None means the settings
+                map alone applies.
         """
+        if compute_bounds is not None and type(compute_bounds) is not ComputeBounds:
+            raise ConfigurationError(
+                "compute_bounds must be a ComputeBounds or None, not a "
+                f"{type_name(compute_bounds)}."
+            )
+        if bounded_tools is not None:
+            if not isinstance(bounded_tools, Mapping):
+                raise ConfigurationError(
+                    "bounded_tools must be a mapping of tool name to ComputeBounds "
+                    f"or None, not a {type_name(bounded_tools)}."
+                )
+            for name, value in bounded_tools.items():
+                if type(name) is not str or type(value) is not ComputeBounds:
+                    raise ConfigurationError(
+                        "bounded_tools maps a str tool name to a ComputeBounds; got "
+                        f"{type_name(name)} -> {type_name(value)}."
+                    )
+        self._compute_bounds = compute_bounds
+        self._bounded_tools = dict(bounded_tools) if bounded_tools is not None else None
         self.validation_patterns = patterns or DEFAULT_PROMPT_INJECTION_PATTERNS
         self._allowed_egress = _normalize_allowed_egress(allowed_egress)
         self._capability_bag = capability_bag
@@ -430,6 +473,20 @@ class BasicSecurityManager(AbstractSecurityManager):
     async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
         """Async form of sandbox_code_execution; the same warning applies."""
         return self.sandbox_code_execution(code, language)
+
+    def compute_bounds_for(self, tool: "AbstractTool") -> Optional[ComputeBounds]:
+        """Return the bounds a dispatch of tool runs under, or None for in-process.
+
+        The shared policy (ComputeBounds.for_tool) applied to the settings
+        plus this manager's compute_bounds= ceiling and bounded_tools= map,
+        both given at construction.
+        """
+        return ComputeBounds.for_tool(
+            tool.name,
+            getattr(tool, "isolation", None),
+            ceiling=self._compute_bounds,
+            named=self._bounded_tools,
+        )
 
     def run_bounded(
         self,

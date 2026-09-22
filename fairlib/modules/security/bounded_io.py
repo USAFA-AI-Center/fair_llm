@@ -408,7 +408,15 @@ class ReplyReader:
         text = optional_str(raised.get(protocol.FIELD_TEXT))
         if name is None or text is None:
             raise self._refuse("a raised result's type name or text is not text")
-        return RaisedInChild(type_name=self._text(name), text=self._text(text))
+        kind: Optional[str] = None
+        if protocol.FIELD_KIND in raised:
+            kind = optional_str(raised.get(protocol.FIELD_KIND))
+            if kind is None:
+                raise self._refuse("a raised result's kind is not text")
+            kind = self._text(kind)
+        return RaisedInChild(
+            type_name=self._text(name), text=self._text(text), kind=kind
+        )
 
     def _text(self, value: object) -> str:
         text = optional_str(value)

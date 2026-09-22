@@ -13,7 +13,7 @@ import pytest
 
 import fairlib.core.config as config_mod
 from fairlib.core.config import configure_settings
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, SandboxUnavailableError
 from fairlib.core.sandbox import (
     Bound,
     BoundedResult,
@@ -535,3 +535,146 @@ class TestPublicApi:
         import fairlib
 
         assert "ComputeLimits" not in fairlib.__all__
+
+
+_TOOLS_MAP = (
+    _BASE_SETTINGS
+    + """\
+limits:
+  compute:
+    cpu_seconds: 8
+    wall_seconds: 10
+    tools:
+      named_tool:
+        cpu_seconds: 20
+        wall_seconds: 3
+      inheriting_tool: {}
+"""
+)
+
+
+class TestNamedInSettings:
+    def test_an_unnamed_tool_reads_none(self) -> None:
+        assert ComputeBounds.named_in_settings("nobody") is None
+
+    def test_a_named_tool_reads_its_entry(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(tmp_path, _TOOLS_MAP)
+        assert ComputeBounds.named_in_settings("named_tool") == ComputeBounds(
+            cpu_seconds=20, wall_seconds=3
+        )
+        assert ComputeBounds.named_in_settings("inheriting_tool") == ComputeBounds()
+
+    def test_a_patched_plain_mapping_entry_reads_the_same(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            config_mod.settings.limits.compute, "tools", {"t": {"wall_seconds": 2}}
+        )
+        assert ComputeBounds.named_in_settings("t") == ComputeBounds(wall_seconds=2)
+
+    def test_a_name_that_is_not_a_str_is_refused(self) -> None:
+        with pytest.raises(ConfigurationError, match="tool name"):
+            ComputeBounds.named_in_settings(7)  # type: ignore[arg-type]
+
+
+class TestForTool:
+    def test_undeclared_and_unnamed_is_in_process(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(tmp_path, _CEILING)
+        assert ComputeBounds.for_tool("plain", None) is None
+
+    def test_declared_with_nothing_configured_is_in_process(self) -> None:
+        assert ComputeBounds.for_tool("plain", IsolationLevel.BOUNDED) is None
+
+    def test_declared_and_configured_runs_under_the_ceiling(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(tmp_path, _CEILING)
+        assert ComputeBounds.for_tool("plain", IsolationLevel.BOUNDED) == (
+            ComputeBounds.from_settings()
+        )
+
+    def test_a_named_tool_runs_bounded_without_declaring(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(tmp_path, _TOOLS_MAP)
+        assert ComputeBounds.for_tool("named_tool", None) == ComputeBounds(
+            cpu_seconds=8, wall_seconds=3
+        )
+
+    def test_a_named_entry_tightens_and_never_widens(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(tmp_path, _TOOLS_MAP)
+        bounds = ComputeBounds.for_tool("named_tool", IsolationLevel.BOUNDED)
+        assert bounds is not None
+        assert bounds.cpu_seconds == 8  # the entry asked for 20; the ceiling is 8
+        assert bounds.wall_seconds == 3  # the entry tightened 10 to 3
+
+    def test_an_inheriting_entry_takes_the_ceiling(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(tmp_path, _TOOLS_MAP)
+        assert ComputeBounds.for_tool("inheriting_tool", None) == ComputeBounds(
+            cpu_seconds=8, wall_seconds=10
+        )
+
+    def test_the_named_argument_wins_over_the_settings_map(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(tmp_path, _TOOLS_MAP)
+        bounds = ComputeBounds.for_tool(
+            "named_tool", None, named={"named_tool": ComputeBounds(wall_seconds=1)}
+        )
+        assert bounds == ComputeBounds(cpu_seconds=8, wall_seconds=1)
+
+    def test_the_ceiling_argument_tightens_the_settings(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(tmp_path, _CEILING)
+        bounds = ComputeBounds.for_tool(
+            "plain", IsolationLevel.BOUNDED, ceiling=ComputeBounds(wall_seconds=2)
+        )
+        assert bounds == ComputeBounds(
+            cpu_seconds=8, memory_bytes=4294967296, wall_seconds=2, output_bytes=65536
+        )
+
+    def test_a_ceiling_argument_alone_bounds_a_declared_tool(self) -> None:
+        bounds = ComputeBounds.for_tool(
+            "plain", IsolationLevel.BOUNDED, ceiling=ComputeBounds(wall_seconds=5)
+        )
+        assert bounds == ComputeBounds(wall_seconds=5)
+
+    def test_a_named_argument_alone_bounds_an_undeclared_tool(self) -> None:
+        bounds = ComputeBounds.for_tool(
+            "plain", None, named={"plain": ComputeBounds(cpu_seconds=4)}
+        )
+        assert bounds == ComputeBounds(cpu_seconds=4)
+
+    def test_memory_without_a_wall_is_refused_on_the_effective_bounds(self) -> None:
+        with pytest.raises(ConfigurationError, match="wall"):
+            ComputeBounds.for_tool(
+                "plain", None, named={"plain": ComputeBounds(memory_bytes=1 << 30)}
+            )
+
+    def test_isolated_is_refused_typed(self) -> None:
+        with pytest.raises(SandboxUnavailableError) as info:
+            ComputeBounds.for_tool("plain", IsolationLevel.ISOLATED)
+        assert info.value.required is IsolationLevel.ISOLATED
+        assert IsolationLevel.BOUNDED in info.value.available
+
+    @pytest.mark.parametrize("bad", ["bounded", 1, True])
+    def test_a_declaration_that_is_not_a_level_is_refused(self, bad: object) -> None:
+        with pytest.raises(ConfigurationError, match="isolation"):
+            ComputeBounds.for_tool("plain", bad)  # type: ignore[arg-type]
+
+    def test_a_ceiling_that_is_not_bounds_is_refused(self) -> None:
+        with pytest.raises(ConfigurationError, match="ceiling"):
+            ComputeBounds.for_tool("plain", None, ceiling={"wall_seconds": 1})  # type: ignore[arg-type]
+
+    def test_a_named_value_that_is_not_bounds_is_refused(self) -> None:
+        with pytest.raises(ConfigurationError, match="named for tool"):
+            ComputeBounds.for_tool("plain", None, named={"plain": {"wall_seconds": 1}})  # type: ignore[dict-item]

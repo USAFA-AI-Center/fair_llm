@@ -21,7 +21,7 @@ describe itself.
 """
 
 import math
-from typing import Optional, TypeGuard, TypeVar, cast, overload
+from typing import Mapping, Optional, TypeGuard, TypeVar, cast, overload
 
 __all__ = [
     "bounded",
@@ -33,6 +33,7 @@ __all__ = [
     "exception_type_name",
     "limit",
     "limit_float",
+    "named_limits",
     "optional_float",
     "optional_int",
     "optional_str",
@@ -117,6 +118,30 @@ def limit_float(*path: str) -> float:
     """Return the float cap at path under settings; 0 means unlimited."""
     value = _read_number(path, float)
     return value if value is not None else 0.0
+
+
+def named_limits(*path: str) -> Mapping[str, object]:
+    """Return the mapping of named entries at path under settings; unset reads as empty.
+
+    A settings group that holds one entry per name (limits.compute.tools) is
+    read as a mapping from the name to its entry, which is the pydantic
+    model the schema declares or, under a test that patched the setting, a
+    plain mapping. Anything that is not a mapping is a ConfigurationError.
+    """
+    value = _read(path)
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        from fairlib.core.errors import ConfigurationError
+
+        raise ConfigurationError(
+            "Setting path '"
+            + ".".join(path)
+            + "' holds a "
+            + type(value).__name__
+            + " where a mapping of named entries was expected."
+        )
+    return value
 
 
 def clamp_retry_after_seconds(value: float, cap: float) -> float:

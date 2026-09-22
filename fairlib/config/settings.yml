@@ -240,6 +240,14 @@ limits:
     reply_bytes: 0               # child reply the parent reads; unset lets a child exhaust the parent's memory
     request_bytes: 0             # one request sent to the child
     kill_grace_seconds: 0        # SIGTERM to SIGKILL; 0 = SIGKILL at once, the strictest value, not unlimited
+    # Tools that run in the bounded child by name, each with its own bounds
+    # beneath the ceiling above (0 on a field inherits the ceiling). A tool
+    # that declares isolation = IsolationLevel.BOUNDED needs no entry here;
+    # an entry bounds a tool that declares nothing, such as one you do not
+    # own. Example:
+    #   tools:
+    #     advanced_calculus_tool: {cpu_seconds: 8, wall_seconds: 10}
+    tools: {}
   events:
     subscriber_warn_threshold: 0 # subscribers on one event type before a warning
   budget:
