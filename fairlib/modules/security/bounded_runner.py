@@ -12,7 +12,9 @@ stays in the group.
 What this gives is a resource bound and nothing more. The child runs as the
 same user: it can read that user's files, open sockets and signal other
 processes, and a process that leaves the process group, with setpgid or
-setsid, survives the kill. Disk is not bounded, so the removal of the work
+setsid, survives the kill. The number of processes the child creates is
+not bounded: a child that forks in a loop fills the process table until
+the wall clock ends it. Disk is not bounded, so the removal of the work
 directory after the kill takes as long as the tree the child left takes to
 remove. It is for fairlib's own compute, never for code a model wrote.
 

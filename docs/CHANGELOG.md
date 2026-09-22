@@ -88,8 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BoundedRunEvent` on the caller's side (outcome `COMPLETED`, `RAISED`,
   `BOUND_TRIPPED`, `REFUSED` or `FAILED`). The guarantee is a resource bound,
   not isolation: a bounded child runs as the same user and can read that
-  user's files, open sockets and signal other processes, so it is for
-  fairlib's own compute, not model-written code;
+  user's files, open sockets, signal other processes and create processes
+  without a count bound, so it is for fairlib's own compute, not
+  model-written code;
   `required=IsolationLevel.ISOLATED` raises `SandboxUnavailableError`, as does
   a manager that does not implement the method and a platform with no
   `resource` module. `arun_bounded` runs the child on one process-wide thread

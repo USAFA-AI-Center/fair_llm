@@ -26,10 +26,10 @@ class AbstractSecurityManager(abc.ABC):
     parent's environment through /proc/<ppid>/environ; open any socket,
     including a reachable docker.sock; signal or kill the agent; and escape
     the group kill by leaving the process group, with setpgid() or setsid().
-    RLIMIT_CPU is per process, not per tree; disk is not bounded, and the
-    removal of the child's work directory after the kill is not time-bounded
-    either. BOUNDED is for fairlib's own compute, never for model-written
-    code. The second is sandboxed execution of model-written
+    RLIMIT_CPU is per process, not per tree; the number of processes the
+    child creates is not bounded; disk is not bounded, and the removal of the
+    child's work directory after the kill is not time-bounded either. BOUNDED
+    is for fairlib's own compute, never for model-written code. The second is sandboxed execution of model-written
     code through sandbox_code_execution, an isolated environment that cannot
     reach or harm the host. Alongside both, input validation inspects data
     from external sources (users, tools) so it is safe and conforms to the
