@@ -1,0 +1,196 @@
+"""Shared infrastructure for the process tests under tests/modules.
+
+The bounded-run tests in security/ and action/tools/ start real child
+processes through the shipped worker. Everything they share lives here: the
+patience constants, the Linux-only mark, the /proc helpers that watch a
+process group die, and the fixtures that record every process a test
+starts, put the work directory under the test's own directory, set
+limits.compute for one test, and give one test a bounded pool of its own.
+Every process a test starts leads its own group and is force-killed when
+the test ends; nothing here limits, signals or confines the pytest process.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Iterator, Optional
+
+import pytest
+
+import fairlib.core.config as config_mod
+import fairlib.modules.security.basic_security_manager as manager_mod
+
+# Generous on purpose: a loaded machine must not fail a test that is about
+# what happened, not how fast.
+PATIENCE_SECONDS = 60.0
+
+# Longer than any test waits, so a process that is still there was not ended
+# by its own timer.
+OUTLIVES_THE_TEST = PATIENCE_SECONDS * 4
+
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="bounded runs are verified on Linux only: they need POSIX rlimits, "
+    "process groups and /proc",
+)
+
+
+def _stat_fields(pid: int) -> Optional[list[str]]:
+    """The fields of /proc/pid/stat after the command name: state, ppid, pgrp, ..."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    return text.rsplit(")", 1)[1].split()
+
+
+def _pid_alive(pid: int) -> bool:
+    fields = _stat_fields(pid)
+    return fields is not None and fields[0] != "Z"
+
+
+def _group_members(pgid: int) -> list[int]:
+    """Every live process whose process group is pgid."""
+    members = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        fields = _stat_fields(int(name))
+        if fields is not None and fields[0] != "Z" and int(fields[2]) == pgid:
+            members.append(int(name))
+    return members
+
+
+def _wait_gone(pids: list[int], timeout: float = PATIENCE_SECONDS) -> list[int]:
+    """Wait until no pid is alive; return the ones still alive at the deadline."""
+    deadline = time.monotonic() + timeout
+    alive = [pid for pid in pids if _pid_alive(pid)]
+    while alive and time.monotonic() < deadline:
+        time.sleep(0.05)
+        alive = [pid for pid in alive if _pid_alive(pid)]
+    return alive
+
+
+def _wait_group_gone(pgid: int, timeout: float = PATIENCE_SECONDS) -> list[int]:
+    deadline = time.monotonic() + timeout
+    members = _group_members(pgid)
+    while members and time.monotonic() < deadline:
+        time.sleep(0.05)
+        members = _group_members(pgid)
+    return members
+
+
+def _force_kill(pids: list[int]) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+class _WorkRoot:
+    """Where a test's work directories go, and whether one may be left behind."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.expect_leak = False
+
+
+@pytest.fixture
+def work_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_WorkRoot]:
+    """Put every work directory under the test's directory and demand none is left.
+
+    Not autouse: a module whose every test starts children applies it with a
+    module-level usefixtures mark, and a test that must leave one behind sets
+    expect_leak.
+    """
+    root = _WorkRoot(tmp_path / "work")
+    root.path.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root.path))
+    yield root
+    left = sorted(item.name for item in root.path.iterdir())
+    if root.expect_leak:
+        for item in root.path.iterdir():
+            os.chmod(item, 0o700)
+            shutil.rmtree(item, ignore_errors=True)
+    else:
+        assert left == []
+
+
+@pytest.fixture
+def spawned(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[subprocess.Popen]]:
+    """Record every process started during the test; force-kill each group at the end."""
+    started: list[subprocess.Popen] = []
+    real = subprocess.Popen
+
+    def recording(*args: Any, **kwargs: Any) -> subprocess.Popen:
+        process = real(*args, **kwargs)
+        started.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", recording)
+    try:
+        yield started
+    finally:
+        for process in started:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
+@pytest.fixture
+def compute(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Set fields of limits.compute for one test."""
+
+    def configure(**fields: Any) -> None:
+        for name, value in fields.items():
+            monkeypatch.setattr(config_mod.settings.limits.compute, name, value)
+
+    return configure
+
+
+@pytest.fixture
+def bounded_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[int], None]]:
+    """Give one test a fresh process-wide pool of a chosen size; end its threads after.
+
+    The pool is created lazily on the first async call after this fixture
+    sets its size. Afterwards it is shut down without waiting, its queued
+    work cancelled, and every pool thread that appeared during the test is
+    joined under a deadline: a thread still busy then fails the test with
+    its name rather than hanging the session or leaking into later tests.
+    Threads of a pool an earlier test created carry the same names, so the
+    threads of this test's pool are told apart by identity.
+    """
+    before = {thread.ident for thread in threading.enumerate()}
+
+    def configure(threads: int) -> None:
+        monkeypatch.setattr(manager_mod, "_POOL_THREADS", threads)
+        monkeypatch.setattr(manager_mod, "_POOL", None)
+
+    configure(4)
+    yield configure
+    pool = manager_mod._POOL
+    if pool is None:
+        return
+    pool.shutdown(wait=False, cancel_futures=True)
+    deadline = time.monotonic() + PATIENCE_SECONDS
+    for thread in threading.enumerate():
+        if thread.ident in before:
+            continue
+        if not thread.name.startswith(manager_mod._POOL_THREAD_PREFIX):
+            continue
+        thread.join(max(0.0, deadline - time.monotonic()))
+        if thread.is_alive():
+            pytest.fail(
+                f"bounded pool thread {thread.name} was still running "
+                f"{PATIENCE_SECONDS} seconds after the test ended"
+            )

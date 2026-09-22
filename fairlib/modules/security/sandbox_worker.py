@@ -618,10 +618,33 @@ def resolve_entry_point(
     runs after the import, so it does not cover what the module does while
     it is imported. A MemoryError under a memory bound is the memory status,
     whichever import it came from.
+
+    The registry is imported first and on its own: a fairlib that does not
+    import in the child is a failure of the install, reported as the
+    internal status, and never as a failure of the entry point's module.
     """
     try:
-        loaded = importlib.import_module(module)
         from fairlib.core.sandbox import is_bounded_entry_point
+    except MemoryError:
+        if memory_bound:
+            return Reply(STATUS_MEMORY, _MEMORY_TEXT)
+        return Reply(
+            STATUS_INTERNAL,
+            "fairlib itself did not import in the isolated child: it ran out of "
+            "memory.",
+        )
+    except BaseException as exc:  # a broken install still owes the parent a status
+        name, text = describe_exception(exc, text_chars)
+        return Reply(
+            STATUS_INTERNAL,
+            bounded_text(
+                "fairlib itself did not import in the isolated child, so no "
+                f"entry point could be checked against its registry: {name}: {text}",
+                text_chars,
+            ),
+        )
+    try:
+        loaded = importlib.import_module(module)
     except MemoryError:
         if memory_bound:
             return Reply(STATUS_MEMORY, _MEMORY_TEXT)

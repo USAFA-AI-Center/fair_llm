@@ -15,6 +15,7 @@ import pytest
 
 from fairlib.core.sandbox import ComputeBounds, IsolationLevel
 from fairlib.modules.security import sandbox_worker as protocol
+from fairlib.modules.security.bounded_io import is_json_value
 from fairlib.modules.security.sandbox_worker import (
     FrameDecoder,
     WorkerRequest,
@@ -446,6 +447,92 @@ class TestText:
 
         _, text = protocol.describe_exception(Carrier(), 0)
         assert type(text) is str and text == "the truth"
+
+
+class TestIsJsonValue:
+    """The parent's guard on a value the child returned: exact JSON types, any depth."""
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            None,
+            True,
+            False,
+            0,
+            -7,
+            10**40,
+            2.5,
+            "",
+            "text \u2603",
+            [],
+            {},
+            [1, "two", None, [3.0, [True]]],
+            {"a": {"b": [{"c": None}]}, "": 0},
+        ],
+    )
+    def test_plain_json_data_of_every_type_and_shape(self, value):
+        assert is_json_value(value) is True
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            b"bytes",
+            {1, 2},
+            frozenset(),
+            (1, 2),
+            object(),
+            1j,
+            bytearray(b"x"),
+            {"k": b"bytes"},
+            [1, [2, [object()]]],
+            {"k": {"deep": (1,)}},
+        ],
+    )
+    def test_anything_that_is_not_plain_json_anywhere_inside(self, value):
+        assert is_json_value(value) is False
+
+    @pytest.mark.parametrize("key", [1, None, True, 2.5, b"k", ("k",)])
+    def test_a_dict_key_that_is_not_text(self, key):
+        assert is_json_value({key: 1}) is False
+        assert is_json_value({"outer": [{key: 1}]}) is False
+
+    def test_a_subclass_of_a_json_type_is_not_plain(self):
+        class Text(str):
+            pass
+
+        class Number(int):
+            pass
+
+        class Items(list):
+            pass
+
+        class Mapping(dict):
+            pass
+
+        for value in (Text("x"), Number(1), Items([1]), Mapping({"a": 1})):
+            assert is_json_value(value) is False
+
+    @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+    def test_a_non_finite_float_is_a_float_here_and_refused_by_the_frame(self, value):
+        # The guard checks types; the frame layer refuses NaN and the
+        # infinities in both directions, so neither ever reaches it.
+        assert is_json_value(value) is True
+        assert encode_frame({"value": value}) is None
+
+    def test_nesting_deeper_than_the_stack_is_walked_without_recursion(self):
+        deep: Any = []
+        for _ in range(200_000):
+            deep = [deep]
+        assert is_json_value(deep) is True
+        deep_dict: Any = {}
+        for _ in range(200_000):
+            deep_dict = {"k": deep_dict}
+        assert is_json_value(deep_dict) is True
+        tail = deep
+        for _ in range(200_000 - 1):
+            tail = tail[0]
+        tail.append(object())
+        assert is_json_value(deep) is False
 
 
 class TestCpuLimit:

@@ -2,6 +2,7 @@
 
 import asyncio
 
+import pytest
 from pydantic import BaseModel, ValidationError
 
 from fairlib.core.errors import (
@@ -310,6 +311,62 @@ def test_sandbox_worker_error_takes_the_default_classify_path() -> None:
     assert type(err) is ToolInvocationError
     assert err.kind is ToolInvocationError.Kind.UNKNOWN
     assert err.retryable is False
+
+
+@pytest.mark.parametrize("bound", ["wall", None, 1, ("wall",)])
+def test_a_bound_that_is_no_bound_member_is_refused_at_construction(bound) -> None:
+    from fairlib.core.errors import (
+        ConfigurationError,
+        ResourceBoundExceededError,
+        ResourceExhaustedError,
+    )
+
+    with pytest.raises(ConfigurationError, match="Bound member"):
+        ResourceBoundExceededError("stopped", bound=bound, limit=1.0)
+    with pytest.raises(ConfigurationError, match="Bound member"):
+        ResourceExhaustedError("stopped", bound=bound)
+
+
+def test_resource_exhausted_limit_defaults_to_zero() -> None:
+    from fairlib.core.errors import ResourceExhaustedError
+    from fairlib.core.sandbox import Bound
+
+    err = ResourceExhaustedError("stopped", bound=Bound.WALL)
+    assert err.limit == 0.0
+    assert ResourceExhaustedError("stopped", bound=Bound.WALL, limit=2.5).limit == 2.5
+
+
+def test_classify_forwards_the_limit_from_the_manager_side_error() -> None:
+    from fairlib.core.errors import ResourceBoundExceededError, ResourceExhaustedError
+    from fairlib.core.sandbox import Bound
+
+    err = ToolInvocationError.classify(
+        ResourceBoundExceededError("memory", bound=Bound.MEMORY, limit=1 << 28),
+        tool_name="probe",
+    )
+    assert type(err) is ResourceExhaustedError
+    assert err.bound is Bound.MEMORY
+    assert err.limit == 1 << 28
+    wrapped = ToolInvocationError.wrap(
+        "probe", ResourceBoundExceededError("wall", bound=Bound.WALL, limit=3.0)
+    )
+    assert type(wrapped) is ResourceExhaustedError
+    assert wrapped.limit == 3.0
+
+
+def test_with_tool_name_keeps_the_limit() -> None:
+    from fairlib.core.errors import ResourceExhaustedError
+    from fairlib.core.sandbox import Bound
+
+    inner = ResourceExhaustedError(
+        "stopped", bound=Bound.CPU, limit=8.0, tool_name="inner_tool"
+    )
+    relabeled = inner.with_tool_name("outer_tool")
+    assert relabeled is not inner
+    assert relabeled.tool_name == "outer_tool"
+    assert relabeled.bound is Bound.CPU
+    assert relabeled.limit == 8.0
+    assert ToolInvocationError.wrap("outer_tool", inner).limit == 8.0
 
 
 def test_sandbox_errors_are_exported_from_the_package() -> None:

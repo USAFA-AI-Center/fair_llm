@@ -13,7 +13,7 @@ import it.
 from dataclasses import dataclass
 from enum import Enum
 from types import FunctionType
-from typing import Callable, Optional, TypeAlias, TypeVar, Union
+from typing import Callable, Optional, TypeAlias, TypeVar, Union, cast
 from weakref import WeakSet
 
 from fairlib.core.errors import ConfigurationError
@@ -192,7 +192,9 @@ class ComputeBounds:
         A memory bound needs a wall clock behind it: a child below its
         address-space floor often spins instead of failing, and only the
         wall clock ends that. A CPU bound alone is legal, because the
-        kernel enforces it on its own.
+        kernel enforces it on its own, but it bounds CPU time only: a child
+        blocked on a read, a connection or a lock uses none, so a guarantee
+        against a hang needs wall_seconds as well.
         """
         if self.memory_bytes != 0 and self.wall_seconds == 0:
             raise ConfigurationError(
@@ -247,6 +249,14 @@ class RaisedInChild:
 
     type_name: str
     text: str
+
+    def __post_init__(self) -> None:
+        for name in ("type_name", "text"):
+            if type(getattr(self, name)) is not str:
+                raise ConfigurationError(
+                    f"RaisedInChild.{name} must be a str, not a "
+                    f"{type_name(getattr(self, name))}."
+                )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -323,7 +333,7 @@ def bounded_entry_point(func: _EntryPoint) -> _EntryPoint:
         raise ConfigurationError(
             f"A bounded entry point must be a plain function, not a {type_name(func)}."
         )
-    _ENTRY_POINTS.add(func)
+    _ENTRY_POINTS.add(cast(FunctionType, func))
     return func
 
 

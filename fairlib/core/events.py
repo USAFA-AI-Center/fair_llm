@@ -575,21 +575,27 @@ class BudgetExceededEvent(FairlibEvent):
 class BoundedRunEvent(FairlibEvent):
     """One bounded run ended: it completed, raised, tripped a bound, was refused, or failed.
 
-    A security manager emits exactly one of these per bounded run, on the
-    caller's side of the process boundary, whatever asked for the run. The
-    event names the entry point and never carries its arguments or its
-    result.
+    A security manager emits exactly one of these per bounded run it
+    accepted, on the caller's side of the process boundary, whatever asked
+    for the run. A request the manager refuses to accept at all, because
+    its bounds cannot be computed or an argument has the wrong type, raises
+    ConfigurationError before a run exists and emits nothing. The event
+    names the entry point and never carries its arguments or its result.
 
     Attributes:
         entry_point: The package.module:function string the run named.
-        isolation: The level the child ran under; for a REFUSED run, the
-            level the caller required.
+        isolation: The level the child ran under; for a run that produced
+            no result (refused, a tripped bound, or a failed child), the
+            level the caller required, which every level the child could
+            have run at satisfies.
         bounds: The effective bounds the run was held to, after the
             per-call value was clamped to the settings ceiling.
         outcome: How the run ended.
         duration_seconds: Wall-clock seconds from spawn to the end of the
             run; 0.0 for a run refused before any child was spawned.
         bound: The bound that stopped a BOUND_TRIPPED run; None otherwise.
+            An event whose bound disagrees with its outcome is refused with
+            ConfigurationError.
     """
 
     class Outcome(Enum):
@@ -615,6 +621,20 @@ class BoundedRunEvent(FairlibEvent):
     outcome: Outcome
     duration_seconds: float
     bound: Optional[Bound] = None
+
+    def __post_init__(self) -> None:
+        from fairlib.core.errors import ConfigurationError
+
+        tripped = self.outcome is BoundedRunEvent.Outcome.BOUND_TRIPPED
+        if tripped and self.bound is None:
+            raise ConfigurationError(
+                "A BOUND_TRIPPED BoundedRunEvent must name the bound that tripped."
+            )
+        if not tripped and self.bound is not None:
+            raise ConfigurationError(
+                f"A {self.outcome.value} BoundedRunEvent carries no bound; "
+                "only BOUND_TRIPPED does."
+            )
 
 
 @dataclass(frozen=True)

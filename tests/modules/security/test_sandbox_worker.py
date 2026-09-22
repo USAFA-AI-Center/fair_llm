@@ -7,6 +7,8 @@ test ends; nothing here limits or signals the pytest process.
 
 from __future__ import annotations
 
+import builtins
+import errno
 import importlib
 import json
 import math
@@ -28,19 +30,10 @@ from fairlib.modules.security.sandbox_worker import (
     build_request,
     encode_frame,
 )
+from tests.modules.conftest import PATIENCE_SECONDS, _pid_alive, linux_only
 
 WORKER_PATH = Path(protocol.__file__).resolve()
 SELFTEST = "fairlib.modules.security.sandbox_selftest"
-
-# Generous on purpose: a loaded machine must not fail a test that is about
-# what happened, not how fast.
-PATIENCE_SECONDS = 60.0
-
-linux_only = pytest.mark.skipif(
-    not sys.platform.startswith("linux"),
-    reason="the bounded child is verified on Linux only: it needs POSIX "
-    "rlimits, process groups and /proc",
-)
 
 
 def _request(function: str, arguments: Optional[dict[str, Any]] = None, **fields: Any):
@@ -201,20 +194,6 @@ def _run(spawn: Any, payload: "bytes | dict[str, Any]") -> tuple[_Child, int]:
     child = spawn()
     child.send(payload)
     return child, child.finish()
-
-
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    try:
-        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-    except OSError:
-        return False
-    return state != "Z"
 
 
 def _snapshot() -> dict[str, Any]:
@@ -568,6 +547,30 @@ class TestTargetOutcomes:
         assert isinstance(unbounded, protocol.Reply)
         assert unbounded.status == protocol.STATUS_NOT_IMPORTABLE
 
+    def test_a_target_that_does_not_import_is_still_the_not_importable_status(self):
+        reply = protocol.resolve_entry_point(
+            "no_such_module_anywhere_here",
+            "f",
+            "no_such_module_anywhere_here:f",
+            False,
+            0,
+        )
+        assert isinstance(reply, protocol.Reply)
+        assert reply.status == protocol.STATUS_NOT_IMPORTABLE
+        assert "no_such_module_anywhere_here:f" in reply.text
+        assert "ModuleNotFoundError" in reply.text
+
+    def test_a_registered_function_resolves_and_an_unregistered_one_does_not(self):
+        from fairlib.modules.security import sandbox_selftest
+
+        found = protocol.resolve_entry_point(
+            SELFTEST, "echo", f"{SELFTEST}:echo", False, 0
+        )
+        assert found is sandbox_selftest.echo
+        refused = protocol.resolve_entry_point("os", "getcwd", "os:getcwd", False, 0)
+        assert isinstance(refused, protocol.Reply)
+        assert refused.status == protocol.STATUS_NOT_REGISTERED
+
     def test_a_flood_of_output_does_not_reach_the_result_pipe(self, spawn):
         child, code = _run(
             spawn, _request("flood", {"megabytes": 2, "stream": "stdout"})
@@ -576,6 +579,235 @@ class TestTargetOutcomes:
         assert child.frames[1]["value"] == 2 * 1024 * 1024
         assert len(child.stdout) == 2 * 1024 * 1024
         assert child.stderr == ""
+
+
+class TestAFairlibThatDoesNotImportInTheChild:
+    """The registry import fails on its own, before the target is tried.
+
+    The importer is replaced in the pytest process for one call, so the
+    pure helper reports the failure the way the child would.
+    """
+
+    def _break_fairlib(self, monkeypatch: pytest.MonkeyPatch, error: BaseException):
+        real = builtins.__import__
+
+        def broken(name: str, *args: Any, **kwargs: Any) -> Any:
+            if name == "fairlib.core.sandbox":
+                raise error
+            return real(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", broken)
+
+    def test_the_status_is_internal_and_names_fairlib_not_the_target(self, monkeypatch):
+        self._break_fairlib(monkeypatch, ImportError("a broken install"))
+        reply = protocol.resolve_entry_point("os", "getcwd", "os:getcwd", False, 0)
+        assert isinstance(reply, protocol.Reply)
+        assert reply.status == protocol.STATUS_INTERNAL
+        assert "fairlib" in reply.text
+        assert "ImportError" in reply.text and "a broken install" in reply.text
+        assert "os:getcwd" not in reply.text and "os" not in reply.text.split()
+        assert not reply.text.startswith("The module of")
+
+    def test_the_status_text_is_cut_at_the_cap(self, monkeypatch):
+        self._break_fairlib(monkeypatch, ImportError("x" * 5000))
+        reply = protocol.resolve_entry_point("os", "getcwd", "os:getcwd", False, 60)
+        assert isinstance(reply, protocol.Reply)
+        assert reply.status == protocol.STATUS_INTERNAL
+        assert len(reply.text) == 60 and reply.text.endswith("...")
+
+    def test_running_out_of_memory_on_it_is_the_memory_status_under_a_bound(
+        self, monkeypatch
+    ):
+        self._break_fairlib(monkeypatch, MemoryError())
+        bounded = protocol.resolve_entry_point("os", "getcwd", "os:getcwd", True, 0)
+        assert isinstance(bounded, protocol.Reply)
+        assert bounded.status == protocol.STATUS_MEMORY
+        unbounded = protocol.resolve_entry_point("os", "getcwd", "os:getcwd", False, 0)
+        assert isinstance(unbounded, protocol.Reply)
+        assert unbounded.status == protocol.STATUS_INTERNAL
+        assert "memory" in unbounded.text and "os:getcwd" not in unbounded.text
+
+
+class _ResultChannel:
+    """A pipe standing in for the result pipe of a worker driven in-process."""
+
+    def __init__(self) -> None:
+        self.read_fd, self.write_fd = os.pipe()
+        self._open = {self.read_fd, self.write_fd}
+
+    def close(self, fd: int) -> None:
+        if fd in self._open:
+            self._open.discard(fd)
+            os.close(fd)
+
+    def frames(self) -> list[dict[str, Any]]:
+        """Close the write end and decode everything that was written."""
+        self.close(self.write_fd)
+        decoder = FrameDecoder()
+        frames: list[dict[str, Any]] = []
+        while True:
+            chunk = os.read(self.read_fd, 65536)
+            if not chunk:
+                break
+            frames.extend(decoder.feed(chunk))
+        assert decoder.finish() is None
+        return frames
+
+    def destroy(self) -> None:
+        for fd in list(self._open):
+            self.close(fd)
+
+
+@pytest.fixture
+def channel() -> Iterator[_ResultChannel]:
+    pipe = _ResultChannel()
+    try:
+        yield pipe
+    finally:
+        pipe.destroy()
+
+
+def _memory_frame() -> bytes:
+    frame = encode_frame(
+        protocol.Reply(protocol.STATUS_MEMORY, protocol._MEMORY_TEXT).message()
+    )
+    assert frame is not None
+    return frame
+
+
+@linux_only
+class TestTheWorkerObjectInProcess:
+    """The worker's own failure replies, driven on a pipe with no child.
+
+    Nothing here reads the pytest process's standard input or confines it:
+    the one method that would set a limit is driven with the call that
+    sets it refusing, before anything is applied.
+    """
+
+    def test_out_of_memory_sends_the_frame_encoded_while_memory_was_free(self, channel):
+        worker = protocol._Worker()
+        worker._result_fd = channel.write_fd
+        worker._memory_frame = _memory_frame()
+        code = worker._send_out_of_memory()
+        assert code == protocol.EXIT_CODES[protocol.STATUS_MEMORY]
+        assert channel.frames() == [
+            {
+                "frame": protocol.FRAME_RESULT,
+                "status": protocol.STATUS_MEMORY,
+                "text": protocol._MEMORY_TEXT,
+            }
+        ]
+
+    def test_out_of_memory_before_the_frame_exists_is_the_internal_status(
+        self, channel
+    ):
+        worker = protocol._Worker()
+        worker._result_fd = channel.write_fd
+        code = worker._send_out_of_memory()
+        assert code == protocol.EXIT_CODES[protocol.STATUS_INTERNAL]
+        (frame,) = channel.frames()
+        assert frame["status"] == protocol.STATUS_INTERNAL
+        assert "out of memory" in frame["text"]
+
+    def test_out_of_memory_on_a_pipe_nobody_reads_is_the_internal_exit_code(
+        self, channel
+    ):
+        channel.close(channel.read_fd)
+        worker = protocol._Worker()
+        worker._result_fd = channel.write_fd
+        worker._memory_frame = _memory_frame()
+        assert (
+            worker._send_out_of_memory()
+            == protocol.EXIT_CODES[protocol.STATUS_INTERNAL]
+        )
+
+    def test_a_defect_of_the_worker_itself_is_the_internal_status(self, channel):
+        worker = protocol._Worker()
+        worker._result_fd = channel.write_fd
+
+        def defect() -> Any:
+            raise RuntimeError("a defect of this file")
+
+        worker._read_request = defect  # type: ignore[method-assign]
+        code = worker.run()
+        assert code == protocol.EXIT_CODES[protocol.STATUS_INTERNAL]
+        (frame,) = channel.frames()
+        assert frame == {
+            "frame": protocol.FRAME_RESULT,
+            "status": protocol.STATUS_INTERNAL,
+            "text": "The child failed: RuntimeError.",
+        }
+
+    @pytest.mark.parametrize("armed", [False, True])
+    def test_running_out_of_memory_anywhere_in_the_run_is_reported(
+        self, channel, armed
+    ):
+        worker = protocol._Worker()
+        worker._result_fd = channel.write_fd
+        if armed:
+            worker._memory_frame = _memory_frame()
+
+        def exhausted() -> Any:
+            raise MemoryError
+
+        worker._read_request = exhausted  # type: ignore[method-assign]
+        code = worker.run()
+        (frame,) = channel.frames()
+        if armed:
+            assert code == protocol.EXIT_CODES[protocol.STATUS_MEMORY]
+            assert frame["status"] == protocol.STATUS_MEMORY
+        else:
+            assert code == protocol.EXIT_CODES[protocol.STATUS_INTERNAL]
+            assert frame["status"] == protocol.STATUS_INTERNAL
+
+    def test_a_reply_that_does_not_encode_is_the_not_serializable_status(self, channel):
+        worker = protocol._Worker()
+        worker._result_fd = channel.write_fd
+        code = worker._send(protocol.Reply(protocol.STATUS_OK, value=object()))
+        assert code == protocol.EXIT_CODES[protocol.STATUS_NOT_SERIALIZABLE]
+        (frame,) = channel.frames()
+        assert frame["status"] == protocol.STATUS_NOT_SERIALIZABLE
+        assert "value" not in frame
+
+    def test_a_resource_limit_the_kernel_refuses_is_the_confinement_status(
+        self, monkeypatch
+    ):
+        import resource
+
+        before = resource.getrlimit(resource.RLIMIT_CORE)
+
+        def refuse(which: int, limits: tuple[int, int]) -> None:
+            raise ValueError("not permitted here")
+
+        monkeypatch.setattr(resource, "setrlimit", refuse)
+        reply = protocol._Worker()._apply_limits(1 << 30)
+        assert isinstance(reply, protocol.Reply)
+        assert reply.status == protocol.STATUS_CONFINEMENT_FAILED
+        assert "A resource limit could not be set" in reply.text
+        assert "ValueError" in reply.text and "not permitted here" in reply.text
+        assert resource.getrlimit(resource.RLIMIT_CORE) == before
+
+    def test_a_cpu_bound_the_kernel_refuses_is_the_confinement_status(
+        self, monkeypatch
+    ):
+        import resource
+
+        handler = signal.getsignal(signal.SIGXCPU)
+        monkeypatch.setattr(signal, "signal", lambda number, action: None)
+        monkeypatch.setattr(signal, "pthread_sigmask", lambda how, mask: set())
+
+        def refuse(which: int, limits: tuple[int, int]) -> None:
+            raise OSError(errno.EPERM, "not permitted here")
+
+        monkeypatch.setattr(resource, "setrlimit", refuse)
+        worker = protocol._Worker()
+        assert worker._limit_cpu(0.0) is None
+        reply = worker._limit_cpu(2.0)
+        assert isinstance(reply, protocol.Reply)
+        assert reply.status == protocol.STATUS_CONFINEMENT_FAILED
+        assert "The CPU bound could not be applied" in reply.text
+        assert "PermissionError" in reply.text and "not permitted here" in reply.text
+        assert signal.getsignal(signal.SIGXCPU) is handler
 
 
 @linux_only

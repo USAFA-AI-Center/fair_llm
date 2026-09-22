@@ -130,17 +130,13 @@ def test_sandbox_code_execution_renders_a_hostile_exception():
 # ends. Nothing here limits, signals or confines the pytest process.
 
 import asyncio
-import os
-import signal
+import logging
 import subprocess
-import sys
-import tempfile
 import threading
 import time
-from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from concurrent.futures import Future
+from typing import Any, Optional
 
-import fairlib.core.config as config_mod
 import fairlib.modules.security.basic_security_manager as manager_mod
 from fairlib.core.errors import (
     ConfigurationError,
@@ -157,126 +153,24 @@ from fairlib.core.sandbox import (
     ComputeBounds,
     IsolationLevel,
 )
+from tests.modules.conftest import (
+    OUTLIVES_THE_TEST,
+    PATIENCE_SECONDS,
+    _wait_group_gone,
+    linux_only,
+)
+
+# Every test here may start a child, so every work directory goes under the
+# test's own directory and one left behind fails the test that left it.
+pytestmark = pytest.mark.usefixtures("work_root")
 
 SELFTEST = "fairlib.modules.security.sandbox_selftest"
 
-# Generous on purpose: a loaded machine must not fail a test that is about
-# what happened, not how fast.
-PATIENCE_SECONDS = 60.0
-
-# Longer than any test waits, so a process that is still there was not ended
-# by its own timer.
-OUTLIVES_THE_TEST = PATIENCE_SECONDS * 4
-
 Outcome = BoundedRunEvent.Outcome
-
-linux_only = pytest.mark.skipif(
-    not sys.platform.startswith("linux"),
-    reason="bounded runs are verified on Linux only: they need POSIX rlimits, "
-    "process groups and /proc",
-)
 
 
 def _entry(name: str) -> str:
     return f"{SELFTEST}:{name}"
-
-
-def _stat_fields(pid: int) -> Optional[list[str]]:
-    """The fields of /proc/pid/stat after the command name: state, ppid, pgrp, ..."""
-    try:
-        text = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return None
-    return text.rsplit(")", 1)[1].split()
-
-
-def _pid_alive(pid: int) -> bool:
-    fields = _stat_fields(pid)
-    return fields is not None and fields[0] != "Z"
-
-
-def _group_members(pgid: int) -> list[int]:
-    """Every live process whose process group is pgid."""
-    members = []
-    for name in os.listdir("/proc"):
-        if not name.isdigit():
-            continue
-        fields = _stat_fields(int(name))
-        if fields is not None and fields[0] != "Z" and int(fields[2]) == pgid:
-            members.append(int(name))
-    return members
-
-
-def _wait_group_gone(pgid: int, timeout: float = PATIENCE_SECONDS) -> list[int]:
-    deadline = time.monotonic() + timeout
-    members = _group_members(pgid)
-    while members and time.monotonic() < deadline:
-        time.sleep(0.05)
-        members = _group_members(pgid)
-    return members
-
-
-@pytest.fixture(autouse=True)
-def work_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """Put every work directory under the test's directory and demand none is left."""
-    root = tmp_path / "work"
-    root.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(root))
-    yield root
-    assert sorted(item.name for item in root.iterdir()) == []
-
-
-@pytest.fixture
-def spawned(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[subprocess.Popen]]:
-    """Record every process started during the test; force-kill each group at the end."""
-    started: list[subprocess.Popen] = []
-    real = subprocess.Popen
-
-    def recording(*args: Any, **kwargs: Any) -> subprocess.Popen:
-        process = real(*args, **kwargs)
-        started.append(process)
-        return process
-
-    monkeypatch.setattr(subprocess, "Popen", recording)
-    try:
-        yield started
-    finally:
-        for process in started:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-
-
-@pytest.fixture
-def compute(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
-    """Set fields of limits.compute for one test."""
-
-    def configure(**fields: Any) -> None:
-        for name, value in fields.items():
-            monkeypatch.setattr(config_mod.settings.limits.compute, name, value)
-
-    return configure
-
-
-@pytest.fixture
-def bounded_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[int], None]]:
-    """Give one test a fresh process-wide pool of a chosen size; shut it down after.
-
-    The pool is created lazily on the first async call after this fixture
-    sets its size, and it is shut down waiting for its threads, so a test
-    that leaves a thread busy fails to finish rather than leaking it.
-    """
-
-    def configure(threads: int) -> None:
-        monkeypatch.setattr(manager_mod, "_POOL_THREADS", threads)
-        monkeypatch.setattr(manager_mod, "_POOL", None)
-
-    configure(4)
-    yield configure
-    pool = manager_mod._POOL
-    if pool is not None:
-        pool.shutdown(wait=True)
 
 
 def _bus() -> tuple[AgentEventBus, list[BoundedRunEvent]]:
@@ -404,6 +298,22 @@ class TestRunBounded:
         assert event.isolation is IsolationLevel.ISOLATED
         assert event.duration_seconds == 0.0
         assert event.bound is None
+
+
+class TestARequestTheManagerRefuses:
+    def test_a_required_level_that_is_text_is_refused_by_both_forms(self, spawned):
+        """The refusal comes before a run exists: nothing is spawned and no event fires."""
+        bus, events = _bus()
+        manager = BasicSecurityManager(events=bus)
+        not_a_level: Any = "bounded"
+        with pytest.raises(ConfigurationError, match="IsolationLevel"):
+            manager.run_bounded(_entry("echo"), {"value": 1}, required=not_a_level)
+        with pytest.raises(ConfigurationError, match="IsolationLevel"):
+            asyncio.run(
+                manager.arun_bounded(_entry("echo"), {"value": 1}, required=not_a_level)
+            )
+        assert spawned == []
+        assert events == []
 
 
 def _check_event(event: BoundedRunEvent, name: str, passed: Optional[ComputeBounds]):
@@ -671,6 +581,157 @@ class TestArunBounded:
         asyncio.run(scenario())
         assert len(spawned) == 1
         assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_a_cancelled_started_run_still_emits_its_one_event_on_the_loop_thread(
+        self, spawned, bounded_pool, compute
+    ):
+        compute(kill_grace_seconds=0)
+        seen: list[tuple[BoundedRunEvent, int]] = []
+        bus = AgentEventBus()
+        bus.subscribe(
+            BoundedRunEvent,
+            lambda event: seen.append((event, threading.get_ident())),
+        )
+        manager = BasicSecurityManager(events=bus)
+
+        async def scenario() -> int:
+            task = asyncio.ensure_future(
+                manager.arun_bounded(_entry("sleep"), {"seconds": OUTLIVES_THE_TEST})
+            )
+            await _wait_for_spawn(spawned, 1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            # The caller is gone; the run's thread is still killing the
+            # group and building the report, whose event reaches this loop.
+            deadline = time.monotonic() + PATIENCE_SECONDS
+            while not seen and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+            return threading.get_ident()
+
+        loop_ident = asyncio.run(scenario())
+        assert len(spawned) == 1
+        assert _wait_group_gone(spawned[0].pid) == []
+        assert len(seen) == 1
+        event, emitted_on = seen[0]
+        assert emitted_on == loop_ident
+        assert event.outcome is Outcome.FAILED
+        assert event.entry_point == _entry("sleep")
+        assert event.isolation is IsolationLevel.BOUNDED
+        assert event.bound is None
+        assert event.duration_seconds > 0.0
+
+    def test_a_run_cancelled_while_queued_emits_no_event(self, spawned, bounded_pool):
+        bounded_pool(1)
+        bus, events = _bus()
+        manager = BasicSecurityManager(events=bus)
+
+        async def scenario() -> BoundedResult:
+            first = asyncio.ensure_future(
+                manager.arun_bounded(_entry("sleep"), {"seconds": 2.0})
+            )
+            await _wait_for_spawn(spawned, 1)
+            second = asyncio.ensure_future(
+                manager.arun_bounded(_entry("sleep"), {"seconds": 2.0})
+            )
+            await asyncio.sleep(0.1)
+            second.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await second
+            result = await first
+            # A late emission for the cancelled call would land here.
+            await asyncio.sleep(0.2)
+            return result
+
+        result = asyncio.run(scenario())
+        assert result.completed
+        assert len(spawned) == 1
+        assert [event.outcome for event in events] == [Outcome.COMPLETED]
+
+
+def _completed(value: Any) -> BoundedResult:
+    return BoundedResult(
+        value=value,
+        raised=None,
+        stdout="",
+        stderr="",
+        truncated=frozenset(),
+        isolation=IsolationLevel.BOUNDED,
+        exit_status=0,
+        duration_seconds=0.1,
+    )
+
+
+def _report(name: str = "echo") -> Any:
+    return manager_mod._BoundedReport(
+        _completed(1),
+        BoundedRunEvent(
+            entry_point=_entry(name),
+            isolation=IsolationLevel.BOUNDED,
+            bounds=ComputeBounds(),
+            outcome=Outcome.COMPLETED,
+            duration_seconds=0.1,
+        ),
+    )
+
+
+class TestEmitLate:
+    """The hand-off of a cancelled run's event, driven without a child."""
+
+    def test_a_loop_closed_before_the_run_ended_is_logged_once(self, caplog):
+        bus, events = _bus()
+        manager = BasicSecurityManager(events=bus)
+        pending: Future = Future()
+        pending.set_result(_report())
+        loop = asyncio.new_event_loop()
+        loop.close()
+        caplog.set_level(logging.WARNING, logger=manager_mod.__name__)
+        manager._emit_late(loop, pending)
+        records = [r for r in caplog.records if r.name == manager_mod.__name__]
+        assert len(records) == 1
+        assert records[0].levelno == logging.WARNING
+        message = records[0].getMessage()
+        assert "closed" in message
+        assert _entry("echo") in message
+        assert "outcome=completed" in message
+        assert events == []
+
+    def test_a_live_loop_receives_the_event_on_its_own_thread(self):
+        seen: list[int] = []
+        bus = AgentEventBus()
+        bus.subscribe(BoundedRunEvent, lambda event: seen.append(threading.get_ident()))
+        manager = BasicSecurityManager(events=bus)
+        pending: Future = Future()
+        pending.set_result(_report())
+
+        async def scenario() -> int:
+            manager._emit_late(asyncio.get_running_loop(), pending)
+            await asyncio.sleep(0)
+            return threading.get_ident()
+
+        loop_ident = asyncio.run(scenario())
+        assert seen == [loop_ident]
+
+    def test_a_cancelled_or_failed_future_and_no_bus_emit_nothing(self, caplog):
+        caplog.set_level(logging.WARNING, logger=manager_mod.__name__)
+        bus, events = _bus()
+        manager = BasicSecurityManager(events=bus)
+        loop = asyncio.new_event_loop()
+        try:
+            cancelled: Future = Future()
+            cancelled.cancel()
+            manager._emit_late(loop, cancelled)
+            failed: Future = Future()
+            failed.set_exception(SandboxWorkerError("a defect on the pool thread"))
+            manager._emit_late(loop, failed)
+            done: Future = Future()
+            done.set_result(_report())
+            BasicSecurityManager()._emit_late(loop, done)
+            loop.run_until_complete(asyncio.sleep(0))
+        finally:
+            loop.close()
+        assert events == []
+        assert caplog.records == []
 
 
 @linux_only

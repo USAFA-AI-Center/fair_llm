@@ -413,6 +413,26 @@ class TestBoundedResult:
         with pytest.raises(dataclasses.FrozenInstanceError):
             raised.text = "other"
 
+    def test_raised_in_child_takes_a_str_pair(self) -> None:
+        raised = RaisedInChild(type_name="ZeroDivisionError", text="")
+        assert raised.type_name == "ZeroDivisionError"
+        assert raised.text == ""
+
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"type_name": "E", "text": b"t"},
+            {"type_name": 1, "text": "t"},
+            {"type_name": None, "text": "t"},
+            {"type_name": "E", "text": ["t"]},
+        ],
+    )
+    def test_raised_in_child_refuses_a_field_that_is_not_text(
+        self, fields: dict[str, Any]
+    ) -> None:
+        with pytest.raises(ConfigurationError, match="RaisedInChild"):
+            RaisedInChild(**fields)
+
 
 class _CallableObject:
     def __init__(self) -> None:

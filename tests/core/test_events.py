@@ -510,6 +510,35 @@ class TestBoundedRunEvent:
         assert tripped.bounds == ComputeBounds(wall_seconds=10)
         assert tripped.duration_seconds == 10.2
 
+    def test_a_tripped_outcome_without_its_bound_is_refused(self):
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.events import BoundedRunEvent
+
+        with pytest.raises(ConfigurationError, match="BOUND_TRIPPED"):
+            _bounded_run_event(outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED)
+
+    @pytest.mark.parametrize("outcome", ["COMPLETED", "RAISED", "REFUSED", "FAILED"])
+    def test_a_bound_on_any_other_outcome_is_refused(self, outcome):
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.events import BoundedRunEvent
+        from fairlib.core.sandbox import Bound
+
+        with pytest.raises(ConfigurationError, match="only BOUND_TRIPPED"):
+            _bounded_run_event(
+                outcome=BoundedRunEvent.Outcome[outcome], bound=Bound.MEMORY
+            )
+
+    def test_the_matching_pairs_construct(self):
+        from fairlib.core.events import BoundedRunEvent
+        from fairlib.core.sandbox import Bound
+
+        tripped = _bounded_run_event(
+            outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED, bound=Bound.CPU
+        )
+        assert tripped.bound is Bound.CPU
+        completed = _bounded_run_event(outcome=BoundedRunEvent.Outcome.COMPLETED)
+        assert completed.bound is None
+
     def test_exported_from_the_package(self):
         import fairlib
         import fairlib.core.events as events_mod

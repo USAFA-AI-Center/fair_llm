@@ -68,8 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   once, the strictest value. Errors: the manager-side
   `ResourceBoundExceededError` (carrying `bound` and `limit`) is reported at a
   tool boundary by `ToolInvocationError.classify` as the tool-side
-  `ResourceExhaustedError` with the kind `RESOURCE_EXHAUSTED`, which is not
-  retryable and whose observation names the bound; `SandboxWorkerError` covers
+  `ResourceExhaustedError` (the same `bound` and `limit`) with the kind
+  `RESOURCE_EXHAUSTED`, which is not retryable and whose observation names
+  the bound; `SandboxWorkerError` covers
   every other failure of a bounded child, and `SandboxUnavailableError` (a
   `ConfigurationError`) carries the `required` level and the `available` set.
   `BoundedRunEvent` (entry point, isolation level, effective bounds, outcome

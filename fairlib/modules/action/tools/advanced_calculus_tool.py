@@ -1,5 +1,3 @@
-# action/tools/builtin_tools/advanced_calculus_tool.py
-
 import ast
 import asyncio
 import math
@@ -236,10 +234,22 @@ class AdvancedCalculusTool(AbstractTool):
             )
         self._bounds = bounds
         self._security_manager = security_manager
-        # Set only by the bounded entry point, per tool instance: with it a
+        # Set only through _for_bounded_child, per tool instance: with it a
         # MemoryError leaves _compute and _parse_expression instead of being
         # rendered as error text, so the child reports the memory bound.
         self._memory_bounded = False
+
+    @classmethod
+    def _for_bounded_child(cls, memory_bounded: bool) -> "AdvancedCalculusTool":
+        """The tool one call of the bounded entry point evaluates with.
+
+        The flag lives on this instance alone, never on the module or the
+        class, so a tool built afterwards in the same process renders a
+        MemoryError as error text as it always has.
+        """
+        tool = cls()
+        tool._memory_bounded = memory_bounded
+        return tool
 
     async def acall(self, tool_input: CalculusInput) -> ToolOutput:
         """Run the calculus command and wrap its result in a TextResult.
@@ -621,6 +631,4 @@ def compute_expression(expression: str, memory_bounded: bool = False) -> str:
     instead of a completed error; with it False the text is the in-process
     text byte for byte.
     """
-    tool = AdvancedCalculusTool()
-    tool._memory_bounded = memory_bounded
-    return tool._compute(expression)
+    return AdvancedCalculusTool._for_bounded_child(memory_bounded)._compute(expression)

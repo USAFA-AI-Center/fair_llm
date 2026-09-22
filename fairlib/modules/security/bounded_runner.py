@@ -11,9 +11,10 @@ stays in the group.
 
 What this gives is a resource bound and nothing more. The child runs as the
 same user: it can read that user's files, open sockets and signal other
-processes, and a process that moves itself to a new session leaves the group
-and survives the kill. It is for fairlib's own compute, never for code a
-model wrote.
+processes, and a process that leaves the process group, with setpgid or
+setsid, survives the kill. Disk is not bounded, so the removal of the work
+directory after the kill takes as long as the tree the child left takes to
+remove. It is for fairlib's own compute, never for code a model wrote.
 
 Trust. The handshake frame is written by the child's own code before any
 code of the entry point's module runs, so the isolation level a result
@@ -51,7 +52,6 @@ from fairlib.core.errors import (
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
-    exact_str,
     exception_text,
     exception_type_name,
     limit,
@@ -463,7 +463,7 @@ class _Run:
     # Serving the pipes
 
     def _serve(self, until: Optional[float], watching: bool) -> None:
-        """Pump the pipes until the leader exits or until arrives.
+        """Pump the pipes until the leader exits or the until deadline arrives.
 
         While watching, a tripped budget, a refused reply, a cancel and the
         deadline itself each stop the run and are recorded as the reason.
@@ -778,7 +778,7 @@ class _Run:
         excerpt = ""
         for pump in self._outputs.values():
             if pump.name == _STDERR and pump.kept_bytes > 0:
-                tail = exact_str(pump.text())[-_STDERR_EXCERPT_CHARS:]
+                tail = pump.text()[-_STDERR_EXCERPT_CHARS:]
                 excerpt = f" Its standard error ends: {tail!r}"
         return SandboxWorkerError(
             f"The bounded child running {self._entry_point} failed: {how}.{excerpt}"

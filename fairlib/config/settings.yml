@@ -233,7 +233,7 @@ limits:
     # BLAS threads pinned to 1. Below its floor a child often spins instead
     # of failing, so a memory bound requires wall_seconds: setting
     # memory_bytes with wall_seconds at 0 is a ConfigurationError.
-    cpu_seconds: 0               # CPU seconds for the child's leader process; whole seconds, per process
+    cpu_seconds: 0               # CPU seconds for the child's leader process; whole seconds, per process; a child blocked on I/O uses none, so a hang guarantee needs wall_seconds
     memory_bytes: 0              # address space the child may map; requires wall_seconds
     wall_seconds: 0              # spawn to the kill of the whole process group
     output_bytes: 0              # kept from each of the child's output streams

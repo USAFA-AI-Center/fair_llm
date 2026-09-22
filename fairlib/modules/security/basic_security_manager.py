@@ -9,7 +9,7 @@ import os
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, List, Mapping, Optional, Pattern, Sequence, Tuple, Union
@@ -29,7 +29,7 @@ from fairlib.core.errors import (
 from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.limits import exception_text
+from fairlib.core.limits import bounded, exception_text, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.sandbox import BoundedResult, ComputeBounds, IsolationLevel, JsonValue
 from fairlib.modules.security.bounded_runner import BoundedRunner
@@ -44,6 +44,9 @@ _POOL: Optional[ThreadPoolExecutor] = None
 _POOL_THREADS: Optional[int] = None
 _POOL_LOCK = threading.Lock()
 _POOL_THREAD_PREFIX = "fairlib-bounded"
+
+# Characters of an entry-point name kept in a log line.
+_LOG_ENTRY_POINT_CHARS = 200
 
 
 def _bounded_pool() -> ThreadPoolExecutor:
@@ -439,16 +442,32 @@ class BasicSecurityManager(AbstractSecurityManager):
         """Run a registered entry point in a bounded child and wait for it.
 
         The effective bounds are the per-call value clamped to limits.compute
-        at call time. One BoundedRunEvent is emitted on this thread for
-        every run whose effective bounds could be computed, whatever its
-        outcome. The error texts are the runner's; the manager adds none.
+        at call time. A request the manager cannot accept, because required
+        is not an IsolationLevel or the bounds cannot be computed, raises
+        ConfigurationError before a run exists and emits nothing. One
+        BoundedRunEvent is emitted on this thread for every accepted run,
+        whatever its outcome. The error texts are the runner's; the manager
+        adds none.
         """
-        # The effective bounds come first, and a ConfigurationError from
-        # them propagates with no event: the event carries the effective
-        # bounds, so a run whose bounds cannot be computed never exists.
-        effective = ComputeBounds.effective(bounds)
+        effective = self._accept_bounded_request(bounds, required)
         report = self._bounded_report(entry_point, arguments, effective, required, None)
         return self._deliver_bounded(report)
+
+    @staticmethod
+    def _accept_bounded_request(
+        bounds: Optional[ComputeBounds], required: object
+    ) -> ComputeBounds:
+        """Validate a bounded request and return its effective bounds.
+
+        This runs before anything else, and its ConfigurationError carries
+        no event: the event describes an accepted run and carries the
+        effective bounds, so a request that fails here never became a run.
+        """
+        if type(required) is not IsolationLevel:
+            raise ConfigurationError(
+                f"required must be an IsolationLevel, not a {type_name(required)}."
+            )
+        return ComputeBounds.effective(bounds)
 
     async def arun_bounded(
         self,
@@ -476,26 +495,52 @@ class BasicSecurityManager(AbstractSecurityManager):
         loop thread after the await, and the result or error is delivered
         exactly as by run_bounded.
         """
-        effective = ComputeBounds.effective(bounds)
+        effective = self._accept_bounded_request(bounds, required)
         cancel = threading.Event()
         loop = asyncio.get_running_loop()
-        future = loop.run_in_executor(
-            _bounded_pool(),
-            partial(
-                self._bounded_report,
-                entry_point,
-                arguments,
-                effective,
-                required,
-                cancel,
-            ),
+        pending = _bounded_pool().submit(
+            self._bounded_report,
+            entry_point,
+            arguments,
+            effective,
+            required,
+            cancel,
         )
         try:
-            report = await future
+            report = await asyncio.wrap_future(pending, loop=loop)
         except asyncio.CancelledError:
+            # A queued run is cancelled before it starts and spawns nothing.
+            # A started run keeps its thread until the group is dead and the
+            # report is built; the report's event is then handed to this
+            # loop, so the run's one event is still emitted, on the loop
+            # thread, although its caller is gone.
             cancel.set()
+            pending.add_done_callback(partial(self._emit_late, loop))
             raise
         return self._deliver_bounded(report)
+
+    def _emit_late(
+        self, loop: asyncio.AbstractEventLoop, pending: "Future[_BoundedReport]"
+    ) -> None:
+        """Emit the event of a run whose caller was cancelled; runs on the pool thread."""
+        if pending.cancelled() or self._events is None:
+            return
+        if pending.exception() is not None:
+            # A raw exception from the runner is a defect of its own; the
+            # thread's log line already carries it, and no run was reported.
+            return
+        event = pending.result().event
+        try:
+            loop.call_soon_threadsafe(self._events.emit, event)
+        except RuntimeError:
+            # The loop closed before the run ended: nothing can hear the
+            # event, so the audit line is the record of it.
+            logger.warning(
+                "The event loop closed before the bounded run of %r ended; its "
+                "BoundedRunEvent (outcome=%s) has no loop to be emitted on.",
+                bounded(event.entry_point, _LOG_ENTRY_POINT_CHARS),
+                event.outcome.value,
+            )
 
     def _bounded_report(
         self,

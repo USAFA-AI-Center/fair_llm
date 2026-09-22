@@ -24,7 +24,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Optional
 
 import pytest
 
@@ -46,82 +46,29 @@ from fairlib.modules.security import bounded_io, bounded_runner
 from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.bounded_io import OutputPump, ReplyPump, RequestPump
 from fairlib.modules.security.bounded_runner import BoundedRunner
+from tests.modules.conftest import (
+    OUTLIVES_THE_TEST,
+    PATIENCE_SECONDS,
+    _force_kill,
+    _pid_alive,
+    _stat_fields,
+    _wait_gone,
+    _wait_group_gone,
+    linux_only,
+)
+
+# Every test here may start a child, so every work directory goes under the
+# test's own directory and one left behind fails the test that left it.
+pytestmark = pytest.mark.usefixtures("work_root")
 
 SELFTEST = "fairlib.modules.security.sandbox_selftest"
 
 # The class itself, for the tests that replace subprocess.Popen with a spy.
 _REAL_POPEN = subprocess.Popen
 
-# Generous on purpose: a loaded machine must not fail a test that is about
-# what happened, not how fast.
-PATIENCE_SECONDS = 60.0
-
-# Longer than any test waits, so a process that is still there was not ended
-# by its own timer.
-OUTLIVES_THE_TEST = PATIENCE_SECONDS * 4
-
-linux_only = pytest.mark.skipif(
-    not sys.platform.startswith("linux"),
-    reason="bounded runs are verified on Linux only: they need POSIX rlimits, "
-    "process groups and /proc",
-)
-
 
 def _entry(name: str) -> str:
     return f"{SELFTEST}:{name}"
-
-
-def _stat_fields(pid: int) -> Optional[list[str]]:
-    """The fields of /proc/pid/stat after the command name: state, ppid, pgrp, ..."""
-    try:
-        text = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return None
-    return text.rsplit(")", 1)[1].split()
-
-
-def _pid_alive(pid: int) -> bool:
-    fields = _stat_fields(pid)
-    return fields is not None and fields[0] != "Z"
-
-
-def _group_members(pgid: int) -> list[int]:
-    """Every live process whose process group is pgid."""
-    members = []
-    for name in os.listdir("/proc"):
-        if not name.isdigit():
-            continue
-        fields = _stat_fields(int(name))
-        if fields is not None and fields[0] != "Z" and int(fields[2]) == pgid:
-            members.append(int(name))
-    return members
-
-
-def _wait_gone(pids: list[int], timeout: float = PATIENCE_SECONDS) -> list[int]:
-    """Wait until no pid is alive; return the ones still alive at the deadline."""
-    deadline = time.monotonic() + timeout
-    alive = [pid for pid in pids if _pid_alive(pid)]
-    while alive and time.monotonic() < deadline:
-        time.sleep(0.05)
-        alive = [pid for pid in alive if _pid_alive(pid)]
-    return alive
-
-
-def _wait_group_gone(pgid: int, timeout: float = PATIENCE_SECONDS) -> list[int]:
-    deadline = time.monotonic() + timeout
-    members = _group_members(pgid)
-    while members and time.monotonic() < deadline:
-        time.sleep(0.05)
-        members = _group_members(pgid)
-    return members
-
-
-def _force_kill(pids: list[int]) -> None:
-    for pid in pids:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
 
 
 def _read_pids(pid_file: Path, timeout: float = PATIENCE_SECONDS) -> list[int]:
@@ -135,61 +82,6 @@ def _read_pids(pid_file: Path, timeout: float = PATIENCE_SECONDS) -> list[int]:
             continue
         return [int(pid) for pid in pids]
     raise AssertionError(f"{pid_file} never held a list of pids")
-
-
-class _WorkRoot:
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self.expect_leak = False
-
-
-@pytest.fixture(autouse=True)
-def work_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_WorkRoot]:
-    """Put every work directory under the test's directory and demand none is left."""
-    root = _WorkRoot(tmp_path / "work")
-    root.path.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(root.path))
-    yield root
-    left = sorted(item.name for item in root.path.iterdir())
-    if root.expect_leak:
-        for item in root.path.iterdir():
-            os.chmod(item, 0o700)
-            shutil.rmtree(item, ignore_errors=True)
-    else:
-        assert left == []
-
-
-@pytest.fixture
-def spawned(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[subprocess.Popen]]:
-    """Record every process started during the test; force-kill each group at the end."""
-    started: list[subprocess.Popen] = []
-    real = subprocess.Popen
-
-    def recording(*args: Any, **kwargs: Any) -> subprocess.Popen:
-        process = real(*args, **kwargs)
-        started.append(process)
-        return process
-
-    monkeypatch.setattr(subprocess, "Popen", recording)
-    try:
-        yield started
-    finally:
-        for process in started:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-
-
-@pytest.fixture
-def compute(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Set fields of limits.compute for one test."""
-
-    def configure(**fields: Any) -> None:
-        for name, value in fields.items():
-            monkeypatch.setattr(config_mod.settings.limits.compute, name, value)
-
-    return configure
 
 
 def _run(
@@ -971,6 +863,42 @@ class TestTheWorkersRefusals:
         assert "outcome=completed" in line and "wall=30.0" in line
         assert "stdout_bytes=6" in line and "hello" not in line
 
+    def test_a_confinement_the_child_cannot_apply_is_the_confinement_status(
+        self, tmp_path, spawned
+    ):
+        """The real worker, started by a wrapper that first confines itself.
+
+        The process limit is counted per user, so a ceiling of one is
+        already exceeded when the worker starts its liveness watchdog, the
+        first thread it makes; that is the one confinement step the
+        wrapper can make fail from outside. The limit binds the child alone.
+        """
+        if os.geteuid() == 0:
+            pytest.skip("the process limit does not bind root")
+        worker = os.path.abspath(protocol.__file__)
+        script = tmp_path / "wrapper_worker.py"
+        script.write_text(
+            "import resource, runpy, sys\n"
+            "resource.setrlimit(resource.RLIMIT_NPROC, (1, 1))\n"
+            f"sys.argv = [{worker!r}]\n"
+            f"runpy.run_path({worker!r}, run_name='__main__')\n",
+            encoding="ascii",
+        )
+        runner = BoundedRunner(worker_path=str(script))
+        started = time.monotonic()
+        with pytest.raises(SandboxWorkerError) as caught:
+            runner.run(
+                _entry("echo"),
+                {"value": 1},
+                ComputeBounds(memory_bytes=4 << 30, wall_seconds=PATIENCE_SECONDS),
+            )
+        text = str(caught.value)
+        assert protocol.STATUS_CONFINEMENT_FAILED in text
+        assert "liveness watch could not be armed" in text
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
+        assert len(spawned) == 1
+        assert _wait_group_gone(spawned[0].pid) == []
+
 
 _SLEEP_FOREVER = f"time.sleep({OUTLIVES_THE_TEST})\n"
 
@@ -1270,6 +1198,68 @@ class TestEveryOsFailureIsTyped:
 
         monkeypatch.setattr(os, "killpg", gone)
         assert _run("echo", {"value": 1}).value == 1
+
+    def test_a_group_kill_that_fails_otherwise_is_a_problem_the_run_reports(
+        self, monkeypatch, spawned, caplog
+    ):
+        caplog.set_level(logging.WARNING, logger=bounded_runner.__name__)
+
+        def refuse(pgid: int, number: int) -> None:
+            raise _os_error(errno.EIO)
+
+        monkeypatch.setattr(os, "killpg", refuse)
+        with pytest.raises(SandboxWorkerError) as caught:
+            _run("echo", {"value": 1})
+        monkeypatch.undo()
+        text = str(caught.value)
+        assert "could not be verified" in text
+        assert "process group could not be signalled" in text
+        assert "OSError" in text
+        assert "process group could not be signalled" in caplog.text
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_a_tripped_bound_outranks_a_group_kill_that_failed(
+        self, monkeypatch, spawned, caplog
+    ):
+        caplog.set_level(logging.WARNING, logger=bounded_runner.__name__)
+        real = os.killpg
+
+        def kill_then_refuse(pgid: int, number: int) -> None:
+            # The group really is killed, so nothing outlives the test; the
+            # call still fails, so the branch that records it runs.
+            real(pgid, number)
+            raise _os_error(errno.EIO)
+
+        monkeypatch.setattr(os, "killpg", kill_then_refuse)
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "sleep",
+                {"seconds": OUTLIVES_THE_TEST},
+                ComputeBounds(wall_seconds=1.0),
+            )
+        monkeypatch.undo()
+        assert caught.value.bound is Bound.WALL
+        assert "process group could not be signalled" in caplog.text
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_a_leader_that_cannot_be_reaped_is_a_problem_the_run_reports(
+        self, monkeypatch, spawned, caplog
+    ):
+        caplog.set_level(logging.WARNING, logger=bounded_runner.__name__)
+
+        def broken(self: subprocess.Popen, timeout: Optional[float] = None) -> int:
+            raise _os_error(errno.EIO)
+
+        monkeypatch.setattr(_REAL_POPEN, "wait", broken)
+        with pytest.raises(SandboxWorkerError) as caught:
+            _run("echo", {"value": 1})
+        monkeypatch.undo()
+        text = str(caught.value)
+        assert "could not be verified" in text
+        assert "leader could not be reaped" in text
+        assert "OSError" in text
+        assert "leader could not be reaped" in caplog.text
+        assert spawned[0].wait(PATIENCE_SECONDS) == 0
 
     def test_with_no_process_descriptor_the_exit_is_polled(self, monkeypatch):
         def refuse(pid: int, flags: int = 0) -> int:

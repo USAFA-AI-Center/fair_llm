@@ -48,6 +48,7 @@ from fairlib.core.limits import (
     exception_text,
     exception_type_name,
     limit,
+    type_name,
 )
 from fairlib.core.text_hygiene import collapse_untrusted_text
 
@@ -475,6 +476,7 @@ class ToolInvocationError(FairlibError):
             return ResourceExhaustedError(
                 str(exc),
                 bound=exc.bound,
+                limit=exc.limit,
                 tool_name=tool_name,
             )
 
@@ -595,8 +597,22 @@ class ResourceBoundExceededError(FairlibError):
 
     def __init__(self, message: str, *, bound: "Bound", limit: float) -> None:
         super().__init__(message)
-        self.bound = bound
+        self.bound = _checked_bound(bound)
         self.limit = limit
+
+
+def _checked_bound(bound: object) -> "Bound":
+    """Return bound when it is a Bound member; refuse anything else at construction.
+
+    The import is local because core.sandbox imports this module.
+    """
+    from fairlib.core.sandbox import Bound
+
+    if type(bound) is not Bound:
+        raise ConfigurationError(
+            f"bound must be a Bound member, not a {type_name(bound)}."
+        )
+    return bound
 
 
 class SandboxWorkerError(FairlibError):
@@ -755,6 +771,7 @@ class ResourceExhaustedError(ToolInvocationError):
         message: str,
         *,
         bound: "Bound",
+        limit: float = 0.0,
         tool_name: str = "",
     ) -> None:
         super().__init__(
@@ -763,7 +780,8 @@ class ResourceExhaustedError(ToolInvocationError):
             kind=ToolInvocationError.Kind.RESOURCE_EXHAUSTED,
             retryable=False,
         )
-        self.bound = bound
+        self.bound = _checked_bound(bound)
+        self.limit = limit
 
     def with_tool_name(self, tool_name: str) -> "ResourceExhaustedError":
         if self.tool_name == tool_name:
@@ -771,6 +789,7 @@ class ResourceExhaustedError(ToolInvocationError):
         return ResourceExhaustedError(
             str(self),
             bound=self.bound,
+            limit=self.limit,
             tool_name=tool_name,
         )
 

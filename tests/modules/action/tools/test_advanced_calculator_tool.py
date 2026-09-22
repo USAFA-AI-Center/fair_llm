@@ -688,19 +688,11 @@ class TestExpressionAllowlist:
 # Nothing here limits, signals or confines the pytest process.
 
 import ast
-import os
-import signal
-import subprocess
-import sys
-import tempfile
 import threading
 from contextlib import suppress
-from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Optional
 
-import fairlib.core.config as config_mod
 import fairlib.modules.action.tools.advanced_calculus_tool as calculus_module
-import fairlib.modules.security.basic_security_manager as manager_mod
 from fairlib.core.agent_config import parse_agent_document
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -732,16 +724,7 @@ from fairlib.modules.action.tools.advanced_calculus_tool import (
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.factory import AgentFactory
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-
-# Generous on purpose: a loaded machine must not fail a test that is about
-# what happened, not how fast.
-PATIENCE_SECONDS = 60.0
-
-linux_only = pytest.mark.skipif(
-    not sys.platform.startswith("linux"),
-    reason="bounded runs are verified on Linux only: they need POSIX rlimits, "
-    "process groups and /proc",
-)
+from tests.modules.conftest import _wait_group_gone, linux_only
 
 # One expression of each kind the tool answers: a derivative, an indefinite
 # and a definite integral, an unsupported command, a syntax error and a power
@@ -759,100 +742,6 @@ _SIMPLE = "derivative(x**2, x)"
 
 # Passes every size guard and is still integrating after 20 s in-process.
 _LONG_RUNNING = "integral(1/(x**200+1), x, 0, 1)"
-
-
-def _stat_fields(pid: int) -> Optional[list[str]]:
-    """The fields of /proc/pid/stat after the command name: state, ppid, pgrp, ..."""
-    try:
-        text = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return None
-    return text.rsplit(")", 1)[1].split()
-
-
-def _group_members(pgid: int) -> list[int]:
-    """Every live process whose process group is pgid."""
-    members = []
-    for name in os.listdir("/proc"):
-        if not name.isdigit():
-            continue
-        fields = _stat_fields(int(name))
-        if fields is not None and fields[0] != "Z" and int(fields[2]) == pgid:
-            members.append(int(name))
-    return members
-
-
-def _wait_group_gone(pgid: int, timeout: float = PATIENCE_SECONDS) -> list[int]:
-    deadline = time.monotonic() + timeout
-    members = _group_members(pgid)
-    while members and time.monotonic() < deadline:
-        time.sleep(0.05)
-        members = _group_members(pgid)
-    return members
-
-
-@pytest.fixture
-def work_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """Put every work directory under the test's directory and demand none is left."""
-    root = tmp_path / "work"
-    root.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(root))
-    yield root
-    assert sorted(item.name for item in root.iterdir()) == []
-
-
-@pytest.fixture
-def bounded_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Give one test a fresh process-wide pool; shut it down waiting after.
-
-    The manager's pool is process-wide and created lazily, so a test that
-    ran a child through it would otherwise leave that pool's idle threads
-    to every later test in the session.
-    """
-    monkeypatch.setattr(manager_mod, "_POOL_THREADS", 4)
-    monkeypatch.setattr(manager_mod, "_POOL", None)
-    yield
-    pool = manager_mod._POOL
-    if pool is not None:
-        pool.shutdown(wait=True)
-
-
-@pytest.fixture
-def spawned(
-    monkeypatch: pytest.MonkeyPatch, bounded_pool: None
-) -> Iterator[list[subprocess.Popen]]:
-    """Record every process started during the test; force-kill each group at the end.
-
-    Every spawning test also takes a pool of its own through bounded_pool.
-    """
-    started: list[subprocess.Popen] = []
-    real = subprocess.Popen
-
-    def recording(*args: Any, **kwargs: Any) -> subprocess.Popen:
-        process = real(*args, **kwargs)
-        started.append(process)
-        return process
-
-    monkeypatch.setattr(subprocess, "Popen", recording)
-    try:
-        yield started
-    finally:
-        for process in started:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-
-
-@pytest.fixture
-def compute(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
-    """Set fields of limits.compute for one test."""
-
-    def configure(**fields: Any) -> None:
-        for name, value in fields.items():
-            monkeypatch.setattr(config_mod.settings.limits.compute, name, value)
-
-    return configure
 
 
 def _in_process(expression: str) -> str:
@@ -986,6 +875,11 @@ class TestEntryPoint:
             "Error: Failed to compute expression. Details: MemoryError"
         )
 
+    def test_the_flag_is_set_on_the_tool_built_for_the_child(self):
+        assert AdvancedCalculusTool._for_bounded_child(True)._memory_bounded is True
+        assert AdvancedCalculusTool._for_bounded_child(False)._memory_bounded is False
+        assert AdvancedCalculusTool()._memory_bounded is False
+
     def test_the_flag_is_not_module_state(self, monkeypatch):
         def exhausted(*args, **kwargs):
             raise MemoryError()
@@ -1039,6 +933,7 @@ class TestBoundsWithoutAManager:
 
 
 @linux_only
+@pytest.mark.usefixtures("bounded_pool")
 class TestTheBoundedChild:
     def test_a_simple_expression_renders_the_same_text(self, work_root, spawned):
         tool = AdvancedCalculusTool(
@@ -1114,6 +1009,7 @@ class TestTheBoundedChild:
 
 
 @linux_only
+@pytest.mark.usefixtures("bounded_pool")
 class TestAnOverrunThroughTheExecutor:
     @pytest.mark.parametrize(
         "bounds, accepted",
@@ -1145,6 +1041,9 @@ class TestAnOverrunThroughTheExecutor:
         assert type(error) is ResourceExhaustedError
         assert error.tool_name == "advanced_calculus_tool"
         assert error.bound in accepted
+        # The limit crosses the tool boundary with the bound: the wall's 3.0
+        # or, when the CPU clock trips first, its 2.0.
+        assert error.limit == {Bound.WALL: 3.0, Bound.CPU: 2.0}[error.bound]
         assert error.retryable is False
         assert error.kind is ToolInvocationError.Kind.RESOURCE_EXHAUSTED
         assert f"'{error.bound.value}' resource bound" in result.observation
@@ -1167,6 +1066,7 @@ _MEMORY_CEILING = 144 * 1024 * 1024
 
 
 @linux_only
+@pytest.mark.usefixtures("bounded_pool")
 class TestAMemoryTripThroughTheChild:
     def test_the_trip_is_the_memory_bound_not_a_completed_error(
         self, work_root, spawned, compute
