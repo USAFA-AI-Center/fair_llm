@@ -648,12 +648,12 @@ class TestExpressionAllowlist:
             assert len(message) > len("Not a valid expression: ")
 
     def test_compute_catch_all_names_a_messageless_exception(self, monkeypatch):
-        def exhausted(command):
-            raise MemoryError()
+        def broken(command):
+            raise RuntimeError()
 
-        monkeypatch.setattr(self.tool, "_handle_derivative", exhausted)
+        monkeypatch.setattr(self.tool, "_handle_derivative", broken)
         observation = self._use("derivative(x, x)")
-        assert observation.endswith("Details: MemoryError")
+        assert observation.endswith("Details: RuntimeError")
 
     def test_fractional_exponents_still_work(self):
         parse = self.tool._parse_expression
@@ -687,40 +687,25 @@ class TestExpressionAllowlist:
 # test starts leads its own group and is force-killed when the test ends.
 # Nothing here limits, signals or confines the pytest process.
 
-import ast
 import threading
 from contextlib import suppress
-from typing import Any, Optional
 
-import fairlib.modules.action.tools.advanced_calculus_tool as calculus_module
 from fairlib.core.agent_config import parse_agent_document
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
-    ConfigurationError,
-    ResourceBoundExceededError,
     ResourceExhaustedError,
-    SandboxUnavailableError,
     ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent
 from fairlib.core.interfaces.llm import ModelDescription
-from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.message import Action
 from fairlib.core.sandbox import (
     Bound,
-    BoundedResult,
     ComputeBounds,
     IsolationLevel,
-    RaisedInChild,
-    is_bounded_entry_point,
 )
-from fairlib.core.security_context import security_manager_scope
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.advanced_calculus_tool import (
-    ENTRY_POINT,
-    compute_expression,
-)
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.factory import AgentFactory
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -833,160 +818,102 @@ class TestUnboundedDefaults:
         assert state["overlap"] is False
 
 
-class TestEntryPoint:
-    def test_the_entry_point_name_is_a_module_constant(self):
-        assert ENTRY_POINT == (
-            "fairlib.modules.action.tools.advanced_calculus_tool:compute_expression"
-        )
-        assert is_bounded_entry_point(compute_expression)
-
-    @pytest.mark.parametrize("expression", _EXPRESSIONS)
-    def test_the_entry_point_returns_the_in_process_text(self, expression):
-        assert compute_expression(expression) == _in_process(expression)
-
-    def test_a_memory_error_at_the_parse_site_crosses_under_a_memory_bound(
-        self, monkeypatch
-    ):
-        def exhausted(*args, **kwargs):
-            raise MemoryError()
-
-        monkeypatch.setattr(ast, "parse", exhausted)
-        with pytest.raises(MemoryError):
-            compute_expression(_SIMPLE, memory_bounded=True)
-        assert compute_expression(_SIMPLE) == (
-            "Error parsing derivative expression. Details: "
-            "Not a valid expression: MemoryError"
-        )
-        assert compute_expression(_SIMPLE, memory_bounded=False) == (
-            "Error parsing derivative expression. Details: "
-            "Not a valid expression: MemoryError"
-        )
-
-    def test_a_memory_error_at_the_compute_site_crosses_under_a_memory_bound(
-        self, monkeypatch
-    ):
-        def exhausted(*args, **kwargs):
-            raise MemoryError()
-
-        monkeypatch.setattr(calculus_module, "integrate", exhausted)
-        with pytest.raises(MemoryError):
-            compute_expression("integral(x**2, x)", memory_bounded=True)
-        assert compute_expression("integral(x**2, x)") == (
-            "Error: Failed to compute expression. Details: MemoryError"
-        )
-
-    def test_the_flag_is_set_on_the_tool_built_for_the_child(self):
-        assert AdvancedCalculusTool._for_bounded_child(True)._memory_bounded is True
-        assert AdvancedCalculusTool._for_bounded_child(False)._memory_bounded is False
-        assert AdvancedCalculusTool()._memory_bounded is False
-
-    def test_the_flag_is_not_module_state(self, monkeypatch):
-        def exhausted(*args, **kwargs):
-            raise MemoryError()
-
-        monkeypatch.setattr(calculus_module, "integrate", exhausted)
-        with pytest.raises(MemoryError):
-            compute_expression("integral(x**2, x)", memory_bounded=True)
-        # A tool built afterwards still swallows the error as it always has.
-        assert _in_process("integral(x**2, x)") == (
-            "Error: Failed to compute expression. Details: MemoryError"
-        )
-
-
-class TestConstructor:
-    def test_a_plain_tool_still_constructs(self):
+class TestTheDeclaration:
+    def test_the_tool_declares_bounded_and_takes_no_sandbox_arguments(self):
         tool = AdvancedCalculusTool()
-        assert tool.name == "advanced_calculus_tool"
+        assert tool.isolation is IsolationLevel.BOUNDED
+        assert tool.bounded_construction() == {}
+        assert not hasattr(tool, "_bounds")
+        assert not hasattr(tool, "_security_manager")
 
-    def test_bounds_of_the_wrong_type_are_refused(self):
-        with pytest.raises(ConfigurationError, match="ComputeBounds"):
-            AdvancedCalculusTool(bounds={"wall_seconds": 5})  # type: ignore[arg-type]
+    def test_the_policy_answers_none_while_nothing_is_configured(self):
+        assert BasicSecurityManager().compute_bounds_for(AdvancedCalculusTool()) is None
 
-    def test_a_manager_of_the_wrong_type_is_refused(self):
-        with pytest.raises(ConfigurationError, match="AbstractSecurityManager"):
-            AdvancedCalculusTool(security_manager=object())  # type: ignore[arg-type]
-
-
-class TestBoundsWithoutAManager:
-    def test_per_call_bounds_refuse_and_spawn_nothing(self, spawned):
-        tool = AdvancedCalculusTool(bounds=ComputeBounds(wall_seconds=5))
-        with pytest.raises(SandboxUnavailableError) as info:
-            _evaluate(tool, _SIMPLE)
-        assert info.value.required is IsolationLevel.BOUNDED
-        assert info.value.available == frozenset()
-        message = str(info.value)
-        assert "bounds=" in message
-        assert "security manager" in message
-        assert "ToolExecutor" in message
-        assert spawned == []
-
-    def test_configured_bounds_refuse_and_spawn_nothing(self, spawned, compute):
-        compute(wall_seconds=5)
-        with pytest.raises(SandboxUnavailableError) as info:
-            _evaluate(AdvancedCalculusTool(), _SIMPLE)
-        assert info.value.required is IsolationLevel.BOUNDED
-        assert info.value.available == frozenset()
-        message = str(info.value)
-        assert "limits.compute" in message
-        assert "security manager" in message
-        assert spawned == []
+    def test_the_policy_answers_the_ceiling_once_configured(self, compute):
+        compute(wall_seconds=30)
+        assert BasicSecurityManager().compute_bounds_for(
+            AdvancedCalculusTool()
+        ) == ComputeBounds(wall_seconds=30)
 
 
-@linux_only
-@pytest.mark.usefixtures("bounded_pool")
+class TestAMemoryErrorInProcess:
+    def test_exhaustion_while_evaluating_is_a_typed_tool_failure(self, monkeypatch):
+        def exhausted(self, command):
+            raise MemoryError()
+
+        monkeypatch.setattr(AdvancedCalculusTool, "_handle_derivative", exhausted)
+        with pytest.raises(ToolInvocationError) as info:
+            asyncio.run(
+                AdvancedCalculusTool().invoke(CalculusInput(expression=_SIMPLE))
+            )
+        assert info.value.tool_name == "advanced_calculus_tool"
+        assert type(info.value.__cause__) is MemoryError
+
+    def test_the_parsers_own_stack_limit_is_a_rejection_not_exhaustion(self):
+        with pytest.raises(ToolInputValidationError, match="Not a valid expression"):
+            AdvancedCalculusTool()._parse_expression("-" * 100000 + "1")
+
+    def test_exhaustion_while_parsing_is_a_typed_tool_failure(self, monkeypatch):
+        def exhausted(self, node):
+            raise MemoryError()
+
+        monkeypatch.setattr(AdvancedCalculusTool, "_build", exhausted)
+        with pytest.raises(ToolInvocationError) as info:
+            asyncio.run(
+                AdvancedCalculusTool().invoke(CalculusInput(expression=_SIMPLE))
+            )
+        assert type(info.value.__cause__) is MemoryError
+
+
+def _executor(manager) -> ToolExecutor:
+    registry = ToolRegistry()
+    registry.register_tool(AdvancedCalculusTool())
+    return ToolExecutor(registry, security_manager=manager)
+
+
+def _dispatch(executor: ToolExecutor, expression: str) -> str:
+    return asyncio.run(
+        executor.aexecute("advanced_calculus_tool", {"expression": expression})
+    )
+
+
 class TestTheBoundedChild:
     def test_a_simple_expression_renders_the_same_text(self, work_root, spawned):
-        tool = AdvancedCalculusTool(
-            bounds=ComputeBounds(wall_seconds=30),
-            security_manager=BasicSecurityManager(),
-        )
-        assert _evaluate(tool, _SIMPLE) == _in_process(_SIMPLE)
+        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=30))
+        assert _dispatch(_executor(manager), _SIMPLE) == _in_process(_SIMPLE)
         assert len(spawned) == 1
 
     @pytest.mark.parametrize("expression", _EXPRESSIONS)
     def test_every_kind_of_answer_crosses_the_child(
         self, work_root, spawned, expression
     ):
-        tool = AdvancedCalculusTool(
-            bounds=ComputeBounds(wall_seconds=30),
-            security_manager=BasicSecurityManager(),
-        )
-        assert _evaluate(tool, expression) == _in_process(expression)
+        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=30))
+        assert _dispatch(_executor(manager), expression) == _in_process(expression)
         assert len(spawned) == 1
 
-    def test_an_all_zero_value_cannot_widen_past_the_settings(
+    def test_the_settings_alone_send_the_tool_to_the_child(
         self, work_root, spawned, compute
     ):
         compute(wall_seconds=30)
-        tool = AdvancedCalculusTool(
-            bounds=ComputeBounds(), security_manager=BasicSecurityManager()
+        assert _dispatch(_executor(BasicSecurityManager()), _SIMPLE) == _in_process(
+            _SIMPLE
         )
-        assert _evaluate(tool, _SIMPLE) == _in_process(_SIMPLE)
         assert len(spawned) == 1
 
-    def test_the_ambient_manager_serves_a_tool_with_bounds_only(
-        self, work_root, spawned
+    def test_no_manager_and_configured_bounds_is_a_typed_refusal(
+        self, work_root, spawned, compute
     ):
-        tool = AdvancedCalculusTool(bounds=ComputeBounds(wall_seconds=30))
+        compute(wall_seconds=30)
+        with pytest.raises(ToolInvocationError, match="no security manager"):
+            _dispatch(_executor(None), _SIMPLE)
+        assert len(spawned) == 0
 
-        async def run() -> str:
-            with security_manager_scope(BasicSecurityManager()):
-                return (await tool.acall(CalculusInput(expression=_SIMPLE))).result
-
-        assert asyncio.run(run()) == _in_process(_SIMPLE)
-        assert len(spawned) == 1
-
-    def test_a_worker_clone_in_scope_serves_the_tool(self, work_root, spawned):
-        tool = AdvancedCalculusTool(bounds=ComputeBounds(wall_seconds=30))
+    def test_a_worker_clone_serves_the_tool(self, work_root, spawned, compute):
+        compute(wall_seconds=30)
         clone = BasicSecurityManager().with_capability_bag(
             CapabilityBag.from_grants(tools=["advanced_calculus_tool"])
         )
-
-        async def run() -> str:
-            with security_manager_scope(clone):
-                return (await tool.acall(CalculusInput(expression=_SIMPLE))).result
-
-        assert asyncio.run(run()) == _in_process(_SIMPLE)
+        assert _dispatch(_executor(clone), _SIMPLE) == _in_process(_SIMPLE)
         assert len(spawned) == 1
 
     def test_a_factory_built_agent_reaches_the_child(self, work_root, spawned, compute):
@@ -1008,8 +935,6 @@ class TestTheBoundedChild:
         assert len(spawned) == 1
 
 
-@linux_only
-@pytest.mark.usefixtures("bounded_pool")
 class TestAnOverrunThroughTheExecutor:
     @pytest.mark.parametrize(
         "bounds, accepted",
@@ -1022,12 +947,14 @@ class TestAnOverrunThroughTheExecutor:
         self, work_root, spawned, bounds, accepted
     ):
         registry = ToolRegistry()
-        registry.register_tool(AdvancedCalculusTool(bounds=bounds))
+        registry.register_tool(AdvancedCalculusTool())
         bus = AgentEventBus()
         posts: list[ToolCallPostEvent] = []
         bus.subscribe(ToolCallPostEvent, posts.append)
         executor = ToolExecutor(
-            registry, security_manager=BasicSecurityManager(), events=bus
+            registry,
+            security_manager=BasicSecurityManager(compute_bounds=bounds),
+            events=bus,
         )
         call = Action(
             tool_name="advanced_calculus_tool",
@@ -1056,9 +983,9 @@ class TestAnOverrunThroughTheExecutor:
         assert _wait_group_gone(spawned[0].pid) == []
 
 
-# Measured on a 48-core Linux host: the calculus entry point's address-space
-# floor is between 88 and 96 MiB (the trivial derivative completes at 96 MiB
-# and trips MEMORY at 88), and this integral trips MEMORY within 6 s at every
+# Measured on a 48-core Linux host: the calculus child's address-space floor
+# is between 88 and 96 MiB (the trivial derivative completes at 96 MiB and
+# trips MEMORY at 88), and this integral trips MEMORY within 6 s at every
 # ceiling from 96 to 192 MiB, and reaches the wall clock at 224 MiB, so the
 # ceiling below sits in the middle of that band.
 _MEMORY_HUNGRY = "integral(x**4000*sin(x), x)"
@@ -1072,124 +999,11 @@ class TestAMemoryTripThroughTheChild:
         self, work_root, spawned, compute
     ):
         compute(memory_bytes=_MEMORY_CEILING, wall_seconds=30)
-        tool = AdvancedCalculusTool(security_manager=BasicSecurityManager())
         started = time.monotonic()
-        with pytest.raises(ResourceBoundExceededError) as info:
-            _evaluate(tool, _MEMORY_HUNGRY)
+        with pytest.raises(ResourceExhaustedError) as info:
+            _dispatch(_executor(BasicSecurityManager()), _MEMORY_HUNGRY)
         assert time.monotonic() - started < 60
         assert info.value.bound is Bound.MEMORY
         assert info.value.limit == _MEMORY_CEILING
         assert len(spawned) == 1
         assert _wait_group_gone(spawned[0].pid) == []
-
-
-class _RecordingManager(AbstractSecurityManager):
-    """A double that records what the tool hands the seam and answers with a fixed result."""
-
-    def __init__(self, result: BoundedResult) -> None:
-        self.result = result
-        self.calls: list[tuple[str, dict, Optional[ComputeBounds], IsolationLevel]] = []
-
-    def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        return None
-
-    async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        return None
-
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
-        return True
-
-    async def arun_bounded(
-        self,
-        entry_point: str,
-        arguments,
-        *,
-        bounds: Optional[ComputeBounds] = None,
-        required: IsolationLevel = IsolationLevel.BOUNDED,
-    ) -> BoundedResult:
-        self.calls.append((entry_point, dict(arguments), bounds, required))
-        return self.result
-
-
-class TestWhatTheToolHandsTheSeam:
-    def test_the_per_call_opinion_and_the_flag_off_without_a_memory_bound(self):
-        manager = _RecordingManager(_bounded("2*x", None))
-        bounds = ComputeBounds(wall_seconds=5)
-        tool = AdvancedCalculusTool(bounds=bounds, security_manager=manager)
-        assert _evaluate(tool, _SIMPLE) == "2*x"
-        assert manager.calls == [
-            (
-                ENTRY_POINT,
-                {"expression": _SIMPLE, "memory_bounded": False},
-                bounds,
-                IsolationLevel.BOUNDED,
-            )
-        ]
-
-    def test_the_flag_is_on_under_a_memory_bound_from_the_settings(self, compute):
-        compute(memory_bytes=512 * 1024 * 1024, wall_seconds=5)
-        manager = _RecordingManager(_bounded("2*x", None))
-        tool = AdvancedCalculusTool(security_manager=manager)
-        assert _evaluate(tool, _SIMPLE) == "2*x"
-        [(entry_point, arguments, bounds, required)] = manager.calls
-        assert entry_point == ENTRY_POINT
-        assert arguments == {"expression": _SIMPLE, "memory_bounded": True}
-        assert bounds is None
-        assert required is IsolationLevel.BOUNDED
-
-    def test_the_ambient_manager_wins_over_the_constructed_one(self, compute):
-        compute(wall_seconds=5)
-        constructed = _RecordingManager(_bounded("constructed", None))
-        ambient = _RecordingManager(_bounded("ambient", None))
-        tool = AdvancedCalculusTool(security_manager=constructed)
-
-        async def run() -> str:
-            with security_manager_scope(ambient):
-                return (await tool.acall(CalculusInput(expression=_SIMPLE))).result
-
-        assert asyncio.run(run()) == "ambient"
-        assert constructed.calls == []
-        assert len(ambient.calls) == 1
-
-    def test_a_raise_in_the_child_is_rendered_not_raised(self, compute):
-        compute(wall_seconds=5)
-        manager = _RecordingManager(_bounded(None, RaisedInChild("ValueError", "boom")))
-        tool = AdvancedCalculusTool(security_manager=manager)
-        assert _evaluate(tool, _SIMPLE) == (
-            "Error: Failed to compute expression. Details: boom"
-        )
-
-
-def _bounded(value, raised) -> BoundedResult:
-    return BoundedResult(
-        value=value,
-        raised=raised,
-        stdout="",
-        stderr="",
-        truncated=frozenset(),
-        isolation=IsolationLevel.BOUNDED,
-        exit_status=0,
-        duration_seconds=0.1,
-    )
-
-
-class TestResultMapping:
-    def test_a_raise_in_the_child_is_the_tools_error_text(self):
-        tool = AdvancedCalculusTool()
-        text = tool._render_result(_bounded(None, RaisedInChild("ValueError", "boom")))
-        assert text == "Error: Failed to compute expression. Details: boom"
-
-    def test_a_messageless_raise_names_the_type(self):
-        tool = AdvancedCalculusTool()
-        text = tool._render_result(_bounded(None, RaisedInChild("MemoryError", "")))
-        assert text == "Error: Failed to compute expression. Details: MemoryError"
-
-    def test_a_completed_text_is_returned_verbatim(self):
-        assert AdvancedCalculusTool()._render_result(_bounded("2*x", None)) == "2*x"
-
-    @pytest.mark.parametrize("value", [None, 7, ["2*x"], {"result": "2*x"}, True])
-    def test_a_value_that_is_not_text_is_refused(self, value):
-        with pytest.raises(ToolInvocationError) as info:
-            AdvancedCalculusTool()._render_result(_bounded(value, None))
-        assert info.value.tool_name == "advanced_calculus_tool"
-        assert info.value.kind is ToolInvocationError.Kind.UNKNOWN

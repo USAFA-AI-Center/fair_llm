@@ -3,40 +3,23 @@ import asyncio
 import math
 import sys
 import threading
-from typing import Callable, Dict, Optional, Type
+from typing import Callable, Dict, Type
 
 import sympy
 from pydantic import BaseModel, Field
 from sympy import diff, integrate, symbols
 
-from fairlib.core.errors import (
-    ConfigurationError,
-    SandboxUnavailableError,
-    ToolInputValidationError,
-    ToolInvocationError,
-)
-from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.errors import ToolInputValidationError
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
     TextResult,
     ToolOutput,
 )
-from fairlib.core.limits import exception_text, exception_type_name, type_name
-from fairlib.core.sandbox import (
-    BoundedResult,
-    ComputeBounds,
-    IsolationLevel,
-    bounded_entry_point,
-)
-from fairlib.core.security_context import current_security_manager
+from fairlib.core.limits import exception_text, exception_type_name
+from fairlib.core.sandbox import IsolationLevel
 
 _LOG10_2 = math.log10(2)
-
-# The bounded child's entry point, a caller constant that is never derived
-# from input. The child interpreter runs with -I, so the name resolves
-# through the installed package.
-ENTRY_POINT = "fairlib.modules.action.tools.advanced_calculus_tool:compute_expression"
 
 # The one serialization point for SymPy's process-wide caches when the tool
 # evaluates on a worker thread; the GraphingTool's plot lock is the precedent.
@@ -174,18 +157,18 @@ class AdvancedCalculusTool(AbstractTool):
     renders; the algorithmic cost of a symbolic computation on small numbers
     is SymPy's own.
 
-    Where evaluation runs depends on the compute bounds. Under default
-    settings (no limits.compute and no bounds= argument) the expression is
-    evaluated on a worker thread under one process-wide lock, so the event
-    loop stays free and the result is the in-process text. With bounds
-    configured, from limits.compute or passed as bounds=, evaluation runs in
-    a bounded child through the security manager, the ambient one bound for
-    the dispatch or the one passed as security_manager=; a tripped bound
-    surfaces as ResourceExhaustedError at the tool boundary. Configured
-    bounds and no manager is SandboxUnavailableError: the tool never
-    evaluates in-process under bounds it cannot enforce. The bounded child
-    is a resource bound, not isolation: it runs as the same user with the
-    same reach, and it is fairlib's own code that runs there.
+    The expression is evaluated on a worker thread under one process-wide
+    lock, so the event loop stays free. The tool declares
+    IsolationLevel.BOUNDED, so once the executor holds a security manager
+    with compute bounds configured (limits.compute, or the manager's own
+    compute_bounds=) every dispatch runs in the bounded child, where the
+    tool is rebuilt from this class and evaluates the same way; a tripped
+    bound surfaces as ResourceExhaustedError at the tool boundary. The tool
+    itself holds no sandbox code. A MemoryError is never rendered as error
+    text: it leaves the tool, so the child reports its memory bound and an
+    in-process run reports a typed tool failure. The bounded child is a
+    resource bound, not isolation: it runs as the same user with the same
+    reach, and it is fairlib's own code that runs there.
     """
 
     name = "advanced_calculus_tool"
@@ -204,52 +187,9 @@ class AdvancedCalculusTool(AbstractTool):
     output_schema = TextResult
     # Symbolic computation only; no I/O, no mutation.
     side_effect = SideEffect.READ_ONLY
-
-    def __init__(
-        self,
-        *,
-        bounds: Optional[ComputeBounds] = None,
-        security_manager: Optional[AbstractSecurityManager] = None,
-    ) -> None:
-        """
-        Args:
-            bounds: A per-call opinion on the compute bounds, clamped to
-                limits.compute at every call; None means the settings apply
-                as they stand. The all-zero value is an opinion too and
-                cannot widen past a configured ceiling.
-            security_manager: The manager that runs the bounded child when
-                no manager is bound for the dispatch. The ambient manager,
-                which the executor and the agent bind, is consulted first.
-        """
-        if bounds is not None and type(bounds) is not ComputeBounds:
-            raise ConfigurationError(
-                f"bounds must be a ComputeBounds or None, not a {type_name(bounds)}."
-            )
-        if security_manager is not None and not isinstance(
-            security_manager, AbstractSecurityManager
-        ):
-            raise ConfigurationError(
-                "security_manager must be an AbstractSecurityManager or None, "
-                f"not a {type_name(security_manager)}."
-            )
-        self._bounds = bounds
-        self._security_manager = security_manager
-        # Set only through _for_bounded_child, per tool instance: with it a
-        # MemoryError leaves _compute and _parse_expression instead of being
-        # rendered as error text, so the child reports the memory bound.
-        self._memory_bounded = False
-
-    @classmethod
-    def _for_bounded_child(cls, memory_bounded: bool) -> "AdvancedCalculusTool":
-        """The tool one call of the bounded entry point evaluates with.
-
-        The flag lives on this instance alone, never on the module or the
-        class, so a tool built afterwards in the same process renders a
-        MemoryError as error text as it always has.
-        """
-        tool = cls()
-        tool._memory_bounded = memory_bounded
-        return tool
+    # Runs in the bounded child once a manager with compute bounds is bound
+    # to the executor; in-process until then.
+    isolation = IsolationLevel.BOUNDED
 
     async def acall(self, tool_input: CalculusInput) -> ToolOutput:
         """Run the calculus command and wrap its result in a TextResult.
@@ -259,78 +199,20 @@ class AdvancedCalculusTool(AbstractTool):
         the agent reads and reacts to, so those are returned as TextResult
         rather than raised.
 
-        With no effective bounds the expression is evaluated on a worker
-        thread under the module lock. A thread cannot be cancelled: under
-        default settings a runaway expression keeps its thread busy and
-        blocks interpreter exit, the cost of running unbounded. With
-        effective bounds the expression is evaluated in a bounded child;
-        ResourceBoundExceededError, SandboxWorkerError and
-        SandboxUnavailableError propagate unchanged, and the dispatch
-        boundary reports the first as ResourceExhaustedError with this
-        tool's name.
+        The expression is evaluated on a worker thread under the module
+        lock. A thread cannot be cancelled: with no bounds configured a
+        runaway expression keeps its thread busy and blocks interpreter
+        exit, the cost of running unbounded. Under configured bounds the
+        executor runs this same method inside the bounded child.
         """
-        expression = tool_input.expression
-        effective = ComputeBounds.effective(self._bounds)
-        manager = current_security_manager()
-        if manager is None:
-            manager = self._security_manager
-        if effective.is_unbounded():
-            return TextResult(
-                result=await asyncio.to_thread(self._compute_locked, expression)
-            )
-        if manager is None:
-            raise self._sandbox_unavailable()
-        # The per-call opinion goes to the manager, not the effective value:
-        # the manager clamps to the settings itself, and clamping is
-        # idempotent, so both sides hold the run to the same bounds.
-        result = await manager.arun_bounded(
-            ENTRY_POINT,
-            {"expression": expression, "memory_bounded": effective.memory_bytes != 0},
-            bounds=self._bounds,
-        )
-        return TextResult(result=self._render_result(result))
-
-    def _sandbox_unavailable(self) -> SandboxUnavailableError:
-        """The refusal for configured bounds with no manager to enforce them."""
-        sources = []
-        if self._bounds is not None and not self._bounds.is_unbounded():
-            sources.append("bounds= passed to the tool")
-        if not ComputeBounds.from_settings().is_unbounded():
-            sources.append("limits.compute")
-        return SandboxUnavailableError(
-            f"{self.name} has compute bounds configured ({' and '.join(sources)}) "
-            "and no security manager is bound to run the bounded child. Bind one "
-            "on the ToolExecutor or pass security_manager= to the tool; the tool "
-            "never evaluates in-process under configured bounds.",
-            required=IsolationLevel.BOUNDED,
-            available=(),
+        return TextResult(
+            result=await asyncio.to_thread(self._compute_locked, tool_input.expression)
         )
 
     def _compute_locked(self, expression: str) -> str:
         """Evaluate under the module lock, one expression at a time."""
         with _COMPUTE_LOCK:
             return self._compute(expression)
-
-    def _render_result(self, result: BoundedResult) -> str:
-        """The observation text for what the bounded child produced.
-
-        A raise inside the child is the tool's own error text, as it would
-        be in-process. The child is not trusted to have returned text: a
-        completed value of any other type is refused as a ToolInvocationError.
-        """
-        if result.raised is not None:
-            return (
-                "Error: Failed to compute expression. Details: "
-                f"{result.raised.text or result.raised.type_name}"
-            )
-        if type(result.value) is not str:
-            raise ToolInvocationError(
-                "The bounded child returned a "
-                f"{type_name(result.value)} where the calculus entry point "
-                "returns text.",
-                tool_name=self.name,
-            )
-        return result.value
 
     def _compute(self, expression: str) -> str:
         """
@@ -352,15 +234,10 @@ class AdvancedCalculusTool(AbstractTool):
                 return self._handle_integral(expression)
             else:
                 return "Error: Unsupported command. Use 'derivative(...)' or 'integral(...)'."
-        except MemoryError as e:
-            # Under a memory bound the child reports the bound; otherwise
-            # the exhaustion is error text like any other failure.
-            if self._memory_bounded:
-                raise
-            return (
-                "Error: Failed to compute expression. Details: "
-                f"{exception_text(e) or exception_type_name(e)}"
-            )
+        except MemoryError:
+            # Exhaustion is never error text: in the bounded child it is the
+            # memory bound, in-process it is a typed tool failure.
+            raise
         except Exception as e:
             return (
                 "Error: Failed to compute expression. Details: "
@@ -449,14 +326,18 @@ class AdvancedCalculusTool(AbstractTool):
         """
         try:
             tree = ast.parse(expr_str, mode="eval")
-            return self._build(tree.body)
-        except MemoryError as e:
-            # Most SymPy construction runs under this clause; under a memory
-            # bound the exhaustion leaves the tool so the child reports it.
-            if self._memory_bounded:
-                raise
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as e:
+            # The parser reports source too deep for its stack as a
+            # MemoryError of its own; that is a rejection of the text, not
+            # exhaustion.
             raise self._not_an_expression(e) from e
-        except (SyntaxError, ValueError, RecursionError) as e:
+        try:
+            return self._build(tree.body)
+        except MemoryError:
+            # Most SymPy construction runs under this clause; exhaustion
+            # leaves the tool so the child reports its memory bound.
+            raise
+        except (ValueError, RecursionError) as e:
             raise self._not_an_expression(e) from e
 
     def _not_an_expression(self, cause: BaseException) -> ToolInputValidationError:
@@ -619,16 +500,3 @@ class AdvancedCalculusTool(AbstractTool):
             f"Unsupported expression syntax: {type(node).__name__}",
             tool_name=self.name,
         )
-
-
-@bounded_entry_point
-def compute_expression(expression: str, memory_bounded: bool = False) -> str:
-    """Evaluate one calculus command in a bounded child; the entry point ENTRY_POINT names.
-
-    Returns the text a plain AdvancedCalculusTool renders in-process. With
-    memory_bounded True a MemoryError propagates out of both places the
-    tool renders it as error text, so the child reports the memory bound
-    instead of a completed error; with it False the text is the in-process
-    text byte for byte.
-    """
-    return AdvancedCalculusTool._for_bounded_child(memory_bounded)._compute(expression)
