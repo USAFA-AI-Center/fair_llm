@@ -17,7 +17,7 @@ child.
 """
 
 import os
-from typing import Mapping, Optional, TypeGuard
+from typing import Mapping, Optional
 
 from fairlib.core.errors import (
     FairlibError,
@@ -38,6 +38,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     JsonValue,
     RaisedInChild,
+    is_json_value,
     isolation_satisfies,
 )
 from fairlib.modules.security import sandbox_worker as protocol
@@ -54,7 +55,6 @@ __all__ = [
     "ReplyPump",
     "ReplyReader",
     "RequestPump",
-    "is_json_value",
 ]
 
 DRAIN_BYTES = 1 << 20
@@ -285,24 +285,6 @@ class ReplyPump:
             f"the reply is over the cap of {self._cap} bytes "
             "(limits.compute.reply_bytes)"
         )
-
-
-def is_json_value(value: object) -> TypeGuard[JsonValue]:
-    """Whether value is plain JSON data all the way down, checked without recursion."""
-    pending: list[object] = [value]
-    while pending:
-        item = pending.pop()
-        if item is None or type(item) in (bool, int, float, str):
-            continue
-        if type(item) is list:
-            pending.extend(item)
-        elif type(item) is dict:
-            if any(type(key) is not str for key in item):
-                return False
-            pending.extend(item.values())
-        else:
-            return False
-    return True
 
 
 class ReplyReader:

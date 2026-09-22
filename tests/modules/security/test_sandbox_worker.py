@@ -224,10 +224,21 @@ class TestImportIsInert:
     @pytest.mark.parametrize("name", ["sandbox_worker", "sandbox_selftest"])
     def test_importing_changes_nothing_about_the_process(self, name):
         dotted = f"fairlib.modules.security.{name}"
+        original = sys.modules.get(dotted)
         before = _snapshot()
         sys.modules.pop(dotted, None)
-        module = importlib.import_module(dotted)
-        importlib.reload(module)
+        try:
+            module = importlib.import_module(dotted)
+            importlib.reload(module)
+        finally:
+            # Re-executing the module made new class objects; every other
+            # test holds the originals, and a bounded tool's class path must
+            # resolve back to the class the registered tool is. Put the
+            # original module back, in sys.modules and on its package, so
+            # identity holds for the rest of the run.
+            if original is not None:
+                sys.modules[dotted] = original
+                setattr(sys.modules["fairlib.modules.security"], name, original)
         assert _snapshot() == before
 
     @pytest.mark.parametrize("name", ["sandbox_worker", "sandbox_selftest"])

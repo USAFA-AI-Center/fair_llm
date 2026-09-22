@@ -908,13 +908,18 @@ class TestTheBoundedChild:
             _dispatch(_executor(None), _SIMPLE)
         assert len(spawned) == 0
 
-    def test_a_worker_clone_serves_the_tool(self, work_root, spawned, compute):
+    def test_a_worker_clone_with_a_bag_is_refused_typed(
+        self, work_root, spawned, compute
+    ):
         compute(wall_seconds=30)
         clone = BasicSecurityManager().with_capability_bag(
             CapabilityBag.from_grants(tools=["advanced_calculus_tool"])
         )
-        assert _dispatch(_executor(clone), _SIMPLE) == _in_process(_SIMPLE)
-        assert len(spawned) == 1
+        # The child holds no manager, so a bag's grants cannot travel; the
+        # dispatch is refused before any spawn rather than run unenforced.
+        with pytest.raises(ToolInvocationError, match="capability bag"):
+            _dispatch(_executor(clone), _SIMPLE)
+        assert len(spawned) == 0
 
     def test_a_factory_built_agent_reaches_the_child(self, work_root, spawned, compute):
         compute(wall_seconds=30)

@@ -13,9 +13,8 @@ from typing import Any
 
 import pytest
 
-from fairlib.core.sandbox import ComputeBounds, IsolationLevel
+from fairlib.core.sandbox import ComputeBounds, IsolationLevel, is_json_value
 from fairlib.modules.security import sandbox_worker as protocol
-from fairlib.modules.security.bounded_io import is_json_value
 from fairlib.modules.security.sandbox_worker import (
     FrameDecoder,
     WorkerRequest,
@@ -513,10 +512,10 @@ class TestIsJsonValue:
             assert is_json_value(value) is False
 
     @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
-    def test_a_non_finite_float_is_a_float_here_and_refused_by_the_frame(self, value):
-        # The guard checks types; the frame layer refuses NaN and the
-        # infinities in both directions, so neither ever reaches it.
-        assert is_json_value(value) is True
+    def test_a_non_finite_float_is_refused_here_and_by_the_frame(self, value):
+        # A NaN or an infinity has no JSON spelling: the predicate refuses it,
+        # and the frame layer refuses it again on its own.
+        assert is_json_value(value) is False
         assert encode_frame({"value": value}) is None
 
     def test_nesting_deeper_than_the_stack_is_walked_without_recursion(self):

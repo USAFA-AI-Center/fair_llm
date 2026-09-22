@@ -66,6 +66,7 @@ class _RecordingManager(AbstractSecurityManager):
         self.result = result
         self.raising = raising
         self.requests: list[tuple[str, dict[str, Any], Optional[ComputeBounds]]] = []
+        self.tool_names: list[Optional[str]] = []
 
     def validate_input(self, text: str) -> bool:
         return True
@@ -76,7 +77,10 @@ class _RecordingManager(AbstractSecurityManager):
     async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
         raise NotImplementedError
 
-    async def arun_bounded(self, entry_point, arguments, *, bounds=None, required=None):
+    async def arun_bounded(
+        self, entry_point, arguments, *, bounds=None, required=None, tool_name=None
+    ):
+        self.tool_names.append(tool_name)
         self.requests.append((entry_point, dict(arguments), bounds))
         if self.raising is not None:
             raise self.raising
@@ -271,3 +275,131 @@ class TestThroughTheRealChild:
             _run(executor, "sandbox_selftest_tool", "manager") == "manager bound: False"
         )
         del _Undeclared
+
+
+class _NetworkDeclared(_Declared):
+    name = "network_tool"
+    reaches_network = True
+
+
+class _ExternalDeclared(_Declared):
+    name = "external_tool"
+    side_effect = SideEffect.EXTERNAL_READ
+
+
+class _Rooted(_Declared):
+    """The shape of a rooted file tool, whose path grants are checked inside acall."""
+
+    name = "rooted_tool"
+
+    def __init__(self, root: str = "/srv") -> None:
+        super().__init__()
+        self.root = root
+
+    def bounded_construction(self) -> dict[str, Any]:
+        return {"root": self.root}
+
+
+class TestEnforcementThatCannotTravel:
+    @pytest.mark.parametrize("tool", [_NetworkDeclared(), _ExternalDeclared()])
+    def test_a_network_tool_declared_bounded_is_refused(self, compute, tool) -> None:
+        compute(wall_seconds=5.0)
+        manager = _RecordingManager(_result())
+        with pytest.raises(ToolInvocationError, match="reaches the network"):
+            _run(_executor(tool, manager), tool.name, "x")
+        assert manager.requests == []
+        assert tool.calls == []
+
+    def test_a_manager_with_a_capability_bag_refuses_before_any_spawn(self) -> None:
+        from fairlib.core.capability_bag import CapabilityBag
+
+        manager = BasicSecurityManager(
+            compute_bounds=ComputeBounds(wall_seconds=5),
+            capability_bag=CapabilityBag.from_grants(
+                tools=["rooted_tool"], path_prefixes=["/srv/public"]
+            ),
+        )
+        tool = _Rooted("/srv")
+        with pytest.raises(ToolInvocationError, match="capability bag") as info:
+            _run(_executor(tool, manager), "rooted_tool", "secret/flag.txt")
+        assert info.value.retryable is False
+        assert tool.calls == []
+
+    def test_an_empty_bag_refuses_too(self) -> None:
+        from fairlib.core.capability_bag import CapabilityBag
+
+        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=5))
+        clone = manager.with_capability_bag(
+            CapabilityBag.from_grants(tools=["declared_tool"])
+        )
+        with pytest.raises(ToolInvocationError, match="capability bag"):
+            _run(_executor(_Declared(), clone), "declared_tool", "x")
+
+    def test_a_bag_does_not_touch_a_tool_that_runs_in_process(self) -> None:
+        from fairlib.core.capability_bag import CapabilityBag
+
+        manager = BasicSecurityManager(
+            capability_bag=CapabilityBag.from_grants(tools=["plain_tool"])
+        )
+        assert _run(_executor(_Plain(), manager), "plain_tool", "x") == "in-process x"
+
+
+class TestTheRunIsAttributed:
+    def test_the_event_and_the_observation_name_the_tool(self, work_root) -> None:
+        from fairlib.core.event_bus import AgentEventBus
+        from fairlib.core.events import BoundedRunEvent
+
+        bus = AgentEventBus()
+        seen: list[BoundedRunEvent] = []
+        bus.subscribe(BoundedRunEvent, seen.append)
+        manager = BasicSecurityManager(
+            events=bus, compute_bounds=ComputeBounds(wall_seconds=1)
+        )
+        executor = _executor(SelftestTool(), manager)
+        with pytest.raises(ResourceExhaustedError) as info:
+            _run(executor, "sandbox_selftest_tool", "sleep:30")
+        observation = info.value.render_observation()
+        assert "tool 'sandbox_selftest_tool'" in observation
+        assert "bounded_tool:run_tool" not in observation
+        assert [e.tool_name for e in seen] == ["sandbox_selftest_tool"]
+
+
+class TestPolicyAndReachEdges:
+    def test_a_manager_answering_with_something_else_is_refused(self, compute) -> None:
+        compute(wall_seconds=5.0)
+
+        class _OddManager(_RecordingManager):
+            def compute_bounds_for(self, tool):  # type: ignore[override]
+                return {"wall_seconds": 1}
+
+        with pytest.raises(ToolInvocationError, match="compute_bounds_for must return"):
+            _run(_executor(_Declared(), _OddManager(_result())), "declared_tool", "x")
+
+    def test_isolated_declared_is_refused_through_a_dispatch(self) -> None:
+        class _Isolated(_Declared):
+            name = "isolated_tool"
+            isolation = IsolationLevel.ISOLATED
+
+        with pytest.raises(ToolInvocationError, match="ISOLATED") as info:
+            _run(
+                _executor(_Isolated(), _RecordingManager(_result())),
+                "isolated_tool",
+                "x",
+            )
+        assert info.value.retryable is False
+
+    def test_a_parent_package_that_fails_to_import_is_a_typed_refusal(
+        self, compute, monkeypatch
+    ) -> None:
+        import importlib.util
+
+        compute(wall_seconds=5.0)
+
+        def blow_up(name: str, package: Optional[str] = None) -> None:
+            raise RuntimeError("side effect at import")
+
+        monkeypatch.setattr(importlib.util, "find_spec", blow_up)
+        manager = _RecordingManager(_result())
+        with pytest.raises(ToolInvocationError, match="could not be looked up"):
+            _run(_executor(_Declared(), manager), "declared_tool", "x")
+        assert manager.requests == []

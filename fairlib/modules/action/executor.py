@@ -28,7 +28,7 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
-from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_bounds
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     AbstractToolRegistry,
@@ -305,17 +305,24 @@ class ToolExecutor(AbstractToolExecutor):
         security_token = set_security_manager(self.security_manager)
         try:
             bounds = self._bounds_for(tool, tool_name)
+            manager = self.security_manager
             if bounds is None:
                 result = await tool.acall(model)
+            elif manager is None:
+                # _bounds_for refuses this case itself; the guard keeps the
+                # invariant typed rather than assumed.
+                raise SandboxUnavailableError(
+                    f"Tool '{tool_name}' runs under compute bounds and no security "
+                    "manager is bound to the executor.",
+                    required=IsolationLevel.BOUNDED,
+                    available=(),
+                )
             else:
                 # The manager decided this dispatch runs bounded and owns the
                 # mechanism: the tool is rebuilt in the bounded child and its
                 # output_schema value comes back as the ToolOutput rendered
                 # below like any other. The tool itself knows nothing of this.
-                assert self.security_manager is not None
-                result = await self.security_manager.arun_tool_bounded(
-                    tool, model, bounds
-                )
+                result = await manager.arun_tool_bounded(tool, model, bounds)
         except CapabilityDeniedError as exc:
             # Path (and other in-tool) capability denials bubble as typed denials.
             self._emit_capability_denied(
@@ -415,7 +422,7 @@ class ToolExecutor(AbstractToolExecutor):
                     f"ComputeBounds or None, not a {type(decided).__name__}."
                 )
             return decided
-        bounds = ComputeBounds.for_tool(tool_name, getattr(tool, "isolation", None))
+        bounds = dispatch_bounds(tool)
         if bounds is None:
             return None
         raise SandboxUnavailableError(

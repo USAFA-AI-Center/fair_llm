@@ -594,6 +594,10 @@ class BoundedRunEvent(FairlibEvent):
         outcome: How the run ended.
         duration_seconds: Wall-clock seconds from spawn to the end of the
             run; 0.0 for a run refused before any child was spawned.
+        tool_name: The name of the tool this run was a dispatch of, when the
+            executor ran a tool bounded; None for a run of compute that is
+            not a tool. Every bounded tool dispatch runs the same shipped
+            entry point, so this field is what names the tool.
         bound: The bound that stopped a BOUND_TRIPPED run; None otherwise.
             An event whose bound disagrees with its outcome is refused with
             ConfigurationError.
@@ -622,10 +626,16 @@ class BoundedRunEvent(FairlibEvent):
     outcome: Outcome
     duration_seconds: float
     bound: Optional[Bound] = None
+    tool_name: Optional[str] = None
 
     def __post_init__(self) -> None:
         from fairlib.core.errors import ConfigurationError
 
+        if self.tool_name is not None and type(self.tool_name) is not str:
+            raise ConfigurationError(
+                "A BoundedRunEvent's tool_name must be a str or None, not a "
+                f"{type(self.tool_name).__name__}."
+            )
         tripped = self.outcome is BoundedRunEvent.Outcome.BOUND_TRIPPED
         if tripped and self.bound is None:
             raise ConfigurationError(

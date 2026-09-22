@@ -395,10 +395,10 @@ class SelftestTool(AbstractTool):
         if command == "echo":
             return TextResult(result=self.prefix + argument)
         if command == "spin":
-            spin(float(argument))
+            spin(self._seconds(command, argument))
             return TextResult(result=f"spun {argument}")
         if command == "sleep":
-            sleep(float(argument))
+            sleep(self._seconds(command, argument))
             return TextResult(result=f"slept {argument}")
         if command == "raise":
             raise ConfigurationError(argument)
@@ -412,3 +412,13 @@ class SelftestTool(AbstractTool):
         raise ToolInputValidationError(
             f"unknown selftest command {command!r}", tool_name=self.name
         )
+
+    def _seconds(self, command: str, argument: str) -> float:
+        try:
+            return float(argument)
+        except ValueError as exc:
+            raise ToolInputValidationError(
+                f"selftest command {command!r} needs a number of seconds, "
+                f"got {argument!r}",
+                tool_name=self.name,
+            ) from exc

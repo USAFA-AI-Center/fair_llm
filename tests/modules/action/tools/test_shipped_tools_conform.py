@@ -439,8 +439,11 @@ def _shipped_tool_classes():
             yield sub
             yield from descend(sub)
 
+    # By qualified name, not identity: a test that reloads a shipped module
+    # (the worker's inertness test reloads sandbox_selftest) re-executes its
+    # class statements, and each copy of a class is a distinct object.
     return {
-        cls
+        f"{cls.__module__}.{cls.__qualname__}"
         for cls in descend(AbstractTool)
         if cls.__module__.startswith("fairlib.") and not inspect.isabstract(cls)
     }
@@ -448,6 +451,9 @@ def _shipped_tool_classes():
 
 def test_every_shipped_tool_has_a_case(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    covered = {type(CASES[key](tmp_path).tool) for key in CASES}
-    missing = sorted(cls.__name__ for cls in _shipped_tool_classes() - covered)
+    covered = {
+        f"{type(case.tool).__module__}.{type(case.tool).__qualname__}"
+        for case in (CASES[key](tmp_path) for key in CASES)
+    }
+    missing = sorted(_shipped_tool_classes() - covered)
     assert not missing, f"shipped tools without a conformance case: {missing}"

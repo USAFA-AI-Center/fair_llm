@@ -212,6 +212,10 @@ class AbstractTool(ABC):
     # class and bounded_construction(), validates the input through
     # input_schema and returns the output_schema value; the tool writes no
     # sandbox code. With no bounds configured a BOUNDED tool runs in-process.
+    # The child holds no security manager, so a tool that reaches the
+    # network cannot declare BOUNDED, and a manager that holds a capability
+    # bag refuses every bounded dispatch: enforcement done inside acall
+    # cannot travel to the child, and it is never silently dropped.
     isolation: Optional[IsolationLevel] = None
 
     def bounded_construction(self) -> Mapping[str, JsonValue]:

@@ -60,12 +60,10 @@ from fairlib.core.errors import (
 )
 from fairlib.core.limits import (
     bounded,
-    exact_isinstance,
     exception_text,
     exception_type_name,
     limit,
     limit_float,
-    optional_str,
     type_name,
 )
 from fairlib.core.log import get_logger
@@ -77,6 +75,7 @@ from fairlib.core.sandbox import (
     JsonValue,
     RaisedInChild,
     isolation_satisfies,
+    names_missing_module,
 )
 from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.bounded_io import (
@@ -175,21 +174,6 @@ def _exit_text(status: Optional[int]) -> str:
     return f"it exited with code {status}"
 
 
-def _names_missing_module(exc: Exception, module: str) -> bool:
-    """Whether exc says that module, or a package above it, does not exist.
-
-    A package that exists and fails to import something of its own raises
-    the same type, and is a different failure: the entry point's module may
-    be there.
-    """
-    if not exact_isinstance(exc, ModuleNotFoundError):
-        return False
-    missing = optional_str(exc.name)
-    if missing is None:
-        return False
-    return module == missing or module.startswith(missing + ".")
-
-
 def _resolve_origins(entry_point: object) -> tuple[str, ...]:
     """Refuse an entry point no child could run; return where its module lives.
 
@@ -215,7 +199,7 @@ def _resolve_origins(entry_point: object) -> tuple[str, ...]:
     try:
         spec = importlib.util.find_spec(module)
     except Exception as exc:  # the parent packages' imports are the caller's code
-        if not _names_missing_module(exc, module):
+        if not names_missing_module(exc, module):
             raise SandboxWorkerError(
                 f"The module of {entry_point} could not be looked up: "
                 f"{exception_type_name(exc)}: {exception_text(exc)}"
@@ -290,9 +274,13 @@ class _Run:
         knobs: _Knobs,
         cancel: Optional[threading.Event],
         audit: _Audit,
+        label: Optional[str] = None,
     ) -> None:
         self._worker_path = worker_path
         self._entry_point = entry_point
+        # What the run is called in its texts: the dispatching tool when
+        # the executor runs a tool bounded, else the entry point.
+        self._subject = f"tool {label!r}" if label is not None else entry_point
         self._arguments = arguments
         self._bounds = bounds
         self._required = required
@@ -348,7 +336,7 @@ class _Run:
         """Encode the request, or refuse one the child could not take."""
         if any(type(name) is not str for name in self._arguments):
             raise SandboxWorkerError(
-                f"The arguments of {self._entry_point} are not plain JSON data: "
+                f"The arguments of {self._subject} are not plain JSON data: "
                 "an argument name is not text."
             )
         frame = protocol.encode_frame(
@@ -368,19 +356,19 @@ class _Run:
         )
         if frame is None:
             raise SandboxWorkerError(
-                f"The arguments of {self._entry_point} are not plain JSON data "
+                f"The arguments of {self._subject} are not plain JSON data "
                 "that fits one request."
             )
         cap = self._knobs.request_bytes
         if cap != 0 and len(frame) > cap:
             raise SandboxWorkerError(
-                f"The request for {self._entry_point} is {len(frame)} bytes, over "
+                f"The request for {self._subject} is {len(frame)} bytes, over "
                 f"the cap of {cap} (limits.compute.request_bytes)."
             )
         longest = protocol.MAX_REQUEST_BYTES
         if len(frame) - protocol.PREFIX_DIGITS > longest:
             raise SandboxWorkerError(
-                f"The request for {self._entry_point} is longer than the "
+                f"The request for {self._subject} is longer than the "
                 f"{longest} bytes the bounded child reads."
             )
         return frame
@@ -700,13 +688,13 @@ class _Run:
             raise self._tripped(Bound.CPU, bounds.cpu_seconds, "seconds")
         if self._stop == _Stop.CANCEL:
             raise SandboxWorkerError(
-                f"The bounded run of {self._entry_point} was cancelled and its "
+                f"The bounded run of {self._subject} was cancelled and its "
                 "process group was killed."
             )
         problem = None if self._reply is None else self._reply.problem
         if self._stop == _Stop.REPLY and problem is not None:
             raise SandboxWorkerError(
-                f"The bounded child's reply to {self._entry_point} was refused: "
+                f"The bounded child's reply to {self._subject} was refused: "
                 f"{problem}. Its process group was killed."
             )
         if self._status_lost and not self._problems:
@@ -716,7 +704,7 @@ class _Run:
             )
         if self._problems:
             raise SandboxWorkerError(
-                f"The bounded run of {self._entry_point} could not be verified: "
+                f"The bounded run of {self._subject} could not be verified: "
                 + "; ".join(self._problems)
                 + "."
             )
@@ -726,7 +714,7 @@ class _Run:
         self, bound: Bound, value: float, unit: str
     ) -> ResourceBoundExceededError:
         return ResourceBoundExceededError(
-            f"The bounded run of {self._entry_point} reached its {bound.value} "
+            f"The bounded run of {self._subject} reached its {bound.value} "
             f"bound of {value} {unit}; its process group was killed.",
             bound=bound,
             limit=value,
@@ -741,7 +729,7 @@ class _Run:
         if status is not None and status < 0:
             raise self._died(f"{_exit_text(status)} and gave no usable result")
         reader = ReplyReader(
-            self._entry_point,
+            self._subject,
             self._bounds,
             self._required,
             self._knobs.text_chars,
@@ -790,7 +778,7 @@ class _Run:
                 tail = pump.text()[-_STDERR_EXCERPT_CHARS:]
                 excerpt = f" Its standard error ends: {tail!r}"
         return SandboxWorkerError(
-            f"The bounded child running {self._entry_point} failed: {how}.{excerpt}"
+            f"The bounded child running {self._subject} failed: {how}.{excerpt}"
         )
 
     def _result(
@@ -811,7 +799,7 @@ class _Run:
 
     def _os_failure(self, what: str, exc: BaseException) -> SandboxWorkerError:
         return SandboxWorkerError(
-            f"{what} for the bounded run of {self._entry_point}: "
+            f"{what} for the bounded run of {self._subject}: "
             f"{exception_type_name(exc)}: {exception_text(exc)}"
         )
 
@@ -851,6 +839,7 @@ class BoundedRunner:
         *,
         required: IsolationLevel = IsolationLevel.BOUNDED,
         cancel: Optional[threading.Event] = None,
+        label: Optional[str] = None,
     ) -> BoundedResult:
         """Run entry_point with arguments in a bounded child; return what it produced.
 
@@ -868,6 +857,10 @@ class BoundedRunner:
             bounds: The effective bounds, already clamped to the settings.
                 The kill grace, the reply cap and the request cap are read
                 from limits.compute when the call starts.
+            label: The name of the tool this run is a dispatch of, when the
+                executor runs a tool bounded; it names the run in every
+                text the run produces in place of the entry point, which is
+                then fairlib's own. None names the run by its entry point.
             required: The isolation level the caller needs.
             cancel: Set it to stop the run: the group is killed and the call
                 raises. Set before the call, nothing is started.
@@ -885,7 +878,9 @@ class BoundedRunner:
         audit = _Audit()
         started = time.monotonic()
         try:
-            result = self._run(entry_point, arguments, bounds, required, cancel, audit)
+            result = self._run(
+                entry_point, arguments, bounds, required, cancel, audit, label
+            )
             audit.outcome = "completed" if result.completed else "raised"
             return result
         except ResourceBoundExceededError as exc:
@@ -896,9 +891,10 @@ class BoundedRunner:
             raise
         finally:
             logger.info(
-                "Bounded run: entry_point=%s bounds=(%s) pid=%s outcome=%s "
+                "Bounded run: entry_point=%s label=%s bounds=(%s) pid=%s outcome=%s "
                 "stdout_bytes=%d stderr_bytes=%d seconds=%.3f",
                 bounded(repr(entry_point), _LOG_TEXT_CHARS),
+                bounded(repr(label), _LOG_TEXT_CHARS),
                 self._describe(bounds),
                 audit.pid,
                 audit.outcome,
@@ -924,8 +920,13 @@ class BoundedRunner:
         required: IsolationLevel,
         cancel: Optional[threading.Event],
         audit: _Audit,
+        label: Optional[str] = None,
     ) -> BoundedResult:
         self._require(required)
+        if label is not None and type(label) is not str:
+            raise ConfigurationError(
+                f"label must be a str or None, not a {type_name(label)}."
+            )
         if type(bounds) is not ComputeBounds:
             raise ConfigurationError(
                 f"bounds must be a ComputeBounds, not a {type_name(bounds)}."
@@ -950,6 +951,7 @@ class BoundedRunner:
             _Knobs.read(),
             cancel,
             audit,
+            label,
         )
         try:
             run.execute()

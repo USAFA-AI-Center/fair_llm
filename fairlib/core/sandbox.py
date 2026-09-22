@@ -10,19 +10,31 @@ This module imports core.errors and core.limits only, so every layer can
 import it.
 """
 
+import math
 from dataclasses import dataclass
 from enum import Enum
 from types import FunctionType
-from typing import Callable, Mapping, Optional, TypeAlias, TypeVar, Union, cast
+from typing import (
+    Callable,
+    Mapping,
+    Optional,
+    TypeAlias,
+    TypeGuard,
+    TypeVar,
+    Union,
+    cast,
+)
 from weakref import WeakSet
 
 from fairlib.core.errors import ConfigurationError, SandboxUnavailableError
 from fairlib.core.limits import (
+    exact_isinstance,
     limit,
     limit_float,
     named_limits,
     optional_float,
     optional_int,
+    optional_str,
     type_name,
 )
 
@@ -95,6 +107,53 @@ def isolation_satisfies(achieved: IsolationLevel, required: IsolationLevel) -> b
 
 
 _N = TypeVar("_N", int, float)
+
+
+def is_json_value(value: object) -> TypeGuard[JsonValue]:
+    """Whether value is plain JSON data all the way down, checked without recursion.
+
+    The one statement of what JsonValue means at runtime: None, bool, int,
+    finite float, str, lists of these and dicts with str keys, by exact
+    type (a NaN or an infinity has no JSON spelling). The
+    wire reader, the bounded-tool request and the tool conformance suite
+    all ask this function, so what an adopter checks before shipping is
+    what the seam refuses at dispatch.
+    """
+    pending: list[object] = [value]
+    while pending:
+        item = pending.pop()
+        if type(item) is float:
+            if not math.isfinite(item):
+                return False
+            continue
+        if item is None or type(item) in (bool, int, str):
+            continue
+        if type(item) is list:
+            pending.extend(item)
+        elif type(item) is dict:
+            if any(type(key) is not str for key in item):
+                return False
+            pending.extend(item.values())
+        else:
+            return False
+    return True
+
+
+def names_missing_module(exc: BaseException, module: str) -> bool:
+    """Whether exc says that module, or a package above it, does not exist.
+
+    A package that exists and fails to import something of its own raises
+    the same type, and is a different failure: the module may be there.
+    The exception is a caught raw one, so its real type and its name field
+    are read through fairlib's own readers.
+    """
+    if not exact_isinstance(exc, ModuleNotFoundError):
+        return False
+    missing = optional_str(getattr(exc, "name", None))
+    if missing is None:
+        return False
+    return module == missing or module.startswith(missing + ".")
+
 
 BOUNDED_TOOL_ENTRY_POINT = "fairlib.modules.security.bounded_tool:run_tool"
 """The entry point that runs any tool inside the bounded child.
@@ -240,6 +299,14 @@ class ComputeBounds:
         entry = named_limits("limits", "compute", "tools").get(tool_name)
         if entry is None:
             return None
+        fields = ("cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes")
+        if not isinstance(entry, Mapping) and not all(
+            hasattr(entry, name) for name in fields
+        ):
+            raise ConfigurationError(
+                f"limits.compute.tools.{tool_name} must be a mapping of bound fields, "
+                f"not a {type_name(entry)}."
+            )
 
         def field(name: str) -> object:
             if isinstance(entry, Mapping):
@@ -284,7 +351,7 @@ class ComputeBounds:
         runs bounded when it declares IsolationLevel.BOUNDED or when its
         name has an entry under limits.compute.tools (or in named, the
         programmatic form of that map); otherwise the answer is None and
-        the tool runs in-process as it always has. The bounds are the
+        the tool runs in-process. The bounds are the
         tool's own entry clamped to the ceiling, where the ceiling is
         limits.compute tightened by the ceiling argument (the programmatic
         form of limits.compute); a per-tool value tightens and never widens.

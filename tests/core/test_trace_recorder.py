@@ -122,6 +122,7 @@ def test_the_bounded_run_event_is_traced_as_plain_data():
             outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED,
             duration_seconds=10.25,
             bound=Bound.WALL,
+            tool_name="calculus",
         )
     )
     trace = recorder.finish(input_text="go")
@@ -140,6 +141,7 @@ def test_the_bounded_run_event_is_traced_as_plain_data():
         "outcome": "bound_tripped",
         "duration_seconds": 10.25,
         "bound": "wall",
+        "tool_name": "calculus",
     }
     assert json.loads(json.dumps(trace.to_dict()))["events"][0]["payload"] == (
         records[0].payload

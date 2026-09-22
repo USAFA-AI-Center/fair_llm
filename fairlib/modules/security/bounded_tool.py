@@ -24,7 +24,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.tools import AbstractTool, ToolOutput
-from fairlib.core.limits import type_name
+from fairlib.core.limits import exception_text, exception_type_name, type_name
 from fairlib.core.sandbox import JsonValue, bounded_entry_point
 
 __all__ = ["run_tool"]
@@ -106,7 +106,7 @@ def run_tool(
     except Exception as exc:
         raise ToolInputValidationError(
             f"Tool {tool_name!r} refused its input inside the bounded child: "
-            f"{type_name(exc)}: {exc}",
+            f"{exception_type_name(exc)}: {exception_text(exc)}",
             tool_name=tool_name,
         ) from exc
     output = _run_on_a_private_loop(instance.acall(model))

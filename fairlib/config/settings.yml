@@ -244,7 +244,9 @@ limits:
     # beneath the ceiling above (0 on a field inherits the ceiling). A tool
     # that declares isolation = IsolationLevel.BOUNDED needs no entry here;
     # an entry bounds a tool that declares nothing, such as one you do not
-    # own. Example:
+    # own. The bounded child holds no security manager: a tool that reaches
+    # the network is refused, and so is every bounded dispatch from a
+    # manager that holds a capability bag. Example:
     #   tools:
     #     advanced_calculus_tool: {cpu_seconds: 8, wall_seconds: 10}
     tools: {}

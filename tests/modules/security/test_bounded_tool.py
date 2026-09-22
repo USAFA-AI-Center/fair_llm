@@ -179,6 +179,7 @@ class _RecordingManager(AbstractSecurityManager):
     def __init__(self, result: Optional[BoundedResult] = None) -> None:
         self.result = result
         self.requests: list[tuple[str, dict[str, Any], Optional[ComputeBounds]]] = []
+        self.tool_names: list[Optional[str]] = []
 
     def validate_input(self, text: str) -> bool:
         return True
@@ -189,7 +190,10 @@ class _RecordingManager(AbstractSecurityManager):
     async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
         raise NotImplementedError
 
-    async def arun_bounded(self, entry_point, arguments, *, bounds=None, required=None):
+    async def arun_bounded(
+        self, entry_point, arguments, *, bounds=None, required=None, tool_name=None
+    ):
+        self.tool_names.append(tool_name)
         self.requests.append((entry_point, dict(arguments), bounds))
         if self.result is None:
             raise SandboxWorkerError("no child here")
@@ -309,7 +313,7 @@ class TestTheRequest:
             bounded_tool_request(_Rooted("/srv"), StringInput(input="x"))
 
     def test_a_construction_value_that_is_not_json_is_refused(self) -> None:
-        with pytest.raises(ConfigurationError, match="not JSON"):
+        with pytest.raises(ConfigurationError, match="mapping of str to JSON"):
             bounded_tool_request(_NotJsonConstruction(), StringInput(input="x"))
 
     def test_a_construction_that_is_not_a_mapping_is_refused(self) -> None:
@@ -493,3 +497,136 @@ def _request_fields() -> dict[str, Any]:
         else:
             values[name] = 0
     return values
+
+
+class _ForgedPath(_Echo):
+    """Its class path names a sibling class in this module; it is not that class."""
+
+    name = "forged_tool"
+    __qualname__ = "_Echo"
+
+
+class _NanConstruction(_Echo):
+    name = "nan_construction"
+
+    def bounded_construction(self) -> dict[str, Any]:
+        return {"ratio": float("nan")}
+
+
+class _TupleConstruction(_Echo):
+    name = "tuple_construction"
+
+    def bounded_construction(self) -> dict[str, Any]:
+        return {"roots": ("/a", "/b")}
+
+
+class _ExtraKeyConstruction(_Echo):
+    name = "extra_key"
+
+    def bounded_construction(self) -> dict[str, Any]:
+        return {"surprise": 1}
+
+
+class _RaisingMeta(type(_Echo)):
+    def __getattribute__(cls, name: str) -> Any:
+        if name == "__qualname__":
+            raise ValueError("no name for you")
+        return super().__getattribute__(name)
+
+
+class TestTheRequestRefusals:
+    def test_a_path_that_names_another_class_is_refused(self) -> None:
+        with pytest.raises(ConfigurationError, match="does not name its class"):
+            bounded_tool_request(_ForgedPath(), StringInput(input="x"))
+
+    @pytest.mark.parametrize("tool", [_NanConstruction(), _TupleConstruction()])
+    def test_a_construction_value_the_json_predicate_refuses_is_refused(
+        self, tool: AbstractTool
+    ) -> None:
+        with pytest.raises(ConfigurationError, match="mapping of str to JSON"):
+            bounded_tool_request(tool, StringInput(input="x"))
+
+    def test_a_construction_key_the_constructor_does_not_take_is_refused(self) -> None:
+        with pytest.raises(ConfigurationError, match="does not take"):
+            bounded_tool_request(_ExtraKeyConstruction(), StringInput(input="x"))
+
+    def test_a_class_attribute_that_raises_is_a_typed_refusal(self) -> None:
+        cls = _RaisingMeta("Odd", (_Echo,), {"name": "odd_tool"})
+        with pytest.raises(ConfigurationError, match="reading its class path raised"):
+            bounded_tool_request(cls(), StringInput(input="x"))
+
+    def test_the_conformance_and_dispatch_predicates_are_one(self) -> None:
+        from fairlib.conformance import check_tool_conformance
+        from fairlib.conformance.tools import ToolConformanceCase
+        from fairlib.core.sandbox import is_json_value
+        from fairlib.modules.security import bounded_io
+
+        assert bounded_io.is_json_value is is_json_value
+        report = check_tool_conformance(
+            ToolConformanceCase(_NanConstruction(), StringInput(input="x"), "x")
+        )
+        finding = next(f for f in report.findings if f.check == "isolation_declaration")
+        assert finding.status.value == "failed"
+
+
+class TestTheToolNameOnTheRun:
+    def test_the_event_and_the_texts_name_the_tool(self, work_root) -> None:
+        from fairlib.core.event_bus import AgentEventBus
+        from fairlib.core.events import BoundedRunEvent
+
+        bus = AgentEventBus()
+        seen: list[BoundedRunEvent] = []
+        bus.subscribe(BoundedRunEvent, seen.append)
+        manager = BasicSecurityManager(events=bus)
+        with pytest.raises(ResourceBoundExceededError) as info:
+            asyncio.run(
+                manager.arun_tool_bounded(
+                    SelftestTool(),
+                    StringInput(input="sleep:30"),
+                    ComputeBounds(wall_seconds=1),
+                )
+            )
+        assert "tool 'sandbox_selftest_tool'" in str(info.value)
+        assert "bounded_tool:run_tool" not in str(info.value)
+        assert [e.tool_name for e in seen] == ["sandbox_selftest_tool"]
+        assert seen[0].entry_point == BOUNDED_TOOL_ENTRY_POINT
+
+    def test_a_run_that_is_not_a_tool_is_named_by_its_entry_point(
+        self, work_root
+    ) -> None:
+        manager = BasicSecurityManager()
+        with pytest.raises(ResourceBoundExceededError) as info:
+            manager.run_bounded(
+                "fairlib.modules.security.sandbox_selftest:sleep",
+                {"seconds": 30},
+                bounds=ComputeBounds(wall_seconds=1),
+            )
+        assert "sandbox_selftest:sleep" in str(info.value)
+
+    @pytest.mark.parametrize("bad", [7, b"x", ["t"]])
+    def test_a_tool_name_that_is_not_text_is_refused(self, bad: object) -> None:
+        with pytest.raises(ConfigurationError, match="tool_name"):
+            BasicSecurityManager().run_bounded(
+                BOUNDED_TOOL_ENTRY_POINT,
+                {},
+                bounds=_WALL,
+                tool_name=bad,  # type: ignore[arg-type]
+            )
+
+
+class TestSelftestToolArguments:
+    @pytest.mark.parametrize("text", ["spin:abc", "sleep:", "spin:1.5.2"])
+    def test_a_seconds_argument_that_is_not_a_number_is_a_typed_refusal(
+        self, text: str
+    ) -> None:
+        from fairlib.core.errors import ToolInputValidationError
+
+        with pytest.raises(ToolInputValidationError, match="needs a number of seconds"):
+            asyncio.run(SelftestTool().acall(StringInput(input=text)))
+
+    def test_a_tool_without_an_output_schema_is_a_typed_refusal(self) -> None:
+        class _NoSchema(_Echo):
+            output_schema = None  # type: ignore[assignment]
+
+        with pytest.raises(ConfigurationError, match="declares no output_schema"):
+            bounded_tool_output(_NoSchema(), _result())

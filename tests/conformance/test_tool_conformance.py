@@ -30,6 +30,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
+from fairlib.core.sandbox import IsolationLevel
 from fairlib.modules.action import executor as executor_module
 
 
@@ -992,9 +993,7 @@ def test_the_required_field_probe_validates_the_schema_once():
 
 
 class _BoundedEchoTool(EchoTool):
-    isolation = __import__(
-        "fairlib.core.sandbox", fromlist=["IsolationLevel"]
-    ).IsolationLevel.BOUNDED
+    isolation = IsolationLevel.BOUNDED
 
 
 class _BadIsolationTool(EchoTool):
@@ -1035,3 +1034,13 @@ def test_isolation_declaration_fails_on_a_broken_declaration(tool, fragment):
     report = check_tool_conformance(_case(tool))
     assert _status(report, "isolation_declaration") is CheckStatus.FAILED
     assert fragment in _detail(report, "isolation_declaration")
+
+
+class _NetworkBoundedTool(_BoundedEchoTool):
+    reaches_network = True
+
+
+def test_a_network_tool_cannot_declare_bounded():
+    report = check_tool_conformance(_case(_NetworkBoundedTool()))
+    assert _status(report, "isolation_declaration") is CheckStatus.FAILED
+    assert "reaches the network" in _detail(report, "isolation_declaration")

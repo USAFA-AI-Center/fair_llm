@@ -74,7 +74,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.prompts.builders import PromptBuilder
-from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.sandbox import IsolationLevel, is_json_value
 from fairlib.core.text_hygiene import log_safe
 from fairlib.modules.action.executor import (
     OBSERVATION_TRUNCATION_MARKER,
@@ -82,7 +82,6 @@ from fairlib.modules.action.executor import (
 )
 from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.security.bounded_io import is_json_value
 
 # Wall-clock budget past which a call that never yields to the event loop is
 # a blocking body; shorter calls cannot be told apart from a cooperative one.
@@ -474,10 +473,8 @@ async def _check_isolation_declaration(case: ToolConformanceCase) -> Conformance
         return _failed(check, "bounded_construction must be a method")
     try:
         construction = construct()
-    except FairlibError as exc:
-        return _failed(check, f"bounded_construction raised {exception_text(exc)}")
     except Exception as exc:
-        return _failed(check, f"bounded_construction raised {exception_text(exc)}")
+        return _failed(check, f"bounded_construction raised {_failure_text(exc)}")
     if not isinstance(construction, Mapping) or not all(
         exact_isinstance(key, str) and is_json_value(value)
         for key, value in construction.items()
@@ -487,6 +484,19 @@ async def _check_isolation_declaration(case: ToolConformanceCase) -> Conformance
         )
     if isolation is None:
         return _passed(check, "in-process")
+    reaches = getattr(case.tool, "reaches_network", False) is True
+    egress = getattr(case.tool, "network_egress", None) is not None
+    side_effect = getattr(case.tool, "side_effect", None)
+    if (
+        reaches
+        or egress
+        or side_effect in (SideEffect.EXTERNAL, SideEffect.EXTERNAL_READ)
+    ):
+        return _failed(
+            check,
+            "a tool that reaches the network cannot declare BOUNDED: the bounded "
+            "child holds no security manager to validate its egress",
+        )
     return _passed(
         check, f"{isolation.value}; {len(construction)} construction argument(s)"
     )

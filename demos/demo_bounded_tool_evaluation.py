@@ -89,7 +89,7 @@ def _describe(bounds: ComputeBounds | None) -> str:
 def on_bounded_run(event: BoundedRunEvent) -> None:
     bound = event.bound.value if event.bound is not None else "none"
     print(
-        f"[BoundedRunEvent] entry_point={event.entry_point} "
+        f"[BoundedRunEvent] tool_name={event.tool_name} "
         f"outcome={event.outcome.value} bound={bound} "
         f"isolation={event.isolation.value} bounds=({_describe(event.bounds)}) "
         f"duration={event.duration_seconds:.2f}s"

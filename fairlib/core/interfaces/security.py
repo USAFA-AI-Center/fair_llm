@@ -7,7 +7,7 @@ an agent.
 import abc
 import importlib.util
 import inspect
-import json
+import sys
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from pydantic import BaseModel
@@ -24,6 +24,8 @@ from fairlib.core.sandbox import (
     ComputeBounds,
     IsolationLevel,
     JsonValue,
+    is_json_value,
+    names_missing_module,
 )
 
 if TYPE_CHECKING:
@@ -148,8 +150,15 @@ class AbstractSecurityManager(abc.ABC):
         from a manager whose arun_bounded is the default here ends in
         SandboxUnavailableError at dispatch: configured bounds are never
         enforced in-process.
+
+        The bounded child holds no security manager, so a dispatch whose
+        enforcement lives inside acall cannot travel there and is refused
+        with ConfigurationError rather than run with that enforcement
+        missing: a tool that reaches the network (its egress check runs in
+        acall), and any tool while this manager holds a capability bag (a
+        path or host grant is checked in acall, and an empty bag denies).
         """
-        return ComputeBounds.for_tool(tool.name, getattr(tool, "isolation", None))
+        return dispatch_bounds(tool, capability_bag=self.get_capability_bag())
 
     def run_bounded(
         self,
@@ -158,6 +167,7 @@ class AbstractSecurityManager(abc.ABC):
         *,
         bounds: Optional[ComputeBounds] = None,
         required: IsolationLevel = IsolationLevel.BOUNDED,
+        tool_name: Optional[str] = None,
     ) -> BoundedResult:
         """Run a registered entry point in a child process under resource bounds.
 
@@ -182,10 +192,15 @@ class AbstractSecurityManager(abc.ABC):
                 apply as they stand.
             required: The isolation level the run must reach; the manager
                 refuses rather than run at a weaker one.
+            tool_name: The name of the tool this run is a dispatch of, set
+                by arun_tool_bounded; it names the run on its BoundedRunEvent
+                and in the run's texts, so a consumer can attribute the run
+                without inferring it from event order. None for compute
+                that is not a tool: the run is then named by its entry point.
 
-        No tool name is a parameter here: the dispatch boundary relabels an
-        error with the dispatching tool's name, as validate_network_egress
-        already says.
+        The dispatch boundary still relabels an error with the dispatching
+        tool's name, as validate_network_egress already says; tool_name
+        does not change which error is raised.
 
         Raises:
             SandboxUnavailableError: This manager does not implement bounded
@@ -212,6 +227,7 @@ class AbstractSecurityManager(abc.ABC):
         *,
         bounds: Optional[ComputeBounds] = None,
         required: IsolationLevel = IsolationLevel.BOUNDED,
+        tool_name: Optional[str] = None,
     ) -> BoundedResult:
         """Run a registered entry point in a child process without blocking the loop.
 
@@ -249,10 +265,12 @@ class AbstractSecurityManager(abc.ABC):
 
         Refused with ConfigurationError before any child starts: a tool
         whose class is defined in __main__, nested inside another
-        definition, or in a module no clean interpreter can import (the
+        definition, in a module no clean interpreter can import (the
         child runs with -I, so the class must live in an installed
-        package); a constructor parameter that bounded_construction() does
-        not supply; a construction value that is not JSON.
+        package), or whose class path does not resolve back to the very
+        class the registered tool is; a constructor parameter that
+        bounded_construction() does not supply, or a construction key the
+        constructor does not take; a construction value that is not JSON.
 
         Raises:
             ToolInvocationError: What the tool raised in the child, with its
@@ -265,7 +283,10 @@ class AbstractSecurityManager(abc.ABC):
         """
         request = bounded_tool_request(tool, tool_input)
         result = await self.arun_bounded(
-            BOUNDED_TOOL_ENTRY_POINT, request, bounds=bounds
+            BOUNDED_TOOL_ENTRY_POINT,
+            request,
+            bounds=bounds,
+            tool_name=_tool_name_of(tool),
         )
         return bounded_tool_output(tool, result)
 
@@ -320,11 +341,51 @@ def _tool_name_of(tool: "AbstractTool") -> str:
     return name if type(name) is str else type_name(tool, "tool")
 
 
-def _names_missing_module(exc: BaseException, module: str) -> bool:
-    missing = getattr(exc, "name", None)
-    return type(missing) is str and (
-        module == missing or module.startswith(missing + ".")
+def dispatch_bounds(
+    tool: "AbstractTool",
+    *,
+    ceiling: Optional[ComputeBounds] = None,
+    named: Optional[Mapping[str, ComputeBounds]] = None,
+    capability_bag: Optional["CapabilityBag"] = None,
+) -> Optional[ComputeBounds]:
+    """Return the bounds one dispatch of tool runs under, or None for in-process.
+
+    The policy every manager applies (ComputeBounds.for_tool on the tool's
+    declaration and name, under the ceiling and the named map), with the
+    two refusals that keep a bounded run from silently dropping the
+    enforcement a tool does inside acall: the child holds no security
+    manager, so a tool that reaches the network cannot validate its egress
+    there, and while capability_bag is held no path or host grant can be
+    checked there (an empty bag denies, so even a bag without grants
+    changes the answer). Both are ConfigurationError naming the fix. A
+    tool that runs in-process by the policy is never refused: the
+    refusals apply to a dispatch that would have run bounded.
+    """
+    tool_name = _tool_name_of(tool)
+    bounds = ComputeBounds.for_tool(
+        tool_name, getattr(tool, "isolation", None), ceiling=ceiling, named=named
     )
+    if bounds is None:
+        return None
+    reaches = getattr(tool, "reaches_network", False) is True
+    egress = getattr(tool, "network_egress", None) is not None
+    side_effect = getattr(tool, "side_effect", None)
+    external = getattr(side_effect, "name", None) in ("EXTERNAL", "EXTERNAL_READ")
+    if reaches or egress or external:
+        raise ConfigurationError(
+            f"Tool {tool_name!r} would run bounded but reaches the network, and the "
+            "bounded child holds no security manager to validate its egress. A "
+            "network tool runs in-process: do not declare it BOUNDED or name it "
+            "under limits.compute.tools."
+        )
+    if capability_bag is not None:
+        raise ConfigurationError(
+            f"Tool {tool_name!r} would run bounded but this security manager holds "
+            "a capability bag, and the bounded child holds no manager to check the "
+            "bag's path and host grants. Dispatch bounded tools from a manager "
+            "without a bag, or leave the tool unbounded."
+        )
+    return bounds
 
 
 def bounded_tool_request(
@@ -339,8 +400,16 @@ def bounded_tool_request(
     """
     tool_name = _tool_name_of(tool)
     cls = type(tool)
-    module = getattr(cls, "__module__", None)
-    qualname = getattr(cls, "__qualname__", None)
+    try:
+        module = getattr(cls, "__module__", None)
+        qualname = getattr(cls, "__qualname__", None)
+    except (
+        Exception
+    ) as exc:  # a class attribute that raises is the tool author's defect
+        raise ConfigurationError(
+            f"Tool {tool_name!r}: reading its class path raised "
+            f"{exception_type_name(exc)}: {exception_text(exc)}"
+        ) from exc
     if type(module) is not str or type(qualname) is not str:
         raise ConfigurationError(
             f"Tool {tool_name!r} has no importable class path, so it cannot run bounded."
@@ -358,7 +427,7 @@ def bounded_tool_request(
     try:
         spec = importlib.util.find_spec(module)
     except Exception as exc:  # the parent packages' imports are the tool author's code
-        if not _names_missing_module(exc, module):
+        if not names_missing_module(exc, module):
             raise ConfigurationError(
                 f"The module of tool {tool_name!r} could not be looked up: "
                 f"{exception_type_name(exc)}: {exception_text(exc)}"
@@ -369,26 +438,43 @@ def bounded_tool_request(
             f"The module {module} of tool {tool_name!r} cannot be found. A bounded "
             "tool's class must live in an installed package."
         )
+    # The path must resolve back to this very class: the child imports by
+    # name, so a class whose module attribute names another class would run
+    # that other class under this tool's name and schemas.
+    loaded = sys.modules.get(module)
+    if loaded is None or getattr(loaded, qualname, None) is not cls:
+        raise ConfigurationError(
+            f"Tool {tool_name!r}: {module}:{qualname} does not name its class, so "
+            "the bounded child would run something else. A bounded tool's class "
+            "is the module-level class its own __module__ and __qualname__ name."
+        )
     construction = tool.bounded_construction()
-    if not isinstance(construction, Mapping) or not all(
-        type(key) is str for key in construction
-    ):
+    if not isinstance(construction, Mapping):
         raise ConfigurationError(
             f"Tool {tool_name!r}: bounded_construction() must return a mapping of "
             f"str to JSON, not {type_name(construction)}."
         )
-    arguments: dict[str, JsonValue] = dict(construction)
-    try:
-        json.dumps(arguments, allow_nan=False)
-    except (TypeError, ValueError) as exc:
-        raise ConfigurationError(
-            f"Tool {tool_name!r}: bounded_construction() returned a value that is "
-            f"not JSON: {exception_text(exc)}"
-        ) from exc
+    arguments: dict[str, JsonValue] = {}
+    for key, value in construction.items():
+        if type(key) is not str or not is_json_value(value):
+            raise ConfigurationError(
+                f"Tool {tool_name!r}: bounded_construction() must return a mapping "
+                f"of str to JSON; the entry {key!r} is not."
+            )
+        arguments[key] = value
     try:
         parameters = list(inspect.signature(cls.__init__).parameters.values())[1:]
     except (TypeError, ValueError):
         parameters = []
+    if cls.__init__ is object.__init__:
+        # object.__init__ advertises *args and **kwargs and accepts neither.
+        parameters = []
+    takes_any = any(p.kind is p.VAR_KEYWORD for p in parameters)
+    accepted = {
+        p.name
+        for p in parameters
+        if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
+    }
     for parameter in parameters:
         if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
             continue
@@ -398,6 +484,13 @@ def bounded_tool_request(
                 "that bounded_construction() does not supply; override it to return "
                 "the arguments that rebuild this tool."
             )
+    if not takes_any:
+        for key in arguments:
+            if key not in accepted:
+                raise ConfigurationError(
+                    f"Tool {tool_name!r}: bounded_construction() supplies {key!r}, "
+                    "which its constructor does not take."
+                )
     return {
         "tool": f"{module}:{qualname}",
         "construction": arguments,

@@ -38,7 +38,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_bounds
 from fairlib.core.limits import bounded, exception_text, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.sandbox import BoundedResult, ComputeBounds, IsolationLevel, JsonValue
@@ -481,11 +481,11 @@ class BasicSecurityManager(AbstractSecurityManager):
         plus this manager's compute_bounds= ceiling and bounded_tools= map,
         both given at construction.
         """
-        return ComputeBounds.for_tool(
-            tool.name,
-            getattr(tool, "isolation", None),
+        return dispatch_bounds(
+            tool,
             ceiling=self._compute_bounds,
             named=self._bounded_tools,
+            capability_bag=self.get_capability_bag(),
         )
 
     def run_bounded(
@@ -495,6 +495,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         *,
         bounds: Optional[ComputeBounds] = None,
         required: IsolationLevel = IsolationLevel.BOUNDED,
+        tool_name: Optional[str] = None,
     ) -> BoundedResult:
         """Run a registered entry point in a bounded child and wait for it.
 
@@ -507,13 +508,15 @@ class BasicSecurityManager(AbstractSecurityManager):
         or bind_event_bus); a manager with no bus emits nothing. The error
         texts are the runner's; the manager adds none.
         """
-        effective = self._accept_bounded_request(bounds, required)
-        report = self._bounded_report(entry_point, arguments, effective, required, None)
+        effective = self._accept_bounded_request(bounds, required, tool_name)
+        report = self._bounded_report(
+            entry_point, arguments, effective, required, None, tool_name
+        )
         return self._deliver_bounded(report)
 
     @staticmethod
     def _accept_bounded_request(
-        bounds: Optional[ComputeBounds], required: object
+        bounds: Optional[ComputeBounds], required: object, tool_name: object = None
     ) -> ComputeBounds:
         """Validate a bounded request and return its effective bounds.
 
@@ -525,6 +528,10 @@ class BasicSecurityManager(AbstractSecurityManager):
             raise ConfigurationError(
                 f"required must be an IsolationLevel, not a {type_name(required)}."
             )
+        if tool_name is not None and type(tool_name) is not str:
+            raise ConfigurationError(
+                f"tool_name must be a str or None, not a {type_name(tool_name)}."
+            )
         return ComputeBounds.effective(bounds)
 
     async def arun_bounded(
@@ -534,6 +541,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         *,
         bounds: Optional[ComputeBounds] = None,
         required: IsolationLevel = IsolationLevel.BOUNDED,
+        tool_name: Optional[str] = None,
     ) -> BoundedResult:
         """Run a registered entry point in a bounded child off the event loop.
 
@@ -558,7 +566,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         ended; a loop closed by then leaves the audit log line as the only
         record.
         """
-        effective = self._accept_bounded_request(bounds, required)
+        effective = self._accept_bounded_request(bounds, required, tool_name)
         cancel = threading.Event()
         loop = asyncio.get_running_loop()
         pending = _bounded_pool().submit(
@@ -568,6 +576,7 @@ class BasicSecurityManager(AbstractSecurityManager):
             effective,
             required,
             cancel,
+            tool_name,
         )
         try:
             report = await asyncio.wrap_future(pending, loop=loop)
@@ -612,6 +621,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         effective: ComputeBounds,
         required: IsolationLevel,
         cancel: Optional[threading.Event],
+        tool_name: Optional[str] = None,
     ) -> _BoundedReport:
         """Run the child and describe what happened, without emitting anything.
 
@@ -625,13 +635,19 @@ class BasicSecurityManager(AbstractSecurityManager):
         started = time.monotonic()
         try:
             result = self._bounded_runner.run(
-                entry_point, arguments, effective, required=required, cancel=cancel
+                entry_point,
+                arguments,
+                effective,
+                required=required,
+                cancel=cancel,
+                label=tool_name,
             )
         except ResourceBoundExceededError as exc:
             return _BoundedReport(
                 exc,
                 BoundedRunEvent(
                     entry_point=entry_point,
+                    tool_name=tool_name,
                     isolation=required,
                     bounds=effective,
                     outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED,
@@ -645,6 +661,7 @@ class BasicSecurityManager(AbstractSecurityManager):
                 exc,
                 BoundedRunEvent(
                     entry_point=entry_point,
+                    tool_name=tool_name,
                     isolation=required,
                     bounds=effective,
                     outcome=BoundedRunEvent.Outcome.REFUSED,
@@ -656,6 +673,7 @@ class BasicSecurityManager(AbstractSecurityManager):
                 exc,
                 BoundedRunEvent(
                     entry_point=entry_point,
+                    tool_name=tool_name,
                     isolation=required,
                     bounds=effective,
                     outcome=BoundedRunEvent.Outcome.FAILED,
@@ -670,6 +688,7 @@ class BasicSecurityManager(AbstractSecurityManager):
             result,
             BoundedRunEvent(
                 entry_point=entry_point,
+                tool_name=tool_name,
                 isolation=result.isolation,
                 bounds=effective,
                 outcome=outcome,

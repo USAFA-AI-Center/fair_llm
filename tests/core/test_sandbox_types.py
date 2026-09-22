@@ -678,3 +678,36 @@ class TestForTool:
     def test_a_named_value_that_is_not_bounds_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="named for tool"):
             ComputeBounds.for_tool("plain", None, named={"plain": {"wall_seconds": 1}})  # type: ignore[dict-item]
+
+
+class TestNamedEntryShape:
+    def test_an_entry_that_is_neither_a_mapping_nor_a_model_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(config_mod.settings.limits.compute, "tools", {"t": 5})
+        with pytest.raises(ConfigurationError, match="limits.compute.tools.t"):
+            ComputeBounds.named_in_settings("t")
+
+
+class TestNamesMissingModule:
+    def test_reads_the_real_type_and_the_name(self) -> None:
+        from fairlib.core.sandbox import names_missing_module
+
+        exc = ModuleNotFoundError("No module named 'pkg'", name="pkg")
+        assert names_missing_module(exc, "pkg") is True
+        assert names_missing_module(exc, "pkg.sub") is True
+        assert names_missing_module(exc, "pkgx") is False
+        assert names_missing_module(ImportError("x", name="pkg"), "pkg") is False
+        assert names_missing_module(ModuleNotFoundError("x"), "pkg") is False
+
+
+class TestNamedEntryValues:
+    @pytest.mark.parametrize("value", ["ten", float("nan"), float("inf"), True])
+    def test_a_value_that_is_not_a_finite_number_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch, value: object
+    ) -> None:
+        monkeypatch.setattr(
+            config_mod.settings.limits.compute, "tools", {"t": {"wall_seconds": value}}
+        )
+        with pytest.raises(ConfigurationError, match="not a finite number"):
+            ComputeBounds.named_in_settings("t")

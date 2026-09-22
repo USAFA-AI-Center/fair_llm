@@ -492,6 +492,7 @@ class TestBoundedRunEvent:
             "outcome",
             "duration_seconds",
             "bound",
+            "tool_name",
         ]
 
     def test_bound_defaults_to_none_and_names_a_tripped_bound(self):
@@ -558,3 +559,32 @@ class TestBoundedRunEvent:
         event = _bounded_run_event()
         bus.emit(event)
         assert seen == [event]
+
+
+class TestBoundedRunEventToolName:
+    def _event(self, **overrides):
+        from fairlib.core.events import BoundedRunEvent
+        from fairlib.core.sandbox import ComputeBounds, IsolationLevel
+
+        fields = dict(
+            entry_point="pkg.mod:fn",
+            isolation=IsolationLevel.BOUNDED,
+            bounds=ComputeBounds(),
+            outcome=BoundedRunEvent.Outcome.COMPLETED,
+            duration_seconds=0.1,
+        )
+        fields.update(overrides)
+        return BoundedRunEvent(**fields)
+
+    def test_tool_name_defaults_to_none(self) -> None:
+        assert self._event().tool_name is None
+
+    def test_tool_name_carries_the_dispatching_tool(self) -> None:
+        assert self._event(tool_name="calculus").tool_name == "calculus"
+
+    @pytest.mark.parametrize("bad", [3, b"t", ["t"]])
+    def test_a_tool_name_that_is_not_text_is_refused(self, bad: object) -> None:
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="tool_name"):
+            self._event(tool_name=bad)
