@@ -73,6 +73,183 @@ class TestConstructor:
         assert adapter.model == "mistralai/Mistral-7B-Instruct-v0.3"
         assert adapter.base_url == "http://10.0.0.1:8123"
 
+    def test_rejects_manager_url_credentials(self):
+        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+        with pytest.raises(ConfigurationError, match="without.*credentials"):
+            LoadBalancerAdapter(
+                manager_ip="user:password@manager.example",
+                model="m",
+                preload_model=False,
+                verbose=False,
+            )
+
+    @pytest.mark.parametrize(
+        "manager_ip",
+        ["%2e%2e", r"host\x", "host;rm", "host with space"],
+    )
+    def test_rejects_confusable_manager_hosts(self, manager_ip):
+        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+        with pytest.raises(ConfigurationError, match="hostname or IP"):
+            LoadBalancerAdapter(
+                manager_ip=manager_ip,
+                model="m",
+                preload_model=False,
+                verbose=False,
+            )
+
+    def test_rejects_bare_ipv6_with_bracket_hint(self):
+        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+        with pytest.raises(ConfigurationError, match=r"\[::1\]"):
+            LoadBalancerAdapter(
+                manager_ip="::1",
+                model="m",
+                preload_model=False,
+                verbose=False,
+            )
+
+    @pytest.mark.parametrize(
+        "manager_ip",
+        [
+            "model_manager",
+            "lb_node.internal",
+            "manager.example.",
+            "localhost.",
+            "[::1]",
+        ],
+    )
+    def test_accepts_underscore_trailing_dot_and_bracketed_ipv6(self, manager_ip):
+        with patch(f"{MODULE}.requests") as mock_requests:
+            mock_requests.exceptions = _real_requests.exceptions
+            mock_validate = MagicMock()
+            mock_validate.json.return_value = {"supported_models": ["m"]}
+            mock_validate.raise_for_status = MagicMock()
+            mock_requests.get.return_value = mock_validate
+
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            adapter = LoadBalancerAdapter(
+                manager_ip=manager_ip,
+                model="m",
+                preload_model=False,
+                verbose=False,
+            )
+            assert adapter.manager_ip == manager_ip
+
+    def test_rejects_unknown_constructor_option(self):
+        with pytest.raises(ConfigurationError, match="temperture"):
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="m",
+                preload_model=False,
+                verbose=False,
+                temperture=0.2,
+            )
+
+    def test_model_name_alias_builds(self):
+        with patch(f"{MODULE}.requests") as mock_requests:
+            mock_requests.exceptions = _real_requests.exceptions
+            mock_validate = MagicMock()
+            mock_validate.json.return_value = {"supported_models": ["m"]}
+            mock_validate.raise_for_status = MagicMock()
+            mock_requests.get.return_value = mock_validate
+
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            adapter = LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model_name="m",
+                preload_model=False,
+                verbose=False,
+            )
+            assert adapter.model == "m"
+
+    def test_model_and_model_name_together_are_refused(self):
+        with pytest.raises(ConfigurationError, match="exactly one of 'model'"):
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="m",
+                model_name="m",
+                preload_model=False,
+                verbose=False,
+            )
+
+    def test_neither_model_nor_model_name_is_refused(self):
+        with pytest.raises(ConfigurationError, match="exactly one of 'model'"):
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                preload_model=False,
+                verbose=False,
+            )
+
+    def test_options_merge_into_generation_defaults(self):
+        with patch(f"{MODULE}.requests") as mock_requests:
+            mock_requests.exceptions = _real_requests.exceptions
+            mock_validate = MagicMock()
+            mock_validate.json.return_value = {"supported_models": ["m"]}
+            mock_validate.raise_for_status = MagicMock()
+            mock_requests.get.return_value = mock_validate
+
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            adapter = LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="m",
+                preload_model=False,
+                verbose=False,
+                options={"temperature": 0.3, "max_tokens": 128},
+            )
+            assert adapter.default_gen_kwargs["temperature"] == 0.3
+            assert adapter.default_gen_kwargs["max_tokens"] == 128
+
+    def test_options_outside_generation_options_are_refused(self):
+        with pytest.raises(
+            ConfigurationError,
+            match="does not carry the generation option",
+        ):
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="m",
+                preload_model=False,
+                verbose=False,
+                generation_options=["top_p"],
+                options={"temperature": 0.2},
+            )
+
+    def test_credential_option_is_rejected_before_config_export(self):
+        with pytest.raises(ConfigurationError, match="credential.*authorization"):
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="m",
+                preload_model=False,
+                verbose=False,
+                options={"temperature": {"authorization": "Bearer secret"}},
+            )
+
+    def test_non_str_option_key_is_rejected_as_configuration_error(self):
+        with pytest.raises(ConfigurationError, match="keys must be str"):
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="m",
+                preload_model=False,
+                verbose=False,
+                options={5: 1, "bogus": 1},  # type: ignore[dict-item]
+            )
+
     def test_custom_port(self):
         with patch(f"{MODULE}.requests") as mock_requests:
             mock_requests.exceptions = _real_requests.exceptions
@@ -356,6 +533,103 @@ class TestRetryLogic:
         result = adapter.invoke([Message(role="user", content="hi")])
         assert result.content == "after retry"
 
+    def test_503_retry_honors_bounded_retry_after(self, adapter_and_mocks):
+        adapter, mock_requests = adapter_and_mocks
+        adapter.timeout = 120.0
+        mock_503 = MagicMock()
+        mock_503.status_code = 503
+        mock_503.json.return_value = {"error": "queue full"}
+        mock_503.headers = {"Retry-After": "90"}
+        mock_requests.post.side_effect = [mock_503, _success_response("after retry")]
+
+        with patch(f"{MODULE}.limit_float", return_value=0.0):
+            with patch(f"{MODULE}.time.sleep") as sleep:
+                adapter.invoke([Message(role="user", content="hi")])
+
+        sleep.assert_called_once_with(90.0)
+
+    def test_retry_after_nan_uses_default_and_stays_in_mal(self, adapter_and_mocks):
+        adapter, mock_requests = adapter_and_mocks
+        mock_503 = MagicMock()
+        mock_503.status_code = 503
+        mock_503.json.return_value = {"error": "queue full"}
+        mock_503.headers = {"Retry-After": "nan"}
+        mock_requests.post.side_effect = [mock_503, _success_response("after retry")]
+
+        with patch(f"{MODULE}.time.sleep") as sleep:
+            adapter.invoke([Message(role="user", content="hi")])
+
+        sleep.assert_called_once_with(5.0)
+
+    def test_exhausted_503_reports_same_retry_after_as_sleep_parse(
+        self, adapter_and_mocks
+    ):
+        adapter, mock_requests = adapter_and_mocks
+        mock_503 = MagicMock()
+        mock_503.status_code = 503
+        mock_503.json.return_value = {"error": "queue full"}
+        mock_503.text = "queue full"
+        mock_503.headers = {"Retry-After": "-5"}
+        mock_requests.post.side_effect = [mock_503, mock_503]
+
+        with patch(f"{MODULE}.time.sleep") as sleep:
+            with pytest.raises(DegradedResponse) as ei:
+                adapter.invoke([Message(role="user", content="hi")])
+        sleep.assert_called_once_with(0.0)
+        assert ei.value.retry_after == 0.0
+
+    def test_exhausted_503_capped_retry_after_matches_sleep(self, adapter_and_mocks):
+        # When limits.mal.max_retry_after_seconds caps the header, sleep and
+        # DegradedResponse.retry_after must report that same capped delay.
+        adapter, mock_requests = adapter_and_mocks
+        mock_503 = MagicMock()
+        mock_503.status_code = 503
+        mock_503.json.return_value = {"error": "queue full"}
+        mock_503.text = "queue full"
+        mock_503.headers = {"Retry-After": "3600"}
+        mock_requests.post.side_effect = [mock_503, mock_503]
+
+        with patch(f"{MODULE}.limit_float", return_value=60.0):
+            with patch(f"{MODULE}.time.sleep") as sleep:
+                with pytest.raises(DegradedResponse) as ei:
+                    adapter.invoke([Message(role="user", content="hi")])
+        sleep.assert_called_once_with(60.0)
+        assert ei.value.retry_after == 60.0
+
+    def test_exhausted_503_timeout_bounds_retry_after_when_cap_off(
+        self, adapter_and_mocks
+    ):
+        adapter, mock_requests = adapter_and_mocks
+        adapter.timeout = 30.0
+        mock_503 = MagicMock()
+        mock_503.status_code = 503
+        mock_503.json.return_value = {"error": "queue full"}
+        mock_503.text = "queue full"
+        mock_503.headers = {"Retry-After": "1e308"}
+        mock_requests.post.side_effect = [mock_503, mock_503]
+
+        with patch(f"{MODULE}.limit_float", return_value=0.0):
+            with patch(f"{MODULE}.time.sleep") as sleep:
+                with pytest.raises(DegradedResponse) as ei:
+                    adapter.invoke([Message(role="user", content="hi")])
+        sleep.assert_called_once_with(30.0)
+        assert ei.value.retry_after == 30.0
+
+    def test_non_retryable_400_is_attempted_once(self, adapter_and_mocks):
+        adapter, mock_requests = adapter_and_mocks
+        mock_400 = MagicMock()
+        mock_400.status_code = 400
+        mock_400.json.return_value = {"error": "bad request"}
+        error = _real_requests.exceptions.HTTPError("400 Client Error")
+        error.response = mock_400
+        mock_400.raise_for_status.side_effect = error
+        mock_requests.post.return_value = mock_400
+
+        with pytest.raises(DegradedResponse):
+            adapter.invoke([Message(role="user", content="hi")])
+
+        assert mock_requests.post.call_count == 1
+
     def test_503_exhausted_raises_degraded_server_error(self, adapter_and_mocks):
         adapter, mock_requests = adapter_and_mocks
         mock_503 = MagicMock()
@@ -525,11 +799,55 @@ class TestGenerationOptionDeclaration:
         with pytest.raises(ConfigurationError, match="'repetition_penalty'"):
             self._build(generation_options={"temperature", "repetition_penalty"})
 
+    def test_non_iterable_declaration_is_refused_on_typed_channel(self):
+        with pytest.raises(ConfigurationError, match="generation_options.*iterable"):
+            self._build(generation_options=7)
+
+    def test_hostile_iterable_failure_is_refused_on_typed_channel(self):
+        class HostileOptions:
+            def __iter__(self):
+                raise RuntimeError("do not escape")
+
+        with pytest.raises(ConfigurationError, match="generation_options.*iterable"):
+            self._build(generation_options=HostileOptions())
+
     def test_the_declared_set_is_the_record_built_at_construction(self):
         adapter = self._build(generation_options=["temperature", "max_tokens"])
         record = adapter.get_model_capabilities()
         assert record.generation_options == frozenset({"temperature", "max_tokens"})
         assert adapter.get_model_capabilities() is record
+
+    def test_narrowed_options_exclude_unrequested_generation_defaults(self):
+        adapter = self._build(generation_options=["top_p"])
+
+        assert adapter.default_gen_kwargs == {}
+
+    def test_preload_omits_max_tokens_when_not_declared(self):
+        with patch(f"{MODULE}.requests") as mock_requests:
+            mock_requests.exceptions = _real_requests.exceptions
+            validate = MagicMock()
+            validate.json.return_value = {
+                "supported_models": ["mistralai/Mistral-7B-Instruct-v0.3"]
+            }
+            validate.raise_for_status = MagicMock()
+            mock_requests.get.return_value = validate
+            preload = MagicMock()
+            preload.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+            preload.raise_for_status = MagicMock()
+            preload.status_code = 200
+            mock_requests.post.return_value = preload
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="mistralai/Mistral-7B-Instruct-v0.3",
+                generation_options=["top_p"],
+                preload_model=True,
+                verbose=False,
+            )
+            payload = mock_requests.post.call_args.kwargs["json"]
+            assert "max_tokens" not in payload
+            assert set(payload) == {"model", "messages"}
 
 
 # TestStreamBudget

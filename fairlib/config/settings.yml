@@ -5,12 +5,11 @@
 # It is loaded and validated by Pydantic schemas defined in `core/config_schemas.py`.
 
 # --- API Keys ---
-# Add your secret API keys for any third-party services here.
-# The framework will only initialize adapters for services that have a valid key.
+# Set keys here or leave them null to use each provider's environment variable.
 api_keys:
-  openai_api_key: "YOUR_OPEN_AI_API_KEY"
-  anthropic_api_key: "YOUR_ANTHROPIC_API_KEY"
-  gemini_api_key: "YOUR_GEMINI_API_KEY"
+  openai_api_key: null
+  anthropic_api_key: null
+  gemini_api_key: null
 
 # --- Model Definitions ---
 # This section allows you to define aliases and settings for various models.
@@ -31,8 +30,7 @@ models:
   # Anthropic models
   anthropic_claude:
     provider: "anthropic"
-    model_name: "claude-3-opus-20240229"
-    temperature: 0.7
+    model_name: "claude-opus-4-8"
     max_tokens: 2000
 
   # Google Gemini models
@@ -208,6 +206,8 @@ limits:
   mcp:
     max_schema_text_chars: 0     # one schema property description or field name
     max_tool_name_chars: 0       # server-declared tool name
+  mal:
+    max_retry_after_seconds: 0   # ceiling on a provider-supplied Retry-After; 0 = adapter timeout bound
   documents:
     max_upload_name_chars: 0     # stored upload filename
     max_upload_mb: 0             # one uploaded file's content, in megabytes

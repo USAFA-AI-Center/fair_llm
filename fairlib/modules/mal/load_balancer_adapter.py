@@ -6,28 +6,34 @@ optionally sends a warm-up request, and retries once on timeout or 503.
 """
 
 import asyncio
+import ipaddress
+import math
+import re
 import time
 from typing import Any, AsyncIterator, Dict, Iterable, Iterator, List, Optional
+from urllib.parse import urlsplit
 
 import requests
 
-from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
     ModelDescription,
 )
-from fairlib.core.limits import exact_isinstance, exact_str, exception_text
+from fairlib.core.limits import (
+    clamp_retry_after_seconds,
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    limit_float,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_openai_json
 
 logger = get_logger(__name__)
-
-_EXPORT_GEN_KWARGS = frozenset(
-    {"temperature", "max_tokens", "max_new_tokens", "top_p", "do_sample"}
-)
 
 
 def _json_dict(response: Any, what: str) -> Dict[str, Any]:
@@ -70,6 +76,111 @@ def _model_list(data: Dict[str, Any]) -> List[str]:
 # accepts in practice; a deployment that takes more is declared by the
 # wirer through the constructor.
 _DEFAULT_GENERATION_OPTIONS = frozenset({"max_tokens", "temperature", "top_p"})
+# Underscore labels and one trailing-dot FQDN are accepted; they cannot
+# smuggle credentials or a path past the checks above.
+_HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)(?![_-])[A-Za-z0-9_-]{1,63}(?<![_-])"
+    r"(?:\.(?![_-])[A-Za-z0-9_-]{1,63}(?<![_-]))*$"
+)
+
+
+def _parse_retry_after(response: Any) -> Optional[float]:
+    """Finite Retry-After seconds from response headers.
+
+    Returns None when absent or non-numeric/non-finite; a negative header
+    clamps to 0.0.
+    """
+    try:
+        headers = getattr(response, "headers", None)
+        if headers is None:
+            return None
+        raw = headers.get("Retry-After")
+        if raw is None:
+            return None
+        value = float(raw)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return max(value, 0.0)
+
+
+def _capped_retry_after(response: Any, timeout: Optional[float]) -> Optional[float]:
+    """Finite Retry-After seconds, bounded by MAL cap or the request timeout."""
+    value = _parse_retry_after(response)
+    if value is None:
+        return None
+    cap = limit_float("limits", "mal", "max_retry_after_seconds")
+    # Cap>0 shortens back-off; otherwise the adapter's own timeout is the
+    # wall-clock bound so a hostile header cannot sleep forever or OverflowError.
+    if cap > 0:
+        return clamp_retry_after_seconds(value, cap)
+    bound = timeout if timeout is not None and timeout > 0 else 60.0
+    return min(value, bound)
+
+
+def _retry_delay(response: Any, default: float, timeout: Optional[float]) -> float:
+    """Sleep delay from Retry-After: capped header value, or default when absent."""
+    value = _capped_retry_after(response, timeout)
+    return default if value is None else value
+
+
+def _validate_manager_host(manager_ip: str) -> None:
+    """Accept only an IP address or an RFC 1123 hostname (no userinfo/path/port)."""
+    if type(manager_ip) is not str or any(char.isspace() for char in manager_ip):
+        raise ConfigurationError(
+            "LoadBalancerAdapter manager_ip must be a hostname or IP address."
+        )
+    # Bare IPv6 must be bracketed so urlsplit does not treat ':' as a port.
+    if ":" in manager_ip and not (
+        manager_ip.startswith("[") and manager_ip.endswith("]")
+    ):
+        try:
+            ipaddress.ip_address(manager_ip)
+        except ValueError:
+            pass
+        else:
+            raise ConfigurationError(
+                "LoadBalancerAdapter manager_ip IPv6 literals must be wrapped "
+                "in brackets, for example '[::1]'."
+            )
+    try:
+        endpoint = urlsplit(f"//{manager_ip}")
+        explicit_port = endpoint.port
+        hostname = endpoint.hostname
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError(
+            "LoadBalancerAdapter manager_ip must be a hostname or IP address."
+        ) from exc
+    if (
+        not hostname
+        or endpoint.username is not None
+        or endpoint.password is not None
+        or explicit_port is not None
+        or endpoint.path
+        or endpoint.query
+        or endpoint.fragment
+    ):
+        raise ConfigurationError(
+            "LoadBalancerAdapter manager_ip must be a hostname or IP address "
+            "without a scheme, port, path, or credentials."
+        )
+    host = (
+        manager_ip[1:-1]
+        if manager_ip.startswith("[") and manager_ip.endswith("]")
+        else manager_ip
+    )
+    try:
+        ipaddress.ip_address(host)
+        return
+    except ValueError:
+        pass
+    name = manager_ip[:-1] if manager_ip.endswith(".") else manager_ip
+    if not _HOSTNAME_RE.fullmatch(name):
+        raise ConfigurationError(
+            "LoadBalancerAdapter manager_ip must be a hostname or IP address "
+            "without a scheme, port, path, or credentials."
+        )
 
 
 class LoadBalancerAdapter(AbstractChatModel):
@@ -83,18 +194,21 @@ class LoadBalancerAdapter(AbstractChatModel):
     def __init__(
         self,
         manager_ip: str,
-        model: str,
+        model: Optional[str] = None,
         port: int = 8123,
         timeout: Optional[float] = None,
         verbose: bool = True,
         preload_model: bool = True,
         generation_options: Optional[Iterable[str]] = None,
+        options: Optional[Dict[str, Any]] = None,
+        model_name: Optional[str] = None,
         **kwargs,
     ):
         """
         Args:
             manager_ip: IP address of the vLLM load manager.
             model: Model identifier, such as mistralai/Mistral-7B-Instruct-v0.3.
+                Exactly one of model or model_name must be set.
             port: Port of the load manager.
             timeout: Per-attempt request timeout in seconds; None means no
                 deadline. With the single retry, one invoke can take up to
@@ -106,26 +220,45 @@ class LoadBalancerAdapter(AbstractChatModel):
                 OpenAI-compatible server, so the wirer declares what their
                 backend takes; the default is the portable set every such
                 server accepts.
+            options: Generation defaults under the neutral names; merged into
+                the keyword defaults before the unsupported-option check.
+            model_name: Shared spelling of model; exactly one of the two.
             **kwargs: Default generation parameters such as temperature and
                 max_tokens.
 
         Raises:
             ConfigurationError: If timeout is zero, negative, NaN, or
-                non-numeric, or if generation_options names an option
-                outside the provider-neutral vocabulary.
+                non-numeric, if both or neither of model/model_name are set,
+                or if generation_options names an option outside the
+                provider-neutral vocabulary.
         """
+        if model is not None and model_name is None:
+            resolved_model = model
+        elif model_name is not None and model is None:
+            resolved_model = model_name
+        else:
+            raise ConfigurationError(
+                "LoadBalancerAdapter requires exactly one of 'model' or 'model_name'."
+            )
+
+        _validate_manager_host(manager_ip)
         self.manager_ip = manager_ip
         self.port = port
-        self.model = model
+        self.model = resolved_model
         self.timeout = Resilience.normalize_timeout(timeout)
         self.verbose = verbose
 
         self.base_url = f"http://{manager_ip}:{port}"
-        self.generation_options = frozenset(
-            _DEFAULT_GENERATION_OPTIONS
-            if generation_options is None
-            else generation_options
-        )
+        try:
+            self.generation_options = frozenset(
+                _DEFAULT_GENERATION_OPTIONS
+                if generation_options is None
+                else generation_options
+            )
+        except Exception as exc:
+            raise ConfigurationError(
+                "LoadBalancerAdapter generation_options must be iterable."
+            ) from exc
         # The record is built once here, so a declaration the record refuses
         # is a wiring error at construction rather than on every call.
         # Replies come back whole from the pooled servers, so streaming is
@@ -138,10 +271,26 @@ class LoadBalancerAdapter(AbstractChatModel):
             generation_options=self.generation_options,
         )
 
-        self.default_gen_kwargs = {
-            "temperature": kwargs.pop("temperature", 0.7),
-            "max_tokens": kwargs.pop("max_tokens", 512),
-        }
+        if options is not None:
+            options = self._checked_persisted_options(options)
+            overlap = sorted(set(options) & set(kwargs))
+            if overlap:
+                raise ConfigurationError(
+                    "LoadBalancerAdapter options cannot also be set as "
+                    f"keywords: {', '.join(map(repr, overlap))}."
+                )
+            kwargs = {**options, **kwargs}
+
+        unsupported = sorted(set(kwargs) - self.generation_options)
+        if unsupported:
+            raise ConfigurationError(
+                f"Unsupported LoadBalancerAdapter option(s): "
+                f"{', '.join(map(repr, unsupported))}."
+            )
+        self.default_gen_kwargs = {}
+        for name, default in (("temperature", 0.7), ("max_tokens", 512)):
+            if name in self.generation_options:
+                self.default_gen_kwargs[name] = kwargs.pop(name, default)
         self.default_gen_kwargs.update(kwargs)
 
         if self.verbose:
@@ -162,7 +311,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         gen_kwargs = {
             key: value
             for key, value in self.default_gen_kwargs.items()
-            if key in _EXPORT_GEN_KWARGS
+            if key in self.generation_options
         }
         return ModelDescription(
             adapter=type(self).__name__,
@@ -209,9 +358,12 @@ class LoadBalancerAdapter(AbstractChatModel):
             logger.info("Pre-loading model '%s' on a node...", self.model)
 
         dummy_messages = [{"role": "user", "content": "Hello"}]
+        probe_kwargs: Dict[str, Any] = (
+            {"max_tokens": 1} if "max_tokens" in self.generation_options else {}
+        )
 
         try:
-            self._send_chat_request(dummy_messages, max_tokens=1)
+            self._send_chat_request(dummy_messages, **probe_kwargs)
             if self.verbose:
                 logger.info("Model '%s' is loaded and ready", self.model)
         except Exception as e:
@@ -262,26 +414,22 @@ class LoadBalancerAdapter(AbstractChatModel):
                         )
                     except (ValueError, AttributeError):
                         error_msg = response.text or "No online nodes available"
+                    # One capped parse feeds both sleep and DegradedResponse.retry_after.
+                    reported = _capped_retry_after(response, self.timeout)
+                    delay = 5.0 if reported is None else reported
                     if attempt == 0 and retry:
                         logger.warning(
                             "Queue full or no nodes available: %s", error_msg
                         )
-                        logger.warning("Retrying in 5 seconds...")
-                        time.sleep(5)
+                        logger.warning("Retrying in %s seconds...", delay)
+                        time.sleep(delay)
                         continue
-                    # Build the typed signal directly, carrying the error body
-                    # and any Retry-After the server sent.
-                    retry_after = response.headers.get("Retry-After")
-                    try:
-                        retry_after = float(retry_after) if retry_after else None
-                    except (TypeError, ValueError):
-                        retry_after = None
                     raise DegradedResponse.for_kind(
                         DegradedResponse.Kind.SERVER_ERROR,
                         f"Service unavailable after retry: {error_msg}",
                         provider="load_balancer",
                         raw_output=error_msg,
-                        retry_after=retry_after,
+                        retry_after=reported,
                         status_code=503,
                     )
 
@@ -315,12 +463,22 @@ class LoadBalancerAdapter(AbstractChatModel):
                 else:
                     error_msg = exception_text(e)
 
-                if attempt == 0 and retry:
+                status_code = int(status) if exact_isinstance(status, int) else None
+                transient = (
+                    status_code is None
+                    or status_code == 429
+                    or (status_code is not None and status_code >= 500)
+                )
+                if attempt == 0 and retry and transient:
+                    delay = _retry_delay(
+                        getattr(e, "response", None), 2.0, self.timeout
+                    )
                     logger.warning("Request failed: %s", error_msg)
-                    logger.warning("Retrying once...")
-                    time.sleep(2)
+                    logger.warning("Retrying in %s seconds...", delay)
+                    time.sleep(delay)
                     continue
-                exc = RuntimeError(f"Request failed after retry: {error_msg}")
+                suffix = " after retry" if attempt else ""
+                exc = RuntimeError(f"Request failed{suffix}: {error_msg}")
                 raise DegradedResponse.classify(
                     exc, provider="load_balancer", status_code=status
                 ) from exc

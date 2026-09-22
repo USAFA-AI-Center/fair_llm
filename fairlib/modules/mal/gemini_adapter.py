@@ -212,7 +212,9 @@ class GeminiAdapter(AbstractChatModel):
         self._resilience = Resilience(provider="gemini", timeout=timeout)
         self.timeout = self._resilience.timeout
         self.model_name = model_name
-        self.options: Dict[str, Any] = self._generation_names(dict(options or {}))
+        self.options: Dict[str, Any] = self._generation_names(
+            self._checked_persisted_options(options or {})
+        )
         http_options: Dict[str, Any] = {}
         if self.timeout is not None:
             # The SDK measures its request timeout in milliseconds.

@@ -1,6 +1,6 @@
 from typing import Optional
 
-from fairlib.modules.learning.base import AbstractModelManager
+from fairlib.core.interfaces.model_manager import AbstractModelManager
 
 
 class ModelSelector:

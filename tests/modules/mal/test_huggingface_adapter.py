@@ -375,6 +375,41 @@ class TestModelRegistry:
 class TestConstructorValidation:
     """ImportError without torch/transformers, env var auth token."""
 
+    def test_rejects_unknown_constructor_option(self):
+        with pytest.raises(ConfigurationError, match="temperture"):
+            _make_adapter(temperture=0.2)
+
+    def test_options_maps_max_tokens_to_max_new_tokens(self):
+        adapter, _ = _make_adapter(options={"max_tokens": 64, "temperature": 0.2})
+        assert adapter.default_gen_kwargs["max_new_tokens"] == 64
+        assert adapter.default_gen_kwargs["temperature"] == 0.2
+
+    def test_options_and_flat_max_new_tokens_are_refused(self):
+        with pytest.raises(
+            ConfigurationError,
+            match="max_tokens.*max_new_tokens|max_new_tokens.*max_tokens",
+        ):
+            _make_adapter(options={"max_tokens": 64}, max_new_tokens=128)
+
+    def test_options_and_flat_max_tokens_keyword_are_refused(self):
+        with pytest.raises(
+            ConfigurationError,
+            match="'max_tokens' in options and 'max_tokens' as a keyword",
+        ):
+            _make_adapter(options={"max_tokens": 64}, max_tokens=128)
+
+    def test_options_and_flat_keyword_overlap_are_refused(self):
+        with pytest.raises(ConfigurationError, match="also be set as keywords"):
+            _make_adapter(options={"temperature": 0.2}, temperature=0.1)
+
+    def test_credential_option_is_rejected_before_config_export(self):
+        with pytest.raises(ConfigurationError, match="credential.*authorization"):
+            _make_adapter(options={"temperature": {"authorization": "Bearer secret"}})
+
+    def test_non_str_option_key_is_rejected_as_configuration_error(self):
+        with pytest.raises(ConfigurationError, match="keys must be str"):
+            _make_adapter(options={5: 1, "bogus": 1})  # type: ignore[dict-item]
+
     def test_import_error_without_torch(self):
         with (
             patch("fairlib.modules.mal.huggingface_adapter.TORCH_INSTALLED", False),
@@ -419,6 +454,30 @@ class TestConstructorValidation:
         with patch.dict("os.environ", {"HF_TOKEN": "env-token"}, clear=False):
             adapter, _ = _make_adapter(auth_token="explicit-token")
             assert adapter.auth_token == "explicit-token"
+
+    def test_revision_pins_tokenizer_and_model_downloads(self):
+        _, mocks = _make_adapter(revision="immutable-commit")
+
+        assert mocks["tokenizer_cls"].from_pretrained.call_args.kwargs["revision"] == (
+            "immutable-commit"
+        )
+        assert mocks["model_cls"].from_pretrained.call_args.kwargs["revision"] == (
+            "immutable-commit"
+        )
+        assert "revision" not in mocks["pipeline"].call_args.kwargs
+
+    def test_trust_remote_code_reaches_both_loaders(self):
+        _, mocks = _make_adapter(trust_remote_code=True)
+
+        assert (
+            mocks["tokenizer_cls"].from_pretrained.call_args.kwargs["trust_remote_code"]
+            is True
+        )
+        assert (
+            mocks["model_cls"].from_pretrained.call_args.kwargs["trust_remote_code"]
+            is True
+        )
+        assert "trust_remote_code" not in mocks["pipeline"].call_args.kwargs
 
 
 # TestStreaming
@@ -1515,13 +1574,14 @@ class TestLogAndRaise:
 
 
 def test_describe_config_exports_generation_kwargs():
-    adapter, _ = _make_adapter(model_name="test-model")
+    adapter, _ = _make_adapter(model_name="test-model", do_sample=False)
     described = adapter.describe_config()
     assert described.model_name == "test-model"
     assert described.adapter == "HuggingFaceAdapter"
     assert described.provider == "huggingface"
     assert "temperature" in described.adapter_kwargs
     assert "max_new_tokens" in described.adapter_kwargs
+    assert described.adapter_kwargs["do_sample"] is False
 
 
 class _HostileGenerationException(Exception):

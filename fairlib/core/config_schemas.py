@@ -1,4 +1,4 @@
-from typing import Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -41,11 +41,14 @@ class ModelSettings(BaseModel):
     model_name: str
     """The provider's model identifier."""
 
-    temperature: float = 0.7
-    """Sampling temperature, 0.0 to 2.0."""
+    temperature: Optional[float] = None
+    """Sampling temperature, 0.0 to 2.0. None means the adapter default applies."""
 
-    max_tokens: Optional[int] = 2000
-    """Maximum number of tokens to generate."""
+    max_tokens: Optional[int] = None
+    """Maximum tokens to generate. None means the adapter default applies."""
+
+    kwargs: Dict[str, Any] = Field(default_factory=dict)
+    """Additional keyword arguments passed to the selected MAL adapter."""
 
 
 class SecuritySettings(BaseModel):
@@ -409,6 +412,13 @@ class MCPLimits(BaseModel):
     """Characters of a server-declared tool name."""
 
 
+class MalLimits(BaseModel):
+    """Caps on model-adapter provider traffic. 0 = unlimited."""
+
+    max_retry_after_seconds: float = Field(default=0.0, ge=0)
+    """Ceiling on a provider-supplied Retry-After delay."""
+
+
 class DocumentLimits(BaseModel):
     """Caps on document ingestion. 0 = unlimited."""
 
@@ -558,6 +568,7 @@ class LimitsSettings(BaseModel):
     logging: LoggingLimits = Field(default_factory=LoggingLimits)
     memory: MemoryLimits = Field(default_factory=MemoryLimits)
     mcp: MCPLimits = Field(default_factory=MCPLimits)
+    mal: MalLimits = Field(default_factory=MalLimits)
     documents: DocumentLimits = Field(default_factory=DocumentLimits)
     autograder: AutograderLimits = Field(default_factory=AutograderLimits)
     files: FileLimits = Field(default_factory=FileLimits)

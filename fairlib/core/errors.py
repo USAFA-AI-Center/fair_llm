@@ -37,6 +37,7 @@ Hierarchy:
             ToolGroupNotFoundError
 """
 
+import math
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Iterable, List, Optional, Union
 
@@ -321,8 +322,8 @@ class DegradedResponse(AdapterError):
     def _retry_after_of(exc: Any) -> Optional[float]:
         """Best-effort extraction of a Retry-After back-off (seconds).
 
-        The attributes are the provider's; anything that raises or is not a
-        number reads as no back-off.
+        The attributes are the provider's; anything that raises, is not a
+        finite number, or is negative reads as no back-off.
         """
         try:
             value = getattr(exc, "retry_after", None)
@@ -330,7 +331,12 @@ class DegradedResponse(AdapterError):
                 headers = getattr(getattr(exc, "response", None), "headers", None)
                 if headers is not None:
                     value = headers.get("retry-after")
-            return float(value) if value is not None else None
+            if value is None:
+                return None
+            parsed = float(value)
+            if not math.isfinite(parsed) or parsed < 0:
+                return None
+            return parsed
         except Exception:
             return None
 

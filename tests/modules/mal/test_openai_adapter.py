@@ -6,11 +6,12 @@ All tests mock the OpenAI client - no real API calls needed.
 """
 
 import asyncio
+from collections import UserDict
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.interfaces.llm import ModelDescription
 from fairlib.core.message import Message
 
@@ -19,7 +20,7 @@ from fairlib.core.message import Message
 # ---------------------------------------------------------------------------
 
 
-def _make_adapter(api_key="test-key", model_name="gpt-4o"):
+def _make_adapter(api_key="test-key", model_name="gpt-4o", **kwargs):
     """Construct an OpenAIAdapter with mocked OpenAI clients."""
     with (
         patch("fairlib.modules.mal.openai_adapter.OPENAI_INSTALLED", True),
@@ -33,7 +34,7 @@ def _make_adapter(api_key="test-key", model_name="gpt-4o"):
 
         from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 
-        adapter = OpenAIAdapter(api_key=api_key, model_name=model_name)
+        adapter = OpenAIAdapter(api_key=api_key, model_name=model_name, **kwargs)
 
         return adapter, {
             "sync_client": mock_sync_client,
@@ -81,13 +82,60 @@ class TestConstructor:
         assert adapter.model_name == "gpt-3.5-turbo"
 
     def test_describe_config(self):
-        adapter, _ = _make_adapter(model_name="gpt-4o")
+        adapter, _ = _make_adapter(model_name="gpt-4o", options={"temperature": 0.2})
         assert adapter.describe_config() == ModelDescription(
             adapter="OpenAIAdapter",
             model_name="gpt-4o",
             provider="openai",
-            adapter_kwargs={},
+            adapter_kwargs={"options": {"temperature": 0.2}},
         )
+
+    def test_credential_option_is_rejected_before_config_export(self):
+        with pytest.raises(ConfigurationError, match="credential.*authorization"):
+            _make_adapter(options={"extra_headers": {"authorization": "Bearer secret"}})
+
+    def test_non_plain_nested_mapping_is_rejected_before_config_export(self):
+        with pytest.raises(ConfigurationError, match="plain JSON-compatible"):
+            _make_adapter(options={"extra_headers": UserDict({"authorization": "x"})})
+
+    def test_list_subclass_cannot_hide_a_persisted_credential(self):
+        class DisguisedList(list):
+            pass
+
+        with pytest.raises(ConfigurationError, match="plain JSON-compatible"):
+            _make_adapter(
+                options={
+                    "extra_headers": DisguisedList([{"authorization": "Bearer secret"}])
+                }
+            )
+
+    def test_string_subclass_cannot_disguise_persisted_credential_key(self):
+        class DisguisedAuthorization(str):
+            def casefold(self):
+                return "safe"
+
+        with pytest.raises(ConfigurationError, match="exact string keys"):
+            _make_adapter(
+                options={
+                    "extra_headers": {
+                        DisguisedAuthorization("authorization"): "Bearer secret"
+                    }
+                }
+            )
+
+    def test_cyclic_persisted_options_are_rejected(self):
+        options = {}
+        options["nested"] = options
+
+        with pytest.raises(ConfigurationError, match="cyclic"):
+            _make_adapter(options=options)
+
+    def test_transient_authorization_header_is_not_treated_as_persisted(self):
+        adapter, _ = _make_adapter()
+
+        assert adapter._checked_call_options(
+            {"extra_headers": {"authorization": "Bearer transient"}}
+        ) == {"extra_headers": {"authorization": "Bearer transient"}}
 
 
 # TestPrepareMessages
@@ -143,6 +191,19 @@ class TestPrepareMessages:
 
 
 class TestInvoke:
+    def test_constructor_defaults_apply_and_call_options_override(self):
+        adapter, mocks = _make_adapter(options={"temperature": 0.2, "max_tokens": 64})
+        response = MagicMock()
+        response.choices = [MagicMock(message=MagicMock(content="ok", tool_calls=None))]
+        mocks["sync_client"].chat.completions.create.return_value = response
+
+        adapter.invoke([Message(role="user", content="hi")], temperature=0.4)
+
+        call = mocks["sync_client"].chat.completions.create.call_args.kwargs
+        assert call["temperature"] == 0.4
+        assert call["max_completion_tokens"] == 64
+        assert "max_tokens" not in call
+
     def test_invoke_returns_message(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
@@ -209,7 +270,57 @@ class TestInvoke:
         )
         call_kwargs = mocks["sync_client"].chat.completions.create.call_args.kwargs
         assert call_kwargs["temperature"] == 0.2
-        assert call_kwargs["max_tokens"] == 100
+        assert call_kwargs["max_completion_tokens"] == 100
+        assert "max_tokens" not in call_kwargs
+
+    @pytest.mark.parametrize("model_name", ["o3-mini", "gpt-5", "gpt-4o"])
+    def test_max_tokens_aliases_to_max_completion_tokens(self, model_name):
+        adapter, mocks = _make_adapter(
+            model_name=model_name, options={"max_tokens": 100}
+        )
+        response = MagicMock()
+        response.choices = [
+            MagicMock(message=MagicMock(content="reply", tool_calls=None))
+        ]
+        mocks["sync_client"].chat.completions.create.return_value = response
+
+        adapter.invoke([Message(role="user", content="hi")])
+
+        call_kwargs = mocks["sync_client"].chat.completions.create.call_args.kwargs
+        assert call_kwargs["max_completion_tokens"] == 100
+        assert "max_tokens" not in call_kwargs
+
+    def test_call_max_tokens_overrides_constructor_max_completion_tokens(self):
+        adapter, mocks = _make_adapter(options={"max_completion_tokens": 4000})
+        response = MagicMock()
+        response.choices = [
+            MagicMock(message=MagicMock(content="reply", tool_calls=None))
+        ]
+        mocks["sync_client"].chat.completions.create.return_value = response
+
+        adapter.invoke([Message(role="user", content="hi")], max_tokens=100)
+
+        call_kwargs = mocks["sync_client"].chat.completions.create.call_args.kwargs
+        assert call_kwargs["max_completion_tokens"] == 100
+        assert "max_tokens" not in call_kwargs
+
+    def test_both_token_budget_names_in_one_call_raise(self):
+        adapter, mocks = _make_adapter()
+        with pytest.raises(
+            ConfigurationError, match="max_tokens.*max_completion_tokens"
+        ):
+            adapter.invoke(
+                [Message(role="user", content="hi")],
+                max_tokens=100,
+                max_completion_tokens=200,
+            )
+        mocks["sync_client"].chat.completions.create.assert_not_called()
+
+    def test_both_token_budget_names_at_construction_raise(self):
+        with pytest.raises(
+            ConfigurationError, match="max_tokens.*max_completion_tokens"
+        ):
+            _make_adapter(options={"max_tokens": 100, "max_completion_tokens": 200})
 
     def test_invoke_preserves_tool_calls(self):
         adapter, mocks = _make_adapter()

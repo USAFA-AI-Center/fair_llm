@@ -156,7 +156,7 @@ class OllamaAdapter(AbstractChatModel):
             )
         self.model_name = model_name
         self.vision = bool(vision)
-        self.options: Dict[str, Any] = dict(options or {})
+        self.options = self._checked_persisted_options(options or {})
         self.host = _parse_ollama_host(host)
         self.api_url = f"{self.host}/api/chat"
         self._resilience = Resilience(provider="ollama", timeout=timeout)

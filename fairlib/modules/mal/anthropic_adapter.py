@@ -79,8 +79,9 @@ class AnthropicAdapter(AbstractChatModel):
     def __init__(
         self,
         api_key: Optional[str] = None,
-        model_name: str = "claude-3-opus-20240229",
+        model_name: str = "claude-opus-4-8",
         timeout: Optional[float] = None,
+        options: Optional[Dict[str, Any]] = None,
     ):
         """
         Args:
@@ -89,6 +90,8 @@ class AnthropicAdapter(AbstractChatModel):
             model_name: Anthropic model to call.
             timeout: Wall-clock deadline in seconds per call; None means
                 no deadline.
+            options: Generation options applied to every call; call options
+                override these defaults.
 
         Raises:
             ImportError: If anthropic is not installed.
@@ -121,13 +124,14 @@ class AnthropicAdapter(AbstractChatModel):
             api_key=resolved_api_key, timeout=self.timeout
         )
         self.model_name = model_name
+        self.options = self._checked_persisted_options(options or {})
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
             adapter=type(self).__name__,
             model_name=self.model_name,
             provider="anthropic",
-            adapter_kwargs={},
+            adapter_kwargs={"options": dict(self.options)},
         )
 
     def _prepare_messages(
@@ -190,7 +194,7 @@ class AnthropicAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        kwargs = self._checked_call_options(kwargs)
+        kwargs = {**self.options, **self._checked_call_options(kwargs)}
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         # pop so a caller-supplied max_tokens is not passed twice.
         max_tokens = kwargs.pop("max_tokens", 2048)
@@ -241,7 +245,7 @@ class AnthropicAdapter(AbstractChatModel):
                 rather than yielding an error chunk.
         """
         self._enforce_model_capability()
-        kwargs = self._checked_call_options(kwargs)
+        kwargs = {**self.options, **self._checked_call_options(kwargs)}
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         # pop so a caller-supplied max_tokens is not passed twice.
         max_tokens = kwargs.pop("max_tokens", 2048)

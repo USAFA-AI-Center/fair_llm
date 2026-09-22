@@ -7,6 +7,7 @@ messages and is the primary interface for agentic workflows.
 """
 
 import abc
+import unicodedata
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
@@ -56,6 +57,170 @@ class ModelDescription:
 
 
 _CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision")
+
+
+def _normalize_option_key(key: str) -> str:
+    """Collapse user spellings (apiKey, api-key, api.key) to one alphanumeric token."""
+    return "".join(
+        ch for ch in unicodedata.normalize("NFKC", key).casefold() if ch.isalnum()
+    )
+
+
+_CREDENTIAL_OPTION_KEYS = frozenset(
+    {
+        "apikey",
+        "authorization",
+        "authtoken",
+        "accesstoken",
+        "bearer",
+        "bearertoken",
+        "cookie",
+        "credentials",
+        "credential",
+        "hmackey",
+        "proxyauthorization",
+        "refreshtoken",
+        "secret",
+        "secretkey",
+        "signingkey",
+        "privatekey",
+        "password",
+        "passwd",
+        "token",
+        "auth",
+    }
+)
+# Unambiguous credential tokens matched anywhere in the normalized key.
+_CREDENTIAL_OPTION_TOKENS = (
+    "secret",
+    "password",
+    "passwd",
+    "apikey",
+    "authorization",
+    "credential",
+)
+_CREDENTIAL_OPTION_SUFFIXES = (
+    "apikey",
+    "authorization",
+    "credentials",
+    "credential",
+    "password",
+    "passwd",
+    "token",
+    "secretkey",
+    "privatekey",
+    "auth",
+)
+# Output / JSON schemas describe field names; they do not carry field values.
+# Skipping the key skips the whole subtree (including nested credential-named
+# values under a schema), so schema field names like properties.api_key stay
+# exportable while a top-level authorization header is still refused.
+_CREDENTIAL_OPTION_SKIP_KEYS = frozenset(
+    {"responseschema", "responsejsonschema", "jsonschema", "schema"}
+)
+_MAX_OPTION_DEPTH = 64
+_MAX_OPTION_NODES = 10_000
+
+
+def _credential_option_path(
+    value: object,
+    path: str = "options",
+    stack: Optional[set[int]] = None,
+    done: Optional[set[int]] = None,
+    *,
+    depth: int = 0,
+    nodes: Optional[list] = None,
+) -> Optional[str]:
+    """Return the first nested option path whose key names a credential."""
+    if type(value) not in {dict, list, tuple, str, int, float, bool, type(None)}:
+        raise ConfigurationError(
+            f"Persisted model option {path!r} must use plain JSON-compatible values."
+        )
+    if depth > _MAX_OPTION_DEPTH:
+        raise ConfigurationError(
+            f"Persisted model option {path!r} exceeds nesting depth {_MAX_OPTION_DEPTH}."
+        )
+    if stack is None:
+        stack = set()
+    if done is None:
+        done = set()
+    if nodes is None:
+        nodes = [0]
+    if type(value) is dict:
+        oid = id(value)
+        if oid in stack:
+            raise ConfigurationError(f"Persisted model option {path!r} is cyclic.")
+        if oid in done:
+            return None
+        stack.add(oid)
+        nodes[0] += 1
+        if nodes[0] > _MAX_OPTION_NODES:
+            stack.remove(oid)
+            raise ConfigurationError(
+                f"Persisted model option {path!r} exceeds {_MAX_OPTION_NODES} nodes."
+            )
+        try:
+            for key, nested in value.items():
+                if type(key) is not str:
+                    raise ConfigurationError(
+                        f"Persisted model option {path!r} must use exact string keys."
+                    )
+                nested_path = f"{path}.{key}"
+                normalized = _normalize_option_key(key)
+                if normalized in _CREDENTIAL_OPTION_SKIP_KEYS:
+                    # Schema subtrees hold field names, not secret values.
+                    continue
+                if (
+                    normalized in _CREDENTIAL_OPTION_KEYS
+                    or any(token in normalized for token in _CREDENTIAL_OPTION_TOKENS)
+                    or any(
+                        normalized.endswith(suffix)
+                        for suffix in _CREDENTIAL_OPTION_SUFFIXES
+                    )
+                ):
+                    return nested_path
+                found = _credential_option_path(
+                    nested,
+                    nested_path,
+                    stack,
+                    done,
+                    depth=depth + 1,
+                    nodes=nodes,
+                )
+                if found is not None:
+                    return found
+        finally:
+            stack.remove(oid)
+            done.add(oid)
+    elif type(value) is list or type(value) is tuple:
+        oid = id(value)
+        if oid in stack:
+            raise ConfigurationError(f"Persisted model option {path!r} is cyclic.")
+        if oid in done:
+            return None
+        stack.add(oid)
+        nodes[0] += 1
+        if nodes[0] > _MAX_OPTION_NODES:
+            stack.remove(oid)
+            raise ConfigurationError(
+                f"Persisted model option {path!r} exceeds {_MAX_OPTION_NODES} nodes."
+            )
+        try:
+            for index, nested in enumerate(value):
+                found = _credential_option_path(
+                    nested,
+                    f"{path}[{index}]",
+                    stack,
+                    done,
+                    depth=depth + 1,
+                    nodes=nodes,
+                )
+                if found is not None:
+                    return found
+        finally:
+            stack.remove(oid)
+            done.add(oid)
+    return None
 
 
 @dataclass(frozen=True)
@@ -386,6 +551,18 @@ class AbstractChatModel(abc.ABC):
                 f"{type(self).__name__} does not carry the generation "
                 f"option(s) {', '.join(refused)}; it carries "
                 f"{', '.join(sorted(carried)) or 'none'}."
+            )
+        return options
+
+    def _checked_persisted_options(self, kwargs: Mapping[str, Any]) -> Dict[str, Any]:
+        """Validate call options that describe_config may persist."""
+        options = self._checked_call_options(kwargs)
+        credential_path = _credential_option_path(options)
+        if credential_path is not None:
+            raise ConfigurationError(
+                f"{type(self).__name__} options must not contain credential field "
+                f"{credential_path!r}; configure credentials through the adapter's "
+                "dedicated constructor argument."
             )
         return options
 
