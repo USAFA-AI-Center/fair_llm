@@ -129,8 +129,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is refused with `SandboxUnavailableError` until a manager reaches it. The
   bounded child holds no security manager, so enforcement a tool does inside
   `acall` cannot travel there and is never silently dropped: a tool that
-  reaches the network (`reaches_network`, `network_egress`, or an EXTERNAL
-  side effect) cannot run bounded, and a manager that holds a capability bag
+  reaches the network (`reaches_network`, declared `network_egress` targets,
+  or an EXTERNAL side effect; the verified-no-egress sentinel is not reach,
+  and `declares_network_reach` on the tool contract is the one predicate the
+  policy and the conformance suite ask) cannot run bounded, and a manager
+  that holds a capability bag
   refuses every bounded dispatch, both with `ConfigurationError` naming the
   fix; a tool the policy leaves in-process is never refused. The tool
   conformance suite checks the declaration (`isolation_declaration`,
@@ -149,7 +152,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   constructor does not take, or a construction value that is not JSON
   (`fairlib.core.sandbox.is_json_value`, the one runtime statement of
   `JsonValue`, shared by the wire reader, the request and the conformance
-  suite), is refused with `ConfigurationError` before any child starts,
+  suite: finite numbers, str keys, and no container that contains itself),
+  is refused with `ConfigurationError` before any child starts,
   surfaced at the dispatch boundary as a `ToolInvocationError`. A
   `ToolInvocationError` raised inside the child keeps its kind: the reply's
   `raised` mapping carries an optional `kind`, `RaisedInChild.kind` holds it,
@@ -157,7 +161,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   input-validation failure stays one). Every bounded tool dispatch runs the
   same shipped entry point, so `run_bounded` / `arun_bounded` take
   `tool_name`, `BoundedRunEvent.tool_name` names the dispatching tool, and
-  the run's texts name the tool in place of the entry point. Under a memory
+  the run's texts name the tool in place of the entry point; the executor
+  passes the name it dispatches under, so the policy's `limits.compute.tools`
+  lookup and the run's name are the registered name, whatever the tool
+  object says at dispatch time. Under a memory
   bound the worker reports a thread that could not start (the interpreter's
   RuntimeError for a stack it could not map) as the memory bound. The
   shipped `SelftestTool` (`fairlib.modules.security.sandbox_selftest`) is

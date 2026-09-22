@@ -17,6 +17,11 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
     ToolInvocationError,
 )
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    ToolOutput,
+    declares_network_reach,
+)
 from fairlib.core.limits import bounded, exception_text, exception_type_name, type_name
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
@@ -30,7 +35,6 @@ from fairlib.core.sandbox import (
 
 if TYPE_CHECKING:
     from fairlib.core.capability_bag import CapabilityBag
-    from fairlib.core.interfaces.tools import AbstractTool, ToolOutput
 
 
 class AbstractSecurityManager(abc.ABC):
@@ -137,7 +141,9 @@ class AbstractSecurityManager(abc.ABC):
         """True when EXTERNAL tools must declare network_egress before dispatch."""
         return False
 
-    def compute_bounds_for(self, tool: "AbstractTool") -> Optional[ComputeBounds]:
+    def compute_bounds_for(
+        self, tool: "AbstractTool", *, tool_name: Optional[str] = None
+    ) -> Optional[ComputeBounds]:
         """Return the bounds a dispatch of tool runs under, or None for in-process.
 
         The executor asks this before every dispatch. A tool runs bounded
@@ -158,7 +164,9 @@ class AbstractSecurityManager(abc.ABC):
         acall), and any tool while this manager holds a capability bag (a
         path or host grant is checked in acall, and an empty bag denies).
         """
-        return dispatch_bounds(tool, capability_bag=self.get_capability_bag())
+        return dispatch_bounds(
+            tool, tool_name=tool_name, capability_bag=self.get_capability_bag()
+        )
 
     def run_bounded(
         self,
@@ -250,6 +258,8 @@ class AbstractSecurityManager(abc.ABC):
         tool: "AbstractTool",
         tool_input: BaseModel,
         bounds: ComputeBounds,
+        *,
+        tool_name: Optional[str] = None,
     ) -> "ToolOutput":
         """Run one dispatch of tool inside the bounded child and return its output.
 
@@ -280,15 +290,20 @@ class AbstractSecurityManager(abc.ABC):
             SandboxWorkerError: The child failed outside the tool.
             SandboxUnavailableError: This manager runs nothing bounded.
             ConfigurationError: The tool cannot be rebuilt in a child.
+
+        tool_name is the name the registry dispatches the tool under; it
+        names the run on its event and in its texts. None reads the tool's
+        own name.
         """
-        request = bounded_tool_request(tool, tool_input)
+        name = _tool_name_of(tool, tool_name)
+        request = bounded_tool_request(tool, tool_input, tool_name=name)
         result = await self.arun_bounded(
             BOUNDED_TOOL_ENTRY_POINT,
             request,
             bounds=bounds,
-            tool_name=_tool_name_of(tool),
+            tool_name=name,
         )
-        return bounded_tool_output(tool, result)
+        return bounded_tool_output(tool, result, tool_name=name)
 
     def get_capability_bag(self) -> Optional["CapabilityBag"]:
         """Return the attached capability bag, or None when grants are not enforced."""
@@ -336,14 +351,33 @@ _MAIN_MODULE = "__main__"
 _REFUSAL_TEXT_CHARS = 200
 
 
-def _tool_name_of(tool: "AbstractTool") -> str:
+def _tool_name_of(tool: "AbstractTool", tool_name: Optional[str] = None) -> str:
+    """Return the name a dispatch of tool is keyed by.
+
+    The name the registry dispatches under wins when the caller passes it,
+    so the limits.compute.tools entry an adopter wrote for a registered
+    name is the one that applies; otherwise the tool's own name is read,
+    and a name that is not an exact str is refused rather than replaced.
+    """
+    if tool_name is not None:
+        if type(tool_name) is not str:
+            raise ConfigurationError(
+                f"tool_name must be a str or None, not a {type_name(tool_name)}."
+            )
+        return tool_name
     name = getattr(tool, "name", None)
-    return name if type(name) is str else type_name(tool, "tool")
+    if type(name) is not str:
+        raise ConfigurationError(
+            f"A tool's name must be a str; {type_name(tool, 'tool')} has a "
+            f"{type_name(name)}."
+        )
+    return name
 
 
 def dispatch_bounds(
     tool: "AbstractTool",
     *,
+    tool_name: Optional[str] = None,
     ceiling: Optional[ComputeBounds] = None,
     named: Optional[Mapping[str, ComputeBounds]] = None,
     capability_bag: Optional["CapabilityBag"] = None,
@@ -359,19 +393,18 @@ def dispatch_bounds(
     checked there (an empty bag denies, so even a bag without grants
     changes the answer). Both are ConfigurationError naming the fix. A
     tool that runs in-process by the policy is never refused: the
-    refusals apply to a dispatch that would have run bounded.
+    refusals apply to a dispatch that would have run bounded. tool_name is
+    the name the registry dispatches the tool under, which the executor
+    passes so the settings entry for a registered name is the one consulted;
+    None reads the tool's own name.
     """
-    tool_name = _tool_name_of(tool)
+    tool_name = _tool_name_of(tool, tool_name)
     bounds = ComputeBounds.for_tool(
         tool_name, getattr(tool, "isolation", None), ceiling=ceiling, named=named
     )
     if bounds is None:
         return None
-    reaches = getattr(tool, "reaches_network", False) is True
-    egress = getattr(tool, "network_egress", None) is not None
-    side_effect = getattr(tool, "side_effect", None)
-    external = getattr(side_effect, "name", None) in ("EXTERNAL", "EXTERNAL_READ")
-    if reaches or egress or external:
+    if declares_network_reach(tool):
         raise ConfigurationError(
             f"Tool {tool_name!r} would run bounded but reaches the network, and the "
             "bounded child holds no security manager to validate its egress. A "
@@ -389,7 +422,7 @@ def dispatch_bounds(
 
 
 def bounded_tool_request(
-    tool: "AbstractTool", tool_input: BaseModel
+    tool: "AbstractTool", tool_input: BaseModel, *, tool_name: Optional[str] = None
 ) -> dict[str, JsonValue]:
     """Return the arguments the bounded-tool entry point takes, or refuse before any spawn.
 
@@ -398,7 +431,7 @@ def bounded_tool_request(
     in an installed package, rebuilt from JSON construction arguments that
     cover every required constructor parameter.
     """
-    tool_name = _tool_name_of(tool)
+    tool_name = _tool_name_of(tool, tool_name)
     cls = type(tool)
     try:
         module = getattr(cls, "__module__", None)
@@ -498,9 +531,11 @@ def bounded_tool_request(
     }
 
 
-def bounded_tool_output(tool: "AbstractTool", result: BoundedResult) -> "ToolOutput":
+def bounded_tool_output(
+    tool: "AbstractTool", result: BoundedResult, *, tool_name: Optional[str] = None
+) -> "ToolOutput":
     """Return the ToolOutput a bounded child produced for tool, or raise what it raised."""
-    tool_name = _tool_name_of(tool)
+    tool_name = _tool_name_of(tool, tool_name)
     raised = result.raised
     if raised is not None:
         kind = ToolInvocationError.Kind.UNKNOWN
@@ -528,8 +563,6 @@ def bounded_tool_output(tool: "AbstractTool", result: BoundedResult) -> "ToolOut
             tool_name=tool_name,
             raw_output=bounded(repr(result.value), _REFUSAL_TEXT_CHARS),
         ) from exc
-    from fairlib.core.interfaces.tools import ToolOutput
-
     if not isinstance(output, ToolOutput):
         raise ToolInvocationError(
             f"Tool {tool_name!r} declares an output_schema that is not a ToolOutput; "

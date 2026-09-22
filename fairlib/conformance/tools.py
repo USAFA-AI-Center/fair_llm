@@ -62,6 +62,7 @@ from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
     ToolOutput,
+    declares_network_reach,
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
 )
@@ -484,14 +485,7 @@ async def _check_isolation_declaration(case: ToolConformanceCase) -> Conformance
         )
     if isolation is None:
         return _passed(check, "in-process")
-    reaches = getattr(case.tool, "reaches_network", False) is True
-    egress = getattr(case.tool, "network_egress", None) is not None
-    side_effect = getattr(case.tool, "side_effect", None)
-    if (
-        reaches
-        or egress
-        or side_effect in (SideEffect.EXTERNAL, SideEffect.EXTERNAL_READ)
-    ):
+    if declares_network_reach(case.tool):
         return _failed(
             check,
             "a tool that reaches the network cannot declare BOUNDED: the bounded "

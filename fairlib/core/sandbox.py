@@ -109,19 +109,34 @@ def isolation_satisfies(achieved: IsolationLevel, required: IsolationLevel) -> b
 _N = TypeVar("_N", int, float)
 
 
+@dataclass(frozen=True)
+class _Leave:
+    """A marker on the walk's stack: the children of one container are done."""
+
+    container_id: int
+
+
 def is_json_value(value: object) -> TypeGuard[JsonValue]:
     """Whether value is plain JSON data all the way down, checked without recursion.
 
     The one statement of what JsonValue means at runtime: None, bool, int,
     finite float, str, lists of these and dicts with str keys, by exact
-    type (a NaN or an infinity has no JSON spelling). The
-    wire reader, the bounded-tool request and the tool conformance suite
-    all ask this function, so what an adopter checks before shipping is
-    what the seam refuses at dispatch.
+    type; a NaN or an infinity has no JSON spelling, and neither has a
+    container that contains itself. The wire reader, the bounded-tool
+    request and the tool conformance suite all ask this function, so what
+    an adopter checks before shipping is what the seam refuses at dispatch.
     """
+    # A container that reaches itself has no JSON form and would never
+    # finish walking, so the ids of the containers on the path being
+    # expanded are kept; a container met again while it is still on the
+    # path is a cycle. A leave marker follows each container's children.
     pending: list[object] = [value]
+    on_path: set[int] = set()
     while pending:
         item = pending.pop()
+        if type(item) is _Leave:
+            on_path.discard(item.container_id)
+            continue
         if type(item) is float:
             if not math.isfinite(item):
                 return False
@@ -129,13 +144,18 @@ def is_json_value(value: object) -> TypeGuard[JsonValue]:
         if item is None or type(item) in (bool, int, str):
             continue
         if type(item) is list:
-            pending.extend(item)
+            children: list[object] = list(item)
         elif type(item) is dict:
             if any(type(key) is not str for key in item):
                 return False
-            pending.extend(item.values())
+            children = list(item.values())
         else:
             return False
+        if id(item) in on_path:
+            return False
+        on_path.add(id(item))
+        pending.append(_Leave(id(item)))
+        pending.extend(children)
     return True
 
 
@@ -351,10 +371,10 @@ class ComputeBounds:
         runs bounded when it declares IsolationLevel.BOUNDED or when its
         name has an entry under limits.compute.tools (or in named, the
         programmatic form of that map); otherwise the answer is None and
-        the tool runs in-process. The bounds are the
-        tool's own entry clamped to the ceiling, where the ceiling is
-        limits.compute tightened by the ceiling argument (the programmatic
-        form of limits.compute); a per-tool value tightens and never widens.
+        the tool runs in-process. The bounds are the tool's own entry
+        clamped to the ceiling, where the ceiling is limits.compute
+        tightened by the ceiling argument (the programmatic form of
+        limits.compute); a per-tool value tightens and never widens.
         When the clamped result is unbounded the answer is None: nothing is
         configured, so nothing runs in a child. IsolationLevel.ISOLATED is
         refused with SandboxUnavailableError: no manager reaches it yet.

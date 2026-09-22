@@ -137,6 +137,28 @@ def is_verified_no_agent_side_egress(egress: object) -> bool:
     return egress is VERIFIED_NO_AGENT_SIDE_EGRESS
 
 
+def declares_network_reach(tool: object) -> bool:
+    """Whether a tool says it may open connections while it runs.
+
+    True when the tool declares reaches_network, declares outbound targets
+    (the verified-no-egress sentinel is the one declaration that says the
+    opposite), or has an EXTERNAL or EXTERNAL_READ side effect. The bounded
+    child holds no security manager to validate egress, so this is the
+    predicate that keeps such a tool out of it, asked the same way by the
+    dispatch policy and by the tool conformance suite.
+    """
+    if getattr(tool, "reaches_network", False) is True:
+        return True
+    egress = getattr(tool, "network_egress", None)
+    if egress is not None and not is_verified_no_agent_side_egress(egress):
+        return True
+    side_effect = getattr(tool, "side_effect", None)
+    return exact_isinstance(side_effect, SideEffect) and side_effect in (
+        SideEffect.EXTERNAL,
+        SideEffect.EXTERNAL_READ,
+    )
+
+
 def validate_network_egress_declaration(
     egress: Optional[Union[Sequence[Tuple[str, int]], object]],
     *,

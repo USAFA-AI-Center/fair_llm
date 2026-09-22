@@ -14,6 +14,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import (
+    VERIFIED_NO_AGENT_SIDE_EGRESS,
     AbstractTool,
     SideEffect,
     StringInput,
@@ -369,7 +370,7 @@ class TestPolicyAndReachEdges:
         compute(wall_seconds=5.0)
 
         class _OddManager(_RecordingManager):
-            def compute_bounds_for(self, tool):  # type: ignore[override]
+            def compute_bounds_for(self, tool, *, tool_name=None):  # type: ignore[override]
                 return {"wall_seconds": 1}
 
         with pytest.raises(ToolInvocationError, match="compute_bounds_for must return"):
@@ -403,3 +404,46 @@ class TestPolicyAndReachEdges:
         with pytest.raises(ToolInvocationError, match="could not be looked up"):
             _run(_executor(_Declared(), manager), "declared_tool", "x")
         assert manager.requests == []
+
+
+class _VerifiedNoEgressDeclared(_Declared):
+    name = "verified_no_egress_tool"
+    network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
+
+
+def test_the_verified_no_egress_sentinel_is_not_network_reach(compute) -> None:
+    from fairlib.core.interfaces.tools import declares_network_reach
+
+    assert declares_network_reach(_VerifiedNoEgressDeclared()) is False
+    assert declares_network_reach(_NetworkDeclared()) is True
+    assert declares_network_reach(_ExternalDeclared()) is True
+    compute(wall_seconds=5.0)
+    manager = _RecordingManager(_result())
+    tool = _VerifiedNoEgressDeclared()
+    assert _run(_executor(tool, manager), tool.name, "x") == "from the child"
+
+
+class TestTheRegistryKeyIsTheName:
+    def test_a_name_mutated_after_registration_still_hits_the_settings_entry(
+        self, work_root
+    ) -> None:
+        manager = BasicSecurityManager(
+            bounded_tools={"sandbox_selftest_tool": ComputeBounds(wall_seconds=1)}
+        )
+        tool = SelftestTool()
+        executor = _executor(tool, manager)
+        tool.name = "something_else"
+        with pytest.raises(ResourceExhaustedError):
+            _run(executor, "sandbox_selftest_tool", "sleep:30")
+
+    def test_a_name_that_is_not_an_exact_str_is_refused(self) -> None:
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.interfaces.security import dispatch_bounds
+
+        class _Odd(str):
+            pass
+
+        tool = _Declared()
+        tool.name = _Odd("declared_tool")  # type: ignore[assignment]
+        with pytest.raises(ConfigurationError, match="must be a str"):
+            dispatch_bounds(tool)

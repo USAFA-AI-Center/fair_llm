@@ -474,7 +474,9 @@ class BasicSecurityManager(AbstractSecurityManager):
         """Async form of sandbox_code_execution; the same warning applies."""
         return self.sandbox_code_execution(code, language)
 
-    def compute_bounds_for(self, tool: "AbstractTool") -> Optional[ComputeBounds]:
+    def compute_bounds_for(
+        self, tool: "AbstractTool", *, tool_name: Optional[str] = None
+    ) -> Optional[ComputeBounds]:
         """Return the bounds a dispatch of tool runs under, or None for in-process.
 
         The shared policy (ComputeBounds.for_tool) applied to the settings
@@ -483,6 +485,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         """
         return dispatch_bounds(
             tool,
+            tool_name=tool_name,
             ceiling=self._compute_bounds,
             named=self._bounded_tools,
             capability_bag=self.get_capability_bag(),

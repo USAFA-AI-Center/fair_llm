@@ -322,7 +322,9 @@ class ToolExecutor(AbstractToolExecutor):
                 # mechanism: the tool is rebuilt in the bounded child and its
                 # output_schema value comes back as the ToolOutput rendered
                 # below like any other. The tool itself knows nothing of this.
-                result = await manager.arun_tool_bounded(tool, model, bounds)
+                result = await manager.arun_tool_bounded(
+                    tool, model, bounds, tool_name=tool_name
+                )
         except CapabilityDeniedError as exc:
             # Path (and other in-tool) capability denials bubble as typed denials.
             self._emit_capability_denied(
@@ -415,14 +417,14 @@ class ToolExecutor(AbstractToolExecutor):
         if manager is not None and callable(
             getattr(manager, "compute_bounds_for", None)
         ):
-            decided = manager.compute_bounds_for(tool)
+            decided = manager.compute_bounds_for(tool, tool_name=tool_name)
             if decided is not None and type(decided) is not ComputeBounds:
                 raise ConfigurationError(
                     f"{type(manager).__name__}.compute_bounds_for must return a "
                     f"ComputeBounds or None, not a {type(decided).__name__}."
                 )
             return decided
-        bounds = dispatch_bounds(tool)
+        bounds = dispatch_bounds(tool, tool_name=tool_name)
         if bounds is None:
             return None
         raise SandboxUnavailableError(

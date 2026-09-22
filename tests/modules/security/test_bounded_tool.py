@@ -630,3 +630,43 @@ class TestSelftestToolArguments:
 
         with pytest.raises(ConfigurationError, match="declares no output_schema"):
             bounded_tool_output(_NoSchema(), _result())
+
+
+class _AnyKeywords(_Echo):
+    name = "any_keywords"
+
+    def __init__(self, **options: Any) -> None:
+        self.options = options
+
+    def bounded_construction(self) -> dict[str, Any]:
+        return {"anything": 1, "else": "two"}
+
+
+class TestRequestEdges:
+    def test_a_constructor_taking_any_keyword_accepts_every_construction_key(
+        self,
+    ) -> None:
+        request = bounded_tool_request(_AnyKeywords(), StringInput(input="x"))
+        assert request["construction"] == {"anything": 1, "else": "two"}
+
+    def test_a_class_without_a_str_path_is_refused(self) -> None:
+        cls = type("Pathless", (_Echo,), {"name": "pathless"})
+        cls.__module__ = 7  # type: ignore[assignment]
+        with pytest.raises(ConfigurationError, match="no importable class path"):
+            bounded_tool_request(cls(), StringInput(input="x"))
+
+    def test_a_queued_run_cancelled_before_it_starts_names_the_tool(
+        self, work_root
+    ) -> None:
+        import threading
+
+        from fairlib.modules.security.bounded_runner import BoundedRunner
+
+        cancel = threading.Event()
+        cancel.set()
+        with pytest.raises(SandboxWorkerError) as info:
+            BoundedRunner().run(
+                BOUNDED_TOOL_ENTRY_POINT, {}, _WALL, cancel=cancel, label="my_tool"
+            )
+        assert "tool 'my_tool'" in str(info.value)
+        assert "bounded_tool:run_tool" not in str(info.value)

@@ -245,6 +245,11 @@ class _Knobs:
         )
 
 
+def _subject_of(entry_point: str, label: Optional[str]) -> str:
+    """What a run is called in its texts: the dispatching tool, else the entry point."""
+    return f"tool {label!r}" if label is not None else entry_point
+
+
 @dataclass
 class _Audit:
     """What one audit log line says about a run."""
@@ -278,9 +283,7 @@ class _Run:
     ) -> None:
         self._worker_path = worker_path
         self._entry_point = entry_point
-        # What the run is called in its texts: the dispatching tool when
-        # the executor runs a tool bounded, else the entry point.
-        self._subject = f"tool {label!r}" if label is not None else entry_point
+        self._subject = _subject_of(entry_point, label)
         self._arguments = arguments
         self._bounds = bounds
         self._required = required
@@ -933,7 +936,7 @@ class BoundedRunner:
             )
         if cancel is not None and cancel.is_set():
             raise SandboxWorkerError(
-                f"The bounded run of {bounded(repr(entry_point), _LOG_TEXT_CHARS)} "
+                f"The bounded run of {bounded(_subject_of(entry_point, label), _LOG_TEXT_CHARS)} "
                 "was cancelled before it started; no process was started."
             )
         origins = _resolve_origins(entry_point)

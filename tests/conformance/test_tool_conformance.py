@@ -1044,3 +1044,21 @@ def test_a_network_tool_cannot_declare_bounded():
     report = check_tool_conformance(_case(_NetworkBoundedTool()))
     assert _status(report, "isolation_declaration") is CheckStatus.FAILED
     assert "reaches the network" in _detail(report, "isolation_declaration")
+
+
+class _VerifiedNoEgressBoundedTool(_BoundedEchoTool):
+    network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
+
+
+class _ExternalBoundedTool(_BoundedEchoTool):
+    side_effect = SideEffect.EXTERNAL_READ
+
+
+def test_verified_no_egress_may_declare_bounded():
+    report = check_tool_conformance(_case(_VerifiedNoEgressBoundedTool()))
+    assert _status(report, "isolation_declaration") is CheckStatus.PASSED
+
+
+def test_an_external_side_effect_cannot_declare_bounded():
+    report = check_tool_conformance(_case(_ExternalBoundedTool()))
+    assert _status(report, "isolation_declaration") is CheckStatus.FAILED

@@ -544,3 +544,20 @@ class TestCpuLimit:
         assert protocol.cpu_limit(0.2, 5.0, 4) == (4, 4)
         assert protocol.cpu_limit(0.2, 5.0, 6) == (6, 6)
         assert protocol.cpu_limit(0.2, 5.0, 100) == (6, 7)
+
+
+class TestIsJsonValueCycles:
+    def test_a_list_that_contains_itself_is_refused(self):
+        cycle: list = [1]
+        cycle.append(cycle)
+        assert is_json_value(cycle) is False
+        assert is_json_value({"a": {"b": [cycle]}}) is False
+
+    def test_a_dict_that_contains_itself_is_refused(self):
+        cycle: dict = {"n": 1}
+        cycle["self"] = cycle
+        assert is_json_value(cycle) is False
+
+    def test_a_shared_sub_value_is_not_a_cycle(self):
+        shared = [1, 2]
+        assert is_json_value({"x": shared, "y": shared, "z": [shared, shared]}) is True
