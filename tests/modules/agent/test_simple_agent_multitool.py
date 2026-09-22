@@ -283,6 +283,33 @@ def test_constructor_raises_on_mismatched_event_buses(mock_components, build_age
     mock_components["llm"].bind_event_bus.assert_not_called()
 
 
+def test_constructor_raises_on_mismatched_tool_registries(mock_components, build_agent):
+    from fairlib.core.errors import ConfigurationError
+
+    reg_a = ToolRegistry()
+    reg_b = ToolRegistry()
+    mock_components["planner"].tool_registry = reg_a
+    mock_components["tool_executor"] = ToolExecutor(reg_b)
+    with pytest.raises(ConfigurationError):
+        build_agent(mock_components)
+    mock_components["llm"].bind_event_bus.assert_not_called()
+
+
+def test_constructor_accepts_same_object_tool_registries(mock_components, build_agent):
+    registry = ToolRegistry()
+    mock_components["planner"].tool_registry = registry
+    mock_components["tool_executor"] = ToolExecutor(registry)
+    build_agent(mock_components)
+
+
+def test_constructor_accepts_none_planner_tool_registry(mock_components, build_agent):
+    # Planners without a registry (or with None) skip the identity guard;
+    # only a non-None planner registry must match the executor's.
+    mock_components["planner"].tool_registry = None
+    mock_components["tool_executor"] = ToolExecutor(ToolRegistry())
+    build_agent(mock_components)
+
+
 def test_constructor_raises_typed_on_none_executor(mock_components, build_agent):
     # An agent that uses no tools still needs an executor over an empty
     # registry; a None executor fails typed at construction instead of

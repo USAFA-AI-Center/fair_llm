@@ -375,14 +375,14 @@ def test_propagate_security_manager_cycle_guard() -> None:
     reg_b = ToolRegistry()
     worker_a = SimpleAgent(
         llm=_mock_llm(),
-        planner=MagicMock(tool_registry=reg_b),
+        planner=MagicMock(tool_registry=reg_a),
         tool_executor=ToolExecutor(reg_a),
         memory=WorkingMemory(),
         stateless=True,
     )
     worker_b = SimpleAgent(
         llm=_mock_llm(),
-        planner=MagicMock(tool_registry=reg_a),
+        planner=MagicMock(tool_registry=reg_b),
         tool_executor=ToolExecutor(reg_b),
         memory=WorkingMemory(),
         stateless=True,
