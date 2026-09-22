@@ -188,7 +188,7 @@ def _bridge_aexecute_to_batch(executor_mock):
 
 def _make_components(memory):
     components = {
-        "planner": MagicMock(spec=AbstractPlanner, tool_registry=None),
+        "planner": MagicMock(spec=AbstractPlanner, tool_registry=None, llm=None),
         "tool_executor": MagicMock(spec=AbstractToolExecutor),
         "memory": memory,
         "llm": MagicMock(spec=AbstractChatModel),
@@ -196,10 +196,12 @@ def _make_components(memory):
     if isinstance(memory, MagicMock):
         components["memory"].aget_history = AsyncMock(return_value=[])
     # The spec'd planner mock would return child MagicMocks for the
-    # concrete defaults; give both memory formatters the real shape. The
-    # tagged observation format is the superset the assertion styles
-    # share: multitool asserts the "Observation: [tool]" prefix, the
-    # others assert observation substrings.
+    # optional llm / tool_registry defaults; pin both to None so
+    # construction guards stay quiet unless a test overrides them. The
+    # concrete memory formatters below replace child mocks with the real
+    # shape. The tagged observation format is the superset the assertion
+    # styles share: multitool asserts the "Observation: [tool]" prefix,
+    # the others assert observation substrings.
     components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
             role="system", content=f"Observation: [{tool_name}] {observation}"

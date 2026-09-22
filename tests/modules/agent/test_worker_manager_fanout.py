@@ -311,7 +311,7 @@ def test_security_manager_forwarded_to_worker_executors():
 
     llm = _mock_llm()
     security = BasicSecurityManager(allowed_egress=[("mgr.local", 443)])
-    planner = MagicMock(tool_registry=None)
+    planner = MagicMock(tool_registry=None, llm=None)
     worker = SimpleAgent(
         llm=llm,
         planner=planner,
@@ -356,7 +356,7 @@ def test_propagate_security_manager_skips_existing_manager() -> None:
     leaf_executor = ToolExecutor(leaf_registry, security_manager=restrictive)
     leaf = SimpleAgent(
         llm=_mock_llm(),
-        planner=MagicMock(tool_registry=None),
+        planner=MagicMock(tool_registry=None, llm=None),
         tool_executor=leaf_executor,
         memory=WorkingMemory(),
         stateless=True,
@@ -375,14 +375,14 @@ def test_propagate_security_manager_cycle_guard() -> None:
     reg_b = ToolRegistry()
     worker_a = SimpleAgent(
         llm=_mock_llm(),
-        planner=MagicMock(tool_registry=reg_a),
+        planner=MagicMock(tool_registry=reg_a, llm=None),
         tool_executor=ToolExecutor(reg_a),
         memory=WorkingMemory(),
         stateless=True,
     )
     worker_b = SimpleAgent(
         llm=_mock_llm(),
-        planner=MagicMock(tool_registry=reg_b),
+        planner=MagicMock(tool_registry=reg_b, llm=None),
         tool_executor=ToolExecutor(reg_b),
         memory=WorkingMemory(),
         stateless=True,

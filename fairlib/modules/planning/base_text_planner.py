@@ -134,7 +134,7 @@ class BaseTextPlanner(AbstractPlanner):
         # required=True turns a missing value into a typed ConfigurationError.
         from fairlib.core.config import resolve_setting
 
-        self.llm = llm
+        self._llm = llm
         # The cache slot exists before tool_registry is assigned because the
         # setter clears it.
         self._prepared_cache: Optional[_PreparedCache] = None
@@ -148,6 +148,15 @@ class BaseTextPlanner(AbstractPlanner):
         self._event_bus: Optional[AbstractEventBus] = None
         # The default builder is empty: fairlib ships no prompt content.
         self._default_builder = PromptBuilder()
+
+    @property
+    def llm(self) -> AbstractChatModel:
+        """The chat model this planner invokes for plan steps."""
+        return self._llm
+
+    @llm.setter
+    def llm(self, value: AbstractChatModel) -> None:
+        self._llm = value
 
     def bind_event_bus(self, bus: AbstractEventBus) -> None:
         """Bind the bus that receives the planner's recovery and stream events."""
