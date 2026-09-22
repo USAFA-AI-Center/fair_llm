@@ -1,0 +1,273 @@
+"""The executor runs a tool in the bounded child when the manager's policy says so; the
+tool writes no sandbox code."""
+
+import asyncio
+from typing import Any, Optional
+
+import pytest
+
+from fairlib.core.errors import (
+    ResourceBoundExceededError,
+    ResourceExhaustedError,
+    SandboxWorkerError,
+    ToolInvocationError,
+)
+from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
+)
+from fairlib.core.message import Action
+from fairlib.core.sandbox import (
+    BOUNDED_TOOL_ENTRY_POINT,
+    Bound,
+    BoundedResult,
+    ComputeBounds,
+    IsolationLevel,
+    RaisedInChild,
+)
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.sandbox_selftest import SelftestTool
+
+
+class _Plain(AbstractTool):
+    name = "plain_tool"
+    description = "runs in-process"
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        self.calls.append(tool_input.input)
+        return TextResult(result=f"in-process {tool_input.input}")
+
+
+class _Declared(_Plain):
+    name = "declared_tool"
+    isolation = IsolationLevel.BOUNDED
+
+
+class _RecordingManager(AbstractSecurityManager):
+    """Applies the shared policy and answers a bounded run with a canned result."""
+
+    def __init__(
+        self,
+        result: Optional[BoundedResult] = None,
+        raising: Optional[Exception] = None,
+    ) -> None:
+        self.result = result
+        self.raising = raising
+        self.requests: list[tuple[str, dict[str, Any], Optional[ComputeBounds]]] = []
+
+    def validate_input(self, text: str) -> bool:
+        return True
+
+    def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
+        raise NotImplementedError
+
+    async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
+        raise NotImplementedError
+
+    async def arun_bounded(self, entry_point, arguments, *, bounds=None, required=None):
+        self.requests.append((entry_point, dict(arguments), bounds))
+        if self.raising is not None:
+            raise self.raising
+        if self.result is None:
+            raise SandboxWorkerError("no child here")
+        return self.result
+
+
+def _result(**overrides: Any) -> BoundedResult:
+    fields: dict[str, Any] = dict(
+        value={"result": "from the child"},
+        raised=None,
+        stdout="",
+        stderr="",
+        truncated=frozenset(),
+        isolation=IsolationLevel.BOUNDED,
+        exit_status=0,
+        duration_seconds=0.01,
+    )
+    fields.update(overrides)
+    return BoundedResult(**fields)
+
+
+def _executor(
+    tool: AbstractTool, manager: Optional[AbstractSecurityManager]
+) -> ToolExecutor:
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    return ToolExecutor(registry, manager)
+
+
+def _run(executor: ToolExecutor, tool_name: str, text: str) -> str:
+    return asyncio.run(executor.aexecute(tool_name, text))
+
+
+class TestThePolicyAtDispatch:
+    def test_an_undeclared_tool_runs_in_process_even_with_bounds_configured(
+        self, compute
+    ) -> None:
+        compute(wall_seconds=5.0)
+        tool = _Plain()
+        manager = _RecordingManager(_result())
+        assert _run(_executor(tool, manager), "plain_tool", "x") == "in-process x"
+        assert tool.calls == ["x"]
+        assert manager.requests == []
+
+    def test_a_declared_tool_runs_in_process_while_nothing_is_configured(self) -> None:
+        tool = _Declared()
+        manager = _RecordingManager(_result())
+        assert _run(_executor(tool, manager), "declared_tool", "x") == "in-process x"
+        assert manager.requests == []
+
+    def test_a_declared_tool_with_bounds_runs_through_the_manager(
+        self, compute
+    ) -> None:
+        compute(wall_seconds=5.0)
+        tool = _Declared()
+        manager = _RecordingManager(_result())
+        assert _run(_executor(tool, manager), "declared_tool", "x") == "from the child"
+        assert tool.calls == []
+        assert manager.requests == [
+            (
+                BOUNDED_TOOL_ENTRY_POINT,
+                {
+                    "tool": f"{__name__}:_Declared",
+                    "construction": {},
+                    "tool_input": {"input": "x"},
+                },
+                ComputeBounds(wall_seconds=5),
+            )
+        ]
+
+    def test_a_named_undeclared_tool_runs_through_the_manager(self, compute) -> None:
+        compute(tools={"plain_tool": {"wall_seconds": 2}})
+        manager = _RecordingManager(_result())
+        assert _run(_executor(_Plain(), manager), "plain_tool", "x") == "from the child"
+        assert manager.requests[0][2] == ComputeBounds(wall_seconds=2)
+
+    def test_bounds_with_no_manager_are_refused_before_the_tool_runs(
+        self, compute
+    ) -> None:
+        compute(wall_seconds=5.0)
+        tool = _Declared()
+        with pytest.raises(ToolInvocationError, match="no security manager") as info:
+            _run(_executor(tool, None), "declared_tool", "x")
+        assert info.value.tool_name == "declared_tool"
+        assert info.value.retryable is False
+        assert tool.calls == []
+
+    def test_no_manager_and_nothing_configured_runs_in_process(self) -> None:
+        assert (
+            _run(_executor(_Declared(), None), "declared_tool", "x") == "in-process x"
+        )
+
+    def test_a_manager_without_the_policy_is_treated_as_none(self, compute) -> None:
+        compute(wall_seconds=5.0)
+
+        class _DuckManager:
+            def validate_input(self, text: str) -> bool:
+                return True
+
+        with pytest.raises(ToolInvocationError, match="no security manager"):
+            _run(_executor(_Declared(), _DuckManager()), "declared_tool", "x")  # type: ignore[arg-type]
+
+    def test_a_main_module_class_is_refused_before_any_spawn(self, compute) -> None:
+        compute(wall_seconds=5.0)
+        cls = type(
+            "MainTool", (_Declared,), {"__module__": "__main__", "name": "main_tool"}
+        )
+        manager = _RecordingManager(_result())
+        with pytest.raises(ToolInvocationError, match="__main__"):
+            _run(_executor(cls(), manager), "main_tool", "x")
+        assert manager.requests == []
+
+
+class TestWhatComesBack:
+    def test_a_raise_in_the_child_is_a_tool_failure_of_its_kind(self, compute) -> None:
+        compute(wall_seconds=5.0)
+        raised = RaisedInChild("ToolInputValidationError", "bad", kind="validation")
+        manager = _RecordingManager(_result(value=None, raised=raised))
+        with pytest.raises(ToolInvocationError) as info:
+            _run(_executor(_Declared(), manager), "declared_tool", "x")
+        assert info.value.kind is ToolInvocationError.Kind.VALIDATION
+        assert info.value.tool_name == "declared_tool"
+        assert str(info.value) == "bad"
+
+    def test_a_tripped_bound_is_resource_exhausted_at_the_boundary(
+        self, compute
+    ) -> None:
+        compute(wall_seconds=5.0)
+        manager = _RecordingManager(
+            raising=ResourceBoundExceededError(
+                "The bounded run reached its wall bound of 5.0 seconds.",
+                bound=Bound.WALL,
+                limit=5.0,
+            )
+        )
+        with pytest.raises(ResourceExhaustedError) as info:
+            _run(_executor(_Declared(), manager), "declared_tool", "x")
+        assert info.value.bound is Bound.WALL
+        assert info.value.limit == 5.0
+        assert info.value.kind is ToolInvocationError.Kind.RESOURCE_EXHAUSTED
+        assert info.value.retryable is False
+
+    def test_a_value_the_output_schema_refuses_is_a_tool_failure(self, compute) -> None:
+        compute(wall_seconds=5.0)
+        manager = _RecordingManager(_result(value={"nope": 1}))
+        with pytest.raises(ToolInvocationError, match="output_schema refuses"):
+            _run(_executor(_Declared(), manager), "declared_tool", "x")
+
+    def test_the_batch_path_takes_the_same_branch(self, compute) -> None:
+        compute(wall_seconds=5.0)
+        raised = RaisedInChild("ToolInputValidationError", "bad", kind="validation")
+        manager = _RecordingManager(_result(value=None, raised=raised))
+        executor = _executor(_Declared(), manager)
+        results = asyncio.run(
+            executor.aexecute_batch([Action(tool_name="declared_tool", tool_input="x")])
+        )
+        assert len(results) == 1 and results[0].succeeded is False
+        assert results[0].error is not None
+        assert results[0].error.kind is ToolInvocationError.Kind.VALIDATION
+        assert len(manager.requests) == 1
+
+
+class TestThroughTheRealChild:
+    def test_the_adopters_path(self, work_root) -> None:
+        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=10))
+        executor = _executor(SelftestTool(), manager)
+        assert _run(executor, "sandbox_selftest_tool", "echo:hello") == "hello"
+
+    def test_a_tripped_bound_reaches_the_agent_as_resource_exhausted(
+        self, work_root
+    ) -> None:
+        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=1))
+        executor = _executor(SelftestTool(), manager)
+        with pytest.raises(ResourceExhaustedError) as info:
+            _run(executor, "sandbox_selftest_tool", "sleep:30")
+        assert info.value.bound is Bound.WALL
+        assert "sandbox_selftest_tool" in info.value.render_observation()
+
+    def test_a_named_third_party_tool_runs_bounded(self, work_root) -> None:
+        class _Undeclared(SelftestTool):
+            isolation = None
+
+        manager = BasicSecurityManager(
+            bounded_tools={"sandbox_selftest_tool": ComputeBounds(wall_seconds=10)}
+        )
+        # A nested class cannot be rebuilt in the child; the shipped tool is the one
+        # the child runs, named through the map instead of its declaration.
+        executor = _executor(SelftestTool(), manager)
+        assert (
+            _run(executor, "sandbox_selftest_tool", "manager") == "manager bound: False"
+        )
+        del _Undeclared

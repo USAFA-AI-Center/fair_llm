@@ -12,6 +12,7 @@ from fairlib.core.errors import (
     ConfigurationError,
     EgressPolicyDeniedError,
     NetworkEgressDeniedError,
+    SandboxUnavailableError,
     ToolInputValidationError,
     ToolInvocationError,
     ToolNotFoundError,
@@ -40,6 +41,7 @@ from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
+from fairlib.core.sandbox import ComputeBounds, IsolationLevel
 from fairlib.core.security_context import (
     reset_security_manager,
     set_security_manager,
@@ -302,7 +304,18 @@ class ToolExecutor(AbstractToolExecutor):
 
         security_token = set_security_manager(self.security_manager)
         try:
-            result = await tool.acall(model)
+            bounds = self._bounds_for(tool, tool_name)
+            if bounds is None:
+                result = await tool.acall(model)
+            else:
+                # The manager decided this dispatch runs bounded and owns the
+                # mechanism: the tool is rebuilt in the bounded child and its
+                # output_schema value comes back as the ToolOutput rendered
+                # below like any other. The tool itself knows nothing of this.
+                assert self.security_manager is not None
+                result = await self.security_manager.arun_tool_bounded(
+                    tool, model, bounds
+                )
         except CapabilityDeniedError as exc:
             # Path (and other in-tool) capability denials bubble as typed denials.
             self._emit_capability_denied(
@@ -377,6 +390,45 @@ class ToolExecutor(AbstractToolExecutor):
                 raw_output=type(result).__name__,
             )
         return self._cap_observation(rendered)
+
+    def _bounds_for(
+        self, tool: AbstractTool, tool_name: str
+    ) -> Optional[ComputeBounds]:
+        """Return the bounds this dispatch runs under, or None for in-process.
+
+        The security manager decides (compute_bounds_for: the tool's
+        isolation declaration or its limits.compute.tools entry, under the
+        configured ceiling). With no manager bound, the same policy is read
+        from the settings alone, and bounds it answers with cannot be
+        enforced: that is a SandboxUnavailableError naming the fix, never
+        an in-process run under configured bounds. A manager without the
+        policy method is treated the same way.
+        """
+        manager = self.security_manager
+        if manager is not None and callable(
+            getattr(manager, "compute_bounds_for", None)
+        ):
+            decided = manager.compute_bounds_for(tool)
+            if decided is not None and type(decided) is not ComputeBounds:
+                raise ConfigurationError(
+                    f"{type(manager).__name__}.compute_bounds_for must return a "
+                    f"ComputeBounds or None, not a {type(decided).__name__}."
+                )
+            return decided
+        bounds = ComputeBounds.for_tool(tool_name, getattr(tool, "isolation", None))
+        if bounds is None:
+            return None
+        raise SandboxUnavailableError(
+            f"Tool '{tool_name}' runs under compute bounds (cpu_seconds="
+            f"{bounds.cpu_seconds}, memory_bytes={bounds.memory_bytes}, "
+            f"wall_seconds={bounds.wall_seconds}, output_bytes={bounds.output_bytes}) "
+            "and no security manager that runs bounded tools is bound to the "
+            "executor. Bind one, for example ToolExecutor(registry, "
+            "BasicSecurityManager()); a tool never runs in-process under "
+            "configured bounds.",
+            required=IsolationLevel.BOUNDED,
+            available=(),
+        )
 
     async def aexecute_batch(
         self,
