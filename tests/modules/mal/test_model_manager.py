@@ -658,7 +658,7 @@ def test_load_balancer_narrowed_options_refuse_explicit_temperature():
 
     with pytest.raises(
         ConfigurationError,
-        match="lb_narrow_contradiction.*(does not carry|Unsupported LoadBalancerAdapter)",
+        match="lb_narrow_contradiction.*does not carry the generation option",
     ):
         manager.get_model("lb_narrow_contradiction")
 

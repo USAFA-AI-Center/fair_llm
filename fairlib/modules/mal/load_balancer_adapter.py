@@ -232,13 +232,9 @@ class LoadBalancerAdapter(AbstractChatModel):
                 or if generation_options names an option outside the
                 provider-neutral vocabulary.
         """
-        if (model is None) == (model_name is None):
-            raise ConfigurationError(
-                "LoadBalancerAdapter requires exactly one of 'model' or 'model_name'."
-            )
-        if model is not None:
+        if model is not None and model_name is None:
             resolved_model = model
-        elif model_name is not None:
+        elif model_name is not None and model is None:
             resolved_model = model_name
         else:
             raise ConfigurationError(

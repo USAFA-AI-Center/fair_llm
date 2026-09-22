@@ -213,7 +213,7 @@ class TestConstructor:
     def test_options_outside_generation_options_are_refused(self):
         with pytest.raises(
             ConfigurationError,
-            match="does not carry the generation option|Unsupported LoadBalancerAdapter",
+            match="does not carry the generation option",
         ):
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
