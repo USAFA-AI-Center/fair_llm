@@ -204,7 +204,7 @@ class TestAInvoke:
         assert call_kwargs["max_tokens"] == 2048
 
     def test_ainvoke_skips_leading_thinking_block(self):
-        """Claude 5 replies lead with thinking; take the following text (#210)."""
+        """Claude 5 replies lead with thinking; take the following text."""
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
         mock_response.content = [_thinking_block(), _text_block("pong")]
@@ -230,11 +230,13 @@ class TestAInvoke:
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
         mock_response.content = [_thinking_block()]
+        mock_response.stop_reason = "max_tokens"
         mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
 
         with pytest.raises(DegradedResponse) as ei:
             asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
         assert ei.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+        assert "stop_reason='max_tokens'" in str(ei.value)
 
     def test_ainvoke_empty_content_is_malformed(self):
         adapter, mocks = _make_adapter()
