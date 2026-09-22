@@ -60,7 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ModelManager._adapter_kwargs` uses one provider-free constructor contract:
   `model_name`, optional `timeout`, `options` under the neutral generation
   names, and `api_key` when set. HuggingFace and load-balancer adapters own
-  their spellings and refusals; the manager no longer branches per provider.
+  their spellings and refusals; the manager names no provider.
 
 - `ModelSettings.max_tokens` defaults to `None` (like `temperature`): None
   means the adapter's own default applies. Packaged `settings.yml` rows still
@@ -74,7 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LoadBalancerAdapter` accepts `model_name` alongside `model` (exactly one)
   and `options=` merged into keyword defaults before the unsupported-option
   check, so an explicit default outside a narrowed `generation_options` is
-  refused rather than silently dropped.
+  refused.
 
 - `ModelSettings.kwargs` carries provider-specific constructor arguments.
   OpenAI, Anthropic, Gemini, and Ollama adapters take generation defaults

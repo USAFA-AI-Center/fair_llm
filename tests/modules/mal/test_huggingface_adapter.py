@@ -386,13 +386,29 @@ class TestConstructorValidation:
 
     def test_options_and_flat_max_new_tokens_are_refused(self):
         with pytest.raises(
-            ConfigurationError, match="max_tokens.*max_new_tokens|max_new_tokens.*max_tokens"
+            ConfigurationError,
+            match="max_tokens.*max_new_tokens|max_new_tokens.*max_tokens",
         ):
             _make_adapter(options={"max_tokens": 64}, max_new_tokens=128)
+
+    def test_options_and_flat_max_tokens_keyword_are_refused(self):
+        with pytest.raises(
+            ConfigurationError,
+            match="'max_tokens' in options and 'max_tokens' as a keyword",
+        ):
+            _make_adapter(options={"max_tokens": 64}, max_tokens=128)
 
     def test_options_and_flat_keyword_overlap_are_refused(self):
         with pytest.raises(ConfigurationError, match="also be set as keywords"):
             _make_adapter(options={"temperature": 0.2}, temperature=0.1)
+
+    def test_credential_option_is_rejected_before_config_export(self):
+        with pytest.raises(ConfigurationError, match="credential.*authorization"):
+            _make_adapter(options={"temperature": {"authorization": "Bearer secret"}})
+
+    def test_non_str_option_key_is_rejected_as_configuration_error(self):
+        with pytest.raises(ConfigurationError, match="keys must be str"):
+            _make_adapter(options={5: 1, "bogus": 1})  # type: ignore[dict-item]
 
     def test_import_error_without_torch(self):
         with (

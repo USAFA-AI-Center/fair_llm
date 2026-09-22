@@ -10,7 +10,6 @@ import ipaddress
 import math
 import re
 import time
-from collections.abc import Mapping
 from typing import Any, AsyncIterator, Dict, Iterable, Iterator, List, Optional
 from urllib.parse import urlsplit
 
@@ -209,7 +208,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         Args:
             manager_ip: IP address of the vLLM load manager.
             model: Model identifier, such as mistralai/Mistral-7B-Instruct-v0.3.
-                Exactly one of ``model`` or ``model_name`` must be set.
+                Exactly one of model or model_name must be set.
             port: Port of the load manager.
             timeout: Per-attempt request timeout in seconds; None means no
                 deadline. With the single retry, one invoke can take up to
@@ -223,7 +222,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                 server accepts.
             options: Generation defaults under the neutral names; merged into
                 the keyword defaults before the unsupported-option check.
-            model_name: Shared spelling of ``model``; exactly one of the two.
+            model_name: Shared spelling of model; exactly one of the two.
             **kwargs: Default generation parameters such as temperature and
                 max_tokens.
 
@@ -233,10 +232,9 @@ class LoadBalancerAdapter(AbstractChatModel):
                 or if generation_options names an option outside the
                 provider-neutral vocabulary.
         """
-        if model is not None and model_name is not None:
+        if (model is None) == (model_name is None):
             raise ConfigurationError(
-                "LoadBalancerAdapter requires exactly one of 'model' or "
-                "'model_name'."
+                "LoadBalancerAdapter requires exactly one of 'model' or 'model_name'."
             )
         if model is not None:
             resolved_model = model
@@ -244,8 +242,7 @@ class LoadBalancerAdapter(AbstractChatModel):
             resolved_model = model_name
         else:
             raise ConfigurationError(
-                "LoadBalancerAdapter requires exactly one of 'model' or "
-                "'model_name'."
+                "LoadBalancerAdapter requires exactly one of 'model' or 'model_name'."
             )
 
         _validate_manager_host(manager_ip)
@@ -279,11 +276,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         )
 
         if options is not None:
-            if not isinstance(options, Mapping):
-                raise ConfigurationError(
-                    "LoadBalancerAdapter 'options' must be a mapping or null."
-                )
-            options = dict(options)
+            options = self._checked_persisted_options(options)
             overlap = sorted(set(options) & set(kwargs))
             if overlap:
                 raise ConfigurationError(

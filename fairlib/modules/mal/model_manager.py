@@ -69,14 +69,14 @@ class ModelManager(AbstractModelManager):
         text = manager.get_model("my_alias", "text")   # AbstractLanguageModel
 
     The manager does not talk to providers itself. Every adapter constructor
-    takes the same shape: ``model_name``, optional ``timeout``, optional
-    ``options`` under the neutral generation names in
-    ``fairlib.core.generation_options``, plus ``api_key`` when the settings
-    row's provider has one set. Adapters own their own spellings and
-    refusals. The manager binds those kwargs against the constructor so
-    typos fail before construction, then calls the factory. Successful
-    instances stay in _models for the life of the manager; later get_model
-    calls return the same object after re-checking the requested interface.
+    takes the same shape: model_name, optional timeout, optional options
+    under the neutral generation names in fairlib.core.generation_options,
+    plus api_key when the settings row's provider has one set. Adapters own
+    their own spellings and refusals. The manager binds those kwargs against
+    the constructor so typos fail before construction, then calls the
+    factory. Successful instances stay in _models for the life of the
+    manager; later get_model calls return the same object after re-checking
+    the requested interface.
     """
 
     def __init__(self, app_settings: AppSettings = settings) -> None:
@@ -171,11 +171,14 @@ class ModelManager(AbstractModelManager):
     def _adapter_kwargs(self, config: ModelSettings) -> dict:
         """Translate one model setting into shared adapter constructor kwargs.
 
-        Every adapter takes ``model_name``, optional ``timeout``, and
-        ``options`` under the neutral generation names. Explicit entries under
-        the row's kwargs win via setdefault. ``api_key`` is only passed when
-        set so the adapter's own environment lookup still applies. Adapters
-        own provider spellings and refusals; this method names no provider.
+        Every adapter takes model_name, optional timeout, and options under
+        the neutral generation names. Explicit entries under the row's kwargs
+        win via setdefault for model_name, timeout, and an options mapping.
+        A flat spelling of the same generation slot in kwargs is not an
+        override: the adapter refuses the contradictory row. api_key is only
+        passed when set so the adapter's own environment lookup still
+        applies. Adapters own provider spellings and refusals; this method
+        names no provider.
         """
         kwargs = dict(config.kwargs)
         kwargs.setdefault("model_name", config.model_name)

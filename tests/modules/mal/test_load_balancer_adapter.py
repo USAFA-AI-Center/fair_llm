@@ -211,7 +211,10 @@ class TestConstructor:
             assert adapter.default_gen_kwargs["max_tokens"] == 128
 
     def test_options_outside_generation_options_are_refused(self):
-        with pytest.raises(ConfigurationError, match="Unsupported LoadBalancerAdapter"):
+        with pytest.raises(
+            ConfigurationError,
+            match="does not carry the generation option|Unsupported LoadBalancerAdapter",
+        ):
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
             LoadBalancerAdapter(
@@ -221,6 +224,30 @@ class TestConstructor:
                 verbose=False,
                 generation_options=["top_p"],
                 options={"temperature": 0.2},
+            )
+
+    def test_credential_option_is_rejected_before_config_export(self):
+        with pytest.raises(ConfigurationError, match="credential.*authorization"):
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="m",
+                preload_model=False,
+                verbose=False,
+                options={"temperature": {"authorization": "Bearer secret"}},
+            )
+
+    def test_non_str_option_key_is_rejected_as_configuration_error(self):
+        with pytest.raises(ConfigurationError, match="keys must be str"):
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="m",
+                preload_model=False,
+                verbose=False,
+                options={5: 1, "bogus": 1},  # type: ignore[dict-item]
             )
 
     def test_custom_port(self):

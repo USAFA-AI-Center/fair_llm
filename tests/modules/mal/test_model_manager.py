@@ -416,7 +416,7 @@ def test_explicit_adapter_kwargs_override_derived_defaults(monkeypatch):
     ]
 
 
-def test_null_adapter_options_use_configured_defaults(monkeypatch):
+def test_null_adapter_options_normalize_to_empty_mapping(monkeypatch):
     calls = []
     monkeypatch.setitem(manager_module._PROVIDERS, "ollama", _recording_factory(calls))
     manager = ModelManager(
@@ -434,6 +434,27 @@ def test_null_adapter_options_use_configured_defaults(monkeypatch):
     manager.get_model("local")
 
     assert calls[0]["options"] == {}
+
+
+def test_field_and_flat_kwarg_same_slot_refused_by_alias():
+    """A row that states one generation slot twice is refused with the alias."""
+    manager = ModelManager(
+        _settings(
+            {
+                "chosen": ModelSettings(
+                    provider="huggingface",
+                    model_name="tinyllama",
+                    temperature=0.3,
+                    kwargs={"temperature": 0.5, "verbose": False},
+                )
+            }
+        )
+    )
+
+    with pytest.raises(
+        ConfigurationError, match="chosen.*also be set as keywords.*temperature"
+    ):
+        manager.get_model("chosen")
 
 
 def test_unset_packaged_api_keys_are_not_forwarded(monkeypatch):
@@ -637,9 +658,51 @@ def test_load_balancer_narrowed_options_refuse_explicit_temperature():
 
     with pytest.raises(
         ConfigurationError,
-        match="lb_narrow_contradiction.*Unsupported LoadBalancerAdapter option",
+        match="lb_narrow_contradiction.*(does not carry|Unsupported LoadBalancerAdapter)",
     ):
         manager.get_model("lb_narrow_contradiction")
+
+
+@pytest.mark.parametrize("provider", ["huggingface", "load_balancer"])
+def test_rejects_credentials_in_hf_and_lb_nested_options(provider):
+    kwargs: dict = {
+        "options": {"temperature": {"authorization": "Bearer secret"}},
+    }
+    if provider == "huggingface":
+        kwargs["verbose"] = False
+    else:
+        kwargs.update({"manager_ip": "10.0.0.1", "preload_model": False})
+    manager = ModelManager(
+        _settings(
+            {
+                "alias": ModelSettings(
+                    provider=provider,
+                    model_name="model",
+                    kwargs=kwargs,
+                )
+            }
+        )
+    )
+
+    with pytest.raises(ConfigurationError, match="alias.*credential"):
+        manager.get_model("alias")
+
+
+def test_rejects_non_str_option_keys_through_manager_as_configuration_error():
+    manager = ModelManager(
+        _settings(
+            {
+                "hfx": ModelSettings(
+                    provider="huggingface",
+                    model_name="tinyllama",
+                    kwargs={"options": {5: 1, "bogus": 1}, "verbose": False},
+                )
+            }
+        )
+    )
+
+    with pytest.raises(ConfigurationError, match="hfx.*keys must be str"):
+        manager.get_model("hfx")
 
 
 def test_load_balancer_explicit_unsupported_kwarg_stays_rejected():
