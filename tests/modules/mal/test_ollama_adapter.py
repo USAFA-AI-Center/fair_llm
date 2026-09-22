@@ -18,7 +18,9 @@ from fairlib.core.message import Message
 # ---------------------------------------------------------------------------
 
 
-def _make_adapter(model_name="llama3", host="http://localhost:11434", vision=False):
+def _make_adapter(
+    model_name="llama3", host="http://localhost:11434", vision=False, **kwargs
+):
     """Construct an OllamaAdapter with a mocked httpx.AsyncClient."""
     with (
         patch("fairlib.modules.mal.local_llama_adapter.HTTPX_INSTALLED", True),
@@ -29,7 +31,9 @@ def _make_adapter(model_name="llama3", host="http://localhost:11434", vision=Fal
 
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
-        adapter = OllamaAdapter(model_name=model_name, host=host, vision=vision)
+        adapter = OllamaAdapter(
+            model_name=model_name, host=host, vision=vision, **kwargs
+        )
 
         return adapter, {
             "httpx": mock_httpx,
@@ -310,6 +314,13 @@ def test_describe_config():
             "options": {},
         },
     )
+
+
+def test_credential_option_is_rejected_before_config_export():
+    from fairlib.core.errors import ConfigurationError
+
+    with pytest.raises(ConfigurationError, match="credential.*bearer_token"):
+        _make_adapter(options={"headers": {"bearer_token": "do-not-export"}})
 
 
 def test_describe_config_preserves_ipv6_host():

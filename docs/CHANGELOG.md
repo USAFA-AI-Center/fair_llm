@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Settings-driven `ModelManager` implementation and public
+  `AbstractModelManager`/`ModelManager` exports, with lazy provider loading and
+  cached adapter construction (issue 139).
+
 - Orchestration layer (issue 70): single-node `FileWorkQueue` with
   cross-process leased claims (shared POSIX flock helper),
   `CheckpointWorkRunner` that resumes conversation state from
@@ -48,6 +52,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `python scripts/pyright_baseline.py --update`.
 
 ### Changed
+
+- `ModelManager.get_model()` (and `AbstractModelManager`) accepts optional
+  `model_id=None`, which resolves to `settings.default_model`. A dangling
+  default reports `default_model '<alias>' is not configured.`
+
+- `ModelManager._adapter_kwargs` uses one provider-free constructor contract:
+  `model_name`, optional `timeout`, `options` under the neutral generation
+  names, and `api_key` when set. HuggingFace and load-balancer adapters own
+  their spellings and refusals; the manager names no provider.
+
+- `ModelSettings.max_tokens` defaults to `None` (like `temperature`): None
+  means the adapter's own default applies. Packaged `settings.yml` rows still
+  state `max_tokens` explicitly.
+
+- `HuggingFaceAdapter` accepts `options=` with neutral generation names and
+  maps `max_tokens` to `max_new_tokens`; a name given both in `options` and as
+  a flat keyword is a `ConfigurationError`. Flat keywords remain for direct
+  callers.
+
+- `LoadBalancerAdapter` accepts `model_name` alongside `model` (exactly one)
+  and `options=` merged into keyword defaults before the unsupported-option
+  check, so an explicit default outside a narrowed `generation_options` is
+  refused.
+
+- `ModelSettings.kwargs` carries provider-specific constructor arguments.
+  OpenAI, Anthropic, Gemini, and Ollama adapters take generation defaults
+  through `options`; Hugging Face accepts `revision` and honors `do_sample`;
+  `describe_config().adapter_kwargs` records nested `options` where applicable.
+  Non-mapping `options` values and credential-bearing nested option keys are
+  rejected before config export.
+
+- Packaged `api_keys` entries are null so each adapter's environment-variable
+  fallback remains active when a key is unset.
+
+- The packaged Anthropic example targets `claude-opus-4-8`.
+  `ModelSettings.temperature` is optional; only an explicitly configured value
+  is forwarded to adapters.
+
+- OpenAI adapters alias the neutral `max_tokens` option to
+  `max_completion_tokens` for chat completions.
+
+- Load-balancer adapters validate `manager_ip` as an IP address or RFC 1123
+  hostname (underscore labels and one trailing-dot FQDN accepted; bare IPv6
+  must be bracketed), refuse undeclared generation option names at
+  construction (including values forwarded via `options=`), refuse undeclared
+  `do_sample` / `max_new_tokens` at construction, and apply one finite
+  Retry-After parse for both sleep and `DegradedResponse.retry_after` (capped
+  by `limits.mal.max_retry_after_seconds` when that cap is non-zero, else the
+  adapter timeout).
 
 - `AbstractTool.acall` takes `tool_input: Any`. A tool annotates its own input
   schema (`acall(self, tool_input: WeatherInput)`), which type checkers accept

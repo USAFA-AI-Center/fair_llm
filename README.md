@@ -247,6 +247,7 @@ The `demos/` directory contains executable scripts that are the best way to lear
   * `demo_rag_from_documents.py`: A deep dive into Retrieval-Augmented Generation using ChromaDB.
   * `demo_two_sided_grounding.py`: Cite-only source injection plus post-generation citation verification with a local HuggingFace model (`FAIR_LLM_DEMO_MODEL`).
   * `demo_agent_usage_telemetry.py`: A `SimpleAgent` reports token usage and a forced `LENGTH` truncation through `ModelInvocationEvent` on its own bus, under Ollama and HuggingFace with no provider-specific code (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_HF_MODEL`).
+  * `demo_model_manager.py`: Three role aliases (tutor, student, judge) from a temp settings YAML via `ModelManager` / `load_settings`, then the same app against a complete lab settings file where the student role moves to HuggingFace. Uses `FAIR_LLM_DEMO_MODEL` and `FAIR_LLM_DEMO_HF_MODEL`; run `python demos/demo_model_manager.py` with no arguments.
   * `demo_faiss_rag_from_readme.py`: RAG using the FAISS vector store backend with cross-encoder re-ranking (recommended for most use cases).
   * `demo_structured_output.py`: Learn how to reliably extract structured JSON data from unstructured text, complete with Pydantic validation and a self-correction loop.
   * `demo_model_comparison.py`: See the Model Abstraction Layer in action by comparing responses from different LLMs side-by-side.

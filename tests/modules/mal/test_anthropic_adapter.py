@@ -16,7 +16,7 @@ import pytest
 # AsyncAnthropic won't exist as module-level names to patch against.
 pytest.importorskip("anthropic", reason="anthropic SDK not installed")
 
-from fairlib.core.errors import AdapterError
+from fairlib.core.errors import AdapterError, ConfigurationError
 from fairlib.core.message import Message
 
 # ---------------------------------------------------------------------------
@@ -24,7 +24,7 @@ from fairlib.core.message import Message
 # ---------------------------------------------------------------------------
 
 
-def _make_adapter(api_key="test-key", model_name="claude-3-opus-20240229"):
+def _make_adapter(api_key="test-key", model_name="claude-3-opus-20240229", **kwargs):
     """Construct an AnthropicAdapter with mocked clients."""
     with (
         patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
@@ -38,7 +38,7 @@ def _make_adapter(api_key="test-key", model_name="claude-3-opus-20240229"):
 
         from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
 
-        adapter = AnthropicAdapter(api_key=api_key, model_name=model_name)
+        adapter = AnthropicAdapter(api_key=api_key, model_name=model_name, **kwargs)
 
         return adapter, {
             "sync_client": mock_sync_client,
@@ -84,6 +84,16 @@ class TestConstructor:
     def test_model_name_stored(self):
         adapter, _ = _make_adapter(model_name="claude-3-haiku-20240307")
         assert adapter.model_name == "claude-3-haiku-20240307"
+
+    def test_default_model_is_current_opus(self):
+        with (
+            patch("fairlib.modules.mal.anthropic_adapter.ANTHROPIC_INSTALLED", True),
+            patch("fairlib.modules.mal.anthropic_adapter.Anthropic"),
+            patch("fairlib.modules.mal.anthropic_adapter.AsyncAnthropic"),
+        ):
+            from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
+
+            assert AnthropicAdapter(api_key="test-key").model_name == "claude-opus-4-8"
 
 
 # TestPrepareMessages
@@ -132,6 +142,20 @@ class TestPrepareMessages:
 
 
 class TestAInvoke:
+    def test_constructor_defaults_apply_and_call_options_override(self):
+        adapter, mocks = _make_adapter(options={"temperature": 0.2, "max_tokens": 64})
+        response = MagicMock()
+        response.content = [MagicMock(text="ok")]
+        mocks["async_client"].messages.create = AsyncMock(return_value=response)
+
+        asyncio.run(
+            adapter.ainvoke([Message(role="user", content="hi")], temperature=0.4)
+        )
+
+        call = mocks["async_client"].messages.create.call_args.kwargs
+        assert call["extra_body"]["temperature"] == 0.4
+        assert call["max_tokens"] == 64
+
     def test_ainvoke_returns_message(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
@@ -369,13 +393,20 @@ def test_ainvoke_temperature_reaches_api_via_extra_body():
 def test_describe_config():
     from fairlib.core.interfaces.llm import ModelDescription
 
-    adapter, _ = _make_adapter(model_name="claude-3-opus-20240229")
+    adapter, _ = _make_adapter(
+        model_name="claude-3-opus-20240229", options={"temperature": 0.2}
+    )
     assert adapter.describe_config() == ModelDescription(
         adapter="AnthropicAdapter",
         model_name="claude-3-opus-20240229",
         provider="anthropic",
-        adapter_kwargs={},
+        adapter_kwargs={"options": {"temperature": 0.2}},
     )
+
+
+def test_credential_option_is_rejected_before_config_export():
+    with pytest.raises(ConfigurationError, match="credential.*api_key"):
+        _make_adapter(options={"api_key": "secret"})
 
 
 def test_images_are_refused_on_the_typed_channel():

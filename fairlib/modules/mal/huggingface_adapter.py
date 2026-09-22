@@ -131,6 +131,23 @@ MODEL_REGISTRY = {
     "openchat": "openchat/openchat-3.5-1210",
 }
 
+_INIT_OPTIONS = frozenset(
+    {
+        "batch_size",
+        "device_map",
+        "do_sample",
+        "dtype",
+        "max_new_tokens",
+        "temperature",
+        "timeout",
+        "top_k",
+        "top_p",
+        "torch_dtype",
+        "trust_remote_code",
+        "verbose",
+    }
+)
+
 
 class HuggingFaceAdapter(AbstractChatModel):
     """Chat adapter for local HuggingFace causal language models on transformers v4 or v5."""
@@ -141,12 +158,44 @@ class HuggingFaceAdapter(AbstractChatModel):
         quantized: bool = False,
         stream: bool = False,
         auth_token: Optional[str] = None,
+        revision: Optional[str] = None,
+        options: Optional[Dict[str, Any]] = None,
         **kwargs,
     ):
+        # enable_streaming is set before options so the shared reader can
+        # call get_model_capabilities before tokenizer/model load.
+        self.enable_streaming = bool(stream)
+
+        if options is not None:
+            options = self._checked_persisted_options(options)
+            if "max_tokens" in options:
+                if "max_new_tokens" in options or "max_new_tokens" in kwargs:
+                    raise ConfigurationError(
+                        "HuggingFaceAdapter cannot set both 'max_tokens' and "
+                        "'max_new_tokens'; use one token-budget name."
+                    )
+                if "max_tokens" in kwargs:
+                    raise ConfigurationError(
+                        "HuggingFaceAdapter cannot set 'max_tokens' in options "
+                        "and 'max_tokens' as a keyword; use one."
+                    )
+                options["max_new_tokens"] = options.pop("max_tokens")
+            overlap = sorted(set(options) & set(kwargs))
+            if overlap:
+                raise ConfigurationError(
+                    "HuggingFaceAdapter options cannot also be set as "
+                    f"keywords: {', '.join(map(repr, overlap))}."
+                )
+            kwargs = {**options, **kwargs}
+
+        unsupported = sorted(set(kwargs) - _INIT_OPTIONS)
+        if unsupported:
+            raise ConfigurationError(
+                f"Unsupported HuggingFaceAdapter option(s): {', '.join(map(repr, unsupported))}."
+            )
 
         self.model_name = MODEL_REGISTRY.get(model_name.lower(), model_name)
         self.verbose = kwargs.pop("verbose", True)
-        self.enable_streaming = bool(stream)
         # None means no generation deadline; zero, negative, or NaN raise
         # ConfigurationError.
         self.timeout = Resilience.normalize_timeout(kwargs.pop("timeout", None))
@@ -180,7 +229,13 @@ class HuggingFaceAdapter(AbstractChatModel):
                 stream,
             )
 
-        loading_args = {"token": self.auth_token} if self.auth_token else {}
+        loading_args = {}
+        if self.auth_token:
+            loading_args["token"] = self.auth_token
+        if revision is not None:
+            loading_args["revision"] = revision
+        if "trust_remote_code" in kwargs:
+            loading_args["trust_remote_code"] = kwargs.pop("trust_remote_code")
 
         self.tokenizer = self._load_tokenizer(loading_args)
 
@@ -203,8 +258,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 model_kwargs["torch_dtype"] = dtype
 
         # v5 accepts attn_implementation on from_pretrained, and sdpa selects
-        # PyTorch's fused attention kernel; v4 rejects the kwarg. Callers may
-        # override it through kwargs.
+        # PyTorch's fused attention kernel; v4 rejects the kwarg.
         if TRANSFORMERS_V5:
             model_kwargs.setdefault("attn_implementation", "sdpa")
 
@@ -218,7 +272,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             "max_new_tokens": kwargs.pop("max_new_tokens", 2048),
             "temperature": kwargs.pop("temperature", 0.7),
             "top_p": kwargs.pop("top_p", 0.9),
-            "do_sample": True,
+            "do_sample": kwargs.pop("do_sample", True),
         }
 
         try:
@@ -778,13 +832,26 @@ class HuggingFaceAdapter(AbstractChatModel):
 
         The context window is the smaller of the tokenizer's advertised
         length and the model config's positional limit, or None when
-        neither is a sane value.
+        neither is a sane value. Before load, only the generation_options
+        vocabulary is available (used by constructor-time options checks).
         """
+        tokenizer = getattr(self, "tokenizer", None)
+        model = getattr(self, "model", None)
+        generation_options = frozenset({"max_tokens", "temperature", "top_k", "top_p"})
+        if tokenizer is None or model is None:
+            return ModelCapabilities(
+                streaming=self.enable_streaming,
+                tool_calling=False,
+                vision=False,
+                max_context_window=None,
+                generation_options=generation_options,
+            )
+
         # Some tokenizers advertise a scaled context (such as YaRN) that is
         # not active by default; max_position_embeddings is the hard limit,
         # so the smaller of the two wins.
-        tokenizer_max = getattr(self.tokenizer, "model_max_length", None)
-        model_config = getattr(self.model, "config", None)
+        tokenizer_max = getattr(tokenizer, "model_max_length", None)
+        model_config = getattr(model, "config", None)
         config_max = getattr(model_config, "max_position_embeddings", None)
 
         # Only a value whose type is exactly int (never a bool or another
@@ -802,9 +869,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             # transformers has no stop, seed or penalty field on the
             # generation config; the sampling names are honored when
             # do_sample is on.
-            generation_options=frozenset(
-                {"max_tokens", "temperature", "top_k", "top_p"}
-            ),
+            generation_options=generation_options,
         )
 
 

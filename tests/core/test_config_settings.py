@@ -59,6 +59,21 @@ def test_load_settings_string_path(tmp_path: Path) -> None:
     assert loaded.api_keys.openai_api_key == "test-key"
 
 
+def test_model_adapter_kwargs_load_from_yaml(tmp_path: Path) -> None:
+    settings_file = tmp_path / "adapter_kwargs.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS.replace(
+            "    model_name: gpt-4o\n",
+            "    model_name: gpt-4o\n    kwargs:\n      timeout: 30\n",
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = load_settings(settings_file)
+
+    assert loaded.models["default"].kwargs == {"timeout": 30}
+
+
 def test_configure_settings_updates_singleton(
     tmp_path: Path, restore_settings: None
 ) -> None:

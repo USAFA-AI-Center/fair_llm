@@ -25,6 +25,7 @@ from typing import Optional, TypeGuard, TypeVar, cast, overload
 
 __all__ = [
     "bounded",
+    "clamp_retry_after_seconds",
     "exact_bytes",
     "exact_isinstance",
     "exact_str",
@@ -116,6 +117,11 @@ def limit_float(*path: str) -> float:
     """Return the float cap at path under settings; 0 means unlimited."""
     value = _read_number(path, float)
     return value if value is not None else 0.0
+
+
+def clamp_retry_after_seconds(value: float, cap: float) -> float:
+    """Clamp a finite retry-after duration by cap when cap > 0; else unbound."""
+    return min(value, cap) if cap > 0 else value
 
 
 def switch(*path: str) -> bool:
