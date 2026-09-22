@@ -115,6 +115,9 @@ class TestSimpleAgentHasNoConcreteCoupling:
 
 
 class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
+    def test_planner_defaults_to_no_tool_registry(self):
+        assert _FakePlanner([]).tool_registry is None
+
     @pytest.mark.asyncio
     async def test_final_answer_is_serialized_via_planner(self):
         planner = _FakePlanner([FinalAnswer(text="hello")])

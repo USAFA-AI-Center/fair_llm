@@ -11,6 +11,7 @@ from fairlib.core.agent_config import deterministic_view
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -1719,28 +1720,81 @@ def test_export_bare_planner_raises_typed_not_attribute_error():
         AgentFactory().export(agent)
 
 
-def test_export_rejects_planner_executor_registry_mismatch():
-    agent = _build_agent()
-    agent.planner.tool_registry = ToolRegistry()
-    with pytest.raises(ConfigurationError, match="same object"):
-        AgentFactory().export(agent)
+class _RegistryPlanner(AbstractPlanner):
+    """A non-text planner that exposes an optional registry and config capture."""
+
+    def __init__(self, llm, tool_registry=None):
+        self._tool_registry = tool_registry
+
+    @property
+    def tool_registry(self):
+        return self._tool_registry
+
+    @tool_registry.setter
+    def tool_registry(self, registry):
+        self._tool_registry = registry
+
+    def plan(self, messages, user_input=None, **kwargs):
+        return FinalAnswer(text="done")
+
+    async def aplan(self, messages, user_input=None, **kwargs):
+        return self.plan(messages, user_input, **kwargs)
+
+    def format_turn_for_memory(self, step):
+        return Message(role="assistant", content=step.text)
+
+    def capture_prompt_configuration(self):
+        return PromptCapture(
+            content=PromptContent(),
+            sanitizer_enabled=False,
+            stream_enabled=False,
+            max_actions_per_turn=16,
+        )
 
 
-def test_export_rejects_none_planner_registry_mismatch():
-    from unittest.mock import PropertyMock, patch
+@pytest.mark.parametrize("planner_class", [SimpleReActPlanner, _RegistryPlanner])
+@pytest.mark.parametrize("swap_component", ["planner", "tool_executor"])
+def test_construction_and_export_reject_registry_mismatch(
+    planner_class, swap_component
+):
+    llm = _mock_llm()
+    registry = ToolRegistry()
+    planner = planner_class(llm, registry)
+    with pytest.raises(ConfigurationError, match="different objects") as construction:
+        SimpleAgent(llm, planner, ToolExecutor(ToolRegistry()), _ListMemory())
+    llm.bind_event_bus.assert_not_called()
 
-    from fairlib.modules.planning.base_text_planner import BaseTextPlanner
+    agent = SimpleAgent(llm, planner, ToolExecutor(registry), _ListMemory())
+    factory = AgentFactory()
+    assert factory.export(agent).agent.tools == []
 
-    agent = _build_agent()
-    assert isinstance(agent.planner, BaseTextPlanner)
-    with patch.object(
-        type(agent.planner),
-        "tool_registry",
-        new_callable=PropertyMock,
-        return_value=None,
-    ):
-        with pytest.raises(ConfigurationError, match="same object"):
-            AgentFactory().export(agent)
+    replacement = ToolRegistry()
+    if swap_component == "planner":
+        agent.planner.tool_registry = replacement
+    else:
+        agent.tool_executor = ToolExecutor(replacement)
+    with pytest.raises(ConfigurationError, match="different objects") as export:
+        factory.export(agent)
+    assert str(export.value) == str(construction.value)
+
+    agent.planner.tool_registry = replacement
+    agent.tool_executor = ToolExecutor(replacement)
+    assert factory.export(agent).agent.tools == []
+
+
+def test_export_accepts_none_planner_registry():
+    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+        SafeCalculatorTool,
+    )
+
+    llm = _mock_llm()
+    planner = _RegistryPlanner(llm)
+    registry = ToolRegistry()
+    registry.register_tool(SafeCalculatorTool())
+    agent = SimpleAgent(llm, planner, ToolExecutor(registry), _ListMemory())
+
+    assert planner.tool_registry is None
+    assert AgentFactory().export(agent).agent.tools == ["SafeCalculatorTool"]
 
 
 def test_read_document_normalizes_empty_top_level_workers_on_v1_multi_agent(tmp_path):
