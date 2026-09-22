@@ -599,18 +599,24 @@ class TestArunBounded:
         compute(wall_seconds=3.0)
         manager = BasicSecurityManager()
 
-        async def scenario() -> tuple[list[BoundedResult], list[str]]:
+        async def scenario() -> tuple[list[BoundedResult], list[threading.Thread]]:
+            # Threads of a pool an earlier test created carry the same names,
+            # so the pool this test uses is told apart by identity: only the
+            # threads that appeared during the run are counted.
+            before = {thread.ident for thread in threading.enumerate()}
             results = await asyncio.gather(
                 *(
                     manager.arun_bounded(_entry("sleep"), {"seconds": 0.8})
                     for _ in range(5)
                 )
             )
-            names = [thread.name for thread in threading.enumerate()]
-            return list(results), names
+            appeared = [
+                thread for thread in threading.enumerate() if thread.ident not in before
+            ]
+            return list(results), appeared
 
         started = time.monotonic()
-        results, names = asyncio.run(scenario())
+        results, appeared = asyncio.run(scenario())
         elapsed = time.monotonic() - started
         # Two threads serve five children of 0.8 s: three rounds, so the
         # serial time exceeds a wall of 3.0 s that had started at queue time.
@@ -620,7 +626,9 @@ class TestArunBounded:
         assert all(result.completed for result in results)
         assert all(0.8 <= result.value < 3.0 for result in results)
         assert len(spawned) == 5
-        pool_threads = [name for name in names if name.startswith("fairlib-bounded")]
+        pool_threads = [
+            thread for thread in appeared if thread.name.startswith("fairlib-bounded")
+        ]
         assert len(pool_threads) == 2
 
     def test_a_cancel_while_queued_spawns_nothing(self, spawned, bounded_pool):
