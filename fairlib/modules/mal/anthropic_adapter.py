@@ -69,6 +69,18 @@ def _sdk_request_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _text_of_content(content: Any) -> Optional[str]:
+    """Join every text block; None when the reply has none (thinking/tool-only)."""
+    if not content:
+        return None
+    texts = [
+        block.text
+        for block in content
+        if getattr(block, "type", None) == "text" and hasattr(block, "text")
+    ]
+    return "".join(texts) if texts else None
+
+
 class AnthropicAdapter(AbstractChatModel):
     """Adapter for Anthropic Claude models via the official anthropic library.
 
@@ -211,10 +223,10 @@ class AnthropicAdapter(AbstractChatModel):
                 )
             except anthropic.APIError as e:
                 raise DegradedResponse.classify(e, provider="anthropic") from e
-            # An empty content list or a non-text leading block (such as
-            # tool_use) is malformed for this chat contract; raise the typed
-            # signal rather than an IndexError.
-            if not response.content or not hasattr(response.content[0], "text"):
+            # Claude 5 may lead with a thinking block; take text blocks only.
+            # Empty / thinking-only / tool_use-only is malformed for chat.
+            text = _text_of_content(response.content)
+            if text is None:
                 raise DegradedResponse.for_kind(
                     DegradedResponse.Kind.MALFORMED_RESPONSE,
                     "Anthropic returned a response with no text content block.",
@@ -223,7 +235,7 @@ class AnthropicAdapter(AbstractChatModel):
                 )
             return Message(
                 role="assistant",
-                content=response.content[0].text,
+                content=text,
                 usage=usage_from_anthropic_response(response),
             )
 

@@ -16,12 +16,20 @@ import pytest
 # AsyncAnthropic won't exist as module-level names to patch against.
 pytest.importorskip("anthropic", reason="anthropic SDK not installed")
 
-from fairlib.core.errors import AdapterError, ConfigurationError
+from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
 
 # ---------------------------------------------------------------------------
 # Helper to build a mock adapter
 # ---------------------------------------------------------------------------
+
+
+def _text_block(text: str) -> MagicMock:
+    return MagicMock(type="text", text=text)
+
+
+def _thinking_block() -> MagicMock:
+    return MagicMock(type="thinking", thinking="")
 
 
 def _make_adapter(api_key="test-key", model_name="claude-3-opus-20240229", **kwargs):
@@ -145,7 +153,7 @@ class TestAInvoke:
     def test_constructor_defaults_apply_and_call_options_override(self):
         adapter, mocks = _make_adapter(options={"temperature": 0.2, "max_tokens": 64})
         response = MagicMock()
-        response.content = [MagicMock(text="ok")]
+        response.content = [_text_block("ok")]
         mocks["async_client"].messages.create = AsyncMock(return_value=response)
 
         asyncio.run(
@@ -159,8 +167,7 @@ class TestAInvoke:
     def test_ainvoke_returns_message(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
-        mock_response.content = [MagicMock()]
-        mock_response.content[0].text = "Claude says hi"
+        mock_response.content = [_text_block("Claude says hi")]
         mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
 
         result = asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
@@ -171,8 +178,7 @@ class TestAInvoke:
     def test_ainvoke_passes_system_prompt_separately(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
-        mock_response.content = [MagicMock()]
-        mock_response.content[0].text = "reply"
+        mock_response.content = [_text_block("reply")]
         mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
 
         asyncio.run(
@@ -190,13 +196,55 @@ class TestAInvoke:
     def test_ainvoke_default_max_tokens(self):
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
-        mock_response.content = [MagicMock()]
-        mock_response.content[0].text = "reply"
+        mock_response.content = [_text_block("reply")]
         mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
 
         asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
         call_kwargs = mocks["async_client"].messages.create.call_args.kwargs
         assert call_kwargs["max_tokens"] == 2048
+
+    def test_ainvoke_skips_leading_thinking_block(self):
+        """Claude 5 replies lead with thinking; take the following text (#210)."""
+        adapter, mocks = _make_adapter()
+        mock_response = MagicMock()
+        mock_response.content = [_thinking_block(), _text_block("pong")]
+        mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
+
+        result = asyncio.run(adapter.ainvoke([Message(role="user", content="ping")]))
+        assert result.content == "pong"
+
+    def test_ainvoke_joins_multiple_text_blocks(self):
+        adapter, mocks = _make_adapter()
+        mock_response = MagicMock()
+        mock_response.content = [
+            _thinking_block(),
+            _text_block("hello"),
+            _text_block(" world"),
+        ]
+        mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
+
+        result = asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+        assert result.content == "hello world"
+
+    def test_ainvoke_thinking_only_is_malformed(self):
+        adapter, mocks = _make_adapter()
+        mock_response = MagicMock()
+        mock_response.content = [_thinking_block()]
+        mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
+
+        with pytest.raises(DegradedResponse) as ei:
+            asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+        assert ei.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+
+    def test_ainvoke_empty_content_is_malformed(self):
+        adapter, mocks = _make_adapter()
+        mock_response = MagicMock()
+        mock_response.content = []
+        mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
+
+        with pytest.raises(DegradedResponse) as ei:
+            asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+        assert ei.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
 
     def test_ainvoke_on_api_error(self):
         adapter, mocks = _make_adapter()
@@ -219,8 +267,7 @@ class TestInvoke:
         """invoke() should call ainvoke() via asyncio.run."""
         adapter, mocks = _make_adapter()
         mock_response = MagicMock()
-        mock_response.content = [MagicMock()]
-        mock_response.content[0].text = "sync reply"
+        mock_response.content = [_text_block("sync reply")]
         mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
 
         # invoke uses asyncio.run(self.ainvoke(...)) internally
