@@ -98,8 +98,7 @@ def _anthropic_adapter():
 
     adapter = AnthropicAdapter(api_key="k", model_name="claude-test")
     response = MagicMock()
-    block = MagicMock()
-    block.text = "ready."
+    block = MagicMock(type="text", text="ready.")
     response.content = [block]
     response.usage = MagicMock(input_tokens=7, output_tokens=3)
     response.stop_reason = "max_tokens"

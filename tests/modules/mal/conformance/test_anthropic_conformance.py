@@ -47,9 +47,9 @@ class _FakeMessageStream:
 def _conforming_case() -> ChatModelConformanceCase:
     adapter = AnthropicAdapter(api_key="conformance-key", model_name="claude-3-opus")
     response = MagicMock()
-    block = MagicMock()
-    block.text = _REPLY
-    response.content = [block]
+    # Real Claude replies often lead with thinking; pin that shape here.
+    text_block = MagicMock(type="text", text=_REPLY)
+    response.content = [MagicMock(type="thinking", thinking=""), text_block]
     response.usage = MagicMock(input_tokens=9, output_tokens=1)
     response.stop_reason = "end_turn"
     response.model = "claude-3-opus"
