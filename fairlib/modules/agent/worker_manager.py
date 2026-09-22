@@ -94,7 +94,9 @@ def _propagate_security_manager(
                 )
         nested: list[AbstractTool] = []
         worker_planner = getattr(tool.worker, "planner", None)
-        tool_registry = getattr(worker_planner, "tool_registry", None)
+        tool_registry = (
+            worker_planner.tool_registry if worker_planner is not None else None
+        )
         if tool_registry is not None:
             for nested_tool in tool_registry.get_all_tools().values():
                 if isinstance(nested_tool, WorkerAgentTool):
@@ -107,7 +109,7 @@ def _nested_worker_tools(tool: WorkerAgentTool) -> list[AbstractTool]:
     """WorkerAgentTools registered under a worker's planner registry."""
     nested: list[AbstractTool] = []
     worker_planner = getattr(tool.worker, "planner", None)
-    tool_registry = getattr(worker_planner, "tool_registry", None)
+    tool_registry = worker_planner.tool_registry if worker_planner is not None else None
     if tool_registry is None:
         return nested
     for nested_tool in tool_registry.get_all_tools().values():

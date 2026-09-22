@@ -311,7 +311,7 @@ def test_security_manager_forwarded_to_worker_executors():
 
     llm = _mock_llm()
     security = BasicSecurityManager(allowed_egress=[("mgr.local", 443)])
-    planner = MagicMock()
+    planner = MagicMock(tool_registry=None)
     worker = SimpleAgent(
         llm=llm,
         planner=planner,
@@ -356,7 +356,7 @@ def test_propagate_security_manager_skips_existing_manager() -> None:
     leaf_executor = ToolExecutor(leaf_registry, security_manager=restrictive)
     leaf = SimpleAgent(
         llm=_mock_llm(),
-        planner=MagicMock(),
+        planner=MagicMock(tool_registry=None),
         tool_executor=leaf_executor,
         memory=WorkingMemory(),
         stateless=True,
@@ -389,6 +389,10 @@ def test_propagate_security_manager_cycle_guard() -> None:
     )
     tool_a = WorkerAgentTool(worker_b, name="b", description="worker b")
     tool_b = WorkerAgentTool(worker_a, name="a", description="worker a")
-    reg_a.register_tool(tool_b)
-    reg_b.register_tool(tool_a)
-    _propagate_security_manager([tool_a], mgr)
+    reg_a.register_tool(tool_a)
+    reg_b.register_tool(tool_b)
+    visited = set()
+    _propagate_security_manager([tool_a], mgr, visited=visited)
+    assert visited == {id(worker_a), id(worker_b)}
+    assert worker_a.tool_executor.security_manager is not None
+    assert worker_b.tool_executor.security_manager is not None

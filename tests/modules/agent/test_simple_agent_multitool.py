@@ -303,9 +303,13 @@ def test_constructor_accepts_same_object_tool_registries(mock_components, build_
 
 
 def test_constructor_accepts_none_planner_tool_registry(mock_components, build_agent):
-    # Planners without a registry (or with None) skip the identity guard;
-    # only a non-None planner registry must match the executor's.
-    mock_components["planner"].tool_registry = None
+    class _NoRegistryPlanner:
+        tool_registry = None
+
+        def bind_event_bus(self, bus):
+            pass
+
+    mock_components["planner"] = _NoRegistryPlanner()
     mock_components["tool_executor"] = ToolExecutor(ToolRegistry())
     build_agent(mock_components)
 

@@ -65,7 +65,6 @@ from fairlib.core.interfaces.lifecycle_hooks import (
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -97,6 +96,21 @@ from fairlib.modules.agent.verification import (
 )
 
 logger = get_logger(__name__)
+
+
+def require_shared_tool_registry(
+    planner: AbstractPlanner, tool_executor: AbstractToolExecutor
+) -> None:
+    """Require the planner's optional catalog to share the executor's registry."""
+    planner_reg = planner.tool_registry
+    if planner_reg is not None and planner_reg is not tool_executor.tool_registry:
+        raise ConfigurationError(
+            "SimpleAgent planner.tool_registry and "
+            "tool_executor.tool_registry are different objects; the "
+            "model would be offered tools dispatch can never find. "
+            "Pass the same registry to both the planner and the "
+            "executor."
+        )
 
 
 class SimpleAgent(BaseAgent):
@@ -219,25 +233,7 @@ class SimpleAgent(BaseAgent):
                 "across agents - give those agents the same bus (or one "
                 "executor each)."
             )
-        # Planner catalog and executor dispatch must be the same registry
-        # object. Distinct objects are a wiring contradiction: the model is
-        # offered tools the executor can never find, and every call fails.
-        # isinstance matches the bus guard: MagicMock auto-attrs are not
-        # registries and must not trip construction.
-        planner_reg = getattr(planner, "tool_registry", None)
-        executor_reg = getattr(tool_executor, "tool_registry", None)
-        if (
-            isinstance(planner_reg, AbstractToolRegistry)
-            and isinstance(executor_reg, AbstractToolRegistry)
-            and planner_reg is not executor_reg
-        ):
-            raise ConfigurationError(
-                "SimpleAgent planner.tool_registry and "
-                "tool_executor.tool_registry are different objects; the "
-                "model would be offered tools dispatch can never find. "
-                "Pass the same registry to both the planner and the "
-                "executor."
-            )
+        require_shared_tool_registry(planner, tool_executor)
         if exec_bus is not self.events:
             self.tool_executor.bind_event_bus(self.events)
         self.llm.bind_event_bus(self.events)

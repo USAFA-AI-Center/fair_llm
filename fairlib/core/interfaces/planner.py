@@ -12,6 +12,7 @@ from fairlib.core.message import (
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
+    from fairlib.core.interfaces.tools import AbstractToolRegistry
     from fairlib.core.prompts.models import PromptCapture, PromptContent
 
 
@@ -27,6 +28,16 @@ class AbstractPlanner(abc.ABC):
     the LLM response contains nothing usable, so the agent loop can route to
     a retry path rather than treating garbage as a valid plan step.
     """
+
+    @property
+    def tool_registry(self) -> Optional["AbstractToolRegistry"]:
+        """The registry whose tool catalog this planner offers the model.
+
+        When present, the executor paired with this planner must dispatch
+        through the same registry object. None means the planner offers no
+        tools; planners without a catalog can keep this default.
+        """
+        return None
 
     @abc.abstractmethod
     def plan(

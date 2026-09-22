@@ -303,6 +303,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `SimpleAgent` rejects construction with a `ConfigurationError` when the
+  planner's and executor's tool registries are different objects, matching
+  the event-bus guard (issue 117). Construction and config export share this
+  check, including for custom planners after a registry swap. Same-object
+  wiring and planners without a registry remain supported.
+  `AbstractPlanner.tool_registry` now declares the optional catalog registry,
+  defaulting to `None` for planners that offer no tools.
+
 - `AnthropicAdapter` reads text blocks from a reply and skips a leading
   thinking block, so Claude 5 replies are no longer raised as
   `MALFORMED_RESPONSE`; a reply with no text block still is (issue 210).

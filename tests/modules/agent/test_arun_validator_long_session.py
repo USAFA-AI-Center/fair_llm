@@ -66,9 +66,11 @@ class _DeterministicLLM:
 class _ScriptedPlanner:
     """Planner double that yields FinalAnswers from a turn-indexed script.
 
-    Implements AbstractPlanner duck-typed (asyncio + format_turn_for_memory)
-    without inheriting; the agent only needs the two methods.
+    Implements the AbstractPlanner members this test exercises without
+    inheriting, including the no-tools registry default.
     """
+
+    tool_registry = None
 
     def __init__(self):
         self._call = 0
