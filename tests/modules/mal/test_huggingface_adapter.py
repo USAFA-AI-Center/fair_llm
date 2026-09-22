@@ -7,6 +7,9 @@ All tests mock torch, transformers, model, and tokenizer - no GPU or downloads n
 
 import asyncio
 import enum
+import queue
+import threading
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -196,8 +199,9 @@ class TestFormatPrompt:
         adapter, mocks = _make_adapter()
         mocks["tokenizer"].apply_chat_template.return_value = "<s>User: hi</s>"
         msgs = [Message(role="user", content="hi")]
-        result = adapter._format_prompt(msgs)
+        result, used_template = adapter._format_prompt(msgs)
         assert result == "<s>User: hi</s>"
+        assert used_template is True
 
     def test_batch_encoding_return_v5(self):
         adapter, mocks = _make_adapter()
@@ -207,8 +211,9 @@ class TestFormatPrompt:
         mocks["tokenizer"].apply_chat_template.return_value = batch_enc
         mocks["tokenizer"].decode.return_value = "<decoded_prompt>"
         msgs = [Message(role="user", content="hi")]
-        result = adapter._format_prompt(msgs)
+        result, used_template = adapter._format_prompt(msgs)
         assert result == "<decoded_prompt>"
+        assert used_template is True
         mocks["tokenizer"].decode.assert_called_once_with(
             [1, 2, 3], skip_special_tokens=False
         )
@@ -217,8 +222,9 @@ class TestFormatPrompt:
         adapter, mocks = _make_adapter()
         mocks["tokenizer"].apply_chat_template.return_value = 12345
         msgs = [Message(role="user", content="hi")]
-        result = adapter._format_prompt(msgs)
+        result, used_template = adapter._format_prompt(msgs)
         assert result == "12345"
+        assert used_template is True
 
     def test_fallback_on_exception(self):
         adapter, mocks = _make_adapter()
@@ -227,7 +233,8 @@ class TestFormatPrompt:
             Message(role="user", content="hello"),
             Message(role="assistant", content="world"),
         ]
-        result = adapter._format_prompt(msgs)
+        result, used_template = adapter._format_prompt(msgs)
+        assert used_template is False
         assert "user: hello" in result
         assert "assistant: world" in result
 
@@ -519,6 +526,8 @@ class TestStreaming:
                 "fairlib.modules.mal.huggingface_adapter.Thread"
             ) as mock_thread_cls:
                 mock_thread = MagicMock()
+                # Plain truthiness treats a bare MagicMock as alive; pin False.
+                mock_thread.is_alive.return_value = False
                 mock_thread_cls.return_value = mock_thread
 
                 results = list(adapter.stream([Message(role="user", content="hi")]))
@@ -529,6 +538,295 @@ class TestStreaming:
                 assert all(m.role == "assistant" for m in results)
                 mock_thread.start.assert_called_once()
                 mock_thread.join.assert_called_once()
+                mocks["tokenizer"].assert_called_once_with(
+                    "<formatted_prompt>",
+                    return_tensors="pt",
+                    add_special_tokens=False,
+                )
+
+    def test_stream_surfaces_generation_thread_failure(self):
+        adapter, mocks = _make_adapter(stream=True)
+        mock_inputs = MagicMock()
+        mock_inputs.to.return_value = {"input_ids": MagicMock()}
+        mocks["tokenizer"].return_value = mock_inputs
+        mocks["model"].generate.side_effect = RuntimeError("generation failed")
+
+        class BlockingStreamer:
+            _done = object()
+
+            def __init__(self, *_args, **_kwargs):
+                self.queue = queue.Queue()
+
+            def __iter__(self):
+                while (item := self.queue.get(timeout=1)) is not self._done:
+                    yield item
+
+            def end(self):
+                self.queue.put(self._done)
+
+        with patch(
+            "fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer",
+            BlockingStreamer,
+        ):
+            with pytest.raises(DegradedResponse, match="generation failed") as info:
+                list(adapter.stream([Message(role="user", content="hi")]))
+
+        assert isinstance(info.value.__cause__, RuntimeError)
+
+    def test_stream_close_stops_generation_thread(self):
+        adapter, mocks = _make_adapter(stream=True)
+        mock_inputs = MagicMock()
+        mock_inputs.to.return_value = {"input_ids": MagicMock()}
+        mocks["tokenizer"].return_value = mock_inputs
+        stopped = threading.Event()
+
+        def generate(**kwargs):
+            stopping_criteria = kwargs["stopping_criteria"]
+            while not any(criterion(None, None) for criterion in stopping_criteria):
+                time.sleep(0.001)
+            stopped.set()
+
+        mocks["model"].generate.side_effect = generate
+        streamer = MagicMock()
+        streamer.__iter__.return_value = iter(["first", "second"])
+
+        with patch(
+            "fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer",
+            return_value=streamer,
+        ):
+            response = adapter.stream([Message(role="user", content="hi")])
+            assert next(response).content == "first"
+            response.close()
+
+        assert stopped.wait(1)
+
+    def test_astream_surfaces_generation_thread_failure(self):
+        adapter, mocks = _make_adapter(stream=True)
+        mock_inputs = MagicMock()
+        mock_inputs.to.return_value = {"input_ids": MagicMock()}
+        mocks["tokenizer"].return_value = mock_inputs
+        mocks["model"].generate.side_effect = RuntimeError("async generation failed")
+
+        class BlockingAsyncStreamer:
+            _done = object()
+
+            def __init__(self, *_args, **_kwargs):
+                self.queue = queue.Queue()
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                item = await asyncio.to_thread(self.queue.get, True, 1)
+                if item is self._done:
+                    raise StopAsyncIteration
+                return item
+
+            def end(self):
+                self.queue.put(self._done)
+
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True),
+            patch("transformers.AsyncTextIteratorStreamer", BlockingAsyncStreamer),
+        ):
+            with pytest.raises(
+                DegradedResponse, match="async generation failed"
+            ) as info:
+                asyncio.run(
+                    _collect_astream(adapter, [Message(role="user", content="hi")])
+                )
+
+        assert isinstance(info.value.__cause__, RuntimeError)
+
+    def test_astream_close_stops_generation_thread(self):
+        adapter, mocks = _make_adapter(stream=True)
+        mock_inputs = MagicMock()
+        mock_inputs.to.return_value = {"input_ids": MagicMock()}
+        mocks["tokenizer"].return_value = mock_inputs
+        stopped = threading.Event()
+
+        def generate(**kwargs):
+            stopping_criteria = kwargs["stopping_criteria"]
+            while not any(criterion(None, None) for criterion in stopping_criteria):
+                time.sleep(0.001)
+            stopped.set()
+
+        mocks["model"].generate.side_effect = generate
+
+        class AsyncStreamer:
+            def __init__(self, *_args, **_kwargs):
+                self.items = iter(["first", "second"])
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                try:
+                    return next(self.items)
+                except StopIteration:
+                    raise StopAsyncIteration from None
+
+            def end(self):
+                pass
+
+        async def consume_one():
+            response = adapter.astream([Message(role="user", content="hi")])
+            assert (await anext(response)).content == "first"
+            await response.aclose()
+
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True),
+            patch("transformers.AsyncTextIteratorStreamer", AsyncStreamer),
+        ):
+            asyncio.run(consume_one())
+
+        assert stopped.wait(1)
+
+    def test_stream_cancel_refuses_concurrent_generate_when_worker_stuck(self):
+        """Stuck generate after cancel must not overlap a second generate."""
+        adapter, mocks = _make_adapter(stream=True, timeout=0.05)
+        mock_inputs = MagicMock()
+        mock_inputs.to.return_value = {"input_ids": MagicMock()}
+        mocks["tokenizer"].return_value = mock_inputs
+        release = threading.Event()
+        started = threading.Event()
+
+        def stuck_generate(**_kwargs):
+            started.set()
+            release.wait(5)
+
+        mocks["model"].generate.side_effect = stuck_generate
+        streamer = MagicMock()
+        streamer.__iter__.return_value = iter(["chunk"])
+
+        with patch(
+            "fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer",
+            return_value=streamer,
+        ):
+            response = adapter.stream([Message(role="user", content="hi")])
+            assert next(response).content == "chunk"
+            assert started.wait(1)
+            response.close()
+
+        with pytest.raises(DegradedResponse) as info:
+            adapter.invoke([Message(role="user", content="again")])
+        assert info.value.kind == DegradedResponse.Kind.TIMEOUT
+        assert "still running after cancel" in str(info.value)
+
+        release.set()
+        # Let the stuck worker finish so the process can exit cleanly.
+        if adapter._active_generation_thread is not None:
+            adapter._active_generation_thread.join(timeout=1)
+
+    def test_concurrent_astream_does_not_block_event_loop(self):
+        """A second astream waiting on the generation lock must not freeze the loop."""
+        adapter, mocks = _make_adapter(stream=True)
+        mock_inputs = MagicMock()
+        mock_inputs.to.return_value = {"input_ids": MagicMock()}
+        mocks["tokenizer"].return_value = mock_inputs
+        first_started = threading.Event()
+        release_first = threading.Event()
+
+        def generate(**kwargs):
+            first_started.set()
+            release_first.wait(5)
+            stop = kwargs["stopping_criteria"]
+            # Cooperative exit once the consumer has left or we are released.
+            while not any(criterion(None, None) for criterion in stop):
+                if release_first.is_set():
+                    break
+                time.sleep(0.001)
+
+        mocks["model"].generate.side_effect = generate
+
+        class SlowAsyncStreamer:
+            def __init__(self, *_args, **_kwargs):
+                self._chunks = ["a", "b"]
+                self._i = 0
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                if self._i >= len(self._chunks):
+                    raise StopAsyncIteration
+                chunk = self._chunks[self._i]
+                self._i += 1
+                # Hold the lock across an await so a concurrent claim waits.
+                await asyncio.sleep(0.05)
+                return chunk
+
+            def end(self):
+                pass
+
+        async def run():
+            heartbeats = 0
+
+            async def heartbeat():
+                nonlocal heartbeats
+                for _ in range(5):
+                    await asyncio.sleep(0.01)
+                    heartbeats += 1
+
+            async def first_stream():
+                chunks = []
+                async for msg in adapter.astream(
+                    [Message(role="user", content="first")]
+                ):
+                    chunks.append(msg.content)
+                return chunks
+
+            async def second_stream():
+                assert await asyncio.to_thread(first_started.wait, 1)
+                return await _collect_astream(
+                    adapter, [Message(role="user", content="second")]
+                )
+
+            hb_task = asyncio.create_task(heartbeat())
+            first_task = asyncio.create_task(first_stream())
+            second_task = asyncio.create_task(second_stream())
+
+            # While first holds the lock and second waits to claim, heartbeats
+            # must still advance (claim waits in a thread pool, not on the loop).
+            await asyncio.sleep(0.08)
+            assert heartbeats >= 2
+
+            release_first.set()
+            first_chunks, second_msgs, _ = await asyncio.gather(
+                first_task, second_task, hb_task
+            )
+            assert first_chunks == ["a", "b"]
+            assert [m.content for m in second_msgs] == ["a", "b"]
+            assert heartbeats >= 5
+
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True),
+            patch("transformers.AsyncTextIteratorStreamer", SlowAsyncStreamer),
+        ):
+            asyncio.run(run())
+
+    def test_plain_prompt_keeps_add_special_tokens(self):
+        """No chat template: tokenize/generate must still request specials (BOS)."""
+        adapter, mocks = _make_adapter(stream=True)
+        mocks["tokenizer"].apply_chat_template.side_effect = Exception("no template")
+        mock_inputs = MagicMock()
+        mock_inputs.to.return_value = {"input_ids": MagicMock()}
+        mocks["tokenizer"].return_value = mock_inputs
+        streamer = MagicMock()
+        streamer.__iter__.return_value = iter(["ok"])
+
+        with patch(
+            "fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer",
+            return_value=streamer,
+        ):
+            results = list(adapter.stream([Message(role="user", content="hi")]))
+
+        assert results[0].content == "ok"
+        mocks["tokenizer"].assert_called_once_with(
+            "user: hi",
+            return_tensors="pt",
+            add_special_tokens=True,
+        )
 
     def test_astream_v4_fallback(self):
         """On v4, astream falls back to ainvoke."""

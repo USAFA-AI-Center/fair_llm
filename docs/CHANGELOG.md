@@ -303,6 +303,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `HuggingFaceAdapter` serializes generate with a per-adapter lock, stops a
+  cancelled stream worker through cooperative `stopping_criteria`, and claims
+  or joins that lock from a thread pool on `astream` so a second concurrent
+  stream cannot deadlock the event loop (issue 211; PR 209 round-4 B-2).
+  Tokenize uses `add_special_tokens=False` only when a chat template already
+  supplied specials; the plain-string fallback keeps them.
+
 - `SimpleAgent` rejects construction with a `ConfigurationError` when the
   planner's and the agent's `llm` are different objects, matching the
   event-bus and registry guards (issue 118). Construction and config
