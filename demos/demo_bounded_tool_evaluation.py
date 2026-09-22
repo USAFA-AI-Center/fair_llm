@@ -1,14 +1,17 @@
-"""Demo: a tool opts into compute bounds, and the model reacts to a tripped one.
+"""Demo: a tool runs bounded by declaration, and the model reacts to a tripped bound.
 
-AdvancedCalculusTool is constructed with bounds=ComputeBounds(wall_seconds=10,
-cpu_seconds=8), so every expression it evaluates runs in a bounded child
-through the security manager the executor binds for the dispatch. Question 1
-is an integral SymPy finishes at once: the child completes and the agent
-answers under the bounds. Question 2 is an integral SymPy cannot finish in
-that time: the child is killed at its bound, the tool boundary reports it as
-a typed ResourceExhaustedError whose observation names the bound and says the
-same call reaches it again, and the model reacts, with a different action or
-a final answer that says the computation did not finish. Each run's
+The adopter's path is three lines. A BasicSecurityManager is built with
+compute_bounds=ComputeBounds(cpu_seconds=8, wall_seconds=10) and an event bus,
+and handed to the ToolExecutor. AdvancedCalculusTool is registered as it is
+shipped: it declares isolation = IsolationLevel.BOUNDED and takes no sandbox
+arguments. From then on every dispatch of it runs in a bounded child, where
+fairlib rebuilds the tool from its class, runs it, and returns its output.
+Question 1 is an integral SymPy finishes at once: the child completes and the
+agent answers under the bounds. Question 2 is an integral SymPy cannot finish
+in that time: the child is killed at its bound, the tool boundary reports it
+as a typed ResourceExhaustedError whose observation names the bound and says
+the same call reaches it again, and the model reacts, with a different action
+or a final answer that says the computation did not finish. Each run's
 BoundedRunEvent and each dispatch's ToolCallPostEvent print in one stream
 from the agent's bus, so the outcome is read from typed events, not inferred.
 
@@ -17,8 +20,10 @@ with the same reach, so it is for fairlib's own compute, never model-written
 code.
 
 Requires the local extra (pip install 'fair-llm[local]') and a local model;
-defaults to HuggingFaceAdapter("dolphin3-qwen25-3b"). Set FAIR_LLM_DEMO_MODEL
-to override.
+defaults to HuggingFaceAdapter("qwen25-7b"). Set FAIR_LLM_DEMO_MODEL to
+override. The tool's catalog entry lists calculus commands, and a smaller
+model tends to call one of them as if it were the tool's name, so the 7B is
+the default here.
 """
 
 from __future__ import annotations
@@ -46,9 +51,9 @@ from fairlib import (
 )
 from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "dolphin3-qwen25-3b")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
-# The tool's own opinion on its bounds. A child starts in well under a
+# The manager's opinion on the bounds. A child starts in well under a
 # second, so 10 s of wall clock is generous for an integral SymPy can do and
 # far too little for one it cannot; the CPU bound lands near the same time,
 # so under load either may be the bound that shows.
@@ -72,7 +77,9 @@ QUESTIONS = (
 )
 
 
-def _describe(bounds: ComputeBounds) -> str:
+def _describe(bounds: ComputeBounds | None) -> str:
+    if bounds is None:
+        return "none (in-process)"
     return (
         f"cpu_seconds={bounds.cpu_seconds} memory_bytes={bounds.memory_bytes} "
         f"wall_seconds={bounds.wall_seconds} output_bytes={bounds.output_bytes}"
@@ -110,19 +117,26 @@ def on_loop_guard(event: LoopGuardTrippedEvent) -> None:
 
 async def main() -> None:
     print(f"--- bounded tool evaluation on {MODEL_NAME} ---")
-    print(f"tool bounds:      {_describe(BOUNDS)}")
-    print(f"effective bounds: {_describe(ComputeBounds.effective(BOUNDS))}")
-    print("(0 = unlimited; effective = the tool's bounds clamped to limits.compute)")
 
     bus = AgentEventBus()
-    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
+    # The adopter's path: a manager with bounds on the executor, the tool
+    # registered as shipped. The manager decides at every dispatch that the
+    # tool runs bounded (it declares IsolationLevel.BOUNDED), runs the child
+    # and emits BoundedRunEvent on the bus it holds; the agent shares that
+    # bus, so both event types print in one stream.
+    manager = BasicSecurityManager(events=bus, compute_bounds=BOUNDS)
+    tool = AdvancedCalculusTool()
     registry = ToolRegistry()
-    registry.register_tool(AdvancedCalculusTool(bounds=BOUNDS))
-    # The manager runs the bounded child and emits BoundedRunEvent on the bus
-    # it holds; the agent shares that bus, so both event types print in one
-    # stream. The executor binds the manager for each dispatch, which is how
-    # the tool reaches it.
-    executor = ToolExecutor(registry, BasicSecurityManager(events=bus))
+    registry.register_tool(tool)
+    executor = ToolExecutor(registry, manager)
+    print(
+        f"tool declares:    isolation={tool.isolation.value if tool.isolation else None}"
+    )
+    print(f"manager bounds:   {_describe(BOUNDS)}")
+    print(f"effective bounds: {_describe(manager.compute_bounds_for(tool))}")
+    print("(0 = unlimited; effective = the manager's bounds clamped to limits.compute)")
+
+    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
     planner = SimpleReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = ROLE
     agent = SimpleAgent(
