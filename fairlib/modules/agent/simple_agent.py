@@ -113,6 +113,18 @@ def require_shared_tool_registry(
         )
 
 
+def require_shared_llm(planner: AbstractPlanner, llm: AbstractChatModel) -> None:
+    """Require the planner's optional model to be the agent's llm object."""
+    planner_llm = planner.llm
+    if planner_llm is not None and planner_llm is not llm:
+        raise ConfigurationError(
+            "SimpleAgent llm and planner.llm are different objects; "
+            "planner steps would run on one model while validator "
+            "rewrites and adapter events ride another. Pass the same "
+            "model to both the agent and the planner."
+        )
+
+
 class SimpleAgent(BaseAgent):
     """
     An agent that uses a planner to reason and act in a loop. It can be
@@ -234,6 +246,7 @@ class SimpleAgent(BaseAgent):
                 "executor each)."
             )
         require_shared_tool_registry(planner, tool_executor)
+        require_shared_llm(planner, llm)
         if exec_bus is not self.events:
             self.tool_executor.bind_event_bus(self.events)
         self.llm.bind_event_bus(self.events)

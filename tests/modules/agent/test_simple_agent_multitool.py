@@ -19,7 +19,7 @@ Covers the multi-tool loop branch:
 
 import asyncio
 import dataclasses
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -305,11 +305,42 @@ def test_constructor_accepts_same_object_tool_registries(mock_components, build_
 def test_constructor_accepts_none_planner_tool_registry(mock_components, build_agent):
     class _NoRegistryPlanner:
         tool_registry = None
+        llm = None
 
         def bind_event_bus(self, bus):
             pass
 
     mock_components["planner"] = _NoRegistryPlanner()
+    mock_components["tool_executor"] = ToolExecutor(ToolRegistry())
+    build_agent(mock_components)
+
+
+def test_constructor_raises_on_mismatched_llms(mock_components, build_agent):
+    from fairlib.core.errors import ConfigurationError
+
+    other_llm = MagicMock()
+    other_llm.bind_event_bus = MagicMock()
+    other_llm.bind_cost_budget = MagicMock()
+    mock_components["planner"].llm = other_llm
+    with pytest.raises(ConfigurationError, match="different objects"):
+        build_agent(mock_components)
+    mock_components["llm"].bind_event_bus.assert_not_called()
+
+
+def test_constructor_accepts_same_object_llms(mock_components, build_agent):
+    mock_components["planner"].llm = mock_components["llm"]
+    build_agent(mock_components)
+
+
+def test_constructor_accepts_none_planner_llm(mock_components, build_agent):
+    class _NoLlmPlanner:
+        llm = None
+        tool_registry = None
+
+        def bind_event_bus(self, bus):
+            pass
+
+    mock_components["planner"] = _NoLlmPlanner()
     mock_components["tool_executor"] = ToolExecutor(ToolRegistry())
     build_agent(mock_components)
 

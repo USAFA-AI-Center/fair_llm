@@ -12,6 +12,7 @@ from fairlib.core.message import (
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
+    from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.tools import AbstractToolRegistry
     from fairlib.core.prompts.models import PromptCapture, PromptContent
 
@@ -28,6 +29,20 @@ class AbstractPlanner(abc.ABC):
     the LLM response contains nothing usable, so the agent loop can route to
     a retry path rather than treating garbage as a valid plan step.
     """
+
+    @property
+    def llm(self) -> Optional["AbstractChatModel"]:
+        """The chat model this planner uses for plan steps, if any.
+
+        When present, SimpleAgent requires the same object as its own llm
+        so planner steps, validator rewrites, and adapter events share one
+        model. None means the planner exposes no model; planners without
+        one can keep this default.
+
+        This default is read-only; planners that own a model override this
+        property, adding a setter if their model may be swapped.
+        """
+        return None
 
     @property
     def tool_registry(self) -> Optional["AbstractToolRegistry"]:

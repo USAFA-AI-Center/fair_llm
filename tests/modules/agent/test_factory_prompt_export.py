@@ -209,6 +209,7 @@ def test_extract_config_without_capture_raises_configuration_error():
     from fairlib.core.prompts import PromptBuilder
 
     planner = MagicMock()
+    planner.llm = None
     planner.prompt_builder = PromptBuilder()
     planner.tool_registry = ToolRegistry()
     planner.capture_prompt_configuration.side_effect = ConfigurationError(
@@ -1752,6 +1753,47 @@ class _RegistryPlanner(AbstractPlanner):
         )
 
 
+class _LlmPlanner(AbstractPlanner):
+    """A non-text planner that exposes an optional llm and config capture."""
+
+    def __init__(self, llm, tool_registry=None):
+        self._llm = llm
+        self._tool_registry = tool_registry
+
+    @property
+    def llm(self):
+        return self._llm
+
+    @llm.setter
+    def llm(self, value):
+        self._llm = value
+
+    @property
+    def tool_registry(self):
+        return self._tool_registry
+
+    @tool_registry.setter
+    def tool_registry(self, registry):
+        self._tool_registry = registry
+
+    def plan(self, messages, user_input=None, **kwargs):
+        return FinalAnswer(text="done")
+
+    async def aplan(self, messages, user_input=None, **kwargs):
+        return self.plan(messages, user_input, **kwargs)
+
+    def format_turn_for_memory(self, step):
+        return Message(role="assistant", content=step.text)
+
+    def capture_prompt_configuration(self):
+        return PromptCapture(
+            content=PromptContent(),
+            sanitizer_enabled=False,
+            stream_enabled=False,
+            max_actions_per_turn=16,
+        )
+
+
 @pytest.mark.parametrize("planner_class", [SimpleReActPlanner, _RegistryPlanner])
 @pytest.mark.parametrize("swap_component", ["planner", "tool_executor"])
 def test_construction_and_export_reject_registry_mismatch(
@@ -1780,6 +1822,39 @@ def test_construction_and_export_reject_registry_mismatch(
     agent.planner.tool_registry = replacement
     agent.tool_executor = ToolExecutor(replacement)
     assert factory.export(agent).agent.tools == []
+
+
+@pytest.mark.parametrize("planner_class", [SimpleReActPlanner, _LlmPlanner])
+def test_construction_and_export_reject_llm_mismatch(planner_class):
+    llm_a = _mock_llm()
+    llm_b = _mock_llm()
+    registry = ToolRegistry()
+    planner = planner_class(llm_a, registry)
+    with pytest.raises(ConfigurationError, match="different objects") as construction:
+        SimpleAgent(llm_b, planner, ToolExecutor(registry), _ListMemory())
+    llm_b.bind_event_bus.assert_not_called()
+
+    agent = SimpleAgent(llm_a, planner, ToolExecutor(registry), _ListMemory())
+    factory = AgentFactory()
+    assert factory.export(agent).model.adapter == "MagicMock"
+
+    agent.planner.llm = llm_b
+    with pytest.raises(ConfigurationError, match="different objects") as export:
+        factory.export(agent)
+    assert str(export.value) == str(construction.value)
+
+    agent.planner.llm = llm_a
+    assert factory.export(agent).model.adapter == "MagicMock"
+
+
+def test_export_accepts_none_planner_llm():
+    llm = _mock_llm()
+    planner = _RegistryPlanner(llm)
+    registry = ToolRegistry()
+    agent = SimpleAgent(llm, planner, ToolExecutor(registry), _ListMemory())
+
+    assert planner.llm is None
+    assert AgentFactory().export(agent).model.adapter == "MagicMock"
 
 
 def test_export_accepts_none_planner_registry():
