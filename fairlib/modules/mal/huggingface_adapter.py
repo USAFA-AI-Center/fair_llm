@@ -367,6 +367,15 @@ class HuggingFaceAdapter(AbstractChatModel):
         self._generation_lock = Lock()
         self._active_generation_thread: Optional[Thread] = None
 
+    def _lock_wait_timeout(self) -> DegradedResponse:
+        """TIMEOUT refusal when the generation lock cannot be claimed in time."""
+        return DegradedResponse.for_kind(
+            DegradedResponse.Kind.TIMEOUT,
+            "huggingface generation lock wait exceeded timeout; "
+            "refusing concurrent generate on this adapter",
+            provider="huggingface",
+        )
+
     def _claim_generation(self, cancel: Optional[Event] = None) -> bool:
         """Serialize generate; refuse if a prior cancel left a live worker.
 
@@ -397,23 +406,13 @@ class HuggingFaceAdapter(AbstractChatModel):
                     if remaining <= 0 or not self._generation_lock.acquire(
                         timeout=remaining
                     ):
-                        raise DegradedResponse.for_kind(
-                            DegradedResponse.Kind.TIMEOUT,
-                            "huggingface generation lock wait exceeded timeout; "
-                            "refusing concurrent generate on this adapter",
-                            provider="huggingface",
-                        )
+                        raise self._lock_wait_timeout()
                 break
 
             if deadline is not None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise DegradedResponse.for_kind(
-                        DegradedResponse.Kind.TIMEOUT,
-                        "huggingface generation lock wait exceeded timeout; "
-                        "refusing concurrent generate on this adapter",
-                        provider="huggingface",
-                    )
+                    raise self._lock_wait_timeout()
                 wait = min(slice_s, remaining)
             else:
                 wait = slice_s
@@ -471,14 +470,17 @@ class HuggingFaceAdapter(AbstractChatModel):
         /,
         *args: Any,
         on_cancel: Optional[Callable[[], None]] = None,
+        on_abandoned: Optional[Callable[[Any], None]] = None,
     ) -> Any:
         """Run fn in the executor; cancel never drops the thread's result.
 
         The executor future is only awaited through asyncio.shield, and the
         coroutine keeps listening until the pool work finishes. A cancel that
         arrives after a claim has already returned True releases the lock
-        before CancelledError propagates (B-1 / PoC 8). Repeated cancels during
-        a join hop still wait for bookkeeping (S-5 / PoC 6).
+        before CancelledError propagates. Repeated cancels during a join hop
+        still wait for bookkeeping. When cancel was seen, CancelledError wins
+        over any exception the thread later raises (the thread has already
+        cleaned up its own lock state).
         """
         loop = asyncio.get_running_loop()
         inner = loop.run_in_executor(None, fn, *args)
@@ -490,18 +492,32 @@ class HuggingFaceAdapter(AbstractChatModel):
                 cancelled = True
                 if on_cancel is not None:
                     on_cancel()
-        result = inner.result()
+            except Exception:
+                # Pool work finished with an error; handle via result() below.
+                break
         if cancelled:
-            if result is True:
-                self._release_generation()
+            try:
+                result = inner.result()
+            except Exception:
+                result = None
+            if on_abandoned is not None:
+                on_abandoned(result)
             raise asyncio.CancelledError()
-        return result
+        return inner.result()
 
     async def _aclaim_generation(self) -> bool:
         """Claim off the loop; cancel abandons wait without stranding the lock."""
         cancel = Event()
+
+        def release_if_claimed(result: Any) -> None:
+            if result is True:
+                self._release_generation()
+
         return await self._await_off_loop(
-            self._claim_generation, cancel, on_cancel=cancel.set
+            self._claim_generation,
+            cancel,
+            on_cancel=cancel.set,
+            on_abandoned=release_if_claimed,
         )
 
     async def _arun_generation_thread(

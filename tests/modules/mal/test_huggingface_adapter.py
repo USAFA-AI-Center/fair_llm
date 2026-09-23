@@ -904,7 +904,7 @@ class TestStreaming:
         asyncio.run(run())
 
     def test_astream_cancel_during_stale_join_does_not_strand_lock(self):
-        """Cancel during claim stale-worker join must not drop a True claim (PoC 8)."""
+        """Cancel during claim stale-worker join must not drop a True claim."""
         adapter, mocks = _make_adapter(stream=True, timeout=2.0)
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
@@ -967,6 +967,62 @@ class TestStreaming:
                     timeout=1.0,
                 )
                 assert [m.content for m in third] == ["ok"]
+
+        try:
+            asyncio.run(run())
+        finally:
+            release_stale.set()
+            stale_thread.join(2.0)
+
+    def test_astream_cancelled_stale_join_under_timeout_yields_timeout_error(self):
+        """Caller asyncio.timeout must win over claim-thread TIMEOUT refusal."""
+        adapter, mocks = _make_adapter(stream=True, timeout=0.4)
+        mock_inputs = MagicMock()
+        mock_inputs.to.return_value = {"input_ids": MagicMock()}
+        mocks["tokenizer"].return_value = mock_inputs
+        release_stale = threading.Event()
+
+        def stale_worker():
+            release_stale.wait(10)
+
+        stale_thread = threading.Thread(target=stale_worker, name="stale-timeout")
+        stale_thread.start()
+        adapter._active_generation_thread = stale_thread
+
+        class QuickAsyncStreamer:
+            def __init__(self, *_args, **_kwargs):
+                self._chunks = iter(["ok"])
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                try:
+                    return next(self._chunks)
+                except StopIteration:
+                    raise StopAsyncIteration from None
+
+            def end(self):
+                pass
+
+        mocks["model"].generate.side_effect = lambda **_kwargs: None
+
+        async def run():
+            with (
+                patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True),
+                patch("transformers.AsyncTextIteratorStreamer", QuickAsyncStreamer),
+            ):
+                # Stale worker stays alive past the adapter deadline so the claim
+                # thread raises TIMEOUT; cancel from asyncio.timeout must still
+                # surface TimeoutError (not the adapter DegradedResponse).
+                with pytest.raises(TimeoutError):
+                    async with asyncio.timeout(0.05):
+                        await anext(
+                            adapter.astream([Message(role="user", content="b")])
+                        )
+
+                await asyncio.sleep(0.5)
+                assert not adapter._generation_lock.locked()
 
         try:
             asyncio.run(run())
@@ -1060,7 +1116,7 @@ class TestStreaming:
         asyncio.run(run())
 
     def test_astream_double_cancel_during_join_does_not_overlap_generate(self):
-        """Two cancels during join must still finish bookkeeping (PoC 6 / S-5)."""
+        """Two cancels during join must still finish bookkeeping."""
         adapter, mocks = _make_adapter(stream=True, timeout=0.5)
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
@@ -1156,7 +1212,7 @@ class TestStreaming:
             adapter._generation_lock.release()
 
     def test_claim_generation_stale_join_uses_remaining_deadline(self):
-        """Acquire wait plus stale join share one timeout budget (S-6)."""
+        """Acquire wait plus stale join share one timeout budget."""
         adapter, _ = _make_adapter(stream=True, timeout=0.4)
         release_stale = threading.Event()
 
