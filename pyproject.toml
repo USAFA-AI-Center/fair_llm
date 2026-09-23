@@ -9,7 +9,7 @@ authors = [
 license = "MIT"
 description = "Modular multi-agent AI framework with provider-agnostic LLM adapters, typed tools, ReAct planning, RAG-backed memory, and MCP support (USAFA FAIR Lab)"
 readme = "README.md"
-version = "0.6.3"
+version = "0.6.4"
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "aiohappyeyeballs==2.7.1",

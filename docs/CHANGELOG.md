@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-09-23
+
 ### Added
 
 - Settings-driven `ModelManager` implementation and public
@@ -22,6 +24,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `limits.orchestration` in `settings.yml` (0 = unlimited on
   max_attempts). Demo: `demos/demo_orchestration_layer.py`
   (`FAIR_LLM_DEMO_MODEL`).
+  The contract lives in `fairlib.core.interfaces.orchestration`:
+  `AbstractWorkQueue` (enqueue, claim, confirm_claim, renew, complete,
+  release, get, list_jobs), the frozen `JobRecord`, the `JobStatus` enum
+  and `OrchestrationLimits`; a networked queue implements
+  `AbstractWorkQueue`. The concretes import from
+  `fairlib.modules.orchestration` (`FileWorkQueue`, `CheckpointWorkRunner`,
+  `orchestration_limits_from_settings`, `resolve_orchestration_limits`);
+  neither the contract nor the concretes are top-level `fairlib` exports.
+  The job lifecycle events are exported from `fairlib`: `JobClaimedEvent`,
+  `JobReclaimedEvent`, `JobReleasedEvent`, `JobRestartEvent`,
+  `JobDeadLetterEvent`, `JobQuarantinedEvent` and `JobCompletedEvent`,
+  and so are the typed errors `LeaseLostError`, `DuplicateJobError`
+  (enqueue with an existing job_id) and `WorkQueueBusyError` (the queue
+  lock could not be taken); catch them by type.
 
 - Token/cost budgeting for issue 53: `CostBudget` reserves and settles USD
   ceilings on the model-invocation seam (exact transported messages, including
@@ -30,6 +46,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   EXTERNAL / EXTERNAL_READ tool calls via `limits.budget.max_external_calls`
   (0 = unlimited). Demo: `demos/demo_token_cost_budgeting.py` (requires
   `pip install 'fair-llm[local]'` for HuggingFaceAdapter / torch).
+  `CostBudget`, `CostRates` (per-token USD rates) and `BudgetScope` import
+  from `fairlib`; build a `CostBudget(rates=CostRates(...), ...)` or take
+  the settings-driven one `AgentFactory` binds. `limits.budget` in
+  `settings.yml` takes `session_usd_ceiling`, `day_usd_ceiling`,
+  `usd_per_prompt_token`, `usd_per_completion_token`,
+  `estimated_completion_tokens`, `max_external_calls` and
+  `day_ledger_path`, all 0 or unset (unlimited) by default.
+  `AbstractChatModel` gains `bind_cost_budget(budget)` and a read-only
+  `cost_budget` property; one model shares one budget, so two agents on
+  the same model share one `CostBudget` (as `AgentFactory` does), and
+  binding a second, different budget raises `ConfigurationError` until
+  `bind_cost_budget(None)` clears the first. The base `_invocation`
+  passes `budget=` and `llm=` into `ModelInvocation`; an adapter that
+  constructs `ModelInvocation` itself passes `budget=self.cost_budget,
+  llm=self` to keep reservations. `AbstractSecurityManager` gains
+  `check_external_tool_budget(*, tool_name)` and
+  `record_external_tool_call()` with no-op defaults; a custom manager that
+  meters external calls overrides both, and the executor calls them around
+  every EXTERNAL / EXTERNAL_READ dispatch. A refused call raises
+  `BudgetExceededError` and publishes `BudgetExceededEvent(scope, limit,
+  observed, estimate)`, both exported from `fairlib`; `DayLedgerBusyError`
+  (a `ConfigurationError`, raised when the shared day-ledger lock cannot
+  be taken) imports from `fairlib.core.errors`. `ModelInvocationEvent`
+  carries `reserved_usd`, the USD the bound budget reserved for the call
+  (0.0 with no budget); a subscriber that serializes the event by field
+  list adds it.
 
 - `fairlib` ships a `py.typed` marker, so mypy and pyright read its
   annotations in consumer projects. `make package-smoke` checks the marker in
@@ -228,6 +270,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by `limits.mal.max_retry_after_seconds` when that cap is non-zero, else the
   adapter timeout).
 
+- `AbstractPlanner` declares two optional read-only properties, `llm`
+  (the planner's model) and `tool_registry` (its catalog registry), each
+  defaulting to `None`; a custom planner that holds either overrides the
+  property so `SimpleAgent` can check it against its own wiring (below,
+  under Fixed).
+
 - `AbstractTool.acall` takes `tool_input: Any`. A tool annotates its own input
   schema (`acall(self, tool_input: WeatherInput)`), which type checkers accept
   as an override.
@@ -256,7 +304,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a fairlib error propagates it; any other exception it raises becomes
   `ConfigurationError`. Loaded checkpoints are `AgentCheckpoint` instances.
 
-- `BaseAgent.arun` now accepts keyword-only `resume: bool = False`. Custom
+- `BaseAgent.arun` accepts keyword-only `resume: bool = False`. Custom
   subclasses that do not implement resume behavior may ignore it, but must add
   the keyword before use with `CheckpointWorkRunner`.
 
@@ -294,7 +342,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that does not declare vision only when it refuses images with a
   `ConfigurationError`; a refusal that surfaces as any other fairlib error
   (a provider degradation for a local wiring mistake) fails the check.
-  Every shipped adapter's conformance run now sends a vision sample.
+  Every shipped adapter's conformance run sends a vision sample.
   `HuggingFaceAdapter` lets that refusal through its inference, streaming
   and async-streaming wrappers instead of reporting it as a
   `DegradedResponse`.
@@ -365,7 +413,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `StreamFinishReason`, `ModelInvocationOutcome`, `CitationCheckStatus`,
   `SourceLookupStatus`, `CitationKind`, `GrantKind`, `BreakerState`,
   `CheckStatus`, `FaultKind`, and `DegradedResponse.Kind` and
-  `ToolInvocationError.Kind`). A member no longer equals its string value.
+  `ToolInvocationError.Kind`). A member does not equal its string value.
   Migration: compare against the member (`event.reason is
   SummarizationReason.CAPABILITY_DENIED`), and read `.value` for the
   string. An enum member is written as its value wherever fairlib hands
@@ -425,7 +473,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Optional[str]`; `MCPPromptSpec` message roles are `"user"` or
   `"assistant"`; `ChunkingStrategy.name` is read-only;
   `WebDataExtractorTool(output_model=...)` takes a model class;
-  `GraphingTool(allowed_libraries=...)` accepts None.
+  `GraphingTool(allowed_libraries=...)` accepts None;
+  `AbstractCommunicator.send_message`, `asend_message` and `broadcast`
+  are annotated `-> None`.
 
 ### Fixed
 
@@ -444,7 +494,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   event-bus and registry guards (issue 118). Construction and config
   export share this check, including after a planner llm swap. Same-object
   wiring and planners without an llm remain supported.
-  `AbstractPlanner.llm` now declares the optional model, defaulting to
+  `AbstractPlanner.llm` declares the optional model, defaulting to
   `None` for planners that expose none.
 
 - `SimpleAgent` rejects construction with a `ConfigurationError` when the
@@ -452,12 +502,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the event-bus guard (issue 117). Construction and config export share this
   check, including for custom planners after a registry swap. Same-object
   wiring and planners without a registry remain supported.
-  `AbstractPlanner.tool_registry` now declares the optional catalog registry,
+  `AbstractPlanner.tool_registry` declares the optional catalog registry,
   defaulting to `None` for planners that offer no tools.
 
 - `AnthropicAdapter` reads text blocks from a reply and skips a leading
-  thinking block, so Claude 5 replies are no longer raised as
-  `MALFORMED_RESPONSE`; a reply with no text block still is (issue 210).
+  thinking block, so a Claude 5 reply is text rather than a
+  `MALFORMED_RESPONSE`; a reply with no text block is still one (issue 210).
 
 - A `CostBudget` bound on a model charges a streamed call once when the
   adapter builds its `astream` on its own one-shot call, as
