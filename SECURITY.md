@@ -6,6 +6,14 @@ Report suspected vulnerabilities privately to the repository maintainers (see
 [CODEOWNERS](.github/CODEOWNERS)). Do not open a public issue for exploitable
 defects until a fix or coordinated disclosure plan exists.
 
+## Agent security configuration
+
+For agent resource permissions, see the [security configuration guide](docs/SECURITY.md)
+and [threat model](docs/THREAT_MODEL.md). Capability enforcement is **opt-in by
+design** for 1.0: `capability_bag=None` leaves grants unenforced, while any bag
+enables default-deny and an empty `CapabilityBag()` denies every tool, path,
+host, and model. Changing that default requires a major-version release.
+
 ## Dependency automation
 
 ### Dependabot version updates

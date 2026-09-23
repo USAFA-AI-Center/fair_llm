@@ -77,10 +77,18 @@ as the resolved source of truth. `requirements.txt` is generated from
 `uv.lock` by `make requirements` and is never hand-edited; refresh it at
 each release.
 
+**Capability enforcement is opt-in by design:** `BasicSecurityManager()` leaves
+grants unenforced. Pass `capability_bag=CapabilityBag()` to deny every tool,
+path, host, and model, then grant only the resources your application needs.
+This is the deliberate 1.0 default; changing it requires a major version.
+See the [copyable secure agent configuration](docs/SECURITY.md),
+[threat model](docs/THREAT_MODEL.md), and
+[design record](docs/design/0001-capability-enforcement-default.md).
+
 **Network egress allowlist:** `BasicSecurityManager(allowed_egress=...)` and tool
 `network_egress` declarations validate declared targets only. This is NOT a network
 sandbox: tools must call `validate_network_egress` inside `acall` for input-derived
-hosts, and the default posture permits all egress until you opt into an allowlist.
+hosts. Without a capability bag or an allowlist, egress checks permit all targets.
 
 Configure the allowlist in YAML (`security.allowed_egress`) or at construction:
 
