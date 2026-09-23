@@ -6,9 +6,9 @@ Capability enforcement is **opt-in by design**.
 `BasicSecurityManager()` and `BasicSecurityManager(capability_bag=None)` do
 not enforce grants. Supplying a bag enables default-deny for tools, paths,
 hosts, and models; an empty `CapabilityBag()` denies all four.
-Changing this default requires a major-version release. This deliberate choice
-follows the workspace rule that caps and hygiene switches are off by default
-and hardening is opt-in; see the [design record](design/0001-capability-enforcement-default.md).
+Changing this default requires a major-version release. fairlib defaults
+every cap and hygiene control to off; hardening is opt-in. See the
+[design record](design/0001-capability-enforcement-default.md).
 
 ## Copyable secure configuration
 
@@ -78,8 +78,10 @@ denied. Registering a tool only advertises it; registration does not grant it.
 Each grant axis is independent: granting `read_file` does not grant any path,
 and granting a network tool does not grant its hosts. Tool grants can also name
 a tool's `required_capability` tag; a tag may authorize multiple tools.
-Path grants use normalized, symlink-resolved prefixes. Host grants can include
-a port (`reports.example:443`); a bare hostname grants every port.
+Path grants use normalized, symlink-resolved prefixes; pass absolute paths (or
+resolve them yourself), because a relative grant is resolved against the process
+cwd at construction. Host grants can include a port (`reports.example:443`); a
+bare hostname grants every port.
 
 ## Enforcement and typed refusals
 
@@ -87,6 +89,11 @@ The agent binds its executor's security manager while planning and executing.
 The executor checks tool grants and declared network targets; rooted file tools
 check resolved paths; cooperating runtime network tools check their actual
 targets; model adapters check model grants before provider calls.
+
+A custom `AbstractSecurityManager` must override all four `check_*_capability`
+methods (and `validate_network_egress` if it enforces hosts). The interface
+defaults permit even when an attached bag is present; `BasicSecurityManager`
+overrides all four.
 
 The security manager raises the typed `CapabilityDeniedError` with `grant_kind`
 (`"tool"`, `"path"`, `"host"`, or `"model"`) and `resource`.
@@ -104,7 +111,9 @@ The separate `allowed_egress` allowlist is also opt-in. When both a bag and an
 allowlist are supplied, both must permit the checked host. Bag denials occur
 first; allowlist denials raise `EgressPolicyDeniedError`.
 `BasicSecurityManager.from_settings(settings)` configures the allowlist and
-external-call ceiling, but does not attach a capability bag. Attach one
+external-call ceiling, but does not attach a capability bag. In 1.0, capability
+enforcement is enabled in code by passing a bag to the security manager; it is
+not configurable through `settings.yml` or the agent factory. Attach a bag
 explicitly or use the construction above.
 
 These controls authorize resources at cooperating framework call sites. They
@@ -113,16 +122,18 @@ do not isolate arbitrary Python or intercept every network connection; see the
 
 ## Run the example and verification
 
-From an installed source checkout, the [offline demo](../demos/demo_secure_configuration.py)
-prints a typed model refusal before any provider request. It needs no API
-credentials or model downloads:
+From an installed source checkout with `fair-llm[local]`, the
+[secure-configuration demo](../demos/demo_secure_configuration.py) loads a
+local HuggingFace model (`FAIR_LLM_DEMO_MODEL`, default
+`Qwen/Qwen2.5-7B-Instruct`) and shows an empty-bag model refusal, a granted
+path read, and an ungranted path `CAPABILITY_DENIED`:
 
 ```bash
 python -m demos.demo_secure_configuration
 python -m pytest tests/modules/security/test_secure_configuration.py -q
 ```
 
-The tests use this exact builder and verify the copies on this page and the
-threat-model page. They exercise `agent.arun` through a real planner, executor,
+The tests pin the builder and the narrow-grant snippet on this page to the
+test-tree helper and exercise `agent.arun` through a real planner, executor,
 file tool, and model adapter with a mocked provider transport, proving
 ungranted tools, paths, hosts, and models are refused before their effects.

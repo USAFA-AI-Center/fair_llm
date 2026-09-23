@@ -1,16 +1,17 @@
 """Exercise the documented default-deny configuration through real agent runs."""
 
+from __future__ import annotations
+
 import asyncio
 import inspect
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from demos import demo_secure_configuration
-from demos.demo_secure_configuration import build_secure_agent
 from fairlib import BasicSecurityManager, CapabilityBag, ReadFileTool, ToolRegistry
 from fairlib.core.errors import CapabilityDeniedError, GrantKind, ToolInvocationError
 from fairlib.core.events import CapabilityDeniedEvent, ToolCallPostEvent
@@ -23,6 +24,11 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.security_context import current_security_manager
 from fairlib.modules.mal.openai_adapter import OpenAIAdapter
+from tests.modules.security import secure_configuration_helpers
+from tests.modules.security.secure_configuration_helpers import (
+    DOCUMENTED_NARROW_CONFIGURATION,
+    build_secure_agent,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -36,14 +42,14 @@ class _NetworkProbe(AbstractTool):
     reaches_network = True
     network_egress = (("reports.example", 443),)
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.effect = AsyncMock(return_value=TextResult(result="report received"))
 
     async def acall(self, tool_input: StringInput) -> ToolOutput:
         return await self.effect(tool_input)
 
 
-def _response(tool_name, tool_input):
+def _response(tool_name: str, tool_input: Any) -> SimpleNamespace:
     content = json.dumps(
         {
             "thought": "test the requested action",
@@ -64,8 +70,38 @@ def _response(tool_name, tool_input):
     )
 
 
+def _python_fences(text: str) -> list[str]:
+    fences: list[str] = []
+    rest = text
+    marker = "```python\n"
+    while True:
+        start = rest.find(marker)
+        if start < 0:
+            break
+        body_and_tail = rest[start + len(marker) :]
+        end = body_and_tail.find("```")
+        assert end >= 0, "unclosed ```python fence in documentation"
+        fences.append(body_and_tail[:end])
+        rest = body_and_tail[end + 3 :]
+    return fences
+
+
+def _documented_builder_source() -> str:
+    """Fairlib import + build_secure_agent as copied into SECURITY/THREAT_MODEL."""
+    source = inspect.getsource(secure_configuration_helpers)
+    assert "from fairlib import (" in source, (
+        "secure_configuration_helpers.py missing fairlib import block"
+    )
+    assert "def build_secure_agent(" in source, (
+        "secure_configuration_helpers.py missing build_secure_agent"
+    )
+    head = source.split("from fairlib import (", 1)[1]
+    body = head.split("\n\n# Exact second", 1)[0]
+    return ("from fairlib import (" + body).strip()
+
+
 @pytest.fixture
-def offline_model(monkeypatch):
+def offline_model(monkeypatch: pytest.MonkeyPatch):
     """Replace only SDK clients; retain the real adapter and its grant checks."""
     transport = AsyncMock()
     async_client = MagicMock()
@@ -80,14 +116,28 @@ def offline_model(monkeypatch):
 
 
 @pytest.mark.parametrize("page", ["SECURITY.md", "THREAT_MODEL.md"])
-def test_documented_configuration_matches_executable_demo(page):
+def test_documented_builder_matches_test_tree_helper(page: str) -> None:
     text = (ROOT / "docs" / page).read_text()
-    snippet = text.split("```python\n", 1)[1].split("```", 1)[0]
-    source = inspect.getsource(demo_secure_configuration)
-    example = source.split("from fairlib import (", 1)[1].split(
-        "\n\nasync def main", 1
-    )[0]
-    assert snippet.strip() == ("from fairlib import (" + example).strip()
+    fences = _python_fences(text)
+    assert fences, f"{page}: expected at least one ```python fence for the builder"
+    assert fences[0].strip() == _documented_builder_source(), (
+        f"{page}: builder fence drifted from tests/modules/security/"
+        "secure_configuration_helpers.build_secure_agent"
+    )
+
+
+def test_documented_narrow_grants_match_test_tree_constant() -> None:
+    text = (ROOT / "docs" / "SECURITY.md").read_text()
+    fences = _python_fences(text)
+    assert len(fences) >= 2, (
+        "SECURITY.md: expected a second ```python fence for the narrow "
+        "from_grants example"
+    )
+    assert fences[1].strip() == DOCUMENTED_NARROW_CONFIGURATION.strip(), (
+        "SECURITY.md narrow-grant fence drifted from "
+        "DOCUMENTED_NARROW_CONFIGURATION in secure_configuration_helpers.py"
+    )
+    assert "from_grants" in fences[1]
 
 
 @pytest.mark.parametrize("granted", [False, True], ids=["denied", "allowed"])

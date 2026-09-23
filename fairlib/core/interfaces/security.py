@@ -21,11 +21,10 @@ class AbstractSecurityManager(abc.ABC):
     (users, tools) so it is safe and conforms to the expected format.
 
     Capability enforcement is opt-in by design for 1.0. The default hooks
-    permit access and expose no bag. A manager supporting capability bags
-    treats None as no grant enforcement and any supplied bag as default-deny,
-    including an empty bag, which denies every tool, path, host, and model.
-    BasicSecurityManager implements this contract. Changing the enforcement
-    default requires a major-version release.
+    permit access and expose no bag. A manager that supports capability bags
+    treats None as no grant enforcement and any supplied bag as default-deny;
+    an empty bag denies every tool, path, host, and model. Changing the
+    enforcement default requires a major-version release.
     """
 
     def check_external_tool_budget(self, *, tool_name: str = "") -> None:
@@ -96,9 +95,9 @@ class AbstractSecurityManager(abc.ABC):
         tuples only. The executor calls it for each entry in a tool's static
         network_egress declaration before dispatch; a tool that connects to an
         input-derived host must call it again inside acall with the actual
-        runtime target. Enforcement is opt-in by design. BasicSecurityManager
-        checks both its capability bag and allowed_egress when supplied;
-        without either, its egress policy permits all targets.
+        runtime target. Enforcement is opt-in by design. A manager that also
+        carries an egress allowlist checks the bag first and the allowlist
+        second; a manager with neither permits all targets.
 
         Returns None when the egress is allowed. Denial is signaled by raising
         EgressPolicyDeniedError for an allowlist denial or CapabilityDeniedError

@@ -1,9 +1,9 @@
 # Agent threat model
 
 This page describes the capability-enforcement boundary for the 1.0 contract
-([task 74 / #224](https://github.com/USAFA-AI-Center/fair_llm/issues/224)).
-It is the capability section of the broader task 51 threat-model work, not a
-claim that every deployment threat has been addressed.
+([#224](https://github.com/USAFA-AI-Center/fair_llm/issues/224)). It covers
+resource grants for tools, paths, hosts, and models — not every deployment
+threat.
 
 ## Trust and assets
 
@@ -22,9 +22,9 @@ in the process is outside this authorization boundary.
 Capability enforcement is **opt-in by design**. For 1.0,
 `BasicSecurityManager(capability_bag=None)` (including the default constructor)
 does not enforce grants. Any supplied bag enables enforcement, and an empty
-bag denies every tool, path, host, and model. This follows the workspace rule
-that caps and hygiene switches are off by default and hardening is opt-in.
-Changing this default is a major-version change; see the
+bag denies every tool, path, host, and model. fairlib defaults every cap and
+hygiene control to off; hardening is opt-in. Changing this default is a
+major-version change; see the
 [design record](design/0001-capability-enforcement-default.md).
 
 Copy this construction to start an agent with default-deny:
@@ -85,6 +85,10 @@ remains permissive for grant checks.
 - A capability bag is not an OS sandbox. `BasicSecurityManager`'s code execution
   method uses Python `exec` in the host process. Do not grant untrusted code
   access to that implementation; use external process/container isolation.
+- A custom `AbstractSecurityManager` must override all four
+  `check_*_capability` methods (and `validate_network_egress` if it enforces
+  hosts). The interface defaults permit even with an attached bag;
+  `BasicSecurityManager` overrides all four.
 - Host checks validate declared or explicitly checked targets. They do not
   intercept sockets, provider SDK traffic, redirects, DNS changes, or
   undeclared connections automatically. Model grants authorize model identity;

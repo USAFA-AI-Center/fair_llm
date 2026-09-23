@@ -12,8 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Capability-enforcement design record for 1.0 (issue 224): enforcement is
   opt-in by design, and changing the default requires a major version.
   Security and threat-model guides share a copyable default-deny agent
-  configuration, an offline demo, and integration tests for tool, path, host,
-  and model refusals. Runtime defaults are unchanged.
+  configuration, a real-local-model demo, and integration tests for tool, path,
+  host, and model refusals. Runtime defaults are unchanged.
 
 - Settings-driven `ModelManager` implementation and public
   `AbstractModelManager`/`ModelManager` exports, with lazy provider loading and
