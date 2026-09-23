@@ -370,13 +370,14 @@ class HuggingFaceAdapter(AbstractChatModel):
     def _claim_generation(self, cancel: Optional[Event] = None) -> bool:
         """Serialize generate; refuse if a prior cancel left a live worker.
 
-        Returns True if the caller holds ``_generation_lock``. When ``cancel``
-        is set mid-wait (astream cancellation), returns False and never leaves
-        the lock held: if this thread wins the lock after cancel, it releases.
+        Returns True if the caller holds _generation_lock. When cancel is set
+        mid-wait (astream cancellation), returns False and never leaves the
+        lock held: if this thread wins the lock after cancel, it releases.
 
-        When ``self.timeout`` is set, the wait is bounded and contention raises
-        the same TIMEOUT ``DegradedResponse`` as a stuck worker. ``timeout=None``
-        keeps a no-deadline wait (sync paths) or cancel-slice polling (astream).
+        When self.timeout is set, acquire and any stale-worker join share one
+        deadline; contention or a still-live stale worker raises the same
+        TIMEOUT DegradedResponse. timeout=None keeps a no-deadline wait (sync
+        paths) or cancel-slice polling (astream), with a 1s stale join.
         """
         deadline = (
             None if self.timeout is None else time.monotonic() + float(self.timeout)
@@ -425,7 +426,12 @@ class HuggingFaceAdapter(AbstractChatModel):
 
         stale = self._active_generation_thread
         if stale is not None and stale.is_alive():
-            stale.join(timeout=self.timeout or 1.0)
+            # Share the claim deadline; do not stack a second full timeout.
+            if deadline is None:
+                join_timeout = 1.0
+            else:
+                join_timeout = max(deadline - time.monotonic(), 0.0)
+            stale.join(timeout=join_timeout)
             if stale.is_alive():
                 self._generation_lock.release()
                 raise DegradedResponse.for_kind(
@@ -459,35 +465,50 @@ class HuggingFaceAdapter(AbstractChatModel):
         else:
             self._active_generation_thread = None
 
+    async def _await_off_loop(
+        self,
+        fn: Callable[..., Any],
+        /,
+        *args: Any,
+        on_cancel: Optional[Callable[[], None]] = None,
+    ) -> Any:
+        """Run fn in the executor; cancel never drops the thread's result.
+
+        The executor future is only awaited through asyncio.shield, and the
+        coroutine keeps listening until the pool work finishes. A cancel that
+        arrives after a claim has already returned True releases the lock
+        before CancelledError propagates (B-1 / PoC 8). Repeated cancels during
+        a join hop still wait for bookkeeping (S-5 / PoC 6).
+        """
+        loop = asyncio.get_running_loop()
+        inner = loop.run_in_executor(None, fn, *args)
+        cancelled = False
+        while not inner.done():
+            try:
+                await asyncio.shield(inner)
+            except asyncio.CancelledError:
+                cancelled = True
+                if on_cancel is not None:
+                    on_cancel()
+        result = inner.result()
+        if cancelled:
+            if result is True:
+                self._release_generation()
+            raise asyncio.CancelledError()
+        return result
+
     async def _aclaim_generation(self) -> bool:
         """Claim off the loop; cancel abandons wait without stranding the lock."""
         cancel = Event()
-        loop = asyncio.get_running_loop()
-        fut = loop.run_in_executor(None, self._claim_generation, cancel)
-        try:
-            return await fut
-        except asyncio.CancelledError:
-            cancel.set()
-            try:
-                claimed = await asyncio.shield(fut)
-            except BaseException:
-                claimed = False
-            if claimed:
-                self._release_generation()
-            raise
+        return await self._await_off_loop(
+            self._claim_generation, cancel, on_cancel=cancel.set
+        )
 
     async def _arun_generation_thread(
         self, fn: Callable[..., Any], /, *args: Any
     ) -> Any:
         """Run bound join/claim work in a thread; cancel still waits for finish."""
-        loop = asyncio.get_running_loop()
-        fut = loop.run_in_executor(None, fn, *args)
-        try:
-            return await asyncio.shield(fut)
-        except asyncio.CancelledError:
-            if not fut.done():
-                await asyncio.shield(fut)
-            raise
+        return await self._await_off_loop(fn, *args)
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
