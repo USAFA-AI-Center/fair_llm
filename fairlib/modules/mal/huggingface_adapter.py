@@ -10,8 +10,19 @@ import argparse
 import asyncio
 import os
 import queue
-from threading import Thread
-from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, Iterator, List, Optional
+import time
+from threading import Event, Lock, Thread
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+)
 
 if TYPE_CHECKING:
     import torch
@@ -64,7 +75,7 @@ from fairlib.core.interfaces.llm import (
     ModelCapabilities,
     ModelDescription,
 )
-from fairlib.core.limits import exact_isinstance, exception_text
+from fairlib.core.limits import exact_isinstance, exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -87,6 +98,65 @@ if TRANSFORMERS_INSTALLED:
         pass
 
 logger = get_logger(__name__)
+
+
+class _StopOnEvent:
+    """Cooperatively stop transformers generation when a consumer leaves."""
+
+    def __init__(self, event: Event) -> None:
+        self.event = event
+
+    def __call__(
+        self, input_ids: Any = None, scores: Any = None, **_kwargs: Any
+    ) -> Any:
+        done = self.event.is_set()
+        # StoppingCriteriaList ORs BoolTensors; tolerate mocked (None) ids in tests.
+        if TORCH_INSTALLED and hasattr(input_ids, "shape"):
+            return torch.full(
+                (input_ids.shape[0],),
+                done,
+                device=getattr(input_ids, "device", "cpu"),
+                dtype=torch.bool,
+            )
+        return done
+
+
+def _start_stream_worker(
+    model: Any,
+    inputs: Dict[str, Any],
+    generation_args: Dict[str, Any],
+    streamer: Any,
+) -> Tuple[Thread, Event, List[BaseException]]:
+    """Start generation with cancellation and exception handoff."""
+    stop = Event()
+    existing = generation_args.get("stopping_criteria") or ()
+    generation_args["stopping_criteria"] = transformers.StoppingCriteriaList(
+        [*existing, _StopOnEvent(stop)]
+    )
+    errors: List[BaseException] = []
+
+    def generate(**worker_args: Any) -> None:
+        try:
+            model.generate(**inputs, **worker_args)
+        except BaseException as exc:  # noqa: BLE001 - hand off to the consumer
+            # BaseException is deliberate: KeyboardInterrupt/SystemExit from a
+            # worker are re-raised raw at the consumer; only Exception becomes
+            # DegradedResponse. Worker threads do not receive real interrupts.
+            errors.append(exc)
+            try:
+                streamer.end()
+            except Exception as end_exc:
+                logger.debug(
+                    "streamer.end() after generate failure: %s",
+                    exception_type_name(end_exc),
+                )
+
+    # Non-daemon: process exit waits if generate is stuck; callers must
+    # serialize and observe is_alive after a bounded join.
+    thread = Thread(target=generate, kwargs=generation_args, daemon=False)
+    thread.start()
+    return thread, stop, errors
+
 
 # Short aliases for popular models.
 MODEL_REGISTRY = {
@@ -291,6 +361,170 @@ class HuggingFaceAdapter(AbstractChatModel):
                 "      pip install --upgrade transformers torch",
                 cause=e,
             )
+
+        # One generate at a time per adapter; a cancelled stream that outlives
+        # its join must not overlap a second generate on the same model.
+        self._generation_lock = Lock()
+        self._active_generation_thread: Optional[Thread] = None
+
+    def _lock_wait_timeout(self) -> DegradedResponse:
+        """TIMEOUT refusal when the generation lock cannot be claimed in time."""
+        return DegradedResponse.for_kind(
+            DegradedResponse.Kind.TIMEOUT,
+            "huggingface generation lock wait exceeded timeout; "
+            "refusing concurrent generate on this adapter",
+            provider="huggingface",
+        )
+
+    def _claim_generation(self, cancel: Optional[Event] = None) -> bool:
+        """Serialize generate; refuse if a prior cancel left a live worker.
+
+        Returns True if the caller holds _generation_lock. When cancel is set
+        mid-wait (astream cancellation), returns False and never leaves the
+        lock held: if this thread wins the lock after cancel, it releases.
+
+        When self.timeout is set, acquire and any stale-worker join share one
+        deadline; contention or a still-live stale worker raises the same
+        TIMEOUT DegradedResponse. timeout=None keeps a no-deadline wait (sync
+        paths) or cancel-slice polling (astream), with a 1s stale join.
+        """
+        deadline = (
+            None if self.timeout is None else time.monotonic() + float(self.timeout)
+        )
+        # Short slices so a cancelled astream waiter can stop waiting promptly.
+        slice_s = 0.05
+
+        while True:
+            if cancel is not None and cancel.is_set():
+                return False
+
+            if cancel is None:
+                if deadline is None:
+                    self._generation_lock.acquire()
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not self._generation_lock.acquire(
+                        timeout=remaining
+                    ):
+                        raise self._lock_wait_timeout()
+                break
+
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise self._lock_wait_timeout()
+                wait = min(slice_s, remaining)
+            else:
+                wait = slice_s
+            if self._generation_lock.acquire(timeout=wait):
+                break
+
+        if cancel is not None and cancel.is_set():
+            self._generation_lock.release()
+            return False
+
+        stale = self._active_generation_thread
+        if stale is not None and stale.is_alive():
+            # Share the claim deadline; do not stack a second full timeout.
+            if deadline is None:
+                join_timeout = 1.0
+            else:
+                join_timeout = max(deadline - time.monotonic(), 0.0)
+            stale.join(timeout=join_timeout)
+            if stale.is_alive():
+                self._generation_lock.release()
+                raise DegradedResponse.for_kind(
+                    DegradedResponse.Kind.TIMEOUT,
+                    "huggingface generation still running after cancel; "
+                    "refusing concurrent generate on this adapter",
+                    provider="huggingface",
+                )
+        self._active_generation_thread = None
+        return True
+
+    def _release_generation(self) -> None:
+        """Drop the generation lock; safe if claim never succeeded."""
+        try:
+            self._generation_lock.release()
+        except RuntimeError:
+            pass
+
+    def _join_stream_worker(self, thread: Thread, stop: Event) -> None:
+        """Signal stop, join with timeout, and record a stuck worker."""
+        stop.set()
+        thread.join(timeout=self.timeout or 1.0)
+        if thread.is_alive():
+            logger.warning(
+                "HuggingFace stream worker still alive after join timeout "
+                "(model=%s); subsequent generate on this adapter is refused "
+                "until the worker exits",
+                self.model_name,
+            )
+            self._active_generation_thread = thread
+        else:
+            self._active_generation_thread = None
+
+    async def _await_off_loop(
+        self,
+        fn: Callable[..., Any],
+        /,
+        *args: Any,
+        on_cancel: Optional[Callable[[], None]] = None,
+        on_abandoned: Optional[Callable[[Any], None]] = None,
+    ) -> Any:
+        """Run fn in the executor; cancel never drops the thread's result.
+
+        The executor future is only awaited through asyncio.shield, and the
+        coroutine keeps listening until the pool work finishes. A cancel that
+        arrives after a claim has already returned True releases the lock
+        before CancelledError propagates. Repeated cancels during a join hop
+        still wait for bookkeeping. When cancel was seen, CancelledError wins
+        over any exception the thread later raises (the thread has already
+        cleaned up its own lock state).
+        """
+        loop = asyncio.get_running_loop()
+        inner = loop.run_in_executor(None, fn, *args)
+        cancelled = False
+        while not inner.done():
+            try:
+                await asyncio.shield(inner)
+            except asyncio.CancelledError:
+                cancelled = True
+                if on_cancel is not None:
+                    on_cancel()
+            except Exception:
+                # Pool work finished with an error; handle via result() below.
+                break
+        if cancelled:
+            try:
+                result = inner.result()
+            except Exception:
+                result = None
+            if on_abandoned is not None:
+                on_abandoned(result)
+            raise asyncio.CancelledError()
+        return inner.result()
+
+    async def _aclaim_generation(self) -> bool:
+        """Claim off the loop; cancel abandons wait without stranding the lock."""
+        cancel = Event()
+
+        def release_if_claimed(result: Any) -> None:
+            if result is True:
+                self._release_generation()
+
+        return await self._await_off_loop(
+            self._claim_generation,
+            cancel,
+            on_cancel=cancel.set,
+            on_abandoned=release_if_claimed,
+        )
+
+    async def _arun_generation_thread(
+        self, fn: Callable[..., Any], /, *args: Any
+    ) -> Any:
+        """Run bound join/claim work in a thread; cancel still waits for finish."""
+        return await self._await_off_loop(fn, *args)
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
@@ -548,13 +782,18 @@ class HuggingFaceAdapter(AbstractChatModel):
             prepared.append(msg_dict)
         return prepared
 
-    def _format_prompt(self, messages: List[Message]) -> str:
+    def _format_prompt(self, messages: List[Message]) -> Tuple[str, bool]:
         """
         Render messages to a prompt string with the tokenizer's chat template.
 
         On v5 apply_chat_template may return a BatchEncoding instead of a
         str; that case is decoded back to text. Models without a chat
         template fall back to a plain role: content transcript.
+
+        Returns:
+            (prompt_text, used_chat_template). When the template ran, the
+            prompt already carries BOS/specials, so callers must tokenize
+            with add_special_tokens=False; the plain fallback needs True.
         """
         # The refusal must fire before the template try below: its broad
         # fallback exists for models without a chat template and would
@@ -568,15 +807,21 @@ class HuggingFaceAdapter(AbstractChatModel):
                 chat_history, tokenize=False, add_generation_prompt=True
             )
             if isinstance(templated, str):
-                return templated
+                return templated, True
             if hasattr(templated, "input_ids"):
-                return self.tokenizer.decode(
-                    templated.input_ids[0], skip_special_tokens=False
+                return (
+                    self.tokenizer.decode(
+                        templated.input_ids[0], skip_special_tokens=False
+                    ),
+                    True,
                 )
-            return str(templated)
+            return str(templated), True
         except Exception:
             # Fallback for models without a chat template
-            return "\n".join(f"{msg.role}: {msg.content}" for msg in messages)
+            return (
+                "\n".join(f"{msg.role}: {msg.content}" for msg in messages),
+                False,
+            )
 
     def _is_oom_error(self, e: Exception) -> bool:
         """Check if an exception is a CUDA out-of-memory error."""
@@ -644,47 +889,56 @@ class HuggingFaceAdapter(AbstractChatModel):
 
     def _generate(self, messages: List[Message], **kwargs) -> Message:
         """Run the pipeline once and build the reply with its usage record."""
+        self._claim_generation()
         try:
-            prompt_string = self._format_prompt(messages)
-            budget = self._generation_kwargs(kwargs).get("max_new_tokens")
-            if TRANSFORMERS_V5:
-                from transformers import GenerationConfig
+            try:
+                prompt_string, used_chat_template = self._format_prompt(messages)
+                add_special_tokens = not used_chat_template
+                budget = self._generation_kwargs(kwargs).get("max_new_tokens")
+                if TRANSFORMERS_V5:
+                    from transformers import GenerationConfig
 
-                merged_kwargs = {
-                    **self._generation_kwargs(kwargs),
-                    "max_length": None,
-                }
-                if self.timeout is not None:
-                    merged_kwargs.setdefault("max_time", self.timeout)
-                gen_config = GenerationConfig(**merged_kwargs)
-                result = self.generator(
-                    prompt_string, generation_config=gen_config, return_full_text=False
+                    merged_kwargs = {
+                        **self._generation_kwargs(kwargs),
+                        "max_length": None,
+                    }
+                    if self.timeout is not None:
+                        merged_kwargs.setdefault("max_time", self.timeout)
+                    gen_config = GenerationConfig(**merged_kwargs)
+                    result = self.generator(
+                        prompt_string,
+                        generation_config=gen_config,
+                        return_full_text=False,
+                        add_special_tokens=add_special_tokens,
+                    )
+                else:
+                    generation_args = {
+                        **self._generation_kwargs(kwargs),
+                        "return_full_text": False,
+                        "add_special_tokens": add_special_tokens,
+                    }
+                    if self.timeout is not None:
+                        generation_args.setdefault("max_time", self.timeout)
+                    result = self.generator(prompt_string, **generation_args)
+                assistant_reply = result[0]["generated_text"].strip()
+                return Message(
+                    role="assistant",
+                    content=assistant_reply,
+                    usage=usage_from_local_counts(
+                        prompt_tokens=self._token_count(prompt_string),
+                        completion_tokens=self._token_count(assistant_reply),
+                        max_new_tokens=budget,
+                        model=self.model_name,
+                    ),
                 )
-            else:
-                generation_args = {
-                    **self._generation_kwargs(kwargs),
-                    "return_full_text": False,
-                }
-                if self.timeout is not None:
-                    generation_args.setdefault("max_time", self.timeout)
-                result = self.generator(prompt_string, **generation_args)
-            assistant_reply = result[0]["generated_text"].strip()
-            return Message(
-                role="assistant",
-                content=assistant_reply,
-                usage=usage_from_local_counts(
-                    prompt_tokens=self._token_count(prompt_string),
-                    completion_tokens=self._token_count(assistant_reply),
-                    max_new_tokens=budget,
-                    model=self.model_name,
-                ),
-            )
-        except ConfigurationError:
-            # A wiring refusal (images without vision) is the caller's
-            # to fix, not a degradation of this provider.
-            raise
-        except Exception as e:
-            raise self._degraded(e, phase="inference") from e
+            except ConfigurationError:
+                # A wiring refusal (images without vision) is the caller's
+                # to fix, not a degradation of this provider.
+                raise
+            except Exception as e:
+                raise self._degraded(e, phase="inference") from e
+        finally:
+            self._release_generation()
 
     def _token_count(self, text: str) -> Optional[int]:
         """Count text with the model's own tokenizer; None when it cannot count.
@@ -720,44 +974,56 @@ class HuggingFaceAdapter(AbstractChatModel):
         # Two cooperative deadlines bound this path: max_time stops generate
         # from inside its loop, and the streamer's queue timeout raises
         # queue.Empty when no chunk arrives in time.
+        self._claim_generation()
         try:
-            prompt_string = self._format_prompt(messages)
-            inputs = self.tokenizer(prompt_string, return_tensors="pt").to(
-                self.model.device
-            )
-            # skip_special_tokens keeps streamed text identical to the
-            # invoke output, which strips specials when decoding.
-            streamer = TextIteratorStreamer(
-                self.tokenizer,
-                skip_prompt=True,
-                skip_special_tokens=True,
-                timeout=self.timeout,
-            )
-            generation_args = self._generation_kwargs(kwargs)
-            generation_args.pop("return_full_text", None)
-            if self.timeout is not None:
-                generation_args.setdefault("max_time", self.timeout)
-            generation_args["streamer"] = streamer
-            thread = Thread(
-                target=self.model.generate, kwargs={**inputs, **generation_args}
-            )
-            thread.start()
-            for text_chunk in streamer:
-                if text_chunk:
-                    yield Message(role="assistant", content=text_chunk)
-            thread.join()
-        except queue.Empty as e:
-            raise DegradedResponse.for_kind(
-                DegradedResponse.Kind.TIMEOUT,
-                f"huggingface stream produced no chunk within {self.timeout}s",
-                provider="huggingface",
-            ) from e
-        except ConfigurationError:
-            # A wiring refusal (images without vision) is the caller's
-            # to fix, not a degradation of this provider.
-            raise
-        except Exception as e:
-            raise self._degraded(e, phase="streaming") from e
+            try:
+                prompt_string, used_chat_template = self._format_prompt(messages)
+                inputs = self.tokenizer(
+                    prompt_string,
+                    return_tensors="pt",
+                    add_special_tokens=not used_chat_template,
+                ).to(self.model.device)
+                # skip_special_tokens keeps streamed text identical to the
+                # invoke output, which strips specials when decoding.
+                streamer = TextIteratorStreamer(
+                    self.tokenizer,
+                    skip_prompt=True,
+                    skip_special_tokens=True,
+                    timeout=self.timeout,
+                )
+                generation_args = self._generation_kwargs(kwargs)
+                generation_args.pop("return_full_text", None)
+                if self.timeout is not None:
+                    generation_args.setdefault("max_time", self.timeout)
+                generation_args["streamer"] = streamer
+                thread, stop, errors = _start_stream_worker(
+                    self.model, inputs, generation_args, streamer
+                )
+                try:
+                    for text_chunk in streamer:
+                        if text_chunk:
+                            yield Message(role="assistant", content=text_chunk)
+                finally:
+                    # Transformers cancel is cooperative; bounded join +
+                    # is_alive tracking avoids a second overlapping generate
+                    # when a backend kernel ignores StoppingCriteria.
+                    self._join_stream_worker(thread, stop)
+                if errors:
+                    raise errors[0]
+            except queue.Empty as e:
+                raise DegradedResponse.for_kind(
+                    DegradedResponse.Kind.TIMEOUT,
+                    f"huggingface stream produced no chunk within {self.timeout}s",
+                    provider="huggingface",
+                ) from e
+            except ConfigurationError:
+                # A wiring refusal (images without vision) is the caller's
+                # to fix, not a degradation of this provider.
+                raise
+            except Exception as e:
+                raise self._degraded(e, phase="streaming") from e
+        finally:
+            self._release_generation()
 
     async def astream(
         self, messages: List[Message], **kwargs
@@ -768,6 +1034,9 @@ class HuggingFaceAdapter(AbstractChatModel):
         On v5 AsyncTextIteratorStreamer feeds async for without blocking the
         event loop. v4 has no async streamer, so the call falls back to
         ainvoke and yields one complete Message.
+
+        Generation claim and worker join run in a thread pool so concurrent
+        astream calls wait off the event loop.
         """
         if not self.enable_streaming:
             raise NotImplementedError("Streaming not enabled for this instance")
@@ -775,14 +1044,25 @@ class HuggingFaceAdapter(AbstractChatModel):
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
 
+        if not TRANSFORMERS_V5:
+            result = await self.ainvoke(messages, **kwargs)
+            yield result
+            return
+
+        claimed = False
         try:
-            if TRANSFORMERS_V5:
+            claimed = await self._aclaim_generation()
+            if not claimed:
+                return
+            try:
                 from transformers import AsyncTextIteratorStreamer
 
-                prompt_string = self._format_prompt(messages)
-                inputs = self.tokenizer(prompt_string, return_tensors="pt").to(
-                    self.model.device
-                )
+                prompt_string, used_chat_template = self._format_prompt(messages)
+                inputs = self.tokenizer(
+                    prompt_string,
+                    return_tensors="pt",
+                    add_special_tokens=not used_chat_template,
+                ).to(self.model.device)
 
                 # Same deadlines and special-token stripping as stream.
                 async_streamer = AsyncTextIteratorStreamer(
@@ -797,31 +1077,35 @@ class HuggingFaceAdapter(AbstractChatModel):
                     generation_args.setdefault("max_time", self.timeout)
                 generation_args["streamer"] = async_streamer
 
-                thread = Thread(
-                    target=self.model.generate, kwargs={**inputs, **generation_args}
+                thread, stop, errors = _start_stream_worker(
+                    self.model, inputs, generation_args, async_streamer
                 )
-                thread.start()
-
-                async for text_chunk in async_streamer:
-                    if text_chunk:
-                        yield Message(role="assistant", content=text_chunk)
-
-                thread.join()
-            else:
-                result = await self.ainvoke(messages, **kwargs)
-                yield result
-        except (queue.Empty, asyncio.TimeoutError) as e:
-            raise DegradedResponse.for_kind(
-                DegradedResponse.Kind.TIMEOUT,
-                f"huggingface astream produced no chunk within {self.timeout}s",
-                provider="huggingface",
-            ) from e
-        except ConfigurationError:
-            # A wiring refusal (images without vision) is the caller's
-            # to fix, not a degradation of this provider.
-            raise
-        except Exception as e:
-            raise self._degraded(e, phase="async streaming") from e
+                try:
+                    async for text_chunk in async_streamer:
+                        if text_chunk:
+                            yield Message(role="assistant", content=text_chunk)
+                finally:
+                    # Shielded: cancel must not unlock before join bookkeeping.
+                    await self._arun_generation_thread(
+                        self._join_stream_worker, thread, stop
+                    )
+                if errors:
+                    raise errors[0]
+            except (queue.Empty, asyncio.TimeoutError) as e:
+                raise DegradedResponse.for_kind(
+                    DegradedResponse.Kind.TIMEOUT,
+                    f"huggingface astream produced no chunk within {self.timeout}s",
+                    provider="huggingface",
+                ) from e
+            except ConfigurationError:
+                # A wiring refusal (images without vision) is the caller's
+                # to fix, not a degradation of this provider.
+                raise
+            except Exception as e:
+                raise self._degraded(e, phase="async streaming") from e
+        finally:
+            if claimed:
+                self._release_generation()
 
     def estimate_token_count(self, text: str) -> int:
         """Count tokens with the model's own tokenizer."""

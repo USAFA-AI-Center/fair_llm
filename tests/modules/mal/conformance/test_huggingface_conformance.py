@@ -58,7 +58,11 @@ def test_huggingface_adapter_conforms():
         streamer = MagicMock()
         streamer.__iter__ = MagicMock(return_value=iter([_REPLY[:5], _REPLY[5:], ""]))
         mock_streamer_cls.return_value = streamer
-        mock_thread_cls.return_value = MagicMock()
+        # Plain truthiness treats a bare MagicMock as alive; pin False so
+        # _join_stream_worker does not record a stuck worker after stream().
+        mock_thread = MagicMock()
+        mock_thread.is_alive.return_value = False
+        mock_thread_cls.return_value = mock_thread
 
         from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
