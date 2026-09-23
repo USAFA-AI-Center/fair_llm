@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import inspect
 import json
@@ -95,9 +96,38 @@ def _documented_builder_source() -> str:
     assert "def build_secure_agent(" in source, (
         "secure_configuration_helpers.py missing build_secure_agent"
     )
-    head = source.split("from fairlib import (", 1)[1]
-    body = head.split("\n\n# Exact second", 1)[0]
-    return ("from fairlib import (" + body).strip()
+    start = source.index("from fairlib import (")
+    tail = source[start:]
+    for marker in (
+        "\n\nDOCUMENTED_NARROW_CONFIGURATION =",
+        "\nDOCUMENTED_NARROW_CONFIGURATION =",
+    ):
+        if marker in tail:
+            # Drop any comment block immediately above the constant.
+            body = tail.split(marker, 1)[0]
+            # Trim trailing comment lines that precede the constant.
+            lines = body.rstrip().splitlines()
+            while lines and lines[-1].lstrip().startswith("#"):
+                lines.pop()
+            while lines and not lines[-1].strip():
+                lines.pop()
+            return "\n".join(lines).strip()
+    raise AssertionError(
+        "secure_configuration_helpers.py missing DOCUMENTED_NARROW_CONFIGURATION"
+    )
+
+
+def _extract_build_secure_agent_source(text: str) -> str:
+    """Return the def build_secure_agent(...) block from a Python source string."""
+    tree = ast.parse(text)
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == "build_secure_agent":
+            segment = ast.get_source_segment(text, node)
+            assert segment is not None, (
+                "ast could not recover build_secure_agent source"
+            )
+            return segment.strip()
+    raise AssertionError("source missing build_secure_agent definition")
 
 
 @pytest.fixture
@@ -126,18 +156,53 @@ def test_documented_builder_matches_test_tree_helper(page: str) -> None:
     )
 
 
-def test_documented_narrow_grants_match_test_tree_constant() -> None:
+def test_demo_builder_matches_test_tree_helper() -> None:
+    """Pin the demo teaching copy without importing demos (chassis rule)."""
+    demo_text = (ROOT / "demos" / "demo_secure_configuration.py").read_text()
+    helper_text = inspect.getsource(secure_configuration_helpers)
+    assert _extract_build_secure_agent_source(demo_text) == (
+        _extract_build_secure_agent_source(helper_text)
+    ), (
+        "demos/demo_secure_configuration.build_secure_agent drifted from "
+        "tests/modules/security/secure_configuration_helpers.build_secure_agent"
+    )
+
+
+def test_documented_narrow_grants_match_test_tree_constant(
+    offline_model, tmp_path, monkeypatch
+) -> None:
     text = (ROOT / "docs" / "SECURITY.md").read_text()
     fences = _python_fences(text)
     assert len(fences) >= 2, (
         "SECURITY.md: expected a second ```python fence for the narrow "
         "from_grants example"
     )
-    assert fences[1].strip() == DOCUMENTED_NARROW_CONFIGURATION.strip(), (
+    fence = fences[1]
+    assert fence.strip() == DOCUMENTED_NARROW_CONFIGURATION.strip(), (
         "SECURITY.md narrow-grant fence drifted from "
         "DOCUMENTED_NARROW_CONFIGURATION in secure_configuration_helpers.py"
     )
-    assert "from_grants" in fences[1]
+    assert "from_grants" in fence
+
+    # Prove the snippet is executable against the current fairlib surface.
+    workspace = tmp_path / "workspace"
+    (workspace / "public").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    llm, _transport = offline_model
+    namespace: dict[str, Any] = {
+        "build_secure_agent": build_secure_agent,
+        "CapabilityBag": CapabilityBag,
+        "llm": llm,
+    }
+    compiled = compile(fence, "<SECURITY.md narrow-grant fence>", "exec")
+    exec(compiled, namespace)
+    agent = namespace["agent"]
+    bag = agent.tool_executor.security_manager.get_capability_bag()
+    assert bag is not None
+    assert bag.allows_tool("read_file")
+    assert bag.allows_path(str((workspace / "public").resolve()))
+    assert bag.allows_model("approved-model")
+    assert not bag.allows_path(str((workspace / "private").resolve()))
 
 
 @pytest.mark.parametrize("granted", [False, True], ids=["denied", "allowed"])

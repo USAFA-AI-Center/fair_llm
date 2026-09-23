@@ -2,7 +2,7 @@
 
 This page describes the capability-enforcement boundary for the 1.0 contract
 ([#224](https://github.com/USAFA-AI-Center/fair_llm/issues/224)). It covers
-resource grants for tools, paths, hosts, and models — not every deployment
+resource grants for tools, paths, hosts, and models - not every deployment
 threat.
 
 ## Trust and assets
@@ -85,10 +85,13 @@ remains permissive for grant checks.
 - A capability bag is not an OS sandbox. `BasicSecurityManager`'s code execution
   method uses Python `exec` in the host process. Do not grant untrusted code
   access to that implementation; use external process/container isolation.
-- A custom `AbstractSecurityManager` must override all four
-  `check_*_capability` methods (and `validate_network_egress` if it enforces
-  hosts). The interface defaults permit even with an attached bag;
-  `BasicSecurityManager` overrides all four.
+- A custom `AbstractSecurityManager` must override `check_tool_capability`,
+  `check_path_capability`, `check_model_capability`, and
+  `validate_network_egress`; the interface defaults permit even when an
+  attached bag is present. fairlib gates hosts only through
+  `validate_network_egress`, so `check_host_capability` takes effect only if
+  the manager's own `validate_network_egress` delegates to it, as
+  `BasicSecurityManager`'s does.
 - Host checks validate declared or explicitly checked targets. They do not
   intercept sockets, provider SDK traffic, redirects, DNS changes, or
   undeclared connections automatically. Model grants authorize model identity;

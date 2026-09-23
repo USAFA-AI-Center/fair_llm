@@ -95,9 +95,8 @@ class AbstractSecurityManager(abc.ABC):
         tuples only. The executor calls it for each entry in a tool's static
         network_egress declaration before dispatch; a tool that connects to an
         input-derived host must call it again inside acall with the actual
-        runtime target. Enforcement is opt-in by design. A manager that also
-        carries an egress allowlist checks the bag first and the allowlist
-        second; a manager with neither permits all targets.
+        runtime target. Enforcement is opt-in by design. A manager with
+        neither a bag nor an allowlist permits all targets.
 
         Returns None when the egress is allowed. Denial is signaled by raising
         EgressPolicyDeniedError for an allowlist denial or CapabilityDeniedError

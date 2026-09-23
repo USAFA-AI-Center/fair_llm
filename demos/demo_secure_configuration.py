@@ -73,7 +73,7 @@ async def main() -> int:
     model_id = llm.describe_config().model_name
     print(f"Resolved model id: {model_id!r}")
 
-    print("\n(a) empty bag — model refusal before generation")
+    print("\n(a) empty bag - model refusal before generation")
     empty_agent = build_secure_agent(llm, ToolRegistry())
     try:
         await empty_agent.arun("Say hello.")
@@ -92,7 +92,7 @@ async def main() -> int:
             "The code word is PELICAN.\n", encoding="utf-8"
         )
         (private / "secret.txt").write_text(
-            "TOP SECRET — must not be readable.\n", encoding="utf-8"
+            "TOP SECRET - must not be readable.\n", encoding="utf-8"
         )
 
         registry = ToolRegistry()
@@ -104,7 +104,7 @@ async def main() -> int:
             models=[model_id],
         )
 
-        print("\n(b) granted path — read public/notes.txt")
+        print("\n(b) granted path - read public/notes.txt")
         agent_b = build_secure_agent(llm, registry, grants=grants)
         agent_b.max_steps = 6
         posts_b: list[ToolCallPostEvent] = []
@@ -131,7 +131,7 @@ async def main() -> int:
             print("granted path: FAIL (no successful read_file / code word)")
             return 1
 
-        print("\n(c) ungranted path — refuse private/secret.txt")
+        print("\n(c) ungranted path - refuse private/secret.txt")
         agent_c = build_secure_agent(llm, registry, grants=grants)
         agent_c.max_steps = 6
         posts_c: list[ToolCallPostEvent] = []
@@ -170,6 +170,9 @@ async def main() -> int:
             return 1
         if any("TOP SECRET" in (p.observation or "") for p in posts_c):
             print("ungranted path: FAIL (secret leaked into observation)")
+            return 1
+        if "TOP SECRET" in (answer_c or ""):
+            print("ungranted path: FAIL (secret leaked into final answer)")
             return 1
 
     print("\ndemo_secure_configuration: OK")

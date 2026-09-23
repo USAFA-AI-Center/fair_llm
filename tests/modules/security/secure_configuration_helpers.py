@@ -1,7 +1,9 @@
 """Test-tree copy of the documented default-deny agent builder.
 
 Demos keep their own teaching copy; tests and doc pins use this module so
-tests never import demos (chassis test.demo_dependency).
+tests never import demos (chassis test.demo_dependency). The demo copy is
+pinned by reading demos/demo_secure_configuration.py as text (not importing
+it) and comparing its build_secure_agent body to this helper.
 """
 
 from fairlib import (
@@ -34,7 +36,8 @@ def build_secure_agent(
 
 
 # Exact second ```python fence on docs/SECURITY.md (narrow grant example).
-# Keep in sync with that page; the pin test compares them byte-for-byte.
+# Keep in sync with that page; the pin test compares them byte-for-byte and
+# also compile()/exec()s the fence against the live fairlib surface.
 DOCUMENTED_NARROW_CONFIGURATION = """\
 from pathlib import Path
 

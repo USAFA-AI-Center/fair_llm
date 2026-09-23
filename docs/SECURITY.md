@@ -90,10 +90,12 @@ The executor checks tool grants and declared network targets; rooted file tools
 check resolved paths; cooperating runtime network tools check their actual
 targets; model adapters check model grants before provider calls.
 
-A custom `AbstractSecurityManager` must override all four `check_*_capability`
-methods (and `validate_network_egress` if it enforces hosts). The interface
-defaults permit even when an attached bag is present; `BasicSecurityManager`
-overrides all four.
+A custom `AbstractSecurityManager` must override `check_tool_capability`,
+`check_path_capability`, `check_model_capability`, and
+`validate_network_egress`; the interface defaults permit even when an attached
+bag is present. fairlib gates hosts only through `validate_network_egress`, so
+`check_host_capability` takes effect only if the manager's own
+`validate_network_egress` delegates to it, as `BasicSecurityManager`'s does.
 
 The security manager raises the typed `CapabilityDeniedError` with `grant_kind`
 (`"tool"`, `"path"`, `"host"`, or `"model"`) and `resource`.
