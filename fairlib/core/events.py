@@ -600,7 +600,9 @@ class BoundedRunEvent(FairlibEvent):
             per-call value was clamped to the settings ceiling.
         outcome: How the run ended.
         duration_seconds: Wall-clock seconds from spawn to the end of the
-            run; 0.0 for a run refused before any child was spawned.
+            run; 0.0 for a refused run, whose entry point never ran: refused
+            before any child was spawned, or by an isolated child that
+            could not confine itself.
         tool_name: The name of the tool this run was a dispatch of, when the
             executor ran a tool bounded; None for a run of compute that is
             not a tool. Every bounded tool dispatch runs the same shipped

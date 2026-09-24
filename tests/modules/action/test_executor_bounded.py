@@ -497,11 +497,12 @@ class TestTheDispatchIsForwarded:
         assert manager.requests[0][2] == ComputeBounds(cpu_seconds=3)
 
     def test_an_isolated_tool_under_the_basic_manager_is_refused_typed(
-        self, spawned
+        self, spawned, isolation_unsupported
     ) -> None:
+        manager = isolation_unsupported.install(BasicSecurityManager())
         with pytest.raises(ToolInvocationError, match="isolated") as info:
             _run(
-                _executor(_IsolatedDeclared(), BasicSecurityManager()),
+                _executor(_IsolatedDeclared(), manager),
                 "isolated_tool",
                 "x",
             )

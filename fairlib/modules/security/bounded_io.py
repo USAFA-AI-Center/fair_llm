@@ -22,6 +22,7 @@ from typing import Mapping, Optional
 from fairlib.core.errors import (
     FairlibError,
     ResourceBoundExceededError,
+    SandboxUnavailableError,
     SandboxWorkerError,
 )
 from fairlib.core.limits import (
@@ -389,6 +390,25 @@ class ReplyReader:
         text = self._text(frame.get(protocol.FIELD_TEXT))
         return SandboxWorkerError(
             f"The bounded child did not complete {self._entry_point}: {status}: {text}"
+        )
+
+    def confinement_refusal(
+        self, frame: Mapping[str, object], available: frozenset[IsolationLevel]
+    ) -> SandboxUnavailableError:
+        """The refusal an isolated run's confinement_failed result amounts to.
+
+        Called for a result written before the handshake, when only the
+        child's own code has run, so the reason it gives is the host's: the
+        isolated level cannot be reached here, and the run is refused as one
+        the host cannot give rather than failed.
+        """
+        text = self._text(frame.get(protocol.FIELD_TEXT))
+        return SandboxUnavailableError(
+            f"The bounded child running {self._entry_point} could not reach the "
+            f"{self._required.value} level and refused the run before its entry "
+            f"point was imported: {text}",
+            required=self._required,
+            available=available,
         )
 
     def value(self, frame: Mapping[str, object]) -> JsonValue:

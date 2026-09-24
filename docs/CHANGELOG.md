@@ -179,6 +179,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dataclass fields, so each field is checked, clamped and read from the
   settings alike.
 
+- `IsolationLevel.ISOLATED` runs on Linux x86_64 with Landlock ABI 4 or
+  later and the seccomp filter mode; every other platform, architecture
+  (aarch64 included) and kernel refuses it with `SandboxUnavailableError`
+  before any child starts, never in-process. The isolated child confines
+  itself before its entry point is imported: it reads only the interpreter,
+  its standard library and library directories, the virtual environment's
+  packages, the fairlib code packages (never `fairlib/config/`) and the code
+  of the module it runs, and it writes only its working directory and the
+  null device. It cannot create a socket of any family, start io_uring,
+  leave its process group, trace a process, signal a process outside its
+  own group, mount anything, make a namespace or read `/proc`, and every
+  process it starts inherits all of that. A plain top-level module is
+  granted its own file, so a `.env` beside it stays unreadable; a module
+  inside a package is granted that package's whole directory, so keep
+  secrets out of that package. Its settings come from a file the parent
+  writes into the working directory with the `limits` section and empty
+  `api_keys` and `models`, so no key reaches it. For a tool dispatch the
+  tool's class module is granted beside the entry point's. A child that
+  cannot confine itself refuses the run with `SandboxUnavailableError`
+  carrying its reason, a `REFUSED` run. Known limits: below Landlock ABI 6
+  the child may signal only its own process group, so
+  `Popen.kill()` and `subprocess.run(timeout=)` inside it fail with EPERM;
+  `multiprocessing` fails (no `/dev/shm`).
+
 ## [0.6.4] - 2026-09-23
 
 ### Added

@@ -61,8 +61,12 @@ peer): protocol, entry_point (package.module:function), arguments (an
 object), bounds (an object of cpu_seconds, memory_bytes, wall_seconds,
 output_bytes, 0 meaning unlimited), kill_grace_seconds, int_max_str_digits,
 text_chars (the cap on a status text and on a raised message, 0 meaning
-unlimited), origin_paths (a list of strings: the files and directories of
-the entry point's code, which an isolated child may read), required (the
+unlimited), origins (an object of three lists of absolute paths the
+parent resolved from the entry point's module and, for a tool, the tool's
+class module: read_dirs, directories an isolated child may read beneath;
+read_files, single files it may read; list_dirs, directories whose names it
+may list and whose files it may not read; all empty below the isolated
+level), required (the
 isolation level the run requires, by its public name: bounded or isolated)
 and result_fd (a descriptor number of 3 or more). The request is parsed under the interpreter's
 default integer digit limit, so a longer integer travels as a string. The
@@ -111,6 +115,7 @@ __all__ = [
     "ISOLATION_LEVELS",
     "MAX_FRAME_BYTES",
     "MAX_REQUEST_BYTES",
+    "ORIGIN_FIELDS",
     "PINNED_THREAD_VARIABLES",
     "PROTOCOL_VERSION",
     "STATUSES",
@@ -127,7 +132,7 @@ __all__ = [
     "result_fd_of",
 ]
 
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 
 PREFIX_DIGITS = 8
 """Hexadecimal digits in a frame's length prefix."""
@@ -201,7 +206,10 @@ FIELD_OUTPUT_BYTES = "output_bytes"
 FIELD_KILL_GRACE_SECONDS = "kill_grace_seconds"
 FIELD_INT_MAX_STR_DIGITS = "int_max_str_digits"
 FIELD_TEXT_CHARS = "text_chars"
-FIELD_ORIGIN_PATHS = "origin_paths"
+FIELD_ORIGINS = "origins"
+FIELD_READ_DIRS = "read_dirs"
+FIELD_READ_FILES = "read_files"
+FIELD_LIST_DIRS = "list_dirs"
 FIELD_REQUIRED = "required"
 FIELD_RESULT_FD = "result_fd"
 FIELD_ISOLATION = "isolation"
@@ -228,11 +236,14 @@ _REQUEST_FIELDS: frozenset[str] = frozenset(
         FIELD_KILL_GRACE_SECONDS,
         FIELD_INT_MAX_STR_DIGITS,
         FIELD_TEXT_CHARS,
-        FIELD_ORIGIN_PATHS,
+        FIELD_ORIGINS,
         FIELD_REQUIRED,
         FIELD_RESULT_FD,
     }
 )
+
+ORIGIN_FIELDS: tuple[str, ...] = (FIELD_READ_DIRS, FIELD_READ_FILES, FIELD_LIST_DIRS)
+"""The lists an origins object holds, every one required."""
 
 _BOUND_FIELDS: frozenset[str] = frozenset(
     {FIELD_CPU_SECONDS, FIELD_MEMORY_BYTES, FIELD_WALL_SECONDS, FIELD_OUTPUT_BYTES}
@@ -458,7 +469,9 @@ class WorkerRequest:
     kill_grace_seconds: float
     int_max_str_digits: int
     text_chars: int
-    origin_paths: tuple[str, ...]
+    origin_read_dirs: tuple[str, ...]
+    origin_read_files: tuple[str, ...]
+    origin_list_dirs: tuple[str, ...]
     required: str
     result_fd: int
 
@@ -474,7 +487,7 @@ def build_request(
     kill_grace_seconds: float,
     int_max_str_digits: int,
     text_chars: int,
-    origin_paths: "list[str] | tuple[str, ...]",
+    origins: "Mapping[str, list[str] | tuple[str, ...]]",
     required: str,
     result_fd: int,
 ) -> dict[str, object]:
@@ -496,7 +509,7 @@ def build_request(
         FIELD_KILL_GRACE_SECONDS: kill_grace_seconds,
         FIELD_INT_MAX_STR_DIGITS: int_max_str_digits,
         FIELD_TEXT_CHARS: text_chars,
-        FIELD_ORIGIN_PATHS: list(origin_paths),
+        FIELD_ORIGINS: {name: list(paths) for name, paths in origins.items()},
         FIELD_REQUIRED: required,
         FIELD_RESULT_FD: result_fd,
     }
@@ -542,6 +555,31 @@ def result_fd_of(frame: Mapping[str, object]) -> Optional[int]:
     if type(number) is int and _FIRST_FREE_FD <= number <= _MAX_FD:
         return number
     return None
+
+
+def _origins(
+    value: object,
+) -> "Union[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], str]":
+    """The three origin lists of a request, in ORIGIN_FIELDS order, or why not.
+
+    Each list holds absolute paths only: the child resolves nothing against
+    its own working directory.
+    """
+    if type(value) is not dict or set(value) != set(ORIGIN_FIELDS):
+        return (
+            "The request's origins field is not an object of exactly "
+            + ", ".join(ORIGIN_FIELDS)
+            + "."
+        )
+    lists: list[tuple[str, ...]] = []
+    for name in ORIGIN_FIELDS:
+        paths = value[name]
+        if type(paths) is not list or any(
+            type(path) is not str or not os.path.isabs(path) for path in paths
+        ):
+            return f"The request's origins {name} is not a list of absolute paths."
+        lists.append(tuple(paths))
+    return lists[0], lists[1], lists[2]
 
 
 def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
@@ -603,9 +641,9 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
     text_chars = _count(frame[FIELD_TEXT_CHARS])
     if text_chars is None:
         return "The request's text_chars is not a whole number that is 0 or more."
-    paths = frame[FIELD_ORIGIN_PATHS]
-    if type(paths) is not list or any(type(path) is not str for path in paths):
-        return "The request's origin_paths field is not a list of text."
+    origins = _origins(frame[FIELD_ORIGINS])
+    if isinstance(origins, str):
+        return origins
     required = frame[FIELD_REQUIRED]
     if type(required) is not str or required not in ISOLATION_LEVELS:
         return "The request's required field names no isolation level."
@@ -625,7 +663,9 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
         kill_grace_seconds=grace,
         int_max_str_digits=digits,
         text_chars=text_chars,
-        origin_paths=tuple(paths),
+        origin_read_dirs=origins[0],
+        origin_read_files=origins[1],
+        origin_list_dirs=origins[2],
         required=required,
         result_fd=result_fd,
     )
@@ -983,8 +1023,7 @@ class _Worker:
         """Confine this process to the isolated level; return why it could not be.
 
         The ruleset grants the interpreter, its libraries, the fairlib code
-        packages, the module files the request names and the working
-        directory. The child must lead its own process group, because the
+        packages, the origins the request names and the working directory. The child must lead its own process group, because the
         signal scope names that group. Every step is checked, and a step
         that does not take refuses the run: nothing runs half confined.
         """
@@ -1004,15 +1043,12 @@ class _Worker:
         table = module.table_for_machine(support.arch)
         if table is None:
             return f"The {support.arch} architecture has no syscall table."
-        read_files: list[str] = []
-        read_dirs: list[str] = []
-        for path in request.origin_paths:
-            (read_dirs if os.path.isdir(path) else read_files).append(path)
         rules = module.build_rule_set(
             os.getcwd(),
             module.InterpreterLayout.current(),
-            read_dirs=read_dirs,
-            read_files=read_files,
+            read_dirs=request.origin_read_dirs,
+            read_files=request.origin_read_files,
+            list_dirs=request.origin_list_dirs,
         )
         if isinstance(rules, str):
             return rules

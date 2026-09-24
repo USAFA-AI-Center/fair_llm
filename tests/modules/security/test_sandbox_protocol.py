@@ -35,7 +35,7 @@ def _request(**overrides: object) -> dict[str, object]:
         "kill_grace_seconds": 0.0,
         "int_max_str_digits": 4300,
         "text_chars": 0,
-        "origin_paths": [],
+        "origins": {"read_dirs": [], "read_files": [], "list_dirs": []},
         "required": "bounded",
         "result_fd": 5,
     }
@@ -199,7 +199,11 @@ class TestRequest:
                 kill_grace_seconds=0.25,
                 int_max_str_digits=0,
                 text_chars=200,
-                origin_paths=["/a/b.py"],
+                origins={
+                    "read_dirs": ["/a/pkg"],
+                    "read_files": ["/a/b.py"],
+                    "list_dirs": ["/a"],
+                },
                 required="isolated",
                 result_fd=9,
             )
@@ -216,7 +220,9 @@ class TestRequest:
             kill_grace_seconds=0.25,
             int_max_str_digits=0,
             text_chars=200,
-            origin_paths=("/a/b.py",),
+            origin_read_dirs=("/a/pkg",),
+            origin_read_files=("/a/b.py",),
+            origin_list_dirs=("/a",),
             required="isolated",
             result_fd=9,
         )
@@ -257,7 +263,7 @@ class TestRequest:
             "kill_grace_seconds",
             "int_max_str_digits",
             "text_chars",
-            "origin_paths",
+            "origins",
             "required",
             "result_fd",
         ],
@@ -314,8 +320,8 @@ class TestRequest:
             ("text_chars", 1.5),
             ("arguments", []),
             ("arguments", {1: "x"}),
-            ("origin_paths", "path"),
-            ("origin_paths", [1]),
+            ("origins", "path"),
+            ("origins", ["/a"]),
             ("bounds", []),
             ("result_fd", True),
             ("result_fd", 0),
@@ -331,6 +337,28 @@ class TestRequest:
         frame = _request()
         frame[field] = value
         assert field in self._refused(frame)
+
+    @pytest.mark.parametrize(
+        "origins",
+        [
+            {},
+            {"read_dirs": [], "read_files": []},
+            {"read_dirs": [], "read_files": [], "list_dirs": [], "write_dirs": []},
+            {"read_dirs": "/a", "read_files": [], "list_dirs": []},
+            {"read_dirs": [], "read_files": [1], "list_dirs": []},
+            {"read_dirs": [], "read_files": [], "list_dirs": ["relative/dir"]},
+            {"read_dirs": [""], "read_files": [], "list_dirs": []},
+        ],
+    )
+    def test_origins_other_than_three_lists_of_absolute_paths_are_refused(
+        self, origins
+    ):
+        frame = _request()
+        frame["origins"] = origins
+        assert "origins" in self._refused(frame)
+
+    def test_the_origin_lists_are_the_three_rule_kinds(self):
+        assert protocol.ORIGIN_FIELDS == ("read_dirs", "read_files", "list_dirs")
 
     @pytest.mark.parametrize(
         ("name", "value"),
@@ -598,6 +626,8 @@ class TestTheRequiredLevel:
         assert isinstance(outcome, str)
         assert "required" in outcome
 
-    def test_the_protocol_version_counts_the_required_field(self) -> None:
-        assert protocol.PROTOCOL_VERSION == 2
-        assert _request()["protocol"] == 2
+    def test_the_protocol_version_counts_the_required_and_origins_fields(
+        self,
+    ) -> None:
+        assert protocol.PROTOCOL_VERSION == 3
+        assert _request()["protocol"] == 3

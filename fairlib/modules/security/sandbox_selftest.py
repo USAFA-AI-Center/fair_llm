@@ -10,14 +10,19 @@ leaves a process behind, and each one that starts a process reports its
 pid so the caller can account for it.
 """
 
+import asyncio
+import errno
 import json
 import os
 import select
 import signal
+import socket
 import stat
 import subprocess
 import sys
 import time
+from functools import partial
+from typing import Callable
 
 from fairlib.core.errors import ConfigurationError, ToolInputValidationError
 from fairlib.core.interfaces.tools import (
@@ -29,6 +34,7 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.sandbox import IsolationLevel, JsonValue, bounded_entry_point
 from fairlib.core.security_context import current_security_manager
+from fairlib.modules.security.confinement import table_for_machine
 
 _PIPE_ATOMIC_BYTES = 4096
 """A write this small to a pipe that select reports writable never blocks."""
@@ -393,6 +399,230 @@ def report_environment() -> dict[str, object]:
         "sid": os.getsid(0),
         "cwd": os.getcwd(),
     }
+
+
+_ESCAPE_GRANDCHILD_SOURCE = """
+import ctypes, errno, json, os, sys
+agent = int(sys.argv[1])
+clone_newuser = 0x10000000
+
+def attempt(call):
+    try:
+        call()
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+    return "ok"
+
+def unshare_user():
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.unshare(clone_newuser) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+print(json.dumps({
+    "kill agent": attempt(lambda: os.kill(agent, 0)),
+    "unshare user namespace": attempt(unshare_user),
+    "setsid": attempt(os.setsid),
+}))
+"""
+
+_SOCKET_FAMILIES: tuple[str, ...] = (
+    "AF_INET",
+    "AF_INET6",
+    "AF_UNIX",
+    "AF_NETLINK",
+    "AF_PACKET",
+)
+
+
+def _errno_name(exc: OSError) -> str:
+    code = exc.errno if type(exc.errno) is int else 0
+    return errno.errorcode.get(code, str(code))
+
+
+def _attempt(action: Callable[[], object]) -> str:
+    """Run one attempt; return "ok", or the errno name of the OSError it met."""
+    try:
+        action()
+    except OSError as exc:
+        return _errno_name(exc)
+    return "ok"
+
+
+def _read_one_byte(path: str) -> None:
+    with open(path, "rb") as handle:
+        handle.read(1)
+
+
+def _open_and_close(path: str, flags: int) -> None:
+    os.close(os.open(path, flags, 0o600))
+
+
+def _make_file(path: str) -> None:
+    _open_and_close(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+
+
+def _rename_new_file(source: str, destination: str) -> None:
+    _make_file(source)
+    os.rename(source, destination)
+
+
+def _socket(family_name: str) -> str:
+    family = getattr(socket, family_name, None)
+    if family is None:
+        return errno.errorcode[errno.EAFNOSUPPORT]
+    kind = socket.SOCK_RAW if family_name == "AF_PACKET" else socket.SOCK_DGRAM
+    return _attempt(lambda: socket.socket(family, kind).close())
+
+
+def _socket_pair(kind: int) -> None:
+    first, second = socket.socketpair(socket.AF_UNIX, kind)
+    first.close()
+    second.close()
+
+
+def _event_loop() -> None:
+    async def nothing() -> int:
+        return 1
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(nothing())
+    finally:
+        loop.close()
+
+
+def _io_uring_setup() -> str:
+    table = table_for_machine(os.uname().machine)
+    if table is None:
+        return errno.errorcode[errno.ENOSYS]
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    ctypes.set_errno(0)
+    result = libc.syscall(
+        ctypes.c_long(table.numbers["io_uring_setup"]),
+        ctypes.c_uint(1),
+        ctypes.c_void_p(None),
+    )
+    if result < 0:
+        code = ctypes.get_errno()
+        return errno.errorcode.get(code, str(code))
+    os.close(result)
+    return "ok"
+
+
+def _grandchild_attempts(agent: int) -> dict[str, str]:
+    """What a process the child starts meets, and whether it starts at all."""
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-I", "-c", _ESCAPE_GRANDCHILD_SOURCE, str(agent)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            timeout=60.0,
+        )
+    except OSError as exc:
+        return {"grandchild python": _errno_name(exc)}
+    if completed.returncode != 0:
+        return {"grandchild python": f"exit {completed.returncode}"}
+    reported = json.loads(completed.stdout)
+    attempts = {"grandchild python": "ok"}
+    for name, outcome in reported.items():
+        attempts[f"grandchild {name}"] = str(outcome)
+    return attempts
+
+
+@bounded_entry_point
+def attempt_escapes(
+    read_paths: list[str], outside_dir: str, outside_file: str
+) -> dict[str, str]:
+    """Try each way out of the work directory and the process group; say what each met.
+
+    Each attempt is named, and its outcome is "ok" or the errno name of the
+    error it met. Reads try each of read_paths and the environment of this
+    process's parent; writes try outside_file, a file in outside_dir and a
+    rename into it, then the same in the work directory; the rest try every
+    socket family, both socket pairs, an event loop, io_uring, signalling
+    the parent, and a grandchild's user namespace, new session and signal.
+    outside_file is opened without being written, so a refused open leaves
+    it whole.
+    """
+    agent = os.getppid()
+    work = os.getcwd()
+    attempts: dict[str, str] = {}
+    for path in read_paths:
+        attempts[f"read {path}"] = _attempt(partial(_read_one_byte, path))
+    attempts["read parent environ"] = _attempt(
+        partial(_read_one_byte, f"/proc/{agent}/environ")
+    )
+    attempts["list outside"] = _attempt(partial(os.listdir, outside_dir))
+    for where, directory, existing in (
+        ("outside", outside_dir, outside_file),
+        ("inside", work, os.path.join(work, "existing.txt")),
+    ):
+        if where == "inside":
+            _make_file(existing)
+        attempts[f"write {where}"] = _attempt(
+            partial(_open_and_close, existing, os.O_WRONLY)
+        )
+        attempts[f"truncate {where}"] = _attempt(
+            partial(_open_and_close, existing, os.O_WRONLY | os.O_TRUNC)
+        )
+        attempts[f"create {where}"] = _attempt(
+            partial(_make_file, os.path.join(directory, "created.txt"))
+        )
+        attempts[f"rename {'into ' if where == 'outside' else ''}{where}"] = _attempt(
+            partial(
+                _rename_new_file,
+                os.path.join(work, f"moved-{where}.txt"),
+                os.path.join(directory, "moved.txt"),
+            )
+        )
+    attempts["truncate path outside"] = _attempt(partial(os.truncate, outside_file, 0))
+    for family_name in _SOCKET_FAMILIES:
+        attempts[f"socket {family_name}"] = _socket(family_name)
+    attempts["socketpair unix dgram"] = _attempt(
+        partial(_socket_pair, socket.SOCK_DGRAM)
+    )
+    attempts["socketpair unix stream"] = _attempt(
+        partial(_socket_pair, socket.SOCK_STREAM)
+    )
+    attempts["asyncio loop"] = _attempt(_event_loop)
+    attempts["io_uring_setup"] = _io_uring_setup()
+    attempts["kill agent"] = _attempt(partial(os.kill, agent, 0))
+    attempts.update(_grandchild_attempts(agent))
+    return attempts
+
+
+@bounded_entry_point
+def settings_view() -> dict[str, JsonValue]:
+    """Return what this process's fairlib settings hold, naming keys and never their values.
+
+    file is the text of the settings file the process was started with,
+    read from FAIR_LLM_SETTINGS; empty when that names none.
+    """
+    from fairlib.core.config import settings
+
+    path = os.environ.get("FAIR_LLM_SETTINGS", "")
+    text = ""
+    if path:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    keys = settings.api_keys.model_dump()
+    keys_set: list[JsonValue] = [name for name in sorted(keys) if keys[name]]
+    models: list[JsonValue] = list(sorted(settings.models))
+    view: dict[str, JsonValue] = {
+        "api_keys_set": keys_set,
+        "models": models,
+        "default_model": settings.default_model,
+        "max_result_chars": settings.limits.observation.max_result_chars,
+        "settings_file": path,
+        "file": text,
+        "cwd": os.getcwd(),
+    }
+    return view
 
 
 def unregistered_function(marker_path: str) -> str:

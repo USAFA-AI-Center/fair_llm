@@ -157,7 +157,6 @@ from tests.modules.conftest import (
     OUTLIVES_THE_TEST,
     PATIENCE_SECONDS,
     _wait_group_gone,
-    isolated_level_pending,
     linux_only,
     supported_host_only,
 )
@@ -307,7 +306,6 @@ class TestRunBounded:
         assert event.bound is None
 
     @supported_host_only
-    @isolated_level_pending
     def test_an_isolated_requirement_runs_on_a_host_that_confines(self, spawned):
         bus, events = _bus()
         result = BasicSecurityManager(events=bus).run_bounded(
@@ -401,7 +399,6 @@ class TestOneEventPerRun:
         assert events[0].outcome is Outcome.REFUSED
 
     @supported_host_only
-    @isolated_level_pending
     def test_completed_isolated(self, spawned):
         bus, events = _bus()
         BasicSecurityManager(events=bus).run_bounded(
@@ -461,7 +458,6 @@ class TestWithoutABus:
             assert _wait_group_gone(process.pid) == []
 
     @supported_host_only
-    @isolated_level_pending
     def test_an_isolated_run_returns_the_same(self, spawned):
         result = BasicSecurityManager().run_bounded(
             _entry("echo"), {"value": 7}, required=IsolationLevel.ISOLATED
@@ -554,7 +550,6 @@ class TestArunBounded:
         assert [event.outcome for event in events] == [Outcome.REFUSED, Outcome.FAILED]
 
     @supported_host_only
-    @isolated_level_pending
     def test_an_isolated_run_completes_after_the_await(self, spawned, bounded_pool):
         bus, events = _bus()
         result = asyncio.run(

@@ -7,7 +7,7 @@ process group die, and the fixtures that record every process a test
 starts, put the work directory under the test's own directory, set
 limits.compute for one test, give one test a bounded pool of its own, and
 give a runner or a manager an isolation probe that refuses the isolated
-level, with the marks for the twins that need a host able to confine.
+level, with the mark for the twins that need a host able to confine.
 Every process a test starts leads its own group and is force-killed when
 the test ends; nothing here limits, signals or confines the pytest process.
 """
@@ -30,7 +30,6 @@ import pytest
 
 import fairlib.core.config as config_mod
 import fairlib.modules.security.basic_security_manager as manager_mod
-from fairlib.core.errors import SandboxUnavailableError
 from fairlib.modules.security import confinement
 from fairlib.modules.security.bounded_runner import BoundedRunner
 
@@ -56,13 +55,6 @@ supported_host_only = pytest.mark.skipif(
     not _HOST_SUPPORT.verified,
     reason="the isolated level needs a verified architecture, Landlock ABI 4 or "
     "later and the seccomp filter mode: " + _HOST_SUPPORT.reason,
-)
-
-isolated_level_pending = pytest.mark.xfail(
-    strict=True,
-    raises=SandboxUnavailableError,
-    reason="the runner offers the bounded level only; the isolated level is "
-    "offered with the child's key-free settings file and the escape suite",
 )
 
 

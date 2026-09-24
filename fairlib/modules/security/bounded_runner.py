@@ -9,10 +9,10 @@ the run ends, the child's whole process group is killed before anything
 else happens, so nothing the entry point started outlives the call while it
 stays in the group.
 
-What this gives is a resource bound and nothing more. The child runs as the
-same user: it can read that user's files, open sockets and signal other
-processes, and a process that leaves the process group, with setpgid or
-setsid, survives the kill. The number of processes the child creates is
+At the bounded level this gives a resource bound and nothing more. The
+child runs as the same user: it can read that user's files, open sockets
+and signal other processes, and a process that leaves the process group,
+with setpgid or setsid, survives the kill. The number of processes the child creates is
 not bounded: a child that forks in a loop fills the process table until
 the wall clock ends it. A child notices its parent's death through a
 watchdog thread, so an entry point inside one long C call outlives the
@@ -24,6 +24,21 @@ because it shares the process. Disk is not bounded, so the removal of the
 work directory after the kill takes as long as the tree the child left
 takes to remove. It is for fairlib's own compute, never for code a model
 wrote.
+
+The isolated level adds kernel confinement where the confinement probe
+verifies the host (Linux x86_64, Landlock ABI 4 or later, the seccomp
+filter mode). The child then reads only the interpreter, its libraries,
+the fairlib code packages (never fairlib/config) and the code of the
+module it runs, and writes only its work directory; it cannot open a
+socket, leave its process group or signal a process outside it, and
+anything it starts inherits all of that. For that module the parent
+resolves what the child may read: a plain top-level module is one file
+and its directory's names; a module inside a package is that package's
+directory, with each enclosing package's __init__ file and names. The
+child's settings come from a file the parent writes into the work
+directory with the limits section and no key. A child that cannot confine
+itself refuses the run before its entry point is imported, and that
+refusal is a SandboxUnavailableError, never a run at a weaker level.
 
 Trust. The handshake frame is written by the child's own code before any
 code of the entry point's module runs, so the isolation level a result
@@ -38,6 +53,7 @@ asked for.
 
 import importlib
 import importlib.util
+import json
 import os
 import selectors
 import shutil
@@ -49,8 +65,10 @@ import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable, Mapping, Optional
+from importlib.machinery import ModuleSpec
+from typing import Callable, Mapping, Optional, Sequence
 
+from fairlib.core import config
 from fairlib.core.errors import (
     ConfigurationError,
     FairlibError,
@@ -68,6 +86,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.sandbox import (
+    BOUNDED_TOOL_ENTRY_POINT,
     Bound,
     BoundedResult,
     ComputeBounds,
@@ -98,10 +117,6 @@ runner needs. The probe alone would let a platform run that merely has the
 calls, without anyone having seen the bounds hold there; a platform joins
 this list when the bounded-run tests have passed on it."""
 
-_ISOLATED_OFFERED = False
-"""Whether a host the probe verifies is offered the isolated level. While
-False, the probe's answer only names why the isolated level is refused."""
-
 _REQUIRED_OS_NAMES: tuple[str, ...] = (
     "killpg",
     "waitid",
@@ -131,7 +146,16 @@ _LOG_TEXT_CHARS = 200
 _WORK_DIR_PREFIX = "fairlib-bounded-"
 
 _SCRATCH_VARIABLES: tuple[str, ...] = ("HOME", "TMPDIR", "MPLCONFIGDIR")
-"""The child's whole environment: each names the work directory."""
+"""The child's whole environment at the bounded level: each names the work
+directory."""
+
+_SETTINGS_VARIABLE = "FAIR_LLM_SETTINGS"
+"""The variable fairlib's configuration reads its settings file from; an
+isolated child's names the key-free file the parent wrote."""
+
+_SETTINGS_DIRECTORY = ".fairlib"
+_SETTINGS_FILE = "settings.yml"
+_OWNER_READ_WRITE = 0o600
 
 _OWNER_ONLY = 0o700
 
@@ -179,13 +203,12 @@ def _exit_text(status: Optional[int]) -> str:
     return f"it exited with code {status}"
 
 
-def _resolve_origins(entry_point: object) -> tuple[str, ...]:
-    """Refuse an entry point no child could run; return where its module lives.
+def _module_of(entry_point: object) -> str:
+    """Refuse an entry point no child could run; return its module's name.
 
-    The paths are the module's file and, for a package, its search
-    locations. Looking a dotted name up imports its parent packages in this
-    process, which is acceptable only because an entry point is a constant
-    its caller wrote, never text from a model or a tool input.
+    Looking a dotted name up imports its parent packages in this process,
+    which is acceptable only because an entry point is a constant its caller
+    wrote, never text from a model or a tool input.
     """
     if (
         type(entry_point) is not str
@@ -201,28 +224,123 @@ def _resolve_origins(entry_point: object) -> tuple[str, ...]:
             f"{entry_point} names the {_MAIN_MODULE} module, which the bounded "
             "child cannot import. Move the function into an installed package."
         )
+    _module_spec(module, entry_point)
+    return module
+
+
+def _module_spec(module: str, subject: str) -> ModuleSpec:
+    """The import spec of module, which subject needs; refused when there is none."""
     try:
         spec = importlib.util.find_spec(module)
     except Exception as exc:  # the parent packages' imports are the caller's code
         if not names_missing_module(exc, module):
             raise SandboxWorkerError(
-                f"The module of {entry_point} could not be looked up: "
+                f"The module of {subject} could not be looked up: "
                 f"{exception_type_name(exc)}: {exception_text(exc)}"
             ) from exc
         spec = None
     if spec is None:
         raise SandboxWorkerError(
-            f"The module of {entry_point} cannot be found. A bounded entry "
+            f"The module of {subject} cannot be found. A bounded entry "
             "point must live in an installed package."
         )
-    origins: list[str] = []
-    if spec.has_location and type(spec.origin) is str:
-        origins.append(spec.origin)
-    if spec.submodule_search_locations is not None:
-        origins.extend(
-            path for path in spec.submodule_search_locations if type(path) is str
+    return spec
+
+
+def _locations(spec: ModuleSpec) -> list[str]:
+    found = spec.submodule_search_locations
+    return [] if found is None else [path for path in found if type(path) is str]
+
+
+def _file_of(spec: ModuleSpec, subject: str) -> str:
+    if not spec.has_location or type(spec.origin) is not str:
+        raise SandboxWorkerError(
+            f"The module {spec.name} of {subject} has no file an isolated child "
+            "could be granted."
         )
-    return tuple(origins)
+    return os.path.abspath(spec.origin)
+
+
+def _origin_rules(modules: Sequence[str], subject: str) -> dict[str, tuple[str, ...]]:
+    """What an isolated child may read of the modules it runs, by rule kind.
+
+    A plain top-level module is its own file, and its directory's names so
+    the import can find it; a file beside it stays closed. A package, or a
+    module inside one, is the package's directories, read whole. Each
+    package that encloses it contributes its __init__ file and its
+    directories' names, and the directory holding the top-level package
+    contributes its names, so the import resolves every level without
+    granting any other file on the way.
+    """
+    read_dirs: list[str] = []
+    read_files: list[str] = []
+    list_dirs: list[str] = []
+    for module in modules:
+        spec = _module_spec(module, subject)
+        parts = module.split(".")
+        if spec.submodule_search_locations is not None:
+            holder = len(parts)
+            read_dirs += _locations(spec)
+        elif len(parts) == 1:
+            origin = _file_of(spec, subject)
+            read_files.append(origin)
+            list_dirs.append(os.path.dirname(origin))
+            continue
+        else:
+            holder = len(parts) - 1
+            read_dirs += _locations(_module_spec(".".join(parts[:holder]), subject))
+        for depth in range(1, holder):
+            enclosing = _module_spec(".".join(parts[:depth]), subject)
+            if enclosing.has_location and type(enclosing.origin) is str:
+                read_files.append(os.path.abspath(enclosing.origin))
+            list_dirs += _locations(enclosing)
+        top = _module_spec(parts[0], subject)
+        list_dirs += [os.path.dirname(path) for path in _locations(top)]
+    return {
+        protocol.FIELD_READ_DIRS: tuple(os.path.abspath(p) for p in read_dirs),
+        protocol.FIELD_READ_FILES: tuple(read_files),
+        protocol.FIELD_LIST_DIRS: tuple(os.path.abspath(p) for p in list_dirs),
+    }
+
+
+_NO_ORIGINS: Mapping[str, tuple[str, ...]] = {
+    name: () for name in protocol.ORIGIN_FIELDS
+}
+
+
+def _modules_to_grant(
+    entry_point: str, module: str, arguments: Mapping[str, JsonValue]
+) -> list[str]:
+    """The entry point's module, and for a tool dispatch the tool's class module."""
+    modules = [module]
+    if entry_point == BOUNDED_TOOL_ENTRY_POINT:
+        tool = arguments.get("tool")
+        if (
+            type(tool) is not str
+            or protocol.ENTRY_POINT_PATTERN.fullmatch(tool) is None
+        ):
+            raise SandboxWorkerError(
+                "A bounded tool dispatch names its tool as package.module:ClassName; "
+                f"got {bounded(repr(tool), _LOG_TEXT_CHARS)}."
+            )
+        modules.append(tool.partition(":")[0])
+    return modules
+
+
+def _child_settings_text() -> str:
+    """The settings file an isolated child reads, as text, holding no key.
+
+    The limits section is this process's own, so the child enforces what
+    the agent enforces. The model and key sections are empty: settings
+    need them present, and the child never calls a model.
+    """
+    document = {
+        "api_keys": {},
+        "models": {},
+        "default_model": "",
+        "limits": config.settings.limits.model_dump(mode="json"),
+    }
+    return json.dumps(document, allow_nan=False, sort_keys=True)
 
 
 @dataclass(frozen=True)
@@ -280,7 +398,8 @@ class _Run:
         arguments: Mapping[str, JsonValue],
         bounds: ComputeBounds,
         required: IsolationLevel,
-        origins: tuple[str, ...],
+        origins: Mapping[str, tuple[str, ...]],
+        available: frozenset[IsolationLevel],
         knobs: _Knobs,
         cancel: Optional[threading.Event],
         audit: _Audit,
@@ -293,12 +412,14 @@ class _Run:
         self._bounds = bounds
         self._required = required
         self._origins = origins
+        self._available = available
         self._knobs = knobs
         self._cancel = cancel
         self._audit = audit
         self._result_read = -1
         self._result_write = -1
         self._work_dir: Optional[str] = None
+        self._settings_path: Optional[str] = None
         self._proc: Optional[subprocess.Popen[bytes]] = None
         self._selector: Optional[selectors.BaseSelector] = None
         self._process_fd = -1
@@ -358,7 +479,7 @@ class _Run:
                 kill_grace_seconds=self._knobs.grace_seconds,
                 int_max_str_digits=sys.get_int_max_str_digits(),
                 text_chars=self._knobs.text_chars,
-                origin_paths=self._origins,
+                origins=self._origins,
                 required=self._required.value,
                 result_fd=self._result_write,
             )
@@ -387,6 +508,30 @@ class _Run:
             self._work_dir = tempfile.mkdtemp(prefix=_WORK_DIR_PREFIX)
         except OSError as exc:
             raise self._os_failure("The work directory could not be made", exc) from exc
+        if self._required is IsolationLevel.ISOLATED:
+            self._write_settings(self._work_dir)
+
+    def _write_settings(self, work_dir: str) -> None:
+        """Write the key-free settings file an isolated child imports fairlib under."""
+        try:
+            text = _child_settings_text()
+        except ValueError as exc:
+            raise SandboxWorkerError(
+                f"The settings of {self._subject}'s isolated child could not be "
+                f"written as JSON: {exception_text(exc)}"
+            ) from exc
+        directory = os.path.join(work_dir, _SETTINGS_DIRECTORY)
+        path = os.path.join(directory, _SETTINGS_FILE)
+        try:
+            os.mkdir(directory, _OWNER_ONLY)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _OWNER_READ_WRITE)
+            with os.fdopen(fd, "w", encoding="ascii") as handle:
+                handle.write(text)
+        except OSError as exc:
+            raise self._os_failure(
+                "The isolated child's settings file could not be written", exc
+            ) from exc
+        self._settings_path = path
 
     def _spawn(self) -> None:
         """Start the child in its own session with nothing of the parent's but its pipes."""
@@ -410,7 +555,7 @@ class _Run:
                 close_fds=True,
                 start_new_session=True,
                 cwd=work_dir,
-                env={name: work_dir for name in _SCRATCH_VARIABLES},
+                env=self._environment(work_dir),
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise self._os_failure(
@@ -420,6 +565,12 @@ class _Run:
             self._close(self._result_write)
             self._result_write = -1
         self._audit.pid = self._proc.pid
+
+    def _environment(self, work_dir: str) -> dict[str, str]:
+        environment = {name: work_dir for name in _SCRATCH_VARIABLES}
+        if self._settings_path is not None:
+            environment[_SETTINGS_VARIABLE] = self._settings_path
+        return environment
 
     def _watch(self, frame: bytes) -> None:
         """Make every pipe non-blocking and register it with one selector."""
@@ -778,6 +929,16 @@ class _Run:
         verdict = reader.status(frame)
         if verdict in (protocol.STATUS_OK, protocol.STATUS_RAISED):
             raise self._died("its result came with no handshake before it")
+        if (
+            verdict == protocol.STATUS_CONFINEMENT_FAILED
+            and self._required is IsolationLevel.ISOLATED
+        ):
+            # Only the child's own code has run: the isolated level is not
+            # reachable here, whatever the probe said, which is a refusal
+            # and not a failed child.
+            raise reader.confinement_refusal(
+                frame, self._available - {IsolationLevel.ISOLATED}
+            )
         raise reader.failure(verdict, frame)
 
     def _died(self, how: str) -> SandboxWorkerError:
@@ -858,7 +1019,7 @@ class BoundedRunner:
         """The isolation levels a run can reach on this platform; empty for none."""
         if not _platform_supports_bounds():
             return frozenset()
-        if self._support().verified and _ISOLATED_OFFERED:
+        if self._support().verified:
             return frozenset({IsolationLevel.BOUNDED, IsolationLevel.ISOLATED})
         return frozenset({IsolationLevel.BOUNDED})
 
@@ -911,7 +1072,9 @@ class BoundedRunner:
 
         Raises:
             SandboxUnavailableError: This platform cannot enforce a bound,
-                or required is a level this runner does not reach.
+                required is a level this runner does not reach, or an
+                isolated child could not confine itself before its entry
+                point was imported.
             ResourceBoundExceededError: A bound stopped the run; bound says
                 which.
             SandboxWorkerError: Anything else: a refusal before the spawn,
@@ -980,7 +1143,13 @@ class BoundedRunner:
                 f"The bounded run of {bounded(_subject_of(entry_point, label), _LOG_TEXT_CHARS)} "
                 "was cancelled before it started; no process was started."
             )
-        origins = _resolve_origins(entry_point)
+        module = _module_of(entry_point)
+        origins = _NO_ORIGINS
+        if required is IsolationLevel.ISOLATED:
+            origins = _origin_rules(
+                _modules_to_grant(entry_point, module, arguments),
+                _subject_of(entry_point, label),
+            )
         if not os.path.isfile(self._worker_path):
             raise SandboxWorkerError(
                 f"The bounded child's script is not a file: {self._worker_path}"
@@ -992,6 +1161,7 @@ class BoundedRunner:
             bounds,
             required,
             origins,
+            self.available_levels(),
             _Knobs.read(),
             cancel,
             audit,
@@ -1020,12 +1190,7 @@ class BoundedRunner:
                 required=required,
                 available=available,
             )
-        support = self._support()
-        why = (
-            support.reason
-            if not support.verified
-            else "it bounds resources and isolates nothing."
-        )
+        why = self._support().reason
         raise SandboxUnavailableError(
             f"A bounded child here reaches {IsolationLevel.BOUNDED.value} and not "
             f"{required.value}: {why}",

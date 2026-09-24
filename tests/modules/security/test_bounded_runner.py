@@ -12,6 +12,7 @@ one left behind fails the test that left it.
 from __future__ import annotations
 
 import errno
+import importlib
 import json
 import logging
 import os
@@ -36,6 +37,7 @@ from fairlib.core.errors import (
     SandboxWorkerError,
 )
 from fairlib.core.sandbox import (
+    BOUNDED_TOOL_ENTRY_POINT,
     Bound,
     BoundedResult,
     ComputeBounds,
@@ -54,7 +56,6 @@ from tests.modules.conftest import (
     _stat_fields,
     _wait_gone,
     _wait_group_gone,
-    isolated_level_pending,
     linux_only,
     supported_host_only,
 )
@@ -816,7 +817,6 @@ class TestRefusalsBeforeAnythingIsStarted:
         assert spawned == []
 
     @supported_host_only
-    @isolated_level_pending
     def test_the_isolated_level_runs_on_a_host_that_confines(self, spawned):
         result = _run("echo", {"value": 1}, required=IsolationLevel.ISOLATED)
         assert result.completed
@@ -1325,9 +1325,14 @@ except SandboxUnavailableError as exc:
 
 class TestAvailability:
     @linux_only
-    def test_this_platform_reaches_the_bounded_level_only(self):
+    def test_this_platform_reaches_the_levels_its_probe_allows(self):
         levels = BoundedRunner().available_levels()
-        assert levels == frozenset({IsolationLevel.BOUNDED})
+        if confinement.probe_support().verified:
+            assert levels == frozenset(
+                {IsolationLevel.BOUNDED, IsolationLevel.ISOLATED}
+            )
+        else:
+            assert levels == frozenset({IsolationLevel.BOUNDED})
 
     def test_the_module_imports_and_refuses_where_the_posix_pieces_are_absent(self):
         done = subprocess.run(
@@ -1391,11 +1396,13 @@ class TestTheIsolationProbe:
         assert probe.calls == 1
 
     @linux_only
-    def test_a_supported_answer_alone_does_not_offer_the_isolated_level(self):
+    def test_a_supported_answer_offers_the_isolated_level(self):
         probe = _CountingProbe(confinement.assess_support("x86_64", 4, True))
         assert probe.answer.verified
         runner = BoundedRunner(isolation_probe=probe)
-        assert runner.available_levels() == frozenset({IsolationLevel.BOUNDED})
+        assert runner.available_levels() == frozenset(
+            {IsolationLevel.BOUNDED, IsolationLevel.ISOLATED}
+        )
         assert probe.calls == 1
 
     @pytest.mark.parametrize("probe", ["probe_support", 0, object()])
@@ -1498,3 +1505,233 @@ class TestTheRequestNamesTheRequiredLevel:
         )
         result = _run_fake(tmp_path, body, read_request=False)
         assert result.value == IsolationLevel.BOUNDED.value
+
+
+def _supported() -> confinement.ConfinementSupport:
+    return confinement.assess_support("x86_64", 4, True)
+
+
+@linux_only
+class TestAnIsolatedChildThatCannotConfineItself:
+    def test_its_refusal_is_sandbox_unavailable_with_its_reason(
+        self, tmp_path, spawned
+    ):
+        body = (
+            "send(fd, result('confinement_failed', "
+            "text='Landlock ABI 2 is below the required 4.'))\n"
+            "sys.exit(69)\n"
+        )
+        script = tmp_path / "refusing_worker.py"
+        script.write_text(
+            f"PROTOCOL = {protocol.PROTOCOL_VERSION}\n"
+            + _FAKE_PRELUDE
+            + _READ_REQUEST
+            + body,
+            encoding="ascii",
+        )
+        runner = BoundedRunner(str(script), isolation_probe=_supported)
+        with pytest.raises(SandboxUnavailableError) as caught:
+            runner.run(
+                _entry("echo"),
+                {"value": 1},
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert not isinstance(caught.value, SandboxWorkerError)
+        assert caught.value.required is IsolationLevel.ISOLATED
+        assert caught.value.available == frozenset({IsolationLevel.BOUNDED})
+        assert "Landlock ABI 2 is below the required 4." in str(caught.value)
+        assert len(spawned) == 1
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_the_same_status_after_the_handshake_stays_a_failed_child(self, tmp_path):
+        body = (
+            "send(fd, handshake(isolation='isolated') + "
+            "result('confinement_failed', text='forged'))\n"
+            "sys.exit(69)\n"
+        )
+        script = tmp_path / "late_worker.py"
+        script.write_text(
+            f"PROTOCOL = {protocol.PROTOCOL_VERSION}\n"
+            + _FAKE_PRELUDE
+            + _READ_REQUEST
+            + body,
+            encoding="ascii",
+        )
+        runner = BoundedRunner(str(script), isolation_probe=_supported)
+        with pytest.raises(SandboxWorkerError, match="confinement_failed"):
+            runner.run(
+                _entry("echo"),
+                {"value": 1},
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+
+
+_REPORT_REQUEST_AND_SETTINGS = """
+request = read_request()
+path = os.environ.get("FAIR_LLM_SETTINGS", "")
+text = open(path).read() if path else ""
+send(request["result_fd"], handshake(isolation=request["required"]) + result(value={
+    "origins": request["origins"],
+    "environ": sorted(os.environ),
+    "settings_path": path,
+    "settings": text,
+    "cwd": os.getcwd(),
+}))
+"""
+
+
+def _report(
+    tmp_path: Path,
+    entry_point: str,
+    arguments: dict[str, Any],
+    required: IsolationLevel,
+) -> dict[str, Any]:
+    script = tmp_path / "reporting_worker.py"
+    script.write_text(
+        f"PROTOCOL = {protocol.PROTOCOL_VERSION}\n"
+        + _FAKE_PRELUDE
+        + _REPORT_REQUEST_AND_SETTINGS,
+        encoding="ascii",
+    )
+    runner = BoundedRunner(str(script), isolation_probe=_supported)
+    result = runner.run(
+        entry_point,
+        arguments,
+        ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+        required=required,
+    )
+    assert isinstance(result.value, dict)
+    return result.value
+
+
+@linux_only
+class TestWhatAnIsolatedRequestCarries:
+    def test_a_bounded_request_carries_no_origins_and_no_settings(self, tmp_path):
+        seen = _report(tmp_path, _entry("echo"), {"value": 1}, IsolationLevel.BOUNDED)
+        assert seen["origins"] == {"read_dirs": [], "read_files": [], "list_dirs": []}
+        assert "FAIR_LLM_SETTINGS" not in seen["environ"]
+
+    def test_an_isolated_request_names_a_key_free_settings_file_in_the_work_dir(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(
+            config_mod.settings.api_keys, "openai_api_key", "sk-runner-sentinel"
+        )
+        seen = _report(tmp_path, _entry("echo"), {"value": 1}, IsolationLevel.ISOLATED)
+        settings_path = Path(seen["settings_path"])
+        assert settings_path.parent.parent == Path(seen["cwd"])
+        document = json.loads(seen["settings"])
+        assert document == json.loads(bounded_runner._child_settings_text())
+        assert "sk-runner-sentinel" not in seen["settings"]
+        assert "FAIR_LLM_SETTINGS" in seen["environ"]
+
+    def test_fairlibs_own_entry_point_names_its_package_and_the_enclosing_names(
+        self, tmp_path
+    ):
+        seen = _report(tmp_path, _entry("echo"), {"value": 1}, IsolationLevel.ISOLATED)
+        package = Path(confinement.FAIRLIB_ROOT)
+        origins = seen["origins"]
+        assert origins["read_dirs"] == [str(package / "modules" / "security")]
+        # fairlib.modules is a namespace package: it has no __init__ file.
+        assert origins["read_files"] == [str(package / "__init__.py")]
+        assert origins["list_dirs"] == [
+            str(package),
+            str(package / "modules"),
+            str(package.parent),
+        ]
+
+    def test_a_tool_dispatch_names_the_tool_class_module_as_well(
+        self, tmp_path, monkeypatch
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "runner_origin_tool.py").write_text("VALUE = 1\n")
+        monkeypatch.syspath_prepend(str(project))
+        importlib.invalidate_caches()
+        seen = _report(
+            tmp_path,
+            BOUNDED_TOOL_ENTRY_POINT,
+            {
+                "tool": "runner_origin_tool:SomeTool",
+                "construction": {},
+                "tool_input": {},
+            },
+            IsolationLevel.ISOLATED,
+        )
+        origins = seen["origins"]
+        assert str(project / "runner_origin_tool.py") in origins["read_files"]
+        assert str(project) in origins["list_dirs"]
+        assert str(project) not in origins["read_dirs"]
+        sys.modules.pop("runner_origin_tool", None)
+
+    def test_a_tool_dispatch_without_a_class_path_is_refused_before_any_spawn(
+        self, spawned
+    ):
+        runner = BoundedRunner(isolation_probe=_supported)
+        with pytest.raises(SandboxWorkerError, match="ClassName"):
+            runner.run(
+                BOUNDED_TOOL_ENTRY_POINT,
+                {"tool": 7, "construction": {}, "tool_input": {}},
+                ComputeBounds(),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert spawned == []
+
+
+class TestOriginRules:
+    """What the parent lets an isolated child read of the modules it runs."""
+
+    @pytest.fixture
+    def project(self, tmp_path, monkeypatch) -> Path:
+        root = tmp_path / "project"
+        root.mkdir()
+        monkeypatch.syspath_prepend(str(root))
+        yield root
+        for name in list(sys.modules):
+            if name.split(".")[0] in {"origin_plain", "origin_pkg"}:
+                sys.modules.pop(name, None)
+
+    def test_a_plain_top_level_module_is_its_file_and_its_directory_names(
+        self, project
+    ):
+        (project / "origin_plain.py").write_text("")
+        importlib.invalidate_caches()
+        rules = bounded_runner._origin_rules(["origin_plain"], "test")
+        assert rules == {
+            "read_dirs": (),
+            "read_files": (str(project / "origin_plain.py"),),
+            "list_dirs": (str(project),),
+        }
+
+    def test_a_module_two_packages_down_is_its_package_and_the_enclosing_names(
+        self, project
+    ):
+        sub = project / "origin_pkg" / "sub"
+        sub.mkdir(parents=True)
+        (project / "origin_pkg" / "__init__.py").write_text("")
+        (sub / "__init__.py").write_text("")
+        (sub / "mod.py").write_text("")
+        importlib.invalidate_caches()
+        rules = bounded_runner._origin_rules(["origin_pkg.sub.mod"], "test")
+        assert rules == {
+            "read_dirs": (str(sub),),
+            "read_files": (str(project / "origin_pkg" / "__init__.py"),),
+            "list_dirs": (str(project / "origin_pkg"), str(project)),
+        }
+
+    def test_a_package_itself_is_its_directory(self, project):
+        (project / "origin_pkg").mkdir()
+        (project / "origin_pkg" / "__init__.py").write_text("")
+        importlib.invalidate_caches()
+        rules = bounded_runner._origin_rules(["origin_pkg"], "test")
+        assert rules == {
+            "read_dirs": (str(project / "origin_pkg"),),
+            "read_files": (),
+            "list_dirs": (str(project),),
+        }
+
+    def test_a_module_that_cannot_be_found_is_refused(self):
+        with pytest.raises(SandboxWorkerError, match="cannot be found"):
+            bounded_runner._origin_rules(["origin_nowhere_to_be_found"], "test")
