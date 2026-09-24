@@ -42,7 +42,7 @@ from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
-from fairlib.core.sandbox import BoundedDispatch
+from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, isolation_satisfies
 from fairlib.core.security_context import (
     reset_security_manager,
     set_security_manager,
@@ -53,6 +53,63 @@ logger = get_logger(__name__)
 
 # Appended to an observation cut at max_observation_chars; the cap counts it.
 OBSERVATION_TRUNCATION_MARKER = "\n... [observation truncated]"
+
+
+def _hold_to_declaration(
+    tool: AbstractTool,
+    tool_name: str,
+    decided: Optional[BoundedDispatch],
+    manager: AbstractSecurityManager,
+) -> None:
+    """Refuse a manager's answer that does not give the tool its declared level.
+
+    A declared isolation level is a guarantee of the tool, not a cap, so a
+    compute_bounds_for override cannot answer it away: ISOLATED answered
+    None, or any declared level answered a required level that does not
+    satisfy it, raises SandboxUnavailableError carrying what the manager
+    reaches. BOUNDED answered None stays in-process, the shared policy's
+    own answer while nothing is configured.
+    """
+    declared = getattr(tool, "isolation", None)
+    if declared is None:
+        return
+    if type(declared) is not IsolationLevel:
+        raise ConfigurationError(
+            f"Tool '{tool_name}' isolation must be an IsolationLevel or None, "
+            f"not a {type(declared).__name__}."
+        )
+    if decided is None:
+        if declared is not IsolationLevel.ISOLATED:
+            return
+        answered = "in-process"
+    elif isolation_satisfies(decided.required, declared):
+        return
+    else:
+        answered = f"the {decided.required.value} level"
+    raise SandboxUnavailableError(
+        f"Tool '{tool_name}' declares the {declared.value} level and "
+        f"{type(manager).__name__}.compute_bounds_for answered {answered}. A "
+        "declared level is a guarantee of the tool, so the dispatch is refused "
+        "rather than run without it.",
+        required=declared,
+        available=_levels_of(manager),
+    )
+
+
+def _levels_of(manager: AbstractSecurityManager) -> frozenset[IsolationLevel]:
+    """Return what manager says it reaches, refusing an answer that is not levels."""
+    ask = getattr(manager, "available_levels", None)
+    if not callable(ask):
+        return frozenset()
+    answer = ask()
+    if type(answer) is not frozenset or any(
+        type(level) is not IsolationLevel for level in answer
+    ):
+        raise ConfigurationError(
+            f"{type(manager).__name__}.available_levels must return a frozenset "
+            f"of IsolationLevel, not a {type(answer).__name__}."
+        )
+    return answer
 
 
 class ToolExecutor(AbstractToolExecutor):
@@ -414,6 +471,12 @@ class ToolExecutor(AbstractToolExecutor):
         is a SandboxUnavailableError naming the fix, never an in-process
         run of a tool that must run in a child. A manager without the
         policy method is treated the same way.
+
+        The tool's isolation declaration is held against the manager's
+        answer, whoever wrote the policy: a tool that declares
+        IsolationLevel.ISOLATED answered None, or any declared tool
+        answered a required level that does not satisfy its declaration, is
+        a SandboxUnavailableError, never an in-process or weaker run.
         """
         manager = self.security_manager
         if manager is not None and callable(
@@ -425,6 +488,7 @@ class ToolExecutor(AbstractToolExecutor):
                     f"{type(manager).__name__}.compute_bounds_for must return a "
                     f"BoundedDispatch or None, not a {type(decided).__name__}."
                 )
+            _hold_to_declaration(tool, tool_name, decided, manager)
             return decided
         dispatch = dispatch_bounds(tool, tool_name=tool_name)
         if dispatch is None:

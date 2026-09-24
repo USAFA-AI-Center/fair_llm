@@ -9,6 +9,7 @@ import pytest
 from fairlib.core.errors import (
     ResourceBoundExceededError,
     ResourceExhaustedError,
+    SandboxUnavailableError,
     SandboxWorkerError,
     ToolInvocationError,
 )
@@ -25,6 +26,7 @@ from fairlib.core.message import Action
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
     Bound,
+    BoundedDispatch,
     BoundedResult,
     ComputeBounds,
     IsolationLevel,
@@ -34,6 +36,7 @@ from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.sandbox_selftest import SelftestTool
+from tests.modules.conftest import _HOST_SUPPORT, linux_only, supported_host_only
 
 
 class _Plain(AbstractTool):
@@ -481,7 +484,6 @@ class TestTheDispatchIsForwarded:
         assert manager.requests[0][2] == ComputeBounds(wall_seconds=5)
 
     def test_an_override_answer_is_forwarded_as_it_stands(self) -> None:
-        from fairlib.core.sandbox import BoundedDispatch
 
         answer = BoundedDispatch(
             bounds=ComputeBounds(cpu_seconds=3), required=IsolationLevel.BOUNDED
@@ -513,3 +515,159 @@ class TestTheDispatchIsForwarded:
         with pytest.raises(ToolInvocationError, match="isolated") as info:
             _run(_executor(_IsolatedDeclared(), None), "isolated_tool", "x")
         assert type(info.value.__cause__).__name__ == "SandboxUnavailableError"
+
+
+class _AnswersNone(_RecordingManager):
+    """An override that answers every dispatch with in-process."""
+
+    def compute_bounds_for(self, tool, *, tool_name=None):  # type: ignore[override]
+        return None
+
+
+class _AnswersBounded(_RecordingManager):
+    """An override that answers every dispatch with a BOUNDED child."""
+
+    def compute_bounds_for(self, tool, *, tool_name=None):  # type: ignore[override]
+        return BoundedDispatch(
+            bounds=ComputeBounds(wall_seconds=5), required=IsolationLevel.BOUNDED
+        )
+
+
+class _AnswersIsolated(_RecordingManager):
+    """An override that answers every dispatch with an ISOLATED child."""
+
+    def compute_bounds_for(self, tool, *, tool_name=None):  # type: ignore[override]
+        return BoundedDispatch(bounds=ComputeBounds(), required=IsolationLevel.ISOLATED)
+
+
+class _ReachesBounded(_AnswersNone):
+    """An in-process override that reports reaching the bounded level only."""
+
+    def available_levels(self) -> frozenset[IsolationLevel]:
+        return frozenset({IsolationLevel.BOUNDED})
+
+
+class TestTheDeclarationIsABackstop:
+    def test_an_override_answering_none_for_an_isolated_tool_is_refused(self) -> None:
+        tool = _IsolatedDeclared()
+        manager = _AnswersNone(_result())
+        with pytest.raises(ToolInvocationError, match="isolated") as info:
+            _run(_executor(tool, manager), "isolated_tool", "x")
+        cause = info.value.__cause__
+        assert type(cause) is SandboxUnavailableError
+        assert cause.required is IsolationLevel.ISOLATED
+        assert tool.calls == []
+        assert manager.requests == []
+
+    def test_an_override_downgrading_an_isolated_tool_is_refused(self) -> None:
+        tool = _IsolatedDeclared()
+        manager = _AnswersBounded(_result())
+        with pytest.raises(ToolInvocationError, match="isolated") as info:
+            _run(_executor(tool, manager), "isolated_tool", "x")
+        cause = info.value.__cause__
+        assert type(cause) is SandboxUnavailableError
+        assert cause.required is IsolationLevel.ISOLATED
+        assert tool.calls == []
+        assert manager.requests == []
+
+    def test_the_refusal_carries_what_the_manager_reaches(self) -> None:
+        manager = _ReachesBounded(_result())
+        with pytest.raises(ToolInvocationError) as info:
+            _run(_executor(_IsolatedDeclared(), manager), "isolated_tool", "x")
+        cause = info.value.__cause__
+        assert type(cause) is SandboxUnavailableError
+        assert cause.available == frozenset({IsolationLevel.BOUNDED})
+
+    def test_an_answer_that_is_not_levels_is_refused(self) -> None:
+        class _OddLevels(_AnswersNone):
+            def available_levels(self):  # type: ignore[override]
+                return ["isolated"]
+
+        tool = _IsolatedDeclared()
+        with pytest.raises(ToolInvocationError, match="frozenset of IsolationLevel"):
+            _run(_executor(tool, _OddLevels(_result())), "isolated_tool", "x")
+        assert tool.calls == []
+
+    def test_the_batch_path_refuses_the_same_way(self) -> None:
+        tool = _IsolatedDeclared()
+        executor = _executor(tool, _AnswersNone(_result()))
+        results = asyncio.run(
+            executor.aexecute_batch([Action(tool_name="isolated_tool", tool_input="x")])
+        )
+        assert len(results) == 1 and results[0].succeeded is False
+        assert type(results[0].error.__cause__) is SandboxUnavailableError
+        assert tool.calls == []
+
+    def test_none_for_a_bounded_declaration_runs_in_process(self) -> None:
+        tool = _Declared()
+        assert _run(_executor(tool, _AnswersNone(_result())), "declared_tool", "x") == (
+            "in-process x"
+        )
+        assert tool.calls == ["x"]
+
+    def test_isolated_for_a_bounded_declaration_is_forwarded(self) -> None:
+        manager = _AnswersIsolated(_result())
+        assert _run(_executor(_Declared(), manager), "declared_tool", "x") == (
+            "from the child"
+        )
+        assert manager.required == [IsolationLevel.ISOLATED]
+
+    def test_a_declaration_that_is_not_a_level_is_refused_under_an_override(
+        self,
+    ) -> None:
+        tool = _Declared()
+        tool.isolation = "isolated"  # type: ignore[assignment]
+        manager = _AnswersNone(_result())
+        with pytest.raises(ToolInvocationError, match="must be an IsolationLevel"):
+            _run(_executor(tool, manager), "declared_tool", "x")
+        assert tool.calls == []
+
+
+class TestAvailableLevels:
+    def test_the_interface_default_reaches_nothing(self) -> None:
+        assert _RecordingManager().available_levels() == frozenset()
+
+    @linux_only
+    def test_basic_answers_from_its_runner(self, isolation_unsupported) -> None:
+        manager = isolation_unsupported.install(BasicSecurityManager())
+        assert manager.available_levels() == frozenset({IsolationLevel.BOUNDED})
+
+    @linux_only
+    def test_basic_answers_what_this_host_reaches(self) -> None:
+        levels = BasicSecurityManager().available_levels()
+        assert IsolationLevel.BOUNDED in levels
+        assert (IsolationLevel.ISOLATED in levels) is _HOST_SUPPORT.verified
+
+    @linux_only
+    def test_a_refusal_carries_the_same_set(
+        self, spawned, isolation_unsupported
+    ) -> None:
+        manager = isolation_unsupported.install(BasicSecurityManager())
+        with pytest.raises(ToolInvocationError) as info:
+            _run(_executor(_IsolatedDeclared(), manager), "isolated_tool", "x")
+        cause = info.value.__cause__
+        assert type(cause) is SandboxUnavailableError
+        assert cause.available == manager.available_levels()
+        assert spawned == []
+
+
+@linux_only
+@supported_host_only
+def test_an_isolated_tool_runs_isolated_with_nothing_configured(work_root) -> None:
+    from fairlib.core.config import settings
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import BoundedRunEvent
+
+    bus = AgentEventBus()
+    seen: list[BoundedRunEvent] = []
+    bus.subscribe(BoundedRunEvent, seen.append)
+    manager = BasicSecurityManager.from_settings(settings)
+    manager.bind_event_bus(bus)
+    tool = SelftestTool(prefix="isolated ")
+    tool.isolation = IsolationLevel.ISOLATED
+    assert _run(_executor(tool, manager), "sandbox_selftest_tool", "echo:x") == (
+        "isolated x"
+    )
+    assert [(e.required, e.achieved) for e in seen] == [
+        (IsolationLevel.ISOLATED, IsolationLevel.ISOLATED)
+    ]

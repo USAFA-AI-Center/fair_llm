@@ -166,7 +166,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while no manager reaches `ISOLATED`. `arun_tool_bounded(tool, tool_input,
   dispatch)` takes the dispatch and runs at its required level, and refuses
   anything else with `ConfigurationError`; the `ToolExecutor` passes the
-  manager's answer through as it stands and refuses an answer that is not a
+  manager's answer through and refuses an answer that is not a
   `BoundedDispatch` or None. `BoundedRunEvent` carries `required` (the level
   the caller required) and `achieved` (the level the child attested in its
   handshake, None for a run that produced no result); an `achieved` level
@@ -202,6 +202,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the child may signal only its own process group, so
   `Popen.kill()` and `subprocess.run(timeout=)` inside it fail with EPERM;
   `multiprocessing` fails (no `/dev/shm`).
+
+- `AbstractSecurityManager.available_levels()` returns the frozenset of
+  `IsolationLevel` members a run of the manager reaches on this host, the
+  same set a `SandboxUnavailableError` from it carries as `available`; the
+  default on the interface is the empty set, so a manager that runs nothing
+  bounded claims nothing, and `BasicSecurityManager` answers from its
+  runner (`BOUNDED` on Linux, `ISOLATED` beside it where the kernel probe
+  finds the confinement). The `ToolExecutor` holds a tool's isolation
+  declaration against the manager's `compute_bounds_for` answer, so an
+  override cannot answer it away: a tool that declares
+  `IsolationLevel.ISOLATED` answered None, or a declared tool answered a
+  `required` level that does not satisfy its declaration, raises
+  `SandboxUnavailableError` carrying the manager's `available_levels()`,
+  surfaced at the dispatch boundary as a `ToolInvocationError`, never an
+  in-process or weaker run. A tool that declares `ISOLATED` runs in an
+  isolated child with no compute bounds configured.
 
 ## [0.6.4] - 2026-09-23
 

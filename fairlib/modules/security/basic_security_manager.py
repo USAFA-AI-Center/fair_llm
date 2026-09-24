@@ -487,6 +487,16 @@ class BasicSecurityManager(AbstractSecurityManager):
         """Async form of sandbox_code_execution; the same warning applies."""
         return self.sandbox_code_execution(code, language)
 
+    def available_levels(self) -> frozenset[IsolationLevel]:
+        """Return the isolation levels a run of this manager reaches on this host.
+
+        The answer of the runner every bounded run of this manager goes
+        through: BOUNDED on a verified platform, ISOLATED beside it where
+        the kernel probe finds the confinement the isolated level needs,
+        and the empty set elsewhere.
+        """
+        return self._bounded_runner.available_levels()
+
     def compute_bounds_for(
         self, tool: "AbstractTool", *, tool_name: Optional[str] = None
     ) -> Optional[BoundedDispatch]:

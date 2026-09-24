@@ -155,7 +155,11 @@ class AbstractSecurityManager(abc.ABC):
         """Return how a dispatch of tool runs, or None for in-process.
 
         The executor asks this before every dispatch and hands a non-None
-        answer to arun_tool_bounded as it stands. The answer is a
+        answer to arun_tool_bounded. It holds the answer against the tool's
+        isolation declaration first, so an override cannot answer a declared
+        level away: None for a tool that declares IsolationLevel.ISOLATED,
+        or a required level that does not satisfy the declaration, is
+        refused with SandboxUnavailableError. The answer is a
         BoundedDispatch: the effective bounds and the isolation level the
         run requires, one decision, so a tool that declares
         IsolationLevel.ISOLATED is answered with a dispatch even when every
@@ -184,6 +188,21 @@ class AbstractSecurityManager(abc.ABC):
         return dispatch_bounds(
             tool, tool_name=tool_name, capability_bag=self.get_capability_bag()
         )
+
+    def available_levels(self) -> frozenset[IsolationLevel]:
+        """Return the isolation levels a run of this manager reaches on this host.
+
+        The same set a SandboxUnavailableError from this manager carries as
+        available, so an application can ask before it offers a feature
+        that needs a level (running model-written code needs
+        IsolationLevel.ISOLATED) instead of learning it from a refusal.
+        Levels are unordered, so the answer is a set and not a single
+        highest level. A manager that runs children overrides this together
+        with run_bounded and arun_bounded. The default is the empty set, the answer of a manager
+        that runs nothing bounded: an unknown manager reaches nothing
+        rather than claim a guarantee it cannot give.
+        """
+        return frozenset()
 
     def run_bounded(
         self,
