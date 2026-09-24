@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `DayLedgerBusyError` now subclasses `FairlibError` directly
+  instead of `ConfigurationError` (issue 225). A busy shared day-ledger lock
+  is runtime contention, so `except ConfigurationError` no longer catches
+  it. **Migration:** import `DayLedgerBusyError` from `fairlib.core.errors`
+  and catch it explicitly to handle contention; catch `FairlibError` if you
+  intend to handle all fairlib errors. Keep configuration-repair handling in
+  a separate `except ConfigurationError` clause.
+
 ### Added
 
 - Capability-enforcement design record for 1.0 (issue 224): enforcement is

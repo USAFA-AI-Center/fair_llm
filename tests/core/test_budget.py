@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from fairlib.core.budget import BudgetScope, CostBudget, CostRates
-from fairlib.core.errors import BudgetExceededError, ConfigurationError
+from fairlib.core.errors import BudgetExceededError, ConfigurationError, FairlibError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BudgetExceededEvent
 from fairlib.core.message import Message, Usage
@@ -561,8 +561,10 @@ def test_day_ledger_lock_busy_retries_then_raises(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(lock_mod.time, "sleep", _sleep)
     monkeypatch.setattr(lock_mod.time, "monotonic", _monotonic)
     monkeypatch.setattr(lock_mod.fcntl, "flock", _flock)
-    with pytest.raises(DayLedgerBusyError, match="within 0.50s"):
+    with pytest.raises(DayLedgerBusyError, match="within 0.50s") as exc_info:
         budget.reserve_before_call(0.1)
+    assert isinstance(exc_info.value, FairlibError)
+    assert not isinstance(exc_info.value, ConfigurationError)
     assert sleeps
     assert sum(sleeps) == pytest.approx(
         0.5, abs=budget_mod._DayLedgerFileLock._LOCK_RETRY_S
