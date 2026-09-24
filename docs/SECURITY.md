@@ -119,11 +119,14 @@ not configurable through `settings.yml` or the agent factory. Attach a bag
 explicitly or use the construction above.
 
 A manager that holds a capability bag refuses every tool dispatch that would
-run bounded (a tool declared `IsolationLevel.BOUNDED`, or named under
-`limits.compute.tools`) with `ConfigurationError`: the bounded child holds no
-security manager, so it cannot check the bag's path and host grants. Bounded
-tools and grant enforcement do not combine in one manager; dispatch bounded
-tools from a manager without a bag, or leave those tools unbounded.
+run bounded (a tool declared `IsolationLevel.BOUNDED` or named under
+`limits.compute.tools`, while some compute bound is configured; with every
+bound 0 the tool runs in-process and is not refused). The bounded child holds
+no security manager, so it cannot check the bag's path and host grants: the
+policy raises `ConfigurationError`, which dispatch reports as
+`ToolInvocationError` with that error as `__cause__`. Bounded tools and grant
+enforcement do not combine in one manager; dispatch bounded tools from a
+manager without a bag, or leave those tools unbounded.
 
 These controls authorize resources at cooperating framework call sites. They
 do not isolate arbitrary Python or intercept every network connection; see the
