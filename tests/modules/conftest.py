@@ -5,7 +5,9 @@ processes through the shipped worker. Everything they share lives here: the
 patience constants, the Linux-only mark, the /proc helpers that watch a
 process group die, and the fixtures that record every process a test
 starts, put the work directory under the test's own directory, set
-limits.compute for one test, and give one test a bounded pool of its own.
+limits.compute for one test, give one test a bounded pool of its own, and
+give a runner or a manager an isolation probe that refuses the isolated
+level, with the marks for the twins that need a host able to confine.
 Every process a test starts leads its own group and is force-killed when
 the test ends; nothing here limits, signals or confines the pytest process.
 """
@@ -13,6 +15,7 @@ the test ends; nothing here limits, signals or confines the pytest process.
 from __future__ import annotations
 
 import os
+import platform
 import shutil
 import signal
 import subprocess
@@ -27,6 +30,9 @@ import pytest
 
 import fairlib.core.config as config_mod
 import fairlib.modules.security.basic_security_manager as manager_mod
+from fairlib.core.errors import SandboxUnavailableError
+from fairlib.modules.security import confinement
+from fairlib.modules.security.bounded_runner import BoundedRunner
 
 # Generous on purpose: a loaded machine must not fail a test that is about
 # what happened, not how fast.
@@ -40,6 +46,23 @@ linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux"),
     reason="bounded runs are verified on Linux only: they need POSIX rlimits, "
     "process groups and /proc",
+)
+
+# What this host offers the isolated level, asked once: the probe only asks
+# the kernel and changes nothing in the pytest process.
+_HOST_SUPPORT = confinement.probe_support()
+
+supported_host_only = pytest.mark.skipif(
+    not _HOST_SUPPORT.verified,
+    reason="the isolated level needs a verified architecture, Landlock ABI 4 or "
+    "later and the seccomp filter mode: " + _HOST_SUPPORT.reason,
+)
+
+isolated_level_pending = pytest.mark.xfail(
+    strict=True,
+    raises=SandboxUnavailableError,
+    reason="the runner offers the bounded level only; the isolated level is "
+    "offered with the child's key-free settings file and the escape suite",
 )
 
 
@@ -94,6 +117,46 @@ def _force_kill(pids: list[int]) -> None:
             os.kill(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
+
+
+class _IsolationHost:
+    """A host whose isolation probe gives the answer the test chose.
+
+    runner() builds a BoundedRunner through its private isolation_probe
+    parameter. install(manager) sets such a runner on the manager's private
+    _bounded_runner attribute, the one runner every bounded run of that
+    manager goes through; a manager has no public parameter for it, so a
+    manager-level test injects the probe this way and no other. calls counts
+    the probe's answers.
+    """
+
+    def __init__(self, support: confinement.ConfinementSupport) -> None:
+        self.support = support
+        self.calls = 0
+
+    def probe(self) -> confinement.ConfinementSupport:
+        self.calls += 1
+        return self.support
+
+    def runner(self, worker_path: Optional[str] = None) -> BoundedRunner:
+        return BoundedRunner(worker_path, isolation_probe=self.probe)
+
+    def install(
+        self, manager: manager_mod.BasicSecurityManager
+    ) -> manager_mod.BasicSecurityManager:
+        manager._bounded_runner = self.runner()
+        return manager
+
+
+@pytest.fixture
+def isolation_unsupported() -> _IsolationHost:
+    """A host that cannot confine a child: the isolated level is refused.
+
+    A test that uses the isolated level as its refusal trigger takes this,
+    so it keeps refusing on a host that can confine. Its runner or its
+    installed manager sees a probe naming a kernel without Landlock.
+    """
+    return _IsolationHost(confinement.assess_support(platform.machine(), 0, False))
 
 
 class _WorkRoot:

@@ -42,7 +42,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     RaisedInChild,
 )
-from fairlib.modules.security import bounded_io, bounded_runner
+from fairlib.modules.security import bounded_io, bounded_runner, confinement
 from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.bounded_io import OutputPump, ReplyPump, RequestPump
 from fairlib.modules.security.bounded_runner import BoundedRunner
@@ -54,7 +54,9 @@ from tests.modules.conftest import (
     _stat_fields,
     _wait_gone,
     _wait_group_gone,
+    isolated_level_pending,
     linux_only,
+    supported_host_only,
 )
 
 # Every test here may start a child, so every work directory goes under the
@@ -797,12 +799,30 @@ class TestRefusalsBeforeAnythingIsStarted:
             _run("echo", {"value": "x" * 2000})
         assert spawned == []
 
-    def test_the_isolated_level_is_refused_in_this_slice(self, spawned):
+    def test_the_isolated_level_is_refused_where_the_probe_says_unsupported(
+        self, spawned, isolation_unsupported
+    ):
         with pytest.raises(SandboxUnavailableError) as caught:
-            _run("echo", {"value": 1}, required=IsolationLevel.ISOLATED)
+            isolation_unsupported.runner().run(
+                _entry("echo"),
+                {"value": 1},
+                ComputeBounds(),
+                required=IsolationLevel.ISOLATED,
+            )
         assert caught.value.required is IsolationLevel.ISOLATED
         assert caught.value.available == frozenset({IsolationLevel.BOUNDED})
+        assert isolation_unsupported.support.reason in str(caught.value)
+        assert isolation_unsupported.calls == 1
         assert spawned == []
+
+    @supported_host_only
+    @isolated_level_pending
+    def test_the_isolated_level_runs_on_a_host_that_confines(self, spawned):
+        result = _run("echo", {"value": 1}, required=IsolationLevel.ISOLATED)
+        assert result.completed
+        assert result.value == 1
+        assert result.isolation is IsolationLevel.ISOLATED
+        assert len(spawned) == 1
 
     def test_a_level_or_bounds_of_the_wrong_type(self, spawned):
         no_bounds: Any = None
@@ -1332,6 +1352,64 @@ class TestAvailability:
             runner.run(_entry("echo"), {"value": 1}, ComputeBounds())
         assert caught.value.required is IsolationLevel.BOUNDED
         assert caught.value.available == frozenset()
+        assert spawned == []
+
+
+class _CountingProbe:
+    def __init__(self, answer: object) -> None:
+        self.answer = answer
+        self.calls = 0
+
+    def __call__(self) -> object:
+        self.calls += 1
+        return self.answer
+
+
+class TestTheIsolationProbe:
+    def test_the_default_probe_is_the_confinement_probe(self, monkeypatch):
+        probe = _CountingProbe(confinement.assess_support("x86_64", 0, False))
+        monkeypatch.setattr(confinement, "probe_support", probe)
+        runner = BoundedRunner()
+        runner.available_levels()
+        assert probe.calls == (1 if bounded_runner._platform_supports_bounds() else 0)
+
+    @linux_only
+    def test_a_runner_asks_the_probe_once(self, spawned):
+        probe = _CountingProbe(confinement.assess_support("x86_64", 0, False))
+        runner = BoundedRunner(isolation_probe=probe)
+        runner.available_levels()
+        runner.available_levels()
+        for _attempt in range(2):
+            with pytest.raises(SandboxUnavailableError):
+                runner.run(
+                    _entry("echo"),
+                    {"value": 1},
+                    ComputeBounds(),
+                    required=IsolationLevel.ISOLATED,
+                )
+        assert runner.run(_entry("echo"), {"value": 1}, ComputeBounds()).value == 1
+        assert probe.calls == 1
+
+    @linux_only
+    def test_a_supported_answer_alone_does_not_offer_the_isolated_level(self):
+        probe = _CountingProbe(confinement.assess_support("x86_64", 4, True))
+        assert probe.answer.verified
+        runner = BoundedRunner(isolation_probe=probe)
+        assert runner.available_levels() == frozenset({IsolationLevel.BOUNDED})
+        assert probe.calls == 1
+
+    @pytest.mark.parametrize("probe", ["probe_support", 0, object()])
+    def test_a_probe_that_is_not_callable_is_refused(self, probe):
+        with pytest.raises(ConfigurationError, match="isolation_probe"):
+            BoundedRunner(isolation_probe=probe)
+
+    @linux_only
+    def test_an_answer_that_is_not_a_support_record_is_refused(self, spawned):
+        runner = BoundedRunner(isolation_probe=_CountingProbe({"reason": ""}))
+        with pytest.raises(ConfigurationError, match="ConfinementSupport"):
+            runner.available_levels()
+        with pytest.raises(ConfigurationError, match="ConfinementSupport"):
+            runner.run(_entry("echo"), {"value": 1}, ComputeBounds())
         assert spawned == []
 
 

@@ -49,7 +49,7 @@ import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Mapping, Optional
+from typing import Callable, Mapping, Optional
 
 from fairlib.core.errors import (
     ConfigurationError,
@@ -77,6 +77,7 @@ from fairlib.core.sandbox import (
     isolation_satisfies,
     names_missing_module,
 )
+from fairlib.modules.security import confinement
 from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.bounded_io import (
     OutputPump,
@@ -96,6 +97,10 @@ Support is decided by this list as well as by a probe for the calls the
 runner needs. The probe alone would let a platform run that merely has the
 calls, without anyone having seen the bounds hold there; a platform joins
 this list when the bounded-run tests have passed on it."""
+
+_ISOLATED_OFFERED = False
+"""Whether a host the probe verifies is offered the isolated level. While
+False, the probe's answer only names why the isolated level is refused."""
 
 _REQUIRED_OS_NAMES: tuple[str, ...] = (
     "killpg",
@@ -819,21 +824,56 @@ class BoundedRunner:
         worker_path: The script the child runs. None means the worker
             fairlib ships; anything else is for tests that need a child
             that misbehaves.
+        isolation_probe: What this host offers the isolated level, asked
+            once per runner, the first time the levels are needed. None
+            means the confinement module's probe of this kernel; anything
+            else is for tests that need a host other than the one they run
+            on.
     """
 
-    def __init__(self, worker_path: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        worker_path: Optional[str] = None,
+        *,
+        isolation_probe: Optional[Callable[[], confinement.ConfinementSupport]] = None,
+    ) -> None:
         if worker_path is not None and type(worker_path) is not str:
             raise ConfigurationError(
                 f"worker_path must be a str or None, not a {type_name(worker_path)}."
             )
+        if isolation_probe is not None and not callable(isolation_probe):
+            raise ConfigurationError(
+                "isolation_probe must be a callable or None, not a "
+                f"{type_name(isolation_probe)}."
+            )
         chosen = protocol.__file__ if worker_path is None else worker_path
         self._worker_path = os.path.abspath(chosen)
+        self._isolation_probe = (
+            confinement.probe_support if isolation_probe is None else isolation_probe
+        )
+        self._isolation_support: Optional[confinement.ConfinementSupport] = None
+        self._probe_lock = threading.Lock()
 
     def available_levels(self) -> frozenset[IsolationLevel]:
         """The isolation levels a run can reach on this platform; empty for none."""
-        if _platform_supports_bounds():
-            return frozenset({IsolationLevel.BOUNDED})
-        return frozenset()
+        if not _platform_supports_bounds():
+            return frozenset()
+        if self._support().verified and _ISOLATED_OFFERED:
+            return frozenset({IsolationLevel.BOUNDED, IsolationLevel.ISOLATED})
+        return frozenset({IsolationLevel.BOUNDED})
+
+    def _support(self) -> confinement.ConfinementSupport:
+        """The probe's answer for this runner, asked on first use and kept."""
+        with self._probe_lock:
+            if self._isolation_support is None:
+                answer = self._isolation_probe()
+                if type(answer) is not confinement.ConfinementSupport:
+                    raise ConfigurationError(
+                        "An isolation probe must answer a ConfinementSupport, "
+                        f"not a {type_name(answer)}."
+                    )
+                self._isolation_support = answer
+            return self._isolation_support
 
     def run(
         self,
@@ -980,9 +1020,15 @@ class BoundedRunner:
                 required=required,
                 available=available,
             )
+        support = self._support()
+        why = (
+            support.reason
+            if not support.verified
+            else "it bounds resources and isolates nothing."
+        )
         raise SandboxUnavailableError(
             f"A bounded child here reaches {IsolationLevel.BOUNDED.value} and not "
-            f"{required.value}: it bounds resources and isolates nothing.",
+            f"{required.value}: {why}",
             required=required,
             available=available,
         )

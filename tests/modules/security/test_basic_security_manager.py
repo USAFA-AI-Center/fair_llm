@@ -157,7 +157,9 @@ from tests.modules.conftest import (
     OUTLIVES_THE_TEST,
     PATIENCE_SECONDS,
     _wait_group_gone,
+    isolated_level_pending,
     linux_only,
+    supported_host_only,
 )
 
 # Every test here may start a child, so every work directory goes under the
@@ -283,14 +285,18 @@ class TestRunBounded:
         assert spawned == []
         assert events == []
 
-    def test_an_isolated_requirement_is_refused_before_any_spawn(self, spawned):
+    def test_an_isolated_requirement_is_refused_before_any_spawn(
+        self, spawned, isolation_unsupported
+    ):
         bus, events = _bus()
+        manager = isolation_unsupported.install(BasicSecurityManager(events=bus))
         with pytest.raises(SandboxUnavailableError) as info:
-            BasicSecurityManager(events=bus).run_bounded(
+            manager.run_bounded(
                 _entry("echo"), {"value": 1}, required=IsolationLevel.ISOLATED
             )
         assert info.value.required is IsolationLevel.ISOLATED
         assert info.value.available == frozenset({IsolationLevel.BOUNDED})
+        assert isolation_unsupported.support.reason in str(info.value)
         assert spawned == []
         assert len(events) == 1
         event = events[0]
@@ -299,6 +305,21 @@ class TestRunBounded:
         assert event.achieved is None
         assert event.duration_seconds == 0.0
         assert event.bound is None
+
+    @supported_host_only
+    @isolated_level_pending
+    def test_an_isolated_requirement_runs_on_a_host_that_confines(self, spawned):
+        bus, events = _bus()
+        result = BasicSecurityManager(events=bus).run_bounded(
+            _entry("echo"), {"value": 1}, required=IsolationLevel.ISOLATED
+        )
+        assert result.completed
+        assert result.value == 1
+        assert result.isolation is IsolationLevel.ISOLATED
+        assert len(spawned) == 1
+        assert [event.outcome for event in events] == [Outcome.COMPLETED]
+        assert events[0].required is IsolationLevel.ISOLATED
+        assert events[0].achieved is IsolationLevel.ISOLATED
 
 
 class TestARequestTheManagerRefuses:
@@ -368,15 +389,28 @@ class TestOneEventPerRun:
         assert events[0].duration_seconds > 0.0
         assert _wait_group_gone(spawned[0].pid) == []
 
-    def test_refused(self, spawned):
+    def test_refused(self, spawned, isolation_unsupported):
         bus, events = _bus()
+        manager = isolation_unsupported.install(BasicSecurityManager(events=bus))
         with pytest.raises(SandboxUnavailableError):
-            BasicSecurityManager(events=bus).run_bounded(
+            manager.run_bounded(
                 _entry("echo"), {"value": 1}, required=IsolationLevel.ISOLATED
             )
         assert len(events) == 1
         _check_event(events[0], "echo", None)
         assert events[0].outcome is Outcome.REFUSED
+
+    @supported_host_only
+    @isolated_level_pending
+    def test_completed_isolated(self, spawned):
+        bus, events = _bus()
+        BasicSecurityManager(events=bus).run_bounded(
+            _entry("echo"), {"value": 1}, required=IsolationLevel.ISOLATED
+        )
+        assert len(events) == 1
+        _check_event(events[0], "echo", None)
+        assert events[0].outcome is Outcome.COMPLETED
+        assert events[0].achieved is IsolationLevel.ISOLATED
 
     def test_failed(self, spawned, tmp_path):
         bus, events = _bus()
@@ -397,8 +431,10 @@ class TestOneEventPerRun:
 
 @linux_only
 class TestWithoutABus:
-    def test_every_path_returns_or_raises_the_same(self, spawned, tmp_path):
-        manager = BasicSecurityManager()
+    def test_every_path_returns_or_raises_the_same(
+        self, spawned, tmp_path, isolation_unsupported
+    ):
+        manager = isolation_unsupported.install(BasicSecurityManager())
         assert manager.run_bounded(_entry("echo"), {"value": 7}).value == 7
         raised = manager.run_bounded(_entry("raise_error"), {"message": "m"})
         assert raised.raised is not None
@@ -421,6 +457,17 @@ class TestWithoutABus:
                 _entry("unregistered_function"), {"marker_path": str(marker)}
             )
         assert not marker.exists()
+        for process in spawned:
+            assert _wait_group_gone(process.pid) == []
+
+    @supported_host_only
+    @isolated_level_pending
+    def test_an_isolated_run_returns_the_same(self, spawned):
+        result = BasicSecurityManager().run_bounded(
+            _entry("echo"), {"value": 7}, required=IsolationLevel.ISOLATED
+        )
+        assert result.value == 7
+        assert result.isolation is IsolationLevel.ISOLATED
         for process in spawned:
             assert _wait_group_gone(process.pid) == []
 
@@ -487,10 +534,10 @@ class TestArunBounded:
         assert _wait_group_gone(spawned[0].pid) == []
 
     def test_a_refusal_and_a_worker_failure_raise_after_the_await(
-        self, spawned, bounded_pool, tmp_path
+        self, spawned, bounded_pool, tmp_path, isolation_unsupported
     ):
         bus, events = _bus()
-        manager = BasicSecurityManager(events=bus)
+        manager = isolation_unsupported.install(BasicSecurityManager(events=bus))
         with pytest.raises(SandboxUnavailableError):
             asyncio.run(
                 manager.arun_bounded(
@@ -505,6 +552,19 @@ class TestArunBounded:
                 )
             )
         assert [event.outcome for event in events] == [Outcome.REFUSED, Outcome.FAILED]
+
+    @supported_host_only
+    @isolated_level_pending
+    def test_an_isolated_run_completes_after_the_await(self, spawned, bounded_pool):
+        bus, events = _bus()
+        result = asyncio.run(
+            BasicSecurityManager(events=bus).arun_bounded(
+                _entry("echo"), {"value": 1}, required=IsolationLevel.ISOLATED
+            )
+        )
+        assert result.value == 1
+        assert result.isolation is IsolationLevel.ISOLATED
+        assert [event.outcome for event in events] == [Outcome.COMPLETED]
 
     def test_more_calls_than_pool_threads_all_complete(
         self, spawned, bounded_pool, compute
