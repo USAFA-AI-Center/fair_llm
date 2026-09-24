@@ -354,6 +354,7 @@ class _Run:
                 int_max_str_digits=sys.get_int_max_str_digits(),
                 text_chars=self._knobs.text_chars,
                 origin_paths=self._origins,
+                required=self._required.value,
                 result_fd=self._result_write,
             )
         )

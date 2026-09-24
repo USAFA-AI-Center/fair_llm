@@ -50,7 +50,9 @@ object), bounds (an object of cpu_seconds, memory_bytes, wall_seconds,
 output_bytes, 0 meaning unlimited), kill_grace_seconds, int_max_str_digits,
 text_chars (the cap on a status text and on a raised message, 0 meaning
 unlimited), origin_paths (a list of strings, carried for a confinement this
-child does not apply) and result_fd (a descriptor number of 3 or more). The request is parsed under the interpreter's
+child does not apply), required (the isolation level the run requires, by
+its public name: bounded or isolated) and result_fd (a descriptor number of
+3 or more). The request is parsed under the interpreter's
 default integer digit limit, so a longer integer travels as a string. The
 parent enforces its configured request cap; the child refuses only a length
 above MAX_REQUEST_BYTES.
@@ -91,6 +93,8 @@ __all__ = [
     "FRAME_HANDSHAKE",
     "FRAME_RESULT",
     "ISOLATION_BOUNDED",
+    "ISOLATION_ISOLATED",
+    "ISOLATION_LEVELS",
     "MAX_FRAME_BYTES",
     "MAX_REQUEST_BYTES",
     "PINNED_THREAD_VARIABLES",
@@ -109,7 +113,7 @@ __all__ = [
     "result_fd_of",
 ]
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 
 PREFIX_DIGITS = 8
 """Hexadecimal digits in a frame's length prefix."""
@@ -131,6 +135,13 @@ FRAME_RESULT = "result"
 
 ISOLATION_BOUNDED = "bounded"
 """The level this child reaches: resource bounds and nothing more."""
+
+ISOLATION_ISOLATED = "isolated"
+"""The level that adds confinement of the filesystem, the network and the
+environment; this child does not apply it and refuses a request for it."""
+
+ISOLATION_LEVELS: frozenset[str] = frozenset({ISOLATION_BOUNDED, ISOLATION_ISOLATED})
+"""Every level a request may require, by the public enum value."""
 
 STATUS_OK = "ok"
 STATUS_RAISED = "raised"
@@ -175,6 +186,7 @@ FIELD_KILL_GRACE_SECONDS = "kill_grace_seconds"
 FIELD_INT_MAX_STR_DIGITS = "int_max_str_digits"
 FIELD_TEXT_CHARS = "text_chars"
 FIELD_ORIGIN_PATHS = "origin_paths"
+FIELD_REQUIRED = "required"
 FIELD_RESULT_FD = "result_fd"
 FIELD_ISOLATION = "isolation"
 FIELD_PID = "pid"
@@ -201,6 +213,7 @@ _REQUEST_FIELDS: frozenset[str] = frozenset(
         FIELD_INT_MAX_STR_DIGITS,
         FIELD_TEXT_CHARS,
         FIELD_ORIGIN_PATHS,
+        FIELD_REQUIRED,
         FIELD_RESULT_FD,
     }
 )
@@ -373,6 +386,7 @@ class WorkerRequest:
     int_max_str_digits: int
     text_chars: int
     origin_paths: tuple[str, ...]
+    required: str
     result_fd: int
 
 
@@ -388,6 +402,7 @@ def build_request(
     int_max_str_digits: int,
     text_chars: int,
     origin_paths: "list[str] | tuple[str, ...]",
+    required: str,
     result_fd: int,
 ) -> dict[str, object]:
     """Return the request message for one run, ready for encode_frame.
@@ -409,6 +424,7 @@ def build_request(
         FIELD_INT_MAX_STR_DIGITS: int_max_str_digits,
         FIELD_TEXT_CHARS: text_chars,
         FIELD_ORIGIN_PATHS: list(origin_paths),
+        FIELD_REQUIRED: required,
         FIELD_RESULT_FD: result_fd,
     }
 
@@ -517,6 +533,9 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
     paths = frame[FIELD_ORIGIN_PATHS]
     if type(paths) is not list or any(type(path) is not str for path in paths):
         return "The request's origin_paths field is not a list of text."
+    required = frame[FIELD_REQUIRED]
+    if type(required) is not str or required not in ISOLATION_LEVELS:
+        return "The request's required field names no isolation level."
     result_fd = result_fd_of(frame)
     if result_fd is None:
         return "The request's result_fd is not a descriptor number of 3 or more."
@@ -534,6 +553,7 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
         int_max_str_digits=digits,
         text_chars=text_chars,
         origin_paths=tuple(paths),
+        required=required,
         result_fd=result_fd,
     )
 
@@ -830,6 +850,12 @@ class _Worker:
 
     def _confine(self, request: WorkerRequest) -> Optional[Reply]:
         """Apply every bound the child owns and record what took effect."""
+        if request.required != ISOLATION_BOUNDED:
+            return Reply(
+                STATUS_CONFINEMENT_FAILED,
+                f"The run requires the {request.required} level, and this child "
+                f"reaches {ISOLATION_BOUNDED} only.",
+            )
         dumpable = self._clear_dumpable()
         for name in PINNED_THREAD_VARIABLES:
             os.environ[name] = "1"

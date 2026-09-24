@@ -41,7 +41,13 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_bounds
 from fairlib.core.limits import bounded, exception_text, type_name
 from fairlib.core.log import get_logger
-from fairlib.core.sandbox import BoundedResult, ComputeBounds, IsolationLevel, JsonValue
+from fairlib.core.sandbox import (
+    BoundedDispatch,
+    BoundedResult,
+    ComputeBounds,
+    IsolationLevel,
+    JsonValue,
+)
 from fairlib.modules.security.bounded_runner import BoundedRunner
 
 if TYPE_CHECKING:
@@ -483,8 +489,8 @@ class BasicSecurityManager(AbstractSecurityManager):
 
     def compute_bounds_for(
         self, tool: "AbstractTool", *, tool_name: Optional[str] = None
-    ) -> Optional[ComputeBounds]:
-        """Return the bounds a dispatch of tool runs under, or None for in-process.
+    ) -> Optional[BoundedDispatch]:
+        """Return how a dispatch of tool runs, or None for in-process.
 
         The shared policy (ComputeBounds.for_tool) applied to the settings
         plus this manager's compute_bounds= ceiling and bounded_tools= map,
@@ -640,9 +646,9 @@ class BasicSecurityManager(AbstractSecurityManager):
         Shared by the sync and async forms: the event is built here, on the
         thread that ran the child, and emitted by the caller on its own.
         """
-        # For the three error outcomes the event's isolation is the level
-        # the caller required: every level the child could have run at
-        # satisfies it. The measured duration includes the pre-spawn lookup;
+        # For the three error outcomes the event names no achieved level:
+        # the parent holds no handshake it trusts for a run that produced
+        # no result. The measured duration includes the pre-spawn lookup;
         # the runner's own measure is on the result only.
         started = time.monotonic()
         try:
@@ -660,7 +666,8 @@ class BasicSecurityManager(AbstractSecurityManager):
                 BoundedRunEvent(
                     entry_point=entry_point,
                     tool_name=tool_name,
-                    isolation=required,
+                    required=required,
+                    achieved=None,
                     bounds=effective,
                     outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED,
                     duration_seconds=time.monotonic() - started,
@@ -674,7 +681,8 @@ class BasicSecurityManager(AbstractSecurityManager):
                 BoundedRunEvent(
                     entry_point=entry_point,
                     tool_name=tool_name,
-                    isolation=required,
+                    required=required,
+                    achieved=None,
                     bounds=effective,
                     outcome=BoundedRunEvent.Outcome.REFUSED,
                     duration_seconds=0.0,
@@ -686,7 +694,8 @@ class BasicSecurityManager(AbstractSecurityManager):
                 BoundedRunEvent(
                     entry_point=entry_point,
                     tool_name=tool_name,
-                    isolation=required,
+                    required=required,
+                    achieved=None,
                     bounds=effective,
                     outcome=BoundedRunEvent.Outcome.FAILED,
                     duration_seconds=time.monotonic() - started,
@@ -701,7 +710,8 @@ class BasicSecurityManager(AbstractSecurityManager):
             BoundedRunEvent(
                 entry_point=entry_point,
                 tool_name=tool_name,
-                isolation=result.isolation,
+                required=required,
+                achieved=result.isolation,
                 bounds=effective,
                 outcome=outcome,
                 duration_seconds=result.duration_seconds,

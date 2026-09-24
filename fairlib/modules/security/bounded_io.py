@@ -50,6 +50,7 @@ from fairlib.modules.security.sandbox_worker import (
 
 __all__ = [
     "DRAIN_BYTES",
+    "MAX_REPLY_BYTES",
     "MAX_REPLY_FRAMES",
     "OutputPump",
     "ReplyPump",
@@ -68,6 +69,17 @@ reading for as long as it cares to write."""
 
 MAX_REPLY_FRAMES = 2
 """A reply is a handshake frame and a result frame, and nothing after them."""
+
+MAX_REPLY_BYTES = 64 << 20
+"""The most any reply may hold, whatever limits.compute.reply_bytes says.
+
+A protocol ceiling, not a policy: the reply is read into the parent's
+memory, so without one a child could grow the parent without limit while
+reply_bytes is 0. It sits well above the largest reply a run is expected
+to write, a rendered image with its framing included, so a reply over it
+is a child that misbehaved and is refused as a failed run, never as a
+tripped bound. A reply_bytes setting of 0, or one above this ceiling, is
+held to it."""
 
 
 def _read_available(fd: int, want: int, channel: str) -> Optional[bytes]:
@@ -204,16 +216,20 @@ class ReplyPump:
     """Reads the child's reply frames under the reply cap.
 
     The cap counts every byte of the reply, both frames and their length
-    prefixes; 0 means unlimited. A frame whose stated length is over the
-    cap is refused when its prefix arrives, before any of it is buffered.
-    The first thing wrong with the stream is kept as problem and is final:
+    prefixes. The configured cap is limits.compute.reply_bytes, and the
+    protocol's MAX_REPLY_BYTES holds it: a cap of 0, or one above that
+    ceiling, is the ceiling. A frame whose stated length is over the cap
+    is refused when its prefix arrives, before any of it is buffered. The
+    first thing wrong with the stream is kept as problem and is final:
     nothing is read afterwards.
     """
 
     def __init__(self, fd: int, cap: int) -> None:
         self.fd = fd
-        self._cap = cap
-        self._decoder = FrameDecoder(cap)
+        ceiling = MAX_REPLY_BYTES
+        self._at_ceiling = cap == 0 or cap > ceiling
+        self._cap = ceiling if self._at_ceiling else cap
+        self._decoder = FrameDecoder(self._cap)
         self._frames: list[dict[str, object]] = []
         self._received = 0
         self._ended = False
@@ -257,9 +273,7 @@ class ReplyPump:
     def _take(self, most: int) -> int:
         if self.finished:
             return 0
-        want = most
-        if self._cap != 0:
-            want = min(most, self._cap + 1 - self._received)
+        want = min(most, self._cap + 1 - self._received)
         chunk = _read_available(self.fd, want, "reply")
         if chunk is None:
             return 0
@@ -267,7 +281,7 @@ class ReplyPump:
             self._ended = True
             return 0
         self._received += len(chunk)
-        if self._cap != 0 and self._received > self._cap:
+        if self._received > self._cap:
             self._problem = self._over_cap()
             return len(chunk)
         self._frames.extend(self._decoder.feed(chunk))
@@ -281,6 +295,11 @@ class ReplyPump:
         return len(chunk)
 
     def _over_cap(self) -> str:
+        if self._at_ceiling:
+            return (
+                f"the reply is over the protocol's ceiling of {self._cap} bytes, "
+                "which holds whatever limits.compute.reply_bytes says"
+            )
         return (
             f"the reply is over the cap of {self._cap} bytes "
             "(limits.compute.reply_bytes)"

@@ -295,7 +295,8 @@ class TestRunBounded:
         assert len(events) == 1
         event = events[0]
         assert event.outcome is Outcome.REFUSED
-        assert event.isolation is IsolationLevel.ISOLATED
+        assert event.required is IsolationLevel.ISOLATED
+        assert event.achieved is None
         assert event.duration_seconds == 0.0
         assert event.bound is None
 
@@ -333,7 +334,8 @@ class TestOneEventPerRun:
         assert len(events) == 1
         _check_event(events[0], "echo", None)
         assert events[0].outcome is Outcome.COMPLETED
-        assert events[0].isolation is IsolationLevel.BOUNDED
+        assert events[0].required is IsolationLevel.BOUNDED
+        assert events[0].achieved is IsolationLevel.BOUNDED
         assert events[0].duration_seconds == result.duration_seconds
         assert events[0].bound is None
 
@@ -361,7 +363,8 @@ class TestOneEventPerRun:
         _check_event(events[0], "sleep", bounds)
         assert events[0].outcome is Outcome.BOUND_TRIPPED
         assert events[0].bound is Bound.WALL
-        assert events[0].isolation is IsolationLevel.BOUNDED
+        assert events[0].required is IsolationLevel.BOUNDED
+        assert events[0].achieved is None
         assert events[0].duration_seconds > 0.0
         assert _wait_group_gone(spawned[0].pid) == []
 
@@ -387,7 +390,8 @@ class TestOneEventPerRun:
         _check_event(events[0], "unregistered_function", None)
         assert events[0].outcome is Outcome.FAILED
         assert events[0].bound is None
-        assert events[0].isolation is IsolationLevel.BOUNDED
+        assert events[0].required is IsolationLevel.BOUNDED
+        assert events[0].achieved is None
         assert events[0].duration_seconds > 0.0
 
 
@@ -617,7 +621,8 @@ class TestArunBounded:
         assert emitted_on == loop_ident
         assert event.outcome is Outcome.FAILED
         assert event.entry_point == _entry("sleep")
-        assert event.isolation is IsolationLevel.BOUNDED
+        assert event.required is IsolationLevel.BOUNDED
+        assert event.achieved is None
         assert event.bound is None
         assert event.duration_seconds > 0.0
 
@@ -667,7 +672,8 @@ def _report(name: str = "echo") -> Any:
         _completed(1),
         BoundedRunEvent(
             entry_point=_entry(name),
-            isolation=IsolationLevel.BOUNDED,
+            required=IsolationLevel.BOUNDED,
+            achieved=IsolationLevel.BOUNDED,
             bounds=ComputeBounds(),
             outcome=Outcome.COMPLETED,
             duration_seconds=0.1,
@@ -753,6 +759,12 @@ class _DeclaringTool:
         self.isolation = isolation
 
 
+def _bounded(bounds: ComputeBounds) -> Any:
+    from fairlib.core.sandbox import BoundedDispatch
+
+    return BoundedDispatch(bounds=bounds, required=IsolationLevel.BOUNDED)
+
+
 class TestComputeBoundsFor:
     def test_the_abstract_default_applies_the_settings_policy(self, compute) -> None:
         from fairlib.core.sandbox import ComputeBounds, IsolationLevel
@@ -766,7 +778,7 @@ class TestComputeBoundsFor:
         compute(wall_seconds=4.0)
         assert manager.compute_bounds_for(
             _DeclaringTool("t", IsolationLevel.BOUNDED)
-        ) == ComputeBounds(wall_seconds=4)
+        ) == _bounded(ComputeBounds(wall_seconds=4))
 
     def test_the_basic_manager_adds_its_programmatic_ceiling(self, compute) -> None:
         from fairlib.core.sandbox import ComputeBounds, IsolationLevel
@@ -775,11 +787,11 @@ class TestComputeBoundsFor:
         assert manager.compute_bounds_for(_DeclaringTool("t", None)) is None
         assert manager.compute_bounds_for(
             _DeclaringTool("t", IsolationLevel.BOUNDED)
-        ) == ComputeBounds(cpu_seconds=2)
+        ) == _bounded(ComputeBounds(cpu_seconds=2))
         compute(cpu_seconds=1.0, wall_seconds=9.0)
         assert manager.compute_bounds_for(
             _DeclaringTool("t", IsolationLevel.BOUNDED)
-        ) == ComputeBounds(cpu_seconds=1, wall_seconds=9)
+        ) == _bounded(ComputeBounds(cpu_seconds=1, wall_seconds=9))
 
     def test_the_basic_manager_bounds_a_named_undeclared_tool(self) -> None:
         from fairlib.core.sandbox import ComputeBounds
@@ -790,7 +802,7 @@ class TestComputeBoundsFor:
         assert manager.compute_bounds_for(_DeclaringTool("other", None)) is None
         assert manager.compute_bounds_for(
             _DeclaringTool("third_party", None)
-        ) == ComputeBounds(wall_seconds=3)
+        ) == _bounded(ComputeBounds(wall_seconds=3))
 
     def test_the_named_map_is_copied_at_construction(self) -> None:
         from fairlib.core.sandbox import ComputeBounds
@@ -798,8 +810,8 @@ class TestComputeBoundsFor:
         named = {"t": ComputeBounds(wall_seconds=3)}
         manager = BasicSecurityManager(bounded_tools=named)
         named.clear()
-        assert manager.compute_bounds_for(_DeclaringTool("t", None)) == ComputeBounds(
-            wall_seconds=3
+        assert manager.compute_bounds_for(_DeclaringTool("t", None)) == _bounded(
+            ComputeBounds(wall_seconds=3)
         )
 
     @pytest.mark.parametrize("bad", [{"wall_seconds": 1}, 5, "10s"])
@@ -830,3 +842,49 @@ class TestComputeBoundsFor:
         with pytest.raises(ConfigurationError, match="capability bag"):
             clone.compute_bounds_for(_DeclaringTool("t", IsolationLevel.BOUNDED))
         assert clone.compute_bounds_for(_DeclaringTool("t", None)) is None
+
+
+class TestTheDispatchAnswer:
+    def test_an_isolated_tool_is_answered_a_dispatch_with_nothing_configured(
+        self,
+    ) -> None:
+        from fairlib.core.sandbox import BoundedDispatch
+
+        answer = BasicSecurityManager().compute_bounds_for(
+            _DeclaringTool("t", IsolationLevel.ISOLATED)
+        )
+        assert answer == BoundedDispatch(
+            bounds=ComputeBounds(), required=IsolationLevel.ISOLATED
+        )
+
+    def test_the_programmatic_ceiling_bounds_an_isolated_dispatch(self) -> None:
+        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=2))
+        answer = manager.compute_bounds_for(
+            _DeclaringTool("t", IsolationLevel.ISOLATED)
+        )
+        assert answer is not None
+        assert answer.required is IsolationLevel.ISOLATED
+        assert answer.bounds == ComputeBounds(wall_seconds=2)
+
+
+@linux_only
+class TestTheReplyCeilingIsAFailedRun:
+    def test_a_reply_over_the_ceiling_is_a_worker_error_and_a_failed_event(
+        self, spawned, compute, monkeypatch
+    ):
+        from fairlib.modules.security import bounded_io
+
+        compute(reply_bytes=0)
+        monkeypatch.setattr(bounded_io, "MAX_REPLY_BYTES", 4096)
+        bus, events = _bus()
+        with pytest.raises(SandboxWorkerError, match="ceiling"):
+            BasicSecurityManager(events=bus).run_bounded(
+                _entry("echo"),
+                {"value": "v" * 100000},
+                bounds=ComputeBounds(wall_seconds=30),
+            )
+        assert len(events) == 1
+        assert events[0].outcome is Outcome.FAILED
+        assert events[0].bound is None
+        assert events[0].required is IsolationLevel.BOUNDED
+        assert events[0].achieved is None

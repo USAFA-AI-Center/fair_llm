@@ -31,6 +31,7 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
     Bound,
+    BoundedDispatch,
     BoundedResult,
     ComputeBounds,
     IsolationLevel,
@@ -45,9 +46,15 @@ from fairlib.modules.security.sandbox_selftest import SelftestTool
 _WALL = ComputeBounds(wall_seconds=10)
 
 
+def _bounded(bounds: ComputeBounds = _WALL) -> BoundedDispatch:
+    return BoundedDispatch(bounds=bounds, required=IsolationLevel.BOUNDED)
+
+
 def _run(tool: AbstractTool, text: str, bounds: ComputeBounds = _WALL) -> ToolOutput:
     manager = BasicSecurityManager()
-    return asyncio.run(manager.arun_tool_bounded(tool, StringInput(input=text), bounds))
+    return asyncio.run(
+        manager.arun_tool_bounded(tool, StringInput(input=text), _bounded(bounds))
+    )
 
 
 class TestThroughTheRealChild:
@@ -132,7 +139,7 @@ class TestThroughTheRealChild:
         manager = BasicSecurityManager(events=bus)
         asyncio.run(
             manager.arun_tool_bounded(
-                SelftestTool(), StringInput(input="echo:e"), _WALL
+                SelftestTool(), StringInput(input="echo:e"), _bounded()
             )
         )
         assert [e.entry_point for e in seen] == [BOUNDED_TOOL_ENTRY_POINT]
@@ -180,6 +187,7 @@ class _RecordingManager(AbstractSecurityManager):
         self.result = result
         self.requests: list[tuple[str, dict[str, Any], Optional[ComputeBounds]]] = []
         self.tool_names: list[Optional[str]] = []
+        self.required: list[Optional[IsolationLevel]] = []
 
     def validate_input(self, text: str) -> bool:
         return True
@@ -194,6 +202,7 @@ class _RecordingManager(AbstractSecurityManager):
         self, entry_point, arguments, *, bounds=None, required=None, tool_name=None
     ):
         self.tool_names.append(tool_name)
+        self.required.append(required)
         self.requests.append((entry_point, dict(arguments), bounds))
         if self.result is None:
             raise SandboxWorkerError("no child here")
@@ -270,7 +279,7 @@ class TestTheRequest:
     def test_the_manager_sends_it_to_the_generic_entry_point(self) -> None:
         manager = _RecordingManager(_result())
         output = asyncio.run(
-            manager.arun_tool_bounded(_Echo(), StringInput(input="x"), _WALL)
+            manager.arun_tool_bounded(_Echo(), StringInput(input="x"), _bounded())
         )
         assert output == TextResult(result="ok")
         assert manager.requests == [
@@ -290,7 +299,9 @@ class TestTheRequest:
         cls = type("MainTool", (_Echo,), {"__module__": "__main__"})
         manager = _RecordingManager(_result())
         with pytest.raises(ConfigurationError, match="__main__"):
-            asyncio.run(manager.arun_tool_bounded(cls(), StringInput(input="x"), _WALL))
+            asyncio.run(
+                manager.arun_tool_bounded(cls(), StringInput(input="x"), _bounded())
+            )
         assert manager.requests == []
         del tool
 
@@ -337,7 +348,7 @@ class TestTheRequest:
 
         with pytest.raises(SandboxUnavailableError):
             asyncio.run(
-                _Bare().arun_tool_bounded(_Echo(), StringInput(input="x"), _WALL)
+                _Bare().arun_tool_bounded(_Echo(), StringInput(input="x"), _bounded())
             )
 
 
@@ -583,7 +594,7 @@ class TestTheToolNameOnTheRun:
                 manager.arun_tool_bounded(
                     SelftestTool(),
                     StringInput(input="sleep:30"),
-                    ComputeBounds(wall_seconds=1),
+                    _bounded(ComputeBounds(wall_seconds=1)),
                 )
             )
         assert "tool 'sandbox_selftest_tool'" in str(info.value)
@@ -670,3 +681,26 @@ class TestRequestEdges:
             )
         assert "tool 'my_tool'" in str(info.value)
         assert "bounded_tool:run_tool" not in str(info.value)
+
+
+class TestTheDispatchReachesTheRun:
+    @pytest.mark.parametrize("level", list(IsolationLevel))
+    def test_the_bounds_and_the_required_level_travel_together(self, level) -> None:
+        manager = _RecordingManager(_result())
+        dispatch = BoundedDispatch(bounds=ComputeBounds(cpu_seconds=2), required=level)
+        asyncio.run(
+            manager.arun_tool_bounded(_Echo(), StringInput(input="x"), dispatch)
+        )
+        assert manager.required == [level]
+        assert manager.requests[0][2] == ComputeBounds(cpu_seconds=2)
+
+    @pytest.mark.parametrize("bad", [ComputeBounds(wall_seconds=1), None, "bounded"])
+    def test_an_answer_that_is_not_a_dispatch_is_refused_before_any_run(
+        self, bad: object
+    ) -> None:
+        manager = _RecordingManager(_result())
+        with pytest.raises(ConfigurationError, match="BoundedDispatch"):
+            asyncio.run(
+                manager.arun_tool_bounded(_Echo(), StringInput(input="x"), bad)  # type: ignore[arg-type]
+            )
+        assert manager.requests == []

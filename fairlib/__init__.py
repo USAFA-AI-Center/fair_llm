@@ -262,6 +262,7 @@ _LAZY_LOAD_MAP = {
     "IsolationLevel": "fairlib.core.sandbox",
     "isolation_satisfies": "fairlib.core.sandbox",
     "ComputeBounds": "fairlib.core.sandbox",
+    "BoundedDispatch": "fairlib.core.sandbox",
     "RaisedInChild": "fairlib.core.sandbox",
     "BoundedResult": "fairlib.core.sandbox",
     "bounded_entry_point": "fairlib.core.sandbox",
@@ -562,6 +563,7 @@ __all__ = [
     "IsolationLevel",
     "isolation_satisfies",
     "ComputeBounds",
+    "BoundedDispatch",
     "RaisedInChild",
     "BoundedResult",
     "bounded_entry_point",
@@ -672,6 +674,7 @@ if TYPE_CHECKING:
     from fairlib.core.capability_bag import CapabilityBag, attenuate
     from fairlib.core.sandbox import (
         Bound,
+        BoundedDispatch,
         BoundedResult,
         ComputeBounds,
         IsolationLevel,

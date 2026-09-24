@@ -451,7 +451,8 @@ def _bounded_run_event(**overrides):
 
     fields = {
         "entry_point": "fairlib.modules.security.sandbox_selftest:echo",
-        "isolation": IsolationLevel.BOUNDED,
+        "required": IsolationLevel.BOUNDED,
+        "achieved": IsolationLevel.BOUNDED,
         "bounds": ComputeBounds(wall_seconds=10),
         "outcome": BoundedRunEvent.Outcome.COMPLETED,
         "duration_seconds": 0.5,
@@ -487,7 +488,8 @@ class TestBoundedRunEvent:
         }
         assert [item.name for item in dataclasses.fields(BoundedRunEvent)] == [
             "entry_point",
-            "isolation",
+            "required",
+            "achieved",
             "bounds",
             "outcome",
             "duration_seconds",
@@ -507,7 +509,7 @@ class TestBoundedRunEvent:
         )
         assert tripped.outcome is BoundedRunEvent.Outcome.BOUND_TRIPPED
         assert tripped.bound is Bound.WALL
-        assert tripped.isolation is IsolationLevel.BOUNDED
+        assert tripped.required is IsolationLevel.BOUNDED
         assert tripped.bounds == ComputeBounds(wall_seconds=10)
         assert tripped.duration_seconds == 10.2
 
@@ -568,7 +570,8 @@ class TestBoundedRunEventToolName:
 
         fields = dict(
             entry_point="pkg.mod:fn",
-            isolation=IsolationLevel.BOUNDED,
+            required=IsolationLevel.BOUNDED,
+            achieved=IsolationLevel.BOUNDED,
             bounds=ComputeBounds(),
             outcome=BoundedRunEvent.Outcome.COMPLETED,
             duration_seconds=0.1,
@@ -588,3 +591,66 @@ class TestBoundedRunEventToolName:
 
         with pytest.raises(ConfigurationError, match="tool_name"):
             self._event(tool_name=bad)
+
+
+class TestBoundedRunEventLevels:
+    """The event names the level the run required and the level the child reached."""
+
+    def test_the_required_and_achieved_levels_are_carried(self) -> None:
+        from fairlib.core.sandbox import IsolationLevel
+
+        event = _bounded_run_event(
+            required=IsolationLevel.BOUNDED, achieved=IsolationLevel.ISOLATED
+        )
+        assert event.required is IsolationLevel.BOUNDED
+        assert event.achieved is IsolationLevel.ISOLATED
+
+    @pytest.mark.parametrize("outcome", ["BOUND_TRIPPED", "REFUSED", "FAILED"])
+    def test_a_run_without_a_handshake_carries_no_achieved_level(
+        self, outcome: str
+    ) -> None:
+        from fairlib.core.events import BoundedRunEvent
+        from fairlib.core.sandbox import Bound
+
+        bound = Bound.WALL if outcome == "BOUND_TRIPPED" else None
+        event = _bounded_run_event(
+            outcome=BoundedRunEvent.Outcome[outcome], achieved=None, bound=bound
+        )
+        assert event.achieved is None
+
+    @pytest.mark.parametrize("outcome", ["COMPLETED", "RAISED"])
+    def test_a_run_that_reached_its_entry_point_names_its_achieved_level(
+        self, outcome: str
+    ) -> None:
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.events import BoundedRunEvent
+
+        with pytest.raises(ConfigurationError, match="achieved"):
+            _bounded_run_event(outcome=BoundedRunEvent.Outcome[outcome], achieved=None)
+
+    def test_an_achieved_level_that_does_not_satisfy_the_required_one_is_refused(
+        self,
+    ) -> None:
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.sandbox import IsolationLevel
+
+        with pytest.raises(ConfigurationError, match="satisfy"):
+            _bounded_run_event(
+                required=IsolationLevel.ISOLATED, achieved=IsolationLevel.BOUNDED
+            )
+
+    @pytest.mark.parametrize("field", ["required", "achieved"])
+    @pytest.mark.parametrize("bad", ["bounded", 1])
+    def test_a_level_that_is_not_an_isolation_level_is_refused(
+        self, field: str, bad: object
+    ) -> None:
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match=field):
+            _bounded_run_event(**{field: bad})
+
+    def test_required_is_never_optional(self) -> None:
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="required"):
+            _bounded_run_event(required=None)

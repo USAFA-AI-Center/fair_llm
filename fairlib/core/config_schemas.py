@@ -517,8 +517,8 @@ class ComputeLimits(BaseModel):
     stopped; 0 = unlimited."""
 
     reply_bytes: int = Field(default=0, ge=0)
-    """Bytes of the child's reply the parent reads; 0 = unlimited, which
-    lets a child exhaust the parent's memory."""
+    """Bytes of the child's reply the parent reads; 0 = up to the protocol's
+    fixed ceiling of 64 MiB, which also holds any larger value."""
 
     request_bytes: int = Field(default=0, ge=0)
     """Bytes of one request the parent sends to the child; 0 = unlimited."""

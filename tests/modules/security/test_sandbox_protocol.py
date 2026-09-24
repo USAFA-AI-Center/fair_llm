@@ -36,6 +36,7 @@ def _request(**overrides: object) -> dict[str, object]:
         "int_max_str_digits": 4300,
         "text_chars": 0,
         "origin_paths": [],
+        "required": "bounded",
         "result_fd": 5,
     }
     fields.update(overrides)
@@ -199,6 +200,7 @@ class TestRequest:
                 int_max_str_digits=0,
                 text_chars=200,
                 origin_paths=["/a/b.py"],
+                required="isolated",
                 result_fd=9,
             )
         )
@@ -215,6 +217,7 @@ class TestRequest:
             int_max_str_digits=0,
             text_chars=200,
             origin_paths=("/a/b.py",),
+            required="isolated",
             result_fd=9,
         )
         assert type(parsed.cpu_seconds) is float
@@ -255,6 +258,7 @@ class TestRequest:
             "int_max_str_digits",
             "text_chars",
             "origin_paths",
+            "required",
             "result_fd",
         ],
     )
@@ -570,3 +574,30 @@ class TestIsJsonValueCycles:
         # forge it to skip a cycle.
         assert is_json_value((object(), id(cycle))) is False
         assert is_json_value([cycle, (object(), id(cycle))]) is False
+
+
+class TestTheRequiredLevel:
+    """The request names the level the run requires, as the public enum value."""
+
+    def test_the_level_names_are_the_public_enum_values(self) -> None:
+        assert protocol.ISOLATION_BOUNDED == IsolationLevel.BOUNDED.value
+        assert protocol.ISOLATION_ISOLATED == IsolationLevel.ISOLATED.value
+        assert protocol.ISOLATION_LEVELS == frozenset(
+            level.value for level in IsolationLevel
+        )
+
+    @pytest.mark.parametrize("level", sorted(level.value for level in IsolationLevel))
+    def test_every_level_parses(self, level: str) -> None:
+        parsed = parse_request(_request(required=level))
+        assert isinstance(parsed, WorkerRequest)
+        assert parsed.required == level
+
+    @pytest.mark.parametrize("bad", ["total", "", "BOUNDED", None, 1, ["bounded"]])
+    def test_a_level_the_protocol_does_not_name_is_refused(self, bad: object) -> None:
+        outcome = parse_request(_request(required=bad))
+        assert isinstance(outcome, str)
+        assert "required" in outcome
+
+    def test_the_protocol_version_counts_the_required_field(self) -> None:
+        assert protocol.PROTOCOL_VERSION == 2
+        assert _request()["protocol"] == 2

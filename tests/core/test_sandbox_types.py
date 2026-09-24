@@ -13,7 +13,7 @@ import pytest
 
 import fairlib.core.config as config_mod
 from fairlib.core.config import configure_settings
-from fairlib.core.errors import ConfigurationError, SandboxUnavailableError
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.sandbox import (
     Bound,
     BoundedResult,
@@ -579,6 +579,12 @@ class TestNamedInSettings:
             ComputeBounds.named_in_settings(7)  # type: ignore[arg-type]
 
 
+def _dispatch(bounds: ComputeBounds) -> Any:
+    from fairlib.core.sandbox import BoundedDispatch
+
+    return BoundedDispatch(bounds=bounds, required=IsolationLevel.BOUNDED)
+
+
 class TestForTool:
     def test_undeclared_and_unnamed_is_in_process(
         self, tmp_path: Path, restore_settings: None
@@ -594,32 +600,34 @@ class TestForTool:
     ) -> None:
         _configure(tmp_path, _CEILING)
         assert ComputeBounds.for_tool("plain", IsolationLevel.BOUNDED) == (
-            ComputeBounds.from_settings()
+            _dispatch(ComputeBounds.from_settings())
         )
 
     def test_a_named_tool_runs_bounded_without_declaring(
         self, tmp_path: Path, restore_settings: None
     ) -> None:
         _configure(tmp_path, _TOOLS_MAP)
-        assert ComputeBounds.for_tool("named_tool", None) == ComputeBounds(
-            cpu_seconds=8, wall_seconds=3
+        assert ComputeBounds.for_tool("named_tool", None) == _dispatch(
+            ComputeBounds(cpu_seconds=8, wall_seconds=3)
         )
 
     def test_a_named_entry_tightens_and_never_widens(
         self, tmp_path: Path, restore_settings: None
     ) -> None:
         _configure(tmp_path, _TOOLS_MAP)
-        bounds = ComputeBounds.for_tool("named_tool", IsolationLevel.BOUNDED)
-        assert bounds is not None
-        assert bounds.cpu_seconds == 8  # the entry asked for 20; the ceiling is 8
-        assert bounds.wall_seconds == 3  # the entry tightened 10 to 3
+        dispatch = ComputeBounds.for_tool("named_tool", IsolationLevel.BOUNDED)
+        assert dispatch is not None
+        assert (
+            dispatch.bounds.cpu_seconds == 8
+        )  # the entry asked for 20; the ceiling is 8
+        assert dispatch.bounds.wall_seconds == 3  # the entry tightened 10 to 3
 
     def test_an_inheriting_entry_takes_the_ceiling(
         self, tmp_path: Path, restore_settings: None
     ) -> None:
         _configure(tmp_path, _TOOLS_MAP)
-        assert ComputeBounds.for_tool("inheriting_tool", None) == ComputeBounds(
-            cpu_seconds=8, wall_seconds=10
+        assert ComputeBounds.for_tool("inheriting_tool", None) == _dispatch(
+            ComputeBounds(cpu_seconds=8, wall_seconds=10)
         )
 
     def test_the_named_argument_wins_over_the_settings_map(
@@ -629,7 +637,7 @@ class TestForTool:
         bounds = ComputeBounds.for_tool(
             "named_tool", None, named={"named_tool": ComputeBounds(wall_seconds=1)}
         )
-        assert bounds == ComputeBounds(cpu_seconds=8, wall_seconds=1)
+        assert bounds == _dispatch(ComputeBounds(cpu_seconds=8, wall_seconds=1))
 
     def test_the_ceiling_argument_tightens_the_settings(
         self, tmp_path: Path, restore_settings: None
@@ -638,21 +646,26 @@ class TestForTool:
         bounds = ComputeBounds.for_tool(
             "plain", IsolationLevel.BOUNDED, ceiling=ComputeBounds(wall_seconds=2)
         )
-        assert bounds == ComputeBounds(
-            cpu_seconds=8, memory_bytes=4294967296, wall_seconds=2, output_bytes=65536
+        assert bounds == _dispatch(
+            ComputeBounds(
+                cpu_seconds=8,
+                memory_bytes=4294967296,
+                wall_seconds=2,
+                output_bytes=65536,
+            )
         )
 
     def test_a_ceiling_argument_alone_bounds_a_declared_tool(self) -> None:
         bounds = ComputeBounds.for_tool(
             "plain", IsolationLevel.BOUNDED, ceiling=ComputeBounds(wall_seconds=5)
         )
-        assert bounds == ComputeBounds(wall_seconds=5)
+        assert bounds == _dispatch(ComputeBounds(wall_seconds=5))
 
     def test_a_named_argument_alone_bounds_an_undeclared_tool(self) -> None:
         bounds = ComputeBounds.for_tool(
             "plain", None, named={"plain": ComputeBounds(cpu_seconds=4)}
         )
-        assert bounds == ComputeBounds(cpu_seconds=4)
+        assert bounds == _dispatch(ComputeBounds(cpu_seconds=4))
 
     def test_memory_without_a_wall_is_refused_on_the_effective_bounds(self) -> None:
         with pytest.raises(ConfigurationError, match="wall"):
@@ -660,11 +673,11 @@ class TestForTool:
                 "plain", None, named={"plain": ComputeBounds(memory_bytes=1 << 30)}
             )
 
-    def test_isolated_is_refused_typed(self) -> None:
-        with pytest.raises(SandboxUnavailableError) as info:
-            ComputeBounds.for_tool("plain", IsolationLevel.ISOLATED)
-        assert info.value.required is IsolationLevel.ISOLATED
-        assert IsolationLevel.BOUNDED in info.value.available
+    def test_isolated_is_answered_even_when_nothing_is_bounded(self) -> None:
+        dispatch = ComputeBounds.for_tool("plain", IsolationLevel.ISOLATED)
+        assert dispatch is not None
+        assert dispatch.required is IsolationLevel.ISOLATED
+        assert dispatch.bounds.is_unbounded()
 
     @pytest.mark.parametrize("bad", ["bounded", 1, True])
     def test_a_declaration_that_is_not_a_level_is_refused(self, bad: object) -> None:
@@ -711,3 +724,154 @@ class TestNamedEntryValues:
         )
         with pytest.raises(ConfigurationError, match="not a finite number"):
             ComputeBounds.named_in_settings("t")
+
+
+_BOUND_FIELD_NAMES = [field.name for field in dataclasses.fields(ComputeBounds)]
+
+
+def _one_field(name: str, value: int) -> ComputeBounds:
+    return ComputeBounds(**{name: value})
+
+
+class TestBoundedDispatch:
+    def test_is_a_frozen_keyword_only_value(self) -> None:
+        from fairlib.core.sandbox import BoundedDispatch
+
+        dispatch = BoundedDispatch(
+            bounds=ComputeBounds(wall_seconds=2), required=IsolationLevel.BOUNDED
+        )
+        assert dispatch.bounds == ComputeBounds(wall_seconds=2)
+        assert dispatch.required is IsolationLevel.BOUNDED
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            dispatch.required = IsolationLevel.ISOLATED  # type: ignore[misc]
+        with pytest.raises(TypeError):
+            BoundedDispatch(ComputeBounds(), IsolationLevel.BOUNDED)  # type: ignore[misc]
+
+    def test_equal_dispatches_compare_and_hash_alike(self) -> None:
+        from fairlib.core.sandbox import BoundedDispatch
+
+        first = BoundedDispatch(
+            bounds=ComputeBounds(), required=IsolationLevel.ISOLATED
+        )
+        second = BoundedDispatch(
+            bounds=ComputeBounds(), required=IsolationLevel.ISOLATED
+        )
+        assert first == second and hash(first) == hash(second)
+        assert first != BoundedDispatch(
+            bounds=ComputeBounds(), required=IsolationLevel.BOUNDED
+        )
+
+    @pytest.mark.parametrize("bad", [None, {"wall_seconds": 1}, 5])
+    def test_bounds_that_are_not_compute_bounds_are_refused(self, bad: object) -> None:
+        from fairlib.core.sandbox import BoundedDispatch
+
+        with pytest.raises(ConfigurationError, match="bounds"):
+            BoundedDispatch(bounds=bad, required=IsolationLevel.BOUNDED)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("bad", [None, "bounded", 1])
+    def test_a_required_level_that_is_not_a_level_is_refused(self, bad: object) -> None:
+        from fairlib.core.sandbox import BoundedDispatch
+
+        with pytest.raises(ConfigurationError, match="required"):
+            BoundedDispatch(bounds=ComputeBounds(), required=bad)  # type: ignore[arg-type]
+
+    def test_exported_from_the_package(self) -> None:
+        import fairlib
+        import fairlib.core.sandbox as sandbox_mod
+        from fairlib import BoundedDispatch as Exported
+
+        assert Exported is sandbox_mod.BoundedDispatch
+        assert "BoundedDispatch" in fairlib.__all__
+        assert "BoundedDispatch" in sandbox_mod.__all__
+
+
+class TestForToolAnswersADispatch:
+    def test_an_isolated_declaration_is_a_dispatch_with_nothing_configured(
+        self,
+    ) -> None:
+        from fairlib.core.sandbox import BoundedDispatch
+
+        assert ComputeBounds.for_tool(
+            "plain", IsolationLevel.ISOLATED
+        ) == BoundedDispatch(bounds=ComputeBounds(), required=IsolationLevel.ISOLATED)
+
+    def test_an_isolated_declaration_runs_under_the_configured_ceiling(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        from fairlib.core.sandbox import BoundedDispatch
+
+        _configure(tmp_path, _CEILING)
+        assert ComputeBounds.for_tool(
+            "plain", IsolationLevel.ISOLATED
+        ) == BoundedDispatch(
+            bounds=ComputeBounds.from_settings(), required=IsolationLevel.ISOLATED
+        )
+
+    def test_a_named_isolated_tool_keeps_its_declared_level(self) -> None:
+        dispatch = ComputeBounds.for_tool(
+            "plain",
+            IsolationLevel.ISOLATED,
+            named={"plain": ComputeBounds(cpu_seconds=4)},
+        )
+        assert dispatch is not None
+        assert dispatch.required is IsolationLevel.ISOLATED
+        assert dispatch.bounds == ComputeBounds(cpu_seconds=4)
+
+    def test_a_bounded_declaration_requires_bounded(self) -> None:
+        dispatch = ComputeBounds.for_tool(
+            "plain", IsolationLevel.BOUNDED, ceiling=ComputeBounds(wall_seconds=5)
+        )
+        assert dispatch is not None
+        assert dispatch.required is IsolationLevel.BOUNDED
+        assert dispatch.bounds == ComputeBounds(wall_seconds=5)
+
+    def test_a_named_undeclared_tool_requires_bounded(self) -> None:
+        dispatch = ComputeBounds.for_tool(
+            "plain", None, named={"plain": ComputeBounds(wall_seconds=3)}
+        )
+        assert dispatch is not None
+        assert dispatch.required is IsolationLevel.BOUNDED
+
+
+class TestTheHelpersFollowTheFields:
+    def test_every_field_has_a_kind_and_every_kind_a_field(self) -> None:
+        import fairlib.core.sandbox as sandbox_mod
+
+        assert set(sandbox_mod._BOUND_FIELD_KINDS) == set(_BOUND_FIELD_NAMES)
+
+    @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
+    def test_one_field_set_is_bounded(self, name: str) -> None:
+        assert _one_field(name, 1).is_unbounded() is False
+        assert ComputeBounds().is_unbounded() is True
+
+    @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
+    def test_the_clamp_tightens_each_field(self, name: str) -> None:
+        assert _one_field(name, 5).clamped_to(_one_field(name, 3)) == _one_field(
+            name, 3
+        )
+        assert ComputeBounds().clamped_to(_one_field(name, 3)) == _one_field(name, 3)
+        assert _one_field(name, 3).clamped_to(ComputeBounds()) == _one_field(name, 3)
+
+    @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
+    def test_a_negative_value_is_refused_on_each_field(self, name: str) -> None:
+        with pytest.raises(ConfigurationError, match=name):
+            _one_field(name, -1)
+
+    @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
+    def test_a_named_entry_reads_each_field(
+        self, name: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            config_mod.settings.limits.compute, "tools", {"t": {name: 2}}
+        )
+        assert ComputeBounds.named_in_settings("t") == _one_field(name, 2)
+
+    @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
+    def test_the_settings_are_read_for_each_field(
+        self, name: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        compute = config_mod.settings.limits.compute
+        monkeypatch.setattr(compute, "wall_seconds", 7)
+        monkeypatch.setattr(compute, name, 2)
+        expected = ComputeBounds(**{"wall_seconds": 7, name: 2})
+        assert ComputeBounds.from_settings() == expected

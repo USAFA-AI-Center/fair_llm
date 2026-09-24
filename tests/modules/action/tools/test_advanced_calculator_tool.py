@@ -831,9 +831,10 @@ class TestTheDeclaration:
 
     def test_the_policy_answers_the_ceiling_once_configured(self, compute):
         compute(wall_seconds=30)
-        assert BasicSecurityManager().compute_bounds_for(
-            AdvancedCalculusTool()
-        ) == ComputeBounds(wall_seconds=30)
+        dispatch = BasicSecurityManager().compute_bounds_for(AdvancedCalculusTool())
+        assert dispatch is not None
+        assert dispatch.bounds == ComputeBounds(wall_seconds=30)
+        assert dispatch.required is IsolationLevel.BOUNDED
 
 
 class TestAMemoryErrorInProcess:

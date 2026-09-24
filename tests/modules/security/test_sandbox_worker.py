@@ -48,6 +48,7 @@ def _request(function: str, arguments: Optional[dict[str, Any]] = None, **fields
         "int_max_str_digits": 4300,
         "text_chars": 0,
         "origin_paths": [],
+        "required": "bounded",
         "result_fd": 3,
     }
     values.update(fields)
@@ -1023,3 +1024,29 @@ class TestAChildThatLeadsNoGroup:
             shim.wait(PATIENCE_SECONDS)
         assert shim.returncode == 0, err
         assert json.loads(out) == {"leader": False, "code": -signal.SIGKILL}
+
+
+@linux_only
+class TestTheRequiredLevelInTheChild:
+    def test_a_bounded_request_is_attested_bounded(self, spawn):
+        child, code = _run(spawn, _request("echo", {"value": 1}, required="bounded"))
+        assert code == 0, child.stderr
+        assert child.frames[0]["isolation"] == protocol.ISOLATION_BOUNDED
+
+    def test_a_level_this_child_does_not_apply_is_a_confinement_failure(
+        self, spawn, tmp_path
+    ):
+        marker = tmp_path / "called.marker"
+        child, code = _run(
+            spawn,
+            _request(
+                "unregistered_function",
+                {"marker_path": str(marker)},
+                required="isolated",
+            ),
+        )
+        assert code == protocol.EXIT_CODES[protocol.STATUS_CONFINEMENT_FAILED]
+        assert [f["frame"] for f in child.frames] == [protocol.FRAME_RESULT]
+        assert child.frames[0]["status"] == protocol.STATUS_CONFINEMENT_FAILED
+        assert "isolated" in child.frames[0]["text"]
+        assert not marker.exists()

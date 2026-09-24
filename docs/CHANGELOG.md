@@ -53,7 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the bound; `SandboxWorkerError` covers
   every other failure of a bounded child, and `SandboxUnavailableError` (a
   `ConfigurationError`) carries the `required` level and the `available` set.
-  `BoundedRunEvent` (entry point, isolation level, effective bounds, outcome
+  `BoundedRunEvent` (entry point, the required and the achieved isolation
+  level, effective bounds, outcome
   `COMPLETED` / `RAISED` / `BOUND_TRIPPED` / `REFUSED` / `FAILED`, the
   tripped bound, duration) is a bus event the trace recorder records.
   `AbstractSecurityManager.run_bounded` / `arun_bounded` run a registered
@@ -94,7 +95,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through `dispatch_bounds` by `AbstractSecurityManager.compute_bounds_for`
   (concrete on the ABC, so every manager answers alike): the tool's own
   entry clamped to the ceiling, where a per-tool value tightens and never
-  widens, and an all-zero result means in-process. `limits.compute.tools`
+  widens, and an all-zero result means in-process for a tool that does not
+  declare `IsolationLevel.ISOLATED`. `limits.compute.tools`
   maps a tool name to its own `cpu_seconds`, `memory_bytes`, `wall_seconds`
   and `output_bytes` (0 inherits the ceiling) and ships empty;
   `BasicSecurityManager(compute_bounds=, bounded_tools=)` is the
@@ -152,6 +154,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SandboxUnavailableError` naming the fix, surfaced at the dispatch
   boundary as a `ToolInvocationError`, and never runs the tool in-process
   under configured bounds. The batch path takes the same branch.
+
+- `ComputeBounds.for_tool`, `dispatch_bounds` and
+  `AbstractSecurityManager.compute_bounds_for` answer a `BoundedDispatch`
+  (`bounds`, `required`), a frozen keyword-only value exported from
+  `fairlib`, or None for in-process: the effective bounds and the isolation
+  level the run requires are one decision. A tool that declares
+  `IsolationLevel.ISOLATED` is answered with a dispatch even when every bound
+  is 0, so its isolation never depends on a configured cap; the manager
+  refuses that run with `SandboxUnavailableError` before any child starts
+  while no manager reaches `ISOLATED`. `arun_tool_bounded(tool, tool_input,
+  dispatch)` takes the dispatch and runs at its required level, and refuses
+  anything else with `ConfigurationError`; the `ToolExecutor` passes the
+  manager's answer through as it stands and refuses an answer that is not a
+  `BoundedDispatch` or None. `BoundedRunEvent` carries `required` (the level
+  the caller required) and `achieved` (the level the child attested in its
+  handshake, None for a run that produced no result); an `achieved` level
+  that does not satisfy `required`, or a `COMPLETED` or `RAISED` event
+  without one, is refused with `ConfigurationError`. The request to the
+  bounded child names the level the run requires. A reply is held to a fixed
+  protocol ceiling of 64 MiB whatever `limits.compute.reply_bytes` says (0
+  means up to that ceiling): a reply over it is a `SandboxWorkerError` and a
+  `FAILED` run, never a tripped bound. Every `ComputeBounds` helper walks the
+  dataclass fields, so each field is checked, clamped and read from the
+  settings alike.
 
 ## [0.6.4] - 2026-09-23
 

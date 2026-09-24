@@ -11,10 +11,11 @@ import it.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from enum import Enum
 from types import FunctionType
 from typing import (
+    Any,
     Callable,
     Mapping,
     Optional,
@@ -26,7 +27,7 @@ from typing import (
 )
 from weakref import WeakSet
 
-from fairlib.core.errors import ConfigurationError, SandboxUnavailableError
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import (
     exact_isinstance,
     limit,
@@ -40,6 +41,7 @@ from fairlib.core.limits import (
 
 __all__ = [
     "Bound",
+    "BoundedDispatch",
     "BoundedResult",
     "ComputeBounds",
     "IsolationLevel",
@@ -178,6 +180,51 @@ A string, so the layer that names it never imports the module that
 implements it; the child imports it by this name."""
 
 
+_SECONDS = "seconds"
+_BYTES = "bytes"
+
+_BOUND_FIELD_KINDS: Mapping[str, str] = {
+    "cpu_seconds": _SECONDS,
+    "memory_bytes": _BYTES,
+    "wall_seconds": _SECONDS,
+    "output_bytes": _BYTES,
+}
+"""The kind of every ComputeBounds field, which says how it is read and checked.
+
+Every helper of ComputeBounds walks the dataclass fields and asks this table
+how to treat each one, so a field added to the class is a row here and is
+never missed by one helper while another handles it. A field with no row is
+refused when a ComputeBounds is built.
+"""
+
+_KIND_TEXT: Mapping[str, str] = {
+    _SECONDS: "a finite number of seconds",
+    _BYTES: "a whole number of bytes",
+}
+
+
+def _kind_of(name: str) -> str:
+    """The kind of the ComputeBounds field name; a field with no kind is a defect."""
+    kind = _BOUND_FIELD_KINDS.get(name)
+    if kind is None:
+        raise ConfigurationError(
+            f"ComputeBounds.{name} has no entry in the field-kind table, so it "
+            "cannot be checked or read."
+        )
+    return kind
+
+
+def _read_field(kind: str, value: object) -> "Optional[Union[int, float]]":
+    """The value as its kind stores it, or None when it is not one of that kind.
+
+    Seconds are stored as an exact float and a count as an exact int.
+    """
+    if kind == _SECONDS:
+        return optional_float(value)
+    count = optional_int(value)
+    return None if count is None else int.__index__(count)
+
+
 def _tighter(mine: _N, ceiling: _N) -> _N:
     """The smaller of two caps, where 0 stands for no cap at all."""
     if mine == 0:
@@ -222,31 +269,19 @@ class ComputeBounds:
     output_bytes: int = 0
 
     def __post_init__(self) -> None:
-        for name in ("cpu_seconds", "wall_seconds"):
-            seconds = optional_float(getattr(self, name))
-            if seconds is None or seconds < 0:
+        for item in fields(self):
+            kind = _kind_of(item.name)
+            value = _read_field(kind, getattr(self, item.name))
+            if value is None or value < 0:
                 raise ConfigurationError(
-                    f"ComputeBounds.{name} must be a finite number of seconds "
+                    f"ComputeBounds.{item.name} must be {_KIND_TEXT[kind]} "
                     "that is 0 (unlimited) or greater."
                 )
-            object.__setattr__(self, name, seconds)
-        for name in ("memory_bytes", "output_bytes"):
-            count = optional_int(getattr(self, name))
-            if count is None or count < 0:
-                raise ConfigurationError(
-                    f"ComputeBounds.{name} must be a whole number of bytes "
-                    "that is 0 (unlimited) or greater."
-                )
-            object.__setattr__(self, name, int.__index__(count))
+            object.__setattr__(self, item.name, value)
 
     def is_unbounded(self) -> bool:
         """True when every field is 0, so nothing about the run is bounded."""
-        return (
-            self.cpu_seconds == 0
-            and self.memory_bytes == 0
-            and self.wall_seconds == 0
-            and self.output_bytes == 0
-        )
+        return all(getattr(self, item.name) == 0 for item in fields(self))
 
     def clamped_to(self, ceiling: "ComputeBounds") -> "ComputeBounds":
         """Return these bounds tightened to ceiling; a clamp never widens.
@@ -262,10 +297,12 @@ class ComputeBounds:
                 f"A ceiling must be a ComputeBounds, not a {type_name(ceiling)}."
             )
         return ComputeBounds(
-            cpu_seconds=_tighter(self.cpu_seconds, ceiling.cpu_seconds),
-            memory_bytes=_tighter(self.memory_bytes, ceiling.memory_bytes),
-            wall_seconds=_tighter(self.wall_seconds, ceiling.wall_seconds),
-            output_bytes=_tighter(self.output_bytes, ceiling.output_bytes),
+            **{
+                item.name: _tighter(
+                    getattr(self, item.name), getattr(ceiling, item.name)
+                )
+                for item in fields(self)
+            }
         )
 
     def require_enforceable(self) -> None:
@@ -288,12 +325,13 @@ class ComputeBounds:
     @classmethod
     def from_settings(cls) -> "ComputeBounds":
         """Return the bounds configured under limits.compute, checked for enforceability."""
-        configured = cls(
-            cpu_seconds=limit_float("limits", "compute", "cpu_seconds"),
-            memory_bytes=limit("limits", "compute", "memory_bytes"),
-            wall_seconds=limit_float("limits", "compute", "wall_seconds"),
-            output_bytes=limit("limits", "compute", "output_bytes"),
-        )
+        values: dict[str, Any] = {}
+        for item in fields(cls):
+            if _kind_of(item.name) == _SECONDS:
+                values[item.name] = limit_float("limits", "compute", item.name)
+            else:
+                values[item.name] = limit("limits", "compute", item.name)
+        configured = cls(**values)
         configured.require_enforceable()
         return configured
 
@@ -315,9 +353,9 @@ class ComputeBounds:
         entry = named_limits("limits", "compute", "tools").get(tool_name)
         if entry is None:
             return None
-        fields = ("cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes")
+        names = [item.name for item in fields(cls)]
         if not isinstance(entry, Mapping) and not all(
-            hasattr(entry, name) for name in fields
+            hasattr(entry, name) for name in names
         ):
             raise ConfigurationError(
                 f"limits.compute.tools.{tool_name} must be a mapping of bound fields, "
@@ -329,27 +367,17 @@ class ComputeBounds:
                 return entry.get(name, 0)
             return getattr(entry, name, 0)
 
-        cpu_seconds = optional_float(field("cpu_seconds"))
-        memory_bytes = optional_int(field("memory_bytes"))
-        wall_seconds = optional_float(field("wall_seconds"))
-        output_bytes = optional_int(field("output_bytes"))
-        if (
-            cpu_seconds is None
-            or memory_bytes is None
-            or wall_seconds is None
-            or output_bytes is None
-        ):
-            raise ConfigurationError(
-                f"limits.compute.tools.{tool_name} holds a value that is not a "
-                "finite number: seconds take a number, byte counts take a whole "
-                "number."
-            )
-        return cls(
-            cpu_seconds=cpu_seconds,
-            memory_bytes=memory_bytes,
-            wall_seconds=wall_seconds,
-            output_bytes=output_bytes,
-        )
+        values: dict[str, Any] = {}
+        for name in names:
+            value = _read_field(_kind_of(name), field(name))
+            if value is None:
+                raise ConfigurationError(
+                    f"limits.compute.tools.{tool_name} holds a value that is not a "
+                    "finite number: seconds take a number, byte counts take a whole "
+                    "number."
+                )
+            values[name] = value
+        return cls(**values)
 
     @classmethod
     def for_tool(
@@ -359,21 +387,26 @@ class ComputeBounds:
         *,
         ceiling: "Optional[ComputeBounds]" = None,
         named: "Optional[Mapping[str, ComputeBounds]]" = None,
-    ) -> "Optional[ComputeBounds]":
-        """Return the bounds a dispatch of tool_name runs under, or None for in-process.
+    ) -> "Optional[BoundedDispatch]":
+        """Return how a dispatch of tool_name runs, or None for in-process.
 
         This is the one policy every security manager applies, so the
         executor gets the same answer whichever manager it holds. A tool
-        runs bounded when it declares IsolationLevel.BOUNDED or when its
+        runs in a child when it declares an isolation level or when its
         name has an entry under limits.compute.tools (or in named, the
         programmatic form of that map); otherwise the answer is None and
         the tool runs in-process. The bounds are the tool's own entry
         clamped to the ceiling, where the ceiling is limits.compute
         tightened by the ceiling argument (the programmatic form of
         limits.compute); a per-tool value tightens and never widens.
-        When the clamped result is unbounded the answer is None: nothing is
-        configured, so nothing runs in a child. IsolationLevel.ISOLATED is
-        refused with SandboxUnavailableError: no manager reaches it yet.
+
+        The required level is the tool's declaration, and BOUNDED for a
+        tool that runs in a child only because it is named. A tool that
+        declares IsolationLevel.ISOLATED always gets a dispatch, even when
+        every bound is 0: isolation is a guarantee of the tool, not a cap,
+        so nothing configured never means in-process for it. For any other
+        tool an unbounded result is None: nothing is configured, so nothing
+        runs in a child.
 
         Args:
             tool_name: The tool's name, the key of limits.compute.tools.
@@ -401,20 +434,14 @@ class ComputeBounds:
             own = cls.named_in_settings(tool_name)
         if isolation is None and own is None:
             return None
-        if isolation is IsolationLevel.ISOLATED:
-            raise SandboxUnavailableError(
-                f"Tool {tool_name!r} declares IsolationLevel.ISOLATED, which no "
-                "security manager reaches yet; declare IsolationLevel.BOUNDED.",
-                required=IsolationLevel.ISOLATED,
-                available=(IsolationLevel.BOUNDED,),
-            )
         effective = cls.effective(ceiling)
         if own is not None:
             effective = own.clamped_to(effective)
             effective.require_enforceable()
-        if effective.is_unbounded():
+        required = IsolationLevel.BOUNDED if isolation is None else isolation
+        if required is not IsolationLevel.ISOLATED and effective.is_unbounded():
             return None
-        return effective
+        return BoundedDispatch(bounds=effective, required=required)
 
     @classmethod
     def effective(cls, requested: "Optional[ComputeBounds]") -> "ComputeBounds":
@@ -438,6 +465,38 @@ class ComputeBounds:
         clamped = requested.clamped_to(ceiling)
         clamped.require_enforceable()
         return clamped
+
+
+@dataclass(frozen=True, kw_only=True)
+class BoundedDispatch:
+    """How one dispatch of a tool runs: under which bounds, at which level.
+
+    A security manager's compute_bounds_for answers with one of these, or
+    None for an in-process run, and arun_tool_bounded takes it. The bounds
+    and the level are one decision, so a tool that must run isolated can
+    never be answered in-process by bounds that happen to be all zero.
+
+    Attributes:
+        bounds: The effective bounds the run is held to, already clamped
+            to the settings ceiling; the all-zero value bounds nothing.
+        required: The isolation level the run must reach; the manager
+            refuses rather than run at a weaker one.
+    """
+
+    bounds: ComputeBounds
+    required: IsolationLevel
+
+    def __post_init__(self) -> None:
+        if type(self.bounds) is not ComputeBounds:
+            raise ConfigurationError(
+                "BoundedDispatch.bounds must be a ComputeBounds, not a "
+                f"{type_name(self.bounds)}."
+            )
+        if type(self.required) is not IsolationLevel:
+            raise ConfigurationError(
+                "BoundedDispatch.required must be an IsolationLevel, not a "
+                f"{type_name(self.required)}."
+            )
 
 
 @dataclass(frozen=True)

@@ -25,6 +25,7 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.limits import bounded, exception_text, exception_type_name, type_name
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
+    BoundedDispatch,
     BoundedResult,
     ComputeBounds,
     IsolationLevel,
@@ -150,19 +151,23 @@ class AbstractSecurityManager(abc.ABC):
 
     def compute_bounds_for(
         self, tool: "AbstractTool", *, tool_name: Optional[str] = None
-    ) -> Optional[ComputeBounds]:
-        """Return the bounds a dispatch of tool runs under, or None for in-process.
+    ) -> Optional[BoundedDispatch]:
+        """Return how a dispatch of tool runs, or None for in-process.
 
-        The executor asks this before every dispatch. A tool runs bounded
-        when it declares IsolationLevel.BOUNDED or is named under
-        limits.compute.tools, and only when the resulting bounds are not
-        all zero; the policy itself is ComputeBounds.for_tool, applied to
-        the settings, so every manager answers alike. A manager that adds
-        programmatic bounds (BasicSecurityManager's compute_bounds= and
-        bounded_tools=) passes them to that same policy. A non-None answer
-        from a manager whose arun_bounded is the default here ends in
-        SandboxUnavailableError at dispatch: configured bounds are never
-        enforced in-process.
+        The executor asks this before every dispatch and hands a non-None
+        answer to arun_tool_bounded as it stands. The answer is a
+        BoundedDispatch: the effective bounds and the isolation level the
+        run requires, one decision, so a tool that declares
+        IsolationLevel.ISOLATED is answered with a dispatch even when every
+        bound is 0. A tool that declares IsolationLevel.BOUNDED or is named
+        under limits.compute.tools runs in a child only when the resulting
+        bounds are not all zero. The policy itself is ComputeBounds.for_tool,
+        applied to the settings, so every manager answers alike. A manager
+        that adds programmatic bounds (BasicSecurityManager's
+        compute_bounds= and bounded_tools=) passes them to that same policy.
+        A non-None answer from a manager whose arun_bounded is the default
+        here ends in SandboxUnavailableError at dispatch: configured bounds
+        are never enforced in-process.
 
         The bounded child holds no security manager, so a dispatch whose
         enforcement lives inside acall cannot travel there and is refused
@@ -269,14 +274,15 @@ class AbstractSecurityManager(abc.ABC):
         self,
         tool: "AbstractTool",
         tool_input: BaseModel,
-        bounds: ComputeBounds,
+        dispatch: BoundedDispatch,
         *,
         tool_name: Optional[str] = None,
     ) -> "ToolOutput":
         """Run one dispatch of tool inside the bounded child and return its output.
 
         The mechanism behind a tool's isolation declaration, called by the
-        executor once compute_bounds_for has answered with bounds. The tool
+        executor with the BoundedDispatch compute_bounds_for answered: the
+        run is held to its bounds and must reach its required level. The tool
         is rebuilt in the child from its class and bounded_construction(),
         the validated input crosses as JSON, and what comes back is
         validated through the tool's own output_schema and returned as the
@@ -285,7 +291,8 @@ class AbstractSecurityManager(abc.ABC):
         raises SandboxUnavailableError: configured bounds are never
         enforced in-process.
 
-        Refused with ConfigurationError before any child starts: a tool
+        Refused with ConfigurationError before any child starts: a
+        dispatch that is not a BoundedDispatch; a tool
         whose class is defined in __main__, nested inside another
         definition, in a module no clean interpreter can import (the
         child runs with -I, so the class must live in an installed
@@ -307,12 +314,18 @@ class AbstractSecurityManager(abc.ABC):
         names the run on its event and in its texts. None reads the tool's
         own name.
         """
+        if type(dispatch) is not BoundedDispatch:
+            raise ConfigurationError(
+                "arun_tool_bounded takes the BoundedDispatch compute_bounds_for "
+                f"answered, not a {type_name(dispatch)}."
+            )
         name = _tool_name_of(tool, tool_name)
         request = bounded_tool_request(tool, tool_input, tool_name=name)
         result = await self.arun_bounded(
             BOUNDED_TOOL_ENTRY_POINT,
             request,
-            bounds=bounds,
+            bounds=dispatch.bounds,
+            required=dispatch.required,
             tool_name=name,
         )
         return bounded_tool_output(tool, result, tool_name=name)
@@ -393,11 +406,12 @@ def dispatch_bounds(
     ceiling: Optional[ComputeBounds] = None,
     named: Optional[Mapping[str, ComputeBounds]] = None,
     capability_bag: Optional["CapabilityBag"] = None,
-) -> Optional[ComputeBounds]:
-    """Return the bounds one dispatch of tool runs under, or None for in-process.
+) -> Optional[BoundedDispatch]:
+    """Return how one dispatch of tool runs, or None for in-process.
 
     The policy every manager applies (ComputeBounds.for_tool on the tool's
-    declaration and name, under the ceiling and the named map), with the
+    declaration and name, under the ceiling and the named map, answering
+    the bounds and the required level together), with the
     two refusals that keep a bounded run from silently dropping the
     enforcement a tool does inside acall: the child holds no security
     manager, so a tool that reaches the network cannot validate its egress
@@ -411,10 +425,10 @@ def dispatch_bounds(
     None reads the tool's own name.
     """
     tool_name = _tool_name_of(tool, tool_name)
-    bounds = ComputeBounds.for_tool(
+    dispatch = ComputeBounds.for_tool(
         tool_name, getattr(tool, "isolation", None), ceiling=ceiling, named=named
     )
-    if bounds is None:
+    if dispatch is None:
         return None
     if declares_network_reach(tool):
         raise ConfigurationError(
@@ -430,7 +444,7 @@ def dispatch_bounds(
             "bag's path and host grants. Dispatch bounded tools from a manager "
             "without a bag, or leave the tool unbounded."
         )
-    return bounds
+    return dispatch
 
 
 def bounded_tool_request(

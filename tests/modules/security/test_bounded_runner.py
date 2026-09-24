@@ -117,7 +117,7 @@ def frame(message):
 
 def handshake(**changes):
     message = {
-        "frame": "handshake", "protocol": 1, "isolation": "bounded",
+        "frame": "handshake", "protocol": PROTOCOL, "isolation": "bounded",
         "pid": os.getpid(), "group_leader": True, "address_space_bytes": None,
         "core_bytes": 0, "dumpable": 0, "threads_pinned": [],
         "wall_backstop_seconds": 0.0, "int_max_str_digits": 4300,
@@ -142,7 +142,12 @@ _READ_REQUEST = "fd = read_request()['result_fd']\n"
 def _fake_worker(tmp_path: Path, body: str, read_request: bool = True) -> BoundedRunner:
     """A runner whose child is a script that speaks the protocol as body says."""
     script = tmp_path / "fake_worker.py"
-    source = _FAKE_PRELUDE + (_READ_REQUEST if read_request else "") + body
+    source = (
+        f"PROTOCOL = {protocol.PROTOCOL_VERSION}\n"
+        + _FAKE_PRELUDE
+        + (_READ_REQUEST if read_request else "")
+        + body
+    )
     script.write_text(source, encoding="ascii")
     return BoundedRunner(worker_path=str(script))
 
@@ -929,7 +934,9 @@ _HOSTILE_REPLIES = {
     ),
     "group_leader_false": "send(fd, handshake(group_leader=False) + result(value=1))\n",
     "group_leader_not_a_bool": "send(fd, handshake(group_leader=1) + result(value=1))\n",
-    "a_wrong_protocol_version": "send(fd, handshake(protocol=2) + result(value=1))\n",
+    "a_wrong_protocol_version": (
+        "send(fd, handshake(protocol=PROTOCOL + 1) + result(value=1))\n"
+    ),
     "a_protocol_version_that_is_a_bool": (
         "send(fd, handshake(protocol=True) + result(value=1))\n"
     ),
@@ -1347,3 +1354,69 @@ class TestTheSourcesStayClean:
         source = (Path(protocol.__file__).parent / name).read_text(encoding="utf-8")
         forbidden = self._EVERYWHERE + (self._IN_THE_PARENT if parent_side else ())
         assert [word for word in forbidden if word in source] == []
+
+
+@linux_only
+class TestTheReplyCeiling:
+    """The protocol caps a reply whatever limits.compute.reply_bytes says."""
+
+    def test_the_ceiling_is_a_private_protocol_constant(self):
+        import fairlib
+
+        assert bounded_io.MAX_REPLY_BYTES == 64 << 20
+        assert "MAX_REPLY_BYTES" not in fairlib.__all__
+
+    def test_an_unlimited_setting_still_stops_at_the_ceiling(
+        self, compute, monkeypatch, spawned
+    ):
+        compute(reply_bytes=0)
+        monkeypatch.setattr(bounded_io, "MAX_REPLY_BYTES", 4096)
+        started = time.monotonic()
+        with pytest.raises(SandboxWorkerError, match="ceiling of 4096"):
+            _run("echo", {"value": "v" * 100000}, ComputeBounds(wall_seconds=30))
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_a_setting_above_the_ceiling_is_held_to_it(self, compute, monkeypatch):
+        compute(reply_bytes=1 << 20)
+        monkeypatch.setattr(bounded_io, "MAX_REPLY_BYTES", 4096)
+        with pytest.raises(SandboxWorkerError, match="ceiling of 4096"):
+            _run("echo", {"value": "v" * 100000}, ComputeBounds(wall_seconds=30))
+
+    def test_a_setting_below_the_ceiling_is_the_cap(self, compute, monkeypatch):
+        compute(reply_bytes=2048)
+        monkeypatch.setattr(bounded_io, "MAX_REPLY_BYTES", 1 << 20)
+        with pytest.raises(SandboxWorkerError, match="reply_bytes"):
+            _run("echo", {"value": "v" * 100000}, ComputeBounds(wall_seconds=30))
+
+    def test_a_reply_under_the_ceiling_is_accepted(self, compute):
+        compute(reply_bytes=0)
+        assert _run("echo", {"value": "v" * 100000}).value == "v" * 100000
+
+    def test_a_pump_given_no_cap_takes_the_ceiling(self, monkeypatch):
+        monkeypatch.setattr(bounded_io, "MAX_REPLY_BYTES", 16)
+        frame = protocol.encode_frame({"frame": "result", "value": "x" * 64})
+        assert frame is not None
+        read_end, write_end = os.pipe()
+        try:
+            os.set_blocking(read_end, False)
+            os.write(write_end, frame)
+            os.close(write_end)
+            pump = ReplyPump(read_end, 0)
+            pump.drain()
+            pump.finish()
+            assert pump.problem is not None and "ceiling" in pump.problem
+        finally:
+            os.close(read_end)
+
+
+@linux_only
+class TestTheRequestNamesTheRequiredLevel:
+    def test_the_child_receives_the_required_level(self, tmp_path):
+        body = (
+            "request = read_request()\n"
+            "send(request['result_fd'], handshake() + "
+            "result(value=request['required']))\n"
+        )
+        result = _run_fake(tmp_path, body, read_request=False)
+        assert result.value == IsolationLevel.BOUNDED.value
