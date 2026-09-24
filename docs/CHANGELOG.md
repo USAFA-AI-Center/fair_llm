@@ -15,92 +15,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   configuration, a real-local-model demo, and integration tests for tool, path,
   host, and model refusals. Runtime defaults are unchanged.
 
-## [0.6.4] - 2026-09-23
-
-### Added
-
-- Settings-driven `ModelManager` implementation and public
-  `AbstractModelManager`/`ModelManager` exports, with lazy provider loading and
-  cached adapter construction (issue 139).
-
-- Orchestration layer (issue 70): single-node `FileWorkQueue` with
-  cross-process leased claims (shared POSIX flock helper),
-  `CheckpointWorkRunner` that resumes conversation state from
-  `AbstractSessionStore` (keyed by job_id) and charges the one
-  `CostBudget`, typed claim/reclaim/release/complete/quarantine/
-  dead-letter/restart events, `LeaseLostError`, and opt-in
-  `limits.orchestration` in `settings.yml` (0 = unlimited on
-  max_attempts). Demo: `demos/demo_orchestration_layer.py`
-  (`FAIR_LLM_DEMO_MODEL`).
-  The contract lives in `fairlib.core.interfaces.orchestration`:
-  `AbstractWorkQueue` (enqueue, claim, confirm_claim, renew, complete,
-  release, get, list_jobs), the frozen `JobRecord`, the `JobStatus` enum
-  and `OrchestrationLimits`; a networked queue implements
-  `AbstractWorkQueue`. The concretes import from
-  `fairlib.modules.orchestration` (`FileWorkQueue`, `CheckpointWorkRunner`,
-  `orchestration_limits_from_settings`, `resolve_orchestration_limits`);
-  neither the contract nor the concretes are top-level `fairlib` exports.
-  The job lifecycle events are exported from `fairlib`: `JobClaimedEvent`,
-  `JobReclaimedEvent`, `JobReleasedEvent`, `JobRestartEvent`,
-  `JobDeadLetterEvent`, `JobQuarantinedEvent` and `JobCompletedEvent`,
-  and so are the typed errors `LeaseLostError`, `DuplicateJobError`
-  (enqueue with an existing job_id) and `WorkQueueBusyError` (the queue
-  lock could not be taken); catch them by type.
-
-- Token/cost budgeting for issue 53: `CostBudget` reserves and settles USD
-  ceilings on the model-invocation seam (exact transported messages, including
-  streams and re-prompts), with optional shared day ledger; `SimpleAgent` and
-  `AgentFactory` bind one budget per model; `BasicSecurityManager` meters
-  EXTERNAL / EXTERNAL_READ tool calls via `limits.budget.max_external_calls`
-  (0 = unlimited). Demo: `demos/demo_token_cost_budgeting.py` (requires
-  `pip install 'fair-llm[local]'` for HuggingFaceAdapter / torch).
-  `CostBudget`, `CostRates` (per-token USD rates) and `BudgetScope` import
-  from `fairlib`; build a `CostBudget(rates=CostRates(...), ...)` or take
-  the settings-driven one `AgentFactory` binds. `limits.budget` in
-  `settings.yml` takes `session_usd_ceiling`, `day_usd_ceiling`,
-  `usd_per_prompt_token`, `usd_per_completion_token`,
-  `estimated_completion_tokens`, `max_external_calls` and
-  `day_ledger_path`, all 0 or unset (unlimited) by default.
-  `AbstractChatModel` gains `bind_cost_budget(budget)` and a read-only
-  `cost_budget` property; one model shares one budget, so two agents on
-  the same model share one `CostBudget` (as `AgentFactory` does), and
-  binding a second, different budget raises `ConfigurationError` until
-  `bind_cost_budget(None)` clears the first. The base `_invocation`
-  passes `budget=` and `llm=` into `ModelInvocation`; an adapter that
-  constructs `ModelInvocation` itself passes `budget=self.cost_budget,
-  llm=self` to keep reservations. `AbstractSecurityManager` gains
-  `check_external_tool_budget(*, tool_name)` and
-  `record_external_tool_call()` with no-op defaults; a custom manager that
-  meters external calls overrides both, and the executor calls them around
-  every EXTERNAL / EXTERNAL_READ dispatch. A refused call raises
-  `BudgetExceededError` and publishes `BudgetExceededEvent(scope, limit,
-  observed, estimate)`, both exported from `fairlib`; `DayLedgerBusyError`
-  (a `ConfigurationError`, raised when the shared day-ledger lock cannot
-  be taken) imports from `fairlib.core.errors`. `ModelInvocationEvent`
-  carries `reserved_usd`, the USD the bound budget reserved for the call
-  (0.0 with no budget); a subscriber that serializes the event by field
-  list adds it.
-
-- `fairlib` ships a `py.typed` marker, so mypy and pyright read its
-  annotations in consumer projects. `make package-smoke` checks the marker in
-  the built wheel and reports `pyright --verifytypes fairlib` completeness from
-  a clean install.
-
-- `CrossEncoderRerankingRetriever`, `InMemoryCommunicator` and
-  `AbstractCommunicator` import from `fairlib`. A test holds every python
-  block in `README.md` and `docs/` to the top-level surface: a name imported
-  from `fairlib` must be exported, and an exported name is imported from
-  `fairlib`, not a deep module path.
-
-- The `mcp` extra installs the MCP SDK that `fairlib.modules.mcp` imports; `all`
-  includes it.
-
-- `make qa` runs pyright (standard mode) over `fairlib/` against the committed
-  baseline `scripts/pyright-baseline.txt`. A new error, a stale entry, or any
-  error in `fairlib/core/interfaces/` or `fairlib/__init__.py` fails the gate;
-  a change that fixes errors shrinks the baseline with
-  `python scripts/pyright_baseline.py --update`.
-
 - The public types of the bounded subprocess seam (issue 48), in
   `fairlib.core.sandbox` and exported from `fairlib`. `ComputeBounds` is a
   frozen value (cpu seconds, address-space bytes, wall-clock seconds, output
@@ -226,6 +140,92 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SandboxUnavailableError` naming the fix, surfaced at the dispatch
   boundary as a `ToolInvocationError`, and never runs the tool in-process
   under configured bounds. The batch path takes the same branch.
+
+## [0.6.4] - 2026-09-23
+
+### Added
+
+- Settings-driven `ModelManager` implementation and public
+  `AbstractModelManager`/`ModelManager` exports, with lazy provider loading and
+  cached adapter construction (issue 139).
+
+- Orchestration layer (issue 70): single-node `FileWorkQueue` with
+  cross-process leased claims (shared POSIX flock helper),
+  `CheckpointWorkRunner` that resumes conversation state from
+  `AbstractSessionStore` (keyed by job_id) and charges the one
+  `CostBudget`, typed claim/reclaim/release/complete/quarantine/
+  dead-letter/restart events, `LeaseLostError`, and opt-in
+  `limits.orchestration` in `settings.yml` (0 = unlimited on
+  max_attempts). Demo: `demos/demo_orchestration_layer.py`
+  (`FAIR_LLM_DEMO_MODEL`).
+  The contract lives in `fairlib.core.interfaces.orchestration`:
+  `AbstractWorkQueue` (enqueue, claim, confirm_claim, renew, complete,
+  release, get, list_jobs), the frozen `JobRecord`, the `JobStatus` enum
+  and `OrchestrationLimits`; a networked queue implements
+  `AbstractWorkQueue`. The concretes import from
+  `fairlib.modules.orchestration` (`FileWorkQueue`, `CheckpointWorkRunner`,
+  `orchestration_limits_from_settings`, `resolve_orchestration_limits`);
+  neither the contract nor the concretes are top-level `fairlib` exports.
+  The job lifecycle events are exported from `fairlib`: `JobClaimedEvent`,
+  `JobReclaimedEvent`, `JobReleasedEvent`, `JobRestartEvent`,
+  `JobDeadLetterEvent`, `JobQuarantinedEvent` and `JobCompletedEvent`,
+  and so are the typed errors `LeaseLostError`, `DuplicateJobError`
+  (enqueue with an existing job_id) and `WorkQueueBusyError` (the queue
+  lock could not be taken); catch them by type.
+
+- Token/cost budgeting for issue 53: `CostBudget` reserves and settles USD
+  ceilings on the model-invocation seam (exact transported messages, including
+  streams and re-prompts), with optional shared day ledger; `SimpleAgent` and
+  `AgentFactory` bind one budget per model; `BasicSecurityManager` meters
+  EXTERNAL / EXTERNAL_READ tool calls via `limits.budget.max_external_calls`
+  (0 = unlimited). Demo: `demos/demo_token_cost_budgeting.py` (requires
+  `pip install 'fair-llm[local]'` for HuggingFaceAdapter / torch).
+  `CostBudget`, `CostRates` (per-token USD rates) and `BudgetScope` import
+  from `fairlib`; build a `CostBudget(rates=CostRates(...), ...)` or take
+  the settings-driven one `AgentFactory` binds. `limits.budget` in
+  `settings.yml` takes `session_usd_ceiling`, `day_usd_ceiling`,
+  `usd_per_prompt_token`, `usd_per_completion_token`,
+  `estimated_completion_tokens`, `max_external_calls` and
+  `day_ledger_path`, all 0 or unset (unlimited) by default.
+  `AbstractChatModel` gains `bind_cost_budget(budget)` and a read-only
+  `cost_budget` property; one model shares one budget, so two agents on
+  the same model share one `CostBudget` (as `AgentFactory` does), and
+  binding a second, different budget raises `ConfigurationError` until
+  `bind_cost_budget(None)` clears the first. The base `_invocation`
+  passes `budget=` and `llm=` into `ModelInvocation`; an adapter that
+  constructs `ModelInvocation` itself passes `budget=self.cost_budget,
+  llm=self` to keep reservations. `AbstractSecurityManager` gains
+  `check_external_tool_budget(*, tool_name)` and
+  `record_external_tool_call()` with no-op defaults; a custom manager that
+  meters external calls overrides both, and the executor calls them around
+  every EXTERNAL / EXTERNAL_READ dispatch. A refused call raises
+  `BudgetExceededError` and publishes `BudgetExceededEvent(scope, limit,
+  observed, estimate)`, both exported from `fairlib`; `DayLedgerBusyError`
+  (a `ConfigurationError`, raised when the shared day-ledger lock cannot
+  be taken) imports from `fairlib.core.errors`. `ModelInvocationEvent`
+  carries `reserved_usd`, the USD the bound budget reserved for the call
+  (0.0 with no budget); a subscriber that serializes the event by field
+  list adds it.
+
+- `fairlib` ships a `py.typed` marker, so mypy and pyright read its
+  annotations in consumer projects. `make package-smoke` checks the marker in
+  the built wheel and reports `pyright --verifytypes fairlib` completeness from
+  a clean install.
+
+- `CrossEncoderRerankingRetriever`, `InMemoryCommunicator` and
+  `AbstractCommunicator` import from `fairlib`. A test holds every python
+  block in `README.md` and `docs/` to the top-level surface: a name imported
+  from `fairlib` must be exported, and an exported name is imported from
+  `fairlib`, not a deep module path.
+
+- The `mcp` extra installs the MCP SDK that `fairlib.modules.mcp` imports; `all`
+  includes it.
+
+- `make qa` runs pyright (standard mode) over `fairlib/` against the committed
+  baseline `scripts/pyright-baseline.txt`. A new error, a stale entry, or any
+  error in `fairlib/core/interfaces/` or `fairlib/__init__.py` fails the gate;
+  a change that fixes errors shrinks the baseline with
+  `python scripts/pyright_baseline.py --update`.
 
 ### Changed
 

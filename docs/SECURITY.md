@@ -118,6 +118,13 @@ enforcement is enabled in code by passing a bag to the security manager; it is
 not configurable through `settings.yml` or the agent factory. Attach a bag
 explicitly or use the construction above.
 
+A manager that holds a capability bag refuses every tool dispatch that would
+run bounded (a tool declared `IsolationLevel.BOUNDED`, or named under
+`limits.compute.tools`) with `ConfigurationError`: the bounded child holds no
+security manager, so it cannot check the bag's path and host grants. Bounded
+tools and grant enforcement do not combine in one manager; dispatch bounded
+tools from a manager without a bag, or leave those tools unbounded.
+
 These controls authorize resources at cooperating framework call sites. They
 do not isolate arbitrary Python or intercept every network connection; see the
 [threat model](THREAT_MODEL.md) for boundaries and deployment responsibilities.

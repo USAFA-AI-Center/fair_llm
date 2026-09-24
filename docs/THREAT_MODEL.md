@@ -107,6 +107,11 @@ remains permissive for grant checks.
   Configure those independently for the deployment. Narrow delegated worker
   grants using attenuation; a child must never gain its parent's ungranted
   resources.
+- A manager that holds a capability bag refuses every bounded dispatch with
+  `ConfigurationError`, because the bounded child holds no security manager to
+  check the bag's grants. Bounded compute and grant enforcement do not combine
+  in one manager. A bounded child is a resource bound, not isolation: it runs
+  as the same user and is for fairlib's own compute, never model-written code.
 
 The [repository security policy](../SECURITY.md) covers vulnerability reporting
 and dependency controls.

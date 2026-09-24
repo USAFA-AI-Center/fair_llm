@@ -218,9 +218,9 @@ class AbstractSecurityManager(abc.ABC):
                 without inferring it from event order. None for compute
                 that is not a tool: the run is then named by its entry point.
 
-        The dispatch boundary still relabels an error with the dispatching
-        tool's name, as validate_network_egress already says; tool_name
-        does not change which error is raised.
+        The dispatch boundary still wraps an error with the dispatching
+        tool's name and preserves the cause, as validate_network_egress
+        says; tool_name does not change which error is raised.
 
         Raises:
             SandboxUnavailableError: This manager does not implement bounded
