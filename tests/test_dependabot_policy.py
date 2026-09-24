@@ -180,6 +180,7 @@ def test_semgrep_avoid_eval_does_not_exclude_safe_calculator() -> None:
     # Load-bearing excludes remain on sister rules.
     exec_ex = by_id["fairlib.avoid-exec"]["paths"]["exclude"]
     assert "fairlib/modules/security/basic_security_manager.py" in exec_ex
+    assert "tests/modules/security/test_secure_configuration.py" in exec_ex
 
 
 def test_install_security_cli_dest_arg_beats_env() -> None:

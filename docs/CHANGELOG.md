@@ -7,8 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.6.4] - 2026-09-23
-
 ### Added
 
 - Capability-enforcement design record for 1.0 (issue 224): enforcement is
@@ -16,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Security and threat-model guides share a copyable default-deny agent
   configuration, a real-local-model demo, and integration tests for tool, path,
   host, and model refusals. Runtime defaults are unchanged.
+
+## [0.6.4] - 2026-09-23
+
+### Added
 
 - Settings-driven `ModelManager` implementation and public
   `AbstractModelManager`/`ModelManager` exports, with lazy provider loading and

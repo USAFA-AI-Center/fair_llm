@@ -88,33 +88,36 @@ def _python_fences(text: str) -> list[str]:
 
 
 def _documented_builder_source() -> str:
-    """Fairlib import + build_secure_agent as copied into SECURITY/THREAT_MODEL."""
+    """Fairlib import + build_secure_agent as copied into SECURITY/THREAT_MODEL.
+
+    AST-extracts the import-through-function span (same approach as the demo
+    pin) so a trailing comment on the helper cannot be over-trimmed into the
+    pin. Whitespace between the two nodes is preserved so the documented
+    import+builder fence contract stays byte-stable.
+    """
     source = inspect.getsource(secure_configuration_helpers)
-    assert "from fairlib import (" in source, (
+    tree = ast.parse(source)
+    import_node: ast.ImportFrom | None = None
+    fn_node: ast.FunctionDef | None = None
+    for node in tree.body:
+        if (
+            import_node is None
+            and isinstance(node, ast.ImportFrom)
+            and node.module == "fairlib"
+        ):
+            import_node = node
+        elif isinstance(node, ast.FunctionDef) and node.name == "build_secure_agent":
+            fn_node = node
+    assert import_node is not None, (
         "secure_configuration_helpers.py missing fairlib import block"
     )
-    assert "def build_secure_agent(" in source, (
+    assert fn_node is not None, (
         "secure_configuration_helpers.py missing build_secure_agent"
     )
-    start = source.index("from fairlib import (")
-    tail = source[start:]
-    for marker in (
-        "\n\nDOCUMENTED_NARROW_CONFIGURATION =",
-        "\nDOCUMENTED_NARROW_CONFIGURATION =",
-    ):
-        if marker in tail:
-            # Drop any comment block immediately above the constant.
-            body = tail.split(marker, 1)[0]
-            # Trim trailing comment lines that precede the constant.
-            lines = body.rstrip().splitlines()
-            while lines and lines[-1].lstrip().startswith("#"):
-                lines.pop()
-            while lines and not lines[-1].strip():
-                lines.pop()
-            return "\n".join(lines).strip()
-    raise AssertionError(
-        "secure_configuration_helpers.py missing DOCUMENTED_NARROW_CONFIGURATION"
-    )
+    assert fn_node.end_lineno is not None
+    lines = source.splitlines(keepends=True)
+    chunk = "".join(lines[import_node.lineno - 1 : fn_node.end_lineno])
+    return chunk.strip()
 
 
 def _extract_build_secure_agent_source(text: str) -> str:

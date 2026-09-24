@@ -35,7 +35,7 @@ def build_secure_agent(
     )
 
 
-# Exact second ```python fence on docs/SECURITY.md (narrow grant example).
+# Exact second python code fence on docs/SECURITY.md (narrow grant example).
 # Keep in sync with that page; the pin test compares them byte-for-byte and
 # also compile()/exec()s the fence against the live fairlib surface.
 DOCUMENTED_NARROW_CONFIGURATION = """\
