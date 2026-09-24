@@ -222,6 +222,34 @@ limits:
     max_timeout_seconds: 0       # largest timeout a call may request
   graphing:
     render_wait_seconds: 0       # wait for the plot serialization point; 0 = as long as it takes
+  compute:
+    # Ceilings on a bounded child process (a security manager's bounded run).
+    # A per-call ComputeBounds can tighten these values and never widen them.
+    #
+    # memory_bytes bounds ADDRESS SPACE (RLIMIT_AS), not resident memory, and
+    # a numeric library maps far more than it touches. Measured floors on a
+    # 48-core machine: numpy needs 2038 MiB and a matplotlib render
+    # 2281 MiB with the default BLAS thread count; 157 MiB and 399 MiB with
+    # BLAS threads pinned to 1. Below its floor a child often spins instead
+    # of failing, so a memory bound requires wall_seconds: setting
+    # memory_bytes with wall_seconds at 0 is a ConfigurationError.
+    cpu_seconds: 0               # CPU seconds for the child's leader process; whole seconds, per process; a child blocked on I/O uses none, so a hang guarantee needs wall_seconds
+    memory_bytes: 0              # address space the child may map; requires wall_seconds
+    wall_seconds: 0              # spawn to the kill of the whole process group
+    output_bytes: 0              # kept from each of the child's output streams
+    reply_bytes: 0               # child reply the parent reads; unset lets a child exhaust the parent's memory
+    request_bytes: 0             # one request sent to the child
+    kill_grace_seconds: 0        # SIGTERM to SIGKILL; 0 = SIGKILL at once, the strictest value, not unlimited
+    # Tools that run in the bounded child by name, each with its own bounds
+    # beneath the ceiling above (0 on a field inherits the ceiling). A tool
+    # that declares isolation = IsolationLevel.BOUNDED needs no entry here;
+    # an entry bounds a tool that declares nothing, such as one you do not
+    # own. The bounded child holds no security manager: a tool that reaches
+    # the network is refused, and so is every bounded dispatch from a
+    # manager that holds a capability bag. Example:
+    #   tools:
+    #     advanced_calculus_tool: {cpu_seconds: 8, wall_seconds: 10}
+    tools: {}
   events:
     subscriber_warn_threshold: 0 # subscribers on one event type before a warning
   budget:

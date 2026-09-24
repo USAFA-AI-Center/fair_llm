@@ -39,7 +39,17 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Awaitable, Callable, FrozenSet, List, Optional, Set, Tuple, TypeVar
+from typing import (
+    Awaitable,
+    Callable,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Set,
+    Tuple,
+    TypeVar,
+)
 
 from pydantic import BaseModel, ValidationError
 
@@ -52,6 +62,7 @@ from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
     ToolOutput,
+    declares_network_reach,
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
 )
@@ -64,6 +75,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.prompts.builders import PromptBuilder
+from fairlib.core.sandbox import IsolationLevel, is_json_value
 from fairlib.core.text_hygiene import log_safe
 from fairlib.modules.action.executor import (
     OBSERVATION_TRUNCATION_MARKER,
@@ -452,6 +464,38 @@ async def _check_network_declaration(case: ToolConformanceCase) -> ConformanceFi
     return _passed(check, "no network")
 
 
+async def _check_isolation_declaration(case: ToolConformanceCase) -> ConformanceFinding:
+    check = "isolation_declaration"
+    isolation = getattr(case.tool, "isolation", None)
+    if isolation is not None and not exact_isinstance(isolation, IsolationLevel):
+        return _failed(check, "isolation must be an IsolationLevel member or None")
+    construct = getattr(case.tool, "bounded_construction", None)
+    if not callable(construct):
+        return _failed(check, "bounded_construction must be a method")
+    try:
+        construction = construct()
+    except Exception as exc:
+        return _failed(check, f"bounded_construction raised {_failure_text(exc)}")
+    if not isinstance(construction, Mapping) or not all(
+        exact_isinstance(key, str) and is_json_value(value)
+        for key, value in construction.items()
+    ):
+        return _failed(
+            check, "bounded_construction must return a mapping of str to JSON"
+        )
+    if isolation is None:
+        return _passed(check, "in-process")
+    if declares_network_reach(case.tool):
+        return _failed(
+            check,
+            "a tool that reaches the network cannot declare BOUNDED: the bounded "
+            "child holds no security manager to validate its egress",
+        )
+    return _passed(
+        check, f"{isolation.value}; {len(construction)} construction argument(s)"
+    )
+
+
 async def _check_catalog_from_schema(case: ToolConformanceCase) -> ConformanceFinding:
     check = "catalog_from_schema"
     registry = ToolRegistry()
@@ -758,6 +802,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("side_effect", _check_side_effect),
     ("required_capability", _check_capability),
     ("network_declaration", _check_network_declaration),
+    ("isolation_declaration", _check_isolation_declaration),
     ("catalog_from_schema", _check_catalog_from_schema),
     ("returns_output_schema", _check_returns_output_schema),
     ("typed_failure", _check_typed_failure),

@@ -15,6 +15,7 @@ from typing import (
     Any,
     Dict,
     List,
+    Mapping,
     Optional,
     Sequence,
     Tuple,
@@ -36,6 +37,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.limits import exact_isinstance, exception_text, type_name
 from fairlib.core.message import FINAL_ANSWER_TOOL
+from fairlib.core.sandbox import IsolationLevel, JsonValue
 
 
 class SideEffect(Enum):
@@ -135,6 +137,28 @@ def is_verified_no_agent_side_egress(egress: object) -> bool:
     return egress is VERIFIED_NO_AGENT_SIDE_EGRESS
 
 
+def declares_network_reach(tool: object) -> bool:
+    """Whether a tool says it may open connections while it runs.
+
+    True when the tool declares reaches_network, declares outbound targets
+    (the verified-no-egress sentinel is the one declaration that says the
+    opposite), or has an EXTERNAL or EXTERNAL_READ side effect. The bounded
+    child holds no security manager to validate egress, so this is the
+    predicate that keeps such a tool out of it, asked the same way by the
+    dispatch policy and by the tool conformance suite.
+    """
+    if getattr(tool, "reaches_network", False) is True:
+        return True
+    egress = getattr(tool, "network_egress", None)
+    if egress is not None and not is_verified_no_agent_side_egress(egress):
+        return True
+    side_effect = getattr(tool, "side_effect", None)
+    return exact_isinstance(side_effect, SideEffect) and side_effect in (
+        SideEffect.EXTERNAL,
+        SideEffect.EXTERNAL_READ,
+    )
+
+
 def validate_network_egress_declaration(
     egress: Optional[Union[Sequence[Tuple[str, int]], object]],
     *,
@@ -203,6 +227,30 @@ class AbstractTool(ABC):
     # tools call validate_network_egress again inside acall for input-derived
     # hosts. Use VERIFIED_NO_AGENT_SIDE_EGRESS for stdio MCP.
     network_egress: Optional[Union[Sequence[Tuple[str, int]], object]] = None
+    # The isolation a dispatch of this tool runs under once a security
+    # manager with compute bounds is bound to the executor. None, the
+    # default, runs in-process always. IsolationLevel.BOUNDED runs acall in
+    # a bounded child process: fairlib rebuilds the tool there from its
+    # class and bounded_construction(), validates the input through
+    # input_schema and returns the output_schema value; the tool writes no
+    # sandbox code. With no bounds configured a BOUNDED tool runs in-process.
+    # The child holds no security manager, so a tool that reaches the
+    # network cannot declare BOUNDED, and a manager that holds a capability
+    # bag refuses every bounded dispatch: enforcement done inside acall
+    # cannot travel to the child, and it is never silently dropped.
+    isolation: Optional[IsolationLevel] = None
+
+    def bounded_construction(self) -> Mapping[str, JsonValue]:
+        """Return the keyword arguments that rebuild this tool in a bounded child.
+
+        The child is a clean interpreter, so it constructs the tool's class
+        again from plain JSON data; a tool whose constructor takes no
+        arguments needs nothing here, which is the default. A tool with
+        constructor parameters returns the values that reproduce this
+        instance (a rooted file tool returns its root); a required
+        parameter with no override is refused before any child starts.
+        """
+        return {}
 
     @abstractmethod
     async def acall(self, tool_input: Any) -> ToolOutput:

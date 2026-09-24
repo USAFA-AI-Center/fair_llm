@@ -40,6 +40,10 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     NetworkEgressDeniedError,
     EgressPolicyDeniedError,
+    ResourceBoundExceededError,
+    ResourceExhaustedError,
+    SandboxUnavailableError,
+    SandboxWorkerError,
     CapabilityDeniedError,
     CapabilityAttenuationError,
     MaxStepsExceeded,
@@ -91,6 +95,7 @@ from fairlib.core.events import (
     NetworkEgressDeniedEvent,
     CapabilityDeniedEvent,
     BudgetExceededEvent,
+    BoundedRunEvent,
     JobClaimedEvent,
     JobReclaimedEvent,
     JobDeadLetterEvent,
@@ -251,6 +256,15 @@ _LAZY_LOAD_MAP = {
     "StringInput": "fairlib.core.interfaces.tools",
     "CapabilityBag": "fairlib.core.capability_bag",
     "attenuate": "fairlib.core.capability_bag",
+    # Bounded subprocess seam
+    "JsonValue": "fairlib.core.sandbox",
+    "Bound": "fairlib.core.sandbox",
+    "IsolationLevel": "fairlib.core.sandbox",
+    "isolation_satisfies": "fairlib.core.sandbox",
+    "ComputeBounds": "fairlib.core.sandbox",
+    "RaisedInChild": "fairlib.core.sandbox",
+    "BoundedResult": "fairlib.core.sandbox",
+    "bounded_entry_point": "fairlib.core.sandbox",
     # Built-in Tools
     "SafeCalculatorTool": "fairlib.modules.action.tools.builtin_tools.safe_calculator",
     "AdvancedCalculusTool": "fairlib.modules.action.tools.advanced_calculus_tool",
@@ -342,6 +356,10 @@ __all__ = [
     "ToolInputValidationError",
     "NetworkEgressDeniedError",
     "EgressPolicyDeniedError",
+    "ResourceBoundExceededError",
+    "ResourceExhaustedError",
+    "SandboxUnavailableError",
+    "SandboxWorkerError",
     "CapabilityDeniedError",
     "BudgetExceededError",
     "DayLedgerBusyError",
@@ -392,6 +410,7 @@ __all__ = [
     "NetworkEgressDeniedEvent",
     "CapabilityDeniedEvent",
     "BudgetExceededEvent",
+    "BoundedRunEvent",
     "JobClaimedEvent",
     "JobReclaimedEvent",
     "JobDeadLetterEvent",
@@ -537,6 +556,15 @@ __all__ = [
     "ToolRegistry",
     "ToolExecutor",
     "ToolCallResult",
+    # Bounded subprocess seam
+    "JsonValue",
+    "Bound",
+    "IsolationLevel",
+    "isolation_satisfies",
+    "ComputeBounds",
+    "RaisedInChild",
+    "BoundedResult",
+    "bounded_entry_point",
     # Built-in Tools
     "SafeCalculatorTool",
     "AdvancedCalculusTool",
@@ -642,6 +670,16 @@ if TYPE_CHECKING:
         WorkerSummaryResult,
     )
     from fairlib.core.capability_bag import CapabilityBag, attenuate
+    from fairlib.core.sandbox import (
+        Bound,
+        BoundedResult,
+        ComputeBounds,
+        IsolationLevel,
+        JsonValue,
+        RaisedInChild,
+        bounded_entry_point,
+        isolation_satisfies,
+    )
     from fairlib.core.budget import BudgetScope, CostBudget, CostRates
     from fairlib.core.errors import (
         CapabilityAttenuationError,

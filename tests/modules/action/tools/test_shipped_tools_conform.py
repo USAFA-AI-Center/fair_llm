@@ -76,6 +76,7 @@ from fairlib.modules.action.tools.rag_tool import RAGQueryInput, RAGQueryTool
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.sandbox_selftest import SelftestTool
 
 _GRADE_JSON = json.dumps(
     {
@@ -282,6 +283,12 @@ CASES: Dict[str, Callable] = {
         CalculusInput(expression="derivative(x**2 + sin(x), x)"),
         "2*x + cos(x)",
     ),
+    "sandbox_selftest": lambda tmp: ToolConformanceCase(
+        SelftestTool(),
+        StringInput(input="echo:conformance suite output"),
+        "conformance suite output",
+        failing_input=StringInput(input="raise_tool:asked to fail"),
+    ),
     "weather": lambda tmp: ToolConformanceCase(
         WeatherTool(), WeatherInput(query="What is the weather in Denver?"), "Denver"
     ),
@@ -432,8 +439,11 @@ def _shipped_tool_classes():
             yield sub
             yield from descend(sub)
 
+    # By qualified name, not identity: a test that reloads a shipped module
+    # (the worker's inertness test reloads sandbox_selftest) re-executes its
+    # class statements, and each copy of a class is a distinct object.
     return {
-        cls
+        f"{cls.__module__}.{cls.__qualname__}"
         for cls in descend(AbstractTool)
         if cls.__module__.startswith("fairlib.") and not inspect.isabstract(cls)
     }
@@ -441,6 +451,9 @@ def _shipped_tool_classes():
 
 def test_every_shipped_tool_has_a_case(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    covered = {type(CASES[key](tmp_path).tool) for key in CASES}
-    missing = sorted(cls.__name__ for cls in _shipped_tool_classes() - covered)
+    covered = {
+        f"{type(case.tool).__module__}.{type(case.tool).__qualname__}"
+        for case in (CASES[key](tmp_path) for key in CASES)
+    }
+    missing = sorted(_shipped_tool_classes() - covered)
     assert not missing, f"shipped tools without a conformance case: {missing}"

@@ -252,6 +252,7 @@ The `demos/` directory contains executable scripts that are the best way to lear
 
   * `demo_single_agent_calculator.py`: The best place to start. Learn the fundamentals of building and running a single agent with a simple tool.
   * `demo_advanced_calculator_calculus.py`: Shows how to equip an agent with multiple, more complex tools.
+  * `demo_bounded_tool_evaluation.py`: A security manager with `ComputeBounds` is handed to the executor and `AdvancedCalculusTool`, which declares `IsolationLevel.BOUNDED`, runs in a bounded child; the child that overruns is killed, the typed `RESOURCE_EXHAUSTED` observation reaches the model, and the model reacts (`FAIR_LLM_DEMO_MODEL`).
   * `demo_rag_from_documents.py`: A deep dive into Retrieval-Augmented Generation using ChromaDB.
   * `demo_two_sided_grounding.py`: Cite-only source injection plus post-generation citation verification with a local HuggingFace model (`FAIR_LLM_DEMO_MODEL`).
   * `demo_agent_usage_telemetry.py`: A `SimpleAgent` reports token usage and a forced `LENGTH` truncation through `ModelInvocationEvent` on its own bus, under Ollama and HuggingFace with no provider-specific code (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_HF_MODEL`).

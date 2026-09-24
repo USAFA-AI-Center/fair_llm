@@ -443,3 +443,148 @@ class TestModelStreamEndEventUsage:
             usage=Usage(completion_tokens=2),
         )
         assert full.usage.completion_tokens == 2
+
+
+def _bounded_run_event(**overrides):
+    from fairlib.core.events import BoundedRunEvent
+    from fairlib.core.sandbox import ComputeBounds, IsolationLevel
+
+    fields = {
+        "entry_point": "fairlib.modules.security.sandbox_selftest:echo",
+        "isolation": IsolationLevel.BOUNDED,
+        "bounds": ComputeBounds(wall_seconds=10),
+        "outcome": BoundedRunEvent.Outcome.COMPLETED,
+        "duration_seconds": 0.5,
+    }
+    fields.update(overrides)
+    return BoundedRunEvent(**fields)
+
+
+class TestBoundedRunEvent:
+    def test_is_a_frozen_fairlib_event(self):
+        from fairlib.core.events import BoundedRunEvent, FairlibEvent
+
+        event = _bounded_run_event()
+        assert isinstance(event, FairlibEvent)
+        assert dataclasses.is_dataclass(BoundedRunEvent)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            event.entry_point = "TAMPERED"
+
+    def test_outcome_is_a_nested_plain_enum(self):
+        import enum
+
+        from fairlib.core.events import BoundedRunEvent
+
+        outcome = BoundedRunEvent.Outcome
+        assert issubclass(outcome, enum.Enum)
+        assert not issubclass(outcome, str)
+        assert {member.name: member.value for member in outcome} == {
+            "COMPLETED": "completed",
+            "RAISED": "raised",
+            "BOUND_TRIPPED": "bound_tripped",
+            "REFUSED": "refused",
+            "FAILED": "failed",
+        }
+        assert [item.name for item in dataclasses.fields(BoundedRunEvent)] == [
+            "entry_point",
+            "isolation",
+            "bounds",
+            "outcome",
+            "duration_seconds",
+            "bound",
+            "tool_name",
+        ]
+
+    def test_bound_defaults_to_none_and_names_a_tripped_bound(self):
+        from fairlib.core.events import BoundedRunEvent
+        from fairlib.core.sandbox import Bound, ComputeBounds, IsolationLevel
+
+        assert _bounded_run_event().bound is None
+        tripped = _bounded_run_event(
+            outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED,
+            bound=Bound.WALL,
+            duration_seconds=10.2,
+        )
+        assert tripped.outcome is BoundedRunEvent.Outcome.BOUND_TRIPPED
+        assert tripped.bound is Bound.WALL
+        assert tripped.isolation is IsolationLevel.BOUNDED
+        assert tripped.bounds == ComputeBounds(wall_seconds=10)
+        assert tripped.duration_seconds == 10.2
+
+    def test_a_tripped_outcome_without_its_bound_is_refused(self):
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.events import BoundedRunEvent
+
+        with pytest.raises(ConfigurationError, match="BOUND_TRIPPED"):
+            _bounded_run_event(outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED)
+
+    @pytest.mark.parametrize("outcome", ["COMPLETED", "RAISED", "REFUSED", "FAILED"])
+    def test_a_bound_on_any_other_outcome_is_refused(self, outcome):
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.events import BoundedRunEvent
+        from fairlib.core.sandbox import Bound
+
+        with pytest.raises(ConfigurationError, match="only BOUND_TRIPPED"):
+            _bounded_run_event(
+                outcome=BoundedRunEvent.Outcome[outcome], bound=Bound.MEMORY
+            )
+
+    def test_the_matching_pairs_construct(self):
+        from fairlib.core.events import BoundedRunEvent
+        from fairlib.core.sandbox import Bound
+
+        tripped = _bounded_run_event(
+            outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED, bound=Bound.CPU
+        )
+        assert tripped.bound is Bound.CPU
+        completed = _bounded_run_event(outcome=BoundedRunEvent.Outcome.COMPLETED)
+        assert completed.bound is None
+
+    def test_exported_from_the_package(self):
+        import fairlib
+        import fairlib.core.events as events_mod
+        from fairlib import BoundedRunEvent as Exported
+
+        assert Exported is events_mod.BoundedRunEvent
+        assert "BoundedRunEvent" in fairlib.__all__
+        assert "BoundedRunEvent" in events_mod.__all__
+
+    def test_reaches_a_bus_subscriber(self):
+        from fairlib.core.event_bus import AgentEventBus
+        from fairlib.core.events import BoundedRunEvent
+
+        seen = []
+        bus = AgentEventBus()
+        bus.subscribe(BoundedRunEvent, seen.append)
+        event = _bounded_run_event()
+        bus.emit(event)
+        assert seen == [event]
+
+
+class TestBoundedRunEventToolName:
+    def _event(self, **overrides):
+        from fairlib.core.events import BoundedRunEvent
+        from fairlib.core.sandbox import ComputeBounds, IsolationLevel
+
+        fields = dict(
+            entry_point="pkg.mod:fn",
+            isolation=IsolationLevel.BOUNDED,
+            bounds=ComputeBounds(),
+            outcome=BoundedRunEvent.Outcome.COMPLETED,
+            duration_seconds=0.1,
+        )
+        fields.update(overrides)
+        return BoundedRunEvent(**fields)
+
+    def test_tool_name_defaults_to_none(self) -> None:
+        assert self._event().tool_name is None
+
+    def test_tool_name_carries_the_dispatching_tool(self) -> None:
+        assert self._event(tool_name="calculus").tool_name == "calculus"
+
+    @pytest.mark.parametrize("bad", [3, b"t", ["t"]])
+    def test_a_tool_name_that_is_not_text_is_refused(self, bad: object) -> None:
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="tool_name"):
+            self._event(tool_name=bad)

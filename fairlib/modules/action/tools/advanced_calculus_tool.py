@@ -1,8 +1,8 @@
-# action/tools/builtin_tools/advanced_calculus_tool.py
-
 import ast
+import asyncio
 import math
 import sys
+import threading
 from typing import Callable, Dict, Type
 
 import sympy
@@ -17,8 +17,13 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
 )
 from fairlib.core.limits import exception_text, exception_type_name
+from fairlib.core.sandbox import IsolationLevel
 
 _LOG10_2 = math.log10(2)
+
+# The one serialization point for SymPy's process-wide caches when the tool
+# evaluates on a worker thread; the GraphingTool's plot lock is the precedent.
+_COMPUTE_LOCK = threading.Lock()
 
 
 class CalculusInput(BaseModel):
@@ -151,6 +156,19 @@ class AdvancedCalculusTool(AbstractTool):
     refusal. The rule bounds the size of the numbers SymPy builds and
     renders; the algorithmic cost of a symbolic computation on small numbers
     is SymPy's own.
+
+    The expression is evaluated on a worker thread under one process-wide
+    lock, so the event loop stays free. The tool declares
+    IsolationLevel.BOUNDED, so once the executor holds a security manager
+    with compute bounds configured (limits.compute, or the manager's own
+    compute_bounds=) every dispatch runs in the bounded child, where the
+    tool is rebuilt from this class and evaluates the same way; a tripped
+    bound surfaces as ResourceExhaustedError at the tool boundary. The tool
+    itself holds no sandbox code. A MemoryError is never rendered as error
+    text: it leaves the tool, so the child reports its memory bound and an
+    in-process run reports a typed tool failure. The bounded child is a
+    resource bound, not isolation: it runs as the same user with the same
+    reach, and it is fairlib's own code that runs there.
     """
 
     name = "advanced_calculus_tool"
@@ -169,6 +187,9 @@ class AdvancedCalculusTool(AbstractTool):
     output_schema = TextResult
     # Symbolic computation only; no I/O, no mutation.
     side_effect = SideEffect.READ_ONLY
+    # Runs in the bounded child once a manager with compute bounds is bound
+    # to the executor; in-process until then.
+    isolation = IsolationLevel.BOUNDED
 
     async def acall(self, tool_input: CalculusInput) -> ToolOutput:
         """Run the calculus command and wrap its result in a TextResult.
@@ -177,8 +198,21 @@ class AdvancedCalculusTool(AbstractTool):
         syntax, and failed evaluations as descriptive observation text, which
         the agent reads and reacts to, so those are returned as TextResult
         rather than raised.
+
+        The expression is evaluated on a worker thread under the module
+        lock. A thread cannot be cancelled: with no bounds configured a
+        runaway expression keeps its thread busy and blocks interpreter
+        exit, the cost of running unbounded. Under configured bounds the
+        executor runs this same method inside the bounded child.
         """
-        return TextResult(result=self._compute(tool_input.expression))
+        return TextResult(
+            result=await asyncio.to_thread(self._compute_locked, tool_input.expression)
+        )
+
+    def _compute_locked(self, expression: str) -> str:
+        """Evaluate under the module lock, one expression at a time."""
+        with _COMPUTE_LOCK:
+            return self._compute(expression)
 
     def _compute(self, expression: str) -> str:
         """
@@ -200,6 +234,10 @@ class AdvancedCalculusTool(AbstractTool):
                 return self._handle_integral(expression)
             else:
                 return "Error: Unsupported command. Use 'derivative(...)' or 'integral(...)'."
+        except MemoryError:
+            # Exhaustion is never error text: in the bounded child it is the
+            # memory bound, in-process it is a typed tool failure.
+            raise
         except Exception as e:
             return (
                 "Error: Failed to compute expression. Details: "
@@ -288,12 +326,26 @@ class AdvancedCalculusTool(AbstractTool):
         """
         try:
             tree = ast.parse(expr_str, mode="eval")
-            return self._build(tree.body)
         except (SyntaxError, ValueError, RecursionError, MemoryError) as e:
-            raise ToolInputValidationError(
-                f"Not a valid expression: {exception_text(e) or exception_type_name(e)}",
-                tool_name=self.name,
-            ) from e
+            # The parser reports source too deep for its stack as a
+            # MemoryError of its own; that is a rejection of the text, not
+            # exhaustion.
+            raise self._not_an_expression(e) from e
+        try:
+            return self._build(tree.body)
+        except MemoryError:
+            # Most SymPy construction runs under this clause; exhaustion
+            # leaves the tool so the child reports its memory bound.
+            raise
+        except (ValueError, RecursionError) as e:
+            raise self._not_an_expression(e) from e
+
+    def _not_an_expression(self, cause: BaseException) -> ToolInputValidationError:
+        return ToolInputValidationError(
+            "Not a valid expression: "
+            f"{exception_text(cause) or exception_type_name(cause)}",
+            tool_name=self.name,
+        )
 
     def _too_large(self, what: str) -> ToolInputValidationError:
         return ToolInputValidationError(

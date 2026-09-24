@@ -57,8 +57,12 @@ def test_shipped_defaults_are_unlimited_and_off() -> None:
             continue
         for name in type(section).model_fields:
             value = getattr(section, name)
-            # Numeric caps use 0 = unlimited; optional paths use None = off.
+            # Numeric caps use 0 = unlimited; optional paths use None = off;
+            # a map of named entries ships empty.
             if value is None:
+                continue
+            if isinstance(value, dict):
+                assert value == {}, f"limits.{group}.{name} is not empty"
                 continue
             assert value == 0, f"limits.{group}.{name} is not 0"
     assert settings.logging.safe_logs is False
@@ -449,3 +453,42 @@ def test_the_widest_int_cap_that_renders_safely_is_kept(
     monkeypatch.setattr(limits_mod, "_read", lambda path: 2**64 - 1)
     assert limit("limits", "anything") == 2**64 - 1
     assert f"{limit('limits', 'anything')}" == str(2**64 - 1)
+
+
+def test_named_limits_reads_an_unset_group_as_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fairlib.core.limits as limits_mod
+    from fairlib.core.limits import named_limits
+
+    monkeypatch.setattr(limits_mod, "_read", lambda path: None)
+    assert named_limits("limits", "compute", "tools") == {}
+
+
+def test_named_limits_returns_the_mapping_it_finds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fairlib.core.limits as limits_mod
+    from fairlib.core.limits import named_limits
+
+    monkeypatch.setattr(limits_mod, "_read", lambda path: {"t": {"wall_seconds": 1}})
+    assert named_limits("limits", "compute", "tools") == {"t": {"wall_seconds": 1}}
+
+
+def test_named_limits_refuses_a_value_that_is_not_a_mapping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fairlib.core.limits as limits_mod
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.limits import named_limits
+
+    monkeypatch.setattr(limits_mod, "_read", lambda path: 7)
+    with pytest.raises(ConfigurationError, match="mapping of named entries"):
+        named_limits("limits", "compute", "tools")
+
+
+def test_named_limits_is_public() -> None:
+    from fairlib.core import limits
+
+    assert "named_limits" in limits.__all__
+    assert limits.__all__ == sorted(limits.__all__)

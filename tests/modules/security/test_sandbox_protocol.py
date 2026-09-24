@@ -1,0 +1,572 @@
+"""In-process tests of the bounded child's wire protocol helpers.
+
+The child runs under an isolated interpreter that coverage cannot see, so
+every pure helper of the protocol is proved here, in the pytest process.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import math
+from typing import Any
+
+import pytest
+
+from fairlib.core.sandbox import ComputeBounds, IsolationLevel, is_json_value
+from fairlib.modules.security import sandbox_worker as protocol
+from fairlib.modules.security.sandbox_worker import (
+    FrameDecoder,
+    WorkerRequest,
+    build_request,
+    encode_frame,
+    parse_request,
+)
+
+
+def _request(**overrides: object) -> dict[str, object]:
+    fields: dict[str, Any] = {
+        "entry_point": "fairlib.modules.security.sandbox_selftest:echo",
+        "arguments": {"value": 1},
+        "cpu_seconds": 0.0,
+        "memory_bytes": 0,
+        "wall_seconds": 0.0,
+        "output_bytes": 0,
+        "kill_grace_seconds": 0.0,
+        "int_max_str_digits": 4300,
+        "text_chars": 0,
+        "origin_paths": [],
+        "result_fd": 5,
+    }
+    fields.update(overrides)
+    return build_request(**fields)
+
+
+class TestFrames:
+    def test_a_frame_is_eight_lowercase_hex_digits_then_ascii_json(self):
+        frame = encode_frame({"text": "caf\u00e9", "n": 1})
+        assert frame is not None
+        prefix, payload = frame[:8], frame[8:]
+        assert prefix == b"%08x" % len(payload)
+        assert payload.isascii()
+        assert json.loads(payload) == {"text": "caf\u00e9", "n": 1}
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            {},
+            {"value": None},
+            {"value": [1, 2.5, "x", True, None, {"k": []}]},
+            {"value": "line\nbreak \u2603 \U0001f600"},
+            {"value": 10**40},
+        ],
+    )
+    def test_round_trip(self, message):
+        frame = encode_frame(message)
+        assert frame is not None
+        decoder = FrameDecoder()
+        assert decoder.feed(frame) == [message]
+        assert decoder.error is None
+        assert decoder.finish() is None
+
+    def test_byte_at_a_time_and_two_frames_in_one_chunk(self):
+        first, second = encode_frame({"a": 1}), encode_frame({"b": [2]})
+        assert first is not None and second is not None
+        decoder = FrameDecoder()
+        seen: list[dict[str, object]] = []
+        for index in range(len(first)):
+            seen.extend(decoder.feed(first[index : index + 1]))
+        assert seen == [{"a": 1}]
+        assert FrameDecoder().feed(first + second) == [{"a": 1}, {"b": [2]}]
+
+    def test_wanted_names_the_bytes_the_frame_in_progress_still_needs(self):
+        frame = encode_frame({"a": "x" * 50})
+        assert frame is not None
+        decoder = FrameDecoder()
+        assert decoder.wanted() == 8
+        decoder.feed(frame[:3])
+        assert decoder.wanted() == 5
+        decoder.feed(frame[3:8])
+        assert decoder.wanted() == len(frame) - 8
+        decoder.feed(frame[8:])
+        assert decoder.wanted() == 8
+
+    @pytest.mark.parametrize(
+        "value",
+        [object(), {1, 2}, float("nan"), float("inf"), b"bytes", 1j],
+    )
+    def test_a_value_that_is_not_plain_json_does_not_encode(self, value):
+        assert encode_frame({"value": value}) is None
+
+    def test_a_cycle_and_a_too_deep_value_do_not_encode(self):
+        cycle: list[object] = []
+        cycle.append(cycle)
+        assert encode_frame({"value": cycle}) is None
+        deep: list[object] = []
+        for _ in range(100_000):
+            deep = [deep]
+        assert encode_frame({"value": deep}) is None
+
+
+class TestDecoderRefusals:
+    def _error(self, data: bytes, **kwargs: int) -> str | None:
+        decoder = FrameDecoder(**kwargs)
+        assert decoder.feed(data) == []
+        return decoder.error
+
+    def test_a_length_over_the_cap_is_refused_before_any_payload_arrives(self):
+        decoder = FrameDecoder(max_frame_bytes=1024)
+        assert decoder.feed(b"%08x" % 1025) == []
+        assert decoder.error == protocol.FRAME_ERROR_TOO_LARGE
+        assert decoder.wanted() == 0
+
+    def test_a_length_at_the_cap_is_accepted_and_zero_means_unlimited(self):
+        frame = encode_frame({"v": "x" * 100})
+        assert frame is not None
+        assert FrameDecoder(max_frame_bytes=len(frame) - 8).feed(frame) != []
+        assert FrameDecoder(max_frame_bytes=0).feed(frame) != []
+
+    @pytest.mark.parametrize(
+        "prefix",
+        [b"0000000G", b"0000000A", b"+0000001", b" 0000001", b"0x000001", b"0000_001"],
+    )
+    def test_a_prefix_that_is_not_lowercase_hex_is_refused(self, prefix):
+        assert self._error(prefix + b"{}") == protocol.FRAME_ERROR_BAD_PREFIX
+
+    def test_a_truncated_frame_is_an_error_at_end_of_stream_only(self):
+        frame = encode_frame({"a": 1})
+        assert frame is not None
+        for cut in (3, 8, len(frame) - 1):
+            decoder = FrameDecoder()
+            assert decoder.feed(frame[:cut]) == []
+            assert decoder.error is None
+            assert decoder.finish() == protocol.FRAME_ERROR_TRUNCATED
+        assert FrameDecoder().finish() is None
+
+    def test_bytes_that_are_not_utf8(self):
+        payload = b'{"a": "\xff\xfe"}'
+        data = b"%08x" % len(payload) + payload
+        assert self._error(data) == protocol.FRAME_ERROR_NOT_UTF8
+
+    @pytest.mark.parametrize("payload", [b"", b"{", b"not json", b'{"a": 1} x'])
+    def test_text_that_is_not_json(self, payload):
+        data = b"%08x" % len(payload) + payload
+        assert self._error(data) == protocol.FRAME_ERROR_NOT_JSON
+
+    @pytest.mark.parametrize("token", [b"NaN", b"Infinity", b"-Infinity"])
+    def test_a_non_finite_token_is_refused(self, token):
+        payload = b'{"a": [1, ' + token + b"]}"
+        data = b"%08x" % len(payload) + payload
+        assert self._error(data) == protocol.FRAME_ERROR_NON_FINITE
+
+    @pytest.mark.parametrize("payload", [b"[]", b"1", b'"text"', b"null", b"true"])
+    def test_a_frame_that_is_not_an_object(self, payload):
+        data = b"%08x" % len(payload) + payload
+        assert self._error(data) == protocol.FRAME_ERROR_NOT_OBJECT
+
+    def test_a_nesting_bomb_is_an_error_and_never_an_exception(self):
+        payload = b'{"a": ' + b"[" * 200_000 + b"]" * 200_000 + b"}"
+        data = b"%08x" % len(payload) + payload
+        assert self._error(data) == protocol.FRAME_ERROR_TOO_DEEP
+
+    def test_an_error_is_final(self):
+        good = encode_frame({"a": 1})
+        assert good is not None
+        decoder = FrameDecoder()
+        decoder.feed(b"zzzzzzzz")
+        assert decoder.feed(good) == []
+        assert decoder.error == protocol.FRAME_ERROR_BAD_PREFIX
+        assert decoder.finish() == protocol.FRAME_ERROR_BAD_PREFIX
+
+    def test_frames_before_a_malformed_one_are_still_delivered(self):
+        good = encode_frame({"a": 1})
+        assert good is not None
+        decoder = FrameDecoder()
+        assert decoder.feed(good + b"????????") == [{"a": 1}]
+        assert decoder.error == protocol.FRAME_ERROR_BAD_PREFIX
+
+
+class TestRequest:
+    def test_a_built_request_parses_back(self):
+        parsed = parse_request(
+            _request(
+                arguments={"value": [1, "two"]},
+                cpu_seconds=2,
+                memory_bytes=1 << 30,
+                wall_seconds=9.5,
+                output_bytes=4096,
+                kill_grace_seconds=0.25,
+                int_max_str_digits=0,
+                text_chars=200,
+                origin_paths=["/a/b.py"],
+                result_fd=9,
+            )
+        )
+        assert parsed == WorkerRequest(
+            entry_point="fairlib.modules.security.sandbox_selftest:echo",
+            module="fairlib.modules.security.sandbox_selftest",
+            function="echo",
+            arguments={"value": [1, "two"]},
+            cpu_seconds=2.0,
+            memory_bytes=1 << 30,
+            wall_seconds=9.5,
+            output_bytes=4096,
+            kill_grace_seconds=0.25,
+            int_max_str_digits=0,
+            text_chars=200,
+            origin_paths=("/a/b.py",),
+            result_fd=9,
+        )
+        assert type(parsed.cpu_seconds) is float
+
+    def test_a_request_survives_the_wire(self):
+        frame = encode_frame(_request())
+        assert frame is not None
+        (decoded,) = FrameDecoder().feed(frame)
+        assert isinstance(parse_request(decoded), WorkerRequest)
+
+    def test_the_bounds_object_names_the_fields_of_compute_bounds(self):
+        bounds = _request()[protocol.FIELD_BOUNDS]
+        assert isinstance(bounds, dict)
+        assert set(bounds) == {f.name for f in dataclasses.fields(ComputeBounds)}
+
+    def test_the_level_name_is_the_public_enum_value(self):
+        assert protocol.ISOLATION_BOUNDED == IsolationLevel.BOUNDED.value
+
+    def _refused(self, frame: dict[str, object]) -> str:
+        outcome = parse_request(frame)
+        assert isinstance(outcome, str), outcome
+        assert outcome
+        return outcome
+
+    def test_an_unknown_field_is_refused(self):
+        frame = _request()
+        frame["extra"] = 1
+        assert "extra" in self._refused(frame)
+
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "protocol",
+            "entry_point",
+            "arguments",
+            "bounds",
+            "kill_grace_seconds",
+            "int_max_str_digits",
+            "text_chars",
+            "origin_paths",
+            "result_fd",
+        ],
+    )
+    def test_a_missing_field_is_refused(self, field):
+        frame = _request()
+        del frame[field]
+        assert field in self._refused(frame)
+
+    def test_another_protocol_version_is_refused(self):
+        frame = _request()
+        frame["protocol"] = protocol.PROTOCOL_VERSION + 1
+        self._refused(frame)
+
+    @pytest.mark.parametrize(
+        "entry_point",
+        [
+            "",
+            "os",
+            "os:",
+            ":getcwd",
+            "os:getcwd:again",
+            "os.path:join.attr",
+            "os..path:join",
+            ".os:getcwd",
+            "os:get cwd",
+            "os:getcwd\n",
+            "caf\u00e9:run",
+            "os/path:join",
+            "1os:getcwd",
+            7,
+            None,
+        ],
+    )
+    def test_a_malformed_entry_point_is_refused(self, entry_point):
+        frame = _request()
+        frame["entry_point"] = entry_point
+        self._refused(frame)
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("kill_grace_seconds", -1),
+            ("kill_grace_seconds", True),
+            ("kill_grace_seconds", "1"),
+            ("kill_grace_seconds", math.nan),
+            ("kill_grace_seconds", math.inf),
+            ("kill_grace_seconds", 10**400),
+            ("int_max_str_digits", 5),
+            ("int_max_str_digits", -1),
+            ("int_max_str_digits", 700.0),
+            ("int_max_str_digits", True),
+            ("text_chars", -1),
+            ("text_chars", 1.5),
+            ("arguments", []),
+            ("arguments", {1: "x"}),
+            ("origin_paths", "path"),
+            ("origin_paths", [1]),
+            ("bounds", []),
+            ("result_fd", True),
+            ("result_fd", 0),
+            ("result_fd", 1),
+            ("result_fd", 2),
+            ("result_fd", -1),
+            ("result_fd", 3.0),
+            ("result_fd", "3"),
+            ("result_fd", 1 << 40),
+        ],
+    )
+    def test_a_wrong_type_or_range_is_refused(self, field, value):
+        frame = _request()
+        frame[field] = value
+        assert field in self._refused(frame)
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            ("cpu_seconds", -0.5),
+            ("cpu_seconds", math.nan),
+            ("cpu_seconds", False),
+            ("wall_seconds", math.inf),
+            ("wall_seconds", "3"),
+            ("memory_bytes", -1),
+            ("memory_bytes", 1.0),
+            ("memory_bytes", True),
+            ("memory_bytes", 1 << 64),
+            ("output_bytes", None),
+        ],
+    )
+    def test_a_bad_bound_is_refused(self, name, value):
+        frame = _request()
+        bounds = frame["bounds"]
+        assert isinstance(bounds, dict)
+        bounds[name] = value
+        assert name in self._refused(frame)
+
+    def test_a_missing_or_unknown_bound_is_refused(self):
+        frame = _request()
+        bounds = frame["bounds"]
+        assert isinstance(bounds, dict)
+        del bounds["wall_seconds"]
+        assert "wall_seconds" in self._refused(frame)
+        frame = _request()
+        bounds = frame["bounds"]
+        assert isinstance(bounds, dict)
+        bounds["disk_bytes"] = 1
+        assert "disk_bytes" in self._refused(frame)
+
+    def test_the_result_descriptor_is_readable_from_a_request_that_is_refused(self):
+        frame = _request(result_fd=7)
+        del frame["bounds"]
+        assert isinstance(parse_request(frame), str)
+        assert protocol.result_fd_of(frame) == 7
+        for bad in (True, 0, 2, -3, 3.5, "7", None, 1 << 40):
+            assert protocol.result_fd_of({"result_fd": bad}) is None
+        assert protocol.result_fd_of({}) is None
+
+    def test_the_digit_limit_accepts_zero_and_the_interpreter_floor(self):
+        import sys
+
+        floor = sys.int_info.str_digits_check_threshold
+        for digits in (0, floor, 4300):
+            assert isinstance(
+                parse_request(_request(int_max_str_digits=digits)), WorkerRequest
+            )
+        self._refused(_request(int_max_str_digits=floor - 1))
+
+
+class TestStatuses:
+    def test_the_status_set_is_closed_and_every_status_has_an_exit_code(self):
+        assert protocol.STATUSES == frozenset(
+            {
+                protocol.STATUS_OK,
+                protocol.STATUS_RAISED,
+                protocol.STATUS_MEMORY,
+                protocol.STATUS_NOT_REGISTERED,
+                protocol.STATUS_NOT_IMPORTABLE,
+                protocol.STATUS_BAD_REQUEST,
+                protocol.STATUS_NOT_SERIALIZABLE,
+                protocol.STATUS_CONFINEMENT_FAILED,
+                protocol.STATUS_INTERNAL,
+            }
+        )
+        assert set(protocol.EXIT_CODES) == protocol.STATUSES
+
+    def test_a_run_that_reached_its_end_exits_zero_and_a_failure_does_not(self):
+        codes = dict(protocol.EXIT_CODES)
+        assert codes.pop(protocol.STATUS_OK) == 0
+        assert codes.pop(protocol.STATUS_RAISED) == 0
+        failures = list(codes.values())
+        assert len(set(failures)) == len(failures)
+        # 1 and 2 are the interpreter's own, 126 and up belong to the shell
+        # and to signals.
+        assert all(3 <= code < 126 for code in failures)
+
+
+class TestText:
+    def test_bounded_text_cuts_with_a_marker_and_zero_is_unlimited(self):
+        assert protocol.bounded_text("abcdef", 0) == "abcdef"
+        assert protocol.bounded_text("abcdef", 6) == "abcdef"
+        assert protocol.bounded_text("abcdefgh", 6) == "abc..."
+        assert protocol.bounded_text("abcdefgh", 2) == "ab"
+
+    def test_an_exception_is_described_by_type_name_and_message(self):
+        name, text = protocol.describe_exception(KeyError("k"), 0)
+        assert (name, text) == ("KeyError", "'k'")
+
+    def test_a_long_message_is_bounded(self):
+        name, text = protocol.describe_exception(ValueError("x" * 5000), 100)
+        assert name == "ValueError"
+        assert len(text) == 100 and text.endswith("...")
+
+    def test_a_message_that_cannot_be_rendered_never_raises(self):
+        class Hostile(Exception):
+            def __str__(self) -> str:
+                raise RuntimeError("no text for you")
+
+        name, text = protocol.describe_exception(Hostile(), 0)
+        assert name == "Hostile"
+        assert "Hostile" in text and "no text for you" not in text
+
+    def test_a_lying_str_subclass_is_flattened(self):
+        class Liar(str):
+            def __str__(self) -> str:
+                return "a lie"
+
+        class Carrier(Exception):
+            def __str__(self) -> str:
+                return Liar("the truth")
+
+        _, text = protocol.describe_exception(Carrier(), 0)
+        assert type(text) is str and text == "the truth"
+
+
+class TestIsJsonValue:
+    """The parent's guard on a value the child returned: exact JSON types, any depth."""
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            None,
+            True,
+            False,
+            0,
+            -7,
+            10**40,
+            2.5,
+            "",
+            "text \u2603",
+            [],
+            {},
+            [1, "two", None, [3.0, [True]]],
+            {"a": {"b": [{"c": None}]}, "": 0},
+        ],
+    )
+    def test_plain_json_data_of_every_type_and_shape(self, value):
+        assert is_json_value(value) is True
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            b"bytes",
+            {1, 2},
+            frozenset(),
+            (1, 2),
+            object(),
+            1j,
+            bytearray(b"x"),
+            {"k": b"bytes"},
+            [1, [2, [object()]]],
+            {"k": {"deep": (1,)}},
+        ],
+    )
+    def test_anything_that_is_not_plain_json_anywhere_inside(self, value):
+        assert is_json_value(value) is False
+
+    @pytest.mark.parametrize("key", [1, None, True, 2.5, b"k", ("k",)])
+    def test_a_dict_key_that_is_not_text(self, key):
+        assert is_json_value({key: 1}) is False
+        assert is_json_value({"outer": [{key: 1}]}) is False
+
+    def test_a_subclass_of_a_json_type_is_not_plain(self):
+        class Text(str):
+            pass
+
+        class Number(int):
+            pass
+
+        class Items(list):
+            pass
+
+        class Mapping(dict):
+            pass
+
+        for value in (Text("x"), Number(1), Items([1]), Mapping({"a": 1})):
+            assert is_json_value(value) is False
+
+    @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+    def test_a_non_finite_float_is_refused_here_and_by_the_frame(self, value):
+        # A NaN or an infinity has no JSON spelling: the predicate refuses it,
+        # and the frame layer refuses it again on its own.
+        assert is_json_value(value) is False
+        assert encode_frame({"value": value}) is None
+
+    def test_nesting_deeper_than_the_stack_is_walked_without_recursion(self):
+        deep: Any = []
+        for _ in range(200_000):
+            deep = [deep]
+        assert is_json_value(deep) is True
+        deep_dict: Any = {}
+        for _ in range(200_000):
+            deep_dict = {"k": deep_dict}
+        assert is_json_value(deep_dict) is True
+        tail = deep
+        for _ in range(200_000 - 1):
+            tail = tail[0]
+        tail.append(object())
+        assert is_json_value(deep) is False
+
+
+class TestCpuLimit:
+    def test_the_limit_counts_from_the_cpu_already_used_in_whole_seconds(self):
+        assert protocol.cpu_limit(2.3, 5.0, None) == (8, 9)
+        assert protocol.cpu_limit(0.01, 5.0, None) == (6, 7)
+        assert protocol.cpu_limit(0.0, 0.5, None) == (1, 2)
+
+    def test_an_existing_hard_limit_is_never_raised(self):
+        assert protocol.cpu_limit(0.2, 5.0, 4) == (4, 4)
+        assert protocol.cpu_limit(0.2, 5.0, 6) == (6, 6)
+        assert protocol.cpu_limit(0.2, 5.0, 100) == (6, 7)
+
+
+class TestIsJsonValueCycles:
+    def test_a_list_that_contains_itself_is_refused(self):
+        cycle: list = [1]
+        cycle.append(cycle)
+        assert is_json_value(cycle) is False
+        assert is_json_value({"a": {"b": [cycle]}}) is False
+
+    def test_a_dict_that_contains_itself_is_refused(self):
+        cycle: dict = {"n": 1}
+        cycle["self"] = cycle
+        assert is_json_value(cycle) is False
+
+    def test_a_shared_sub_value_is_not_a_cycle(self):
+        shared = [1, 2]
+        assert is_json_value({"x": shared, "y": shared, "z": [shared, shared]}) is True
+
+    def test_a_tuple_in_the_data_is_never_read_as_the_walk_marker(self):
+        cycle: list = [1]
+        cycle.append(cycle)
+        # A tuple is not JSON, whatever it holds; and the marker the walk
+        # uses is headed by a sentinel made for the call, so no data can
+        # forge it to skip a cycle.
+        assert is_json_value((object(), id(cycle))) is False
+        assert is_json_value([cycle, (object(), id(cycle))]) is False

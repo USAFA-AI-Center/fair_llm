@@ -30,6 +30,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
+from fairlib.core.sandbox import IsolationLevel
 from fairlib.modules.action import executor as executor_module
 
 
@@ -989,3 +990,75 @@ def test_the_required_field_probe_validates_the_schema_once():
     )
     assert _status(report, "input_schema") is CheckStatus.PASSED
     assert len(_VALIDATE_CALLS) == 1
+
+
+class _BoundedEchoTool(EchoTool):
+    isolation = IsolationLevel.BOUNDED
+
+
+class _BadIsolationTool(EchoTool):
+    isolation = "bounded"
+
+
+class _BadConstructionTool(EchoTool):
+    def bounded_construction(self):
+        return {"root": object()}
+
+
+class _RaisingConstructionTool(EchoTool):
+    def bounded_construction(self):
+        raise RuntimeError("no")
+
+
+def test_isolation_declaration_passes_for_an_in_process_tool():
+    report = check_tool_conformance(_case(EchoTool()))
+    assert _status(report, "isolation_declaration") is CheckStatus.PASSED
+    assert _detail(report, "isolation_declaration") == "in-process"
+
+
+def test_isolation_declaration_passes_for_a_bounded_tool():
+    report = check_tool_conformance(_case(_BoundedEchoTool()))
+    assert _status(report, "isolation_declaration") is CheckStatus.PASSED
+    assert "bounded" in _detail(report, "isolation_declaration")
+
+
+@pytest.mark.parametrize(
+    ("tool", "fragment"),
+    [
+        (_BadIsolationTool(), "IsolationLevel"),
+        (_BadConstructionTool(), "mapping of str to JSON"),
+        (_RaisingConstructionTool(), "raised"),
+    ],
+)
+def test_isolation_declaration_fails_on_a_broken_declaration(tool, fragment):
+    report = check_tool_conformance(_case(tool))
+    assert _status(report, "isolation_declaration") is CheckStatus.FAILED
+    assert fragment in _detail(report, "isolation_declaration")
+
+
+class _NetworkBoundedTool(_BoundedEchoTool):
+    reaches_network = True
+
+
+def test_a_network_tool_cannot_declare_bounded():
+    report = check_tool_conformance(_case(_NetworkBoundedTool()))
+    assert _status(report, "isolation_declaration") is CheckStatus.FAILED
+    assert "reaches the network" in _detail(report, "isolation_declaration")
+
+
+class _VerifiedNoEgressBoundedTool(_BoundedEchoTool):
+    network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
+
+
+class _ExternalBoundedTool(_BoundedEchoTool):
+    side_effect = SideEffect.EXTERNAL_READ
+
+
+def test_verified_no_egress_may_declare_bounded():
+    report = check_tool_conformance(_case(_VerifiedNoEgressBoundedTool()))
+    assert _status(report, "isolation_declaration") is CheckStatus.PASSED
+
+
+def test_an_external_side_effect_cannot_declare_bounded():
+    report = check_tool_conformance(_case(_ExternalBoundedTool()))
+    assert _status(report, "isolation_declaration") is CheckStatus.FAILED
