@@ -91,9 +91,10 @@ def _documented_builder_source() -> str:
     """Fairlib import + build_secure_agent as copied into SECURITY/THREAT_MODEL.
 
     AST-extracts the import-through-function span (same approach as the demo
-    pin) so a trailing comment on the helper cannot be over-trimmed into the
-    pin. Whitespace between the two nodes is preserved so the documented
-    import+builder fence contract stays byte-stable.
+    pin). The span ends at the function's last statement, so comments after
+    that statement are not part of the pin. Whitespace between the two nodes
+    is preserved so the documented import+builder fence contract stays
+    byte-stable.
     """
     source = inspect.getsource(secure_configuration_helpers)
     tree = ast.parse(source)
