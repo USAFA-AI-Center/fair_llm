@@ -1003,8 +1003,11 @@ class ConfigurationError(FairlibError):
     """
 
 
-class DayLedgerBusyError(ConfigurationError):
-    """Day-ledger flock timed out; in-process spend may still apply."""
+class DayLedgerBusyError(FairlibError):
+    """Day-ledger flock timed out due to runtime contention.
+
+    In-process spend may still apply.
+    """
 
 
 class CapabilityAttenuationError(ConfigurationError):
