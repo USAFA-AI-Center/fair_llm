@@ -21,6 +21,7 @@ from contextvars import ContextVar
 from enum import Enum
 from typing import TYPE_CHECKING, Callable, Iterator, List, Optional, Sequence, Tuple
 
+from fairlib.core.budget import CostBudget
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
 from fairlib.core.limits import (
@@ -35,7 +36,6 @@ from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
 
 if TYPE_CHECKING:
-    from fairlib.core.budget import CostBudget
     from fairlib.core.interfaces.event_bus import AbstractEventBus
     from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 
@@ -305,6 +305,9 @@ class ModelInvocation:
     total helper that yields a sentinel or None on any failure, and
     __exit__ reads only values already materialized as base types plus
     one guarded emit. With no bus bound the block costs one clock read.
+
+    Construction refuses a non-None budget outside the CostBudget hierarchy
+    with ConfigurationError, before any reservation or provider call.
     """
 
     def __init__(
@@ -316,6 +319,8 @@ class ModelInvocation:
         budget: Optional["CostBudget"] = None,
         llm: Optional["AbstractChatModel"] = None,
     ) -> None:
+        if budget is not None and not exact_isinstance(budget, CostBudget):
+            raise ConfigurationError("budget must be a CostBudget or None.")
         if bus is not None and identity is None:
             # Loud at construction, before any transport call: an override
             # of bind_event_bus skipped the base implementation, or a

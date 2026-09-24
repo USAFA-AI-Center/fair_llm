@@ -22,13 +22,14 @@ from typing import (
     Optional,
 )
 
+from fairlib.core.budget import CostBudget
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.generation_options import (
     GENERATION_OPTION_NAMES,
     canonical_option_names,
     option_name_labels,
 )
-from fairlib.core.limits import exact_str, type_name
+from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.model_invocation import (
     ModelIdentity,
@@ -38,7 +39,6 @@ from fairlib.core.model_invocation import (
 from fairlib.core.security_context import enforce_model_capability_for_llm
 
 if TYPE_CHECKING:
-    from fairlib.core.budget import CostBudget
     from fairlib.core.interfaces.event_bus import AbstractEventBus
 
 from ..message import Message
@@ -662,7 +662,13 @@ class AbstractChatModel(abc.ABC):
         share that CostBudget (as AgentFactory / build_worker_manager already
         do). Binding a second, different budget without clearing first is
         refused so agents cannot silently steal one model's spend slot.
+
+        Raises:
+            ConfigurationError: If budget is neither None nor a CostBudget
+                (including subclasses), or a different budget is already bound.
         """
+        if budget is not None and not exact_isinstance(budget, CostBudget):
+            raise ConfigurationError("budget must be a CostBudget or None.")
         current = self._cost_budget
         if budget is not None and current is not None and current is not budget:
             raise ConfigurationError(

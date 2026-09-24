@@ -9,7 +9,6 @@ import asyncio
 import itertools
 from enum import Enum
 from typing import (
-    TYPE_CHECKING,
     Any,
     Callable,
     Dict,
@@ -20,7 +19,8 @@ from typing import (
     Optional,
 )
 
-from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.budget import CostBudget
+from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.events import (
     FairlibEvent,
     ModelStreamChunkEvent,
@@ -31,6 +31,7 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.limits import exact_isinstance
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,
@@ -40,9 +41,6 @@ from fairlib.core.model_invocation import (
     reserved_usd,
     stream_budget_scope,
 )
-
-if TYPE_CHECKING:
-    from fairlib.core.budget import CostBudget
 
 # Process-wide monotonic stream ids; next() on itertools.count is atomic under CPython.
 _STREAM_IDS = itertools.count(1)
@@ -121,11 +119,16 @@ async def consume_model_stream(
     astream opens a ModelInvocation of its own for the same request (a
     stream built on its one-shot call) adopts the reservation through
     StreamBudgetHold, so that call is charged once.
+
+    A non-None budget must be a CostBudget (including subclasses); any other
+    type raises ConfigurationError before reservation or provider I/O.
     """
+    # Models without a cost_budget attribute stream without budget accounting.
+    budget: Optional["CostBudget"] = getattr(llm, "cost_budget", None)
+    if budget is not None and not exact_isinstance(budget, CostBudget):
+        raise ConfigurationError("budget must be a CostBudget or None.")
     options: Dict[str, Any] = dict(generation_options or {})
     stream_id = next(_STREAM_IDS)
-    # Duck-typed chat models without the AbstractChatModel base stream unbudgeted.
-    budget: Optional["CostBudget"] = getattr(llm, "cost_budget", None)
     reserved = 0.0
     if budget is not None:
         reserved = reserved_usd(budget.reserve_before_model(llm, messages))
@@ -368,5 +371,6 @@ async def _consume_model_stream_body(
         if reserved > 0.0:
             _stream_budget_consume(budget, reserved, usage)
         elif not hold.claimed and usage is not None:
-            budget.settle_usage(usage)
+            with budget.ledger_fail_soft("stream settle_usage"):
+                budget.settle_usage(usage)
     return StreamResult(text, usage)

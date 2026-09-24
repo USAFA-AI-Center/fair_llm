@@ -107,6 +107,117 @@ class _StreamModel(AbstractChatModel):
         )
 
 
+class _DuckBudget:
+    def __init__(self) -> None:
+        self.calls = []
+        self.class_reads = 0
+
+    def reserve_before_model(self, llm, messages) -> float:
+        self.calls.append("reserve")
+        return 1.0
+
+    def consume_reservation(self, amount, usage) -> None:
+        self.calls.append("consume")
+
+    def release_reservation(self, amount) -> None:
+        self.calls.append("release")
+
+
+class _SpoofedDuckBudget(_DuckBudget):
+    @property
+    def __class__(self):
+        self.class_reads += 1
+        return CostBudget
+
+
+class _HostileDuckBudget(_DuckBudget):
+    @property
+    def __class__(self):
+        self.class_reads += 1
+        raise AssertionError("budget must be classified by its real type")
+
+
+class _DuckStreamModel:
+    """A model whose budget reaches streaming without bind_cost_budget."""
+
+    def __init__(self, budget) -> None:
+        self.cost_budget = budget
+        self.calls = []
+        self.usage = Usage(prompt_tokens=2, completion_tokens=1)
+
+    async def astream(self, messages, **kwargs):
+        self.calls.append("provider")
+        yield Message(role="assistant", content="paid stream", usage=self.usage)
+
+
+class TestBudgetAdmission:
+    @pytest.mark.parametrize(
+        "budget_type", [_DuckBudget, _SpoofedDuckBudget, _HostileDuckBudget]
+    )
+    def test_bind_refuses_duck_budget_without_reserving(self, budget_type):
+        budget = budget_type()
+        llm = _StreamModel()
+        with pytest.raises(ConfigurationError, match="CostBudget"):
+            llm.bind_cost_budget(budget)
+        assert llm.cost_budget is None
+        assert budget.calls == []
+        assert budget.class_reads == 0
+
+    @pytest.mark.parametrize(
+        "budget_type", [_DuckBudget, _SpoofedDuckBudget, _HostileDuckBudget]
+    )
+    def test_invocation_constructor_refuses_duck_budget(self, budget_type):
+        budget = budget_type()
+        with pytest.raises(ConfigurationError, match="CostBudget"):
+            ModelInvocation(
+                None,
+                identity=None,
+                messages=_messages(),
+                budget=budget,
+                llm=_StreamModel(),
+            )
+        assert budget.calls == []
+        assert budget.class_reads == 0
+
+    @pytest.mark.parametrize(
+        "budget_type", [_DuckBudget, _SpoofedDuckBudget, _HostileDuckBudget]
+    )
+    def test_stream_refuses_duck_budget_before_reserve_or_provider(self, budget_type):
+        budget = budget_type()
+        llm = _DuckStreamModel(budget)
+        with pytest.raises(ConfigurationError, match="CostBudget"):
+            asyncio.run(
+                consume_model_stream(
+                    llm, _messages(), events=None, source=StreamSource.PLANNER
+                )
+            )
+        assert budget.calls == []
+        assert budget.class_reads == 0
+        assert llm.calls == []
+
+    @pytest.mark.parametrize("budget_type", [CostBudget, _FailingBudget])
+    def test_cost_budget_and_subclass_are_accepted_at_every_entry(self, budget_type):
+        budget = budget_type()
+        llm = _StreamModel()
+        llm.bind_cost_budget(budget)
+        assert llm.cost_budget is budget
+        with ModelInvocation(
+            None, identity=None, messages=_messages(), budget=budget, llm=llm
+        ) as call:
+            reply = call.completed(llm.invoke(_messages()))
+        assert reply.content == "ok"
+        stream_llm = _DuckStreamModel(budget)
+        result = asyncio.run(
+            consume_model_stream(
+                stream_llm, _messages(), events=None, source=StreamSource.PLANNER
+            )
+        )
+        assert result.text == "paid stream"
+        assert stream_llm.calls == ["provider"]
+        llm.bind_cost_budget(None)
+        assert llm.cost_budget is None
+
+
 class TestPolicy:
     def test_a_clean_step_passes_through(self):
         budget = CostBudget()
@@ -170,6 +281,36 @@ class TestModelInvocationRoutesThroughThePolicy:
 
 
 class TestStreamRoutesThroughThePolicy:
+    @pytest.mark.parametrize(
+        "error, refuses_next",
+        [(OSError("disk gone"), True), (DayLedgerBusyError("busy"), False)],
+    )
+    def test_zero_priced_settle_usage_keeps_the_stream(
+        self, error, refuses_next, caplog
+    ):
+        class SettlingBudget(CostBudget):
+            def __init__(self):
+                super().__init__()
+                self.settled = []
+
+            def settle_usage(self, usage, *, floor_usd=0.0):
+                self.settled.append(usage)
+                raise error
+
+        budget = SettlingBudget()
+        llm = _DuckStreamModel(budget)
+        with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+            result = asyncio.run(
+                consume_model_stream(
+                    llm, _messages(), events=None, source=StreamSource.PLANNER
+                )
+            )
+        assert result.text == "paid stream"
+        assert result.usage == llm.usage
+        assert budget.settled == [llm.usage]
+        assert "CostBudget stream settle_usage" in caplog.text
+        assert _refuses_next_reserve(budget) is refuses_next
+
     def test_a_stream_settle_failure_keeps_the_stream(self):
         budget = _FailingBudget(consume_error=OSError("disk gone"))
         llm = _StreamModel()
