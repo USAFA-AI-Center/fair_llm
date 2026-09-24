@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `DayLedgerBusyError` subclasses `FairlibError` directly,
+  not `ConfigurationError` (issue 225). A busy shared day-ledger lock is
+  runtime contention, so `except ConfigurationError` does not catch it.
+  When a busy lock blocks the unusable-ledger re-check, `gate_before_call`
+  and `reserve_before_call` raise `DayLedgerBusyError`.
+  **Migration:** use `from fairlib import DayLedgerBusyError` and catch it
+  explicitly to handle contention; catch `FairlibError` if you intend to
+  handle all fairlib errors. Keep configuration-repair handling in a separate
+  `except ConfigurationError` clause.
+
 ### Added
 
 - Capability-enforcement design record for 1.0 (issue 224): enforcement is

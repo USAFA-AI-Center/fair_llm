@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from fairlib.core.budget import BudgetScope, CostBudget, CostRates
-from fairlib.core.errors import BudgetExceededError, ConfigurationError
+from fairlib.core.errors import BudgetExceededError, ConfigurationError, FairlibError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BudgetExceededEvent
 from fairlib.core.message import Message, Usage
@@ -561,12 +561,47 @@ def test_day_ledger_lock_busy_retries_then_raises(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(lock_mod.time, "sleep", _sleep)
     monkeypatch.setattr(lock_mod.time, "monotonic", _monotonic)
     monkeypatch.setattr(lock_mod.fcntl, "flock", _flock)
-    with pytest.raises(DayLedgerBusyError, match="within 0.50s"):
+    with pytest.raises(DayLedgerBusyError, match="within 0.50s") as exc_info:
         budget.reserve_before_call(0.1)
+    assert isinstance(exc_info.value, FairlibError)
+    assert not isinstance(exc_info.value, ConfigurationError)
     assert sleeps
     assert sum(sleeps) == pytest.approx(
         0.5, abs=budget_mod._DayLedgerFileLock._LOCK_RETRY_S
     )
+
+
+@pytest.mark.parametrize("operation", ["reserve_before_call", "gate_before_call"])
+def test_unusable_day_ledger_busy_recheck_propagates_and_recovers(
+    tmp_path: Path, monkeypatch, operation: str
+):
+    """A busy re-check refuses with contention and recovers after lock release."""
+    import fairlib.core.budget as budget_mod
+    from fairlib import DayLedgerBusyError
+
+    fcntl = pytest.importorskip("fcntl")
+    ledger = tmp_path / "day.json"
+    ledger.write_text("{}", encoding="utf-8")
+    budget = CostBudget(
+        day_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        day_ledger_path=ledger,
+    )
+    budget.mark_ledger_unusable()
+    monkeypatch.setattr(budget_mod._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.0)
+
+    with ledger.with_suffix(".json.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(DayLedgerBusyError) as exc_info:
+            getattr(budget, operation)(0.1)
+        assert isinstance(exc_info.value, FairlibError)
+        assert not isinstance(exc_info.value, ConfigurationError)
+        assert budget.reserved_usd == 0.0
+        assert budget._ledger_unusable
+
+    assert budget.reserve_before_call(0.1) == pytest.approx(0.1)
+    assert budget.reserved_usd == pytest.approx(0.1)
+    assert not budget._ledger_unusable
 
 
 def test_load_day_spent_keeps_disk_total_when_flush_oserror(

@@ -275,6 +275,7 @@ class CostBudget:
                 self._flush_pending_into_unlocked(data, path)
             self._ledger_unusable = False
             return True
+        # A busy lock intentionally propagates as DayLedgerBusyError.
         except (ConfigurationError, OSError):
             return False
 
