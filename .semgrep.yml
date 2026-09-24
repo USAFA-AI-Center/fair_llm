@@ -26,6 +26,9 @@ rules:
         - fairlib/modules/security/basic_security_manager.py
         # Import-star probe; not executing untrusted input.
         - tests/core/test_prompts_package_imports.py
+        # Executes a repo-controlled documentation fence against a mocked
+        # client; not untrusted input.
+        - tests/modules/security/test_secure_configuration.py
 
   - id: fairlib.pickle-loads
     languages: [python]

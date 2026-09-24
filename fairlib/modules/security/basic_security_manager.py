@@ -87,6 +87,11 @@ class BasicSecurityManager(AbstractSecurityManager):
     Validates text input against regular-expression patterns to catch simple
     prompt-injection attempts, and enforces an optional network-egress
     allowlist. Its code-execution path is a non-secure placeholder.
+
+    Capability enforcement is opt-in by design for 1.0. With capability_bag=None,
+    grants are not enforced. Supplying any bag enables default-deny checks;
+    an empty CapabilityBag denies every tool, path, host, and model. Changing
+    this default requires a major-version release.
     """
 
     def __init__(
@@ -103,10 +108,12 @@ class BasicSecurityManager(AbstractSecurityManager):
             patterns: Compiled patterns to screen for. None uses the default
                 list.
             allowed_egress: Allowlist of (host, port) tuples tools may reach.
-                None permits all egress.
-            capability_bag: Optional default-deny grant bag. None means
-                capability checks are not enforced (back-compat). An empty
-                bag denies every tool, path, host, and model.
+                None adds no allowlist restriction; capability host grants
+                still apply when a bag is supplied.
+            capability_bag: Optional default-deny grant bag. Enforcement is
+                opt-in by design: None means grants are not enforced. Any bag
+                enables enforcement; an empty bag denies every tool, path,
+                host, and model.
             external_call_ceiling: Per-run ceiling on SideEffect.EXTERNAL
                 dispatches; 0 means unlimited.
             events: Optional bus for BudgetExceededEvent on first EXTERNAL
