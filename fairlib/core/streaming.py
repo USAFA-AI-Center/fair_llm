@@ -8,9 +8,19 @@ start, contiguous chunk deltas, and exactly one end is written once.
 import asyncio
 import itertools
 from enum import Enum
-from typing import Any, Callable, Dict, Final, List, Mapping, NamedTuple, Optional
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Final,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+)
 
-from fairlib.core.errors import AdapterError, DayLedgerBusyError, DegradedResponse
+from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.events import (
     FairlibEvent,
     ModelStreamChunkEvent,
@@ -21,8 +31,6 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.limits import exception_text, exception_type_name
-from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,
@@ -32,6 +40,9 @@ from fairlib.core.model_invocation import (
     reserved_usd,
     stream_budget_scope,
 )
+
+if TYPE_CHECKING:
+    from fairlib.core.budget import CostBudget
 
 # Process-wide monotonic stream ids; next() on itertools.count is atomic under CPython.
 _STREAM_IDS = itertools.count(1)
@@ -46,8 +57,6 @@ class _StreamEnd(Enum):
 # Loop sentinel distinct from any yielded value, so a yielded None cannot end the stream early.
 _STREAM_EXHAUSTED: Final = _StreamEnd.EXHAUSTED
 
-logger = get_logger(__name__)
-
 
 class StreamResult(NamedTuple):
     """What a consumed stream produced: the joined text and the usage record, if any.
@@ -61,74 +70,20 @@ class StreamResult(NamedTuple):
     usage: Optional[Usage]
 
 
-def _stream_budget_release(budget: object, amount: float) -> None:
+def _stream_budget_release(budget: "CostBudget", amount: float) -> None:
     if amount <= 0.0:
         return
-    release = getattr(budget, "release_reservation", None)
-    if not callable(release):
-        return
-    try:
-        release(amount)
-    except DayLedgerBusyError as exc:
-        logger.warning(
-            "CostBudget stream release deferred on busy day ledger: %s: %s",
-            exception_type_name(exc),
-            exception_text(exc),
-        )
-    except Exception as exc:  # noqa: BLE001 - must not mask stream/provider error
-        logger.warning(
-            "CostBudget stream release failed; marking ledger unusable: %s: %s",
-            exception_type_name(exc),
-            exception_text(exc),
-        )
-        mark = getattr(budget, "mark_ledger_unusable", None)
-        if callable(mark):
-            mark(exc)
+    with budget.ledger_fail_soft("stream release"):
+        budget.release_reservation(amount)
 
 
-def _stream_budget_consume(budget: object, amount: float, usage: object) -> None:
+def _stream_budget_consume(
+    budget: "CostBudget", amount: float, usage: Optional[Usage]
+) -> None:
     if amount <= 0.0 and usage is None:
         return
-    consume = getattr(budget, "consume_reservation", None)
-    if callable(consume):
-        try:
-            consume(amount, usage)
-        except DayLedgerBusyError as exc:
-            logger.warning(
-                "CostBudget stream settle deferred on busy day ledger: %s: %s",
-                exception_type_name(exc),
-                exception_text(exc),
-            )
-        except Exception as exc:  # noqa: BLE001 - must not discard paid stream
-            logger.warning(
-                "CostBudget stream settle failed; marking ledger unusable: %s: %s",
-                exception_type_name(exc),
-                exception_text(exc),
-            )
-            mark = getattr(budget, "mark_ledger_unusable", None)
-            if callable(mark):
-                mark(exc)
-        return
-    _stream_budget_release(budget, amount)
-    settle = getattr(budget, "settle_usage", None)
-    if callable(settle) and usage is not None:
-        try:
-            settle(usage)
-        except DayLedgerBusyError as exc:
-            logger.warning(
-                "CostBudget stream settle_usage deferred on busy day ledger: %s: %s",
-                exception_type_name(exc),
-                exception_text(exc),
-            )
-        except Exception as exc:  # noqa: BLE001 - must not discard paid stream
-            logger.warning(
-                "CostBudget stream settle_usage failed; marking ledger unusable: %s: %s",
-                exception_type_name(exc),
-                exception_text(exc),
-            )
-            mark = getattr(budget, "mark_ledger_unusable", None)
-            if callable(mark):
-                mark(exc)
+    with budget.ledger_fail_soft("stream settle"):
+        budget.consume_reservation(amount, usage)
 
 
 async def consume_model_stream(
@@ -169,13 +124,11 @@ async def consume_model_stream(
     """
     options: Dict[str, Any] = dict(generation_options or {})
     stream_id = next(_STREAM_IDS)
-    budget = getattr(llm, "cost_budget", None)
+    # Duck-typed chat models without the AbstractChatModel base stream unbudgeted.
+    budget: Optional["CostBudget"] = getattr(llm, "cost_budget", None)
     reserved = 0.0
-    reserve = (
-        getattr(budget, "reserve_before_model", None) if budget is not None else None
-    )
-    if callable(reserve):
-        reserved = reserved_usd(reserve(llm, messages))
+    if budget is not None:
+        reserved = reserved_usd(budget.reserve_before_model(llm, messages))
     digest = request_digest(messages) if budget is not None else DIGEST_UNAVAILABLE
     hold = StreamBudgetHold(budget, reserved, digest)
 
@@ -210,7 +163,7 @@ async def _consume_model_stream_body(
     source: StreamSource,
     step: Optional[int],
     emit: Callable[[FairlibEvent], None],
-    budget: Optional[object],
+    budget: Optional["CostBudget"],
     hold: StreamBudgetHold,
 ) -> StreamResult:
     first_chunk: Message | _StreamEnd
@@ -415,7 +368,5 @@ async def _consume_model_stream_body(
         if reserved > 0.0:
             _stream_budget_consume(budget, reserved, usage)
         elif not hold.claimed and usage is not None:
-            settle = getattr(budget, "settle_usage", None)
-            if callable(settle):
-                settle(usage)
+            budget.settle_usage(usage)
     return StreamResult(text, usage)

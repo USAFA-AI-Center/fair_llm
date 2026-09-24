@@ -15,11 +15,12 @@ import math
 import threading
 import weakref
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Deque, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Deque, Iterator, Optional, Sequence, Tuple
 
 from fairlib.core.errors import (
     BudgetExceededError,
@@ -253,6 +254,34 @@ class CostBudget:
         """Fail closed after settle/release ledger I/O failed (paid reply kept)."""
         with self._lock:
             self._ledger_unusable = True
+
+    @contextmanager
+    def ledger_fail_soft(self, action: str) -> Iterator[None]:
+        """Run a post-call ledger step without failing the call it accounts for.
+
+        The one statement of the fail-soft policy for settle and release at
+        the model-invocation and streaming seams. A busy day ledger defers:
+        the spend is kept in-process and the budget stays open. Any other
+        failure is logged and marks the ledger unusable, so the paid reply or
+        the original provider error survives and the next reserve refuses.
+        """
+        try:
+            yield
+        except DayLedgerBusyError as exc:
+            logger.warning(
+                "CostBudget %s deferred on busy day ledger: %s: %s",
+                action,
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+        except Exception as exc:  # noqa: BLE001 - must not discard a paid reply or mask the provider error
+            logger.warning(
+                "CostBudget %s failed; marking ledger unusable: %s: %s",
+                action,
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+            self.mark_ledger_unusable(exc)
 
     def _raise_if_ledger_unusable_locked(self) -> None:
         if not self._ledger_unusable:
