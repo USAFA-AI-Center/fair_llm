@@ -676,6 +676,34 @@ class TestRuleSet:
         assert os.path.realpath(sys.base_prefix) not in _all_paths(rules)
         _assert_never_exposes_config(rules)
 
+    def test_a_virtual_environment_grants_its_config_file_only(
+        self, tmp_path: Path
+    ) -> None:
+        venv = tmp_path / "venv"
+        venv.mkdir()
+        (venv / "pyvenv.cfg").write_text("home = /opt/base/bin\n", encoding="ascii")
+        (venv / ".env").write_text("KEY=x\n", encoding="ascii")
+        work = tmp_path / "work"
+        work.mkdir()
+        layout = _layout(str(venv), base_prefix="/opt/base")
+        rules = build_rule_set(str(work), layout)
+        assert isinstance(rules, RuleSet)
+        assert str(venv / "pyvenv.cfg") in rules.read_files
+        assert str(venv) not in (*rules.read_dirs, *rules.list_dirs)
+        assert str(venv / ".env") not in rules.read_files
+
+    def test_no_config_file_is_granted_outside_a_virtual_environment(
+        self, tmp_path: Path
+    ) -> None:
+        prefix = tmp_path / "py"
+        prefix.mkdir()
+        (prefix / "pyvenv.cfg").write_text("home = /x\n", encoding="ascii")
+        work = tmp_path / "work"
+        work.mkdir()
+        rules = build_rule_set(str(work), _layout(str(prefix)))
+        assert isinstance(rules, RuleSet)
+        assert str(prefix / "pyvenv.cfg") not in rules.read_files
+
     def test_rule_set_is_frozen_and_sorted(self, tmp_path: Path) -> None:
         rules = build_rule_set(str(tmp_path), _layout("/opt/py"))
         assert isinstance(rules, RuleSet)

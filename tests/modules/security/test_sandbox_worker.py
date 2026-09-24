@@ -24,6 +24,7 @@ from typing import Any, Iterator, Optional
 
 import pytest
 
+from fairlib.modules.security import confinement, sandbox_selftest
 from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.sandbox_worker import (
     FrameDecoder,
@@ -63,12 +64,19 @@ class _Child:
     end of the result stream is observable.
     """
 
-    def __init__(self, home: Path) -> None:
+    def __init__(
+        self,
+        home: Path,
+        command: Optional[list[str]] = None,
+        extra_env: Optional[dict[str, str]] = None,
+    ) -> None:
         self.started = time.monotonic()
         self.result_read, self.result_fd = os.pipe()
+        env = {"HOME": str(home), "TMPDIR": str(home), "OMP_NUM_THREADS": "8"}
+        env.update(extra_env or {})
         try:
             self.proc = subprocess.Popen(
-                [sys.executable, "-I", str(WORKER_PATH)],
+                command or [sys.executable, "-I", str(WORKER_PATH)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -76,7 +84,7 @@ class _Child:
                 close_fds=True,
                 pass_fds=(self.result_fd,),
                 cwd=str(home),
-                env={"HOME": str(home), "TMPDIR": str(home), "OMP_NUM_THREADS": "8"},
+                env=env,
             )
         finally:
             os.close(self.result_fd)
@@ -179,8 +187,11 @@ class _Child:
 def spawn(tmp_path: Path) -> Iterator[Any]:
     children: list[_Child] = []
 
-    def start() -> _Child:
-        child = _Child(tmp_path)
+    def start(
+        command: Optional[list[str]] = None,
+        extra_env: Optional[dict[str, str]] = None,
+    ) -> _Child:
+        child = _Child(tmp_path, command, extra_env)
         children.append(child)
         return child
 
@@ -1033,20 +1044,308 @@ class TestTheRequiredLevelInTheChild:
         assert code == 0, child.stderr
         assert child.frames[0]["isolation"] == protocol.ISOLATION_BOUNDED
 
-    def test_a_level_this_child_does_not_apply_is_a_confinement_failure(
+    def test_an_isolated_child_still_never_calls_an_unregistered_function(
         self, spawn, tmp_path
     ):
+        if not _SUPPORT.verified:
+            pytest.skip(f"this host cannot run the isolated level: {_SUPPORT.reason}")
         marker = tmp_path / "called.marker"
-        child, code = _run(
-            spawn,
+        child = spawn(extra_env=_key_free_settings(tmp_path))
+        child.send(
             _request(
                 "unregistered_function",
                 {"marker_path": str(marker)},
                 required="isolated",
-            ),
+            )
         )
+        code = child.finish()
+        assert code == protocol.EXIT_CODES[protocol.STATUS_NOT_REGISTERED], child.stderr
+        assert child.frames[0]["isolation"] == protocol.ISOLATION_ISOLATED
+        assert child.frames[1]["status"] == protocol.STATUS_NOT_REGISTERED
+        assert not marker.exists()
+
+
+_SUPPORT = confinement.probe_support()
+
+isolation_supported = pytest.mark.skipif(
+    not _SUPPORT.verified,
+    reason=f"this host cannot run the isolated level: {_SUPPORT.reason}",
+)
+
+
+def _key_free_settings(home: Path) -> dict[str, str]:
+    """Write the settings an isolated child reads, holding no key; return its env."""
+    path = home / "child_settings.yml"
+    path.write_text(
+        json.dumps({"api_keys": {}, "models": {}, "default_model": ""}),
+        encoding="ascii",
+    )
+    return {"FAIR_LLM_SETTINGS": str(path)}
+
+
+# Runs as the child process in place of the worker script: it loads the
+# worker by path, does what its mode names, then serves the request with the
+# worker's own main. Nothing here runs in the pytest process.
+_WORKER_SHIM_SOURCE = """
+import ctypes, importlib.util, json, os, sys, threading
+worker_path, mode, log_path = sys.argv[1], sys.argv[2], sys.argv[3]
+spec = importlib.util.spec_from_file_location("bounded_worker_under_test", worker_path)
+worker = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = worker
+spec.loader.exec_module(worker)
+events = []
+
+def record(name):
+    events.append(name)
+    with open(log_path, "w", encoding="ascii") as handle:
+        json.dump(events, handle)
+
+def spied(name, function):
+    def wrapper(*args, **kwargs):
+        record(name)
+        return function(*args, **kwargs)
+    return wrapper
+
+if mode == "spy":
+    real_start = threading.Thread.start
+    threading.Thread.start = spied("thread_start", real_start)
+    real_load = getattr(worker, "_load_confinement", None)
+    if real_load is not None:
+        def load():
+            if any(name.split(".")[0] == "fairlib" for name in sys.modules):
+                record("fairlib_imported_before_confinement")
+            module = real_load()
+            if not isinstance(module, str):
+                for name in ("set_no_new_privs", "apply_landlock", "apply_seccomp"):
+                    setattr(module, name, spied(name, getattr(module, name)))
+            return module
+        worker._load_confinement = load
+elif mode == "python_thread":
+    threading.Thread(target=threading.Event().wait, daemon=True).start()
+elif mode == "native_thread":
+    libc = ctypes.CDLL(None)
+    thread_id = ctypes.c_ulong()
+    start = ctypes.cast(libc.sleep, ctypes.c_void_p)
+    if libc.pthread_create(ctypes.byref(thread_id), None, start, ctypes.c_void_p(60)):
+        os._exit(99)
+record("serve")
+os._exit(worker.main())
+"""
+
+
+def _shim(mode: str, home: Path) -> list[str]:
+    return [
+        sys.executable,
+        "-I",
+        "-c",
+        _WORKER_SHIM_SOURCE,
+        str(WORKER_PATH),
+        mode,
+        str(home / "shim_events.json"),
+    ]
+
+
+def _shim_events(home: Path) -> list[str]:
+    path = home / "shim_events.json"
+    return json.loads(path.read_text(encoding="ascii")) if path.exists() else []
+
+
+@linux_only
+@isolation_supported
+class TestTheIsolatedChild:
+    """The worker confines itself when the request requires the isolated level.
+
+    Each child here is a worker process of its own; the pytest process is
+    never confined.
+    """
+
+    def test_confinement_is_applied_before_the_watchdog_thread_starts(
+        self, spawn, tmp_path
+    ):
+        child = spawn(_shim("spy", tmp_path), _key_free_settings(tmp_path))
+        child.send(_request("echo", {"value": 7}, required="isolated"))
+        code = child.finish()
+        events = _shim_events(tmp_path)
+        confined = ["set_no_new_privs", "apply_landlock", "apply_seccomp"]
+        assert [e for e in events if e in confined] == confined, events
+        assert "thread_start" in events, events
+        first_thread = events.index("thread_start")
+        assert all(events.index(step) < first_thread for step in confined), events
+        assert "fairlib_imported_before_confinement" not in events
+        assert code == 0, child.stderr
+        assert child.frames[0]["isolation"] == protocol.ISOLATION_ISOLATED
+        assert child.frames[1]["value"] == 7
+
+    def test_a_python_thread_started_before_confinement_is_refused(
+        self, spawn, tmp_path
+    ):
+        child = spawn(_shim("python_thread", tmp_path), _key_free_settings(tmp_path))
+        child.send(_request("echo", {"value": 1}, required="isolated"))
+        code = child.finish()
         assert code == protocol.EXIT_CODES[protocol.STATUS_CONFINEMENT_FAILED]
         assert [f["frame"] for f in child.frames] == [protocol.FRAME_RESULT]
         assert child.frames[0]["status"] == protocol.STATUS_CONFINEMENT_FAILED
-        assert "isolated" in child.frames[0]["text"]
-        assert not marker.exists()
+        assert "thread" in child.frames[0]["text"]
+        assert "thread" in child.stderr
+
+    def test_a_native_thread_started_before_confinement_is_refused(
+        self, spawn, tmp_path
+    ):
+        child = spawn(_shim("native_thread", tmp_path), _key_free_settings(tmp_path))
+        child.send(_request("echo", {"value": 1}, required="isolated"))
+        code = child.finish()
+        assert code == protocol.EXIT_CODES[protocol.STATUS_CONFINEMENT_FAILED], (
+            child.stderr
+        )
+        assert child.frames[0]["status"] == protocol.STATUS_CONFINEMENT_FAILED
+        assert "thread" in child.frames[0]["text"]
+
+    def test_an_isolated_request_completes_and_is_attested_isolated(
+        self, spawn, tmp_path
+    ):
+        child = spawn(extra_env=_key_free_settings(tmp_path))
+        child.send(_request("echo", {"value": {"a": [1, 2]}}, required="isolated"))
+        code = child.finish()
+        assert code == 0, child.stderr
+        assert child.frames[0]["isolation"] == protocol.ISOLATION_ISOLATED
+        assert child.frames[1] == {
+            "frame": protocol.FRAME_RESULT,
+            "status": protocol.STATUS_OK,
+            "value": {"a": [1, 2]},
+        }
+
+    def test_the_isolated_child_sees_its_descriptors_without_proc(
+        self, spawn, tmp_path
+    ):
+        child = spawn(extra_env=_key_free_settings(tmp_path))
+        child.send(_request("report_environment", required="isolated"))
+        code = child.finish()
+        assert code == 0, child.stderr
+        seen = child.frames[1]["value"]
+        targets = {int(fd): target for fd, target in seen["open_fds"].items()}
+        assert targets[0] == "/dev/null"
+        assert targets[1].startswith("pipe:") and targets[2].startswith("pipe:")
+        private = {fd for fd in targets if fd > 2}
+        assert len(private) == 2, targets
+        assert all(seen["cloexec_fds"][str(fd)] is True for fd in private)
+        # The isolated child cannot read its own /proc entry.
+        assert seen["proc_readable"] is False
+
+    def test_the_watchdog_still_kills_the_group_under_the_signal_scope(
+        self, spawn, tmp_path
+    ):
+        child = spawn(extra_env=_key_free_settings(tmp_path))
+        child.send(
+            _request("sleep", {"seconds": PATIENCE_SECONDS * 4}, required="isolated")
+        )
+        child.read_frames(1)
+        assert child.frames[0]["isolation"] == protocol.ISOLATION_ISOLATED
+        started = time.monotonic()
+        child.close_request_pipe()
+        code = child.proc.wait(PATIENCE_SECONDS)
+        assert code == -signal.SIGKILL
+        assert time.monotonic() - started < PATIENCE_SECONDS
+
+    def test_a_grandchild_of_the_isolated_child_inherits_only_the_standard_three(
+        self, spawn, tmp_path
+    ):
+        child = spawn(extra_env=_key_free_settings(tmp_path))
+        child.send(_request("grandchild_descriptors", required="isolated"))
+        code = child.finish()
+        assert code == 0, child.stderr
+        assert child.frames[1]["status"] == protocol.STATUS_OK, child.stderr
+        assert sorted(int(fd) for fd in child.frames[1]["value"]) == [0, 1, 2]
+
+
+@linux_only
+class TestTheIsolationRefusalsInProcess:
+    """Refusals that return before anything is applied, so the pytest
+    process is never touched."""
+
+    def test_a_child_that_leads_no_group_is_refused(self):
+        worker = protocol._Worker()
+        worker._owns_group = False
+        request = protocol.parse_request(
+            _request("echo", {"value": 1}, required="isolated")
+        )
+        assert isinstance(request, protocol.WorkerRequest)
+        failure = worker._isolate(request)
+        assert failure is not None and "process group" in failure
+
+    def test_the_confinement_module_loads_by_path_under_a_private_name(self):
+        module = protocol._load_confinement()
+        try:
+            assert not isinstance(module, str)
+            assert module.__name__ == protocol._CONFINEMENT_MODULE
+            assert module.__file__ == str(Path(confinement.__file__).resolve())
+            assert module is not confinement
+        finally:
+            sys.modules.pop(protocol._CONFINEMENT_MODULE, None)
+
+    def test_the_guard_names_the_threads_it_counts(self):
+        # The pytest process runs helper threads, so the guard refuses it.
+        stop = threading.Event()
+        helper = threading.Thread(target=stop.wait, daemon=True)
+        helper.start()
+        try:
+            failure = protocol.single_threaded()
+        finally:
+            stop.set()
+            helper.join(PATIENCE_SECONDS)
+        assert failure is not None and "thread" in failure
+
+
+@linux_only
+class TestTheBoundedChildKeepsItsOrder:
+    def test_a_bounded_request_applies_no_kernel_confinement(self, spawn, tmp_path):
+        child = spawn(_shim("spy", tmp_path))
+        child.send(_request("echo", {"value": 3}, required="bounded"))
+        code = child.finish()
+        assert code == 0, child.stderr
+        assert child.frames[0]["isolation"] == protocol.ISOLATION_BOUNDED
+        events = _shim_events(tmp_path)
+        assert events == ["serve", "thread_start"], events
+
+    def test_the_runtime_directory_is_dropped_from_the_environment(
+        self, spawn, tmp_path
+    ):
+        child = spawn(extra_env={"XDG_RUNTIME_DIR": str(tmp_path)})
+        child.send(_request("report_environment"))
+        code = child.finish()
+        assert code == 0, child.stderr
+        assert "XDG_RUNTIME_DIR" not in child.frames[1]["value"]["environ_keys"]
+
+
+@linux_only
+class TestTheDescriptorScan:
+    """The selftest names descriptors from fstat, so it needs no /proc."""
+
+    def test_a_pipe_is_named_the_way_proc_names_it(self):
+        read_fd, write_fd = os.pipe()
+        try:
+            targets, close_on_exec = sandbox_selftest._open_descriptors()
+            assert targets[str(read_fd)] == os.readlink(f"/proc/self/fd/{read_fd}")
+            assert targets[str(write_fd)] == os.readlink(f"/proc/self/fd/{write_fd}")
+            assert close_on_exec[str(read_fd)] is True
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+
+    def test_the_null_device_is_named_by_its_path(self):
+        fd = os.open(os.devnull, os.O_RDONLY)
+        try:
+            targets, _ = sandbox_selftest._open_descriptors()
+            assert targets[str(fd)] == "/dev/null"
+        finally:
+            os.close(fd)
+
+    def test_a_closed_descriptor_is_not_listed(self):
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        os.close(write_fd)
+        targets, _ = sandbox_selftest._open_descriptors()
+        assert str(read_fd) not in targets and str(write_fd) not in targets
+
+    def test_the_selftest_source_reads_no_proc_descriptor_table(self):
+        source = Path(sandbox_selftest.__file__).read_text(encoding="utf-8")
+        assert "/proc/self/fd" not in source

@@ -14,6 +14,7 @@ import json
 import os
 import select
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -36,6 +37,9 @@ _MEBIBYTE = 1 << 20
 
 _PR_GET_DUMPABLE = 3
 
+_NULL_DEVICE = os.makedev(1, 3) if hasattr(os, "makedev") else -1
+"""The device number of the null device on Linux."""
+
 _GRANDCHILD_SOURCE = """
 import os, signal, sys, time
 seconds, ignore_sigterm, ready_fd = float(sys.argv[1]), sys.argv[2] == "1", int(sys.argv[3])
@@ -48,10 +52,20 @@ while time.monotonic() < deadline:
     time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
 """
 
+_DESCRIPTOR_SCAN_LIMIT = 1024
+"""Descriptors below this number are scanned. The scan asks fstat of each
+number, because an isolated child cannot read /proc; the bounded child's
+own channels sit far below it."""
+
 _DESCRIPTOR_SOURCE = """
 import json, os, sys
-names = sorted(int(name) for name in os.listdir("/proc/self/fd"))
-held = [fd for fd in names if os.path.exists(f"/proc/self/fd/{fd}")]
+held = []
+for fd in range(int(sys.argv[2])):
+    try:
+        os.fstat(fd)
+    except OSError:
+        continue
+    held.append(fd)
 os.write(int(sys.argv[1]), json.dumps(held).encode("ascii"))
 """
 
@@ -270,7 +284,14 @@ def grandchild_descriptors() -> list[int]:
     report_read, report_write = os.pipe()
     try:
         subprocess.run(
-            [sys.executable, "-I", "-c", _DESCRIPTOR_SOURCE, str(report_write)],
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                _DESCRIPTOR_SOURCE,
+                str(report_write),
+                str(_DESCRIPTOR_SCAN_LIMIT),
+            ],
             stdin=None,
             close_fds=True,
             pass_fds=(report_write,),
@@ -298,18 +319,42 @@ def _dumpable_flag() -> "int | None":
     return flag if type(flag) is int else None
 
 
+def _describe_descriptor(status: os.stat_result) -> str:
+    """Name an open descriptor from its fstat record, the way /proc names it
+    where the two can agree: the null device by its path, a pipe or a
+    socket by its inode, anything else by its kind and inode."""
+    mode = status.st_mode
+    if stat.S_ISCHR(mode) and status.st_rdev == _NULL_DEVICE:
+        return os.devnull
+    if stat.S_ISFIFO(mode):
+        return f"pipe:[{status.st_ino}]"
+    if stat.S_ISSOCK(mode):
+        return f"socket:[{status.st_ino}]"
+    kind = "dir" if stat.S_ISDIR(mode) else "file" if stat.S_ISREG(mode) else "other"
+    return f"{kind}:[{status.st_dev}:{status.st_ino}]"
+
+
 def _open_descriptors() -> tuple[dict[str, str], dict[str, bool]]:
     targets: dict[str, str] = {}
     close_on_exec: dict[str, bool] = {}
-    if not os.path.isdir("/proc/self/fd"):
-        return targets, close_on_exec
-    for name in os.listdir("/proc/self/fd"):
+    for fd in range(_DESCRIPTOR_SCAN_LIMIT):
         try:
-            targets[name] = os.readlink(f"/proc/self/fd/{name}")
-            close_on_exec[name] = not os.get_inheritable(int(name))
+            status = os.fstat(fd)
+            inheritable = os.get_inheritable(fd)
         except OSError:
-            targets.pop(name, None)
+            continue
+        targets[str(fd)] = _describe_descriptor(status)
+        close_on_exec[str(fd)] = not inheritable
     return targets, close_on_exec
+
+
+def _proc_readable() -> bool:
+    try:
+        with open("/proc/self/status", "rb") as handle:
+            handle.read(1)
+    except OSError:
+        return False
+    return True
 
 
 @bounded_entry_point
@@ -334,6 +379,7 @@ def report_environment() -> dict[str, object]:
         "thread_variables": {name: os.environ[name] for name in thread_names},
         "open_fds": dict(targets),
         "cloexec_fds": dict(close_on_exec),
+        "proc_readable": _proc_readable(),
         "rlimits": limits,
         "dumpable": _dumpable_flag(),
         "int_max_str_digits": sys.get_int_max_str_digits(),

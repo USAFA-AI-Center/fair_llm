@@ -4,6 +4,18 @@ A security manager starts this file as a script under an isolated
 interpreter. The child reads one request, confines itself, says what it
 applied, and only then imports and calls the entry point the request names.
 
+Order. The child clears its dumpable flag, pins numeric libraries to one
+thread, sets its resource limits, moves the request pipe aside and points
+descriptor 0 at the null device, and drops the variables in
+DROPPED_VARIABLES. A run that requires the isolated level then loads the
+confinement module from the file beside this one, checks that it is the
+only thread, sets no_new_privs, restricts itself with Landlock and installs
+its seccomp filter on every thread. Only then does the watchdog thread
+start and the wall-clock backstop arm, so no thread ever runs unconfined.
+Any step of the isolated level that does not take refuses the run with the
+confinement_failed status, the reason written to the result frame and to
+descriptor 2.
+
 The protocol lives in this file because the child must be one file that
 imports the standard library only: an isolated interpreter does not put the
 script's directory on its path, so a sibling module is reachable only
@@ -49,17 +61,18 @@ peer): protocol, entry_point (package.module:function), arguments (an
 object), bounds (an object of cpu_seconds, memory_bytes, wall_seconds,
 output_bytes, 0 meaning unlimited), kill_grace_seconds, int_max_str_digits,
 text_chars (the cap on a status text and on a raised message, 0 meaning
-unlimited), origin_paths (a list of strings, carried for a confinement this
-child does not apply), required (the isolation level the run requires, by
-its public name: bounded or isolated) and result_fd (a descriptor number of
-3 or more). The request is parsed under the interpreter's
+unlimited), origin_paths (a list of strings: the files and directories of
+the entry point's code, which an isolated child may read), required (the
+isolation level the run requires, by its public name: bounded or isolated)
+and result_fd (a descriptor number of 3 or more). The request is parsed under the interpreter's
 default integer digit limit, so a longer integer travels as a string. The
 parent enforces its configured request cap; the child refuses only a length
 above MAX_REQUEST_BYTES.
 
 Reply. A run that reaches the entry point's import writes exactly two
 frames. The first is the handshake, written by this file alone before any
-code of the entry point's module runs: frame, protocol, isolation, pid,
+code of the entry point's module runs: frame, protocol, isolation (the
+level applied, which is the level the request requires), pid,
 group_leader, address_space_bytes and core_bytes (the limits read back from
 the kernel, null meaning none), dumpable (the flag read back, null when it
 could not be cleared), threads_pinned, wall_backstop_seconds and
@@ -75,6 +88,7 @@ that goes with each.
 """
 
 import importlib
+import importlib.util
 import json
 import math
 import os
@@ -84,7 +98,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from types import MappingProxyType
+from types import MappingProxyType, ModuleType
 from typing import Callable, Mapping, Optional, Union
 
 __all__ = [
@@ -134,11 +148,13 @@ FRAME_HANDSHAKE = "handshake"
 FRAME_RESULT = "result"
 
 ISOLATION_BOUNDED = "bounded"
-"""The level this child reaches: resource bounds and nothing more."""
+"""The level of resource bounds and nothing more."""
 
 ISOLATION_ISOLATED = "isolated"
-"""The level that adds confinement of the filesystem, the network and the
-environment; this child does not apply it and refuses a request for it."""
+"""The level that adds kernel confinement: a Landlock ruleset over the
+filesystem and TCP, and a seccomp filter over sockets, namespaces, tracing
+and signals. The child applies it itself, from the confinement module that
+sits beside this file, and refuses the run when any step does not take."""
 
 ISOLATION_LEVELS: frozenset[str] = frozenset({ISOLATION_BOUNDED, ISOLATION_ISOLATED})
 """Every level a request may require, by the public enum value."""
@@ -258,6 +274,63 @@ _MAX_FD = (1 << 31) - 1
 
 _PR_GET_DUMPABLE = 3
 _PR_SET_DUMPABLE = 4
+
+DROPPED_VARIABLES: tuple[str, ...] = ("XDG_RUNTIME_DIR",)
+"""Environment variables the child removes before anything else runs. The
+runtime directory reaches the user's service manager, which a parent may
+need to start the child and the child never does."""
+
+_CONFINEMENT_FILE = "confinement.py"
+_CONFINEMENT_MODULE = "_fairlib_bounded_confinement"
+_TASK_DIRECTORY = "/proc/self/task"
+_FAILURE_LINE_CHARS = 400
+
+
+def _load_confinement() -> Union[ModuleType, str]:
+    """Load the confinement module from the file beside this one, or say why not.
+
+    The module is loaded by its path, never through the fairlib package,
+    whose import reads configuration before the child has confined itself.
+    It is registered under a private name before it runs, as a module
+    defining dataclasses must be.
+    """
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), _CONFINEMENT_FILE)
+    spec = importlib.util.spec_from_file_location(_CONFINEMENT_MODULE, path)
+    if spec is None or spec.loader is None:
+        return f"The confinement module {path} could not be found."
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[_CONFINEMENT_MODULE] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:  # any failure to load it refuses the run
+        sys.modules.pop(_CONFINEMENT_MODULE, None)
+        name, text = describe_exception(exc, 200)
+        return f"The confinement module {path} did not load: {name}: {text}"
+    return module
+
+
+def single_threaded() -> Optional[str]:
+    """Return why this process is not one thread, or None when it is.
+
+    Landlock restricts only the thread that asks and the threads it starts
+    afterwards, so a thread already running would stay unconfined. The
+    interpreter's own count sees Python threads; the kernel's task list
+    sees a thread a C extension started as well, and is read while /proc
+    is still reachable.
+    """
+    count = threading.active_count()
+    if count != 1:
+        return f"The child runs {count} Python threads; confinement needs one."
+    try:
+        tasks = len(os.listdir(_TASK_DIRECTORY))
+    except OSError as exc:
+        return (
+            f"The child could not count its threads in {_TASK_DIRECTORY}: "
+            f"{os.strerror(exc.errno or 0)}."
+        )
+    if tasks != 1:
+        return f"The child runs {tasks} threads; confinement needs one."
+    return None
 
 
 def encode_frame(message: Mapping[str, object]) -> Optional[bytes]:
@@ -849,13 +922,14 @@ class _Worker:
         return parsed
 
     def _confine(self, request: WorkerRequest) -> Optional[Reply]:
-        """Apply every bound the child owns and record what took effect."""
-        if request.required != ISOLATION_BOUNDED:
-            return Reply(
-                STATUS_CONFINEMENT_FAILED,
-                f"The run requires the {request.required} level, and this child "
-                f"reaches {ISOLATION_BOUNDED} only.",
-            )
+        """Apply every bound the child owns and record what took effect.
+
+        The order is fixed. The steps that need a readable /proc or an open
+        path come first; the kernel confinement of an isolated run comes
+        next, while this is the only thread; the watchdog thread starts
+        and the wall-clock backstop is armed only after it, so the
+        watchdog runs confined as well.
+        """
         dumpable = self._clear_dumpable()
         for name in PINNED_THREAD_VARIABLES:
             os.environ[name] = "1"
@@ -864,7 +938,26 @@ class _Worker:
             return limits
         sys.set_int_max_str_digits(request.int_max_str_digits)
         self._owns_group = os.getpgid(0) == os.getpid()
-        backstop = self._arm_liveness(request)
+        liveness_fd = self._hide_request_pipe()
+        if isinstance(liveness_fd, Reply):
+            return liveness_fd
+        for name in DROPPED_VARIABLES:
+            os.environ.pop(name, None)
+        if request.required == ISOLATION_ISOLATED:
+            failure = self._isolate(request)
+            if failure is not None:
+                _write_all(
+                    2,
+                    bounded_text(failure, _FAILURE_LINE_CHARS).encode(
+                        "ascii", "replace"
+                    )
+                    + b"\n",
+                )
+                return Reply(
+                    STATUS_CONFINEMENT_FAILED,
+                    bounded_text(failure, request.text_chars),
+                )
+        backstop = self._arm_liveness(request, liveness_fd)
         if isinstance(backstop, Reply):
             return backstop
         if request.memory_bytes != 0:
@@ -874,7 +967,7 @@ class _Worker:
         self._attested = {
             FIELD_FRAME: FRAME_HANDSHAKE,
             FIELD_PROTOCOL: PROTOCOL_VERSION,
-            FIELD_ISOLATION: ISOLATION_BOUNDED,
+            FIELD_ISOLATION: request.required,
             FIELD_PID: os.getpid(),
             FIELD_GROUP_LEADER: self._owns_group,
             FIELD_ADDRESS_SPACE_BYTES: limits[0],
@@ -884,6 +977,62 @@ class _Worker:
             FIELD_WALL_BACKSTOP_SECONDS: backstop,
             FIELD_INT_MAX_STR_DIGITS: sys.get_int_max_str_digits(),
         }
+        return None
+
+    def _isolate(self, request: WorkerRequest) -> Optional[str]:
+        """Confine this process to the isolated level; return why it could not be.
+
+        The ruleset grants the interpreter, its libraries, the fairlib code
+        packages, the module files the request names and the working
+        directory. The child must lead its own process group, because the
+        signal scope names that group. Every step is checked, and a step
+        that does not take refuses the run: nothing runs half confined.
+        """
+        if not sys.platform.startswith("linux"):
+            return "The isolated level runs on Linux only."
+        if not self._owns_group:
+            return (
+                "The isolated child does not lead its own process group, so "
+                "its signal scope cannot be drawn."
+            )
+        module = _load_confinement()
+        if isinstance(module, str):
+            return module
+        support = module.probe_support()
+        if not support.verified:
+            return f"This host cannot confine the child: {support.reason}"
+        table = module.table_for_machine(support.arch)
+        if table is None:
+            return f"The {support.arch} architecture has no syscall table."
+        read_files: list[str] = []
+        read_dirs: list[str] = []
+        for path in request.origin_paths:
+            (read_dirs if os.path.isdir(path) else read_files).append(path)
+        rules = module.build_rule_set(
+            os.getcwd(),
+            module.InterpreterLayout.current(),
+            read_dirs=read_dirs,
+            read_files=read_files,
+        )
+        if isinstance(rules, str):
+            return rules
+        scope = (
+            module.SignalScope(pid=os.getpid(), pgid=os.getpid())
+            if module.signal_scope_needed(support.landlock_abi)
+            else None
+        )
+        program = module.build_seccomp_program(table, scope)
+        refusal = single_threaded()
+        if refusal is not None:
+            return refusal
+        for step in (
+            lambda: module.set_no_new_privs(table),
+            lambda: module.apply_landlock(table, rules, support.landlock_abi),
+            lambda: module.apply_seccomp(table, program),
+        ):
+            failure = step()
+            if failure is not None:
+                return str(failure)
         return None
 
     def _clear_dumpable(self) -> Optional[int]:
@@ -936,18 +1085,36 @@ class _Worker:
             )
         return _limit_value(address_space, infinity), _limit_value(core, infinity)
 
-    def _arm_liveness(self, request: WorkerRequest) -> Union[float, Reply]:
-        """Hide the request pipe, watch it, and arm the wall-clock backstop.
+    def _hide_request_pipe(self) -> Union[int, Reply]:
+        """Move the request pipe to a private descriptor; return it.
 
-        Returns the seconds the backstop timer was armed with, 0 for none.
-        The timer's signal keeps its default action, so the kernel ends this
-        process whatever the interpreter is doing at the time.
+        Descriptor 0 then reads the null device, so the entry point and
+        its children read an empty standard input. The null device is
+        opened here, before any confinement could deny the path.
         """
         try:
             liveness_fd = os.dup(0)
             null_fd = os.open(os.devnull, os.O_RDONLY)
             os.dup2(null_fd, 0)
             os.close(null_fd)
+        except OSError as exc:
+            name, text = describe_exception(exc, 200)
+            return Reply(
+                STATUS_CONFINEMENT_FAILED,
+                f"The liveness watch could not be armed: {name}: {text}",
+            )
+        return liveness_fd
+
+    def _arm_liveness(
+        self, request: WorkerRequest, liveness_fd: int
+    ) -> Union[float, Reply]:
+        """Watch the request pipe and arm the wall-clock backstop.
+
+        Returns the seconds the backstop timer was armed with, 0 for none.
+        The timer's signal keeps its default action, so the kernel ends this
+        process whatever the interpreter is doing at the time.
+        """
+        try:
             watchdog = threading.Thread(
                 target=self._watch, args=(liveness_fd,), daemon=True
             )

@@ -517,6 +517,7 @@ _FAIRLIB_SUB_PACKAGES = ("core", "modules", "utils", "__pycache__")
 _FAIRLIB_CONFIG = "config"
 _WHOLE_SYSTEM_ROOTS = ("/", "/usr")
 _NEVER_GRANTED_TREES = ("/proc", "/dev/shm")
+_VENV_CONFIG = "pyvenv.cfg"
 
 
 @dataclass(frozen=True)
@@ -651,8 +652,10 @@ def build_rule_set(
     beside the package is granted instead. fairlib itself contributes its
     top-level files and its code sub-packages and never its configuration
     directory. Every sys.path directory outside the read roots is list-only,
-    so a project root on the path shows names but no file. The work
-    directory and the null device are writable. The extra arguments add
+    so a project root on the path shows names but no file. In a virtual
+    environment its pyvenv.cfg is readable, which an interpreter the child
+    starts reads before anything else. The work directory and the null
+    device are writable. The extra arguments add
     the caller's own rules; they are checked like the rest.
     """
     package = _real(fairlib_root)
@@ -661,6 +664,11 @@ def build_rule_set(
     reads: list[str] = []
     lists: list[str] = [package, *(_real(path) for path in list_dirs)]
     files: list[str] = [_real(layout.executable), *(_real(path) for path in read_files)]
+    venv_config = os.path.join(layout.prefix, _VENV_CONFIG)
+    if _real(layout.prefix) != _real(layout.base_prefix) and os.path.isfile(
+        venv_config
+    ):
+        files.append(_real(venv_config))
     for root in (*_library_roots(layout), *(_real(path) for path in read_dirs)):
         if root in exact or not (_within(package, root) and root != package):
             reads.append(root)
