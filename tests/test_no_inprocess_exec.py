@@ -6,7 +6,11 @@ under any alias, imported from builtins under any name, or through getattr
 on builtins - is in modules/security/code_run.py, whose entry point refuses to run unless its
 process is confined. runpy and code are never imported in fairlib/, and
 pickle and marshal never in the security package or core/sandbox.py, the
-code that reads what a child sends back.
+code that reads what a child sends back. pytest is never imported in
+fairlib/: the code execution tool's driver imports it inside the isolated
+child, from source text the scan does not parse. A module is loaded from a
+file path (spec_from_file_location, exec_module, run_path) only by the
+sandbox worker, which loads fairlib's own confinement module.
 
 Starting a process is held to a fixed set of files: the bounded runner that
 spawns every child, the selftest tool that proves a child's confinement,
@@ -30,7 +34,10 @@ FAIRLIB = Path(fairlib.__file__).resolve().parent
 EXEC_NAMES = frozenset({"exec", "eval", "compile"})
 BUILTINS_NAMES = frozenset({"builtins", "__builtins__"})
 ALLOWED_EXEC_FILES = frozenset({Path("modules/security/code_run.py")})
-BANNED_EVERYWHERE = frozenset({"runpy", "code"})
+BANNED_EVERYWHERE = frozenset({"runpy", "code", "pytest", "_pytest"})
+FILE_LOAD_NAMES = frozenset({"spec_from_file_location", "exec_module", "run_path"})
+ALLOWED_FILE_LOAD_FILES = frozenset({Path("modules/security/sandbox_worker.py")})
+IMPORT_FUNCTIONS = frozenset({"__import__", "import_module"})
 BANNED_IN_SANDBOX_CODE = frozenset({"pickle", "marshal"})
 
 PROCESS_MODULES = frozenset({"subprocess", "multiprocessing", "pty"})
@@ -137,7 +144,50 @@ def _imported_roots(tree: ast.AST) -> list[tuple[int, str]]:
             roots.extend((node.lineno, a.name.split(".")[0]) for a in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             roots.append((node.lineno, node.module.split(".")[0]))
+        else:
+            name = _constant_import(node)
+            if name is not None:
+                roots.append((node.lineno, name.split(".")[0]))
     return roots
+
+
+def _constant_import(node: ast.AST) -> "str | None":
+    """The module a call of __import__ or import_module names by a constant, or None."""
+    if not isinstance(node, ast.Call) or not node.args:
+        return None
+    func = node.func
+    called = (
+        func.id
+        if isinstance(func, ast.Name)
+        else func.attr
+        if isinstance(func, ast.Attribute)
+        else None
+    )
+    first = node.args[0]
+    if (
+        called in IMPORT_FUNCTIONS
+        and isinstance(first, ast.Constant)
+        and isinstance(first.value, str)
+    ):
+        return first.value
+    return None
+
+
+def _file_loads(tree: ast.AST) -> list[tuple[int, str]]:
+    """Every reference that loads a module from a file path, with its spelling."""
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in FILE_LOAD_NAMES:
+            found.append((node.lineno, f".{node.attr}"))
+        elif isinstance(node, ast.Name) and node.id in FILE_LOAD_NAMES:
+            found.append((node.lineno, node.id))
+        elif isinstance(node, ast.ImportFrom):
+            found.extend(
+                (node.lineno, f"from {node.module} import {alias.name}")
+                for alias in node.names
+                if alias.name in FILE_LOAD_NAMES
+            )
+    return found
 
 
 def test_the_scan_sees_the_whole_package() -> None:
@@ -189,7 +239,49 @@ def test_the_scan_leaves_method_calls_of_the_same_name_alone() -> None:
     assert _exec_calls(ast.parse(source)) == []
 
 
-def test_runpy_and_code_are_never_imported() -> None:
+@pytest.mark.parametrize(
+    "source, root",
+    [
+        ("import pytest", "pytest"),
+        ("from _pytest.config import main", "_pytest"),
+        ("__import__('pytest')", "pytest"),
+        ("importlib.import_module('runpy')", "runpy"),
+        ("import_module('_pytest.main')", "_pytest"),
+    ],
+)
+def test_the_import_scan_catches_every_spelling(source: str, root: str) -> None:
+    assert [name for _, name in _imported_roots(ast.parse(source))] == [root]
+
+
+def test_only_the_sandbox_worker_loads_a_module_from_a_file() -> None:
+    loading = {
+        path.relative_to(FAIRLIB)
+        for path in _sources()
+        if _file_loads(ast.parse(path.read_text(), str(path)))
+    }
+    assert loading == ALLOWED_FILE_LOAD_FILES
+
+
+@pytest.mark.parametrize(
+    "source, spelling",
+    [
+        (
+            "importlib.util.spec_from_file_location('m', p)",
+            ".spec_from_file_location",
+        ),
+        ("spec.loader.exec_module(module)", ".exec_module"),
+        ("runpy.run_path(p)", ".run_path"),
+        (
+            "from importlib.util import spec_from_file_location",
+            "from importlib.util import spec_from_file_location",
+        ),
+    ],
+)
+def test_the_file_load_scan_catches_every_spelling(source: str, spelling: str) -> None:
+    assert [name for _, name in _file_loads(ast.parse(source))] == [spelling]
+
+
+def test_runpy_code_and_pytest_are_never_imported() -> None:
     offenders = [
         f"{path.relative_to(FAIRLIB)}:{line}: {root}"
         for path in _sources()
@@ -231,6 +323,19 @@ def _process_sites(tree: ast.AST) -> list[tuple[int, str]]:
             )
         elif isinstance(node, ast.Attribute) and node.attr in PROCESS_CALLS:
             found.append((node.lineno, f".{node.attr}"))
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and node.args[1].value in PROCESS_CALLS
+        ):
+            found.append((node.lineno, f"getattr({node.args[1].value!r})"))
+        else:
+            name = _constant_import(node)
+            if name is not None and name.split(".")[0] in PROCESS_MODULES:
+                found.append((node.lineno, f"import {name}"))
     return found
 
 
@@ -266,6 +371,10 @@ def test_the_code_execution_tool_starts_nothing_itself() -> None:
             "from concurrent.futures import ProcessPoolExecutor",
             "from concurrent.futures import ProcessPoolExecutor",
         ),
+        ("getattr(os, 'fork')()", "getattr('fork')"),
+        ("getattr(os, 'posix_spawn')('x', [], {})", "getattr('posix_spawn')"),
+        ("__import__('subprocess').run(['x'])", "import subprocess"),
+        ("importlib.import_module('multiprocessing')", "import multiprocessing"),
     ],
 )
 def test_the_process_scan_catches_every_spelling(source: str, spelling: str) -> None:

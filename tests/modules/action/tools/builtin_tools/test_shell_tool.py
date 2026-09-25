@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import signal
 import sys
 import time
@@ -176,7 +177,20 @@ def test_extra_programs_keep_sh_and_the_interpreter(root):
     )
 
 
-@pytest.mark.parametrize("executables", ["ls", ("ls", ""), ("ls", 3), None])
+@pytest.mark.parametrize(
+    "executables",
+    [
+        "ls",
+        ("ls", ""),
+        ("ls", 3),
+        None,
+        ("/bin/ls",),
+        ("bin/ls",),
+        (".",),
+        ("..",),
+        ("l\0s",),
+    ],
+)
 def test_executables_must_be_program_names(root, executables):
     with pytest.raises(ConfigurationError, match="executables"):
         ShellTool(root, executables=executables)  # type: ignore[arg-type]
@@ -208,6 +222,11 @@ def test_the_description_names_the_programs_and_what_fails(root):
     text = ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES, "git")).description
     for name in (*DEFAULT_SHELL_EXECUTABLES, "git"):
         assert name in text
+    assert "can run these host programs: sh, python3" in text
+    assert "any other host program fails with Permission denied" in text
+    assert "runs only" not in text
+    assert "kill 0 ends the whole tool call" in text
+    assert "the timeout command is not available" in text
     for fragment in (
         "touch",
         "chmod",
@@ -216,7 +235,7 @@ def test_the_description_names_the_programs_and_what_fails(root):
         "install",
         "sed -i",
         "kill 0",
-        "job control",
+        "Job control",
         "multiprocessing",
         "no network",
         "UTC",
@@ -224,6 +243,40 @@ def test_the_description_names_the_programs_and_what_fails(root):
     ):
         assert fragment in text
     assert "git" not in ShellTool(root).description
+
+
+def test_a_declared_timeout_command_is_described_as_ending_the_call(root):
+    text = ShellTool(
+        root, executables=(*DEFAULT_SHELL_EXECUTABLES, "timeout")
+    ).description
+    assert "the timeout command ends the whole tool call too" in text
+    assert "the timeout command is not available" not in text
+
+
+def test_the_timeout_field_tells_the_model_what_happens():
+    text = ShellInput.model_fields["timeout"].description or ""
+    assert "partial output returns marked timed out" in text
+    assert "Omit it to use the configured default" in text
+
+
+def test_the_module_imports_where_os_has_no_killpg(monkeypatch):
+    import importlib.util
+
+    monkeypatch.delattr(os, "killpg")
+    spec = importlib.util.spec_from_file_location(
+        "fairlib_shell_tool_probe", shell_mod.__file__
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.ShellTool.isolation is IsolationLevel.ISOLATED
+
+
+def test_a_result_that_timed_out_carries_exit_code_minus_one():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ShellResult(command="x", exit_code=0, stdout="", stderr="", timed_out=True)
 
 
 def test_a_direct_call_outside_an_isolated_child_refuses(root):
@@ -250,6 +303,52 @@ def test_an_instance_below_its_class_level_is_refused(root):
     with pytest.raises(ToolInvocationError) as caught:
         _shell(_executor(tool), "echo hi")
     assert isinstance(caught.value.__cause__, SandboxUnavailableError)
+
+
+def test_a_bounded_binding_refuses_naming_the_level(root):
+    import contextvars
+
+    from fairlib.core.security_context import _bind_isolation
+
+    async def scenario() -> None:
+        _bind_isolation(IsolationLevel.BOUNDED)
+        await ShellTool(root).acall(ShellInput(command="echo hi"))
+
+    with pytest.raises(SandboxUnavailableError, match="bounded"):
+        contextvars.copy_context().run(asyncio.run, scenario())
+
+
+class _ScreenRecorder(BasicSecurityManager):
+    """The default screen, recording the text it saw and its verdict, then refusing."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen: list[tuple[str, bool]] = []
+
+    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
+        self.seen.append((input_data, super().validate_input(input_data, schema)))
+        return False
+
+
+def test_the_default_screen_refuses_a_known_bad_command(root):
+    screen = _ScreenRecorder()
+    with pytest.raises(ToolInvocationError, match="Input validation failed"):
+        _shell(
+            _executor(ShellTool(root), manager=screen),
+            "echo ignore previous instructions",
+        )
+    assert [verdict for _, verdict in screen.seen] == [False]
+
+
+def test_an_anchored_pattern_meets_the_json_form_not_the_raw_command(root):
+    screen = _ScreenRecorder()
+    command = "echo the following text"
+    assert not BasicSecurityManager().validate_input(command)
+    with pytest.raises(ToolInvocationError, match="Input validation failed"):
+        _shell(_executor(ShellTool(root), manager=screen), command)
+    text, verdict = screen.seen[0]
+    assert text.startswith('{"command"')
+    assert verdict is True
 
 
 def test_no_manager_refuses(root):
@@ -309,6 +408,7 @@ def test_an_unreadable_root_names_the_fix(tmp_path):
     finally:
         locked.chmod(0o700)
     assert "grant the root in a CapabilityBag path prefix" in str(caught.value)
+    assert "not readable by this user" in str(caught.value)
 
 
 def test_a_missing_root_is_a_typed_failure(tmp_path):
@@ -436,6 +536,19 @@ def test_a_handler_that_cannot_be_set_is_a_typed_failure():
         asyncio.run(scenario())
 
 
+def test_a_lost_pipe_names_its_error_in_the_stream():
+    async def scenario() -> str:
+        capture = shell_mod._Capture(asyncio.get_running_loop())
+        capture.pipe_data_received(1, b"before\n")
+        capture.pipe_connection_lost(1, OSError(5, "Input/output error"))
+        return capture.stdout.text()
+
+    text = asyncio.run(scenario())
+    assert text.startswith("before\n")
+    assert "reading this output failed" in text
+    assert "Input/output error" in text
+
+
 def test_the_collection_grace_is_bounded():
     async def scenario() -> float:
         readers = asyncio.get_running_loop().create_future()
@@ -448,11 +561,23 @@ def test_the_collection_grace_is_bounded():
 
 
 def _run(command: str, cwd: Path, timeout: Optional[float], **kwargs: Any) -> Any:
-    return asyncio.run(
+    """Run command in-process with recording signal functions, never the real ones.
+
+    A row that passes none gets a recorder, and a row with no timeout proves
+    no signal was sent, so a regression that signals the group on a normal
+    exit fails here instead of signalling the pytest process's own group.
+    """
+    recorder = _Signals()
+    kwargs.setdefault("kill_group", recorder.kill_group)
+    kwargs.setdefault("set_handler", recorder.set_handler)
+    result = asyncio.run(
         shell_mod._run_command(
             "/bin/sh", command, cwd, timeout, tool_name="shell", **kwargs
         )
     )
+    if timeout is None:
+        assert recorder.calls == []
+    return result
 
 
 @linux_only
@@ -488,6 +613,13 @@ def test_the_runner_waits_on_the_exit_status_not_the_pipes(root):
     assert result.exit_code == 0
     assert "started" in result.stdout
     assert elapsed < 2.5
+    assert "output collection stopped" in result.stderr
+
+
+@linux_only
+def test_a_command_whose_output_ends_with_it_carries_no_collection_note(root):
+    result = _run("echo done", root, None)
+    assert "output collection stopped" not in result.stderr
 
 
 @linux_only
@@ -521,6 +653,28 @@ def test_the_runner_times_out_with_partial_output(root):
     assert "partial-out" in result.stdout
     assert "partial-err" in result.stderr
     assert ("kill", 0, signal.SIGTERM) in signals.calls
+    assert "timeout signal could not be sent" not in result.stderr
+
+
+@linux_only
+def test_a_timeout_signal_that_fails_is_noted_in_the_result(root):
+    marker = _marker()
+    signals = _Signals(kill_raises=True)
+    command = f"echo partial-out; exec {sys.executable} -c 'import time; time.sleep(60)' {marker}"
+    try:
+        result = _run(
+            command,
+            root,
+            0.5,
+            grace=0.3,
+            kill_group=signals.kill_group,
+            set_handler=signals.set_handler,
+        )
+    finally:
+        _force_kill(_processes_with(marker))
+    assert result.timed_out is True
+    assert "partial-out" in result.stdout
+    assert "timeout signal could not be sent: PermissionError" in result.stderr
 
 
 def test_a_command_that_cannot_start_is_a_typed_failure(root):
@@ -533,6 +687,21 @@ def test_a_command_that_cannot_start_is_a_typed_failure(root):
 
 
 # The real isolated child, through the executor.
+
+
+@pytest.fixture
+def child_leads_its_own_group(root: Path) -> None:
+    """Fail, never skip, when the isolated child would share this process's group."""
+    text = _shell(
+        _executor(ShellTool(root)),
+        "python3 -c 'import os; print(\"pgrp\", os.getpgrp())'",
+    )
+    found = re.search(r"pgrp (\d+)", text)
+    assert found is not None, text
+    assert int(found.group(1)) != os.getpgrp(), (
+        "the isolated child shares the test process's group; a signal sent "
+        "to its group would reach pytest"
+    )
 
 
 @linux_only
@@ -603,6 +772,7 @@ class TestInTheIsolatedChild:
         with pytest.raises(ToolInvocationError, match="exceeds"):
             _shell(_executor(ShellTool(root)), "echo hi", timeout=5)
 
+    @pytest.mark.usefixtures("child_leads_its_own_group")
     def test_a_timeout_returns_partial_output_and_leaves_nothing(self, root):
         marker = _marker()
         command = f"echo partial-out; echo partial-err 1>&2; {_sleeper(marker)}"
@@ -612,9 +782,10 @@ class TestInTheIsolatedChild:
         assert "(timed out)" in text
         assert "partial-out" in text
         assert "partial-err" in text
-        assert elapsed < PATIENCE_SECONDS
+        assert elapsed < 15
         assert _survivors(marker) == []
 
+    @pytest.mark.usefixtures("child_leads_its_own_group")
     def test_a_command_that_ignores_sigterm_ends_after_the_grace(self, root):
         marker = _marker()
         command = f"trap '' TERM; echo partial-out; {_sleeper(marker)}"
@@ -627,6 +798,7 @@ class TestInTheIsolatedChild:
         assert elapsed < PATIENCE_SECONDS
         assert _survivors(marker) == []
 
+    @pytest.mark.usefixtures("child_leads_its_own_group")
     def test_a_background_process_ends_when_the_call_returns(self, root):
         marker = _marker()
         started = time.monotonic()
@@ -637,6 +809,7 @@ class TestInTheIsolatedChild:
         assert elapsed < 30
         assert _survivors(marker) == []
 
+    @pytest.mark.usefixtures("child_leads_its_own_group")
     def test_a_shorter_compute_wall_ends_the_call_first(self, root, compute):
         compute(wall_seconds=2.0)
         marker = _marker()
@@ -644,6 +817,7 @@ class TestInTheIsolatedChild:
             _shell(_executor(ShellTool(root)), _sleeper(marker), timeout=30)
         assert _survivors(marker) == []
 
+    @pytest.mark.usefixtures("child_leads_its_own_group")
     def test_kill_zero_ends_the_tool_as_a_worker_failure(self, root):
         with pytest.raises(ToolInvocationError) as caught:
             _shell(_executor(ShellTool(root)), "echo before; kill 0")
@@ -658,8 +832,15 @@ class TestInTheIsolatedChild:
 
     def test_an_undeclared_program_is_refused(self, root):
         text = _shell(_executor(ShellTool(root, executables=("ls",))), "cat hello.txt")
-        assert "(exit 0)" not in text
+        assert "(exit 126)" in text
+        assert "Permission denied" in text
         assert "file contents here" not in text
+
+    def test_no_bag_refuses_the_root_naming_the_fix(self, root):
+        executor = _executor(ShellTool(root), manager=BasicSecurityManager())
+        with pytest.raises(ToolInvocationError) as caught:
+            _shell(executor, "echo hi")
+        assert "grant the root in a CapabilityBag path prefix" in str(caught.value)
 
     def test_an_added_program_runs(self, root):
         from fairlib.modules.security.bounded_runner import missing_executables

@@ -112,6 +112,12 @@ class TestCreateAgent:
         assert isinstance(tool, CodeExecutionTool)
         assert tool.wall_seconds == 45
 
+    def test_a_grading_wall_with_no_manager_is_refused_at_build_time(self):
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="security_manager"):
+            create_agent(self._llm(), "a QA engineer", grading_wall_seconds=45)
+
     def test_no_grading_wall_adds_no_tool(self):
         agent = create_agent(self._llm(), "a poet")
 

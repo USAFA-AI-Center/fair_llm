@@ -28,13 +28,15 @@ import signal
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import (
     ConfigurationError,
     SandboxUnavailableError,
     ToolInvocationError,
 )
+from fairlib.core.interfaces.security import _is_program_name
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.core.limits import bounded, exception_text, exception_type_name, limit
 from fairlib.core.sandbox import IsolationLevel, JsonValue
@@ -100,12 +102,17 @@ def _to_text(value: "str | bytes | None") -> str:
 
 
 class _CappedBuffer:
-    """The head of one output stream, up to limit bytes, and how much there was."""
+    """The head of one output stream, up to limit bytes, and how much there was.
+
+    failure names a read error that ended the stream early; it is shown
+    after the output, so a lost pipe never reads as a clean end.
+    """
 
     def __init__(self, limit: int) -> None:
         self._limit = limit
         self._kept = bytearray()
         self._total = 0
+        self.failure = ""
 
     def add(self, chunk: bytes) -> None:
         self._total += len(chunk)
@@ -120,6 +127,8 @@ class _CappedBuffer:
                 f"\n[output truncated: the first {len(self._kept)} of "
                 f"{self._total} bytes are kept]"
             )
+        if self.failure:
+            text += f"\n[reading this output failed: {self.failure}]"
         return text
 
 
@@ -133,9 +142,9 @@ class ShellInput(BaseModel):
         default=None,
         ge=1,
         description=(
-            "Seconds to allow the command before it and everything it started "
-            "are ended. Defaults to limits.shell.default_timeout_seconds; unset "
-            "means no timeout."
+            "Seconds before the command and everything it started are ended; "
+            "the partial output returns marked timed out. Omit it to use the "
+            "configured default."
         ),
     )
 
@@ -155,6 +164,15 @@ class ShellResult(ToolOutput):
     stderr: str
     timed_out: bool
 
+    @model_validator(mode="after")
+    def _timed_out_has_no_exit_code(self) -> "ShellResult":
+        if self.timed_out and self.exit_code != -1:
+            raise PydanticCustomError(
+                "shell_result_timed_out",
+                "a timed-out result has exit_code -1",
+            )
+        return self
+
     def render(self) -> str:
         status = "timed out" if self.timed_out else f"exit {self.exit_code}"
         parts = [f"$ {self.command}  ({status})"]
@@ -169,31 +187,46 @@ class ShellResult(ToolOutput):
 
 def _describe(programs: Sequence[str]) -> str:
     """The description the model reads, naming the programs the tool declares."""
+    if "timeout" in programs:
+        timeout_command = (
+            "kill 0 ends the whole tool call, and the timeout command ends the "
+            "whole tool call too when it fires; use this tool's timeout field "
+            "instead"
+        )
+    else:
+        timeout_command = (
+            "kill 0 ends the whole tool call; the timeout command is not "
+            "available, so use this tool's timeout field instead"
+        )
     return (
         "Run a shell command with sh -c from the allowed directory. Returns the "
         "exit code and the captured stdout and stderr. The command runs in a "
         "confined child process with no network access: it writes only the "
-        "directories it is granted and runs only these programs: "
-        f"{', '.join(programs)}. Commands that change file metadata fail "
-        "(touch, chmod, cp -p, cp -a, tar x, install); sed -i and cp -r print a "
-        "warning about preserving permissions. The timeout command, job "
-        "control, multiprocessing and kill 0 fail, and kill 0 ends the tool "
-        "call. date prints UTC and ls -l shows numeric owners. A call's "
-        "timeout, at least 1 second, ends the command and everything it "
+        "directories it is granted and can run these host programs: "
+        f"{', '.join(programs)}; any other host program fails with Permission "
+        "denied. Commands that change file metadata fail (touch, chmod, cp -p, "
+        "cp -a, tar x, install); sed -i and cp -r print a warning about "
+        "preserving permissions. Job control and multiprocessing fail, and "
+        f"{timeout_command}. date prints UTC and ls -l shows numeric owners. A "
+        "call's timeout, at least 1 second, ends the command and everything it "
         "started and returns the partial output marked timed out; background "
         "processes end when the call returns."
     )
 
 
 def _declared_programs(executables: object) -> Tuple[str, ...]:
-    """The programs a ShellTool declares: sh and the interpreter, then the rest."""
+    """The programs a ShellTool declares: sh and the interpreter, then the rest.
+
+    The constructor takes a tuple, or the list bounded_construction carries
+    to the child; each entry is a bare program name, never a path.
+    """
     if type(executables) not in (tuple, list) or not all(
-        type(name) is str and name
+        _is_program_name(name)
         for name in executables  # type: ignore[union-attr]
     ):
         raise ConfigurationError(
-            "ShellTool executables must be a tuple of non-empty program names, "
-            f"not {bounded(repr(executables), _REPR_CHARS)}."
+            "ShellTool executables must be a tuple of bare program names, never "
+            f"paths, not {bounded(repr(executables), _REPR_CHARS)}."
         )
     given: Tuple[str, ...] = tuple(executables)  # type: ignore[arg-type]
     return tuple(name for name in _ALWAYS_DECLARED if name not in given) + given
@@ -252,8 +285,9 @@ def _check_root_reachable(root: Path, tool_name: str) -> None:
         descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     except PermissionError as exc:
         raise ToolInvocationError(
-            f"The shell's root {root} is not granted to its isolated child. "
-            "To fix it, grant the root in a CapabilityBag path prefix: "
+            f"The shell's root {root} is not readable in its isolated child: "
+            "it is not granted, or not readable by this user. If it is not "
+            "granted, grant the root in a CapabilityBag path prefix: "
             "CapabilityBag.from_grants(tools=['shell.exec'], "
             f"path_prefixes=['{root}']) on the executor's security manager.",
             tool_name=tool_name,
@@ -288,6 +322,10 @@ class _Capture(asyncio.SubprocessProtocol):
         (self.stdout if fd == 1 else self.stderr).add(data)
 
     def pipe_connection_lost(self, fd: int, exc: Optional[Exception]) -> None:
+        if exc is not None:
+            (
+                self.stdout if fd == 1 else self.stderr
+            ).failure = f"{exception_type_name(exc)}: {exception_text(exc)}"
         self._open.discard(fd)
         if not self._open and not self.drained.done():
             self.drained.set_result(None)
@@ -297,31 +335,44 @@ class _Capture(asyncio.SubprocessProtocol):
             self.exited.set_result(None)
 
 
-async def _collect(drained: "asyncio.Future[Any]", grace: float) -> None:
-    """Wait at most grace seconds for the output to reach its end, then stop waiting."""
+async def _collect(drained: "asyncio.Future[Any]", grace: float) -> bool:
+    """Wait at most grace seconds for the output to reach its end.
+
+    Returns True when the output ended in time, False when the wait stopped
+    with a pipe still open.
+    """
     done, _ = await asyncio.wait({drained}, timeout=grace)
     if not done:
         drained.cancel()
         await asyncio.wait({drained})
+        return False
+    return True
 
 
 async def _end_own_group(
     drained: "asyncio.Future[Any]",
     *,
     grace: float,
-    kill_group: Callable[[int, int], None] = os.killpg,
-    set_handler: Callable[[int, Any], Any] = signal.signal,
+    kill_group: Optional[Callable[[int, int], None]] = None,
+    set_handler: Optional[Callable[[int, Any], Any]] = None,
     tool_name: str = "shell",
-) -> None:
+) -> str:
     """Send SIGTERM to this process's group, surviving it, then collect the output.
 
     SIGTERM is ignored here first, so the signal ends the command's tree and
     not this process; it is set only after the command started, so the
     command does not inherit the ignore. The output gets grace seconds to
-    reach its end (drained) and the previous handler is restored. kill_group and set_handler are
-    os.killpg and signal.signal; they are parameters so the order can be
-    checked without signalling anything.
+    reach its end (drained) and the previous handler is restored.
+    kill_group and set_handler default to os.killpg and signal.signal, looked
+    up at call time; they are parameters so the order can be checked without
+    signalling anything. Returns a note for the result when the signal could
+    not be sent, else an empty string.
     """
+    if kill_group is None:
+        kill_group = os.killpg
+    if set_handler is None:
+        set_handler = signal.signal
+    note = ""
     try:
         previous = set_handler(signal.SIGTERM, signal.SIG_IGN)
     except ValueError as exc:
@@ -335,14 +386,19 @@ async def _end_own_group(
     try:
         try:
             kill_group(0, signal.SIGTERM)
-        except OSError:
+        except OSError as exc:
             # The command keeps running only until the call returns: the
             # parent kills the child's whole group as the child exits.
-            pass
+            note = (
+                "[the timeout signal could not be sent: "
+                f"{exception_type_name(exc)}; the command and what it started "
+                "end when the call returns]"
+            )
         await _collect(drained, grace)
     finally:
         # A handler Python did not install reads as None; it was the default.
         set_handler(signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
+    return note
 
 
 async def _run_command(
@@ -353,15 +409,16 @@ async def _run_command(
     *,
     tool_name: str,
     grace: float = _COLLECTION_GRACE_SECONDS,
-    kill_group: Callable[[int, int], None] = os.killpg,
-    set_handler: Callable[[int, Any], Any] = signal.signal,
+    kill_group: Optional[Callable[[int, int], None]] = None,
+    set_handler: Optional[Callable[[int, Any], Any]] = None,
 ) -> ShellResult:
     """Run command with shell -c in cwd, waiting on its exit status, not its pipes.
 
     A background process can hold a pipe open for as long as it runs, so the
     wait is on the exit status. With a timeout that expires, the command's
     group is ended by _end_own_group and the result is timed out with
-    exit_code -1. After a normal exit the output gets the same grace.
+    exit_code -1. After a normal exit the output gets the same grace, and a
+    wait that stopped with a pipe still open is noted in stderr.
     """
     loop = asyncio.get_running_loop()
     try:
@@ -382,27 +439,36 @@ async def _run_command(
             raw_output=exception_type_name(exc),
         ) from exc
     timed_out = False
+    note = ""
     try:
-        await asyncio.wait_for(asyncio.shield(capture.exited), timeout)
-    except asyncio.TimeoutError:
-        timed_out = True
-    if timed_out:
-        await _end_own_group(
-            capture.drained,
-            grace=grace,
-            kill_group=kill_group,
-            set_handler=set_handler,
-            tool_name=tool_name,
-        )
-    else:
-        await _collect(capture.drained, grace)
-    returncode = transport.get_returncode()
-    _release(transport)
+        try:
+            await asyncio.wait_for(asyncio.shield(capture.exited), timeout)
+        except asyncio.TimeoutError:
+            timed_out = True
+        if timed_out:
+            note = await _end_own_group(
+                capture.drained,
+                grace=grace,
+                kill_group=kill_group,
+                set_handler=set_handler,
+                tool_name=tool_name,
+            )
+        elif not await _collect(capture.drained, grace):
+            note = (
+                f"[output collection stopped {grace:g} s after the command "
+                "exited: a background process still held its output]"
+            )
+        returncode = transport.get_returncode()
+    finally:
+        _release(transport)
+    stderr = capture.stderr.text()
+    if note:
+        stderr = f"{stderr}\n{note}" if stderr else note
     return ShellResult(
         command=command,
         exit_code=-1 if timed_out or returncode is None else returncode,
         stdout=capture.stdout.text(),
-        stderr=capture.stderr.text(),
+        stderr=stderr,
         timed_out=timed_out,
     )
 
@@ -447,12 +513,14 @@ class ShellTool(_RootedTool):
             root: the directory a command runs in (its working directory). The
                 executor's security manager must grant it in its capability
                 bag, or every call is refused naming the fix.
-            executables: the host programs the child may run; sh and python3
-                are always added. It replaces DEFAULT_SHELL_EXECUTABLES.
+            executables: the host programs the child may run, each a bare
+                program name; sh and python3 are always added. It replaces
+                DEFAULT_SHELL_EXECUTABLES.
 
         Raises:
-            ConfigurationError: if root is missing or not a directory, or
-                executables is not a tuple of program names.
+            ConfigurationError: if root is missing or not a directory, names
+                a home directory that cannot be determined, or executables
+                is not a tuple of bare program names.
         """
         super().__init__(root)
         self.executables = _declared_programs(executables)
@@ -479,7 +547,8 @@ class ShellTool(_RootedTool):
         shell = shutil.which("sh")
         if shell is None:
             raise ToolInvocationError(
-                "No sh is on the isolated child's PATH; declare sh in executables.",
+                "The host's sh could not be found on the isolated child's PATH, "
+                "so no command can run.",
                 tool_name=self.name,
             )
         return await _run_command(

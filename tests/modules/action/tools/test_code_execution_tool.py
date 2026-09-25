@@ -82,8 +82,25 @@ def _result(
     )
 
 
-def _driver_value(exit_code: Any = 0, report: Any = "1 passed", stderr: Any = ""):
-    return {"exit_code": exit_code, "report": report, "stderr": stderr}
+def _driver_value(
+    exit_code: Any = 0,
+    report: Any = "1 passed",
+    stderr: Any = "",
+    *,
+    collected: Any = 1,
+    passed: Any = 1,
+    failed: Any = 0,
+    skipped: Any = 0,
+):
+    return {
+        "exit_code": exit_code,
+        "report": report,
+        "stderr": stderr,
+        "collected": collected,
+        "passed": passed,
+        "failed": failed,
+        "skipped": skipped,
+    }
 
 
 class _FakeManager(AbstractSecurityManager):
@@ -160,6 +177,13 @@ def test_the_report_is_not_exported_from_fairlib():
 
 def test_wall_seconds_defaults_to_the_settings():
     assert CodeExecutionTool().wall_seconds == 0
+
+
+def test_wall_seconds_is_read_only():
+    tool = CodeExecutionTool(wall_seconds=7)
+    with pytest.raises(AttributeError):
+        tool.wall_seconds = 1  # type: ignore[misc]
+    assert tool.wall_seconds == 7
 
 
 @pytest.mark.parametrize("wall", [-1, -0.5, math.nan, math.inf, True, "5"])
@@ -249,10 +273,103 @@ def test_a_clean_driver_result_is_the_grade():
 
 def test_a_non_zero_exit_is_not_passed():
     report = _call(
-        _FakeManager(result=_result(_driver_value(1, "1 failed"))),
+        _FakeManager(result=_result(_driver_value(1, "1 failed", passed=0, failed=1))),
         _submission(BAD_ADD),
     )
     assert (report.exit_code, report.passed, report.timed_out) == (1, False, False)
+    assert (report.tests_collected, report.tests_failed) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        {"collected": 0, "passed": 0},
+        {"collected": 1, "passed": 0, "skipped": 1},
+        {"collected": 2, "passed": 1, "skipped": 1},
+        {"collected": 2, "passed": 1},
+        {"collected": 1, "passed": 1, "failed": 1},
+        {"collected": 1, "passed": 1, "skipped": 1},
+    ],
+)
+def test_exit_zero_without_every_collected_test_passing_is_not_passed(counts):
+    report = _call(
+        _FakeManager(result=_result(_driver_value(0, "done", **counts))),
+        _submission(GOOD_ADD),
+    )
+    assert report.exit_code == 0
+    assert report.passed is False
+    assert report.tests_collected == counts["collected"]
+    assert report.tests_passed == counts["passed"]
+
+
+def test_the_counts_are_carried_and_rendered():
+    report = _call(
+        _FakeManager(
+            result=_result(_driver_value(0, "3 passed", collected=3, passed=3))
+        ),
+        _submission(GOOD_ADD),
+    )
+    assert report.passed is True
+    assert (
+        report.tests_collected,
+        report.tests_passed,
+        report.tests_failed,
+        report.tests_skipped,
+    ) == (3, 3, 0, 0)
+    assert "3 collected, 3 passed, 0 failed, 0 skipped" in report.render()
+
+
+def test_a_driver_setup_failure_is_a_configuration_error():
+    manager = _FakeManager(
+        result=_result({"setup_error": "ModuleNotFoundError: No module named 'pytest'"})
+    )
+    with pytest.raises(ConfigurationError, match="No module named 'pytest'"):
+        _call(manager, _submission(GOOD_ADD))
+
+
+def test_the_driver_reports_a_setup_failure_before_the_student_code(
+    tmp_path, monkeypatch
+):
+    import sys
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setitem(sys.modules, "pytest", None)
+    scope: dict[str, Any] = {"student_code": "RAN = 1\n", "test_code": ""}
+    exec(compile(cet._DRIVER, "<driver>", "exec"), scope)
+    assert set(scope["result"]) == {"setup_error"}
+    assert "pytest" in scope["result"]["setup_error"]
+    assert "RAN" not in scope
+
+
+def test_the_report_holds_its_invariants():
+    from pydantic import ValidationError
+
+    base = dict(
+        exit_code=0,
+        passed=True,
+        stdout="",
+        stderr="",
+        timed_out=False,
+        tests_collected=1,
+        tests_passed=1,
+        tests_failed=0,
+        tests_skipped=0,
+    )
+    CodeTestReport(**base)
+    for broken in (
+        {"exit_code": 1},
+        {"timed_out": True, "exit_code": -1},
+        {"tests_passed": 0},
+        {"tests_collected": 0, "tests_passed": 0},
+        {"tests_skipped": 1},
+        {"tests_failed": 1},
+        {"passed": False, "timed_out": True},
+        {"tests_collected": -1},
+    ):
+        with pytest.raises(ValidationError):
+            CodeTestReport(**{**base, **broken})
 
 
 @pytest.mark.parametrize(
@@ -269,6 +386,14 @@ def test_a_non_zero_exit_is_not_passed():
         _driver_value(exit_code="0"),
         _driver_value(report=None),
         _driver_value(stderr=5),
+        _driver_value(collected=True),
+        _driver_value(passed="1"),
+        _driver_value(failed=None),
+        _driver_value(skipped=-1),
+        _driver_value(collected=-1, passed=-1),
+        {k: v for k, v in _driver_value().items() if k != "skipped"},
+        {"setup_error": 5},
+        {"setup_error": "x", "exit_code": 0},
     ],
 )
 def test_an_ill_typed_result_is_never_a_pass(value):
@@ -335,7 +460,13 @@ def test_the_parent_caps_each_stream():
 
 def test_the_render_keeps_the_pytest_output_frame():
     report = CodeTestReport(
-        exit_code=0, passed=True, stdout="1 passed", stderr="", timed_out=False
+        exit_code=0,
+        passed=True,
+        stdout="1 passed",
+        stderr="",
+        timed_out=False,
+        tests_collected=1,
+        tests_passed=1,
     )
     text = report.render()
     assert text.startswith("Pytest Output (exit 0, passed):")
@@ -391,6 +522,33 @@ class TestInTheIsolatedChild:
         status, text = _grade(_executor(), GOOD_ADD)
         assert status == "exit 0, passed"
         assert "1 passed" in text
+        assert "1 collected, 1 passed, 0 failed, 0 skipped" in text
+
+    @pytest.mark.parametrize(
+        "student",
+        [
+            "import pytest\n\ndef add(a, b):\n    pytest.skip('nope')\n",
+            "import pytest\n\ndef add(a, b):\n    pytest.xfail('nope')\n",
+            "import pytest\n\ndef add(a, b):\n    pytest.exit('done', returncode=0)\n",
+        ],
+        ids=["skip", "xfail", "exit-zero"],
+    )
+    def test_a_submission_that_ends_its_test_without_passing_is_not_passed(
+        self, student
+    ):
+        status, text = _grade(_executor(), student)
+        assert status.endswith("not passed"), text
+
+    def test_a_teacher_importorskip_that_skips_is_not_passed(self):
+        tests = (
+            "import pytest\n\n\ndef test_add():\n"
+            "    pytest.importorskip('fairlib_no_such_module_4e1d')\n"
+            "    from student_code import add\n"
+            "    assert add(1, 2) == 3\n"
+        )
+        status, text = _grade(_executor(), GOOD_ADD, tests)
+        assert status == "exit 0, not passed", text
+        assert "1 collected, 0 passed, 0 failed, 1 skipped" in text
 
     def test_a_failing_submission(self):
         status, text = _grade(_executor(), BAD_ADD)
@@ -410,8 +568,7 @@ class TestInTheIsolatedChild:
 
     def test_sys_exit_in_the_submission_is_not_passed(self):
         status, _ = _grade(_executor(), "import sys\nsys.exit(0)\n")
-        assert status.endswith("not passed")
-        assert not status.startswith("exit 0")
+        assert status == "exit 3, not passed"
 
     def test_a_printed_fake_summary_is_not_passed(self):
         student = (
@@ -512,8 +669,8 @@ class TestInTheIsolatedChild:
         async def both() -> list[str]:
             return list(
                 await asyncio.gather(
-                    executor.aexecute("run_code_with_tests", tagged("FAST")),
-                    executor.aexecute("run_code_with_tests", tagged("SLOW")),
+                    executor.aexecute("run_code_with_tests", tagged("FIRST")),
+                    executor.aexecute("run_code_with_tests", tagged("SECOND")),
                 )
             )
 

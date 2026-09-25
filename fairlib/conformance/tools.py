@@ -38,7 +38,12 @@ in-process: every behavioral check dispatches it through a ToolExecutor
 built with the case's security manager, the way an agent does, and reads
 the rendered observation. Where that manager does not reach the level the
 dispatch requires on this host, or the case has no manager, those checks
-are skipped with the reason, since the tool cannot run here at all.
+are skipped with the reason, since the tool cannot run here at all. The
+suite applies the executor's class rule first: an instance whose isolation
+does not satisfy its class's declared level fails the isolation check with
+the executor's reason, and its behavioral checks meet the executor's
+refusal, never an in-process acall. A dispatch policy that raises is
+likewise left to the executor, whose refusal is reported.
 """
 
 from __future__ import annotations
@@ -70,10 +75,12 @@ from pydantic import BaseModel, ValidationError
 from fairlib.core.errors import (
     ConfigurationError,
     FairlibError,
+    SandboxUnavailableError,
     ToolInvocationError,
 )
 from fairlib.core.interfaces.security import (
     AbstractSecurityManager,
+    _is_program_name,
     bounded_tool_request,
     dispatch_bounds,
 )
@@ -103,6 +110,7 @@ from fairlib.core.text_hygiene import log_safe
 from fairlib.modules.action.executor import (
     OBSERVATION_TRUNCATION_MARKER,
     ToolExecutor,
+    _hold_to_class,
 )
 from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -266,7 +274,7 @@ class ToolConformanceCase:
         with security_manager_scope(self.security_manager):
             return await self.bounded(self.tool.acall(tool_input))
 
-    def executor_manager(self) -> Optional[AbstractSecurityManager]:
+    def _executor_manager(self) -> Optional[AbstractSecurityManager]:
         """The manager an executor the suite builds carries.
 
         The case's own, or the one bound where the suite runs when the case
@@ -276,7 +284,7 @@ class ToolConformanceCase:
             return self.security_manager
         return current_security_manager()
 
-    async def dispatch(
+    async def _dispatch(
         self,
         tool_input: BaseModel,
         max_observation_chars: int = 0,
@@ -286,7 +294,7 @@ class ToolConformanceCase:
         """Run the reset hook, then dispatch tool_input through a ToolExecutor.
 
         The executor is built over a registry holding only the tool, with
-        executor_manager(), and returns the rendered observation within the
+        _executor_manager(), and returns the rendered observation within the
         timeout; max_observation_chars 0 leaves it uncapped. reset False
         skips the hook for a caller that ran it already.
         """
@@ -294,7 +302,7 @@ class ToolConformanceCase:
         registry.register_tool(self.tool)
         executor = ToolExecutor(
             registry,
-            self.executor_manager(),
+            self._executor_manager(),
             max_observation_chars=max_observation_chars,
         )
         if reset:
@@ -359,18 +367,25 @@ def _declared_level(tool: AbstractTool) -> Optional[IsolationLevel]:
 def _route(case: ToolConformanceCase) -> _Route:
     """Decide how the behavioral checks reach the tool, from the manager's own answers.
 
-    The decision is the policy the executor applies: the case manager's
+    The decision is the policy the executor applies, in its order: the
+    class rule first (an instance whose isolation does not satisfy its
+    class's declared level is refused), then the case manager's
     compute_bounds_for, or dispatch_bounds when the case has no manager. A
-    policy that raises is left to the executor, whose dispatch reports it.
+    refusal or a policy that raises is left to the executor, whose dispatch
+    reports it.
     """
     tool = case.tool
     manager = case.security_manager
     name = case.report_name
+    try:
+        _hold_to_class(tool, name, manager)
+    except Exception:
+        return _Route(through_executor=True)
     if manager is None:
         try:
             decided = dispatch_bounds(tool)
         except Exception:
-            return _Route(through_executor=False)
+            return _Route(through_executor=True)
         if decided is None:
             return _Route(through_executor=False)
         return _Route(
@@ -448,7 +463,7 @@ async def _observe(
     if sample is None:
         return None, "no sample_input"
     if route.through_executor:
-        return await case.dispatch(sample), ""
+        return await case._dispatch(sample), ""
     return _rendered(await case.call(sample))
 
 
@@ -680,6 +695,12 @@ async def _check_isolation_declaration(case: ToolConformanceCase) -> Conformance
     isolation = getattr(case.tool, "isolation", None)
     if isolation is not None and not exact_isinstance(isolation, IsolationLevel):
         return _failed(check, "isolation must be an IsolationLevel member or None")
+    try:
+        _hold_to_class(case.tool, case.report_name, None)
+    except SandboxUnavailableError as exc:
+        return _failed(check, exception_text(exc))
+    except Exception as exc:
+        return _failed(check, f"the class rule raised {_failure_text(exc)}")
     construct = getattr(case.tool, "bounded_construction", None)
     if not callable(construct):
         return _failed(check, "bounded_construction must be a method")
@@ -716,10 +737,12 @@ async def _check_executables(case: ToolConformanceCase) -> ConformanceFinding:
     """
     check = "executables"
     declared = getattr(case.tool, "executables", ())
-    if type(declared) not in (tuple, list) or not all(
-        exact_isinstance(name, str) and name != "" for name in declared
+    if type(declared) is not tuple or not all(
+        _is_program_name(name) for name in declared
     ):
-        return _failed(check, "executables must be a tuple of non-empty program names")
+        return _failed(
+            check, "executables must be a tuple of bare program names, never paths"
+        )
     if not declared:
         return _passed(check, "none declared")
     if getattr(case.tool, "isolation", None) is not IsolationLevel.ISOLATED:
@@ -747,12 +770,14 @@ async def _check_child_construction(case: ToolConformanceCase) -> ConformanceFin
 
     The check is the dispatch's own pre-spawn refusal, bounded_tool_request:
     an importable module-level class, and bounded_construction() supplying
-    every constructor parameter that has no default. A tool that declares
-    no isolation level, on itself or its class, is never rebuilt and
-    passes as in-process.
+    every constructor parameter that has no default. It runs for a tool
+    that declares an isolation level, on itself or its class, and for one
+    the dispatch policy sends to a child (a tool named under
+    limits.compute.tools, or one the case manager's compute_bounds_for
+    bounds). Any other tool is never rebuilt and passes as in-process.
     """
     check = "child_construction"
-    if _declared_level(case.tool) is None:
+    if _declared_level(case.tool) is None and not _route(case).in_child:
         return _passed(check, "in-process: not rebuilt in a child")
     try:
         request = bounded_tool_request(case.tool, _NoInput())
@@ -848,7 +873,7 @@ async def _dispatched_output(
     itself stays behind the dispatch.
     """
     try:
-        rendered = await case.dispatch(sample)
+        rendered = await case._dispatch(sample)
     except ResetHookError as exc:
         return _failed(check, _failure_text(exc))
     except Exception as exc:
@@ -879,7 +904,7 @@ async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
     result: Optional[ToolOutput] = None
     try:
         if route.through_executor:
-            observed = await case.dispatch(case.failing_input)
+            observed = await case._dispatch(case.failing_input)
         else:
             result = await case.call(case.failing_input)
     except ResetHookError as exc:
@@ -1033,7 +1058,7 @@ async def _check_cooperates_with_loop(case: ToolConformanceCase) -> ConformanceF
     started = time.perf_counter()
     try:
         if route.through_executor:
-            await case.dispatch(case.sample_input, reset=False)
+            await case._dispatch(case.sample_input, reset=False)
         elif case.security_manager is None:
             await case.bounded(case.tool.acall(case.sample_input))
         else:
@@ -1099,7 +1124,7 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
         direct = exact_str(
             await case.bounded(
                 ToolExecutor(
-                    local, case.executor_manager(), max_observation_chars=cap
+                    local, case._executor_manager(), max_observation_chars=cap
                 ).aexecute(case.tool.name, payload)
             )
         )
@@ -1107,7 +1132,7 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
         through_composite = exact_str(
             await case.bounded(
                 ToolExecutor(
-                    composite, case.executor_manager(), max_observation_chars=cap
+                    composite, case._executor_manager(), max_observation_chars=cap
                 ).aexecute(case.tool.name, payload)
             )
         )
@@ -1135,7 +1160,7 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
             composite_full = exact_str(
                 await case.bounded(
                     ToolExecutor(
-                        composite, case.executor_manager(), max_observation_chars=0
+                        composite, case._executor_manager(), max_observation_chars=0
                     ).aexecute(case.tool.name, payload)
                 )
             )

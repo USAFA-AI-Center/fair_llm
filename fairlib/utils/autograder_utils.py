@@ -130,7 +130,19 @@ def create_agent(
             CodeExecutionTool whose runs are bounded by this many seconds
             (0 leaves the bound to limits.compute, whose 0 is unlimited).
             None adds no code execution tool.
+
+    Raises:
+        ConfigurationError: grading_wall_seconds is set with no
+            security_manager, so the tool could never run a grade.
     """
+    if grading_wall_seconds is not None and security_manager is None:
+        raise ConfigurationError(
+            "create_agent was given grading_wall_seconds without a "
+            "security_manager, and CodeExecutionTool runs every grade in an "
+            "isolated child through the executor's manager. Pass "
+            "security_manager=BasicSecurityManager.from_settings(settings) "
+            "(with a capability bag granting code_execution)."
+        )
     tool_registry = ToolRegistry()
     for tool in tools or []:
         tool_registry.register_tool(tool)

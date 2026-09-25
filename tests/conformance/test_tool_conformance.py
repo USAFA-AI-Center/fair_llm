@@ -1117,7 +1117,20 @@ def test_executables_fail_on_a_tool_that_is_not_isolated(base):
     assert "isolated" in _detail(report, "executables")
 
 
-@pytest.mark.parametrize("declared", ["cat", ("cat", ""), ("cat", 7)])
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "cat",
+        ("cat", ""),
+        ("cat", 7),
+        ["cat"],
+        ("/bin/cat",),
+        ("bin/cat",),
+        (".",),
+        ("..",),
+        ("ca\0t",),
+    ],
+)
 def test_executables_fail_on_a_declaration_of_the_wrong_shape(declared):
     tool = _IsolatedEchoTool()
     tool.executables = declared
@@ -1286,12 +1299,64 @@ def test_an_in_process_tool_meets_the_case_manager_in_its_acall():
     assert "executor" not in _detail(report, "returns_output_schema")
 
 
-def test_an_in_process_tool_without_a_manager_is_called_as_before():
+def test_an_in_process_tool_without_a_manager_is_called_directly():
     report = check_tool_conformance(
         _case(_ManagerReportingTool(), expected_fragment=None)
     )
     assert report.ok, report.render()
     assert "executor" not in _detail(report, "returns_output_schema")
+
+
+# An instance may raise its class's isolation level, never lower it; the
+# suite applies the executor's rule, so a weakened instance is never called
+# in-process and never passes.
+
+_RAN_IN_PROCESS: list = []
+
+
+class _RecordingIsolatedTool(_IsolatedEchoTool):
+    """Records every acall that runs in this process."""
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        _RAN_IN_PROCESS.append(tool_input.input)
+        return self._reply(tool_input)
+
+
+@pytest.mark.parametrize("weaker", [None, IsolationLevel.BOUNDED])
+@pytest.mark.parametrize("with_manager", [False, True])
+def test_an_instance_weaker_than_its_class_fails_and_is_never_called_in_process(
+    weaker, with_manager
+):
+    _RAN_IN_PROCESS.clear()
+    tool = _RecordingIsolatedTool()
+    tool.isolation = weaker
+    manager = BasicSecurityManager() if with_manager else None
+    report = _report_within(_case(tool, security_manager=manager), 120)
+    assert not report.ok, report.render()
+    assert _status(report, "isolation_declaration") is CheckStatus.FAILED
+    detail = _detail(report, "isolation_declaration")
+    assert "never lower" in detail and "isolated" in detail, detail
+    assert _RAN_IN_PROCESS == [], report.render()
+
+
+def test_an_instance_that_raises_its_class_level_passes_the_declaration():
+    tool = _BoundedEchoTool()
+    tool.isolation = IsolationLevel.ISOLATED
+    report = check_tool_conformance(_case(tool))
+    assert _status(report, "isolation_declaration") is CheckStatus.PASSED
+
+
+class _NetworkIsolatedRecordingTool(_RecordingIsolatedTool):
+    """Declares a level and reaches the network, so dispatch_bounds refuses it."""
+
+    reaches_network = True
+
+
+def test_a_dispatch_policy_that_raises_is_reported_not_run_in_process():
+    _RAN_IN_PROCESS.clear()
+    report = _report_within(_case(_NetworkIsolatedRecordingTool()), 60)
+    assert not report.ok, report.render()
+    assert _RAN_IN_PROCESS == [], report.render()
 
 
 # The constructor coverage of a tool that runs in a child.
@@ -1333,6 +1398,17 @@ def test_child_construction_covers_an_instance_declaration():
     tool = _RootedEchoTool("/srv")
     tool.isolation = IsolationLevel.ISOLATED
     report = check_tool_conformance(_case(tool))
+    assert _status(report, "child_construction") is CheckStatus.FAILED
+    assert "'root'" in _detail(report, "child_construction")
+
+
+def test_child_construction_covers_a_tool_the_settings_send_to_a_child(monkeypatch):
+    import fairlib.core.config as config_mod
+
+    monkeypatch.setattr(
+        config_mod.settings.limits.compute, "tools", {"echo": {"wall_seconds": 5}}
+    )
+    report = check_tool_conformance(_case(_RootedEchoTool("/srv")))
     assert _status(report, "child_construction") is CheckStatus.FAILED
     assert "'root'" in _detail(report, "child_construction")
 

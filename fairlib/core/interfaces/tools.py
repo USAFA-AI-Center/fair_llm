@@ -251,8 +251,9 @@ class AbstractTool(ABC):
     executables: Tuple[str, ...] = ()
     """Host programs this tool's isolated child may execute beyond the interpreter.
 
-    Each name is a read and execute grant of that program's file, not a
-    bound on what the child executes. The confinement is the boundary: a
+    A tuple; each is a bare program name, never a path. Each name is a read
+    and execute grant of that program's file, not a bound on what the child
+    executes. The confinement is the boundary: a
     program the child runs, or writes and runs, is confined like the child.
     Honored at IsolationLevel.ISOLATED only, and resolved there only; a
     bounded dispatch has nothing to grant and ignores it. Each name must

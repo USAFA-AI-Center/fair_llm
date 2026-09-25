@@ -8,14 +8,15 @@ manager's asandbox_code_execution, which runs fairlib's fixed pytest driver
 (_DRIVER below) at IsolationLevel.ISOLATED. The student code and the test
 code reach the driver as bindings, plain data, and are never spliced into
 the driver's source. The driver writes them as files in a run directory of
-its own, runs pytest in-process there and leaves the exit code and the
-report in its result global, which becomes a CodeTestReport here.
+its own, runs pytest in-process there with a small plugin that counts the
+test outcomes, and leaves the exit code, the counts and the report in its
+result global, which becomes a CodeTestReport here.
 """
 
 import importlib.util
-from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import (
     ConfigurationError,
@@ -42,15 +43,6 @@ import io
 import os
 import sys
 
-_fairlib_run_dir = os.path.join(os.getcwd(), "run")
-os.mkdir(_fairlib_run_dir)
-os.chdir(_fairlib_run_dir)
-
-
-def _fairlib_write(name, text):
-    with open(os.path.join(_fairlib_run_dir, name), "w", encoding="utf-8") as handle:
-        handle.write(text)
-
 
 def _fairlib_tail(text):
     if len(text) <= {_REPORT_CAP_CHARS}:
@@ -58,54 +50,111 @@ def _fairlib_tail(text):
     return {_TRUNCATED!r} + text[-{_REPORT_CAP_CHARS}:]
 
 
-_fairlib_write("student_code.py", student_code)
-_fairlib_write("test_submission.py", test_code)
-_fairlib_write(
-    "temp_student_code.py",
-    "import sys\\n\\nimport student_code\\n\\nsys.modules[__name__] = student_code\\n",
-)
-_fairlib_ini = os.path.join(_fairlib_run_dir, "pytest.ini")
-_fairlib_write("pytest.ini", "")
-os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
-sys.path.insert(0, _fairlib_run_dir)
+class _FairlibCounter:
+    def __init__(self):
+        self.collected = 0
+        self.passed = 0
+        self.failed = 0
+        self.skipped = 0
 
-import pytest
+    def pytest_collection_finish(self, session):
+        self.collected = len(session.items)
 
-_fairlib_out = io.StringIO()
-_fairlib_err = io.StringIO()
-with contextlib.redirect_stdout(_fairlib_out), contextlib.redirect_stderr(_fairlib_err):
-    _fairlib_code = pytest.main(
-        [
-            "-q",
-            "-p",
-            "no:cacheprovider",
-            "-c",
-            _fairlib_ini,
-            "--rootdir",
-            _fairlib_run_dir,
-            "--confcutdir",
-            _fairlib_run_dir,
-            "test_submission.py",
-        ]
-    )
-result = {{
-    "exit_code": int(_fairlib_code),
-    "report": _fairlib_tail(_fairlib_out.getvalue()),
-    "stderr": _fairlib_tail(_fairlib_err.getvalue()),
-}}
+    def pytest_collectreport(self, report):
+        if report.failed:
+            self.failed += 1
+
+    def pytest_runtest_logreport(self, report):
+        if hasattr(report, "wasxfail"):
+            if report.when == "call" or report.skipped:
+                self.skipped += 1
+        elif report.failed:
+            self.failed += 1
+        elif report.skipped:
+            self.skipped += 1
+        elif report.when == "call" and report.passed:
+            self.passed += 1
+
+
+_fairlib_setup_error = None
+try:
+    _fairlib_run_dir = os.path.join(os.getcwd(), "run")
+    os.mkdir(_fairlib_run_dir)
+    os.chdir(_fairlib_run_dir)
+    for _fairlib_name, _fairlib_text in (
+        ("student_code.py", student_code),
+        ("test_submission.py", test_code),
+        (
+            "temp_student_code.py",
+            "import sys\\n\\nimport student_code\\n\\nsys.modules[__name__] = student_code\\n",
+        ),
+        ("pytest.ini", ""),
+    ):
+        with open(
+            os.path.join(_fairlib_run_dir, _fairlib_name), "w", encoding="utf-8"
+        ) as _fairlib_handle:
+            _fairlib_handle.write(_fairlib_text)
+    _fairlib_ini = os.path.join(_fairlib_run_dir, "pytest.ini")
+    os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    sys.path.insert(0, _fairlib_run_dir)
+    import pytest
+except BaseException as _fairlib_exc:
+    _fairlib_setup_error = type(_fairlib_exc).__name__ + ": " + str(_fairlib_exc)
+
+if _fairlib_setup_error is not None:
+    result = {{"setup_error": _fairlib_tail(_fairlib_setup_error)}}
+else:
+    _fairlib_counter = _FairlibCounter()
+    _fairlib_out = io.StringIO()
+    _fairlib_err = io.StringIO()
+    with contextlib.redirect_stdout(_fairlib_out), contextlib.redirect_stderr(
+        _fairlib_err
+    ):
+        _fairlib_code = pytest.main(
+            [
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                "-c",
+                _fairlib_ini,
+                "--rootdir",
+                _fairlib_run_dir,
+                "--confcutdir",
+                _fairlib_run_dir,
+                "test_submission.py",
+            ],
+            plugins=[_fairlib_counter],
+        )
+    result = {{
+        "exit_code": int(_fairlib_code),
+        "report": _fairlib_tail(_fairlib_out.getvalue()),
+        "stderr": _fairlib_tail(_fairlib_err.getvalue()),
+        "collected": _fairlib_counter.collected,
+        "passed": _fairlib_counter.passed,
+        "failed": _fairlib_counter.failed,
+        "skipped": _fairlib_counter.skipped,
+    }}
 """
 """The fixed driver the isolated child runs: fairlib's own source text.
 
 It reads the submission and the tests from its student_code and test_code
-globals, writes them with the temp_student_code alias module and an empty
-pytest.ini into a run subdirectory of the child's working directory (so
-nothing is left at the top level, where files come back as artifacts),
-and runs pytest.main in-process there with the cache plugin off, plugin
-autoloading off, and the ini file, the rootdir and the conftest cutoff
-pinned to that directory, so no pytest.ini above it can redirect the run.
-pytest's output is captured in-process and its tail kept."""
+globals and first sets the run up: it writes them with the
+temp_student_code alias module and an empty pytest.ini into a run
+subdirectory of the child's working directory (so nothing is left at the
+top level, where files come back as artifacts) and imports pytest. A
+failure there, before any student code runs, leaves only a setup_error in
+its result. Then it runs pytest.main in-process with the cache plugin off,
+plugin autoloading off, and the ini file, the rootdir and the conftest
+cutoff pinned to that directory, so no pytest.ini above it can redirect
+the run. A counting plugin passed to pytest.main tallies the collected
+tests, the passes (call phase), the failures and errors of any phase, and
+the skips and expected failures. pytest's output is captured in-process
+and its tail kept."""
 
-_RESULT_KEYS = frozenset({"exit_code", "report", "stderr"})
+_RESULT_KEYS = frozenset(
+    {"exit_code", "report", "stderr", "collected", "passed", "failed", "skipped"}
+)
+_COUNT_KEYS = ("collected", "passed", "failed", "skipped")
 
 
 class CodeExecutionInput(BaseModel):
@@ -113,17 +162,24 @@ class CodeExecutionInput(BaseModel):
 
     student_code: str = Field(description="The student's Python source under test.")
     test_code: str = Field(
-        description="The pytest test module to run against the student code."
+        description=(
+            "The pytest test module to run against the student code. It "
+            "imports the code under test from the module student_code. Async "
+            "tests are not supported."
+        )
     )
 
 
 class CodeTestReport(ToolOutput):
-    """The outcome of one grading run: pytest's exit code, its output, and the flags.
+    """The outcome of one grading run: pytest's exit code, the test counts, its output.
 
-    passed is true only when the driver ran to its end and pytest exited 0.
-    A run the wall bound ended has timed_out true and exit_code -1, and so
-    does every run that produced no pytest exit code (exit_code -1, passed
-    false): a raise in the child, or a result the driver did not leave.
+    passed is true only when the driver ran to its end, pytest exited 0, at
+    least one test was collected, every collected test passed, and none
+    failed, errored, was skipped or was marked as an expected failure. A
+    run the wall bound ended has timed_out true and exit_code -1. A run
+    that produced no pytest exit code (a raise in the child, or a result
+    the driver did not leave) has exit_code -1, passed false and timed_out
+    false. The counts are zero for a run that produced none.
     """
 
     # The class name starts with Test; this keeps pytest from collecting it
@@ -135,6 +191,30 @@ class CodeTestReport(ToolOutput):
     stdout: str
     stderr: str
     timed_out: bool
+    tests_collected: int = Field(default=0, ge=0)
+    tests_passed: int = Field(default=0, ge=0)
+    tests_failed: int = Field(default=0, ge=0)
+    tests_skipped: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _holds_its_invariants(self) -> "CodeTestReport":
+        if self.timed_out and (self.exit_code != -1 or self.passed):
+            raise PydanticCustomError(
+                "code_test_report_timed_out",
+                "a timed-out report has exit_code -1 and is not passed",
+            )
+        if self.passed and not _all_passed(
+            self.exit_code,
+            self.tests_collected,
+            self.tests_passed,
+            self.tests_failed,
+            self.tests_skipped,
+        ):
+            raise PydanticCustomError(
+                "code_test_report_passed",
+                "a passed report has exit_code 0 and every collected test passed",
+            )
+        return self
 
     def render(self) -> str:
         if self.timed_out:
@@ -143,7 +223,27 @@ class CodeTestReport(ToolOutput):
             status = (
                 f"exit {self.exit_code}, {'passed' if self.passed else 'not passed'}"
             )
-        return f"Pytest Output ({status}):\nSTDOUT:\n{self.stdout}\n\nSTDERR:\n{self.stderr}"
+        counts = (
+            f"Tests: {self.tests_collected} collected, {self.tests_passed} passed, "
+            f"{self.tests_failed} failed, {self.tests_skipped} skipped"
+        )
+        return (
+            f"Pytest Output ({status}):\n{counts}\nSTDOUT:\n{self.stdout}\n\n"
+            f"STDERR:\n{self.stderr}"
+        )
+
+
+def _all_passed(
+    exit_code: int, collected: int, passed: int, failed: int, skipped: int
+) -> bool:
+    """Whether the counts are a pass: exit 0 and every collected test passed."""
+    return (
+        exit_code == 0
+        and collected > 0
+        and passed == collected
+        and failed == 0
+        and skipped == 0
+    )
 
 
 def _tail(text: str) -> str:
@@ -161,13 +261,33 @@ def _not_graded(note: str, stderr: str = "") -> CodeTestReport:
     )
 
 
+def _count(value: object) -> int:
+    """value when it is a non-negative int (never a bool), else -1."""
+    if type(value) is int and value >= 0:
+        return value
+    return -1
+
+
 def _grade(result: BoundedResult) -> CodeTestReport:
     """The report for a child run that ended on its own.
 
     A raise in the child is not a pass, and neither is a result global of
     any shape but the driver's own: the student code runs in the driver's
-    interpreter and can overwrite it.
+    interpreter and can overwrite it. A driver that could not set the run
+    up, before any student code ran, raises ConfigurationError.
     """
+    value = result.value
+    if (
+        result.raised is None
+        and type(value) is dict
+        and frozenset(value) == {"setup_error"}
+        and type(value["setup_error"]) is str
+    ):
+        raise ConfigurationError(
+            "The grading driver could not set the run up in the isolated child, "
+            "before any student code ran: "
+            f"{bounded(value['setup_error'], _RAISED_TEXT_CHARS)}"
+        )
     if result.raised is not None:
         return _not_graded(
             "The tests did not run to the end: "
@@ -175,13 +295,18 @@ def _grade(result: BoundedResult) -> CodeTestReport:
             f"{bounded(result.raised.text, _RAISED_TEXT_CHARS)}",
             result.stderr,
         )
-    value = result.value
+    counts = (
+        [_count(value[key]) for key in _COUNT_KEYS]
+        if type(value) is dict and frozenset(value) == _RESULT_KEYS
+        else [-1]
+    )
     if (
         type(value) is not dict
         or frozenset(value) != _RESULT_KEYS
         or type(value["exit_code"]) is not int
         or type(value["report"]) is not str
         or type(value["stderr"]) is not str
+        or min(counts) < 0
     ):
         return _not_graded(
             "The test run left no report of the expected shape, so it is not "
@@ -189,12 +314,17 @@ def _grade(result: BoundedResult) -> CodeTestReport:
             result.stderr,
         )
     exit_code = value["exit_code"]
+    collected, passed, failed, skipped = counts
     return CodeTestReport(
         exit_code=exit_code,
-        passed=exit_code == 0,
+        passed=_all_passed(exit_code, collected, passed, failed, skipped),
         stdout=_tail(value["report"]),
         stderr=_tail(value["stderr"]),
         timed_out=False,
+        tests_collected=collected,
+        tests_passed=passed,
+        tests_failed=failed,
+        tests_skipped=skipped,
     )
 
 
@@ -210,23 +340,31 @@ class CodeExecutionTool(AbstractTool):
     installed in the agent's environment; the child imports it from there.
 
     Exactly three outcomes are a grade: the driver's report, a raise in
-    the child (not passed) and a run the wall bound ended (timed_out).
-    Every other failure of the run passes through as the manager raised it
-    and is never a grade: SandboxWorkerError when the child died outside
-    the tests (os._exit in the submission included), SandboxUnavailableError,
-    and ResourceBoundExceededError for any bound but the wall.
+    the child (not passed) and a run the wall bound ended (timed_out). The
+    report passes only when pytest exited 0 and every collected test ran
+    and passed: a skip, an expected failure, or a run that collected
+    nothing is not a pass. Every other failure of the run passes through as
+    the manager raised it and is never a grade: SandboxWorkerError when the
+    child died outside the tests (os._exit in the submission included),
+    SandboxUnavailableError, ResourceBoundExceededError for any bound but
+    the wall, and ConfigurationError when the driver could not set the run
+    up before the student code ran.
 
     The grade is what the confined run reports, not a tamper-proof one:
     the student code shares the driver's interpreter. pytest plugins are
-    not auto-loaded, so async tests need no plugin or fail, and anything
-    that uses multiprocessing fails in the child.
+    not auto-loaded, so pytest-asyncio and anyio are not loaded and an
+    async test fails, and anything that uses multiprocessing fails in the
+    child.
     """
 
     name = "run_code_with_tests"
     description = (
         "Runs a student's Python code against pytest unit tests in an isolated "
         "sandbox and returns pytest's exit code, whether the tests passed, the "
-        "test report, and whether the run timed out. The code runs with no "
+        "counts of collected, passed, failed and skipped tests, the test "
+        "report, and whether the run timed out. The tests import the code "
+        "under test from the module student_code; async tests are not "
+        "supported, and a skipped test is not a pass. The code runs with no "
         "network access, writes only its own working directory, reads only "
         "that directory, the interpreter and its libraries, and cannot use "
         "multiprocessing."
@@ -238,13 +376,14 @@ class CodeExecutionTool(AbstractTool):
     required_capability = "code_execution"
 
     def __init__(self, wall_seconds: float = 0) -> None:
-        """
+        """Build the tool with the wall-clock bound each grading run takes.
+
         Args:
             wall_seconds: The wall-clock seconds each run may take, the
                 child's start-up included; 0 leaves it to limits.compute
                 (whose 0 is unlimited, so a hung run then never returns).
-                A per-call value is clamped to limits.compute, never
-                widened past it.
+                The value is clamped to limits.compute, never widened past
+                it.
 
         Raises:
             ConfigurationError: wall_seconds is negative, not finite, or
@@ -252,9 +391,12 @@ class CodeExecutionTool(AbstractTool):
         """
         # ComputeBounds validates the value; a bool, a negative value,
         # NaN and an infinity are refused there, typed.
-        bounds = ComputeBounds(wall_seconds=wall_seconds)
-        self.wall_seconds: float = bounds.wall_seconds
-        self._bounds: Optional[ComputeBounds] = bounds if bounds.wall_seconds else None
+        self._bounds = ComputeBounds(wall_seconds=wall_seconds)
+
+    @property
+    def wall_seconds(self) -> float:
+        """The wall-clock seconds each run may take; 0 leaves it to limits.compute."""
+        return self._bounds.wall_seconds
 
     async def acall(self, tool_input: CodeExecutionInput) -> ToolOutput:
         """Run the tests against the student code in an isolated child.
@@ -262,7 +404,8 @@ class CodeExecutionTool(AbstractTool):
         Raises:
             SandboxUnavailableError: No security manager is bound, or it
                 cannot run a child at the isolated level on this host.
-            ConfigurationError: pytest is not installed.
+            ConfigurationError: pytest is not installed, or the driver could
+                not set the run up in the child.
             SandboxWorkerError: The child failed outside the tests.
             ResourceBoundExceededError: A bound other than the wall stopped
                 the run.
@@ -289,7 +432,7 @@ class CodeExecutionTool(AbstractTool):
                     "student_code": tool_input.student_code,
                     "test_code": tool_input.test_code,
                 },
-                bounds=self._bounds,
+                bounds=self._bounds if self._bounds.wall_seconds else None,
             )
         except ResourceBoundExceededError as exc:
             if exc.bound is not Bound.WALL:

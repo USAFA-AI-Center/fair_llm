@@ -157,9 +157,10 @@ A tool's `executables` names the host programs its isolated child may
 execute beyond the interpreter. It is a read and execute grant of each
 program's file, not an allowlist: the confinement is the boundary, and a
 program the child runs, or writes and runs, is confined like the child.
-Each name resolves on a fixed search path (the interpreter's directory,
-then `/usr/local/bin`, `/usr/bin`, `/bin`), never the agent's `PATH`, and a
-name that does not resolve refuses the run before any child starts.
+Each is a bare program name, never a path, and resolves on a fixed search
+path (the interpreter's directory, then `/usr/local/bin`, `/usr/bin`,
+`/bin`), never the agent's `PATH`, and a name that does not resolve refuses
+the run before any child starts.
 `current_isolation()` returns the level the running code is confined under
 (the achieved level inside a child, `None` in-process), and `ShellTool`
 refuses to run a command unless it reads `IsolationLevel.ISOLATED`. The

@@ -766,11 +766,26 @@ def bounded_tool_request(
     return request
 
 
+def _is_program_name(name: object) -> bool:
+    """Whether name is a bare program name: a non-empty str with no slash or NUL.
+
+    "." and ".." name directories, not programs. A tool's executables
+    declaration holds only such names; the backend looks each one up on its
+    own search path, so a path is never a declaration.
+    """
+    return (
+        type(name) is str
+        and name not in ("", ".", "..")
+        and "/" not in name
+        and "\0" not in name
+    )
+
+
 def _declared_executables(tool: "AbstractTool", tool_name: str) -> list[JsonValue]:
     """The host programs the tool declares, as the list the request carries.
 
     The backend resolves them, and only for an isolated dispatch; here the
-    declaration is held to its shape, a tuple or list of program names.
+    declaration is held to its shape, a tuple of bare program names.
     """
     try:
         declared = getattr(tool, "executables", ())
@@ -779,11 +794,11 @@ def _declared_executables(tool: "AbstractTool", tool_name: str) -> list[JsonValu
             f"Tool {tool_name!r}: reading its executables raised "
             f"{exception_type_name(exc)}: {exception_text(exc)}"
         ) from exc
-    if type(declared) not in (tuple, list) or not all(
-        type(name) is str and name != "" for name in declared
+    if type(declared) is not tuple or not all(
+        _is_program_name(name) for name in declared
     ):
         raise ConfigurationError(
-            f"Tool {tool_name!r}: executables must be a tuple of non-empty program "
+            f"Tool {tool_name!r}: executables must be a tuple of bare program "
             f"names, not {bounded(repr(declared), _DECLARED_TEXT_CHARS)}."
         )
     return list(declared)

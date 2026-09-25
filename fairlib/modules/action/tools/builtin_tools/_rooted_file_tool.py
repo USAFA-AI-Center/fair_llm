@@ -106,7 +106,8 @@ class _RootedTool(AbstractTool):
         """Confine the tool to root, an existing directory the caller grants.
 
         Raises:
-            ConfigurationError: if root is missing or is not a directory.
+            ConfigurationError: if root is missing, is not a directory, or
+                names a home directory that cannot be determined.
         """
         self._root = normalize_root(root)
 

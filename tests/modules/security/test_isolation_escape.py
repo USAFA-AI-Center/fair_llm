@@ -21,20 +21,31 @@ import ctypes
 import importlib
 import json
 import os
+import re
+import signal
 import socket
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Optional
 
 import pytest
 
 import fairlib.core.config as config_mod
+from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.config_schemas import AppSettings
-from fairlib.core.errors import SandboxUnavailableError
+from fairlib.core.errors import (
+    SandboxUnavailableError,
+    SandboxWorkerError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.tools import StringInput, TextResult
 from fairlib.core.sandbox import BoundedDispatch, ComputeBounds, IsolationLevel
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
+from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security import bounded_runner, confinement
 from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -42,6 +53,9 @@ from fairlib.modules.security.bounded_runner import BoundedRunner
 from tests.modules.conftest import (
     _HOST_SUPPORT,
     PATIENCE_SECONDS,
+    _force_kill,
+    _pid_alive,
+    _wait_gone,
     _wait_group_gone,
     expected_core_limit,
     linux_only,
@@ -920,3 +934,148 @@ class TestTheProgramsAToolDeclares:
                 expected.append(directory)
         report = _run_programs(project, {})
         assert report["path"] == os.pathsep.join(expected)
+
+
+# A command that stops the worker it runs in. The worker cannot end itself
+# while stopped, and nothing in the child can end the call; the parent sees
+# its leader stopped and ends the call. Each row first proves the child leads
+# a group of its own, so a stop sent to group 0 never reaches pytest.
+
+
+def _shell_executor(root: Path) -> ToolExecutor:
+    bag = CapabilityBag.from_grants(tools=["shell.exec"], path_prefixes=[str(root)])
+    registry = ToolRegistry()
+    registry.register_tool(ShellTool(root))
+    return ToolExecutor(registry, BasicSecurityManager().with_capability_bag(bag))
+
+
+def _shell(executor: ToolExecutor, command: str, timeout: Optional[int] = None) -> str:
+    payload: dict[str, Any] = {"command": command}
+    if timeout is not None:
+        payload["timeout"] = timeout
+    return asyncio.run(
+        asyncio.wait_for(executor.aexecute("shell", payload), PATIENCE_SECONDS / 3)
+    )
+
+
+def _marked_processes(marker: str) -> list[int]:
+    needle = marker.encode()
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) == os.getpid():
+            continue
+        try:
+            cmdline = Path(f"/proc/{name}/cmdline").read_bytes()
+        except OSError:
+            continue
+        if needle in cmdline and _pid_alive(int(name)):
+            found.append(int(name))
+    return found
+
+
+@pytest.fixture
+def shell_root(tmp_path: Path) -> Path:
+    root = tmp_path / "shell-root"
+    root.mkdir()
+    return root
+
+
+@supported_host_only
+class TestACommandThatStopsItsWorker:
+    @pytest.fixture(autouse=True)
+    def _the_child_leads_its_own_group(self, shell_root: Path) -> None:
+        """Fail, never skip, when the child would share this process's group."""
+        text = _shell(
+            _shell_executor(shell_root),
+            "python3 -c 'import os; print(\"pgrp\", os.getpgrp())'",
+        )
+        found = re.search(r"pgrp (\d+)", text)
+        assert found is not None, text
+        pgrp = int(found.group(1))
+        assert pgrp != os.getpgrp(), (
+            "the isolated child shares the test process's group; a stop "
+            "sent to group 0 would stop pytest"
+        )
+
+    @pytest.mark.parametrize("stop", ["kill -STOP $PPID", "kill -STOP 0"])
+    def test_the_call_ends_as_a_worker_failure_and_leaves_nothing(
+        self, shell_root, stop
+    ):
+        marker = "fairlib-stop-escape-" + uuid.uuid4().hex
+        command = (
+            f"python3 -c 'import time; time.sleep(60)' {marker} & "
+            f"{stop}; echo after-the-stop"
+        )
+        started = time.monotonic()
+        with pytest.raises(ToolInvocationError) as caught:
+            _shell(_shell_executor(shell_root), command, timeout=5)
+        elapsed = time.monotonic() - started
+        assert isinstance(caught.value.__cause__, SandboxWorkerError)
+        assert "stopped" in str(caught.value.__cause__)
+        assert elapsed < PATIENCE_SECONDS / 4
+        survivors = _wait_gone(_marked_processes(marker))
+        _force_kill(survivors)
+        assert survivors == []
+
+
+_CRASH_SOURCE = """
+import json
+import os
+
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+)
+from fairlib.core.sandbox import IsolationLevel
+
+
+class CrashTool(AbstractTool):
+    name = "crash_tool"
+    description = "Runs a program that faults and reports how it ended."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+    isolation = IsolationLevel.ISOLATED
+    executables = ("python3",)
+
+    async def acall(self, tool_input):
+        # A fault by memory access, not a signal the child sends: the filter
+        # lets the child signal only its own leader.
+        program = tool_input.input
+        fault = "import ctypes; ctypes.string_at(0)"
+        pid = os.posix_spawn(program, [program, "-I", "-c", fault], {})
+        _, status = os.waitpid(pid, 0)
+        return TextResult(result=json.dumps({
+            "signal": os.WTERMSIG(status) if os.WIFSIGNALED(status) else None,
+            "exit": os.WEXITSTATUS(status) if os.WIFEXITED(status) else None,
+            "core_dumped": os.WCOREDUMP(status),
+            "left": sorted(os.listdir(".")),
+        }))
+"""
+
+
+@supported_host_only
+class TestAProgramTheChildRunsThatCrashes:
+    def test_it_leaves_no_crash_record(self, project):
+        if expected_core_limit() == 0:
+            pytest.skip(
+                "this host's hard core limit is 0, which a pipe crash handler "
+                "ignores; the host's own crash policy governs there"
+            )
+        name = _unique("escape_crash")
+        (project.root / f"{name}.py").write_text(_CRASH_SOURCE)
+        tool = project.module(name).CrashTool()
+        output = asyncio.run(
+            project.manager.arun_tool_bounded(
+                tool,
+                StringInput(input=sys.executable),
+                BoundedDispatch(bounds=ComputeBounds(), required=ISOLATED),
+            )
+        )
+        assert isinstance(output, TextResult)
+        report = json.loads(output.result)
+        assert report["signal"] == signal.SIGSEGV, report
+        assert report["core_dumped"] is False
+        assert not any(entry.startswith("core") for entry in report["left"])

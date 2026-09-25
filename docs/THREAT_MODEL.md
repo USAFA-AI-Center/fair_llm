@@ -100,7 +100,18 @@ remains permissive for grant checks.
   uutils is one file, so declaring one of its names grants every applet it
   holds. The fixed search path starts with the interpreter's directory, so in
   a virtual environment a script there named like a declared program (a
-  `sort` or `find` installed by a package) shadows the system one.
+  `sort` or `find` installed by a package) shadows the system one. A program
+  found, or resolving, under a path the dispatch may write (the bag's paths of
+  a `SideEffect.MUTATING` tool such as `ShellTool`, which hold an in-tree
+  virtual environment when a project is granted whole) is refused before the
+  child starts, so one call cannot plant a link that the next call's
+  declaration would grant. A declared program whose loader the interpreter's
+  own library directories do not hold (an interpreter built apart from the
+  system's, as uv, pyenv, conda and setup-python install, or a host whose
+  `/usr` is not merged) is granted the loader's directory and its twin across
+  `/usr`, read and execute, when the loader lies in a system library
+  directory (`/lib`, `/lib64`, `/usr/lib` and their kin); a loader anywhere
+  else, or one under a writable path, refuses the dispatch.
 - An isolated tool that declares `SideEffect.MUTATING` writes every path its
   manager's bag grants, not only the tool's own root. Give `ShellTool` a bag
   that holds only its root (with `shell.exec` and the agent's model). Grant a
@@ -185,7 +196,11 @@ remains permissive for grant checks.
   control fails, and the `timeout` command, unable to lead a group of its own,
   signals the group the tool's child leads; so does `kill 0`: either ends the
   call as a `SandboxWorkerError`. The call's own timeout still ends the
-  command, from inside the child. The filter refuses every change of a file's
+  command, from inside the child. A command that stops the child
+  (`kill -STOP $PPID` or `kill -STOP 0`) stops every thread of it, the
+  timeout's included; the agent's side finds the child stopped, kills its
+  process group and ends the call as a `SandboxWorkerError`, at every ABI and
+  with no wall clock set. The filter refuses every change of a file's
   mode, owner or times, so `touch`, `chmod`, `cp -p`, `cp -a`, `tar x` and
   `install` fail, and `sed -i` and `cp -r` warn; `multiprocessing` fails,
   because `/dev/shm` is not granted;

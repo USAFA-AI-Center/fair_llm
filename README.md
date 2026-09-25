@@ -318,13 +318,17 @@ answer = result.value if result.completed else result.raised.text
   the common coreutils, grep, sed, find and diff programs and the
   interpreter; add one with `ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES, "git"))`.
   A call's timeout ends the command and everything it started and returns
-  the partial output marked timed out. Commands that change file metadata
-  (touch, chmod, cp -p) fail in the child.
+  the partial output marked timed out; `kill 0`, and the `timeout` command
+  when declared and it fires, end the whole call. Commands that change file
+  metadata (touch, chmod, cp -p) fail in the child.
 - `CodeExecutionTool(wall_seconds=0)` runs the tests with pytest in an
   isolated child through the manager's `asandbox_code_execution` and returns
   a `CodeTestReport` (`exit_code`, `passed`, `stdout`, `stderr`,
-  `timed_out`). Set `wall_seconds`: with it and `limits.compute.wall_seconds`
-  both 0 a grade that hangs never returns. The grade is what the confined run
+  `timed_out` and the counts `tests_collected`, `tests_passed`,
+  `tests_failed`, `tests_skipped`). It is `passed` only when pytest exited 0
+  and every collected test ran and passed; a skipped or expected-failure
+  test is not a pass. Set `wall_seconds`: with it and
+  `limits.compute.wall_seconds` both 0 a grade that hangs never returns. The grade is what the confined run
   reports, not a tamper-proof one, because the student code shares the
   interpreter with pytest.
 

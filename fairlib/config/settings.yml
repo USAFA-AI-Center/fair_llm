@@ -219,7 +219,7 @@ limits:
     max_write_bytes: 0           # file write tool input
   shell:
     default_timeout_seconds: 0   # applied when a call passes no timeout; 0 = none
-    max_timeout_seconds: 0       # largest timeout a call may request
+    max_timeout_seconds: 0       # largest timeout a call may request; when set, a call with no timeout is refused
   compute:
     # Ceilings on a bounded or isolated child process (a security manager's
     # bounded run, a tool that declares an isolation level, and the code
@@ -262,7 +262,12 @@ limits:
     # an entry bounds a tool that declares nothing, such as one you do not
     # own. The bounded child holds no egress allowlist, so a tool that
     # reaches the network is refused; a manager's capability bag travels
-    # to the child and is enforced there. Example:
+    # to the child and is enforced there. Do not name run_code_with_tests
+    # (CodeExecutionTool) or graphing_tool (GraphingTool) here: each already
+    # runs its work in a child of its own through the dispatch's manager,
+    # and from inside a bounded child that would be a nested bounded run,
+    # which is refused.
+    # Example:
     #   tools:
     #     advanced_calculus_tool: {cpu_seconds: 8, wall_seconds: 10}
     tools: {}

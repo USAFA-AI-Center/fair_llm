@@ -1279,13 +1279,25 @@ class TestTheExecutablesInTheRequest:
 
     def test_an_instance_declaration_is_the_one_carried(self) -> None:
         tool = _Echo()
-        tool.executables = ["wc"]  # type: ignore[assignment]
+        tool.executables = ("wc",)
         request = bounded_tool_request(tool, StringInput(input="x"))
         assert request["executables"] == ["wc"]
 
     @pytest.mark.parametrize(
         "declared",
-        ["cat", ("cat", ""), ("cat", 7), {"cat": 1}, None],
+        [
+            "cat",
+            ("cat", ""),
+            ("cat", 7),
+            {"cat": 1},
+            None,
+            ["cat"],
+            ("/bin/cat",),
+            ("bin/cat",),
+            (".",),
+            ("..",),
+            ("ca\0t",),
+        ],
     )
     def test_a_declaration_of_the_wrong_shape_is_refused(self, declared) -> None:
         tool = _Echo()

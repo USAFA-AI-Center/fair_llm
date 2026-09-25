@@ -344,14 +344,31 @@ class TestResourceBounds:
                 ComputeBounds(wall_seconds=PATIENCE_SECONDS),
             )
 
-    def test_a_leader_ended_by_its_own_wall_backstop_is_the_wall_bound(self):
+    def test_a_leader_ended_by_its_own_wall_backstop_is_the_wall_bound(
+        self, compute, monkeypatch
+    ):
+        """With the parent's deadline gone, the child's own timer ends it past the wall."""
+        compute(kill_grace_seconds=0.5)
+        monkeypatch.setattr(bounded_runner._Run, "_deadline", lambda self: None)
+        started = time.monotonic()
         with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "sleep",
+                {"seconds": OUTLIVES_THE_TEST},
+                ComputeBounds(wall_seconds=1.0),
+            )
+        assert caught.value.bound is Bound.WALL
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
+
+    def test_a_sigalrm_before_the_wall_is_a_failed_child_not_the_wall_bound(self):
+        started = time.monotonic()
+        with pytest.raises(SandboxWorkerError, match="SIGALRM"):
             _run(
                 "kill_self",
                 {"signal_number": int(signal.SIGALRM)},
                 ComputeBounds(wall_seconds=PATIENCE_SECONDS),
             )
-        assert caught.value.bound is Bound.WALL
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
 
     def test_a_file_written_past_the_file_size_bound_is_the_file_size_bound(self):
         started = time.monotonic()
@@ -701,6 +718,125 @@ class TestCancel:
         with pytest.raises(KeyboardInterrupt):
             _run("sleep", {"seconds": OUTLIVES_THE_TEST}, cancel=Interrupting())
         assert len(spawned) == 1
+        assert _wait_group_gone(spawned[0].pid) == []
+
+
+def _stopped_run(
+    runner_run: Any, safety_seconds: float = PATIENCE_SECONDS / 4
+) -> tuple[SandboxWorkerError, float]:
+    """Run runner_run(cancel) and return the worker error it raised and how long it took.
+
+    A cancel set after safety_seconds ends a run the parent never ends on its
+    own, so a missed stop fails the test instead of hanging it.
+    """
+    cancel = threading.Event()
+    timer = threading.Timer(safety_seconds, cancel.set)
+    started = time.monotonic()
+    timer.start()
+    try:
+        with pytest.raises(SandboxWorkerError) as caught:
+            runner_run(cancel)
+    finally:
+        timer.cancel()
+    return caught.value, time.monotonic() - started
+
+
+@linux_only
+class TestAStoppedLeader:
+    """A leader stopped by a signal cannot end itself; the parent ends the call."""
+
+    @pytest.fixture(autouse=True)
+    def _the_leader_never_shares_the_test_process_group(self) -> None:
+        """Fail, never skip, before a row runs when the leader would share this group.
+
+        A stop sent to group 0 by a leader in this process's group would
+        stop pytest itself.
+        """
+        seen = _run("report_environment").value
+        assert isinstance(seen, dict)
+        assert seen["pgid"] == seen["pid"]
+        assert seen["pgid"] != os.getpgrp()
+
+    @pytest.mark.parametrize(
+        "bounds",
+        [ComputeBounds(), ComputeBounds(wall_seconds=PATIENCE_SECONDS)],
+        ids=["no_wall", "a_wall"],
+    )
+    def test_a_leader_that_stops_itself_ends_as_a_worker_failure(self, spawned, bounds):
+        error, elapsed = _stopped_run(
+            lambda cancel: _run(
+                "kill_self",
+                {"signal_number": int(signal.SIGSTOP)},
+                bounds,
+                cancel=cancel,
+            )
+        )
+        assert not isinstance(error, ResourceBoundExceededError)
+        assert "stopped" in str(error)
+        assert "cancel" not in str(error)
+        assert elapsed < PATIENCE_SECONDS / 4
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_a_leader_whose_whole_group_is_stopped_ends_as_a_worker_failure(
+        self, tmp_path, spawned
+    ):
+        runner = _fake_worker(tmp_path, "os.kill(0, signal.SIGSTOP)\n")
+        error, elapsed = _stopped_run(
+            lambda cancel: runner.run(
+                _entry("echo"), {"value": 1}, ComputeBounds(), cancel=cancel
+            )
+        )
+        assert "stopped" in str(error)
+        assert elapsed < PATIENCE_SECONDS / 4
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_a_stop_during_the_grace_ends_the_grace_early(
+        self, tmp_path, spawned, compute
+    ):
+        compute(kill_grace_seconds=PATIENCE_SECONDS)
+        body = (
+            "def stop(number, frame):\n"
+            "    os.kill(os.getpid(), signal.SIGSTOP)\n"
+            "signal.signal(signal.SIGTERM, stop)\n"
+            f"time.sleep({OUTLIVES_THE_TEST})\n"
+        )
+        runner = _fake_worker(tmp_path, body)
+        started = time.monotonic()
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            runner.run(_entry("echo"), {"value": 1}, ComputeBounds(wall_seconds=1.0))
+        assert caught.value.bound is Bound.WALL
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    @task_scope_only
+    def test_a_leader_in_a_task_scope_that_stops_itself_ends_the_same_way(
+        self, spawned
+    ):
+        error, elapsed = _stopped_run(
+            lambda cancel: _run(
+                "kill_self",
+                {"signal_number": int(signal.SIGSTOP)},
+                ComputeBounds(max_tasks=16),
+                cancel=cancel,
+            )
+        )
+        assert "stopped" in str(error)
+        assert elapsed < PATIENCE_SECONDS / 4
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    @supported_host_only
+    def test_an_isolated_leader_that_stops_itself_ends_the_same_way(self, spawned):
+        error, elapsed = _stopped_run(
+            lambda cancel: _run(
+                "kill_self",
+                {"signal_number": int(signal.SIGSTOP)},
+                ComputeBounds(),
+                required=IsolationLevel.ISOLATED,
+                cancel=cancel,
+            )
+        )
+        assert "stopped" in str(error)
+        assert elapsed < PATIENCE_SECONDS / 4
         assert _wait_group_gone(spawned[0].pid) == []
 
 
@@ -2761,9 +2897,10 @@ class TestTheProgramsAToolDeclares:
         assert programs.files == (_INTERPRETER,)
         assert programs.search_path == _INTERPRETER_DIR
 
-    def test_the_childs_path_holds_the_interpreters_directory_first_then_each_found(
+    def test_the_childs_path_lists_the_found_directories_in_search_order(
         self, tmp_path, search_dir, monkeypatch
     ):
+        """The child looks a name up in the order the parent resolved it."""
         second = (tmp_path / "second").resolve()
         second.mkdir()
         monkeypatch.setattr(
@@ -2776,8 +2913,26 @@ class TestTheProgramsAToolDeclares:
             "test",
         )
         assert programs.search_path == os.pathsep.join(
-            [_INTERPRETER_DIR, str(second), str(search_dir)]
+            [_INTERPRETER_DIR, str(search_dir), str(second)]
         )
+
+    def test_a_name_in_two_search_directories_is_found_first_by_the_child_too(
+        self, tmp_path, search_dir, monkeypatch
+    ):
+        second = (tmp_path / "second").resolve()
+        second.mkdir()
+        monkeypatch.setattr(
+            bounded_runner, "_SEARCH_DIRECTORIES", (str(search_dir), str(second))
+        )
+        _script(second / "fairlib-probe-a", _INTERPRETER)
+        granted = _script(search_dir / "fairlib-probe-b", _INTERPRETER)
+        _script(second / "fairlib-probe-b", _INTERPRETER)
+        programs = bounded_runner.resolve_executables(
+            ["fairlib-probe-a", "fairlib-probe-b"], "test"
+        )
+        assert str(granted) in programs.files
+        path = programs.search_path.split(os.pathsep)
+        assert path.index(str(search_dir)) < path.index(str(second))
 
     def test_a_program_that_is_not_found_is_refused_naming_it(self, search_dir):
         with pytest.raises(ConfigurationError) as info:
@@ -2957,3 +3112,276 @@ class TestTheProgramsInTheRequest:
         assert seen["arguments"] == ["executables"]
         assert seen["grants"]["read_files"] == []
         assert seen["path"] is None
+
+
+def _planted_link(directory: Path, name: str, target: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    link = directory / name
+    link.symlink_to(target)
+    return link
+
+
+class TestAProgramUnderAWriteGrant:
+    """A program the child could have planted or replaced is never granted."""
+
+    def test_a_link_planted_in_a_writable_interpreter_directory_is_refused(
+        self, tmp_path, search_dir, monkeypatch
+    ):
+        project = (tmp_path / "project").resolve()
+        venv_bin = project / ".venv" / "bin"
+        secret = _script(
+            _made(tmp_path / "secret") / "fairlib-probe-secret.py", _INTERPRETER
+        )
+        _planted_link(venv_bin, "fairlib-probe-ls", secret)
+        monkeypatch.setattr(
+            bounded_runner, "_interpreter_directory", lambda: str(venv_bin)
+        )
+        unwritable = bounded_runner.resolve_executables(["fairlib-probe-ls"], "test")
+        assert str(secret) in unwritable.files
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(
+                ["fairlib-probe-ls"], "test", write_grants=(str(project),)
+            )
+        text = str(info.value)
+        assert "fairlib-probe-ls" in text
+        assert str(project) in text
+        assert "writ" in text
+
+    def test_a_target_inside_a_write_grant_is_refused(self, tmp_path, search_dir):
+        writable = _made(tmp_path / "writable").resolve()
+        target = _script(writable / "fairlib-probe-target", _INTERPRETER)
+        _planted_link(search_dir, "fairlib-probe-tool", target)
+        with pytest.raises(ConfigurationError, match="fairlib-probe-tool"):
+            bounded_runner.resolve_executables(
+                ["fairlib-probe-tool"], "test", write_grants=(str(writable),)
+            )
+
+    def test_a_program_found_inside_a_write_grant_is_refused_whatever_its_target(
+        self, tmp_path, search_dir
+    ):
+        elsewhere = _script(
+            _made(tmp_path / "elsewhere") / "fairlib-probe-real", _INTERPRETER
+        )
+        _planted_link(search_dir, "fairlib-probe-tool", elsewhere)
+        with pytest.raises(ConfigurationError, match="fairlib-probe-tool"):
+            bounded_runner.resolve_executables(
+                ["fairlib-probe-tool"], "test", write_grants=(str(search_dir),)
+            )
+
+    def test_a_single_written_file_is_a_write_grant_too(self, search_dir):
+        program = _script(search_dir / "fairlib-probe-tool", _INTERPRETER)
+        with pytest.raises(ConfigurationError, match="fairlib-probe-tool"):
+            bounded_runner.resolve_executables(
+                ["fairlib-probe-tool"], "test", write_grants=(str(program),)
+            )
+
+    def test_a_program_outside_every_write_grant_is_accepted(
+        self, tmp_path, search_dir
+    ):
+        program = _script(search_dir / "fairlib-probe-tool", _INTERPRETER)
+        writable = _made(tmp_path / "writable").resolve()
+        programs = bounded_runner.resolve_executables(
+            ["fairlib-probe-tool"], "test", write_grants=(str(writable),)
+        )
+        assert programs.files == (str(program),)
+
+    def test_the_interpreter_names_are_the_running_interpreter_under_any_grant(
+        self, search_dir
+    ):
+        """Every isolated child reads the interpreter, declared or not."""
+        programs = bounded_runner.resolve_executables(
+            ["python3"], "test", write_grants=(_INTERPRETER_DIR,)
+        )
+        assert programs.files == (_INTERPRETER,)
+
+    def test_a_mutating_dispatch_refuses_a_program_under_its_bag_before_any_spawn(
+        self, tmp_path, search_dir, spawned
+    ):
+        importlib.import_module(_WRITER.partition(":")[0])
+        _script(search_dir / "fairlib-probe-tool", _INTERPRETER)
+        arguments = _carrying(_WRITER, str(search_dir.parent))
+        arguments["executables"] = ["fairlib-probe-tool"]
+        runner = BoundedRunner(isolation_probe=_supported)
+        with pytest.raises(ConfigurationError, match="fairlib-probe-tool"):
+            runner.run(
+                BOUNDED_TOOL_ENTRY_POINT,
+                arguments,
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert spawned == []
+
+    def test_a_read_only_dispatch_over_the_same_bag_is_accepted(
+        self, tmp_path, search_dir
+    ):
+        program = _script(search_dir / "fairlib-probe-tool", _INTERPRETER)
+        arguments = _carrying(_READER, str(search_dir.parent))
+        arguments["executables"] = ["fairlib-probe-tool"]
+        seen = _report_programs(tmp_path, arguments, IsolationLevel.ISOLATED)
+        assert str(program) in seen["grants"]["read_files"]
+
+
+def _made(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+@pytest.fixture
+def foreign_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Library roots of an interpreter that keeps its own libraries, as uv's does."""
+    own = _made(tmp_path / "interpreter-lib").resolve()
+    monkeypatch.setattr(confinement, "library_roots", lambda layout: [str(own)])
+    return own
+
+
+def _loader_directory() -> str:
+    return os.path.dirname(os.path.realpath(_loader()))
+
+
+class TestALoaderOutsideTheInterpretersLibraries:
+    def test_a_system_loader_grants_its_directory(self, search_dir, foreign_roots):
+        program = _elf(search_dir / "fairlib-probe-elf", _loader())
+        programs = bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
+        assert programs.files == (str(program),)
+        assert _loader_directory() in programs.library_dirs
+
+    def test_a_real_system_program_resolves_for_such_an_interpreter(
+        self, foreign_roots
+    ):
+        if bounded_runner.missing_executables(("sh",)):
+            pytest.skip("sh is not on the fixed search path of this host")
+        programs = bounded_runner.resolve_executables(["sh"], "test")
+        assert programs.library_dirs
+
+    def test_a_loader_under_the_interpreters_libraries_adds_no_directory(
+        self, search_dir, monkeypatch
+    ):
+        within = _loader_directory()
+        monkeypatch.setattr(confinement, "library_roots", lambda layout: [within])
+        _elf(search_dir / "fairlib-probe-elf", _loader())
+        programs = bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
+        assert programs.library_dirs == ()
+
+    def test_a_loader_outside_the_system_library_trees_is_refused_naming_why(
+        self, tmp_path, search_dir, foreign_roots
+    ):
+        loader = tmp_path / "private" / "ld-private.so"
+        _made(loader.parent)
+        loader.write_bytes(b"\0")
+        _elf(search_dir / "fairlib-probe-elf", str(loader))
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
+        text = str(info.value)
+        assert "fairlib-probe-elf" in text
+        assert str(loader) in text
+        assert "system library" in text
+
+    def test_a_loader_directory_no_read_root_may_be_is_refused_naming_the_cause(
+        self, search_dir, foreign_roots, monkeypatch
+    ):
+        monkeypatch.setattr(
+            confinement,
+            "directory_grant_refusal",
+            lambda path, layout: f"The read root {path} is never granted.",
+        )
+        _elf(search_dir / "fairlib-probe-elf", _loader())
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
+        text = str(info.value)
+        assert "fairlib-probe-elf" in text
+        assert "never granted" in text
+        assert "/usr is not merged" in text
+
+    def test_the_directory_refusal_is_the_read_roots(self):
+        layout = confinement.InterpreterLayout.current()
+        assert confinement.directory_grant_refusal("/", layout) is not None
+        assert confinement.directory_grant_refusal("/usr", layout) is not None
+        assert confinement.directory_grant_refusal("/proc/self", layout) is not None
+        config = os.path.join(confinement.FAIRLIB_ROOT, "config")
+        assert confinement.directory_grant_refusal(config, layout) is not None
+        assert confinement.directory_grant_refusal(_loader_directory(), layout) is None
+        package = os.path.dirname(os.path.realpath(confinement.FAIRLIB_ROOT))
+        assert confinement.directory_grant_refusal(package, layout) is None
+
+    def test_a_loader_directory_under_a_write_grant_is_refused(
+        self, search_dir, foreign_roots
+    ):
+        _elf(search_dir / "fairlib-probe-elf", _loader())
+        with pytest.raises(ConfigurationError, match="fairlib-probe-elf"):
+            bounded_runner.resolve_executables(
+                ["fairlib-probe-elf"], "test", write_grants=(_loader_directory(),)
+            )
+
+    def test_an_isolated_dispatch_grants_the_loader_directory_as_a_read_root(
+        self, tmp_path, search_dir, foreign_roots
+    ):
+        _elf(search_dir / "fairlib-probe-elf", _loader())
+        seen = _report_programs(
+            tmp_path, _declaring("fairlib-probe-elf"), IsolationLevel.ISOLATED
+        )
+        assert _loader_directory() in seen["grants"]["read_dirs"]
+
+
+def _crafted_elf(
+    path: Path,
+    *,
+    klass: int = 2,
+    table: int = 64,
+    count: int = 1,
+    loader_offset: Optional[int] = None,
+) -> Path:
+    """A 64-bit little-endian ELF image with one PT_INTERP, its fields as given."""
+    import struct
+
+    header_size, entry_size = 64, 56
+    loader_bytes = _loader().encode() + b"\0"
+    offset = header_size + entry_size if loader_offset is None else loader_offset
+    ident = b"\x7fELF" + bytes([klass, 1, 1]) + bytes(9)
+    header = ident + struct.pack(
+        "<HHIQQQIHHHHHH", 2, 62, 1, 0, table, 0, 0, 64, entry_size, count, 0, 0, 0
+    )
+    entry = struct.pack(
+        "<IIQQQQQQ", 3, 4, offset, 0, 0, len(loader_bytes), len(loader_bytes), 1
+    )
+    path.write_bytes(header + entry + loader_bytes)
+    path.chmod(0o755)
+    return path
+
+
+class TestAMalformedProgramHeader:
+    """Header fields no loader would accept are refused typed, never raised raw."""
+
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"table": 1 << 63},
+            {"table": (1 << 64) - 1},
+            {"table": 1 << 40},
+            {"loader_offset": 1 << 63},
+            {"loader_offset": 1 << 20},
+            {"count": 0xFFFF},
+            {"klass": 3},
+            {"klass": 0},
+        ],
+        ids=[
+            "table_at_2_63",
+            "table_at_2_64_less_1",
+            "table_past_the_file",
+            "loader_at_2_63",
+            "loader_past_the_file",
+            "extended_header_count",
+            "class_3",
+            "class_0",
+        ],
+    )
+    def test_it_is_a_configuration_error_naming_the_program(self, search_dir, fields):
+        _crafted_elf(search_dir / "fairlib-probe-elf", **fields)
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
+        assert "fairlib-probe-elf" in str(info.value)
+        assert "program headers" in str(info.value)
+
+    def test_the_same_image_well_formed_is_accepted(self, search_dir):
+        program = _crafted_elf(search_dir / "fairlib-probe-elf")
+        programs = bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
+        assert programs.files == (str(program),)

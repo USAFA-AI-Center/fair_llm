@@ -430,6 +430,11 @@ def test_raw_render_exception_is_wrapped_typed(tmp_path, monkeypatch):
 async def test_concurrent_renders_run_side_by_side_in_their_children(tmp_path):
     # Each render draws in its own child, so the tool holds no process-wide
     # point between them; the manager decides how many run at once.
+    # Each run waits until all three are inside the manager at once, so the
+    # row proves overlap without depending on timing; a serialized render
+    # never reaches three and the wait times out.
+    all_inside = asyncio.Event()
+
     class OverlapCountingSecurityManager(FakeSecurityManager):
         active = 0
         peak = 0
@@ -440,8 +445,10 @@ async def test_concurrent_renders_run_side_by_side_in_their_children(tmp_path):
                 OverlapCountingSecurityManager.peak,
                 OverlapCountingSecurityManager.active,
             )
-            await asyncio.sleep(0.05)
+            if OverlapCountingSecurityManager.active == 3:
+                all_inside.set()
             try:
+                await asyncio.wait_for(all_inside.wait(), timeout=60)
                 return await super().arun_bounded(entry_point, arguments, **options)
             finally:
                 OverlapCountingSecurityManager.active -= 1

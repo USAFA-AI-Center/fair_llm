@@ -1097,6 +1097,30 @@ def file_grant_refusal(
     return _refusal(_real(path), "file", exact, config)
 
 
+def directory_grant_refusal(
+    path: str, layout: InterpreterLayout, *, fairlib_root: str = FAIRLIB_ROOT
+) -> Optional[str]:
+    """Why a read rule on the directory path would be refused, or None when it would not.
+
+    The check is the one build_rule_set applies to a read root. A directory
+    that holds the fairlib package is not refused: build_rule_set grants
+    everything beside the package in its place. path is resolved first.
+    """
+    exact, config = _never_granted(layout, fairlib_root)
+    resolved = _real(path)
+    if resolved in exact:
+        return f"The read root {resolved} would grant the whole of it."
+    for tree in (*_NEVER_GRANTED_TREES, config):
+        if _within(resolved, tree):
+            return (
+                f"The read root {resolved} lies inside {tree}, which is never granted."
+            )
+    for tree in _NEVER_GRANTED_TREES:
+        if _within(tree, resolved):
+            return f"The read root {resolved} holds {tree}, which is never granted."
+    return None
+
+
 def build_rule_set(
     work_dir: str,
     layout: InterpreterLayout,

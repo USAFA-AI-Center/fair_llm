@@ -4,10 +4,13 @@ BoundedRunner starts the bounded child as a script under an isolated
 interpreter, in a session of its own, with a scratch environment, a private
 work directory and no descriptor of the parent's but its four pipes. It
 sends one request, then serves the pipes from a single loop until the
-child's leader process exits, a bound trips, or the caller cancels. However
-the run ends, the child's whole process group is killed before anything
-else happens, so nothing the entry point started outlives the call while it
-stays in the group.
+child's leader process exits, a bound trips, the caller cancels, or the
+leader is found stopped. A stopped leader cannot end itself, since every
+thread of it stops, its watchdog and its timers included, so a stop is a
+failed child whatever sent it: a process of the child's own group can send
+one at every isolation level. However the run ends, the child's whole
+process group is killed before anything else happens, so nothing the entry
+point started outlives the call while it stays in the group.
 
 At the bounded level this gives a resource bound and nothing more. The child
 runs as the same user: it can read that user's files, open sockets and
@@ -40,8 +43,10 @@ directory, with each enclosing package's __init__ file and names. A tool
 dispatch also reaches the paths its capability bag grants, and may
 execute the host programs its tool declares in executables: the parent
 resolves each on a fixed search path, refuses one the child could not be
-granted or could not start, and sets the child's PATH to where they were
-found; the dispatch's arguments reach the entry point without them. The
+granted or could not start and one under a path the dispatch may write,
+grants the directory of a system loader the interpreter's own libraries do
+not hold, and sets the child's PATH to where they were found, in the order
+of the search; the dispatch's arguments reach the entry point without them. The
 child's settings come from a file the parent writes into the work
 directory with the limits section and no key. A child that cannot confine
 itself refuses the run before its entry point is imported, and that
@@ -158,14 +163,17 @@ _REQUIRED_OS_NAMES: tuple[str, ...] = (
     "waitid",
     "P_PID",
     "WEXITED",
+    "WSTOPPED",
     "WNOWAIT",
     "WNOHANG",
+    "CLD_STOPPED",
 )
 
 _POLL_SECONDS = 0.05
 """How often the loop looks at what no descriptor announces: a cancel
-request, and the leader's exit where the platform has no process
-descriptor. Short enough to be prompt, long enough to cost nothing."""
+request, a leader that was stopped, and the leader's exit where the
+platform has no process descriptor. Short enough to be prompt, long enough
+to cost nothing."""
 
 _REAP_SECONDS = 30.0
 """How long the killed leader is waited for. A killed process exits at once
@@ -237,6 +245,7 @@ class _Stop(Enum):
     OUTPUT = "output"
     CANCEL = "cancel"
     REPLY = "reply"
+    STOPPED = "stopped"
 
 
 @dataclass(frozen=True)
@@ -662,11 +671,31 @@ _HEAD_BYTES = 256
 """The bytes of a program's head its format is read from; the kernel reads a
 script's interpreter line from no more than this."""
 
+_ELF_CLASS_32 = 1
 _ELF_CLASS_64 = 2
+_ELF_LITTLE_ENDIAN = 1
 _ELF_BIG_ENDIAN = 2
 _PT_INTERP = 3
 _MAX_LOADER_BYTES = 4096
-_MAX_PROGRAM_HEADERS = 0xFFFF
+_PN_XNUM = 0xFFFF
+"""The program header count that means the real count is kept elsewhere,
+which no ordinary program uses; such a header is taken as unreadable."""
+
+_SYSTEM_LIBRARY_TREES: tuple[str, ...] = (
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/usr/lib",
+    "/usr/lib32",
+    "/usr/lib64",
+    "/usr/libx32",
+)
+"""Where a program's loader may lie for its directory to be granted when the
+interpreter's own library directories do not hold it. The trees are fixed,
+so what a program's header names cannot widen a grant past them."""
+
+_USR_PREFIX = "/usr"
 
 
 @dataclass(frozen=True)
@@ -674,11 +703,14 @@ class _Programs:
     """The declared programs of one dispatch, resolved.
 
     files are the resolved program files, each granted read and execute;
-    search_path is the PATH the child runs with.
+    library_dirs are the directories of their loaders that the interpreter's
+    own library directories do not hold, each granted read and execute
+    beneath; search_path is the PATH the child runs with.
     """
 
     files: tuple[str, ...]
     search_path: str
+    library_dirs: tuple[str, ...] = ()
 
 
 def _interpreter_directory() -> Optional[str]:
@@ -705,9 +737,9 @@ def _is_program_name(name: object) -> bool:
 def _find_program(name: str) -> Optional[str]:
     """Where name is found on the fixed search path, unresolved; None when nowhere.
 
-    The first entry of that name wins, whatever it is, as it does for the
-    child's own lookup on its PATH; the checks after it decide whether it
-    may be granted.
+    The first entry of that name wins, whatever it is. The child's PATH
+    lists the directories in the same order, so its own lookup reaches the
+    same entry first; the checks after it decide whether it may be granted.
     """
     if name in _INTERPRETER_NAMES:
         return sys.executable or None
@@ -733,13 +765,21 @@ def _read_head(path: str) -> bytes:
 def _elf_loader(path: str) -> tuple[bool, Optional[str]]:
     """Whether an ELF program's headers could be read, and the loader they name.
 
-    The loader is None for a static program. A header table of an
-    impossible shape reads as unreadable; a short read raises struct.error
-    and a failed read OSError, which the caller takes the same way.
+    The loader is None for a static program. An unknown class or byte
+    order, an extended header count, and a header table or loader name
+    that does not lie wholly inside the file read as unreadable, so no
+    offset is ever sought past the file's end; a short read raises
+    struct.error and a failed read OSError, which the caller takes the same
+    way.
     """
     with open(path, "rb") as handle:
+        file_size = os.fstat(handle.fileno()).st_size
         ident = handle.read(16)
         if len(ident) < 16:
+            return False, None
+        if ident[4] not in (_ELF_CLASS_32, _ELF_CLASS_64):
+            return False, None
+        if ident[5] not in (_ELF_LITTLE_ENDIAN, _ELF_BIG_ENDIAN):
             return False, None
         wide = ident[4] == _ELF_CLASS_64
         order = ">" if ident[5] == _ELF_BIG_ENDIAN else "<"
@@ -753,7 +793,9 @@ def _elf_loader(path: str) -> tuple[bool, Optional[str]]:
             handle.seek(0x2A)
         entry_size, count = struct.unpack(order + "HH", handle.read(4))
         smallest = 56 if wide else 32
-        if count > _MAX_PROGRAM_HEADERS or (count and entry_size < smallest):
+        if count == _PN_XNUM or (count and entry_size < smallest):
+            return False, None
+        if count and table + count * entry_size > file_size:
             return False, None
         for index in range(count):
             handle.seek(table + index * entry_size)
@@ -769,7 +811,7 @@ def _elf_loader(path: str) -> tuple[bool, Optional[str]]:
             else:
                 (offset,) = struct.unpack_from(order + "I", entry, 4)
                 (size,) = struct.unpack_from(order + "I", entry, 16)
-            if size == 0 or size > _MAX_LOADER_BYTES:
+            if size == 0 or size > _MAX_LOADER_BYTES or offset + size > file_size:
                 return False, None
             handle.seek(offset)
             loader = handle.read(size).split(b"\0", 1)[0]
@@ -784,13 +826,72 @@ def _script_interpreter(head: bytes) -> str:
     return words[0].decode("utf-8", "replace") if words else ""
 
 
+def _within_any(path: str, roots: Sequence[str]) -> Optional[str]:
+    """The first of roots that path is, or lies beneath; None for none."""
+    for root in roots:
+        if path == root or path.startswith(root.rstrip("/") + "/"):
+            return root
+    return None
+
+
+def _usr_twin(directory: str) -> str:
+    """The same directory on the other side of /usr: /lib/x for /usr/lib/x and back."""
+    if directory.startswith(_USR_PREFIX + "/"):
+        return directory[len(_USR_PREFIX) :]
+    return _USR_PREFIX + directory
+
+
+def _loader_directories(
+    loader: str, layout: confinement.InterpreterLayout
+) -> Union[tuple[str, ...], str]:
+    """The directories to grant for a loader the library roots do not hold, or why none can be.
+
+    The loader's resolved directory is granted with its twin across /usr,
+    since a host whose /usr is not merged splits the system libraries
+    between the two. The loader must lie in a system library tree, and each
+    directory passes the same refusal as every other read root.
+    """
+    resolved = os.path.realpath(loader)
+    cause = (
+        "the running interpreter's library directories do not hold it (an "
+        "interpreter built apart from the system's, as uv, pyenv, conda and "
+        "setup-python install, or a host whose /usr is not merged)"
+    )
+    if _within_any(resolved, _SYSTEM_LIBRARY_TREES) is None:
+        return (
+            f"it is loaded by {loader}, which {cause} and which lies outside the "
+            f"system library directories ({', '.join(_SYSTEM_LIBRARY_TREES)}) "
+            "whose loader directory an isolated child may be granted"
+        )
+    directory = os.path.dirname(resolved)
+    directories = [directory]
+    twin = os.path.realpath(_usr_twin(directory))
+    if (
+        twin not in directories
+        and os.path.isdir(twin)
+        and _within_any(twin, _SYSTEM_LIBRARY_TREES) is not None
+    ):
+        directories.append(twin)
+    for candidate in directories:
+        refusal = confinement.directory_grant_refusal(candidate, layout)
+        if refusal is not None:
+            return (
+                f"it is loaded by {loader}, which {cause}, and the directory "
+                f"{candidate} cannot be granted in its place: {refusal}"
+            )
+    return tuple(directories)
+
+
 def _format_refusal(
     real: str,
     granted: frozenset[str],
-    roots: Sequence[str],
     subject: str,
 ) -> Optional[str]:
-    """Why the program at real cannot run in the child with what it is granted."""
+    """Why the program at real cannot run in the child with what it is granted.
+
+    An ELF program's loader is not judged here; _library_dirs_for grants
+    its directory or refuses it.
+    """
     try:
         head = _read_head(real)
     except OSError as exc:
@@ -812,39 +913,47 @@ def _format_refusal(
         return (
             f"{real} is neither an ELF program nor a script that names its interpreter"
         )
-    try:
-        readable, loader = _elf_loader(real)
-    except (OSError, struct.error):
-        readable, loader = False, None
+    readable, _ = _read_loader(real)
     if not readable:
         return f"the program headers of {real} could not be read"
-    if loader is None:
-        return None
-    resolved = os.path.realpath(loader)
-    if not any(
-        resolved == root or resolved.startswith(root.rstrip("/") + "/")
-        for root in roots
-    ):
-        return (
-            f"it is loaded by {loader}, which lies outside the library directories "
-            "an isolated child reads"
-        )
     return None
 
 
-def resolve_executables(carried: object, subject: str) -> _Programs:
+def _read_loader(real: str) -> tuple[bool, Optional[str]]:
+    """_elf_loader for a file already known to be ELF, every read failure unreadable."""
+    try:
+        return _elf_loader(real)
+    except (OSError, struct.error, ValueError, OverflowError):
+        return False, None
+
+
+def _written_grant(path: str, write_grants: Sequence[str]) -> Optional[str]:
+    """The write grant path lies under, resolved; None when it lies under none."""
+    return _within_any(path, [os.path.realpath(grant) for grant in write_grants])
+
+
+def resolve_executables(
+    carried: object, subject: str, *, write_grants: Sequence[str] = ()
+) -> _Programs:
     """Resolve the host programs a tool declares into file rules and the child's PATH.
 
     Each name is looked up on the fixed search path, never the agent's
-    PATH; python3 and python mean the running interpreter. The file it
-    resolves to must lie outside every tree never granted, be a regular file
-    with an execute bit, and be a program the child can start with what it
-    holds: a script's first interpreter is the interpreter or a declared
-    program, and an ELF program's loader lies under the library directories
-    every isolated child reads; a static program needs neither. Anything
-    else refuses the whole dispatch, naming the program, before any child
-    starts. The child's PATH is the interpreter's directory first, then each
-    directory a name was found in, in declared order.
+    PATH; python3 and python mean the running interpreter, which every
+    isolated child reads. The file it resolves to must lie outside every
+    tree never granted, be a regular file with an execute bit, and be a
+    program the child can start with what it holds: a script's first
+    interpreter is the interpreter or a declared program, and an ELF
+    program's loader lies under the library directories every isolated
+    child reads, or in a system library directory, whose directory is then
+    granted as well; a static program needs neither. A program found, or
+    resolving, under a path the dispatch may write (write_grants, the
+    bag's paths of a mutating tool) is refused, and so is a loader
+    directory there: a call could plant or replace the file, and what it
+    names would widen the next call's grant. The child's work directory is
+    new for each run and holds nothing when programs are resolved. Anything
+    refused refuses the whole dispatch, naming the program, before any
+    child starts. The child's PATH is the interpreter's directory first,
+    then each directory a name was found in, in the order of the search.
 
     Raises:
         ConfigurationError: carried is not a list of program names, or a
@@ -872,6 +981,20 @@ def resolve_executables(carried: object, subject: str) -> _Programs:
             raise ConfigurationError(
                 f"{subject} declares the program {name!r}, found at {where}: {refusal}"
             )
+        if name not in _INTERPRETER_NAMES:
+            entry = os.path.join(
+                os.path.realpath(os.path.dirname(where)), os.path.basename(where)
+            )
+            writable = _written_grant(entry, write_grants) or _written_grant(
+                real, write_grants
+            )
+            if writable is not None:
+                raise ConfigurationError(
+                    f"{subject} declares the program {name!r}, found at {where} "
+                    f"({real}), which lies under {writable}, a path this dispatch "
+                    "may write: a call could plant or replace it there. Grant a "
+                    "scratch copy that holds no program the tool declares."
+                )
         try:
             mode = os.stat(real).st_mode
         except OSError as exc:
@@ -893,25 +1016,67 @@ def resolve_executables(carried: object, subject: str) -> _Programs:
     interpreter = os.path.realpath(sys.executable) if sys.executable else ""
     granted = frozenset({interpreter, *(real for _, _, real in found)} - {""})
     roots = confinement.library_roots(layout)
+    library_dirs: list[str] = []
     for name, where, real in found:
         if name in _INTERPRETER_NAMES:
             continue
-        refusal = _format_refusal(real, granted, roots, subject)
+        refusal = _format_refusal(real, granted, subject)
+        if refusal is None:
+            added = _library_dirs_for(real, roots, layout, write_grants)
+            if isinstance(added, str):
+                refusal = added
+            else:
+                library_dirs += [d for d in added if d not in library_dirs]
         if refusal is not None:
             raise ConfigurationError(
                 f"{subject} declares the program {name!r}, found at {where}, which "
                 f"it cannot run: {refusal}."
             )
+    order = {directory: index for index, directory in enumerate(search)}
     first = _interpreter_directory()
     directories: list[str] = [] if first is None else [first]
-    for _, where, _ in found:
+    for _, where, _ in sorted(
+        found, key=lambda item: order.get(os.path.dirname(item[1]), len(order))
+    ):
         directory = os.path.dirname(where)
         if directory not in directories:
             directories.append(directory)
     return _Programs(
         files=tuple(sorted({real for _, _, real in found})),
         search_path=os.pathsep.join(directories),
+        library_dirs=tuple(library_dirs),
     )
+
+
+def _library_dirs_for(
+    real: str,
+    roots: Sequence[str],
+    layout: confinement.InterpreterLayout,
+    write_grants: Sequence[str],
+) -> Union[tuple[str, ...], str]:
+    """The loader directories the program at real needs granted, or why it cannot run."""
+    try:
+        head = _read_head(real)
+    except OSError as exc:
+        return f"its file {real} could not be read: {os.strerror(exc.errno or 0)}"
+    if not head.startswith(_ELF_MAGIC):
+        return ()
+    _, loader = _read_loader(real)
+    if loader is None:
+        return ()
+    if _within_any(os.path.realpath(loader), roots) is not None:
+        return ()
+    directories = _loader_directories(loader, layout)
+    if isinstance(directories, str):
+        return directories
+    for directory in directories:
+        writable = _written_grant(directory, write_grants)
+        if writable is not None:
+            return (
+                f"its loader's directory {directory} lies under {writable}, a "
+                "path this dispatch may write"
+            )
+    return directories
 
 
 def _collects_artifacts(entry_point: str) -> bool:
@@ -1254,6 +1419,10 @@ class _Run:
         that flushes on SIGTERM is not held by a full pipe.
         """
         while not self._leader_exited():
+            if self._leader_stopped():
+                if self._stop is None:
+                    self._stop = _Stop.STOPPED
+                return
             if watching and self._stop is not None:
                 return
             now = time.monotonic()
@@ -1266,11 +1435,10 @@ class _Run:
                 return
             self._pump_ready(self._wait_seconds(until, now))
 
-    def _wait_seconds(self, until: Optional[float], now: float) -> Optional[float]:
-        wait = None if until is None else max(0.0, until - now)
-        if self._cancel is not None or self._process_fd not in self._watched:
-            wait = _POLL_SECONDS if wait is None else min(wait, _POLL_SECONDS)
-        return wait
+    def _wait_seconds(self, until: Optional[float], now: float) -> float:
+        """How long one select waits: never past a poll slice, so a stop is seen."""
+        wait = _POLL_SECONDS if until is None else max(0.0, until - now)
+        return min(wait, _POLL_SECONDS)
 
     def _pump_ready(self, wait: Optional[float]) -> None:
         selector = self._selector
@@ -1305,6 +1473,24 @@ class _Run:
         if self._selector is not None and fd in self._watched:
             self._watched.discard(fd)
             self._selector.unregister(fd)
+
+    def _leader_stopped(self) -> bool:
+        """Whether the leader is stopped now, found without consuming the report.
+
+        The leader is the process this one started: a task scope's launcher
+        replaces itself with the child, so it is the child either way. A
+        leader stopped and continued between two looks is not found, and
+        needs not be: it runs again.
+        """
+        if self._exited or self._proc is None:
+            return False
+        try:
+            seen = os.waitid(
+                os.P_PID, self._proc.pid, os.WSTOPPED | os.WNOWAIT | os.WNOHANG
+            )
+        except ChildProcessError:
+            return False
+        return seen is not None and seen.si_code == os.CLD_STOPPED
 
     def _leader_exited(self) -> bool:
         """Whether the leader has exited, found without reaping it.
@@ -1458,7 +1644,7 @@ class _Run:
         status = self._exit_status
         if (
             self._stop == _Stop.WALL
-            or (bounds.wall_seconds != 0 and status == -signal.SIGALRM)
+            or self._backstop_ended_it(status)
             or self._scope_ended_it(status)
         ):
             raise self._tripped(Bound.WALL, bounds.wall_seconds, "seconds")
@@ -1473,6 +1659,13 @@ class _Run:
         if self._stop == _Stop.CANCEL:
             raise SandboxWorkerError(
                 f"The bounded run of {self._subject} was cancelled and its "
+                "process group was killed."
+            )
+        if self._stop == _Stop.STOPPED:
+            raise SandboxWorkerError(
+                f"The bounded child running {self._subject} was stopped by a "
+                "signal (SIGSTOP or another stop signal, which a process of its "
+                "own group can send), so it could not end on its own; its "
                 "process group was killed."
             )
         problem = None if self._reply is None else self._reply.problem
@@ -1493,6 +1686,22 @@ class _Run:
                 + "."
             )
         return self._judge(problem)
+
+    def _backstop_ended_it(self, status: Optional[int]) -> bool:
+        """Whether the child's own wall-clock timer ended the leader.
+
+        The timer is armed at the wall clock plus the grace and ends the
+        leader with SIGALRM. A leader that dies of SIGALRM before its wall
+        clock has passed raised the signal itself, and that is a failed
+        child, never the wall bound.
+        """
+        if status != -signal.SIGALRM:
+            return False
+        wall = self._bounds.wall_seconds
+        if wall == 0:
+            return False
+        ended = self._spawned_at if self._ended_at is None else self._ended_at
+        return ended - self._spawned_at >= wall
 
     def _scope_ended_it(self, status: Optional[int]) -> bool:
         """Whether the task scope's runtime limit ended the leader.
@@ -1772,7 +1981,8 @@ class BoundedRunner:
             SandboxWorkerError: Anything else: a refusal before the spawn,
                 an operating-system failure, a cancel, an entry point the
                 child could not import or does not know, a reply that is
-                missing, malformed or over its cap, or a child that died.
+                missing, malformed or over its cap, a child that died, or a
+                child whose leader was stopped by a signal.
         """
         audit = _Audit()
         started = time.monotonic()
@@ -1861,10 +2071,21 @@ class BoundedRunner:
             if entry_point == BOUNDED_TOOL_ENTRY_POINT:
                 grants = _path_grants(arguments, subject)
             if carries_programs:
-                programs = resolve_executables(declared, subject)
+                programs = resolve_executables(
+                    declared,
+                    subject,
+                    write_grants=(
+                        *grants[protocol.FIELD_WRITE_DIRS],
+                        *grants[protocol.FIELD_WRITE_FILES],
+                    ),
+                )
                 if programs.files:
                     grants = {
                         **grants,
+                        protocol.FIELD_READ_DIRS: (
+                            *grants[protocol.FIELD_READ_DIRS],
+                            *programs.library_dirs,
+                        ),
                         protocol.FIELD_READ_FILES: (
                             *grants[protocol.FIELD_READ_FILES],
                             *programs.files,

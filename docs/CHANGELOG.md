@@ -114,6 +114,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Migration:** declare the weaker level on a subclass instead of lowering it
   on an instance.
 
+- A bounded or isolated child whose leader is stopped by a signal (a command
+  running `kill -STOP $PPID` or `kill -STOP 0`, or SIGTSTP and its kin) is
+  detected by the parent: its process group is killed and the call ends as a
+  `SandboxWorkerError` naming the stop, with or without a wall clock, at every
+  level and under a task scope. A leader that dies of SIGALRM before its wall
+  clock has passed is a failed child (`SandboxWorkerError`), not a
+  `Bound.WALL` trip.
+
 - **Breaking:** `ShellTool(root, *, executables=DEFAULT_SHELL_EXECUTABLES)`
   declares `IsolationLevel.ISOLATED` and runs every command as `sh -c` in an
   isolated child (issue 48). The child writes only the paths its capability
@@ -126,13 +134,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `python`, `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `sort`, `uniq`, `sed`,
   `find`, `mkdir`, `cp`, `mv`, `rm`, `ln`, `echo`, `env`, `date` and `diff`;
   `executables=` replaces it, `sh` and `python3` are always added, and a host
-  lacking a declared program refuses every call, naming it. The tool's
-  description names the programs. It needs a `ToolExecutor` whose security
-  manager reaches `IsolationLevel.ISOLATED` and a `CapabilityBag` granting
+  lacking a declared program refuses every call, naming it. Each declared name
+  is a bare program name, never a path (`"/bin/ls"`, `"."` and `".."` are a
+  `ConfigurationError`). The tool's description says the command can run
+  these host programs and that any other host program fails with Permission
+  denied. The module imports on a host without `os.killpg`; a call there is
+  refused like any call outside an isolated child. It needs a `ToolExecutor`
+  whose security manager reaches `IsolationLevel.ISOLATED` and a `CapabilityBag` granting
   `shell.exec` and its root: without the level every call is refused with
   `SandboxUnavailableError` (a direct `acall` outside an isolated child
   refuses the same way), without the root grant with a `ToolInvocationError`
-  naming the fix. ShellTool has no screen of its own: the executor's manager
+  saying the root is not granted or not readable by this user, and naming the
+  fix. ShellTool has no screen of its own: the executor's manager
   screens the command in its JSON form, so a pattern anchored to the start of
   a command or spanning a newline, tab, quote or backslash does not match it
   the way it matches the raw text, and a policy that parses the command must
@@ -143,13 +156,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exit_code=-1)` with the partial output about a second later, even for a
   command that ignores SIGTERM; background processes end when a call returns;
   a `limits.compute` wall not longer than the timeout plus start-up ends it
-  first as `ResourceExhaustedError`. Each of stdout and stderr keeps its first
-  1 MiB, with a truncation note. Commands that change file metadata fail
+  first as `ResourceExhaustedError`. `ShellResult` holds its invariant: a
+  timed-out result has `exit_code` -1. Each of stdout and stderr keeps its
+  first 1 MiB, with a truncation note; stderr carries a note when output
+  collection stopped a second after the command exited because a background
+  process still held its output, when the timeout signal could not be sent,
+  and when reading a stream failed. Commands that change file metadata fail
   (touch, chmod, cp -p/-a, tar x, install; sed -i and cp -r warn), and so do
-  `timeout`, job control and multiprocessing; `kill 0` ends the tool's child,
-  a `SandboxWorkerError`. `date` prints UTC and `ls -l` numeric owners. A root
-  of `~name` whose home directory cannot be determined is a
-  `ConfigurationError` for every rooted file tool.
+  job control and multiprocessing. The `timeout` command, when it fires, and
+  `kill 0` signal the group the tool's child leads, which ends the call as a
+  `SandboxWorkerError`; the description says so, and says the `timeout`
+  command is not available unless it is declared. `date` prints UTC and
+  `ls -l` numeric owners. A root of `~name` whose home directory cannot be
+  determined is a `ConfigurationError` for every rooted file tool.
   **Migration:** drop the `security` argument (`ShellTool(root, security)`
   raises `TypeError`) and pass a manager that reaches ISOLATED
   (`BasicSecurityManager` or a subclass) to `ToolExecutor` with a bag granting
@@ -162,23 +181,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `CodeExecutionTool(wall_seconds=0)` runs the tests with pytest
   in an isolated child through the security manager's
   `asandbox_code_execution` and returns a `CodeTestReport` (`exit_code`,
-  `passed`, `stdout`, `stderr`, `timed_out`; in `code_execution_tool`, not
-  exported from `fairlib`) instead of text (issue 48). The tool itself runs in
+  `passed`, `stdout`, `stderr`, `timed_out`, `tests_collected`,
+  `tests_passed`, `tests_failed`, `tests_skipped`; in `code_execution_tool`,
+  not exported from `fairlib`) (issue 48). The tool itself runs in
   the agent's process and declares no isolation level; the student code and
   the tests reach fairlib's fixed pytest driver as bindings, never as source
   text. The driver runs pytest in-process in a subdirectory of the child's
   working directory with the cache plugin off, plugin autoloading off (so
   pytest-asyncio and anyio are not loaded) and its ini file, rootdir and
-  conftest cutoff pinned there; each of stdout and stderr keeps its last 64 KiB
+  conftest cutoff pinned there, and counts the test outcomes with a plugin it
+  passes to `pytest.main`; each of stdout and stderr keeps its last 64 KiB
   of text, with a truncation note. `wall_seconds` bounds each run, the child's
-  start-up included (0 = `limits.compute`), clamped to `limits.compute`; a
-  negative or non-finite value is a `ConfigurationError`. There is no fixed
+  start-up included (0 = `limits.compute`), clamped to `limits.compute`; it is
+  read-only after construction, and a negative or non-finite value is a
+  `ConfigurationError`. There is no fixed
   timeout: with no bound a hung grade never returns (the agent's run waits on
   it until a cancel or the process ends). Exactly three outcomes are
-  a grade: the driver's report (`passed` only when pytest exited 0), a raise in
-  the child (`passed` false, `exit_code` -1, the raised text in `stderr`) and a
-  run the wall bound ended (`timed_out` true, `exit_code` -1). A result of any
-  other shape is never a pass. A worker failure (`os._exit` in the submission
+  a grade: the driver's report, a raise in the child (`passed` false,
+  `exit_code` -1, the raised text in `stderr`) and a run the wall bound ended
+  (`timed_out` true, `exit_code` -1). The report is `passed` only when pytest
+  exited 0, at least one test was collected, every collected test passed, and
+  none failed, errored, was skipped or was an expected failure: a
+  `pytest.skip()`, `pytest.xfail()` or `pytest.exit(returncode=0)` in the
+  student code, or a teacher's test whose `pytest.importorskip` skips, is not
+  a pass. `CodeTestReport` holds these invariants on construction. A result of
+  any other shape is never a pass. A driver that cannot set the run up
+  before any student code runs (pytest not importable in the child, say)
+  raises `ConfigurationError`. A worker failure (`os._exit` in the submission
   included) propagates as `SandboxWorkerError` and is never a grade, and so do
   `SandboxUnavailableError` and every other bound's
   `ResourceBoundExceededError`. With no security manager bound a call raises
@@ -199,8 +228,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fairlib.utils.autograder_utils.create_agent` takes keyword-only
   `security_manager` (bound by the agent's executor) and `grading_wall_seconds`
   (when set, the agent also gets `CodeExecutionTool(wall_seconds=...)`; None
-  adds none) (issue 48). The coding autograder demo passes a
-  `BasicSecurityManager` built from the settings with a bag granting
+  adds none) (issue 48). `grading_wall_seconds` set with no `security_manager`
+  is a `ConfigurationError` when the agent is built. The coding autograder
+  demo passes a `BasicSecurityManager` built from the settings with a bag granting
   `code_execution` and the model, and a 60 s wall.
 
 - **Breaking (config):** `limits.graphing.render_wait_seconds` (the
@@ -230,14 +260,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AbstractTool.executables` (issue 48): a read+execute grant of named host
   programs for the tool's isolated child, not a bound on what it executes; the
   confinement is the boundary, and a program the child runs, or writes and
-  runs, is confined like the child. Honored and resolved at
+  runs, is confined like the child. The declaration is a tuple of bare program
+  names, never paths; any other shape is a `ConfigurationError` when the
+  dispatch request is built. Honored and resolved at
   `IsolationLevel.ISOLATED` only: each name is looked up on a fixed search path
   (the interpreter's directory, `/usr/local/bin`, `/usr/bin`, `/bin`), never the
   agent's `PATH`, `python3` and `python` name the running interpreter, and a
   name that does not resolve to a regular executable file the child may be
   granted refuses the run before it starts, naming it (a script's first
-  interpreter must be declared too). The child's `PATH` holds the interpreter's
-  directory first, then the directories the names were found in. A declared
+  interpreter must be declared too). A program found, or resolving, under a
+  path the dispatch may write (the bag's paths of a mutating tool) is refused
+  the same way, so one call cannot plant a program the next call is granted.
+  An ELF program's loader lies under the interpreter's own library
+  directories, or in a system library directory (`/lib*`, `/usr/lib*`), whose
+  directory and its `/usr` twin are then granted read and execute, so an
+  interpreter built apart from the system's (uv, pyenv, conda, setup-python)
+  runs its declared programs; otherwise the refusal names the cause. A
+  malformed ELF header (unknown class or byte order, an extended header count,
+  a table or loader name beyond the file) is a `ConfigurationError` naming the
+  program. The child's `PATH` holds the interpreter's directory first, then
+  each directory a name was found in, in the order of the search, so the child
+  finds the granted file first. A declared
   program's time bound is the dispatch wall. The tool conformance suite gains
   an `executables` check.
 
@@ -259,11 +302,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dispatch requires, or the case has no manager, the behavioral checks are
   skipped with the reason. An in-process tool's `acall` runs with the case's
   manager bound, and the backstop check's executors carry it; with no manager
-  an in-process tool is checked as it is. A new `child_construction` check
-  runs the dispatch's own pre-spawn refusal (`bounded_tool_request`) on a tool
-  that declares an isolation level, so a constructor parameter without a
-  default that `bounded_construction()` does not supply fails the report
-  naming the parameter. `TOOL_CHECKS` lists 16 checks.
+  an in-process tool is checked as it is. The suite applies the executor's
+  class rule first: an instance whose isolation does not satisfy the level its
+  class declares fails `isolation_declaration` with the executor's reason, and
+  its behavioral checks meet the executor's refusal, never an in-process
+  `acall`; a dispatch policy that raises is likewise reported through the
+  executor. A new `child_construction` check runs the dispatch's own
+  pre-spawn refusal (`bounded_tool_request`) on a tool that declares an
+  isolation level or that the dispatch policy sends to a child, so a
+  constructor parameter without a default that `bounded_construction()` does
+  not supply fails the report naming the parameter. The `executables` check
+  fails a declaration that is not a tuple of bare program names.
+  `TOOL_CHECKS` lists 16 checks.
 
 - Capability-enforcement design record for 1.0 (issue 224): enforcement is
   opt-in by design, and changing the default requires a major version.

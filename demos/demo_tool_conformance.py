@@ -18,11 +18,12 @@ input the tool must refuse on the typed channel, a watched directory the
 READ_ONLY tool must leave untouched, a reset hook run before every
 behavioral call, a wall-clock bound per call, a label for the report
 header, and the security manager the tool's dispatch meets (the same
-BasicSecurityManager the agent's executor holds below). It prints the report, then runs the same suite over a broken twin
-that returns an error string instead of raising ToolInvocationError, so
-the failure a report shows is a real one. Finally the conforming tool is
-registered with a SimpleAgent on a local model and asked a question that
-needs it, and the tool's own call log shows the agent used it.
+BasicSecurityManager the agent's executor holds below). It prints the
+report, then runs the same suite over a broken twin that returns an error
+string instead of raising ToolInvocationError, so the failure a report
+shows is a real one. Finally the conforming tool is registered with a
+SimpleAgent on a local model and asked a question that needs it, and the
+tool's own call log shows the agent used it.
 
 Set FAIR_LLM_DEMO_MODEL to pick the local model (a settings.yml alias or a
 Hugging Face model id).
