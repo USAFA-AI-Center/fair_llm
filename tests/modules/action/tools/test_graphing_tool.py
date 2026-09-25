@@ -315,7 +315,9 @@ def test_save_plot_and_preview(tmp_path):
     input_data = {"data": {"columns": ["x", "y"], "rows": [[1, 2]]}, "title": "T"}
     analysis = {"suggested_plot_type": "line"}
 
-    meta = tool._save_plot(img_path, img_path.read_bytes(), input_data, analysis)
+    png = img_path.read_bytes()
+    size = tool._checked_size(png, None)
+    meta = tool._save_plot(img_path, png, size, input_data, analysis)
     assert meta["file_path"] == str(img_path)
     assert meta["dimensions"]["width"] == 100
     assert meta["dimensions"]["height"] == 50
@@ -814,3 +816,101 @@ class TestRealChildRender:
         denials = [event for event in seen if isinstance(event, CapabilityDeniedEvent)]
         assert len(denials) == 1
         assert list(plots.iterdir()) == []
+
+
+def _png_chunk(kind: bytes, data: bytes) -> bytes:
+    import struct
+    import zlib
+
+    return (
+        struct.pack(">I", len(data))
+        + kind
+        + data
+        + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    )
+
+
+def _huge_png(width: int, height: int) -> bytes:
+    """A small file whose header claims width x height grey pixels."""
+    import struct
+    import zlib
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    return (
+        gt_mod._PNG_MAGIC
+        + _png_chunk(b"IHDR", header)
+        + _png_chunk(b"IDAT", zlib.compress(b"\x00" * 64))
+        + _png_chunk(b"IEND", b"")
+    )
+
+
+def test_a_png_whose_body_is_corrupt_writes_nothing(tmp_path):
+    sec = FakeSecurityManager(artifacts={"plot.png": gt_mod._PNG_MAGIC + b"junk" * 64})
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
+    payload = json.dumps({"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}})
+    with pytest.raises(ToolInvocationError, match="not a PNG"):
+        _use(tool, payload, sec)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_png_over_the_pixel_ceiling_is_refused_before_it_is_decoded(tmp_path):
+    side = int(gt_mod._MAX_PLOT_PIXELS**0.5) + 1
+    sec = FakeSecurityManager(artifacts={"plot.png": _huge_png(side, side)})
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
+    payload = json.dumps({"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}})
+    with pytest.raises(ToolInvocationError, match="pixels"):
+        _use(tool, payload, sec)
+    assert sec.checked_paths == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_pixel_ceiling_holds_a_large_figure():
+    # A 36 by 24 inch figure at the trailer's 150 dpi.
+    assert gt_mod._MAX_PLOT_PIXELS >= 5400 * 3600
+
+
+def test_the_declared_description_names_the_input_keys_and_the_styled_path():
+    description = gt_mod.GraphingTool.description
+    for key in ("data", "columns", "rows", "title", "instructions"):
+        assert key in description, key
+    assert "isolated" in description
+    assert "graphing_tool" not in description
+
+
+@linux_only
+@pytest.mark.usefixtures("work_root", "spawned")
+class TestTextIsNeverParsedAsMath:
+    @pytest.mark.parametrize("title", ["Cost $\\frac$ total", "From $5 to $10"])
+    def test_a_dollar_sign_in_the_title_is_drawn_as_it_is(self, tmp_path, title):
+        manager, _ = _real_manager()
+        tool = gt_mod.GraphingTool(output_dir=str(tmp_path / "plots"))
+        payload = json.dumps(
+            {
+                "data": {
+                    "columns": ["cost $x$", "value"],
+                    "rows": [["a $b", 1], ["c", 2], ["a $b", 3]],
+                },
+                "title": title,
+            }
+        )
+        report = json.loads(_use(tool, payload, manager))
+        assert report["rendered"]["title"] == title
+        assert report["rendered"]["xlabel"] == "cost $x$"
+        assert "a $b" in report["rendered"]["xticklabels"]
+
+    def test_a_column_whose_name_starts_with_an_underscore_keeps_its_legend(
+        self, tmp_path
+    ):
+        manager, _ = _real_manager()
+        tool = gt_mod.GraphingTool(output_dir=str(tmp_path / "plots"))
+        payload = json.dumps(
+            {
+                "data": {
+                    "columns": ["year", "_v", "$w$"],
+                    "rows": [[2020, 1, 4], [2021, 2, 5], [2022, 3, 6]],
+                },
+                "title": "T",
+            }
+        )
+        report = json.loads(_use(tool, payload, manager))
+        assert report["rendered"]["legend"] == ["_v", "$w$"]

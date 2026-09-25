@@ -58,6 +58,7 @@ def _request(function: str, arguments: Optional[dict[str, Any]] = None, **fields
             "write_files": [],
         },
         "required": "bounded",
+        "collect_artifacts": True,
         "result_fd": 3,
     }
     values.update(fields)
@@ -1226,9 +1227,9 @@ class TestTheIsolatedChild:
         child = spawn(_shim("python_thread", tmp_path), _key_free_settings(tmp_path))
         child.send(_request("echo", {"value": 1}, required="isolated"))
         code = child.finish()
-        assert code == protocol.EXIT_CODES[protocol.STATUS_CONFINEMENT_FAILED]
+        assert code == protocol.EXIT_CODES[protocol.STATUS_ISOLATION_FAILED]
         assert [f["frame"] for f in child.frames] == [protocol.FRAME_RESULT]
-        assert child.frames[0]["status"] == protocol.STATUS_CONFINEMENT_FAILED
+        assert child.frames[0]["status"] == protocol.STATUS_ISOLATION_FAILED
         assert "thread" in child.frames[0]["text"]
         assert "thread" in child.stderr
 
@@ -1238,10 +1239,10 @@ class TestTheIsolatedChild:
         child = spawn(_shim("native_thread", tmp_path), _key_free_settings(tmp_path))
         child.send(_request("echo", {"value": 1}, required="isolated"))
         code = child.finish()
-        assert code == protocol.EXIT_CODES[protocol.STATUS_CONFINEMENT_FAILED], (
+        assert code == protocol.EXIT_CODES[protocol.STATUS_ISOLATION_FAILED], (
             child.stderr
         )
-        assert child.frames[0]["status"] == protocol.STATUS_CONFINEMENT_FAILED
+        assert child.frames[0]["status"] == protocol.STATUS_ISOLATION_FAILED
         assert "thread" in child.frames[0]["text"]
 
     def test_an_isolated_request_completes_and_is_attested_isolated(
@@ -1434,3 +1435,140 @@ class TestTheTaskLimitReadBack:
 
     def test_an_unreadable_cgroup_file_is_no_limit(self, tmp_path: Path) -> None:
         assert protocol._tasks_limit(str(tmp_path / "absent"), str(tmp_path)) is None
+
+
+def _parsed(function: str, **fields: Any) -> Any:
+    parsed = protocol.parse_request(_request(function, **fields))
+    assert isinstance(parsed, protocol.WorkerRequest), parsed
+    return parsed
+
+
+class TestFailuresBeforeTheHandshake:
+    """Only a step of the confinement itself says the isolated level is out of reach."""
+
+    @pytest.mark.parametrize("memory_bytes", [0, 1 << 25])
+    def test_a_watchdog_that_cannot_start_is_a_failed_child_not_a_refusal(
+        self, monkeypatch, memory_bytes
+    ):
+        def refuse(self: threading.Thread) -> None:
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(threading.Thread, "start", refuse)
+        request = _parsed("echo", memory_bytes=memory_bytes, wall_seconds=5.0)
+        reply = protocol._Worker()._arm_liveness(request, 0)
+        assert isinstance(reply, protocol.Reply)
+        assert reply.status == protocol.STATUS_CONFINEMENT_FAILED
+
+    def test_running_out_of_memory_while_loading_confinement_is_not_a_refusal(
+        self, monkeypatch
+    ):
+        import importlib.machinery
+
+        def exhausted(self: Any, module: Any) -> None:
+            raise MemoryError
+
+        monkeypatch.setattr(
+            importlib.machinery.SourceFileLoader, "exec_module", exhausted
+        )
+        with pytest.raises(MemoryError):
+            protocol._load_confinement()
+        assert protocol._CONFINEMENT_MODULE not in sys.modules
+
+
+def _raising_target(error: BaseException, name: str = "left.txt") -> Any:
+    def target(**arguments: Any) -> None:
+        with open(name, "w", encoding="ascii") as handle:
+            handle.write("left behind")
+        raise error
+
+    return target
+
+
+class TestTheArtifactsOfARaisedRun:
+    def _worker(self, tmp_path: Path) -> Any:
+        worker = protocol._Worker()
+        worker._work_dir = str(tmp_path)
+        return worker
+
+    def test_files_over_the_ceiling_keep_the_raise_and_drop_the_files(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(protocol, "ARTIFACT_BYTES_CEILING", 4)
+        (tmp_path / "big.bin").write_bytes(b"x" * 64)
+        reply = self._worker(tmp_path)._with_artifacts(
+            protocol.Reply(
+                protocol.STATUS_RAISED,
+                "the real error",
+                type_name="ValueError",
+                kind="capability_denied",
+                denied=("path", "/srv/secret"),
+            )
+        )
+        assert reply.status == protocol.STATUS_RAISED
+        assert reply.text.startswith("the real error")
+        assert "not returned" in reply.text
+        assert reply.type_name == "ValueError"
+        assert reply.kind == "capability_denied"
+        assert reply.denied == ("path", "/srv/secret")
+        assert not reply.artifacts
+
+    def test_files_over_the_ceiling_still_refuse_a_value(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(protocol, "ARTIFACT_BYTES_CEILING", 4)
+        (tmp_path / "big.bin").write_bytes(b"x" * 64)
+        reply = self._worker(tmp_path)._with_artifacts(
+            protocol.Reply(protocol.STATUS_OK, value=1)
+        )
+        assert reply.status == protocol.STATUS_NOT_SERIALIZABLE
+
+    def test_a_skipped_file_is_named_on_standard_error(self, tmp_path, capfd):
+        os.mkfifo(tmp_path / "plot.png")
+        reply = self._worker(tmp_path)._with_artifacts(
+            protocol.Reply(protocol.STATUS_OK, value=1)
+        )
+        assert reply.status == protocol.STATUS_OK
+        assert "plot.png" in capfd.readouterr().err
+
+    def test_nothing_is_collected_when_the_request_asks_for_none(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(
+            protocol,
+            "resolve_entry_point",
+            lambda *args: lambda **arguments: open("x.txt", "w").close(),
+        )
+        worker = self._worker(tmp_path)
+        reply = worker._serve(_parsed("echo", collect_artifacts=False))
+        assert reply.status == protocol.STATUS_OK
+        assert not reply.artifacts
+
+    def test_an_unbounded_memory_error_is_described_like_any_raise(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(
+            protocol,
+            "resolve_entry_point",
+            lambda *args: _raising_target(MemoryError("no room")),
+        )
+        reply = self._worker(tmp_path)._serve(_parsed("echo"))
+        assert reply.status == protocol.STATUS_RAISED
+        assert reply.type_name == "MemoryError"
+        assert reply.text == "no room"
+        assert reply.artifacts and "left.txt" in reply.artifacts
+
+
+@linux_only
+class TestTheCollectFlagOnTheWire:
+    def test_a_request_that_asks_for_no_files_gets_none(self, spawn):
+        child, code = _run(
+            spawn, _request("write_file", {"size": 10}, collect_artifacts=False)
+        )
+        assert code == 0, child.stderr
+        assert child.frames[1]["status"] == protocol.STATUS_OK
+        assert "artifacts" not in child.frames[1]
+
+    def test_a_request_that_asks_for_files_gets_them(self, spawn):
+        child, code = _run(spawn, _request("write_file", {"size": 10}))
+        assert code == 0, child.stderr
+        assert sorted(child.frames[1]["artifacts"]) == ["written_0.bin"]

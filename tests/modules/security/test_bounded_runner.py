@@ -1591,9 +1591,9 @@ class TestAnIsolatedChildThatCannotConfineItself:
         self, tmp_path, spawned
     ):
         body = (
-            "send(fd, result('confinement_failed', "
+            "send(fd, result('isolation_failed', "
             "text='Landlock ABI 2 is below the required 4.'))\n"
-            "sys.exit(69)\n"
+            "sys.exit(71)\n"
         )
         script = tmp_path / "refusing_worker.py"
         script.write_text(
@@ -1621,8 +1621,8 @@ class TestAnIsolatedChildThatCannotConfineItself:
     def test_the_same_status_after_the_handshake_stays_a_failed_child(self, tmp_path):
         body = (
             "send(fd, handshake(isolation='isolated') + "
-            "result('confinement_failed', text='forged'))\n"
-            "sys.exit(69)\n"
+            "result('isolation_failed', text='forged'))\n"
+            "sys.exit(71)\n"
         )
         script = tmp_path / "late_worker.py"
         script.write_text(
@@ -1633,7 +1633,7 @@ class TestAnIsolatedChildThatCannotConfineItself:
             encoding="ascii",
         )
         runner = BoundedRunner(str(script), isolation_probe=_supported)
-        with pytest.raises(SandboxWorkerError, match="confinement_failed"):
+        with pytest.raises(SandboxWorkerError, match="isolation_failed"):
             runner.run(
                 _entry("echo"),
                 {"value": 1},
@@ -2080,3 +2080,213 @@ class TestTheTaskBound:
         _run("echo", {"value": 1}, ComputeBounds(max_tasks=16))
         (record,) = [r for r in caplog.records if r.name == bounded_runner.__name__]
         assert "tasks=16" in record.getMessage()
+
+
+def _isolated_fake(tmp_path: Path, body: str) -> BoundedRunner:
+    script = tmp_path / "isolated_fake_worker.py"
+    script.write_text(
+        f"PROTOCOL = {protocol.PROTOCOL_VERSION}\n"
+        + _FAKE_PRELUDE
+        + _READ_REQUEST
+        + body,
+        encoding="ascii",
+    )
+    return BoundedRunner(str(script), isolation_probe=_supported)
+
+
+@linux_only
+class TestAFailureThatIsNotTheConfinement:
+    def test_a_bound_the_child_could_not_apply_is_a_failed_child(
+        self, tmp_path, spawned
+    ):
+        """Only the confinement steps say the host cannot isolate; this is not one."""
+        runner = _isolated_fake(
+            tmp_path,
+            "send(fd, result('confinement_failed', "
+            "text='The liveness watch could not be armed.'))\n"
+            "sys.exit(69)\n",
+        )
+        with pytest.raises(SandboxWorkerError) as caught:
+            runner.run(
+                _entry("echo"),
+                {"value": 1},
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert not isinstance(caught.value, SandboxUnavailableError)
+        assert "liveness watch" in str(caught.value)
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_memory_exhausted_before_the_handshake_is_the_memory_bound(self, tmp_path):
+        runner = _isolated_fake(
+            tmp_path,
+            "send(fd, result('memory', text='out of memory'))\nsys.exit(68)\n",
+        )
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            runner.run(
+                _entry("echo"),
+                {"value": 1},
+                ComputeBounds(memory_bytes=1 << 24, wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert caught.value.bound is Bound.MEMORY
+
+
+@linux_only
+@supported_host_only
+class TestAnIsolatedRunUnderASmallMemoryBound:
+    """Exhaustion before the handshake is never taken for a host that cannot isolate."""
+
+    def test_memory_that_runs_out_loading_the_confinement_is_the_memory_bound(
+        self, spawned
+    ):
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "echo",
+                {"value": 1},
+                ComputeBounds(memory_bytes=16 << 20, wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert caught.value.bound is Bound.MEMORY
+
+    def test_a_watchdog_that_cannot_start_is_a_failed_child(self, spawned):
+        # The interpreter reports a thread stack it could not map exactly as
+        # it reports a process limit, so the run is a failed child that
+        # names the watchdog, never a refusal of the isolated level.
+        # Where a host maps less at start-up the same bound can instead run
+        # out loading the confinement, which is the memory bound.
+        with pytest.raises((SandboxWorkerError, ResourceBoundExceededError)) as caught:
+            _run(
+                "echo",
+                {"value": 1},
+                ComputeBounds(memory_bytes=28 << 20, wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert not isinstance(caught.value, SandboxUnavailableError)
+        if isinstance(caught.value, ResourceBoundExceededError):
+            assert caught.value.bound is Bound.MEMORY
+        else:
+            assert "liveness watch" in str(caught.value)
+
+
+@linux_only
+class TestAHandshakeBelowTheRequiredLevel:
+    @pytest.mark.parametrize("claimed", ["bounded", "none", None])
+    def test_an_isolated_run_refuses_a_weaker_handshake(
+        self, tmp_path, spawned, claimed
+    ):
+        runner = _isolated_fake(
+            tmp_path,
+            f"send(fd, handshake(isolation={claimed!r}) + result(value=1))\n"
+            "sys.exit(0)\n",
+        )
+        with pytest.raises(SandboxWorkerError, match="satisfies isolated"):
+            runner.run(
+                _entry("echo"),
+                {"value": 1},
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert len(spawned) == 1
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    @pytest.mark.parametrize("claimed", ["bounded", "none", None, 3])
+    def test_the_reader_refuses_a_weaker_level(self, claimed):
+        reader = bounded_io.ReplyReader(
+            "m:f", ComputeBounds(), IsolationLevel.ISOLATED, 200, 42
+        )
+        frame = {
+            "frame": "handshake",
+            "protocol": protocol.PROTOCOL_VERSION,
+            "isolation": claimed,
+            "pid": 42,
+            "group_leader": True,
+        }
+        with pytest.raises(SandboxWorkerError, match="satisfies isolated"):
+            reader.handshake(frame)
+        frame["isolation"] = "isolated"
+        assert reader.handshake(frame) is IsolationLevel.ISOLATED
+
+
+@linux_only
+class TestTheScratchDirectory:
+    def test_home_tmpdir_and_the_plot_cache_are_a_subdirectory_of_the_work_dir(self):
+        report = _run("report_environment").value
+        assert isinstance(report, dict)
+        scratch = os.path.join(report["cwd"], ".cache")
+        assert report["scratch"] == {
+            "HOME": scratch,
+            "TMPDIR": scratch,
+            "MPLCONFIGDIR": scratch,
+        }
+
+
+class TestWhichRunsCollectFiles:
+    def test_a_tool_dispatch_collects_none_and_every_other_run_does(self):
+        assert bounded_runner._collects_artifacts(BOUNDED_TOOL_ENTRY_POINT) is False
+        assert bounded_runner._collects_artifacts(_entry("echo")) is True
+        assert bounded_runner._collects_artifacts(
+            "fairlib.modules.security.code_run:run_code"
+        )
+
+
+@linux_only
+class TestAToolDispatchLeavesFilesBehind:
+    def _dispatch(self, command: str) -> BoundedResult:
+        from fairlib.core.interfaces.security import bounded_tool_request
+        from fairlib.core.interfaces.tools import StringInput
+        from fairlib.modules.security.sandbox_selftest import SelftestTool
+
+        return BoundedRunner().run(
+            BOUNDED_TOOL_ENTRY_POINT,
+            bounded_tool_request(SelftestTool(), StringInput(input=command)),
+            ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+        )
+
+    def test_the_files_a_tool_writes_do_not_come_back(self):
+        result = self._dispatch("write:100")
+        assert result.completed, result.raised
+        assert dict(result.artifacts) == {}
+
+    def test_more_than_the_artifact_ceiling_does_not_fail_the_dispatch(self):
+        size = protocol.ARTIFACT_BYTES_CEILING + (1 << 20)
+        result = self._dispatch(f"write:{size}")
+        assert result.completed, result.raised
+        assert result.value == {"result": f"wrote {size}"}
+
+
+@linux_only
+class TestTheArtifactCeilingThroughARealChild:
+    def test_a_run_that_returns_over_the_ceiling_is_refused_not_cut(self):
+        size = protocol.ARTIFACT_BYTES_CEILING + (1 << 20)
+        with pytest.raises(SandboxWorkerError, match="not_serializable"):
+            _run(
+                "write_file",
+                {"size": size},
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+            )
+
+
+class TestTheNodeCeilingOfAReply:
+    def test_a_reply_that_would_expand_past_the_node_ceiling_is_refused(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(bounded_io, "MAX_REPLY_NODES", 64)
+        frame = protocol.encode_frame(
+            {"frame": "result", "value": [[] for _ in range(200)]}
+        )
+        assert frame is not None
+        read_end, write_end = os.pipe()
+        try:
+            os.set_blocking(read_end, False)
+            os.write(write_end, frame)
+            os.close(write_end)
+            pump = ReplyPump(read_end, 0)
+            pump.drain()
+            pump.finish()
+            assert pump.problem is not None and "too_complex" in pump.problem
+        finally:
+            os.close(read_end)
+
+    def test_the_ceiling_leaves_room_for_every_shipped_reply(self):
+        assert bounded_io.MAX_REPLY_NODES >= 1 << 20

@@ -35,6 +35,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     JsonValue,
     is_json_value,
+    isolation_satisfies,
     names_missing_module,
 )
 
@@ -129,7 +130,8 @@ class AbstractSecurityManager(abc.ABC):
                 not a str, or bindings that are not identifiers mapped to
                 plain JSON values; refused before any child starts.
             SandboxUnavailableError: This host or this manager cannot run
-                a child at the isolated level.
+                a child at the isolated level, or the run's result reports
+                a level that does not satisfy it.
             ResourceBoundExceededError: A bound stopped the run.
             SandboxWorkerError: The child failed outside the code.
 
@@ -137,12 +139,13 @@ class AbstractSecurityManager(abc.ABC):
         failure: it comes back in raised, as a ConfigurationError.
         """
         arguments = code_run_arguments(code, language=language, bindings=bindings)
-        return self.run_bounded(
+        result = self.run_bounded(
             CODE_RUN_ENTRY_POINT,
             arguments,
             bounds=bounds,
             required=IsolationLevel.ISOLATED,
         )
+        return _reached_level(self, result, IsolationLevel.ISOLATED)
 
     async def asandbox_code_execution(
         self,
@@ -158,12 +161,13 @@ class AbstractSecurityManager(abc.ABC):
         arun_bounded, with the same parameters, return value and errors.
         """
         arguments = code_run_arguments(code, language=language, bindings=bindings)
-        return await self.arun_bounded(
+        result = await self.arun_bounded(
             CODE_RUN_ENTRY_POINT,
             arguments,
             bounds=bounds,
             required=IsolationLevel.ISOLATED,
         )
+        return _reached_level(self, result, IsolationLevel.ISOLATED)
 
     @abc.abstractmethod
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
@@ -242,15 +246,19 @@ class AbstractSecurityManager(abc.ABC):
     def available_levels(self) -> frozenset[IsolationLevel]:
         """Return the isolation levels a run of this manager reaches on this host.
 
-        The same set a SandboxUnavailableError from this manager carries as
-        available, so an application can ask before it offers a feature
-        that needs a level (running model-written code needs
-        IsolationLevel.ISOLATED) instead of learning it from a refusal.
-        Levels are unordered, so the answer is a set and not a single
-        highest level. A manager that runs children overrides this together
-        with run_bounded and arun_bounded. The default is the empty set, the answer of a manager
-        that runs nothing bounded: an unknown manager reaches nothing
-        rather than claim a guarantee it cannot give.
+        An application asks this before it offers a feature that needs a
+        level (running model-written code needs IsolationLevel.ISOLATED)
+        instead of learning it from a refusal. It is the host's standing
+        answer; the available set a SandboxUnavailableError carries is what
+        that one refusal found, and can be narrower: an isolated child that
+        could not confine itself leaves out ISOLATED, a run with a task
+        bound and no user systemd session to hold it reaches no level, and a
+        tool with no manager to run it reaches none. Levels are unordered,
+        so the answer is a set and not a single highest level. A manager
+        that runs children overrides this together with run_bounded and
+        arun_bounded. The default is the empty set, the answer of a manager
+        that runs nothing bounded: an unknown manager reaches nothing rather
+        than claim a guarantee it cannot give.
         """
         return frozenset()
 
@@ -347,11 +355,12 @@ class AbstractSecurityManager(abc.ABC):
         *,
         tool_name: Optional[str] = None,
     ) -> "ToolOutput":
-        """Run one dispatch of tool inside the bounded child and return its output.
+        """Run one dispatch of tool in a child at the dispatch's level and return its output.
 
         The mechanism behind a tool's isolation declaration, called by the
         executor with the BoundedDispatch compute_bounds_for answered: the
-        run is held to its bounds and must reach its required level. The tool
+        run is held to its bounds and must reach its required level, and a
+        result that reports a weaker level is refused. The tool
         is rebuilt in the child from its class and bounded_construction(),
         the validated input crosses as JSON, and what comes back is
         validated through the tool's own output_schema and returned as the
@@ -385,8 +394,13 @@ class AbstractSecurityManager(abc.ABC):
                 this manager's own bag denies as well.
             ResourceBoundExceededError: A bound stopped the run.
             SandboxWorkerError: The child failed outside the tool.
-            SandboxUnavailableError: This manager runs nothing bounded.
-            ConfigurationError: The tool cannot be rebuilt in a child.
+            SandboxUnavailableError: This manager or this host does not
+                reach the dispatch's required level, a task bound has no
+                user systemd session to hold it, or the result reports a
+                level that does not satisfy the required one.
+            ConfigurationError: The tool cannot be rebuilt in a child, or
+                an isolated dispatch carries a bag that grants a path that
+                does not exist.
 
         tool_name is the name the registry dispatches the tool under; it
         names the run on its event and in its texts. None reads the tool's
@@ -409,6 +423,7 @@ class AbstractSecurityManager(abc.ABC):
             required=dispatch.required,
             tool_name=name,
         )
+        result = _reached_level(self, result, dispatch.required)
         return bounded_tool_output(tool, result, tool_name=name, capability_bag=bag)
 
     def get_capability_bag(self) -> Optional["CapabilityBag"]:
@@ -458,6 +473,33 @@ _REFUSAL_TEXT_CHARS = 200
 
 
 _CODE_LANGUAGES = ("python",)
+
+
+def _reached_level(
+    manager: AbstractSecurityManager, result: object, required: IsolationLevel
+) -> BoundedResult:
+    """Return result when the level it reports satisfies required; refuse it otherwise.
+
+    The check every path of the interface makes after a run, whatever
+    manager ran it, so an override of run_bounded or arun_bounded that
+    answers at a weaker level than it was asked for never passes a weaker
+    run off as the one required.
+    """
+    level = getattr(result, "isolation", None)
+    if (
+        type(result) is not BoundedResult
+        or type(level) is not IsolationLevel
+        or not isolation_satisfies(level, required)
+    ):
+        reported = level.value if type(level) is IsolationLevel else type_name(level)
+        raise SandboxUnavailableError(
+            f"{type(manager).__name__} was asked for a run at the "
+            f"{required.value} level and answered one at {reported}; the "
+            "result is refused rather than taken for the level required.",
+            required=required,
+            available=manager.available_levels(),
+        )
+    return result
 
 
 def code_run_arguments(
@@ -756,8 +798,8 @@ def bounded_tool_output(
             axis = denied.grant_kind.value
             raise CapabilityDeniedError(
                 f"{axis.capitalize()} '{denied.resource}' is not granted by the "
-                f"capability bag; tool {tool_name!r} was denied it in its bounded "
-                "child.",
+                f"capability bag; tool {tool_name!r} was denied it in its "
+                f"{result.isolation.value} child.",
                 grant_kind=denied.grant_kind,
                 resource=denied.resource,
             )

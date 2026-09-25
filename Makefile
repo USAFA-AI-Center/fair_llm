@@ -105,6 +105,8 @@ qa-integrity:
 # relative .venv/bin/python and a bare PYTHON=python (CI) keep working.
 # pyright --verifytypes exits 1 below 100% completeness with or without the
 # marker, so its exit is ignored and its JSON report is checked instead.
+# The isolation escape suite then runs against the installed wheel, from a
+# directory outside the repository, with its fixtures as a flat conftest.
 package-smoke:
 	@set -e; \
 	py=$$($(PYTHON) -c 'import sys; print(sys.executable)'); \
@@ -120,6 +122,17 @@ package-smoke:
 		PYRIGHT_PYTHON_IGNORE_WARNINGS=1 "$$py" -m pyright --verifytypes fairlib \
 		--ignoreexternal --outputjson > "$$tmpdir/verifytypes.json" ) || true; \
 	"$$py" "$$root/scripts/pyright_baseline.py" check-verifytypes \
-		"$$tmpdir/verifytypes.json" "$$tmpdir/venv"
+		"$$tmpdir/verifytypes.json" "$$tmpdir/venv"; \
+	"$$tmpdir/venv/bin/pip" install -q \
+		"pytest==$$("$$py" -c 'import pytest; print(pytest.__version__)')"; \
+	escape="$$tmpdir/escape"; \
+	mkdir "$$escape"; \
+	cp "$$root/tests/modules/conftest.py" "$$escape/conftest.py"; \
+	sed 's/^from tests\.modules\.conftest import (/from conftest import (/' \
+		"$$root/tests/modules/security/test_isolation_escape.py" \
+		> "$$escape/test_isolation_escape.py"; \
+	( cd "$$escape" && "$$tmpdir/venv/bin/python" -c "import sys, fairlib; from pathlib import Path; where = Path(fairlib.__file__).resolve(); sys.exit(0 if where.is_relative_to(Path(sys.prefix).resolve()) else f'fairlib imported from {where}, not from the wheel in {sys.prefix}')" ); \
+	( cd "$$escape" && "$$tmpdir/venv/bin/python" -m pytest "$$escape" \
+		--rootdir "$$escape" -p no:cacheprovider -q -rs )
 
 qa-deep: qa qa-security qa-semgrep qa-integrity package-smoke

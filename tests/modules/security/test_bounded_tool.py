@@ -672,7 +672,7 @@ class TestRequestEdges:
 class TestTheDispatchReachesTheRun:
     @pytest.mark.parametrize("level", list(IsolationLevel))
     def test_the_bounds_and_the_required_level_travel_together(self, level) -> None:
-        manager = _RecordingManager(_result())
+        manager = _RecordingManager(_result(isolation=level))
         dispatch = BoundedDispatch(bounds=ComputeBounds(cpu_seconds=2), required=level)
         asyncio.run(
             manager.arun_tool_bounded(_Echo(), StringInput(input="x"), dispatch)
@@ -1148,3 +1148,84 @@ class TestTheBagInTheIsolatedChild:
         target = granted_tree / "public" / "notes.txt"
         assert _through_executor(tool, manager, f"write_raw:{target}") == "EACCES"
         assert target.read_text() == "public notes\n"
+
+
+class TestTheLevelADispatchReached:
+    def test_a_result_below_the_required_level_is_refused(self) -> None:
+        manager = _RecordingManager(_result(isolation=IsolationLevel.BOUNDED))
+        with pytest.raises(SandboxUnavailableError) as info:
+            asyncio.run(
+                manager.arun_tool_bounded(
+                    _Echo(),
+                    StringInput(input="x"),
+                    BoundedDispatch(
+                        bounds=ComputeBounds(), required=IsolationLevel.ISOLATED
+                    ),
+                )
+            )
+        assert info.value.required is IsolationLevel.ISOLATED
+        assert info.value.available == frozenset()
+
+    def test_a_result_at_the_required_level_is_the_output(self) -> None:
+        manager = _RecordingManager(_result(isolation=IsolationLevel.ISOLATED))
+        output = asyncio.run(
+            manager.arun_tool_bounded(
+                _Echo(),
+                StringInput(input="x"),
+                BoundedDispatch(
+                    bounds=ComputeBounds(), required=IsolationLevel.ISOLATED
+                ),
+            )
+        )
+        assert output == TextResult(result="ok")
+
+
+class TestTheDenialNamesTheLevel:
+    @pytest.mark.parametrize("level", list(IsolationLevel))
+    def test_the_denial_names_the_level_the_child_ran_at(self, tmp_path, level) -> None:
+        from dataclasses import replace
+
+        from fairlib.core.errors import CapabilityDeniedError
+
+        result = replace(
+            _denied_result("path", str(tmp_path / "secret")), isolation=level
+        )
+        with pytest.raises(CapabilityDeniedError) as info:
+            bounded_tool_output(_Echo(), result, capability_bag=_bag())
+        assert f"in its {level.value} child" in str(info.value)
+
+
+@linux_only
+class TestAGrantThatDoesNotExist:
+    def test_it_is_refused_before_any_spawn_and_reported_as_refused(
+        self, work_root, granted_tree, spawned
+    ) -> None:
+        from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
+        from fairlib.modules.security import confinement
+        from fairlib.modules.security.bounded_runner import BoundedRunner
+
+        missing = granted_tree / "missing"
+        bus, denials, runs = _denials_and_runs()
+        manager = BasicSecurityManager(
+            events=bus,
+            capability_bag=_bag(
+                tools=["read_file"], path_prefixes=[str(granted_tree), str(missing)]
+            ),
+        )
+        manager._bounded_runner = BoundedRunner(
+            isolation_probe=lambda: confinement.assess_support("x86_64", 4, True)
+        )
+        reader = ReadFileTool(root=granted_tree)
+        reader.isolation = IsolationLevel.ISOLATED
+        with pytest.raises(ToolInvocationError) as info:
+            _through_executor(reader, manager, {"path": "public/notes.txt"}, bus)
+        cause = info.value.__cause__
+        assert isinstance(cause, ConfigurationError)
+        assert not isinstance(cause, SandboxUnavailableError)
+        assert str(missing) in str(cause)
+        assert spawned == []
+        (run,) = runs
+        assert run.outcome.value == "refused"
+        assert run.required is IsolationLevel.ISOLATED
+        assert run.achieved is None
+        assert run.duration_seconds == 0.0

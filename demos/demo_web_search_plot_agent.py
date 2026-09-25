@@ -61,7 +61,6 @@ from typing import Dict, List, Optional
 
 from fairlib import (
     AgentCapability,
-    AgentEventBus,
     BasicSecurityManager,
     BoundedRunEvent,
     Example,
@@ -492,12 +491,9 @@ async def main():
     )
 
     # The Grapher's executor holds the security manager GraphingTool draws
-    # through. from_settings wires no bus, so the manager is bound to one
-    # here, and every child run it starts prints as a BoundedRunEvent.
-    bus = AgentEventBus()
-    bus.subscribe(BoundedRunEvent, on_bounded_run)
+    # through. The Grapher agent binds that manager to its own bus when it is
+    # built, so every child run the manager starts is subscribed to there.
     grapher_security = BasicSecurityManager.from_settings(settings)
-    grapher_security.bind_event_bus(bus)
     print(
         "Isolation levels this host reaches: "
         + ", ".join(
@@ -509,6 +505,7 @@ async def main():
         [GraphingTool(llm=llm, output_dir="./outputs")],
         security_manager=grapher_security,
     )
+    grapher.events.subscribe(BoundedRunEvent, on_bounded_run)
 
     # Wrap each worker as a typed tool. The capability-derived description
     # is what the manager model reads in its rendered tool catalog.

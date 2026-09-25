@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic_core import PydanticCustomError
 
 """Pydantic schemas for settings.yml; AppSettings is the validated root."""
 
@@ -467,6 +468,17 @@ class GraphingLimits(BaseModel):
     before it fails with a typed timeout; 0 waits as long as it takes."""
 
 
+def _task_bound(value: int) -> int:
+    """Refuse a task bound of 1: a child's leader and its watchdog thread are two."""
+    if value == 1:
+        raise PydanticCustomError(
+            "task_bound_too_small",
+            "max_tasks must be 0 (unlimited) or at least 2: the child's leader "
+            "and its watchdog thread are two tasks",
+        )
+    return value
+
+
 class ComputeToolLimits(BaseModel):
     """The bounds of one tool named under limits.compute.tools.
 
@@ -496,6 +508,11 @@ class ComputeToolLimits(BaseModel):
     max_tasks: int = Field(default=0, ge=0)
     """Processes and threads this tool's child tree may hold; 0 inherits
     limits.compute."""
+
+    @field_validator("max_tasks")
+    @classmethod
+    def _at_least_the_child_itself(cls, value: int) -> int:
+        return _task_bound(value)
 
 
 class ComputeLimits(BaseModel):
@@ -534,7 +551,13 @@ class ComputeLimits(BaseModel):
     """Processes and threads the child's whole tree may hold at once; 0 =
     unlimited. A user systemd scope enforces it, so a run with it set is
     refused where no user systemd session with the pids controller is
-    available. A fork or a thread past it fails inside the child."""
+    available. A fork or a thread past it fails inside the child. The
+    child's leader and its watchdog thread are two tasks, so 1 is refused."""
+
+    @field_validator("max_tasks")
+    @classmethod
+    def _at_least_the_child_itself(cls, value: int) -> int:
+        return _task_bound(value)
 
     reply_bytes: int = Field(default=0, ge=0)
     """Bytes of the child's reply the parent reads; 0 = up to the protocol's

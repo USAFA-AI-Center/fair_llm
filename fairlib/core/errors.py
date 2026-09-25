@@ -1030,15 +1030,21 @@ class SandboxUnavailableError(ConfigurationError):
     """Raised when a bounded run is asked for a guarantee that cannot be given here.
 
     The security manager does not implement bounded runs, the platform
-    cannot enforce them, or the required isolation level is not one this
-    manager reaches. The run is refused; it never degrades to a weaker
-    guarantee or to an unbounded call.
+    cannot enforce them, the required isolation level is not one this
+    manager reaches, an isolated child could not confine itself before its
+    entry point was imported, a task bound has no user systemd session to
+    hold it, or a run's result reports a level weaker than the one
+    required. The run is refused; it never degrades to a weaker guarantee
+    or to an unbounded call.
 
     Attributes:
         required: The IsolationLevel the caller asked for.
-        available: The IsolationLevel members this manager reaches on this
-            platform, as a frozenset; empty when it reaches none. Levels are
-            unordered, so this is a set and not a single highest level.
+        available: The IsolationLevel members this refusal found reachable,
+            as a frozenset; empty when none is. It can be narrower than the
+            manager's available_levels(): an isolated child that could not
+            confine itself leaves out ISOLATED, and a task bound with no
+            scope to hold it reaches no level. Levels are unordered, so this
+            is a set and not a single highest level.
     """
 
     def __init__(

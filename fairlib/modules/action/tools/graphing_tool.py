@@ -6,10 +6,11 @@ is fairlib's own code: render_template in graphing_render draws it at the
 bounded level from the plot type, the data, the column names and the title,
 all passed as JSON data and never as source text. Plot code a language model
 writes, when the caller asks for a styled plot with instructions, runs through
-the manager's asandbox_code_execution at the isolated level, with the data
-and the title bound as globals. Either way the PNG comes back from the child
-as an artifact, and this process checks it, asks the manager for the path
-grant, and writes it under output_dir.
+the manager's asandbox_code_execution at the isolated level, with the data,
+the column names and the title bound as globals. Either way the PNG comes
+back from the child as an artifact, and this process checks its header, its
+size in pixels and its chunks without decoding it, asks the manager for the
+path grant, and writes it under output_dir.
 """
 
 import asyncio
@@ -48,8 +49,8 @@ from fairlib.core.security_context import current_security_manager
 
 logger = get_logger(__name__)
 
-# Renders take one process-wide serialization point, as they did when pyplot
-# ran in this process; limits.graphing.render_wait_seconds bounds the wait.
+# Renders take one process-wide serialization point, one child render at a
+# time; limits.graphing.render_wait_seconds bounds the wait.
 _PLOT_LOCK = threading.Lock()
 
 _RENDER_ENTRY_POINT = "fairlib.modules.action.tools.graphing_render:render_template"
@@ -58,6 +59,14 @@ _RENDER_ENTRY_POINT = "fairlib.modules.action.tools.graphing_render:render_templ
 _PLOT_FILE = "plot.png"
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _FAILURE_TEXT_CHARS = 400
+
+_MAX_PLOT_PIXELS = 25_000_000
+"""The most pixels a plot from the child may hold, checked from its header.
+
+The PNG is decoded in this process for its preview, and a small, highly
+compressed file can claim a huge image, so a plot over this is refused
+before any of it is decoded. A 36 by 24 inch figure at the 150 dpi the
+plot is saved at fits beneath it."""
 
 _MODEL_CODE_HEADER = 'import matplotlib\nmatplotlib.use("Agg")\n'
 """Placed before the model's plot code: no display exists in the child."""
@@ -95,17 +104,30 @@ class GraphingTool(AbstractTool):
     the isolated level, which runs on Linux x86_64 with Landlock ABI 4 or
     later and seccomp, and raises SandboxUnavailableError elsewhere.
 
+    The errors of the child run pass through as the manager raised them:
+    ResourceBoundExceededError when a bound stopped the render,
+    SandboxWorkerError when the child failed outside the plotting, and
+    CapabilityDeniedError when the bag does not grant the output path.
     Every other failure is a ToolInvocationError carrying the tool name:
     input with no plottable data, plotting that raised in the child or
-    produced no PNG (raw_output carries the model's code when there was
-    any), or any other error on the render path, wrapped.
+    produced no PNG, a PNG that does not check out or holds more than
+    _MAX_PLOT_PIXELS pixels (raw_output carries the model's code when there
+    was any), or any other error on the render path, wrapped.
     """
 
     name = "graphing_tool"
     description = (
-        "Creates data visualizations from structured data. Accepts extracted data "
-        "in JSON format, generates appropriate plotting code, executes it safely, "
-        "and saves the resulting graphs. Returns plot metadata and file paths."
+        "Draws a chart from a table of data, saves it as a PNG file, and returns "
+        "the file path and the chart's metadata as JSON. The input is a JSON "
+        "object. Its data key holds the table as an object with a columns key "
+        "(a list of column names) and a rows key (a list of rows, each a list "
+        "with one value per column); a list of objects, one per row, or an "
+        "object of equal-length lists, one per column, is accepted as well. An "
+        "optional title key sets the chart title. Without an instructions key "
+        "the tool picks a standard chart for the data. An optional "
+        "instructions key asks for a styled chart in plain words (chart type, "
+        "colors, line styles, labels); the tool then writes plotting code for "
+        "those instructions and runs it in an isolated sandbox."
     )
     # Input is a free-text/JSON blob the tool parses itself.
     input_schema = StringInput
@@ -155,8 +177,11 @@ class GraphingTool(AbstractTool):
                 cannot run the child the plot needs on this host.
             CapabilityDeniedError: The manager's capability bag does not
                 grant the path the plot is written to.
+            ResourceBoundExceededError: A compute bound stopped the child.
+            SandboxWorkerError: The child failed outside the plotting.
             ToolInvocationError: No plottable data, plotting that failed in
-                the child, or any other failure on the render path.
+                the child, a PNG that does not check out, or any other
+                failure on the render path.
         """
         manager = current_security_manager()
         if manager is None:
@@ -222,10 +247,11 @@ class GraphingTool(AbstractTool):
             )
 
         png = self._plot_bytes(result, code)
+        size = await asyncio.to_thread(self._checked_size, png, code)
         plot_path = self._plot_path()
         manager.check_path_capability(str(plot_path.resolve()))
         plot_metadata = await asyncio.to_thread(
-            self._save_plot, plot_path, png, input_data, data_analysis
+            self._save_plot, plot_path, png, size, input_data, data_analysis
         )
         report: Dict[str, Any] = {
             "status": "success",
@@ -603,6 +629,36 @@ Generate only the Python code, no explanations:
             )
         return png
 
+    def _checked_size(self, png: bytes, code: Optional[str]) -> Tuple[int, int]:
+        """The width and height of the PNG, once it checks out; refused otherwise.
+
+        Read from the header and the chunks, before anything is written and
+        without decoding the pixels: the size is held to _MAX_PLOT_PIXELS,
+        and every chunk must be whole with a matching checksum.
+        """
+        try:
+            with Image.open(io.BytesIO(png), formats=["PNG"]) as img:
+                width, height = img.size
+                if width * height > _MAX_PLOT_PIXELS:
+                    raise ToolInvocationError(
+                        f"Plot code execution failed: the {_PLOT_FILE} it saved is "
+                        f"{width} by {height}, more than the {_MAX_PLOT_PIXELS} "
+                        "pixels a plot may hold.",
+                        tool_name=self.name,
+                        raw_output=code,
+                    )
+                img.verify()
+        except ToolInvocationError:
+            raise
+        except Exception as exc:
+            raise ToolInvocationError(
+                f"Plot code execution failed: the {_PLOT_FILE} it saved is not a "
+                f"PNG that can be read: {exception_text(exc)}",
+                tool_name=self.name,
+                raw_output=code,
+            ) from exc
+        return width, height
+
     def _plot_path(self) -> Path:
         """A fresh file path under output_dir; two renders in one second never share one."""
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -612,15 +668,14 @@ Generate only the Python code, no explanations:
         self,
         plot_path: Path,
         png: bytes,
+        size: Tuple[int, int],
         input_data: Dict[str, Any],
         analysis: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Write the PNG and describe it: path, size, dimensions, type, and a preview."""
+        """Write the checked PNG and describe it: path, size, dimensions, type, and a preview."""
         plot_path.write_bytes(png)
         file_size = plot_path.stat().st_size
-
-        with Image.open(plot_path) as img:
-            width, height = img.size
+        width, height = size
 
         metadata = {
             "file_path": str(plot_path),

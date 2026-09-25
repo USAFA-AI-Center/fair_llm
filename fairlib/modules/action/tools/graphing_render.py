@@ -4,9 +4,12 @@ GraphingTool classifies the data in the agent's process and hands the plot
 type, the data, the column names and the title to render_template as plain
 JSON arguments. Nothing here builds source text: every value, however it is
 quoted or escaped, reaches matplotlib as data and is drawn as the literal
-text it is. The figure is saved as plot.png in the child's working
-directory, which the bounded run returns as an artifact, and the value is
-the title and the axis texts read back from the drawn figure.
+text it is. Math text is off for every text of the figure, so a dollar sign
+is a dollar sign, and the legend is given its labels by hand, so a column
+whose name starts with an underscore keeps its entry. The figure is saved
+as plot.png in the child's working directory, which the bounded run
+returns as an artifact, and the value is the title, the axis labels, the
+tick labels and the legend entries read back from the drawn figure.
 
 The code here is fairlib's own and trusted, so it runs at the bounded level;
 plot code a model writes goes through sandbox_code_execution instead.
@@ -107,17 +110,14 @@ def _line(
         ax.set_xlabel(_label(date_column) if date_column is not None else "Index")
         ax.set_ylabel(_label(y_column))
     else:
-        for column in numeric:
-            ax.plot(
-                x_data,
-                df[column],
-                marker="o",
-                linewidth=2,
-                markersize=6,
-                label=_label(column),
-            )
+        lines = [
+            ax.plot(x_data, df[column], marker="o", linewidth=2, markersize=6)[0]
+            for column in numeric
+        ]
         ax.set_xlabel(_label(date_column) if date_column is not None else "Index")
-        ax.legend(loc="best")
+        # Labels passed with their lines: matplotlib leaves out of a legend
+        # it builds itself any label that starts with an underscore.
+        ax.legend(lines, [_label(column) for column in numeric], loc="best")
     if date_column is not None and not month:
         fig.autofmt_xdate()
     ax.grid(True, alpha=0.3, linestyle="--")
@@ -249,6 +249,7 @@ def render_template(
     if _STYLE in plt.style.available:
         plt.style.use(_STYLE)
     plt.rcParams["font.size"] = 12
+    plt.rcParams["text.parse_math"] = False
     names: Any = list(columns)
     df = pd.DataFrame(rows, columns=names)
     fig, ax = plt.subplots(1, 1, figsize=_FIGURE_SIZE)

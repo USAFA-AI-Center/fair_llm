@@ -435,6 +435,10 @@ def report_environment() -> dict[str, object]:
         "pgid": os.getpgid(0),
         "sid": os.getsid(0),
         "cwd": os.getcwd(),
+        "scratch": {
+            name: os.environ.get(name, "")
+            for name in ("HOME", "TMPDIR", "MPLCONFIGDIR")
+        },
     }
 
 

@@ -141,11 +141,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (outcome `COMPLETED`, `RAISED`, `BOUND_TRIPPED`, `REFUSED` or `FAILED`).
   The guarantee is a resource bound, not isolation: a bounded child runs as
   the same user and can read that user's files, open sockets, signal other
-  processes and create processes without a count bound, so it is for
-  fairlib's own compute, not model-written code;
-  `required=IsolationLevel.ISOLATED` raises `SandboxUnavailableError`, as does
-  a manager that does not implement the method and a platform with no
-  `resource` module. `arun_bounded` runs the child on one process-wide thread
+  processes and, without `limits.compute.max_tasks`, create processes without
+  a count bound, so it is for fairlib's own compute, not model-written code;
+  `required=IsolationLevel.ISOLATED` raises `SandboxUnavailableError` where
+  the manager does not reach that level, as does a manager that does not
+  implement the method and a platform with no `resource` module. `arun_bounded` runs the child on one process-wide thread
   pool of its own, so bounded calls never starve `asyncio.to_thread` users.
   `AdvancedCalculusTool` evaluates off the event loop and declares
   `IsolationLevel.BOUNDED`, so with compute bounds configured the executor
@@ -159,8 +159,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tool's name under `limits.compute.tools` makes every dispatch of it
   through a `ToolExecutor` that holds a security manager run under the
   effective compute bounds; a tool that declares nothing and is not named
-  runs in-process as before, and so does a declared tool while nothing is
-  configured. The policy is one function, `ComputeBounds.for_tool`, applied
+  runs in-process, and so does a tool declared `BOUNDED` or named while
+  nothing is configured. The policy is one function, `ComputeBounds.for_tool`, applied
   through `dispatch_bounds` by `AbstractSecurityManager.compute_bounds_for`
   (concrete on the ABC, so every manager answers alike): the tool's own
   entry clamped to the ceiling, where a per-tool value tightens and never
@@ -175,7 +175,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rebuild the tool inside the child, `{}` by default, so a tool with
   constructor parameters overrides one method and every other tool writes
   nothing. `IsolationLevel.ISOLATED` as a declaration is refused with
-  `SandboxUnavailableError` until a manager reaches it. The bounded child
+  `SandboxUnavailableError` where the manager does not reach that level. The
+  bounded child
   holds no egress allowlist, so egress enforcement a tool does inside
   `acall` cannot travel there and is never silently dropped: a tool that
   reaches the network (`reaches_network`, declared `network_egress` targets,
@@ -232,7 +233,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `IsolationLevel.ISOLATED` is answered with a dispatch even when every bound
   is 0, so its isolation never depends on a configured cap; the manager
   refuses that run with `SandboxUnavailableError` before any child starts
-  while no manager reaches `ISOLATED`. `arun_tool_bounded(tool, tool_input,
+  where it does not reach `ISOLATED`. `arun_tool_bounded(tool, tool_input,
   dispatch)` takes the dispatch and runs at its required level, and refuses
   anything else with `ConfigurationError`; the `ToolExecutor` passes the
   manager's answer through and refuses an answer that is not a
@@ -270,15 +271,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `api_keys` and `models`, so no key reaches it. For a tool dispatch the
   tool's class module is granted beside the entry point's. A child that
   cannot confine itself refuses the run with `SandboxUnavailableError`
-  carrying its reason, a `REFUSED` run. Known limits: below Landlock ABI 6
+  carrying its reason, a `REFUSED` run; only a step of the confinement says
+  so. A bound the child cannot apply, its watchdog thread included, is a
+  `SandboxWorkerError`, and a `MemoryError` under a memory bound before the
+  entry point is imported is the memory bound (`ResourceBoundExceededError`),
+  never a host that cannot isolate. Known limits: below Landlock ABI 6
   the child may signal only its own process group, so
   `Popen.kill()` and `subprocess.run(timeout=)` inside it fail with EPERM;
   `multiprocessing` fails (no `/dev/shm`).
 
 - `AbstractSecurityManager.available_levels()` returns the frozenset of
-  `IsolationLevel` members a run of the manager reaches on this host, the
-  same set a `SandboxUnavailableError` from it carries as `available`; the
-  default on the interface is the empty set, so a manager that runs nothing
+  `IsolationLevel` members a run of the manager reaches on this host; the
+  `available` set of one `SandboxUnavailableError` is what that refusal
+  found and can be narrower (an isolated child that could not confine itself
+  leaves out `ISOLATED`, a task bound with no user systemd session reaches no
+  level); the default on the interface is the empty set, so a manager that runs nothing
   bounded claims nothing, and `BasicSecurityManager` answers from its
   runner (`BOUNDED` on Linux, `ISOLATED` beside it where the kernel probe
   finds the confinement). The `ToolExecutor` holds a tool's isolation
@@ -290,6 +297,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   surfaced at the dispatch boundary as a `ToolInvocationError`, never an
   in-process or weaker run. A tool that declares `ISOLATED` runs in an
   isolated child with no compute bounds configured.
+  `arun_tool_bounded`, `sandbox_code_execution` and
+  `asandbox_code_execution` hold the result of every run to the level it
+  required: a result that reports a weaker level, whatever manager's
+  `run_bounded` or `arun_bounded` produced it, raises
+  `SandboxUnavailableError` carrying the manager's `available_levels()`.
 
 - A manager that holds a capability bag runs bounded and isolated tools: the
   bag crosses to the child as its four sorted lists of grants, already
@@ -299,7 +311,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `IsolationLevel.ISOLATED` each granted path prefix is also a kernel rule:
   read-only for a tool that does not declare `SideEffect.MUTATING`, read-write
   for one that does; a granted path must exist, and a missing one is refused
-  with `ConfigurationError` before any child starts and is never created. A
+  with `ConfigurationError` before any child starts and is never created,
+  reported as a `REFUSED` `BoundedRunEvent`. A
   denial in the child crosses back as `RaisedInChild.denied`, a `DeniedGrant`
   (`grant_kind`, `resource`, exported from `fairlib`) valid only with the
   capability-denied kind, and the dispatch raises `CapabilityDeniedError` and
@@ -354,10 +367,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a read-only mapping, empty by default, whose names are plain file names
   (never a path). The child reads the files after the entry point returned
   or raised, never through a symbolic link, and a run that leaves more than
-  32 MiB of files is a `SandboxWorkerError` rather than a cut result; the
-  files count against the reply's cap. The parent never reads the child's
-  working directory. A test scans fairlib for `exec`, `eval` and `compile`
-  calls, and the shipped code-run entry point is the only one.
+  32 MiB of files and returned is a `SandboxWorkerError` rather than a cut
+  result, while one that raised keeps its raise (type, text, kind and
+  denial) with no files and a note in its text; the files count against the
+  reply's cap. A file the child could not read (a pipe, a device, a symbolic
+  link, a file it may not open) is left out and named, with the reason, in
+  the run's `stderr`. A tool dispatch returns no files: its output is its
+  `output_schema` value, so what a tool writes to its working directory
+  stays there and never fails the dispatch. The child's `HOME`, `TMPDIR` and
+  `MPLCONFIGDIR` are a `.cache` subdirectory of its working directory, so a
+  library's caches and temporary files are never artifacts. The parent never
+  reads the child's working directory. A test scans fairlib for `exec`,
+  `eval` and `compile` calls, and the shipped code-run entry point is the
+  only one. `BasicSecurityManager` refuses a run of that entry point at any
+  level but `IsolationLevel.ISOLATED` with `ConfigurationError` before any
+  child starts, a `REFUSED` `BoundedRunEvent`; `sandbox_code_execution` is
+  the way to run model-written code. A reply frame that holds more than
+  about a million lists, objects and members is refused before it is
+  parsed, a `SandboxWorkerError`, so a small reply cannot expand in the
+  agent's memory to many times its size.
+
+- `ComputeBounds.max_tasks`, `limits.compute.max_tasks` and a
+  `limits.compute.tools` entry's `max_tasks` refuse 1 with
+  `ConfigurationError` (a settings validation error in the schema): a
+  child's leader and its watchdog thread are two tasks before its entry
+  point starts any.
+
+- `GraphingTool` draws every text of a template plot as literal text, with
+  matplotlib's math text off, so a dollar sign in a title, a label or a tick
+  is drawn as written, and gives its legend the column names itself, so a
+  column whose name starts with an underscore keeps its legend entry. It
+  checks the PNG from the child before writing anything: the header must
+  name at most 25 million pixels and every chunk must be whole, read
+  without decoding the image; a PNG that fails either is a
+  `ToolInvocationError` and nothing is written. Its declared description
+  names the input keys (`data` with `columns` and `rows`, or records, or
+  per-column lists; `title`; `instructions`) and says that `instructions`
+  runs model-written plot code in an isolated sandbox, so the generated
+  tool catalog tells the model both paths. A `CapabilityDeniedError` from a
+  child names the level the child ran at.
+
 
 ## [0.6.4] - 2026-09-23
 

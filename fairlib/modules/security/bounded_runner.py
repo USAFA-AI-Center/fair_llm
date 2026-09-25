@@ -41,7 +41,17 @@ directory, with each enclosing package's __init__ file and names. The
 child's settings come from a file the parent writes into the work
 directory with the limits section and no key. A child that cannot confine
 itself refuses the run before its entry point is imported, and that
-refusal is a SandboxUnavailableError, never a run at a weaker level.
+refusal is a SandboxUnavailableError, never a run at a weaker level. Only a
+step of the confinement itself says so: a bound the child could not apply
+is a failed child, and running out of memory under a memory bound, at any
+step, is the memory bound.
+
+Scratch and files. The child's home, temporary and plot-cache directories
+are one subdirectory of its work directory, so what a library caches there
+never sits beside the files the entry point leaves. Those files, the
+regular files at the top level of the work directory, come back as the
+result's artifacts from every run except a tool dispatch, whose output is
+its value alone.
 
 The task bound. A run whose bounds set max_tasks starts its child through
 systemd-run as a transient scope of the user's service manager, whose
@@ -166,8 +176,12 @@ _LOG_TEXT_CHARS = 200
 _WORK_DIR_PREFIX = "fairlib-bounded-"
 
 _SCRATCH_VARIABLES: tuple[str, ...] = ("HOME", "TMPDIR", "MPLCONFIGDIR")
-"""The child's whole environment at the bounded level: each names the work
-directory."""
+"""The child's whole environment at the bounded level: each names the
+scratch subdirectory of the work directory."""
+
+_SCRATCH_DIRECTORY = ".cache"
+"""The subdirectory of the work directory that home, temporary files and
+library caches go to, so they are never taken for the entry point's files."""
 
 _SETTINGS_VARIABLE = "FAIR_LLM_SETTINGS"
 """The variable fairlib's configuration reads its settings file from; an
@@ -522,6 +536,16 @@ def _path_grants(
     }
 
 
+def _collects_artifacts(entry_point: str) -> bool:
+    """Whether a run of entry_point returns the files it leaves.
+
+    A tool dispatch returns its output_schema value and nothing else, so
+    the files a tool writes to its working directory stay there; every
+    other entry point's files are its result's artifacts.
+    """
+    return entry_point != BOUNDED_TOOL_ENTRY_POINT
+
+
 def _child_settings_text() -> str:
     """The settings file an isolated child reads, as text, holding no key.
 
@@ -686,6 +710,7 @@ class _Run:
                 origins=self._origins,
                 grants=self._grants,
                 required=self._required.value,
+                collect_artifacts=_collects_artifacts(self._entry_point),
                 result_fd=self._result_write,
             )
         )
@@ -713,6 +738,12 @@ class _Run:
             self._work_dir = tempfile.mkdtemp(prefix=_WORK_DIR_PREFIX)
         except OSError as exc:
             raise self._os_failure("The work directory could not be made", exc) from exc
+        try:
+            os.mkdir(os.path.join(self._work_dir, _SCRATCH_DIRECTORY), _OWNER_ONLY)
+        except OSError as exc:
+            raise self._os_failure(
+                "The scratch directory could not be made", exc
+            ) from exc
         if self._required is IsolationLevel.ISOLATED:
             self._write_settings(self._work_dir)
 
@@ -777,7 +808,8 @@ class _Run:
         self._audit.pid = self._proc.pid
 
     def _environment(self, work_dir: str) -> dict[str, str]:
-        environment = {name: work_dir for name in _SCRATCH_VARIABLES}
+        scratch = os.path.join(work_dir, _SCRATCH_DIRECTORY)
+        environment = {name: scratch for name in _SCRATCH_VARIABLES}
         if self._settings_path is not None:
             environment[_SETTINGS_VARIABLE] = self._settings_path
         if self._scope is not None:
@@ -1154,7 +1186,14 @@ class _Run:
     def _judge_lone(
         self, reader: ReplyReader, frame: Mapping[str, object]
     ) -> BoundedResult:
-        """One frame alone is a failure before the handshake, or a death after it."""
+        """One frame alone is a failure before the handshake, or a death after it.
+
+        Of the failures before the handshake, only isolation_failed from a
+        run that required the isolated level is a refusal: the child wrote
+        it when a step of the confinement did not take, and only its own
+        code had run. Every other status is a failed child, or the memory
+        bound.
+        """
         if frame.get(protocol.FIELD_FRAME) == protocol.FRAME_HANDSHAKE:
             reader.handshake(frame)
             raise self._died(f"{_exit_text(self._exit_status)} and wrote no result")
@@ -1162,7 +1201,7 @@ class _Run:
         if verdict in (protocol.STATUS_OK, protocol.STATUS_RAISED):
             raise self._died("its result came with no handshake before it")
         if (
-            verdict == protocol.STATUS_CONFINEMENT_FAILED
+            verdict == protocol.STATUS_ISOLATION_FAILED
             and self._required is IsolationLevel.ISOLATED
         ):
             # Only the child's own code has run: the isolated level is not
@@ -1313,6 +1352,10 @@ class BoundedRunner:
                 set a task bound and no user systemd scope can be started,
                 or an isolated child could not confine itself before its
                 entry point was imported.
+            ConfigurationError: required, bounds or label is not of its
+                type, or an isolated tool dispatch carries a capability bag
+                that grants a path that does not exist; refused before any
+                child starts.
             ResourceBoundExceededError: A bound stopped the run; bound says
                 which.
             SandboxWorkerError: Anything else: a refusal before the spawn,

@@ -14,8 +14,12 @@ only thread, sets no_new_privs, restricts itself with Landlock and installs
 its seccomp filter on every thread. Only then does the watchdog thread
 start and the wall-clock backstop arm, so no thread ever runs unconfined.
 Any step of the isolated level that does not take refuses the run with the
-confinement_failed status, the reason written to the result frame and to
-descriptor 2. After the handshake the child imports the entry point, and
+isolation_failed status, the reason written to the result frame and to
+descriptor 2; that status is the host's answer, so the parent reports it as
+a level the host cannot reach. A bound the child owns that cannot be
+applied, the watchdog thread included, is the confinement_failed status, a
+failed child, and a MemoryError under a memory bound at any step is the
+memory status. After the handshake the child imports the entry point, and
 only then sets its CPU limit and gives SIGXFSZ its default action, so the
 import is not charged to the entry point and a bytecode file the import
 could not write past the file size limit does not end the run.
@@ -77,7 +81,9 @@ carries: read_dirs and read_files for a tool that does not mutate,
 write_dirs and write_files for one that does; all empty below the isolated
 level and without a bag), required (the
 isolation level the run requires, by its public name: bounded or isolated)
-and result_fd (a descriptor number of 3 or more). The request is parsed under the interpreter's
+collect_artifacts (true when the reply carries the files the entry point
+left, false for a tool dispatch, whose output is its value alone) and
+result_fd (a descriptor number of 3 or more). The request is parsed under the interpreter's
 default integer digit limit, so a longer integer travels as a string. The
 parent enforces its configured request cap; the child refuses only a length
 above MAX_REQUEST_BYTES.
@@ -97,11 +103,15 @@ the status is ok, raised (type_name and text, with kind when the entry
 point raised a tool failure that has one, and denied, an object of
 grant_kind and resource, when that failure is a capability denial) when it
 is raised, or text for every other status. Under ok and raised it also
-carries artifacts when the entry point left any: an object mapping the
-name of each regular file at the top level of the working directory to its
-bytes in base64, read after the entry point ended, never through a
-symbolic link, and no more than ARTIFACT_BYTES_CEILING bytes in all. It is
-written after the entry point's code ran and deserves no trust. A failure before the handshake writes the result frame
+carries artifacts when the request asks for them and the entry point left
+any: an object mapping the name of each regular file at the top level of
+the working directory to its bytes in base64, read after the entry point
+ended, never through a symbolic link, and no more than
+ARTIFACT_BYTES_CEILING bytes in all. A file that could not be read is left
+out and named, with the reason, on descriptor 2. Files over the ceiling
+refuse an ok result with the not_serializable status, and leave a raised
+result as it is, without files and with a note in its text. It is written
+after the entry point's code ran and deserves no trust. A failure before the handshake writes the result frame
 alone. A request that gives the child no usable result descriptor - a
 malformed frame, or a result_fd that is missing, out of range or not open -
 leaves no reply channel: the child writes one line of reason to descriptor
@@ -111,6 +121,7 @@ that goes with each.
 
 import base64
 import binascii
+import errno
 import importlib
 import importlib.util
 import json
@@ -158,7 +169,7 @@ __all__ = [
     "result_fd_of",
 ]
 
-PROTOCOL_VERSION = 7
+PROTOCOL_VERSION = 8
 
 PREFIX_DIGITS = 8
 """Hexadecimal digits in a frame's length prefix."""
@@ -179,8 +190,9 @@ ARTIFACT_BYTES_CEILING = 32 << 20
 """The most the files an entry point leaves may hold in all before base64.
 
 Encoded, they stay below the parent's reply ceiling with room for the rest
-of the reply; a run that leaves more is refused with the not_serializable
-status rather than have its files cut."""
+of the reply; a run that returned and leaves more is refused with the
+not_serializable status rather than have its files cut, and a run that
+raised keeps its raise and returns no files."""
 
 FRAME_HANDSHAKE = "handshake"
 FRAME_RESULT = "result"
@@ -205,6 +217,7 @@ STATUS_NOT_IMPORTABLE = "not_importable"
 STATUS_BAD_REQUEST = "bad_request"
 STATUS_NOT_SERIALIZABLE = "not_serializable"
 STATUS_CONFINEMENT_FAILED = "confinement_failed"
+STATUS_ISOLATION_FAILED = "isolation_failed"
 STATUS_INTERNAL = "internal"
 
 EXIT_CODES: Mapping[str, int] = MappingProxyType(
@@ -218,6 +231,7 @@ EXIT_CODES: Mapping[str, int] = MappingProxyType(
         STATUS_MEMORY: 68,
         STATUS_CONFINEMENT_FAILED: 69,
         STATUS_INTERNAL: 70,
+        STATUS_ISOLATION_FAILED: 71,
     }
 )
 """The exit code that accompanies each status. The entry point ran to its
@@ -249,6 +263,7 @@ FIELD_GRANTS = "grants"
 FIELD_WRITE_DIRS = "write_dirs"
 FIELD_WRITE_FILES = "write_files"
 FIELD_REQUIRED = "required"
+FIELD_COLLECT_ARTIFACTS = "collect_artifacts"
 FIELD_RESULT_FD = "result_fd"
 FIELD_ISOLATION = "isolation"
 FIELD_PID = "pid"
@@ -283,6 +298,7 @@ _REQUEST_FIELDS: frozenset[str] = frozenset(
         FIELD_ORIGINS,
         FIELD_GRANTS,
         FIELD_REQUIRED,
+        FIELD_COLLECT_ARTIFACTS,
         FIELD_RESULT_FD,
     }
 )
@@ -317,6 +333,23 @@ FRAME_ERROR_NOT_JSON = "not_json"
 FRAME_ERROR_NON_FINITE = "non_finite"
 FRAME_ERROR_NOT_OBJECT = "not_object"
 FRAME_ERROR_TOO_DEEP = "too_deep"
+FRAME_ERROR_TOO_COMPLEX = "too_complex"
+
+_JSON_STRING = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"')
+"""A JSON string, escapes included, as it stands in an encoded payload."""
+
+
+def json_node_count(payload: bytes) -> int:
+    """How many containers and members payload holds, counted outside its strings.
+
+    Every list and object opens with a bracket and every member after the
+    first follows a comma, so the count of those three bytes outside the
+    strings bounds the objects a parse of payload makes, before any of
+    them is made.
+    """
+    bare = _JSON_STRING.sub(b"", payload)
+    return bare.count(b",") + bare.count(b"[") + bare.count(b"{")
+
 
 ENTRY_POINT_PATTERN = re.compile(
     r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*",
@@ -412,6 +445,11 @@ def _load_confinement() -> Union[ModuleType, str]:
     sys.modules[_CONFINEMENT_MODULE] = module
     try:
         spec.loader.exec_module(module)
+    except MemoryError:
+        # Exhaustion under a memory bound is the bound, never a host that
+        # cannot isolate; the run's own handler reports it.
+        sys.modules.pop(_CONFINEMENT_MODULE, None)
+        raise
     except Exception as exc:  # any failure to load it refuses the run
         sys.modules.pop(_CONFINEMENT_MODULE, None)
         name, text = describe_exception(exc, 200)
@@ -466,11 +504,14 @@ class FrameDecoder:
     malformed stream sets error to one of the FRAME_ERROR names and is
     final: nothing fed afterwards is decoded. A length above max_frame_bytes
     (0 means unlimited) is refused as soon as its prefix is read, before any
-    of its payload is buffered.
+    of its payload is buffered. A payload that holds more than max_nodes
+    containers and members (0 means unlimited) is refused before it is
+    parsed, so a small payload cannot make a parse that grows far past it.
     """
 
-    def __init__(self, max_frame_bytes: int = 0) -> None:
+    def __init__(self, max_frame_bytes: int = 0, max_nodes: int = 0) -> None:
         self._max_frame_bytes = max_frame_bytes
+        self._max_nodes = max_nodes
         self._buffer = bytearray()
         self._length: Optional[int] = None
         self._error: Optional[str] = None
@@ -530,6 +571,9 @@ class FrameDecoder:
         self._length = length
 
     def _decode(self, payload: bytes) -> Optional[dict[str, object]]:
+        if self._max_nodes != 0 and json_node_count(payload) > self._max_nodes:
+            self._error = FRAME_ERROR_TOO_COMPLEX
+            return None
         try:
             text = payload.decode("utf-8")
         except UnicodeDecodeError:
@@ -578,6 +622,7 @@ class WorkerRequest:
     grant_write_dirs: tuple[str, ...]
     grant_write_files: tuple[str, ...]
     required: str
+    collect_artifacts: bool
     result_fd: int
 
 
@@ -597,6 +642,7 @@ def build_request(
     origins: "Mapping[str, list[str] | tuple[str, ...]]",
     grants: "Mapping[str, list[str] | tuple[str, ...]]",
     required: str,
+    collect_artifacts: bool,
     result_fd: int,
 ) -> dict[str, object]:
     """Return the request message for one run, ready for encode_frame.
@@ -622,6 +668,7 @@ def build_request(
         FIELD_ORIGINS: {name: list(paths) for name, paths in origins.items()},
         FIELD_GRANTS: {name: list(paths) for name, paths in grants.items()},
         FIELD_REQUIRED: required,
+        FIELD_COLLECT_ARTIFACTS: collect_artifacts,
         FIELD_RESULT_FD: result_fd,
     }
 
@@ -764,6 +811,9 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
     required = frame[FIELD_REQUIRED]
     if type(required) is not str or required not in ISOLATION_LEVELS:
         return "The request's required field names no isolation level."
+    collect = frame[FIELD_COLLECT_ARTIFACTS]
+    if type(collect) is not bool:
+        return "The request's collect_artifacts is not true or false."
     result_fd = result_fd_of(frame)
     if result_fd is None:
         return "The request's result_fd is not a descriptor number of 3 or more."
@@ -790,6 +840,7 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
         grant_write_dirs=grants[2],
         grant_write_files=grants[3],
         required=required,
+        collect_artifacts=collect,
         result_fd=result_fd,
     )
 
@@ -920,17 +971,22 @@ def describe_denial(exc: BaseException, cap: int) -> Optional[tuple[str, str]]:
 
 
 def collect_artifacts(
-    directory: str, ceiling: int = ARTIFACT_BYTES_CEILING
+    directory: str,
+    ceiling: int = ARTIFACT_BYTES_CEILING,
+    skipped: Optional[list[str]] = None,
 ) -> Union[dict[str, str], str]:
     """Read the regular files at the top level of directory; return why not.
 
-    The answer maps each file's name to its bytes in base64. A directory,
-    a symbolic link, a device or a pipe is skipped: every name is opened
-    beneath directory without following a link and kept only when the
-    open descriptor is a regular file. A name that is not text is skipped
-    too, since no reply could carry it. Files that hold more than ceiling
-    bytes in all are refused with the reason rather than cut.
+    The answer maps each file's name to its bytes in base64. Every name is
+    opened beneath directory without following a link and without waiting
+    on a pipe, and kept only when the open descriptor is a regular file.
+    A directory is passed over; every other name that is not kept - a
+    symbolic link, a device, a pipe, a file that cannot be opened or read,
+    a name that is not text - is appended to skipped as the name and the
+    reason. Files that hold more than ceiling bytes in all are refused with
+    the reason rather than cut.
     """
+    notes: list[str] = [] if skipped is None else skipped
     found: dict[str, str] = {}
     total = 0
     try:
@@ -945,6 +1001,7 @@ def collect_artifacts(
             try:
                 name.encode("utf-8")
             except UnicodeEncodeError:
+                notes.append(f"{ascii(name)}: the name is not text")
                 continue
             try:
                 fd = os.open(
@@ -952,10 +1009,17 @@ def collect_artifacts(
                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                     dir_fd=directory_fd,
                 )
-            except OSError:
+            except IsADirectoryError:
+                continue
+            except OSError as exc:
+                notes.append(f"{name}: {_errno_name(exc)}")
                 continue
             try:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                mode = os.fstat(fd).st_mode
+                if stat.S_ISDIR(mode):
+                    continue
+                if not stat.S_ISREG(mode):
+                    notes.append(f"{name}: not a regular file")
                     continue
                 chunks: list[bytes] = []
                 while True:
@@ -969,7 +1033,8 @@ def collect_artifacts(
                             f"directory hold more than {ceiling} bytes."
                         )
                     chunks.append(chunk)
-            except OSError:
+            except OSError as exc:
+                notes.append(f"{name}: {_errno_name(exc)}")
                 continue
             finally:
                 os.close(fd)
@@ -981,6 +1046,12 @@ def collect_artifacts(
     finally:
         os.close(directory_fd)
     return found
+
+
+def _errno_name(exc: OSError) -> str:
+    """The symbolic name of the error an operating-system call met."""
+    number = exc.errno or 0
+    return errno.errorcode.get(number, f"errno {number}")
 
 
 def decode_artifact(text: object) -> Optional[bytes]:
@@ -1212,6 +1283,12 @@ class _Worker:
         and the wall-clock backstop is armed only after it, so the
         watchdog runs confined as well.
         """
+        if request.memory_bytes != 0:
+            # Encoded while memory is still free, so exhaustion at any later
+            # step, the confinement's included, is reported as the bound.
+            self._memory_frame = encode_frame(
+                Reply(STATUS_MEMORY, _MEMORY_TEXT).message()
+            )
         dumpable = self._clear_dumpable()
         for name in PINNED_THREAD_VARIABLES:
             os.environ[name] = "1"
@@ -1237,16 +1314,12 @@ class _Worker:
                     + b"\n",
                 )
                 return Reply(
-                    STATUS_CONFINEMENT_FAILED,
+                    STATUS_ISOLATION_FAILED,
                     bounded_text(failure, request.text_chars),
                 )
         backstop = self._arm_liveness(request, liveness_fd)
         if isinstance(backstop, Reply):
             return backstop
-        if request.memory_bytes != 0:
-            self._memory_frame = encode_frame(
-                Reply(STATUS_MEMORY, _MEMORY_TEXT).message()
-            )
         self._attested = {
             FIELD_FRAME: FRAME_HANDSHAKE,
             FIELD_PROTOCOL: PROTOCOL_VERSION,
@@ -1410,7 +1483,11 @@ class _Worker:
 
         Returns the seconds the backstop timer was armed with, 0 for none.
         The timer's signal keeps its default action, so the kernel ends this
-        process whatever the interpreter is doing at the time.
+        process whatever the interpreter is doing at the time. A watchdog
+        thread that cannot start is the confinement_failed status, a failed
+        child: the interpreter reports a stack it could not map and a
+        process limit it met with the same error, so neither is taken for
+        the other.
         """
         try:
             watchdog = threading.Thread(
@@ -1516,14 +1593,12 @@ class _Worker:
             refusal = self._arm_file_size_signal(request.file_bytes)
         if refusal is not None:
             return refusal
+        collect = request.collect_artifacts
         try:
             value = target(**request.arguments)
-        except MemoryError as exc:
-            if memory_bound:
-                return Reply(STATUS_MEMORY, _MEMORY_TEXT)
-            name, text = describe_exception(exc, request.text_chars)
-            return Reply(STATUS_RAISED, text, type_name=name)
         except BaseException as exc:  # whatever the entry point raised is the outcome
+            if memory_bound and type(exc) is MemoryError:
+                return Reply(STATUS_MEMORY, _MEMORY_TEXT)
             if memory_bound and is_thread_start_failure(exc):
                 # A thread the entry point needed could not get its stack
                 # under the address-space bound: exhaustion, reported as
@@ -1532,22 +1607,40 @@ class _Worker:
             name, text = describe_exception(exc, request.text_chars)
             kind = describe_tool_failure(exc)
             denied = describe_denial(exc, request.text_chars)
-            return self._with_artifacts(
-                Reply(STATUS_RAISED, text, type_name=name, kind=kind, denied=denied)
+            raised = Reply(
+                STATUS_RAISED, text, type_name=name, kind=kind, denied=denied
             )
-        return self._with_artifacts(Reply(STATUS_OK, value=value))
+            return self._with_artifacts(raised) if collect else raised
+        returned = Reply(STATUS_OK, value=value)
+        return self._with_artifacts(returned) if collect else returned
 
     def _with_artifacts(self, reply: Reply) -> Reply:
-        """The reply with the files the entry point left, or the refusal to carry them.
+        """The reply with the files the entry point left, or without them and why.
 
         The working directory is the one the child started in; a worker that
-        never started a run has none, and its reply carries no files.
+        never started a run has none, and its reply carries no files. Files
+        over the ceiling refuse a value with the not_serializable status; a
+        raise keeps its type, text, kind and denial, carries no files, and
+        says in its text that they were not returned. A file left out is
+        named on descriptor 2, the entry point's standard error.
         """
         if not self._work_dir:
             return reply
-        found = collect_artifacts(self._work_dir)
+        skipped: list[str] = []
+        found = collect_artifacts(self._work_dir, ARTIFACT_BYTES_CEILING, skipped)
+        for note in skipped:
+            line = f"fairlib: file not returned: {note}"
+            _write_all(2, bounded_text(line, 400).encode("ascii", "replace") + b"\n")
         if isinstance(found, str):
-            return Reply(STATUS_NOT_SERIALIZABLE, found)
+            if reply.status != STATUS_RAISED:
+                return Reply(STATUS_NOT_SERIALIZABLE, found)
+            return Reply(
+                reply.status,
+                f"{reply.text} (Its files were not returned: {found})",
+                type_name=reply.type_name,
+                kind=reply.kind,
+                denied=reply.denied,
+            )
         if not found:
             return reply
         return Reply(

@@ -58,6 +58,7 @@ __all__ = [
     "DRAIN_BYTES",
     "MAX_REPLY_BYTES",
     "MAX_REPLY_FRAMES",
+    "MAX_REPLY_NODES",
     "OutputPump",
     "ReplyPump",
     "ReplyReader",
@@ -86,6 +87,15 @@ to write, a rendered image with its framing included, so a reply over it
 is a child that misbehaved and is refused as a failed run, never as a
 tripped bound. A reply_bytes setting of 0, or one above this ceiling, is
 held to it."""
+
+MAX_REPLY_NODES = 1 << 20
+"""The most lists, objects and members one reply frame may hold.
+
+A protocol ceiling beside MAX_REPLY_BYTES: a frame of empty lists expands
+in the parent's memory to many times its bytes, so a frame over this count
+is refused before it is parsed, as a failed run. The files a result
+carries travel as base64 text and do not count against it; a result value
+of more than about a million items does, and is refused."""
 
 
 def _read_available(fd: int, want: int, channel: str) -> Optional[bytes]:
@@ -225,7 +235,8 @@ class ReplyPump:
     prefixes. The configured cap is limits.compute.reply_bytes, and the
     protocol's MAX_REPLY_BYTES holds it: a cap of 0, or one above that
     ceiling, is the ceiling. A frame whose stated length is over the cap
-    is refused when its prefix arrives, before any of it is buffered. The
+    is refused when its prefix arrives, before any of it is buffered, and a
+    frame that holds more than MAX_REPLY_NODES values before it is parsed. The
     first thing wrong with the stream is kept as problem and is final:
     nothing is read afterwards.
     """
@@ -235,7 +246,7 @@ class ReplyPump:
         ceiling = MAX_REPLY_BYTES
         self._at_ceiling = cap == 0 or cap > ceiling
         self._cap = ceiling if self._at_ceiling else cap
-        self._decoder = FrameDecoder(self._cap)
+        self._decoder = FrameDecoder(self._cap, max_nodes=MAX_REPLY_NODES)
         self._frames: list[dict[str, object]] = []
         self._received = 0
         self._ended = False
@@ -294,6 +305,11 @@ class ReplyPump:
         error = self._decoder.error
         if error == FRAME_ERROR_TOO_LARGE:
             self._problem = self._over_cap()
+        elif error == protocol.FRAME_ERROR_TOO_COMPLEX:
+            self._problem = (
+                f"the reply is {error}: a frame holds more than {MAX_REPLY_NODES} "
+                "lists, objects and members, the protocol's ceiling"
+            )
         elif error is not None:
             self._problem = f"the reply is malformed ({error})"
         elif len(self._frames) > MAX_REPLY_FRAMES:

@@ -42,6 +42,7 @@ from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_b
 from fairlib.core.limits import bounded, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.sandbox import (
+    CODE_RUN_ENTRY_POINT,
     BoundedDispatch,
     BoundedResult,
     ComputeBounds,
@@ -85,7 +86,10 @@ def _bounded_pool() -> ThreadPoolExecutor:
 
 
 _BoundedFailure = Union[
-    ResourceBoundExceededError, SandboxUnavailableError, SandboxWorkerError
+    ResourceBoundExceededError,
+    SandboxUnavailableError,
+    SandboxWorkerError,
+    ConfigurationError,
 ]
 
 
@@ -277,7 +281,10 @@ class BasicSecurityManager(AbstractSecurityManager):
         crossed and one BoundedRunEvent for each bounded or isolated run,
         including the runs of sandbox_code_execution. from_settings binds no
         bus, a copy from with_capability_bag shares this one, and a manager
-        without a bus emits nothing.
+        without a bus emits nothing. A SimpleAgent whose executor holds this
+        manager binds it to the agent's own bus when the agent is built,
+        replacing any bus bound before, so the runs of that agent's tools are
+        seen by subscribing on the agent's events.
         """
         self._events = events
 
@@ -516,8 +523,11 @@ class BasicSecurityManager(AbstractSecurityManager):
         ConfigurationError before a run exists and emits nothing. Every
         accepted run, whatever its outcome, emits one BoundedRunEvent on
         this thread to the bus this manager holds (events= at construction,
-        or bind_event_bus); a manager with no bus emits nothing. The error
-        texts are the runner's; the manager adds none.
+        or bind_event_bus); a manager with no bus emits nothing. A request
+        accepted and then refused before any child starts - the code-run
+        entry point asked for below IsolationLevel.ISOLATED, a capability
+        bag grant that does not exist, a level or a task scope this host
+        does not reach - raises its error with a REFUSED event.
         """
         effective = self._accept_bounded_request(bounds, required, tool_name)
         report = self._bounded_report(
@@ -645,6 +655,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         # the runner's own measure is on the result only.
         started = time.monotonic()
         try:
+            _refuse_code_below_isolated(entry_point, required)
             result = self._bounded_runner.run(
                 entry_point,
                 arguments,
@@ -671,6 +682,21 @@ class BasicSecurityManager(AbstractSecurityManager):
             # Refused before any spawn, or by an isolated child before its
             # entry point was imported: no entry point ran, so the run is
             # reported as taking no time.
+            return _BoundedReport(
+                exc,
+                BoundedRunEvent(
+                    entry_point=entry_point,
+                    tool_name=tool_name,
+                    required=required,
+                    achieved=None,
+                    bounds=effective,
+                    outcome=BoundedRunEvent.Outcome.REFUSED,
+                    duration_seconds=0.0,
+                ),
+            )
+        except ConfigurationError as exc:
+            # Refused before any child started, for a reason of the request
+            # itself: no entry point ran.
             return _BoundedReport(
                 exc,
                 BoundedRunEvent(
@@ -721,3 +747,19 @@ class BasicSecurityManager(AbstractSecurityManager):
         if isinstance(outcome, BoundedResult):
             return outcome
         raise outcome
+
+
+def _refuse_code_below_isolated(entry_point: str, required: IsolationLevel) -> None:
+    """Refuse a run of the code-run entry point at any level but the isolated one.
+
+    Model-written code runs only through sandbox_code_execution, which
+    always asks for IsolationLevel.ISOLATED. The entry point refuses in a
+    child that is not confined as well, but a request for it at a weaker
+    level is the caller's mistake, refused here before any child starts.
+    """
+    if entry_point == CODE_RUN_ENTRY_POINT and required is not IsolationLevel.ISOLATED:
+        raise ConfigurationError(
+            f"{CODE_RUN_ENTRY_POINT} runs model-written code and runs only at the "
+            f"{IsolationLevel.ISOLATED.value} level, not {required.value}; run the "
+            "code through sandbox_code_execution."
+        )

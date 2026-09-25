@@ -13,9 +13,9 @@ docs pin, then the same grants with the file tool isolated:
       read comes back from the child as CAPABILITY_DENIED
 
 Part (d) is the adopter's path and nothing more: declare the isolation
-level on the tool, pass the manager that holds the bag to the executor, and
-bind the agent's bus to that manager so each child run prints as a
-BoundedRunEvent. A host that does not offer the isolated level (the manager's
+level on the tool and pass the manager that holds the bag to the executor.
+The agent binds that manager to its own bus, so each child run prints as a
+BoundedRunEvent subscribed on the agent's events. A host that does not offer the isolated level (the manager's
 available_levels() says which levels it reaches) refuses the declared tool
 with a typed SandboxUnavailableError rather than run it in-process; the demo
 prints that refusal and still exits 0.
@@ -81,15 +81,13 @@ def build_isolated_agent(
     manager: BasicSecurityManager,
 ) -> SimpleAgent:
     """Run the registry's tools under manager, whose bounded runs report on the agent's bus."""
-    agent = SimpleAgent(
+    return SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry, stream=False),
         tool_executor=ToolExecutor(registry, security_manager=manager),
         memory=WorkingMemory(),
         max_steps=6,
     )
-    manager.bind_event_bus(agent.events)
-    return agent
 
 
 def print_posts(posts: list[ToolCallPostEvent]) -> None:

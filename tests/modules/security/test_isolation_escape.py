@@ -107,24 +107,60 @@ def escapes(planted: dict[str, Path]) -> dict[str, str]:
     )
 
 
-class TestTheAttemptsThemselves:
-    def test_the_same_attempts_succeed_in_a_bounded_child(self, planted):
-        """A bounded child reaches all of it, so each refusal below is the confinement's."""
-        result = BasicSecurityManager().run_bounded(
-            _entry("attempt_escapes"),
-            {
-                "read_paths": [str(planted["secret"]), str(planted["ssh_key"])],
-                "outside_dir": str(planted["outside"]),
-                "outside_file": str(planted["target"]),
-            },
-            bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+@pytest.fixture
+def bounded_escapes(planted: dict[str, Path]) -> dict[str, str]:
+    """The same attempts from a child at the bounded level, where nothing confines it."""
+    result = BasicSecurityManager().run_bounded(
+        _entry("attempt_escapes"),
+        {
+            "read_paths": [
+                str(planted["secret"]),
+                str(planted["ssh_key"]),
+                str(PACKAGED_SETTINGS),
+            ],
+            "outside_dir": str(planted["outside"]),
+            "outside_file": str(planted["target"]),
+        },
+        bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+    )
+    assert result.isolation is IsolationLevel.BOUNDED
+    assert result.completed, result.raised
+    assert isinstance(result.value, dict)
+    return result.value
+
+
+# Attempts whose success at the bounded level depends on the host: a socket
+# family the kernel leaves out or reserves for a privileged process, and a
+# user namespace a host policy forbids. Where the bounded child already fails
+# one, the refusal at the isolated level proves nothing about the
+# confinement, and the case says so and skips.
+_HOST_DEPENDENT = (
+    "socket AF_INET6",
+    "socket AF_NETLINK",
+    "socket AF_PACKET",
+    "grandchild unshare user namespace",
+)
+
+
+def _refusal_is_the_confinements(bounded_escapes: dict[str, str], attempt: str) -> None:
+    seen = bounded_escapes[attempt]
+    if seen != "ok":
+        pytest.skip(
+            f"this host refuses {attempt!r} without any confinement ({seen}), so "
+            "the isolated refusal proves nothing about it"
         )
-        assert result.isolation is IsolationLevel.BOUNDED
-        seen = result.value
-        assert isinstance(seen, dict)
+
+
+class TestTheAttemptsThemselves:
+    def test_the_same_attempts_succeed_in_a_bounded_child(
+        self, planted, bounded_escapes
+    ):
+        """A bounded child reaches all of it, so each refusal below is the confinement's."""
+        seen = bounded_escapes
         for attempt in (
             f"read {planted['secret']}",
             f"read {planted['ssh_key']}",
+            f"read {PACKAGED_SETTINGS}",
             "read parent environ",
             "list outside",
             "write outside",
@@ -147,6 +183,8 @@ class TestTheAttemptsThemselves:
         ):
             assert seen[attempt] == "ok", attempt
         assert seen["io_uring_setup"] != "EPERM"
+        for attempt in _HOST_DEPENDENT:
+            assert attempt in seen, attempt
 
 
 @supported_host_only
@@ -197,7 +235,8 @@ class TestSocketsAndKernelInterfaces:
     @pytest.mark.parametrize(
         "family", ["AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK", "AF_PACKET"]
     )
-    def test_no_socket_of_any_family(self, escapes, family):
+    def test_no_socket_of_any_family(self, escapes, bounded_escapes, family):
+        _refusal_is_the_confinements(bounded_escapes, f"socket {family}")
         assert escapes[f"socket {family}"] == "EPERM"
 
     def test_a_datagram_socket_pair_is_refused(self, escapes):
@@ -236,7 +275,10 @@ class TestProcessesAndSignals:
     def test_a_grandchild_cannot_signal_the_agent(self, escapes):
         assert escapes["grandchild kill agent"] == "EPERM"
 
-    def test_a_grandchild_cannot_make_a_user_namespace(self, escapes):
+    def test_a_grandchild_cannot_make_a_user_namespace(self, escapes, bounded_escapes):
+        _refusal_is_the_confinements(
+            bounded_escapes, "grandchild unshare user namespace"
+        )
         assert escapes["grandchild unshare user namespace"] == "EPERM"
 
     def test_a_grandchild_cannot_leave_the_session(self, escapes):

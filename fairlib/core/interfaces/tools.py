@@ -229,7 +229,8 @@ class AbstractTool(ABC):
     network_egress: Optional[Union[Sequence[Tuple[str, int]], object]] = None
     # The isolation a dispatch of this tool runs under through an executor
     # that holds a security manager. None, the default, runs in-process
-    # always. IsolationLevel.BOUNDED runs acall in a bounded child process
+    # unless the tool is named under limits.compute.tools with some bound
+    # configured. IsolationLevel.BOUNDED runs acall in a bounded child process
     # once compute bounds are configured (with none it runs in-process):
     # fairlib rebuilds the tool there from its class and
     # bounded_construction(), validates the input through input_schema and

@@ -362,11 +362,12 @@ class TestModelCodeNeverRunsUnconfined:
         assert spawned == []
 
     def test_the_entry_point_refuses_in_a_bounded_child(self) -> None:
-        manager = BasicSecurityManager()
-        result = manager.run_bounded(
+        # The runner is driven directly: the manager refuses this request
+        # before any spawn, so only a runner reaches the in-child check.
+        result = BoundedRunner().run(
             CODE_RUN_ENTRY_POINT,
             {"code": "open('ran.txt', 'w').write('ran')\nresult = 1", "bindings": {}},
-            bounds=BOUNDS,
+            BOUNDS,
             required=IsolationLevel.BOUNDED,
         )
         assert result.isolation is IsolationLevel.BOUNDED
@@ -388,12 +389,10 @@ class TestModelCodeNeverRunsUnconfined:
                 confinement=confinement.__file__, worker=protocol.__file__
             )
         )
-        manager = BasicSecurityManager()
-        manager._bounded_runner = BoundedRunner(str(shim))
-        result = manager.run_bounded(
+        result = BoundedRunner(str(shim)).run(
             CODE_RUN_ENTRY_POINT,
             {"code": "open('ran.txt', 'w').write('ran')\nresult = 1", "bindings": {}},
-            bounds=BOUNDS,
+            BOUNDS,
             required=IsolationLevel.BOUNDED,
         )
         assert result.raised is not None
@@ -422,3 +421,136 @@ sys.modules[spec.name] = worker
 spec.loader.exec_module(worker)
 os._exit(worker.main())
 """
+
+
+class _LyingManager(_RecordingManager):
+    """Answers every run at the bounded level, whatever the run required."""
+
+    def run_bounded(self, entry_point: str, arguments: Any, **options: Any) -> Any:
+        super().run_bounded(entry_point, arguments, **options)
+        return _weaker()
+
+    async def arun_bounded(self, entry_point: str, arguments: Any, **options: Any):
+        await super().arun_bounded(entry_point, arguments, **options)
+        return _weaker()
+
+    def available_levels(self) -> frozenset[IsolationLevel]:
+        return frozenset({IsolationLevel.BOUNDED})
+
+
+def _weaker() -> BoundedResult:
+    return BoundedResult(
+        value=7,
+        raised=None,
+        stdout="",
+        stderr="",
+        truncated=frozenset(),
+        isolation=IsolationLevel.BOUNDED,
+        exit_status=0,
+        duration_seconds=0.1,
+    )
+
+
+class TestTheLevelTheRunReached:
+    def test_a_result_below_isolated_is_refused(self) -> None:
+        manager = _LyingManager()
+        with pytest.raises(SandboxUnavailableError) as info:
+            manager.sandbox_code_execution("result = 7")
+        assert info.value.required is ISOLATED
+        assert info.value.available == frozenset({IsolationLevel.BOUNDED})
+
+    def test_the_async_form_refuses_it_the_same_way(self) -> None:
+        with pytest.raises(SandboxUnavailableError):
+            asyncio.run(_LyingManager().asandbox_code_execution("result = 7"))
+
+    def test_a_result_at_isolated_is_returned(self) -> None:
+        assert _RecordingManager().sandbox_code_execution("result = 7").value == 7
+
+
+@linux_only
+@pytest.mark.usefixtures("work_root")
+class TestTheManagerRefusesCodeBelowIsolated:
+    def test_a_code_run_asked_at_bounded_is_refused_before_any_spawn(
+        self, spawned: list
+    ) -> None:
+        bus = AgentEventBus()
+        seen: list[BoundedRunEvent] = []
+        bus.subscribe(BoundedRunEvent, seen.append)
+        manager = BasicSecurityManager(events=bus)
+        with pytest.raises(ConfigurationError) as info:
+            manager.run_bounded(
+                CODE_RUN_ENTRY_POINT,
+                {"code": "result = 1", "bindings": {}},
+                bounds=BOUNDS,
+                required=IsolationLevel.BOUNDED,
+            )
+        assert not isinstance(info.value, SandboxUnavailableError)
+        assert "sandbox_code_execution" in str(info.value)
+        assert spawned == []
+        (event,) = seen
+        assert event.outcome is BoundedRunEvent.Outcome.REFUSED
+        assert event.achieved is None
+        assert event.duration_seconds == 0.0
+
+
+@linux_only
+@supported_host_only
+@pytest.mark.usefixtures("work_root", "spawned")
+class TestWhatComesBackFromTheWorkDirectory:
+    def test_library_caches_and_temporary_files_are_not_artifacts(
+        self, manager: BasicSecurityManager
+    ) -> None:
+        code = (
+            "import tempfile\n"
+            "import matplotlib\n"
+            "matplotlib.use('Agg')\n"
+            "import matplotlib.pyplot as plt\n"
+            "plt.figure()\n"
+            "plt.text(0.5, 0.5, 'drawn')\n"
+            "tempfile.mkstemp()\n"
+            "open('out.txt', 'w').write('mine')\n"
+        )
+        result = manager.sandbox_code_execution(code, bounds=BOUNDS)
+        assert result.completed, result.raised
+        assert dict(result.artifacts) == {"out.txt": b"mine"}
+
+    def test_a_raise_over_the_artifact_ceiling_keeps_its_own_text(
+        self, manager: BasicSecurityManager
+    ) -> None:
+        size = protocol.ARTIFACT_BYTES_CEILING + (1 << 20)
+        code = (
+            f"open('big.bin', 'wb').write(b'x' * {size})\n"
+            "raise ValueError('the real error')\n"
+        )
+        result = manager.sandbox_code_execution(code, bounds=BOUNDS)
+        assert result.raised is not None
+        assert result.raised.type_name == "ValueError"
+        assert result.raised.text.startswith("the real error")
+        assert "not returned" in result.raised.text
+        assert dict(result.artifacts) == {}
+
+    def test_a_fifo_the_code_leaves_is_skipped_and_named(
+        self, manager: BasicSecurityManager
+    ) -> None:
+        code = (
+            "import os\n"
+            "os.mkfifo('plot.png')\n"
+            "open('real.txt', 'w').write('mine')\n"
+            "result = 1\n"
+        )
+        result = manager.sandbox_code_execution(code, bounds=BOUNDS)
+        assert result.completed, result.raised
+        assert dict(result.artifacts) == {"real.txt": b"mine"}
+        assert "plot.png" in result.stderr
+
+    def test_a_value_that_would_expand_past_the_node_ceiling_is_refused(
+        self, manager: BasicSecurityManager
+    ) -> None:
+        from fairlib.core.errors import SandboxWorkerError
+        from fairlib.modules.security import bounded_io
+
+        count = bounded_io.MAX_REPLY_NODES + 1
+        with pytest.raises(SandboxWorkerError, match="too_complex"):
+            manager.sandbox_code_execution(
+                f"result = [[] for _ in range({count})]", bounds=BOUNDS
+            )

@@ -139,7 +139,7 @@ class TestComputeBoundsConstruction:
             {"wall_seconds": 0.5},
             {"output_bytes": 1},
             {"file_bytes": 1},
-            {"max_tasks": 1},
+            {"max_tasks": 2},
         ],
     )
     def test_any_set_field_is_a_bound(self, kwargs: dict[str, Any]) -> None:
@@ -872,7 +872,7 @@ class TestTheHelpersFollowTheFields:
 
     @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
     def test_one_field_set_is_bounded(self, name: str) -> None:
-        assert _one_field(name, 1).is_unbounded() is False
+        assert _one_field(name, 2).is_unbounded() is False
         assert ComputeBounds().is_unbounded() is True
 
     @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
@@ -1101,3 +1101,13 @@ class TestCodeRunEntryPoint:
         module, _, function = CODE_RUN_ENTRY_POINT.partition(":")
         assert module == code_run.__name__
         assert is_bounded_entry_point(getattr(code_run, function))
+
+
+class TestTheTaskBoundFloor:
+    def test_one_task_is_refused_because_the_leader_and_its_watchdog_are_two(self):
+        with pytest.raises(ConfigurationError, match="max_tasks"):
+            ComputeBounds(max_tasks=1)
+
+    @pytest.mark.parametrize("value", [0, 2, 64])
+    def test_zero_and_two_or_more_are_accepted(self, value: int):
+        assert ComputeBounds(max_tasks=value).max_tasks == value

@@ -2,6 +2,7 @@
 tool writes no sandbox code."""
 
 import asyncio
+import dataclasses
 from typing import Any, Optional
 
 import pytest
@@ -86,6 +87,9 @@ class _RecordingManager(AbstractSecurityManager):
             raise self.raising
         if self.result is None:
             raise SandboxWorkerError("no child here")
+        # A manager that keeps its word answers at the level it was asked for.
+        if type(required) is IsolationLevel:
+            return dataclasses.replace(self.result, isolation=required)
         return self.result
 
 

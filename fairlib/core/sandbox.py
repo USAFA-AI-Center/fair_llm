@@ -215,6 +215,10 @@ never missed by one helper while another handles it. A field with no row is
 refused when a ComputeBounds is built.
 """
 
+_MIN_TASKS = 2
+"""The smallest task bound a child can run under: its leader and its
+watchdog thread."""
+
 _KIND_TEXT: Mapping[str, str] = {
     _SECONDS: "a finite number of seconds",
     _BYTES: "a whole number of bytes",
@@ -282,13 +286,16 @@ class ComputeBounds:
             the run is refused with SandboxUnavailableError where no user
             systemd session with the pids controller is available. A fork
             or a thread past it fails inside the child, which is the entry
-            point's own raise; no bound trips.
+            point's own raise; no bound trips. The child's leader and its
+            watchdog thread are two tasks before the entry point starts
+            any, so a bound of 1 is refused.
 
     A seconds field takes an int or a float and is stored as an exact
     float; a byte or task count takes an int no wider than a machine word
     and is stored as an exact int. A negative value, NaN, an infinity (it would
     be a second spelling of 0), a bool, and any other type are refused
-    with ConfigurationError.
+    with ConfigurationError, and so is a max_tasks of 1, below the two
+    tasks every child holds.
 
     A value with memory_bytes set and no wall clock constructs, so that a
     per-call value can inherit the wall clock from settings; whether the
@@ -313,6 +320,12 @@ class ComputeBounds:
                     "that is 0 (unlimited) or greater."
                 )
             object.__setattr__(self, item.name, value)
+        if self.max_tasks == 1:
+            raise ConfigurationError(
+                "ComputeBounds.max_tasks must be 0 (unlimited) or at least "
+                f"{_MIN_TASKS}: the child's leader and its watchdog thread are "
+                f"{_MIN_TASKS} tasks before the entry point starts any."
+            )
 
     def is_unbounded(self) -> bool:
         """True when every field is 0, so nothing about the run is bounded."""

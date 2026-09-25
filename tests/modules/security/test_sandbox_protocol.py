@@ -45,6 +45,7 @@ def _request(**overrides: object) -> dict[str, object]:
             "write_files": [],
         },
         "required": "bounded",
+        "collect_artifacts": True,
         "result_fd": 5,
     }
     fields.update(overrides)
@@ -221,6 +222,7 @@ class TestRequest:
                     "write_files": ["/g/w.txt"],
                 },
                 required="isolated",
+                collect_artifacts=False,
                 result_fd=9,
             )
         )
@@ -246,6 +248,7 @@ class TestRequest:
             grant_write_dirs=("/g/w",),
             grant_write_files=("/g/w.txt",),
             required="isolated",
+            collect_artifacts=False,
             result_fd=9,
         )
         assert type(parsed.cpu_seconds) is float
@@ -288,6 +291,7 @@ class TestRequest:
             "origins",
             "grants",
             "required",
+            "collect_artifacts",
             "result_fd",
         ],
     )
@@ -346,6 +350,9 @@ class TestRequest:
             ("origins", "path"),
             ("origins", ["/a"]),
             ("bounds", []),
+            ("collect_artifacts", 1),
+            ("collect_artifacts", "yes"),
+            ("collect_artifacts", None),
             ("result_fd", True),
             ("result_fd", 0),
             ("result_fd", 1),
@@ -490,6 +497,7 @@ class TestStatuses:
                 protocol.STATUS_BAD_REQUEST,
                 protocol.STATUS_NOT_SERIALIZABLE,
                 protocol.STATUS_CONFINEMENT_FAILED,
+                protocol.STATUS_ISOLATION_FAILED,
                 protocol.STATUS_INTERNAL,
             }
         )
@@ -693,8 +701,8 @@ class TestTheRequiredLevel:
     def test_the_protocol_version_counts_the_bound_fields_and_the_artifacts(
         self,
     ) -> None:
-        assert protocol.PROTOCOL_VERSION == 7
-        assert _request()["protocol"] == 7
+        assert protocol.PROTOCOL_VERSION == 8
+        assert _request()["protocol"] == 8
 
 
 class TestArtifacts:
@@ -780,3 +788,77 @@ class TestReplyReaderArtifacts:
 
         with pytest.raises(SandboxWorkerError, match="artifact"):
             self._reader().artifacts({"artifacts": artifacts})
+
+
+class TestNodeCeiling:
+    """A frame whose JSON would expand far past its bytes is refused before it is parsed."""
+
+    def _frame(self, value: object) -> bytes:
+        frame = encode_frame({"frame": "result", "value": value})
+        assert frame is not None
+        return frame
+
+    def test_containers_and_members_are_counted_outside_strings(self):
+        assert protocol.json_node_count(b'{"a": [1, 2, [3]], "b": {}}') == 7
+        assert protocol.json_node_count(b'{"text": "[[[,,,{{{"}') == 1
+        assert protocol.json_node_count(b'{"q": "a \\" [ , {"}') == 1
+
+    def test_a_frame_over_the_node_ceiling_is_too_complex(self):
+        decoder = FrameDecoder(max_nodes=50)
+        assert decoder.feed(self._frame([[] for _ in range(100)])) == []
+        assert decoder.error == protocol.FRAME_ERROR_TOO_COMPLEX
+
+    def test_a_frame_within_the_ceiling_and_zero_meaning_none_are_decoded(self):
+        frame = self._frame([[] for _ in range(100)])
+        assert FrameDecoder(max_nodes=500).feed(frame) != []
+        assert FrameDecoder().feed(frame) != []
+
+    def test_text_that_holds_brackets_is_not_counted(self):
+        frame = self._frame("[{," * 1000)
+        assert FrameDecoder(max_nodes=10).feed(frame) != []
+
+
+class TestArtifactsThatAreSkipped:
+    def test_a_fifo_is_skipped_without_waiting_for_a_writer(self, tmp_path) -> None:
+        import base64
+        import os
+        import threading
+
+        os.mkfifo(tmp_path / "plot.png")
+        (tmp_path / "real.txt").write_text("mine")
+        skipped: list[str] = []
+        outcome: list[object] = []
+        reader = threading.Thread(
+            target=lambda: outcome.append(
+                protocol.collect_artifacts(str(tmp_path), skipped=skipped)
+            ),
+            daemon=True,
+        )
+        reader.start()
+        reader.join(30)
+        assert not reader.is_alive(), "collecting artifacts waited on a FIFO"
+        assert outcome == [{"real.txt": base64.b64encode(b"mine").decode()}]
+        assert len(skipped) == 1 and skipped[0].startswith("plot.png")
+
+    def test_a_file_that_cannot_be_opened_is_named_with_its_reason(
+        self, tmp_path
+    ) -> None:
+        import os
+
+        if os.geteuid() == 0:
+            pytest.skip("root opens a file whatever its mode")
+        locked = tmp_path / "locked.txt"
+        locked.write_text("hidden")
+        locked.chmod(0)
+        skipped: list[str] = []
+        try:
+            assert protocol.collect_artifacts(str(tmp_path), skipped=skipped) == {}
+        finally:
+            locked.chmod(0o600)
+        assert skipped == ["locked.txt: EACCES"]
+
+    def test_a_directory_is_not_reported_as_skipped(self, tmp_path) -> None:
+        (tmp_path / "sub").mkdir()
+        skipped: list[str] = []
+        assert protocol.collect_artifacts(str(tmp_path), skipped=skipped) == {}
+        assert skipped == []
