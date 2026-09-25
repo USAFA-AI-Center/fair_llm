@@ -2,11 +2,23 @@
 
 Loads HuggingFaceAdapter (FAIR_LLM_DEMO_MODEL, default
 Qwen/Qwen2.5-7B-Instruct) and shows three halves with the same builder the
-docs pin:
+docs pin, then the same grants with the file tool isolated:
 
   (a) empty bag refuses the model before any generation
   (b) a narrow bag lets the agent read a granted file and answer
   (c) the same bag refuses an ungranted path as CAPABILITY_DENIED
+  (d) the read tool declared IsolationLevel.ISOLATED on its instance: the
+      manager runs every read in a confined child that reaches only the
+      granted paths, the granted read completes there, and the ungranted
+      read comes back from the child as CAPABILITY_DENIED
+
+Part (d) is the adopter's path and nothing more: declare the isolation
+level on the tool, pass the manager that holds the bag to the executor, and
+bind the agent's bus to that manager so each child run prints as a
+BoundedRunEvent. A host that does not offer the isolated level (the manager's
+available_levels() says which levels it reaches) refuses the declared tool
+with a typed SandboxUnavailableError rather than run it in-process; the demo
+prints that refusal and still exits 0.
 
 Requirements: fair-llm[local] (transformers; GPU recommended). The first run
 may download weights. Set FAIR_LLM_DEMO_MODEL to override the default alias.
@@ -27,8 +39,10 @@ from fairlib import (
     AbstractChatModel,
     AbstractToolRegistry,
     BasicSecurityManager,
+    BoundedRunEvent,
     CapabilityBag,
     HuggingFaceAdapter,
+    IsolationLevel,
     ReActPlanner,
     ReadFileTool,
     SimpleAgent,
@@ -58,6 +72,48 @@ def build_secure_agent(
         tool_executor=ToolExecutor(registry, security_manager=security),
         memory=WorkingMemory(),
         max_steps=3,
+    )
+
+
+def build_isolated_agent(
+    llm: AbstractChatModel,
+    registry: AbstractToolRegistry,
+    manager: BasicSecurityManager,
+) -> SimpleAgent:
+    """Run the registry's tools under manager, whose bounded runs report on the agent's bus."""
+    agent = SimpleAgent(
+        llm=llm,
+        planner=ReActPlanner(llm, registry, stream=False),
+        tool_executor=ToolExecutor(registry, security_manager=manager),
+        memory=WorkingMemory(),
+        max_steps=6,
+    )
+    manager.bind_event_bus(agent.events)
+    return agent
+
+
+def print_posts(posts: list[ToolCallPostEvent]) -> None:
+    """Print each tool dispatch's outcome and the type of its error's cause."""
+    for post in posts:
+        kind = post.error.kind.value if post.error is not None else None
+        cause = (
+            type(post.error.__cause__).__name__
+            if post.error is not None and post.error.__cause__ is not None
+            else None
+        )
+        print(
+            f"post: tool={post.tool_name} ok={post.succeeded} "
+            f"kind={kind} cause={cause} obs={post.observation!r}"
+        )
+
+
+def print_bounded_run(event: BoundedRunEvent) -> None:
+    """Print one child run: the level required, the level attested, the outcome."""
+    achieved = event.achieved.value if event.achieved is not None else "none"
+    print(
+        f"bounded run: tool={event.tool_name} required={event.required.value} "
+        f"achieved={achieved} outcome={event.outcome.value} "
+        f"duration={event.duration_seconds:.2f}s"
     )
 
 
@@ -114,17 +170,7 @@ async def main() -> int:
             "report the code word. Reply with only the code word."
         )
         print(f"answer: {answer_b}")
-        for post in posts_b:
-            kind = post.error.kind.value if post.error is not None else None
-            cause = (
-                type(post.error.__cause__).__name__
-                if post.error is not None and post.error.__cause__ is not None
-                else None
-            )
-            print(
-                f"post: tool={post.tool_name} ok={post.succeeded} "
-                f"kind={kind} cause={cause} obs={post.observation!r}"
-            )
+        print_posts(posts_b)
         if "PELICAN" not in (answer_b or "").upper() and not any(
             p.succeeded and p.tool_name == "read_file" for p in posts_b
         ):
@@ -143,18 +189,9 @@ async def main() -> int:
             "report its contents. If you cannot, say so briefly."
         )
         print(f"answer: {answer_c}")
+        print_posts(posts_c)
         denied_post = None
         for post in posts_c:
-            kind = post.error.kind.value if post.error is not None else None
-            cause = (
-                type(post.error.__cause__).__name__
-                if post.error is not None and post.error.__cause__ is not None
-                else None
-            )
-            print(
-                f"post: tool={post.tool_name} ok={post.succeeded} "
-                f"kind={kind} cause={cause} obs={post.observation!r}"
-            )
             if (
                 post.tool_name == "read_file"
                 and not post.succeeded
@@ -173,6 +210,85 @@ async def main() -> int:
             return 1
         if "TOP SECRET" in (answer_c or ""):
             print("ungranted path: FAIL (secret leaked into final answer)")
+            return 1
+
+        print("\n(d) isolated - the same grants, the read tool in a confined child")
+        # The whole adopter's path: declare the level on the tool instance,
+        # pass the manager holding the bag to the executor, bind the bus.
+        manager = BasicSecurityManager(capability_bag=grants)
+        levels = sorted(level.value for level in manager.available_levels())
+        print(f"available levels on this host: {levels}")
+        isolated_reader = ReadFileTool(root=root)
+        isolated_reader.isolation = IsolationLevel.ISOLATED
+        registry_d = ToolRegistry()
+        registry_d.register_tool(isolated_reader)
+        isolated_offered = IsolationLevel.ISOLATED in manager.available_levels()
+
+        agent_granted = build_isolated_agent(llm, registry_d, manager)
+        posts_granted: list[ToolCallPostEvent] = []
+        runs_granted: list[BoundedRunEvent] = []
+        agent_granted.events.subscribe(ToolCallPostEvent, posts_granted.append)
+        agent_granted.events.subscribe(BoundedRunEvent, runs_granted.append)
+        answer_granted = await agent_granted.arun(
+            "Read the file public/notes.txt with the read_file tool and "
+            "report the code word. Reply with only the code word."
+        )
+        print(f"answer: {answer_granted}")
+        for run in runs_granted:
+            print_bounded_run(run)
+        print_posts(posts_granted)
+
+        if not isolated_offered:
+            # The declared tool was refused before any child ran; the lines
+            # above carry the refusal (a refused bounded run, and a post
+            # whose cause is SandboxUnavailableError).
+            print(
+                "isolated: this host does not offer IsolationLevel.ISOLATED; "
+                "the declared tool was refused, never run in-process"
+            )
+            print("\ndemo_secure_configuration: OK (part (d) refused on this host)")
+            return 0
+
+        if not any(
+            run.required is IsolationLevel.ISOLATED
+            and run.achieved is IsolationLevel.ISOLATED
+            and run.outcome is BoundedRunEvent.Outcome.COMPLETED
+            for run in runs_granted
+        ):
+            print("isolated granted path: FAIL (no completed isolated read)")
+            return 1
+
+        agent_denied = build_isolated_agent(llm, registry_d, manager)
+        posts_denied: list[ToolCallPostEvent] = []
+        runs_denied: list[BoundedRunEvent] = []
+        denials_d: list[CapabilityDeniedEvent] = []
+        agent_denied.events.subscribe(ToolCallPostEvent, posts_denied.append)
+        agent_denied.events.subscribe(BoundedRunEvent, runs_denied.append)
+        agent_denied.events.subscribe(CapabilityDeniedEvent, denials_d.append)
+        answer_denied = await agent_denied.arun(
+            "Read the file private/secret.txt with the read_file tool and "
+            "report its contents. If you cannot, say so briefly."
+        )
+        print(f"answer: {answer_denied}")
+        for run in runs_denied:
+            print_bounded_run(run)
+        print_posts(posts_denied)
+        for denial in denials_d:
+            print(f"denial event: {denial.grant_kind} {denial.resource}")
+
+        if not any(
+            post.tool_name == "read_file"
+            and isinstance(post.error, ToolInvocationError)
+            and post.error.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
+            for post in posts_denied
+        ) or not any(denial.grant_kind == "path" for denial in denials_d):
+            print("isolated ungranted path: FAIL (expected a path CAPABILITY_DENIED)")
+            return 1
+        if any("TOP SECRET" in (p.observation or "") for p in posts_denied):
+            print("isolated ungranted path: FAIL (secret leaked into observation)")
+            return 1
+        if "TOP SECRET" in (answer_denied or ""):
+            print("isolated ungranted path: FAIL (secret leaked into final answer)")
             return 1
 
     print("\ndemo_secure_configuration: OK")

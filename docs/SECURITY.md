@@ -147,7 +147,9 @@ From an installed source checkout with `fair-llm[local]`, the
 [secure-configuration demo](../demos/demo_secure_configuration.py) loads a
 local HuggingFace model (`FAIR_LLM_DEMO_MODEL`, default
 `Qwen/Qwen2.5-7B-Instruct`) and shows an empty-bag model refusal, a granted
-path read, and an ungranted path `CAPABILITY_DENIED`:
+path read, and an ungranted path `CAPABILITY_DENIED`, then the same reads with
+`ReadFileTool` declared `IsolationLevel.ISOLATED`, where the child reaches only
+the granted paths:
 
 ```bash
 python -m demos.demo_secure_configuration

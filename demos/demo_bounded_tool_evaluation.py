@@ -82,7 +82,8 @@ def _describe(bounds: ComputeBounds | None) -> str:
         return "none (in-process)"
     return (
         f"cpu_seconds={bounds.cpu_seconds} memory_bytes={bounds.memory_bytes} "
-        f"wall_seconds={bounds.wall_seconds} output_bytes={bounds.output_bytes}"
+        f"wall_seconds={bounds.wall_seconds} output_bytes={bounds.output_bytes} "
+        f"file_bytes={bounds.file_bytes} max_tasks={bounds.max_tasks}"
     )
 
 
