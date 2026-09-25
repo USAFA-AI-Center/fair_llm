@@ -21,7 +21,7 @@ from contextvars import ContextVar
 from enum import Enum
 from typing import TYPE_CHECKING, Callable, Iterator, List, Optional, Sequence, Tuple
 
-from fairlib.core.budget import CostBudget
+from fairlib.core.budget import CostBudget, require_cost_budget
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
 from fairlib.core.limits import (
@@ -319,8 +319,7 @@ class ModelInvocation:
         budget: Optional["CostBudget"] = None,
         llm: Optional["AbstractChatModel"] = None,
     ) -> None:
-        if budget is not None and not exact_isinstance(budget, CostBudget):
-            raise ConfigurationError("budget must be a CostBudget or None.")
+        budget = require_cost_budget(budget)
         if bus is not None and identity is None:
             # Loud at construction, before any transport call: an override
             # of bind_event_bus skipped the base implementation, or a

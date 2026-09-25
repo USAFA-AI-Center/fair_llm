@@ -157,7 +157,10 @@ class TestBudgetAdmission:
     def test_bind_refuses_duck_budget_without_reserving(self, budget_type):
         budget = budget_type()
         llm = _StreamModel()
-        with pytest.raises(ConfigurationError, match="CostBudget"):
+        with pytest.raises(
+            ConfigurationError,
+            match=f"^budget must be a CostBudget or None; got {budget_type.__name__}$",
+        ):
             llm.bind_cost_budget(budget)
         assert llm.cost_budget is None
         assert budget.calls == []
@@ -168,7 +171,10 @@ class TestBudgetAdmission:
     )
     def test_invocation_constructor_refuses_duck_budget(self, budget_type):
         budget = budget_type()
-        with pytest.raises(ConfigurationError, match="CostBudget"):
+        with pytest.raises(
+            ConfigurationError,
+            match=f"^budget must be a CostBudget or None; got {budget_type.__name__}$",
+        ):
             ModelInvocation(
                 None,
                 identity=None,
@@ -185,7 +191,10 @@ class TestBudgetAdmission:
     def test_stream_refuses_duck_budget_before_reserve_or_provider(self, budget_type):
         budget = budget_type()
         llm = _DuckStreamModel(budget)
-        with pytest.raises(ConfigurationError, match="CostBudget"):
+        with pytest.raises(
+            ConfigurationError,
+            match=f"^budget must be a CostBudget or None; got {budget_type.__name__}$",
+        ):
             asyncio.run(
                 consume_model_stream(
                     llm, _messages(), events=None, source=StreamSource.PLANNER

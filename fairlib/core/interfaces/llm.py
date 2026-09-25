@@ -22,14 +22,14 @@ from typing import (
     Optional,
 )
 
-from fairlib.core.budget import CostBudget
+from fairlib.core.budget import CostBudget, require_cost_budget
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.generation_options import (
     GENERATION_OPTION_NAMES,
     canonical_option_names,
     option_name_labels,
 )
-from fairlib.core.limits import exact_isinstance, exact_str, type_name
+from fairlib.core.limits import exact_str, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.model_invocation import (
     ModelIdentity,
@@ -667,8 +667,7 @@ class AbstractChatModel(abc.ABC):
             ConfigurationError: If budget is neither None nor a CostBudget
                 (including subclasses), or a different budget is already bound.
         """
-        if budget is not None and not exact_isinstance(budget, CostBudget):
-            raise ConfigurationError("budget must be a CostBudget or None.")
+        budget = require_cost_budget(budget)
         current = self._cost_budget
         if budget is not None and current is not None and current is not budget:
             raise ConfigurationError(

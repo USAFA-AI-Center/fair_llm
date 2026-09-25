@@ -13,8 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CostBudget` instances (including subclasses) or `None` (issue 226).
   `bind_cost_budget`, `ModelInvocation`, and `consume_model_stream` refuse
   other budget types with `ConfigurationError` before any reservation or
-  provider call. `ModelInvocation` and `StreamBudgetHold` type their budget
-  as `Optional[CostBudget]`; `ModelInvocation` types its model as
+  provider call, using `require_cost_budget` in `fairlib.core.budget` to
+  report the rejected type. `ModelInvocation` and `StreamBudgetHold` type
+  their budget as `Optional[CostBudget]`; `ModelInvocation` types its model as
   `Optional[AbstractChatModel]`.
   `CostBudget.ledger_fail_soft(action)` owns the fail-soft policy for settle
   and release, including streams with a zero-priced reservation that report

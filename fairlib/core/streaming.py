@@ -19,8 +19,8 @@ from typing import (
     Optional,
 )
 
-from fairlib.core.budget import CostBudget
-from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
+from fairlib.core.budget import CostBudget, require_cost_budget
+from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.events import (
     FairlibEvent,
     ModelStreamChunkEvent,
@@ -31,7 +31,6 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.limits import exact_isinstance
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,
@@ -124,9 +123,7 @@ async def consume_model_stream(
     type raises ConfigurationError before reservation or provider I/O.
     """
     # Models without a cost_budget attribute stream without budget accounting.
-    budget: Optional["CostBudget"] = getattr(llm, "cost_budget", None)
-    if budget is not None and not exact_isinstance(budget, CostBudget):
-        raise ConfigurationError("budget must be a CostBudget or None.")
+    budget = require_cost_budget(getattr(llm, "cost_budget", None))
     options: Dict[str, Any] = dict(generation_options or {})
     stream_id = next(_STREAM_IDS)
     reserved = 0.0

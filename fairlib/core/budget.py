@@ -35,6 +35,7 @@ from fairlib.core.limits import (
     exception_type_name,
     optional_float,
     optional_int,
+    type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
@@ -51,6 +52,7 @@ __all__ = [
     "CostBudget",
     "CostRates",
     "estimate_messages_tokens",
+    "require_cost_budget",
 ]
 
 
@@ -68,6 +70,19 @@ class CostRates:
 
     usd_per_prompt_token: float = 0.0
     usd_per_completion_token: float = 0.0
+
+
+def require_cost_budget(budget: object) -> Optional[CostBudget]:
+    """Return None or a real CostBudget instance, including subclasses.
+
+    Raise ConfigurationError for any other type, without consulting the
+    object's __class__ property.
+    """
+    if budget is None or exact_isinstance(budget, CostBudget):
+        return budget
+    raise ConfigurationError(
+        f"budget must be a CostBudget or None; got {type_name(budget)}"
+    )
 
 
 def estimate_messages_tokens(
