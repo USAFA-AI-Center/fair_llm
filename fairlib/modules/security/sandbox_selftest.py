@@ -183,10 +183,19 @@ def nested_value(depth: int) -> JsonValue:
 
 
 @bounded_entry_point
-def sleep(seconds: float, ignore_sigterm: bool = False) -> float:
-    """Sleep for seconds, optionally ignoring SIGTERM; return the seconds slept."""
+def sleep(
+    seconds: float, ignore_sigterm: bool = False, disarm_backstop: bool = False
+) -> float:
+    """Sleep for seconds, optionally ignoring SIGTERM; return the seconds slept.
+
+    With disarm_backstop the child's own wall-clock timer is cancelled
+    first, as an entry point that uses the timer itself would displace it,
+    so only the parent or a task scope can end the sleep.
+    """
     if ignore_sigterm:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if disarm_backstop:
+        signal.setitimer(signal.ITIMER_REAL, 0)
     started = time.monotonic()
     deadline = started + seconds
     while time.monotonic() < deadline:

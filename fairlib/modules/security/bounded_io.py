@@ -353,6 +353,7 @@ class ReplyReader:
             raise self._refuse("the handshake names another process")
         self._check_memory(frame)
         self._check_file_size(frame)
+        self._check_tasks(frame)
         return self._level(frame.get(protocol.FIELD_ISOLATION))
 
     def _check_memory(self, frame: Mapping[str, object]) -> None:
@@ -375,6 +376,17 @@ class ReplyReader:
             raise self._refuse(
                 f"a file size bound of {wanted} bytes was asked for and the "
                 "handshake does not attest a file-size limit within it"
+            )
+
+    def _check_tasks(self, frame: Mapping[str, object]) -> None:
+        wanted = self._bounds.max_tasks
+        if wanted == 0:
+            return
+        applied = optional_int(frame.get(protocol.FIELD_TASKS_MAX))
+        if applied is None or not 0 < applied <= wanted:
+            raise self._refuse(
+                f"a bound of {wanted} tasks was asked for and the handshake "
+                "does not attest a task limit within it"
             )
 
     def _level(self, claimed: object) -> IsolationLevel:

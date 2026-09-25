@@ -123,6 +123,7 @@ class TestComputeBoundsConstruction:
         assert bounds.wall_seconds == 0
         assert bounds.output_bytes == 0
         assert bounds.file_bytes == 0
+        assert bounds.max_tasks == 0
         assert bounds.is_unbounded() is True
 
     def test_is_frozen(self) -> None:
@@ -138,6 +139,7 @@ class TestComputeBoundsConstruction:
             {"wall_seconds": 0.5},
             {"output_bytes": 1},
             {"file_bytes": 1},
+            {"max_tasks": 1},
         ],
     )
     def test_any_set_field_is_a_bound(self, kwargs: dict[str, Any]) -> None:
@@ -157,7 +159,14 @@ class TestComputeBoundsConstruction:
 
     @pytest.mark.parametrize(
         "field",
-        ["cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes", "file_bytes"],
+        [
+            "cpu_seconds",
+            "memory_bytes",
+            "wall_seconds",
+            "output_bytes",
+            "file_bytes",
+            "max_tasks",
+        ],
     )
     def test_negative_is_refused(self, field: str) -> None:
         with pytest.raises(ConfigurationError, match=field):
@@ -171,14 +180,23 @@ class TestComputeBoundsConstruction:
 
     @pytest.mark.parametrize(
         "field",
-        ["cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes", "file_bytes"],
+        [
+            "cpu_seconds",
+            "memory_bytes",
+            "wall_seconds",
+            "output_bytes",
+            "file_bytes",
+            "max_tasks",
+        ],
     )
     @pytest.mark.parametrize("value", [True, False, "5", None, [5], 5j])
     def test_a_value_that_is_no_number_is_refused(self, field: str, value: Any) -> None:
         with pytest.raises(ConfigurationError, match=field):
             ComputeBounds(**{field: value})
 
-    @pytest.mark.parametrize("field", ["memory_bytes", "output_bytes", "file_bytes"])
+    @pytest.mark.parametrize(
+        "field", ["memory_bytes", "output_bytes", "file_bytes", "max_tasks"]
+    )
     @pytest.mark.parametrize("value", [1.5, 1024.0, math.inf, 2**80])
     def test_a_byte_count_is_a_machine_word_int(self, field: str, value: Any) -> None:
         with pytest.raises(ConfigurationError, match=field):
@@ -204,7 +222,14 @@ class TestClampedTo:
     @pytest.mark.parametrize(("mine", "ceiling", "expected"), _TABLE)
     @pytest.mark.parametrize(
         "field",
-        ["cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes", "file_bytes"],
+        [
+            "cpu_seconds",
+            "memory_bytes",
+            "wall_seconds",
+            "output_bytes",
+            "file_bytes",
+            "max_tasks",
+        ],
     )
     def test_field_wise_minimum_with_zero_as_no_bound(
         self, field: str, mine: int, ceiling: int, expected: int
@@ -986,3 +1011,47 @@ class TestFileBytes:
 
     def test_the_bound_it_trips_is_file_size(self) -> None:
         assert Bound("file_size") is Bound.FILE_SIZE
+
+
+class TestMaxTasks:
+    """The task bound: a count of processes and threads, 0 unlimited, from limits.compute."""
+
+    def test_it_is_a_count_stored_as_an_exact_int(self) -> None:
+        bounds = ComputeBounds(max_tasks=64)
+        assert bounds.max_tasks == 64
+        assert type(bounds.max_tasks) is int
+        assert bounds.is_unbounded() is False
+
+    @pytest.mark.parametrize("value", [-1, 1.5, True, "8", None])
+    def test_a_value_that_is_no_whole_count_is_refused(self, value: Any) -> None:
+        with pytest.raises(ConfigurationError, match="max_tasks.*whole number"):
+            ComputeBounds(max_tasks=value)
+
+    def test_it_needs_no_wall_clock_to_be_enforced(self) -> None:
+        ComputeBounds(max_tasks=8).require_enforceable()
+
+    def test_it_is_read_from_limits_compute(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(
+            tmp_path, _BASE_SETTINGS + "limits:\n  compute:\n    max_tasks: 64\n"
+        )
+        assert ComputeBounds.from_settings() == ComputeBounds(max_tasks=64)
+
+    def test_a_per_tool_entry_carries_it_beneath_the_ceiling(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(
+            tmp_path,
+            _BASE_SETTINGS
+            + "limits:\n  compute:\n    max_tasks: 16\n"
+            + "    tools:\n      forker: {max_tasks: 100}\n",
+        )
+        assert ComputeBounds.named_in_settings("forker") == ComputeBounds(max_tasks=100)
+        dispatch = ComputeBounds.for_tool("forker", None)
+        assert dispatch is not None
+        assert dispatch.bounds == ComputeBounds(max_tasks=16)
+
+    def test_it_trips_no_bound_member_of_its_own(self) -> None:
+        # A fork past the cap fails inside the child; nothing stops the run.
+        assert "tasks" not in {member.value for member in Bound}

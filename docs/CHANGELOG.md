@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The public types of the bounded subprocess seam (issue 48), in
   `fairlib.core.sandbox` and exported from `fairlib`. `ComputeBounds` is a
   frozen value (cpu seconds, address-space bytes, wall-clock seconds, output
-  bytes, file bytes; 0 = unlimited on each) that refuses a negative, NaN, infinite, bool
+  bytes, file bytes, tasks; 0 = unlimited on each) that refuses a negative, NaN, infinite, bool
   or non-numeric field with `ConfigurationError`. `ComputeBounds.effective`
   clamps a per-call value to the `limits.compute` ceiling field by field, so
   a per-call value tightens and never widens, the all-zero value included,
@@ -48,7 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and file size bounds; `JsonValue` is the recursive JSON alias; `@bounded_entry_point`
   registers a plain function by identity and returns it unchanged. The
   `limits.compute` settings group (`cpu_seconds`, `memory_bytes`,
-  `wall_seconds`, `output_bytes`, `file_bytes`, `reply_bytes`, `request_bytes`,
+  `wall_seconds`, `output_bytes`, `file_bytes`, `max_tasks`, `reply_bytes`,
+  `request_bytes`,
   `kill_grace_seconds`) ships with every value 0 = unlimited;
   `kill_grace_seconds` is the one inverted field, where 0 means SIGKILL at
   once, the strictest value. Errors: the manager-side
@@ -104,7 +105,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   widens, and an all-zero result means in-process for a tool that does not
   declare `IsolationLevel.ISOLATED`. `limits.compute.tools`
   maps a tool name to its own `cpu_seconds`, `memory_bytes`, `wall_seconds`,
-  `output_bytes` and `file_bytes` (0 inherits the ceiling) and ships empty;
+  `output_bytes`, `file_bytes` and `max_tasks` (0 inherits the ceiling) and
+  ships empty;
   `BasicSecurityManager(compute_bounds=, bounded_tools=)` is the
   programmatic form of `limits.compute` and that map.
   `AbstractTool.bounded_construction()` returns the keyword arguments that
@@ -259,6 +261,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SIGXFSZ sees the write fail with EFBIG, and that failure is its own raise.
   The child states the limit it applied in its handshake, and a handshake that
   states none within the bound is refused as a `SandboxWorkerError`.
+
+- `ComputeBounds.max_tasks` and `limits.compute.max_tasks` (also a field of a
+  `limits.compute.tools` entry) bound the processes AND threads a bounded or
+  isolated child's whole tree holds at once, the child's watchdog thread and
+  any thread a library starts included; 0 = unlimited, the shipped value. A
+  run with it set starts its child through `systemd-run --user --scope`
+  (looked up on the agent's PATH and started by its absolute path) with
+  `TasksMax` at the bound, so the tree stays held whatever session or process
+  group it moves to; a fork or a thread past it fails inside the child, which
+  is the entry point's own raise, and no bound trips. With a wall clock set,
+  the scope also stops the tree at the wall clock plus the kill grace
+  (`RuntimeMaxSec`, then SIGKILL after the grace), a backstop behind the
+  parent's own deadline that also ends a tree whose watchdog was disabled;
+  that stop is the wall bound. The scope needs a user systemd session with
+  the pids controller delegated to it; without one, a run with a task bound
+  raises `SandboxUnavailableError` before any process starts, and never runs
+  without the bound. The child states its cgroup's task limit in its
+  handshake, and a handshake that states none within the bound is refused as
+  a `SandboxWorkerError`.
 
 ## [0.6.4] - 2026-09-23
 

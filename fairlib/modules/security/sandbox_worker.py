@@ -5,7 +5,8 @@ interpreter. The child reads one request, confines itself, says what it
 applied, and only then imports and calls the entry point the request names.
 
 Order. The child clears its dumpable flag, pins numeric libraries to one
-thread, sets its resource limits, moves the request pipe aside and points
+thread, sets its resource limits, reads back the task limit of its cgroup
+when the request bounds tasks, moves the request pipe aside and points
 descriptor 0 at the null device, and drops the variables in
 DROPPED_VARIABLES. A run that requires the isolated level then loads the
 confinement module from the file beside this one, checks that it is the
@@ -62,7 +63,8 @@ Request, one frame, every field required and no other field accepted (both
 ends ship in one package, so an unknown field is a defect, not a newer
 peer): protocol, entry_point (package.module:function), arguments (an
 object), bounds (an object of cpu_seconds, memory_bytes, wall_seconds,
-output_bytes, file_bytes, 0 meaning unlimited), kill_grace_seconds, int_max_str_digits,
+output_bytes, file_bytes, max_tasks, 0 meaning unlimited), kill_grace_seconds,
+int_max_str_digits,
 text_chars (the cap on a status text and on a raised message, 0 meaning
 unlimited), origins (an object of three lists of absolute paths the
 parent resolved from the entry point's module and, for a tool, the tool's
@@ -85,7 +87,10 @@ frames. The first is the handshake, written by this file alone before any
 code of the entry point's module runs: frame, protocol, isolation (the
 level applied, which is the level the request requires), pid,
 group_leader, address_space_bytes, file_size_bytes and core_bytes (the
-limits read back from the kernel, null meaning none), dumpable (the flag read back, null when it
+limits read back from the kernel, null meaning none), tasks_max (the task
+limit of the cgroup the child runs in, read back from the cgroup v2 files
+when the request bounds tasks, null when it does not or when that cgroup
+has none), dumpable (the flag read back, null when it
 could not be cleared), threads_pinned, wall_backstop_seconds and
 int_max_str_digits. The second is the result: frame, status, and value when
 the status is ok, raised (type_name and text, with kind when the entry
@@ -143,7 +148,7 @@ __all__ = [
     "result_fd_of",
 ]
 
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 6
 
 PREFIX_DIGITS = 8
 """Hexadecimal digits in a frame's length prefix."""
@@ -215,6 +220,7 @@ FIELD_MEMORY_BYTES = "memory_bytes"
 FIELD_WALL_SECONDS = "wall_seconds"
 FIELD_OUTPUT_BYTES = "output_bytes"
 FIELD_FILE_BYTES = "file_bytes"
+FIELD_MAX_TASKS = "max_tasks"
 FIELD_KILL_GRACE_SECONDS = "kill_grace_seconds"
 FIELD_INT_MAX_STR_DIGITS = "int_max_str_digits"
 FIELD_TEXT_CHARS = "text_chars"
@@ -232,6 +238,7 @@ FIELD_PID = "pid"
 FIELD_GROUP_LEADER = "group_leader"
 FIELD_ADDRESS_SPACE_BYTES = "address_space_bytes"
 FIELD_FILE_SIZE_BYTES = "file_size_bytes"
+FIELD_TASKS_MAX = "tasks_max"
 FIELD_CORE_BYTES = "core_bytes"
 FIELD_DUMPABLE = "dumpable"
 FIELD_THREADS_PINNED = "threads_pinned"
@@ -280,6 +287,7 @@ _BOUND_FIELDS: frozenset[str] = frozenset(
         FIELD_WALL_SECONDS,
         FIELD_OUTPUT_BYTES,
         FIELD_FILE_BYTES,
+        FIELD_MAX_TASKS,
     }
 )
 
@@ -325,10 +333,49 @@ DROPPED_VARIABLES: tuple[str, ...] = ("XDG_RUNTIME_DIR",)
 runtime directory reaches the user's service manager, which a parent may
 need to start the child and the child never does."""
 
+_SELF_CGROUP = "/proc/self/cgroup"
+_CGROUP_HIERARCHY = "/sys/fs/cgroup"
+_UNIFIED_PREFIX = "0::"
+_PIDS_MAX = "pids.max"
+_READ_LIMIT_BYTES = 4096
+
 _CONFINEMENT_FILE = "confinement.py"
 _CONFINEMENT_MODULE = "_fairlib_bounded_confinement"
 _TASK_DIRECTORY = "/proc/self/task"
 _FAILURE_LINE_CHARS = 400
+
+
+def _tasks_limit(
+    self_cgroup: str = _SELF_CGROUP, hierarchy: str = _CGROUP_HIERARCHY
+) -> Optional[int]:
+    """The task limit of the cgroup v2 group this process runs in; None for none.
+
+    The group is the unified line of self_cgroup, and its limit is the
+    pids.max file of that group beneath hierarchy. Anything else - no
+    unified line, a path that climbs out of the hierarchy, an unreadable
+    file, max, or text that is not a positive count - is no limit.
+    """
+    try:
+        with open(self_cgroup, "rb") as handle:
+            lines = handle.read(_READ_LIMIT_BYTES).decode("ascii").splitlines()
+        group = next(
+            (
+                line[len(_UNIFIED_PREFIX) :]
+                for line in lines
+                if line.startswith(_UNIFIED_PREFIX)
+            ),
+            None,
+        )
+        if group is None or not group.startswith("/") or ".." in group.split("/"):
+            return None
+        with open(
+            os.path.join(hierarchy, group.lstrip("/"), _PIDS_MAX), "rb"
+        ) as handle:
+            text = handle.read(_READ_LIMIT_BYTES).decode("ascii").strip()
+        limit = int(text) if text.isdigit() else 0
+    except (OSError, ValueError):
+        return None
+    return limit if limit > 0 else None
 
 
 def _load_confinement() -> Union[ModuleType, str]:
@@ -501,6 +548,7 @@ class WorkerRequest:
     wall_seconds: float
     output_bytes: int
     file_bytes: int
+    max_tasks: int
     kill_grace_seconds: float
     int_max_str_digits: int
     text_chars: int
@@ -524,6 +572,7 @@ def build_request(
     wall_seconds: float,
     output_bytes: int,
     file_bytes: int,
+    max_tasks: int,
     kill_grace_seconds: float,
     int_max_str_digits: int,
     text_chars: int,
@@ -547,6 +596,7 @@ def build_request(
             FIELD_WALL_SECONDS: wall_seconds,
             FIELD_OUTPUT_BYTES: output_bytes,
             FIELD_FILE_BYTES: file_bytes,
+            FIELD_MAX_TASKS: max_tasks,
         },
         FIELD_KILL_GRACE_SECONDS: kill_grace_seconds,
         FIELD_INT_MAX_STR_DIGITS: int_max_str_digits,
@@ -664,7 +714,12 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
                 f"The request's {name} bound is not a finite number that is 0 or more."
             )
         seconds[name] = value
-    for name in (FIELD_MEMORY_BYTES, FIELD_OUTPUT_BYTES, FIELD_FILE_BYTES):
+    for name in (
+        FIELD_MEMORY_BYTES,
+        FIELD_OUTPUT_BYTES,
+        FIELD_FILE_BYTES,
+        FIELD_MAX_TASKS,
+    ):
         count = _count(bounds.get(name))
         if count is None:
             return (
@@ -705,6 +760,7 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
         wall_seconds=seconds[FIELD_WALL_SECONDS],
         output_bytes=counts[FIELD_OUTPUT_BYTES],
         file_bytes=counts[FIELD_FILE_BYTES],
+        max_tasks=counts[FIELD_MAX_TASKS],
         kill_grace_seconds=grace,
         int_max_str_digits=digits,
         text_chars=text_chars,
@@ -1066,6 +1122,7 @@ class _Worker:
             return limits
         sys.set_int_max_str_digits(request.int_max_str_digits)
         self._owns_group = os.getpgid(0) == os.getpid()
+        tasks = _tasks_limit() if request.max_tasks != 0 else None
         liveness_fd = self._hide_request_pipe()
         if isinstance(liveness_fd, Reply):
             return liveness_fd
@@ -1100,6 +1157,7 @@ class _Worker:
             FIELD_GROUP_LEADER: self._owns_group,
             FIELD_ADDRESS_SPACE_BYTES: limits[0],
             FIELD_FILE_SIZE_BYTES: limits[2],
+            FIELD_TASKS_MAX: tasks,
             FIELD_CORE_BYTES: limits[1],
             FIELD_DUMPABLE: dumpable,
             FIELD_THREADS_PINNED: list(PINNED_THREAD_VARIABLES),

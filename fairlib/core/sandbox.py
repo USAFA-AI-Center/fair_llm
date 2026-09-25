@@ -184,6 +184,7 @@ implements it; the child imports it by this name."""
 
 _SECONDS = "seconds"
 _BYTES = "bytes"
+_TASKS = "tasks"
 
 _BOUND_FIELD_KINDS: Mapping[str, str] = {
     "cpu_seconds": _SECONDS,
@@ -191,6 +192,7 @@ _BOUND_FIELD_KINDS: Mapping[str, str] = {
     "wall_seconds": _SECONDS,
     "output_bytes": _BYTES,
     "file_bytes": _BYTES,
+    "max_tasks": _TASKS,
 }
 """The kind of every ComputeBounds field, which says how it is read and checked.
 
@@ -203,6 +205,7 @@ refused when a ComputeBounds is built.
 _KIND_TEXT: Mapping[str, str] = {
     _SECONDS: "a finite number of seconds",
     _BYTES: "a whole number of bytes",
+    _TASKS: "a whole number of tasks",
 }
 
 
@@ -260,10 +263,17 @@ class ComputeBounds:
             and trips Bound.FILE_SIZE; an entry point that ignores the
             signal sees the write fail instead, and that failure is its
             own raise.
+        max_tasks: The processes and threads the child's whole tree may
+            hold at once, the watchdog thread and any thread a library
+            starts included. A user systemd scope holds the tree to it, so
+            the run is refused with SandboxUnavailableError where no user
+            systemd session with the pids controller is available. A fork
+            or a thread past it fails inside the child, which is the entry
+            point's own raise; no bound trips.
 
     A seconds field takes an int or a float and is stored as an exact
-    float; a byte count takes an int no wider than a machine word and is
-    stored as an exact int. A negative value, NaN, an infinity (it would
+    float; a byte or task count takes an int no wider than a machine word
+    and is stored as an exact int. A negative value, NaN, an infinity (it would
     be a second spelling of 0), a bool, and any other type are refused
     with ConfigurationError.
 
@@ -278,6 +288,7 @@ class ComputeBounds:
     wall_seconds: float = 0.0
     output_bytes: int = 0
     file_bytes: int = 0
+    max_tasks: int = 0
 
     def __post_init__(self) -> None:
         for item in fields(self):

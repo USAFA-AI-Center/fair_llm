@@ -176,6 +176,7 @@ _COMPUTE_FIELDS = (
     "wall_seconds",
     "output_bytes",
     "file_bytes",
+    "max_tasks",
     "reply_bytes",
     "request_bytes",
     "kill_grace_seconds",
@@ -220,7 +221,7 @@ def test_compute_limits_load_from_yaml(tmp_path: Path) -> None:
         + "\nlimits:\n  compute:\n    cpu_seconds: 8\n    memory_bytes: 4294967296\n"
         + "    wall_seconds: 10.5\n    output_bytes: 65536\n    reply_bytes: 1048576\n"
         + "    request_bytes: 262144\n    kill_grace_seconds: 0.5\n"
-        + "    file_bytes: 10000000\n",
+        + "    file_bytes: 10000000\n    max_tasks: 64\n",
         encoding="utf-8",
     )
     compute = load_settings(settings_file).limits.compute
@@ -232,6 +233,7 @@ def test_compute_limits_load_from_yaml(tmp_path: Path) -> None:
     assert compute.request_bytes == 262144
     assert compute.kill_grace_seconds == 0.5
     assert compute.file_bytes == 10000000
+    assert compute.max_tasks == 64
 
 
 @pytest.mark.parametrize("name", _COMPUTE_FIELDS)
@@ -321,13 +323,8 @@ def test_compute_tools_map_loads_each_entry(tmp_path: Path) -> None:
         other.wall_seconds,
         other.output_bytes,
         other.file_bytes,
-    ) == (
-        0,
-        0,
-        0,
-        0,
-        0,
-    )
+        other.max_tasks,
+    ) == (0, 0, 0, 0, 0, 0)
 
 
 @pytest.mark.parametrize(
@@ -358,6 +355,18 @@ def test_the_file_size_bound_is_a_whole_number_of_bytes(tmp_path: Path) -> None:
     for text in (
         "\nlimits:\n  compute:\n    file_bytes: 1.5\n",
         "\nlimits:\n  compute:\n    tools:\n      t: {file_bytes: -1}\n",
+    ):
+        settings_file = tmp_path / "bad.yml"
+        settings_file.write_text(_MINIMAL_SETTINGS + text, encoding="utf-8")
+        with pytest.raises(ConfigurationError, match="Invalid settings"):
+            load_settings(settings_file)
+
+
+def test_the_task_bound_is_a_whole_number_of_tasks(tmp_path: Path) -> None:
+    """limits.compute.max_tasks and its per-tool twin take a whole count only."""
+    for text in (
+        "\nlimits:\n  compute:\n    max_tasks: 2.5\n",
+        "\nlimits:\n  compute:\n    tools:\n      t: {max_tasks: -1}\n",
     ):
         settings_file = tmp_path / "bad.yml"
         settings_file.write_text(_MINIMAL_SETTINGS + text, encoding="utf-8")

@@ -58,6 +58,7 @@ from tests.modules.conftest import (
     _wait_group_gone,
     linux_only,
     supported_host_only,
+    task_scope_only,
 )
 
 # Every test here may start a child, so every work directory goes under the
@@ -1925,3 +1926,157 @@ class TestTheBagsPathGrantsAtTheIsolatedLevel:
                 required=IsolationLevel.ISOLATED,
             )
         assert spawned == []
+
+
+def _spawn_many(count: int) -> dict[str, Any]:
+    return {
+        "count": count,
+        "ignore_sigterm": False,
+        "hold_stdout": False,
+        "seconds": 2.0,
+        "linger": False,
+        "pid_file": "",
+    }
+
+
+@linux_only
+class TestTheTaskBoundIsRefusedWithoutAScope:
+    """No user systemd session, no task bound: refused before anything starts."""
+
+    def test_no_runtime_directory_is_a_refusal_naming_the_bound(
+        self, spawned, monkeypatch
+    ):
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+        with pytest.raises(SandboxUnavailableError, match="max_tasks") as caught:
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+        assert "XDG_RUNTIME_DIR" in str(caught.value)
+        assert caught.value.required is IsolationLevel.BOUNDED
+        assert caught.value.available == frozenset()
+        assert spawned == []
+
+    def test_a_runtime_directory_with_no_bus_is_a_refusal(
+        self, spawned, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        with pytest.raises(SandboxUnavailableError, match="bus"):
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+        assert spawned == []
+
+    def test_no_systemd_run_on_the_path_is_a_refusal(
+        self, spawned, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("PATH", str(tmp_path))
+        with pytest.raises(SandboxUnavailableError, match="systemd-run"):
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+        assert spawned == []
+
+    def test_a_relative_runtime_directory_is_a_refusal(self, spawned, monkeypatch):
+        monkeypatch.setenv("XDG_RUNTIME_DIR", "run/user")
+        with pytest.raises(SandboxUnavailableError, match="XDG_RUNTIME_DIR"):
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+        assert spawned == []
+
+    def test_without_a_task_bound_no_scope_is_asked_for(self, spawned, monkeypatch):
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+        assert _run("echo", {"value": 1}).value == 1
+        assert spawned[0].args[0] == sys.executable
+        assert "XDG_RUNTIME_DIR" not in str(spawned[0].args)
+
+
+@linux_only
+@task_scope_only
+class TestTheTaskBound:
+    def test_the_child_starts_under_an_absolute_systemd_run_scope(self, spawned):
+        result = _run("echo", {"value": 7}, ComputeBounds(max_tasks=16))
+        assert result.value == 7
+        argv = list(spawned[0].args)
+        assert os.path.isabs(argv[0]) and os.path.basename(argv[0]) == "systemd-run"
+        assert argv[1:4] == ["--user", "--scope", "--collect"]
+        assert "TasksMax=16" in argv
+        assert not any(item.startswith("RuntimeMaxSec=") for item in argv)
+        assert argv[argv.index("--") + 1 :][:2] == [sys.executable, "-I"]
+
+    def test_a_wall_bound_gives_the_scope_a_runtime_past_the_parents_deadline(
+        self, spawned, compute
+    ):
+        compute(kill_grace_seconds=0.5)
+        _run("echo", {"value": 1}, ComputeBounds(max_tasks=16, wall_seconds=30.0))
+        argv = list(spawned[0].args)
+        assert "RuntimeMaxSec=30500000us" in argv
+        assert "TimeoutStopSec=500000us" in argv
+
+    def test_the_leader_keeps_its_own_session_and_group(self):
+        result = _run("report_environment", bounds=ComputeBounds(max_tasks=16))
+        seen = result.value
+        assert isinstance(seen, dict)
+        assert seen["pid"] == seen["pgid"] == seen["sid"]
+        assert "XDG_RUNTIME_DIR" not in seen["environ_keys"]
+
+    def test_some_fork_past_the_cap_fails_in_the_child(self):
+        # The cap counts threads as well as processes, so where exactly the
+        # first fork fails is not pinned; that one does, and the run ends.
+        result = _run(
+            "spawn_children",
+            _spawn_many(16),
+            ComputeBounds(max_tasks=4, wall_seconds=PATIENCE_SECONDS),
+        )
+        assert not result.completed
+        assert result.raised is not None
+        assert result.raised.type_name == "BlockingIOError"
+
+    def test_forks_within_the_cap_complete(self):
+        result = _run(
+            "spawn_children",
+            _spawn_many(2),
+            ComputeBounds(max_tasks=64, wall_seconds=PATIENCE_SECONDS),
+        )
+        assert result.completed
+
+    @supported_host_only
+    def test_the_cap_holds_at_the_isolated_level(self):
+        result = _run(
+            "spawn_children",
+            _spawn_many(16),
+            ComputeBounds(max_tasks=4, wall_seconds=PATIENCE_SECONDS),
+            required=IsolationLevel.ISOLATED,
+        )
+        assert result.raised is not None
+        assert result.raised.type_name == "BlockingIOError"
+        assert result.isolation is IsolationLevel.ISOLATED
+
+    def test_the_scopes_runtime_stop_is_the_wall_bound(self, monkeypatch):
+        """With the parent's deadline and the child's timer both gone, the scope ends it."""
+        monkeypatch.setattr(bounded_runner._Run, "_deadline", lambda self: None)
+        started = time.monotonic()
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "sleep",
+                {"seconds": PATIENCE_SECONDS, "disarm_backstop": True},
+                ComputeBounds(max_tasks=16, wall_seconds=1.0),
+            )
+        assert caught.value.bound is Bound.WALL
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
+
+    def test_a_sigterm_before_the_wall_is_not_the_wall_bound(self):
+        with pytest.raises(SandboxWorkerError, match="SIGTERM"):
+            _run(
+                "kill_self",
+                {"signal_number": int(signal.SIGTERM)},
+                ComputeBounds(max_tasks=16, wall_seconds=PATIENCE_SECONDS),
+            )
+
+    def test_a_handshake_that_does_not_attest_the_task_limit_is_refused(self, tmp_path):
+        body = "send(fd, handshake() + result(value=1))\n"
+        with pytest.raises(SandboxWorkerError, match="task limit"):
+            _run_fake(tmp_path, body, ComputeBounds(max_tasks=16))
+
+    def test_a_task_limit_wider_than_the_bound_is_refused(self, tmp_path):
+        body = "send(fd, handshake(tasks_max=64) + result(value=1))\n"
+        with pytest.raises(SandboxWorkerError, match="task limit"):
+            _run_fake(tmp_path, body, ComputeBounds(max_tasks=16))
+
+    def test_the_audit_line_names_the_task_bound(self, caplog):
+        caplog.set_level(logging.INFO, logger=bounded_runner.__name__)
+        _run("echo", {"value": 1}, ComputeBounds(max_tasks=16))
+        (record,) = [r for r in caplog.records if r.name == bounded_runner.__name__]
+        assert "tasks=16" in record.getMessage()

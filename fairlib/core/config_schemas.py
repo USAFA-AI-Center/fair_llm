@@ -493,6 +493,10 @@ class ComputeToolLimits(BaseModel):
     """Size each file this tool's child writes may reach; 0 inherits
     limits.compute."""
 
+    max_tasks: int = Field(default=0, ge=0)
+    """Processes and threads this tool's child tree may hold; 0 inherits
+    limits.compute."""
+
 
 class ComputeLimits(BaseModel):
     """Ceilings on a bounded child process. 0 = unlimited on every cap.
@@ -525,6 +529,12 @@ class ComputeLimits(BaseModel):
     holds every file to it, not the total, so a child that writes many files
     uses the cap once per file until another bound ends it. A write past it
     kills the child and trips the file_size bound."""
+
+    max_tasks: int = Field(default=0, ge=0)
+    """Processes and threads the child's whole tree may hold at once; 0 =
+    unlimited. A user systemd scope enforces it, so a run with it set is
+    refused where no user systemd session with the pids controller is
+    available. A fork or a thread past it fails inside the child."""
 
     reply_bytes: int = Field(default=0, ge=0)
     """Bytes of the child's reply the parent reads; 0 = up to the protocol's

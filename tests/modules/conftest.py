@@ -7,7 +7,8 @@ process group die, and the fixtures that record every process a test
 starts, put the work directory under the test's own directory, set
 limits.compute for one test, give one test a bounded pool of its own, and
 give a runner or a manager an isolation probe that refuses the isolated
-level, with the mark for the twins that need a host able to confine.
+level, with the mark for the twins that need a host able to confine and
+the mark for the tests that need a host able to start a task scope.
 Every process a test starts leads its own group and is force-killed when
 the test ends; nothing here limits, signals or confines the pytest process.
 """
@@ -30,7 +31,7 @@ import pytest
 
 import fairlib.core.config as config_mod
 import fairlib.modules.security.basic_security_manager as manager_mod
-from fairlib.modules.security import confinement
+from fairlib.modules.security import bounded_runner, confinement
 from fairlib.modules.security.bounded_runner import BoundedRunner
 
 # Generous on purpose: a loaded machine must not fail a test that is about
@@ -55,6 +56,16 @@ supported_host_only = pytest.mark.skipif(
     not _HOST_SUPPORT.verified,
     reason="the isolated level needs a verified architecture, Landlock ABI 4 or "
     "later and the seccomp filter mode: " + _HOST_SUPPORT.reason,
+)
+
+# Whether this host can start a task scope, asked once: the answer reads the
+# environment and the cgroup files only, and starts nothing.
+_TASK_SCOPE = bounded_runner._task_scope()
+
+task_scope_only = pytest.mark.skipif(
+    isinstance(_TASK_SCOPE, str),
+    reason="the task bound needs a user systemd session with the pids "
+    f"controller: {_TASK_SCOPE}",
 )
 
 

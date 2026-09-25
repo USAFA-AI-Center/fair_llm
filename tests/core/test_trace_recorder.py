@@ -140,6 +140,7 @@ def test_the_bounded_run_event_is_traced_as_plain_data():
             "wall_seconds": 10.0,
             "output_bytes": 0,
             "file_bytes": 0,
+            "max_tasks": 0,
         },
         "outcome": "bound_tripped",
         "duration_seconds": 10.25,

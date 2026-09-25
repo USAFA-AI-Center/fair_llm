@@ -159,6 +159,7 @@ from tests.modules.conftest import (
     _wait_group_gone,
     linux_only,
     supported_host_only,
+    task_scope_only,
 )
 
 # Every test here may start a child, so every work directory goes under the
@@ -411,6 +412,31 @@ class TestOneEventPerRun:
         assert len(events) == 1
         _check_event(events[0], "echo", None)
         assert events[0].outcome is Outcome.REFUSED
+
+    def test_a_task_bound_with_no_scope_is_refused(self, spawned, monkeypatch):
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+        bus, events = _bus()
+        bounds = ComputeBounds(max_tasks=8)
+        with pytest.raises(SandboxUnavailableError, match="max_tasks"):
+            BasicSecurityManager(events=bus).run_bounded(
+                _entry("echo"), {"value": 1}, bounds=bounds
+            )
+        assert len(events) == 1
+        _check_event(events[0], "echo", bounds)
+        assert events[0].outcome is Outcome.REFUSED
+        assert spawned == []
+
+    @task_scope_only
+    def test_a_task_bound_run_completes_with_the_bound_on_its_event(self, spawned):
+        bus, events = _bus()
+        bounds = ComputeBounds(max_tasks=16)
+        BasicSecurityManager(events=bus).run_bounded(
+            _entry("echo"), {"value": 1}, bounds=bounds
+        )
+        assert len(events) == 1
+        _check_event(events[0], "echo", bounds)
+        assert events[0].bounds.max_tasks == 16
+        assert events[0].outcome is Outcome.COMPLETED
 
     @supported_host_only
     def test_completed_isolated(self, spawned):

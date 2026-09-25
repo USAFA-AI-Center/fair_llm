@@ -238,6 +238,7 @@ limits:
     wall_seconds: 0              # spawn to the kill of the whole process group
     output_bytes: 0              # kept from each of the child's output streams
     file_bytes: 0                # size each file the child writes may reach; per file, not a total
+    max_tasks: 0                 # processes and threads of the child's tree; needs a user systemd session
     reply_bytes: 0               # child reply the parent reads; 0 = up to the protocol ceiling of 64 MiB
     request_bytes: 0             # one request sent to the child
     kill_grace_seconds: 0        # SIGTERM to SIGKILL; 0 = SIGKILL at once, the strictest value, not unlimited

@@ -12,12 +12,13 @@ stays in the group.
 At the bounded level this gives a resource bound and nothing more. The
 child runs as the same user: it can read that user's files, open sockets
 and signal other processes, and a process that leaves the process group,
-with setpgid or setsid, survives the kill. The number of processes the child creates is
-not bounded: a child that forks in a loop fills the process table until
-the wall clock ends it. A child notices its parent's death through a
-watchdog thread, so an entry point inside one long C call outlives the
-parent until that call returns unless a wall clock ends it first, and the
-processes it started outlive it as long; the child's own wall-clock timer
+with setpgid or setsid, survives the kill. The number of processes the
+child creates is bounded only by the task bound: without it, a child that
+forks in a loop fills the process table until the wall clock ends it. A
+child notices its parent's death through a watchdog thread, so an entry
+point inside one long C call outlives the parent until that call returns
+unless a wall clock ends it first, and the processes it started outlive it
+as long; the child's own wall-clock timer
 is displaced by an entry point that uses SIGALRM or the real-time interval
 timer itself, and an entry point can disable the watchdog or the timer,
 because it shares the process. Disk is bounded only per file, by the
@@ -42,6 +43,21 @@ directory with the limits section and no key. A child that cannot confine
 itself refuses the run before its entry point is imported, and that
 refusal is a SandboxUnavailableError, never a run at a weaker level.
 
+The task bound. A run whose bounds set max_tasks starts its child through
+systemd-run as a transient scope of the user's service manager, whose
+TasksMax holds every process and thread of the child's tree, whatever
+session or group it moves to; with a wall clock set, the scope's
+RuntimeMaxSec is the wall clock plus the kill grace, a backstop behind the
+parent's own deadline that also ends a tree whose watchdog was disabled,
+and its TimeoutStopSec is the kill grace. systemd-run is looked up on this
+process's PATH and started by its absolute path, with the runtime directory
+that reaches the user's bus added to that one spawn's environment; the
+child drops it. The scope needs a user systemd session with the pids
+controller delegated to it; without one a run with a task bound is refused
+before any process starts, never run without it. The child reads the task
+limit of its cgroup back into its handshake, and a handshake that does not
+state one within the bound is refused.
+
 Trust. The handshake frame is written by the child's own code before any
 code of the entry point's module runs, so the isolation level a result
 reports is taken from it. Everything after it is untrusted: the result
@@ -60,6 +76,7 @@ import os
 import selectors
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -68,7 +85,7 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 from importlib.machinery import ModuleSpec
-from typing import Callable, Mapping, Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence, Union
 
 from fairlib.core import config
 from fairlib.core.errors import (
@@ -164,6 +181,25 @@ _OWNER_ONLY = 0o700
 
 _MAIN_MODULE = "__main__"
 
+_TASK_LAUNCHER = "systemd-run"
+"""The program that starts a child with a task bound inside a transient scope."""
+
+_RUNTIME_VARIABLE = "XDG_RUNTIME_DIR"
+"""The variable that names the directory holding the user's bus socket."""
+
+_BUS_SOCKET = "bus"
+
+_UNIFIED_HIERARCHY = "/sys/fs/cgroup"
+_UNIFIED_CONTROLLERS = "cgroup.controllers"
+_PIDS_CONTROLLER = "pids"
+
+_MICROSECONDS = 1_000_000
+
+_SHORTEST_STOP_MICROSECONDS = 1000
+"""The scope's stop timeout when the kill grace is 0. A timeout of 0 would
+mean no timeout at all to systemd, so the strictest grace is one
+millisecond there."""
+
 _STDOUT = "stdout"
 _STDERR = "stderr"
 
@@ -175,6 +211,89 @@ class _Stop(Enum):
     OUTPUT = "output"
     CANCEL = "cancel"
     REPLY = "reply"
+
+
+@dataclass(frozen=True)
+class _TaskScope:
+    """How a child with a task bound is started: the launcher and the user's runtime directory."""
+
+    launcher: str
+    runtime_dir: str
+
+    def command(
+        self, bounds: ComputeBounds, grace_seconds: float, child: list[str]
+    ) -> list[str]:
+        """The command that starts child inside a scope holding bounds' task bound."""
+        command = [
+            self.launcher,
+            "--user",
+            "--scope",
+            "--collect",
+            "--quiet",
+            "-p",
+            f"TasksMax={bounds.max_tasks}",
+        ]
+        if bounds.wall_seconds != 0:
+            runtime = round((bounds.wall_seconds + grace_seconds) * _MICROSECONDS)
+            stop = max(
+                round(grace_seconds * _MICROSECONDS), _SHORTEST_STOP_MICROSECONDS
+            )
+            command += [
+                "-p",
+                f"RuntimeMaxSec={runtime}us",
+                "-p",
+                f"TimeoutStopSec={stop}us",
+            ]
+        return command + ["--"] + child
+
+
+def _task_scope() -> "Union[_TaskScope, str]":
+    """How this host starts a task scope, or why it cannot.
+
+    It needs systemd-run on this process's PATH, the user's bus socket in
+    the runtime directory, the cgroup v2 hierarchy, and the pids controller
+    delegated to the user's service manager. Nothing is started to find
+    out: only the environment and those files are read.
+    """
+    if not sys.platform.startswith("linux"):
+        return "a task scope is a feature of systemd on Linux"
+    launcher = shutil.which(_TASK_LAUNCHER)
+    if launcher is None:
+        return f"{_TASK_LAUNCHER} is not on this process's PATH"
+    runtime_dir = os.environ.get(_RUNTIME_VARIABLE, "")
+    if not os.path.isabs(runtime_dir):
+        return (
+            f"{_RUNTIME_VARIABLE} does not name an absolute directory, so the "
+            "user's service manager cannot be reached"
+        )
+    bus = os.path.join(runtime_dir, _BUS_SOCKET)
+    try:
+        is_socket = stat.S_ISSOCK(os.stat(bus).st_mode)
+    except OSError:
+        is_socket = False
+    if not is_socket:
+        return f"there is no user bus socket at {bus}"
+    if not os.path.isfile(os.path.join(_UNIFIED_HIERARCHY, _UNIFIED_CONTROLLERS)):
+        return f"the cgroup v2 hierarchy is not mounted at {_UNIFIED_HIERARCHY}"
+    uid = os.getuid()
+    manager = os.path.join(
+        _UNIFIED_HIERARCHY,
+        "user.slice",
+        f"user-{uid}.slice",
+        f"user@{uid}.service",
+        _UNIFIED_CONTROLLERS,
+    )
+    try:
+        with open(manager, encoding="ascii") as handle:
+            controllers = handle.read(4096).split()
+    except (OSError, UnicodeDecodeError):
+        controllers = []
+    if _PIDS_CONTROLLER not in controllers:
+        return (
+            f"the {_PIDS_CONTROLLER} controller is not delegated to the user's "
+            "service manager"
+        )
+    return _TaskScope(os.path.abspath(launcher), runtime_dir)
 
 
 def _platform_supports_bounds() -> bool:
@@ -481,8 +600,10 @@ class _Run:
         cancel: Optional[threading.Event],
         audit: _Audit,
         label: Optional[str] = None,
+        scope: Optional[_TaskScope] = None,
     ) -> None:
         self._worker_path = worker_path
+        self._scope = scope
         self._entry_point = entry_point
         self._subject = _subject_of(entry_point, label)
         self._arguments = arguments
@@ -523,14 +644,17 @@ class _Run:
         self._make_work_dir()
         self._spawn()
         self._watch(frame)
-        deadline: Optional[float] = None
-        if self._bounds.wall_seconds != 0:
-            deadline = self._spawned_at + self._bounds.wall_seconds
-        self._serve(deadline, watching=True)
+        self._serve(self._deadline(), watching=True)
         polite = self._stop in (_Stop.WALL, _Stop.OUTPUT, _Stop.CANCEL)
         if polite and not self._exited and self._knobs.grace_seconds > 0:
             self._signal_group(signal.SIGTERM)
             self._serve(time.monotonic() + self._knobs.grace_seconds, watching=False)
+
+    def _deadline(self) -> Optional[float]:
+        """When the parent stops the run for its wall clock; None without one."""
+        if self._bounds.wall_seconds == 0:
+            return None
+        return self._spawned_at + self._bounds.wall_seconds
 
     def _open_result_pipe(self) -> None:
         try:
@@ -555,6 +679,7 @@ class _Run:
                 wall_seconds=self._bounds.wall_seconds,
                 output_bytes=self._bounds.output_bytes,
                 file_bytes=self._bounds.file_bytes,
+                max_tasks=self._bounds.max_tasks,
                 kill_grace_seconds=self._knobs.grace_seconds,
                 int_max_str_digits=sys.get_int_max_str_digits(),
                 text_chars=self._knobs.text_chars,
@@ -624,10 +749,15 @@ class _Run:
         work_dir = self._work_dir
         if work_dir is None:
             raise SandboxWorkerError("The bounded child has no work directory.")
+        command = [executable, "-I", self._worker_path]
+        if self._scope is not None:
+            command = self._scope.command(
+                self._bounds, self._knobs.grace_seconds, command
+            )
         self._spawned_at = time.monotonic()
         try:
             self._proc = subprocess.Popen(
-                [executable, "-I", self._worker_path],
+                command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -650,6 +780,8 @@ class _Run:
         environment = {name: work_dir for name in _SCRATCH_VARIABLES}
         if self._settings_path is not None:
             environment[_SETTINGS_VARIABLE] = self._settings_path
+        if self._scope is not None:
+            environment[_RUNTIME_VARIABLE] = self._scope.runtime_dir
         return environment
 
     def _watch(self, frame: bytes) -> None:
@@ -916,8 +1048,10 @@ class _Run:
         """
         bounds = self._bounds
         status = self._exit_status
-        if self._stop == _Stop.WALL or (
-            bounds.wall_seconds != 0 and status == -signal.SIGALRM
+        if (
+            self._stop == _Stop.WALL
+            or (bounds.wall_seconds != 0 and status == -signal.SIGALRM)
+            or self._scope_ended_it(status)
         ):
             raise self._tripped(Bound.WALL, bounds.wall_seconds, "seconds")
         if self._stop == _Stop.OUTPUT or (
@@ -951,6 +1085,22 @@ class _Run:
                 + "."
             )
         return self._judge(problem)
+
+    def _scope_ended_it(self, status: Optional[int]) -> bool:
+        """Whether the task scope's runtime limit ended the leader.
+
+        The scope stops a run whose wall clock has passed with SIGTERM, and
+        with SIGKILL after the grace; the parent's own deadline normally
+        comes first. A leader that dies of either before its wall clock
+        has passed was not stopped by the scope.
+        """
+        if self._scope is None or self._stop is not None:
+            return False
+        wall = self._bounds.wall_seconds
+        if wall == 0 or status not in (-signal.SIGTERM, -signal.SIGKILL):
+            return False
+        ended = self._spawned_at if self._ended_at is None else self._ended_at
+        return ended - self._spawned_at >= wall
 
     def _tripped(
         self, bound: Bound, value: float, unit: str
@@ -1154,9 +1304,10 @@ class BoundedRunner:
 
         Raises:
             SandboxUnavailableError: This platform cannot enforce a bound,
-                required is a level this runner does not reach, or an
-                isolated child could not confine itself before its entry
-                point was imported.
+                required is a level this runner does not reach, the bounds
+                set a task bound and no user systemd scope can be started,
+                or an isolated child could not confine itself before its
+                entry point was imported.
             ResourceBoundExceededError: A bound stopped the run; bound says
                 which.
             SandboxWorkerError: Anything else: a refusal before the spawn,
@@ -1199,7 +1350,7 @@ class BoundedRunner:
         return (
             f"cpu={bounds.cpu_seconds} memory={bounds.memory_bytes} "
             f"wall={bounds.wall_seconds} output={bounds.output_bytes} "
-            f"file={bounds.file_bytes}"
+            f"file={bounds.file_bytes} tasks={bounds.max_tasks}"
         )
 
     def _run(
@@ -1221,6 +1372,7 @@ class BoundedRunner:
             raise ConfigurationError(
                 f"bounds must be a ComputeBounds, not a {type_name(bounds)}."
             )
+        scope = self._scope_for(entry_point, label, bounds, required)
         if cancel is not None and cancel.is_set():
             raise SandboxWorkerError(
                 f"The bounded run of {bounded(_subject_of(entry_point, label), _LOG_TEXT_CHARS)} "
@@ -1253,12 +1405,37 @@ class BoundedRunner:
             cancel,
             audit,
             label,
+            scope,
         )
         try:
             run.execute()
         finally:
             run.end()
         return run.outcome()
+
+    @staticmethod
+    def _scope_for(
+        entry_point: str,
+        label: Optional[str],
+        bounds: ComputeBounds,
+        required: IsolationLevel,
+    ) -> Optional[_TaskScope]:
+        """The task scope a run with a task bound starts in; refused when there is none."""
+        if bounds.max_tasks == 0:
+            return None
+        found = _task_scope()
+        if isinstance(found, str):
+            subject = bounded(_subject_of(entry_point, label), _LOG_TEXT_CHARS)
+            raise SandboxUnavailableError(
+                f"The bounded run of {subject} has a task bound of "
+                f"{bounds.max_tasks} (max_tasks, limits.compute.max_tasks), which a "
+                "user systemd scope enforces, and no scope can be started here: "
+                f"{found}. No level reaches the bound on this host, so the run is "
+                "refused rather than run without it.",
+                required=required,
+                available=frozenset(),
+            )
+        return found
 
     def _require(self, required: IsolationLevel) -> None:
         """Refuse a level this platform or this runner does not reach."""

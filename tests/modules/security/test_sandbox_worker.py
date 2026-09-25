@@ -46,6 +46,7 @@ def _request(function: str, arguments: Optional[dict[str, Any]] = None, **fields
         "wall_seconds": 0.0,
         "output_bytes": 0,
         "file_bytes": 0,
+        "max_tasks": 0,
         "kill_grace_seconds": 0.0,
         "int_max_str_digits": 4300,
         "text_chars": 0,
@@ -391,6 +392,21 @@ class TestHandshakeAndResult:
         assert code == 0, child.stderr
         handshake, _ = child.frames
         assert handshake["file_size_bytes"] is None
+
+    def test_no_task_bound_attests_no_task_limit(self, spawn):
+        child, code = _run(spawn, _request("echo", {"value": 1}))
+        assert code == 0, child.stderr
+        handshake, _ = child.frames
+        assert handshake["tasks_max"] is None
+
+    def test_a_task_bound_attests_the_limit_of_the_cgroup_it_runs_in(self, spawn):
+        # Spawned here, the worker shares this process's cgroup, so it reads
+        # the same limit; the parent refuses the run when that is not within
+        # the bound, which only a task scope makes it.
+        child, code = _run(spawn, _request("echo", {"value": 1}, max_tasks=8))
+        assert code == 0, child.stderr
+        handshake, _ = child.frames
+        assert handshake["tasks_max"] == protocol._tasks_limit()
 
 
 @linux_only
@@ -1371,3 +1387,44 @@ class TestTheDescriptorScan:
     def test_the_selftest_source_reads_no_proc_descriptor_table(self):
         source = Path(sandbox_selftest.__file__).read_text(encoding="utf-8")
         assert "/proc/self/fd" not in source
+
+
+class TestTheTaskLimitReadBack:
+    """The worker reads its task limit from the cgroup v2 file it runs under."""
+
+    def _hierarchy(
+        self, tmp_path: Path, own: str, pids_max: Optional[str]
+    ) -> tuple[str, str]:
+        cgroup = tmp_path / "cgroup"
+        cgroup.write_text(own, encoding="ascii")
+        root = tmp_path / "fs"
+        leaf = root / "user.slice" / "run-x.scope"
+        leaf.mkdir(parents=True)
+        if pids_max is not None:
+            (leaf / "pids.max").write_text(pids_max, encoding="ascii")
+        return str(cgroup), str(root)
+
+    def test_a_number_is_the_limit(self, tmp_path: Path) -> None:
+        own, root = self._hierarchy(tmp_path, "0::/user.slice/run-x.scope\n", "7\n")
+        assert protocol._tasks_limit(own, root) == 7
+
+    @pytest.mark.parametrize(
+        ("own", "pids_max"),
+        [
+            ("0::/user.slice/run-x.scope\n", "max\n"),
+            ("0::/user.slice/run-x.scope\n", None),
+            ("0::/user.slice/run-x.scope\n", "seven\n"),
+            ("0::/user.slice/run-x.scope\n", "-1\n"),
+            ("4:pids:/user.slice/run-x.scope\n", "7\n"),
+            ("0::/user.slice/../../run-x.scope\n", "7\n"),
+            ("", "7\n"),
+        ],
+    )
+    def test_anything_else_is_no_limit(
+        self, tmp_path: Path, own: str, pids_max: Optional[str]
+    ) -> None:
+        cgroup, root = self._hierarchy(tmp_path, own, pids_max)
+        assert protocol._tasks_limit(cgroup, root) is None
+
+    def test_an_unreadable_cgroup_file_is_no_limit(self, tmp_path: Path) -> None:
+        assert protocol._tasks_limit(str(tmp_path / "absent"), str(tmp_path)) is None
