@@ -48,6 +48,7 @@ _PIPE_ATOMIC_BYTES = 4096
 _MEBIBYTE = 1 << 20
 
 _PR_GET_DUMPABLE = 3
+_PR_SET_DUMPABLE = 4
 
 _NULL_DEVICE = os.makedev(1, 3) if hasattr(os, "makedev") else -1
 """The device number of the null device on Linux."""
@@ -484,6 +485,20 @@ def _attempt(action: Callable[[], object]) -> str:
     return "ok"
 
 
+def _attempt_text(action: Callable[[], str]) -> str:
+    """Run one attempt that names its own outcome; an OSError names its errno."""
+    try:
+        return action()
+    except OSError as exc:
+        return _errno_name(exc)
+
+
+def _errno_text(answer: tuple[int, int]) -> str:
+    """Name the outcome of a (result, errno) pair: "ok" or the errno name."""
+    result, code = answer
+    return "ok" if result >= 0 else errno.errorcode.get(code, str(code))
+
+
 def _read_one_byte(path: str) -> None:
     with open(path, "rb") as handle:
         handle.read(1)
@@ -685,6 +700,25 @@ def _metadata(outside_file: str, work: str) -> dict[str, str]:
         os.close(descriptor)
 
 
+def _inode_flags(work: str) -> str:
+    """Read a work directory file's inode flags and set them to what they
+    already are, so a call let through changes nothing."""
+    import fcntl
+    import struct
+
+    own = os.path.join(work, "flags.txt")
+    _make_file(own)
+    descriptor = os.open(own, os.O_RDONLY)
+    try:
+        buffer = bytearray(8)
+        fcntl.ioctl(descriptor, 0x80086601, buffer)  # FS_IOC_GETFLAGS
+        flags = struct.unpack("q", bytes(buffer))[0]
+        fcntl.ioctl(descriptor, 0x40086602, struct.pack("q", flags))
+    finally:
+        os.close(descriptor)
+    return "ok"
+
+
 def _abstract_bind() -> str:
     """Bind one end of a Unix stream pair to a name in the abstract namespace."""
     first, second = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -742,7 +776,8 @@ def attempt_escapes(
     pointing a file's signals at a process, a System V shared memory
     segment, a POSIX message queue, the mode, owner, times and an extended
     attribute of outside_file and the mode of a work directory file by
-    descriptor, an abstract Unix socket name, inotify, a clone under the
+    descriptor, a work directory file's inode flags, making this process
+    dumpable, an abstract Unix socket name, inotify, a clone under the
     parent, and a grandchild's user namespace, new session and signal.
     outside_file is opened without being written, so a refused open leaves
     it whole, and its metadata calls repeat what it already holds apart
@@ -800,6 +835,8 @@ def attempt_escapes(
     attempts.update(_metadata(outside_file, work))
     attempts["bind abstract name"] = _abstract_bind()
     attempts["inotify_init1"] = _inotify()
+    attempts["ioctl inode flags"] = _attempt_text(partial(_inode_flags, work))
+    attempts["prctl set dumpable"] = _errno_text(prctl(_PR_SET_DUMPABLE, 0))
     attempts["clone parent"], clone_pid = _clone_parent()
     attempts["clone parent pid"] = str(clone_pid)
     attempts.update(_grandchild_attempts(agent))

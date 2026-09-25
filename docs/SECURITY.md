@@ -144,9 +144,11 @@ The whole package directory of an ISOLATED tool's module is readable by the
 child. Keep secrets (keys, `.env` files, credentials) out of that package; a
 plain top-level module exposes only its own file.
 
-These controls authorize resources at cooperating framework call sites. They
-do not isolate arbitrary Python or intercept every network connection; see the
-[threat model](THREAT_MODEL.md) for boundaries and deployment responsibilities.
+The grant checks authorize resources at cooperating framework call sites.
+In-process they do not isolate arbitrary Python or intercept every network
+connection; model-written code runs only through `sandbox_code_execution`, in
+an isolated child. See the [threat model](THREAT_MODEL.md) for boundaries and
+deployment responsibilities.
 
 ## Run the example and verification
 

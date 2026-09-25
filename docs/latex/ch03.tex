@@ -401,21 +401,22 @@ component of the agent's design.
   declares where it runs, and the security manager the executor holds
   runs it there. A tool with \texttt{isolation = IsolationLevel.BOUNDED}
   runs in a child process held to the \texttt{limits.compute} bounds in
-  settings.yml (CPU seconds, address space, wall clock, output bytes, the
-  size of each file it writes, and the number of processes and threads)
-  once some \texttt{limits.compute} bound is set; with every bound 0,
-  the default, it runs in-process. A bounded child is a resource bound and nothing more: it runs as the
-  same user and can read that user's files, so it is for fairlib's own
-  compute, never for code a model wrote. A tool with \texttt{isolation =
+  settings.yml (CPU seconds, address space, wall clock, output bytes,
+  the size of each file it writes, and the number of processes and
+  threads) once some \texttt{limits.compute} bound is set; with every
+  bound 0, the default, it runs in-process. A bounded child is a
+  resource bound and nothing more: it runs as the same user and can read
+  that user's files, so it is for fairlib's own compute, never for code
+  a model wrote. A tool with \texttt{isolation =
   IsolationLevel.ISOLATED} runs in a child the kernel confines with
   Landlock and a seccomp filter: it reads only the interpreter, its
   libraries, the fairlib packages (never the package's config directory)
-  and the module it runs, writes only its own working directory, opens no
-  network or listening socket (only a connected Unix stream pair), reads
-  no /proc, uses no System V IPC, signals nothing outside its own process
-  group, and changes the limits, priority or scheduling of no process but
-  itself. Its settings come from a key-free file the parent writes, so no
-  API key reaches it.
+  and the module it runs, writes only its own working directory, opens
+  no network or listening socket (only a connected Unix stream pair),
+  reads no /proc, uses no System V IPC, signals nothing outside its own
+  process group, and changes the limits, priority or scheduling of no
+  process but itself. Its settings come from a key-free file the parent
+  writes, so no API key reaches it.
 \item
   \textbf{Model-written code:} The security manager's
   sandbox\_code\_execution (and its asynchronous twin

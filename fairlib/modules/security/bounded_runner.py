@@ -279,9 +279,27 @@ def _entries(dir_fd: int) -> list[tuple[str, bool]]:
         return [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in listing]
 
 
+def _make_owners(parent_fd: int, name: str) -> None:
+    """Give the owner every right on the directory name under parent_fd.
+
+    Nothing is changed when the owner already holds them. The change never
+    follows a symbolic link where the C library can refuse to; one that
+    cannot (glibc before 2.32, or without /proc before 2.39) changes the
+    name as it stands, which the caller has just seen as a real directory
+    in a tree whose writers are all dead.
+    """
+    status = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    if stat.S_IMODE(status.st_mode) & _OWNER_ONLY == _OWNER_ONLY:
+        return
+    try:
+        os.chmod(name, _OWNER_ONLY, dir_fd=parent_fd, follow_symlinks=False)
+    except (NotImplementedError, ValueError):
+        os.chmod(name, _OWNER_ONLY, dir_fd=parent_fd)
+
+
 def _open_directory(parent_fd: int, name: str) -> int:
     """Make the directory name under parent_fd the owner's to empty, then open it."""
-    os.chmod(name, _OWNER_ONLY, dir_fd=parent_fd, follow_symlinks=False)
+    _make_owners(parent_fd, name)
     return os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
 
 
@@ -310,7 +328,7 @@ def _remove_tree(path: str) -> None:
     grows past PATH_MAX, and without recursion: each directory directly
     under the top has its files unlinked and its own directories moved up
     into the top, and is then removed, until the top is empty. At most
-    three descriptors are open at a time. Every directory is made the
+    four descriptors are open at a time, a listing's own copy included. Every directory is made the
     owner's before it is opened, and a symbolic link is unlinked, never
     followed. Raises OSError when something cannot be removed.
     """
@@ -332,12 +350,7 @@ def _remove_tree(path: str) -> None:
                     try:
                         for inner, inner_is_directory in _entries(inner_fd):
                             if inner_is_directory:
-                                os.chmod(
-                                    inner,
-                                    _OWNER_ONLY,
-                                    dir_fd=inner_fd,
-                                    follow_symlinks=False,
-                                )
+                                _make_owners(inner_fd, inner)
                                 serial = _hoist(inner_fd, inner, top_fd, serial)
                             else:
                                 os.unlink(inner, dir_fd=inner_fd)

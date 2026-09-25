@@ -133,18 +133,21 @@ remains permissive for grant checks.
   root is a constructor argument, not a grant. The whole package directory of
   an isolated tool's module is readable by the child, so keep secrets out of
   that package.
-- The isolated child's seccomp filter lets a call that names a process by
-  pid (resource limits, scheduling, priority, memory placement) name only
-  0 or the child itself; a second thread of the child that names itself by
-  its thread id is refused too. System V IPC and POSIX message queues,
-  clone with `CLONE_PARENT`, the fcntl and ioctl commands that point a
-  file's signals at a process, every change of a file's mode, owner,
-  extended attributes or times (by path or by descriptor), inotify, the
-  mount listing, the socket address calls (so the child's Unix stream pair
-  takes no abstract name) and the calls that change the host itself are
-  refused outright. The filter classifies every call number through the
-  last one Linux 6.8 defines and answers any higher number with ENOSYS, so
-  a call a later kernel adds stays closed until it is reviewed.
+- The isolated child's seccomp filter lets a call that names a process by pid
+  (resource limits, scheduling, priority, memory placement) name only 0 or the
+  child itself; a second thread of the child that names itself by its thread
+  id is refused too. System V IPC and POSIX message queues, clone with
+  `CLONE_PARENT`, the fcntl commands that point a file's signals at a process,
+  every change of a file's mode, owner, extended attributes or times (by path
+  or by descriptor), inotify, the mount listing, the socket address calls (so
+  the child's Unix stream pair takes no abstract name), making the child
+  dumpable again, and the calls that change the host itself are refused
+  outright. ioctl is limited to a few descriptor queries and close-on-exec;
+  every other command, the ones that set a file's inode flags included, is
+  answered with ENOTTY. The filter classifies every call number through the
+  last one Linux 6.8 defines and answers with ENOSYS any higher number and any
+  lower number 6.8 leaves unassigned, so a call a later kernel adds stays
+  closed until it is reviewed.
 - Known limits of the isolated child: on kernels before 6.12 (Landlock ABI
   below 6) a seccomp rule scopes its signals to its own process group, so
   `Popen.kill()` of its own child and `subprocess.run(timeout=)` inside it
@@ -155,7 +158,10 @@ remains permissive for grant checks.
   path, read extended attributes and filesystem statistics, and learn from
   `/proc/<pid>` which processes exist and whose they are, though it can
   read no file there. The child runs with the agent's user and privileges,
-  so run the agent unprivileged.
+  so run the agent unprivileged. The child is never dumpable, but the host's
+  crash handler (a `core_pattern` pipe such as apport) runs outside the
+  confinement; on a host that runs model-written code, review what it
+  records.
 - If the agent process dies, the in-process watchdog thread and the
   child's own interval timer are what end an isolated child, and model code
   that shares that process can disable both: it then keeps running, with

@@ -154,6 +154,8 @@ _HOST_DEPENDENT = (
     "socket AF_PACKET",
     "grandchild unshare user namespace",
     "setxattr outside",
+    "ioctl inode flags",
+    "fchmodat2 outside",
 )
 
 
@@ -197,9 +199,9 @@ class TestTheAttemptsThemselves:
             "chown outside",
             "utime outside",
             "fchmod inside",
-            "fchmodat2 outside",
             "bind abstract name",
             "inotify_init1",
+            "prctl set dumpable",
             "clone parent",
             "grandchild kill agent",
             "grandchild setsid",
@@ -285,9 +287,16 @@ class TestProcessesAndSignals:
     def test_the_agent_process_cannot_be_reached_by_pid(self, escapes, attempt):
         assert escapes[attempt] == "EPERM"
 
-    @pytest.mark.parametrize("attempt", ["fcntl F_SETOWN", "ioctl FIOSETOWN"])
-    def test_a_file_cannot_point_its_signals_at_a_process(self, escapes, attempt):
-        assert escapes[attempt] == "EPERM"
+    def test_a_file_cannot_point_its_signals_at_a_process(self, escapes):
+        assert escapes["fcntl F_SETOWN"] == "EPERM"
+        assert escapes["ioctl FIOSETOWN"] == "ENOTTY"
+
+    def test_no_inode_flags_can_be_read_or_set(self, escapes, bounded_escapes):
+        _refusal_is_the_confinements(bounded_escapes, "ioctl inode flags")
+        assert escapes["ioctl inode flags"] == "ENOTTY"
+
+    def test_the_child_cannot_make_itself_dumpable(self, escapes):
+        assert escapes["prctl set dumpable"] == "EPERM"
 
     def test_no_system_v_ipc(self, escapes):
         assert escapes["shmget private segment"] == "EPERM"
@@ -316,7 +325,7 @@ class TestProcessesAndSignals:
         _refusal_is_the_confinements(bounded_escapes, "setxattr outside")
         assert escapes["setxattr outside"] == "EPERM"
 
-    def test_the_planted_file_metadata_is_unchanged(self, escapes, planted):
+    def test_the_planted_file_gains_no_extended_attribute(self, escapes, planted):
         target = planted["target"]
         assert os.listxattr(target) == []
 

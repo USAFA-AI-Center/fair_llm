@@ -50,17 +50,17 @@ disables its own watchdog thread and interval timer keeps running, with
 its process group, until something outside ends it. Only
 limits.compute.max_tasks ends it without the parent: the child then runs
 in a systemd scope, whose runtime limit is set when wall_seconds is.
-Before it imports the entry point the
-child moves the liveness channel to a private close-on-exec descriptor and
-points descriptor 0 at the null device, so the entry point and its
-children read an empty standard input. Descriptors 1 and 2 are the entry
-point's own standard output and standard error, two separate pipes the
-child never touches. The reply travels on the result pipe alone, so
-nothing the entry point or a library writes can corrupt it.
-The request names the result pipe's descriptor in result_fd; the child
-moves it to a private close-on-exec descriptor and closes the number it was
-handed, so no process the entry point starts holds the result pipe, and the
-pipe reaches its end when the child exits whatever else is still running.
+Before it imports the entry point the child moves the liveness channel
+to a private close-on-exec descriptor and points descriptor 0 at the
+null device, so the entry point and its children read an empty standard
+input. Descriptors 1 and 2 are the entry point's own standard output and
+standard error, two separate pipes the child never touches. The reply
+travels on the result pipe alone, so nothing the entry point or a
+library writes can corrupt it. The request names the result pipe's
+descriptor in result_fd; the child moves it to a private close-on-exec
+descriptor and closes the number it was handed, so no process the entry
+point starts holds the result pipe, and the pipe reaches its end when
+the child exits whatever else is still running.
 
 Frames. Every message in either direction is one frame: eight lowercase
 hexadecimal digits giving the byte length of the payload, then the payload,

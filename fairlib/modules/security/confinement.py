@@ -14,7 +14,8 @@ that into a typed refusal. None means the step took effect.
 Seccomp program. The program first checks the audit architecture it was
 built for and kills the process on any other, then kills every x32 call on
 x86_64, then answers with ENOSYS every call number above the highest one it
-classifies, so a call a later kernel adds is closed until it is reviewed.
+classifies and every number below it that the reviewed kernel leaves
+unassigned, so a call a later kernel adds is closed until it is reviewed.
 It refuses with EPERM every socket, every socket pair except a Unix
 stream pair (the asyncio self-pipe), the socket address calls, io_uring,
 new sessions and process groups, tracing and cross-process memory, the
@@ -28,8 +29,10 @@ personality only query, answers clone3 with ENOSYS so the C library falls
 back to clone, whose flags it can read, and refuses clone with any
 new-namespace flag or CLONE_PARENT. The calls that name another process by
 pid (resource limits, scheduling, priority, memory placement, the robust
-futex list) may name only 0 or the child itself, and the fcntl and ioctl
-commands that point a file's signals at a process are refused.
+futex list) may name only 0 or the child itself, the fcntl commands that
+point a file's signals at a process are refused, ioctl is limited to a
+short list of descriptor queries and close-on-exec (every other command is
+answered with ENOTTY), and prctl may not make the child dumpable again.
 Under a signal scope, kill reaches only the child itself, its own process
 group and 0, tgkill only the child's own thread group, and every other
 signal call is refused; a pid argument is compared on its low 32 bits,
@@ -70,8 +73,10 @@ class SyscallTable:
     """The call numbers of one architecture, keyed by the audit value the
     kernel reports for it. An unverified table is shipped but never used to
     confine: the support probe refuses its architecture. reviewed_through is
-    the highest call number the filter classifies; every higher one is
-    answered with ENOSYS."""
+    the highest call number the filter classifies, and unassigned holds the
+    inclusive ranges below it that the reviewed kernel leaves empty; every
+    number above reviewed_through or in one of those ranges is answered
+    with ENOSYS, because a later kernel may put a new call there."""
 
     machine: str
     audit_arch: int
@@ -79,6 +84,7 @@ class SyscallTable:
     verified: bool
     numbers: Mapping[str, int]
     reviewed_through: int
+    unassigned: tuple[tuple[int, int], ...]
 
 
 _X86_64_NUMBERS = {
@@ -349,8 +355,8 @@ _AARCH64_NUMBERS = {
 _REVIEWED_THROUGH = 461
 """The highest call number whose every call was classified for this filter:
 the last one Linux 6.8 defines, on both architectures. The filter answers
-any higher number with ENOSYS, so a call a later kernel adds stays closed
-until it is classified here."""
+any higher number, and any lower number 6.8 leaves unassigned, with ENOSYS,
+so a call a later kernel adds stays closed until it is classified here."""
 
 SYSCALL_TABLES: Mapping[int, SyscallTable] = MappingProxyType(
     {
@@ -361,6 +367,7 @@ SYSCALL_TABLES: Mapping[int, SyscallTable] = MappingProxyType(
             verified=True,
             numbers=MappingProxyType(_X86_64_NUMBERS),
             reviewed_through=_REVIEWED_THROUGH,
+            unassigned=((335, 423),),
         ),
         AUDIT_ARCH_AARCH64: SyscallTable(
             machine="aarch64",
@@ -369,6 +376,7 @@ SYSCALL_TABLES: Mapping[int, SyscallTable] = MappingProxyType(
             verified=False,
             numbers=MappingProxyType(_AARCH64_NUMBERS),
             reviewed_through=_REVIEWED_THROUGH,
+            unassigned=((244, 259), (295, 423)),
         ),
     }
 )
@@ -543,11 +551,28 @@ FCNTL_REFUSED_COMMANDS: tuple[int, ...] = (
 process of the caller's choosing, which would deliver a signal around the
 signal scope."""
 
-IOCTL_REFUSED_COMMANDS: tuple[int, ...] = (
-    0x8901,  # FIOSETOWN
-    0x8902,  # SIOCSPGRP
+IOCTL_ALLOWED_COMMANDS: tuple[int, ...] = (
+    0x5401,  # TCGETS
+    0x5413,  # TIOCGWINSZ
+    0x541B,  # FIONREAD
+    0x5421,  # FIONBIO
+    0x5450,  # FIONCLEX
+    0x5451,  # FIOCLEX
 )
-"""ioctl commands refused with EPERM for the same reason as the fcntl ones."""
+"""The only ioctl commands the child may make; every other command is
+answered with ENOTTY, the answer a library already expects from a file that
+does not take it. The child holds no device and no terminal, so these are
+the queries the interpreter and its libraries make of a descriptor and the
+two that set close-on-exec. Everything else, the commands that set a file's
+inode flags or enable fs-verity included (the kernel checks those against
+the file's owner, not the descriptor's open mode, and Landlock below ABI 5
+does not govern ioctl), never reaches the kernel."""
+
+PRCTL_REFUSED_OPTIONS: tuple[int, ...] = (4,)  # PR_SET_DUMPABLE
+"""prctl options refused with EPERM. The child clears its dumpable flag
+before the filter is installed, and this keeps it cleared: a dumpable
+process that crashes feeds the host's core-dump helper, which runs outside
+the confinement."""
 
 SIGNAL_REFUSED_SYSCALLS: tuple[str, ...] = (
     "tkill",
@@ -643,14 +668,15 @@ def _guarded(
 
 
 def _allow_values(
-    offset: int, values: Sequence[int]
+    offset: int, values: Sequence[int], refusal: int = errno.EPERM
 ) -> list[tuple[int, int, int, int]]:
-    """Allow the call when the argument word equals one of values, else EPERM."""
+    """Allow the call when the argument word equals one of values, else
+    answer with the refusal errno."""
     block = [_op(_BPF_LD_W_ABS, offset)]
     for value in values:
         block.append(_op(_BPF_JEQ_K, value, 0, 1))
         block.append(_op(_BPF_RET_K, SECCOMP_RET_ALLOW))
-    block.append(_op(_BPF_RET_K, _errno(errno.EPERM)))
+    block.append(_op(_BPF_RET_K, _errno(refusal)))
     return block
 
 
@@ -704,6 +730,10 @@ def build_seccomp_program(
         program.append(_op(_BPF_RET_K, SECCOMP_RET_KILL_PROCESS))
     program.append(_op(_BPF_JGE_K, table.reviewed_through + 1, 0, 1))
     program.append(_op(_BPF_RET_K, _errno(errno.ENOSYS)))
+    for low, high in table.unassigned:
+        program.append(_op(_BPF_JGE_K, low, 0, 2))
+        program.append(_op(_BPF_JGE_K, high + 1, 1, 0))
+        program.append(_op(_BPF_RET_K, _errno(errno.ENOSYS)))
     program += _guarded(
         numbers["socketpair"],
         [
@@ -739,7 +769,11 @@ def build_seccomp_program(
         numbers["fcntl"], _refuse_values(_DATA_ARG1, FCNTL_REFUSED_COMMANDS)
     )
     program += _guarded(
-        numbers["ioctl"], _refuse_values(_DATA_ARG1, IOCTL_REFUSED_COMMANDS)
+        numbers["ioctl"],
+        _allow_values(_DATA_ARG1, IOCTL_ALLOWED_COMMANDS, errno.ENOTTY),
+    )
+    program += _guarded(
+        numbers["prctl"], _refuse_values(_DATA_ARG0, PRCTL_REFUSED_OPTIONS)
     )
     if signal_scope is not None:
         scoped = signal_scope.pid & 0xFFFFFFFF

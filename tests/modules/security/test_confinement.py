@@ -591,6 +591,22 @@ OWN_PID_CALLS = (
 CLONE_PARENT = 0x00008000
 F_SETOWN, F_GETOWN, F_SETSIG, F_SETOWN_EX, F_GETFL = 8, 9, 10, 15, 3
 FIOSETOWN, SIOCSPGRP, FIONREAD = 0x8901, 0x8902, 0x541B
+ENOTTY = 0x00050000 | errno.ENOTTY
+# TCGETS, TIOCGWINSZ, FIONREAD, FIONBIO, FIONCLEX, FIOCLEX.
+IOCTL_ALLOWED = (0x5401, 0x5413, 0x541B, 0x5421, 0x5450, 0x5451)
+IOCTL_REFUSED_EXAMPLES = {
+    "FS_IOC_GETFLAGS": 0x80086601,
+    "FS_IOC_SETFLAGS": 0x40086602,
+    "FS_IOC32_SETFLAGS": 0x40046602,
+    "FS_IOC_SETVERSION": 0x40087602,
+    "FS_IOC_FSSETXATTR": 0x401C5820,
+    "FS_IOC_ENABLE_VERITY": 0x40806685,
+    "FICLONE": 0x40049409,
+    "TCSETS": 0x5402,
+    "TIOCSTI": 0x5412,
+    "FIOASYNC": 0x5452,
+}
+PR_GET_DUMPABLE, PR_SET_DUMPABLE, PR_GET_SECCOMP = 3, 4, 21
 SIGNAL_REFUSED = ("tkill", "pidfd_send_signal", "rt_sigqueueinfo", "rt_tgsigqueueinfo")
 
 
@@ -694,6 +710,17 @@ class TestSyscallTables:
         assert len(allowed) == len(REVIEWED_ALLOWED)
         assert not classified & allowed
         assert classified | allowed == set(KERNEL_X86_64)
+
+    def test_every_x86_64_number_through_the_reviewed_one_is_a_call_or_unassigned(
+        self,
+    ) -> None:
+        calls = set(KERNEL_X86_64.values())
+        assert len(calls) == len(KERNEL_X86_64)
+        empty = {
+            number for low, high in X86.unassigned for number in range(low, high + 1)
+        }
+        assert not calls & empty
+        assert calls | empty == set(range(X86.reviewed_through + 1))
 
     def test_both_tables_are_reviewed_through_the_same_number(self) -> None:
         assert ARM.reviewed_through == X86.reviewed_through
@@ -845,8 +872,26 @@ class TestSeccompProgram:
     @pytest.mark.parametrize("program", [SCOPED, UNSCOPED])
     def test_ioctl_signal_ownership_is_refused(self, program: bytes) -> None:
         for command in (FIOSETOWN, SIOCSPGRP):
-            assert verdict("ioctl", 3, command, 0, program=program) == EPERM
+            assert verdict("ioctl", 3, command, 0, program=program) == ENOTTY
         assert verdict("ioctl", 3, FIONREAD, 0, program=program) == ALLOW
+
+    @pytest.mark.parametrize("program", [SCOPED, UNSCOPED])
+    def test_only_the_listed_ioctl_commands_pass(self, program: bytes) -> None:
+        for command in IOCTL_ALLOWED:
+            assert verdict("ioctl", 3, command, 0, program=program) == ALLOW
+            high = command | 0xFFFF_FFFF_0000_0000
+            assert verdict("ioctl", 3, high, 0, program=program) == ALLOW
+
+    @pytest.mark.parametrize("command", sorted(IOCTL_REFUSED_EXAMPLES.values()))
+    def test_every_other_ioctl_command_reports_enotty(self, command: int) -> None:
+        assert verdict("ioctl", 3, command, 0) == ENOTTY
+        assert verdict("ioctl", 3, command, 0, program=UNSCOPED) == ENOTTY
+
+    def test_the_child_cannot_become_dumpable_again(self) -> None:
+        assert verdict("prctl", PR_SET_DUMPABLE, 1) == EPERM
+        assert verdict("prctl", PR_SET_DUMPABLE, 0) == EPERM
+        assert verdict("prctl", PR_GET_DUMPABLE) == ALLOW
+        assert verdict("prctl", PR_GET_SECCOMP) == ALLOW
 
     def test_aarch64_program_scopes_process_calls_too(self) -> None:
         def arm(name: str, *args: int) -> int:
@@ -883,6 +928,14 @@ class TestSeccompProgram:
     ) -> None:
         assert run_bpf(program, seccomp_data(nr)) == ENOSYS
 
+    @pytest.mark.parametrize("program", [SCOPED, UNSCOPED])
+    def test_every_unassigned_number_reports_enosys(self, program: bytes) -> None:
+        for low, high in X86.unassigned:
+            for nr in range(low, high + 1):
+                assert run_bpf(program, seccomp_data(nr)) == ENOSYS, nr
+            assert run_bpf(program, seccomp_data(low - 1)) != ENOSYS
+            assert run_bpf(program, seccomp_data(high + 1)) != ENOSYS
+
     def test_the_last_reviewed_number_is_still_classified(self) -> None:
         last = X86.reviewed_through
         assert run_bpf(SCOPED, seccomp_data(last)) == ALLOW
@@ -907,8 +960,10 @@ class TestSeccompProgram:
         for name in REFUSED_BY_NAME:
             if name not in X86_ONLY_REFUSED:
                 assert arm(name) == EPERM, name
-        above = ARM.reviewed_through + 1
-        assert run_bpf(ARM_SCOPED, seccomp_data(above, AUDIT_ARCH_AARCH64)) == ENOSYS
+        for nr in (ARM.reviewed_through + 1, 244, 259, 295, 335, 423):
+            assert run_bpf(ARM_SCOPED, seccomp_data(nr, AUDIT_ARCH_AARCH64)) == ENOSYS
+        for nr in (243, 260, 294, 424):
+            assert run_bpf(ARM_SCOPED, seccomp_data(nr, AUDIT_ARCH_AARCH64)) != ENOSYS
 
     def test_aarch64_has_no_x32_rule(self) -> None:
         verdict = run_bpf(ARM_SCOPED, seccomp_data(X32_BIT, AUDIT_ARCH_AARCH64))

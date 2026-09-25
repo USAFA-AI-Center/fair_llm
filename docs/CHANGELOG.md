@@ -279,17 +279,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   descriptor), watch a path with inotify, list the host's mounts, bind or
   connect its Unix stream pair to a name, or change the host itself (reboot,
   modules, swap, clocks, host names, accounting), and every process it starts
-  inherits all of that. The seccomp filter classifies every call number
-  through the last one Linux 6.8 defines and answers any higher number with
-  `ENOSYS`, so a call a later kernel adds stays closed until it is reviewed.
-  The child may still read file metadata (stat, access, readlink, extended
-  attribute reads), which Landlock does not govern. A plain top-level module is granted its own file, so a
-  `.env` beside it stays unreadable; a module inside a package is granted that
-  package's whole directory, so keep secrets out of that package. Its settings
-  come from a file the parent writes into the working directory with the
-  `limits` section and empty `api_keys` and `models`, so no key reaches it.
-  For a tool dispatch the tool's class module is granted beside the entry
-  point's. A child that cannot confine itself refuses the run with
+  inherits all of that. Its ioctl calls are limited to a few descriptor
+  queries and close-on-exec (every other command is answered with `ENOTTY`),
+  and it cannot make itself dumpable again. The seccomp filter classifies
+  every call number through the last one Linux 6.8 defines and answers with
+  `ENOSYS` any higher number and any lower number 6.8 leaves unassigned, so a
+  call a later kernel adds stays closed until it is reviewed. The child may
+  still read file metadata (stat, access, readlink, extended attribute reads),
+  which Landlock does not govern. A plain top-level module is granted its own
+  file, so a `.env` beside it stays unreadable; a module inside a package is
+  granted that package's whole directory, so keep secrets out of that package.
+  Its settings come from a file the parent writes into the working directory
+  with the `limits` section and empty `api_keys` and `models`, so no key
+  reaches it. For a tool dispatch the tool's class module is granted beside
+  the entry point's. A child that cannot confine itself refuses the run with
   `SandboxUnavailableError` carrying its reason, a `REFUSED` run; only a step
   of the confinement says so. A bound the child cannot apply, its watchdog
   thread included, is a `SandboxWorkerError`, and a `MemoryError` under a
@@ -385,32 +388,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cgroup's task limit in its handshake, and a handshake that states none
   within the bound is refused as a `SandboxWorkerError`.
 
-- `BoundedResult.artifacts` maps the name of each regular file an entry
-  point left at the top level of its child's working directory to its bytes:
-  a read-only mapping, empty by default, whose names are plain file names
-  (never a path). The child reads the files after the entry point returned
-  or raised, never through a symbolic link, and a run that leaves more than
-  32 MiB of files and returned is a `SandboxWorkerError` rather than a cut
-  result, while one that raised keeps its raise (type, text, kind and
-  denial) with no files and a note in its text; the files count against the
-  reply's cap. A file the child could not read (a pipe, a device, a symbolic
-  link, a file it may not open) is left out and named, with the reason, in
-  the run's `stderr`. A tool dispatch returns no files: its output is its
-  `output_schema` value, so what a tool writes to its working directory
-  stays there and never fails the dispatch. The child's `HOME`, `TMPDIR` and
-  `MPLCONFIGDIR` are a `.cache` subdirectory of its working directory, so a
-  library's caches and temporary files are never artifacts. The parent never
-  reads the child's working directory; it removes it after the run by
-  descriptor and without recursion, whatever depth of tree the child left,
-  and a directory it cannot remove is a `SandboxWorkerError`. A test scans fairlib for `exec`,
-  `eval` and `compile` calls, and the shipped code-run entry point is the
-  only one. `BasicSecurityManager` refuses a run of that entry point at any
-  level but `IsolationLevel.ISOLATED` with `ConfigurationError` before any
-  child starts, a `REFUSED` `BoundedRunEvent`; `sandbox_code_execution` is
-  the way to run model-written code. A reply frame that holds more than
-  about a million lists, objects and members is refused before it is
-  parsed, a `SandboxWorkerError`, so a small reply cannot expand in the
-  agent's memory to many times its size.
+- `BoundedResult.artifacts` maps the name of each regular file an entry point
+  left at the top level of its child's working directory to its bytes: a
+  read-only mapping, empty by default, whose names are plain file names (never
+  a path). The child reads the files after the entry point returned or raised,
+  never through a symbolic link, and a run that leaves more than 32 MiB of
+  files and returned is a `SandboxWorkerError` rather than a cut result, while
+  one that raised keeps its raise (type, text, kind and denial) with no files
+  and a note in its text; the files count against the reply's cap. A file the
+  child could not read (a pipe, a device, a symbolic link, a file it may not
+  open) is left out and named, with the reason, in the run's `stderr`. A tool
+  dispatch returns no files: its output is its `output_schema` value, so what
+  a tool writes to its working directory stays there and never fails the
+  dispatch. The child's `HOME`, `TMPDIR` and `MPLCONFIGDIR` are a `.cache`
+  subdirectory of its working directory, so a library's caches and temporary
+  files are never artifacts. The parent never reads the child's working
+  directory; it removes it after the run by descriptor and without recursion,
+  whatever depth of tree the child left, and a directory it cannot remove is a
+  `SandboxWorkerError`. A test scans fairlib for `exec`, `eval` and `compile`
+  calls, and the shipped code-run entry point is the only one.
+  `BasicSecurityManager` refuses a run of that entry point at any level but
+  `IsolationLevel.ISOLATED` with `ConfigurationError` before any child starts,
+  a `REFUSED` `BoundedRunEvent`; `sandbox_code_execution` is the way to run
+  model-written code. A reply frame that holds more than about a million
+  lists, objects and members is refused before it is parsed, a
+  `SandboxWorkerError`, so a small reply cannot expand in the agent's memory
+  to many times its size.
 
 - `ComputeBounds.max_tasks`, `limits.compute.max_tasks` and a
   `limits.compute.tools` entry's `max_tasks` refuse 1 with

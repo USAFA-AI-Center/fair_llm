@@ -937,9 +937,17 @@ class TestTheDenialAtTheParent:
         assert info.value.kind is ToolInvocationError.Kind.UNKNOWN
 
     @pytest.mark.parametrize(
-        "resource", ["evil.com:\u00b2", "evil.com:\u0663", "evil.com:", ":443"]
+        "resource",
+        [
+            "evil.com:\u00b2",
+            "evil.com:\u0663",
+            "evil.com:",
+            ":443",
+            "evil.com:" + "1" * 4301,
+            "evil.com:080808",
+        ],
     )
-    def test_a_host_denial_without_an_ascii_port_is_a_plain_failure(
+    def test_a_host_denial_without_a_valid_port_is_a_plain_failure(
         self, resource: str
     ) -> None:
         bag = _bag(hosts=["example.org:443"])

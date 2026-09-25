@@ -64,17 +64,16 @@ class AbstractSecurityManager(abc.ABC):
     never for model-written code. The second is execution of model-written code
     through sandbox_code_execution, which runs it in a child at
     IsolationLevel.ISOLATED and never in this process: the child reads only the
-    interpreter, its libraries and the code it runs, writes only its own
-    working directory, opens no network or listening socket (only a connected
-    Unix stream pair) and signals nothing outside its own process group. A host
-    or a manager that cannot give that level refuses the run. The concrete
+    interpreter, its libraries and the code it runs, writes only its own working
+    directory, opens no network or listening socket (only a connected Unix
+    stream pair) and signals nothing outside its own process group. A host or a
+    manager that cannot give that level refuses the run. The concrete
     sandbox_code_execution runs fairlib's code-run entry point, which verifies
     Landlock and seccomp confinement in its own process, so a manager that
     reaches the isolated level by another mechanism, such as a container or a
     microVM, overrides sandbox_code_execution and asandbox_code_execution.
-    Alongside both,
-    input validation inspects data from external sources (users, tools) so it
-    is safe and conforms to the expected format.
+    Alongside both, input validation inspects data from external sources (users,
+    tools) so it is safe and conforms to the expected format.
 
     Capability enforcement is opt-in by design for 1.0. The default hooks
     permit access and expose no bag. A manager that supports capability bags
@@ -283,12 +282,11 @@ class AbstractSecurityManager(abc.ABC):
         The direct path for compute that is not a tool, and the primitive
         arun_tool_bounded is built on. A tool does not call it to run itself
         bounded, because the executor does that from the tool's isolation
-        declaration; a tool may call it for compute of its own, as
-        GraphingTool does for a template plot. The
-        call blocks until the child has ended and returns what its entry
-        point produced: a BoundedResult carrying the returned JSON value,
-        or the exception the entry point raised inside the child. A refusal
-        and a tripped bound raise instead of returning.
+        declaration; a tool may call it for compute of its own, as GraphingTool
+        does for a template plot. The call blocks until the child has ended and
+        returns what its entry point produced: a BoundedResult carrying the
+        returned JSON value, or the exception the entry point raised inside the
+        child. A refusal and a tripped bound raise instead of returning.
 
         Args:
             entry_point: A caller constant of the form package.module:function
@@ -764,7 +762,11 @@ def _bag_denies(bag: "CapabilityBag", denied: DeniedGrant) -> bool:
     if denied.grant_kind is GrantKind.MODEL:
         return not bag.allows_model(resource)
     host, separator, port = resource.rpartition(":")
-    if not separator or not host or not (port.isascii() and port.isdigit()):
+    if (
+        not separator
+        or not host
+        or not (port.isascii() and port.isdigit() and len(port) <= 5)
+    ):
         return False
     return not bag.allows_host(host.strip("[]"), int(port))
 

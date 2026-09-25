@@ -2227,29 +2227,22 @@ class TestAFailureThatIsNotTheConfinement:
 class TestAnIsolatedRunUnderASmallMemoryBound:
     """Exhaustion before the handshake is never taken for a host that cannot isolate."""
 
-    def test_memory_that_runs_out_loading_the_confinement_is_the_memory_bound(
-        self, spawned
+    @pytest.mark.parametrize("mebibytes", [2, 8, 16, 28])
+    def test_exhaustion_before_the_handshake_is_the_bound_or_a_failed_child(
+        self, spawned, mebibytes
     ):
-        with pytest.raises(ResourceBoundExceededError) as caught:
-            _run(
-                "echo",
-                {"value": 1},
-                ComputeBounds(memory_bytes=16 << 20, wall_seconds=PATIENCE_SECONDS),
-                required=IsolationLevel.ISOLATED,
-            )
-        assert caught.value.bound is Bound.MEMORY
-
-    def test_a_watchdog_that_cannot_start_is_a_failed_child(self, spawned):
-        # The interpreter reports a thread stack it could not map exactly as
-        # it reports a process limit, so the run is a failed child that
-        # names the watchdog, never a refusal of the isolated level.
-        # Where a host maps less at start-up the same bound can instead run
-        # out loading the confinement, which is the memory bound.
+        # The memory bound is headroom above what the child already maps, so
+        # where it runs out depends on the allocator: loading the confinement
+        # (the memory bound) or mapping the watchdog thread's stack (a failed
+        # child that names the watchdog). Neither is ever a refusal of the
+        # isolated level.
         with pytest.raises((SandboxWorkerError, ResourceBoundExceededError)) as caught:
             _run(
                 "echo",
                 {"value": 1},
-                ComputeBounds(memory_bytes=28 << 20, wall_seconds=PATIENCE_SECONDS),
+                ComputeBounds(
+                    memory_bytes=mebibytes << 20, wall_seconds=PATIENCE_SECONDS
+                ),
                 required=IsolationLevel.ISOLATED,
             )
         assert not isinstance(caught.value, SandboxUnavailableError)
@@ -2536,6 +2529,32 @@ class TestADeepWorkTreeIsRemoved:
             assert os.stat(outside).st_mode & 0o777 == 0o500
         finally:
             os.chmod(outside, 0o700)
+
+    @pytest.mark.parametrize("refusal", [NotImplementedError, ValueError])
+    def test_a_c_library_without_a_no_follow_chmod_still_removes_the_tree(
+        self, tmp_path, scrubbed, monkeypatch, refusal
+    ):
+        real_chmod = os.chmod
+        plain = []
+
+        def older_libc(path, mode, *, dir_fd=None, follow_symlinks=True):
+            if not follow_symlinks:
+                raise refusal("chmod: follow_symlinks unavailable on this platform")
+            plain.append(path)
+            real_chmod(path, mode, dir_fd=dir_fd)
+
+        top = tmp_path / "top"
+        scrubbed.append(top)
+        (top / "a" / "b").mkdir(parents=True)
+        (top / "a" / "b" / "file").write_text("x")
+        (top / "open").mkdir()
+        os.chmod(top / "a" / "b", 0)
+        os.chmod(top / "a", 0)
+        monkeypatch.setattr(bounded_runner.os, "chmod", older_libc)
+        bounded_runner._remove_tree(str(top))
+        assert not top.exists()
+        assert "open" not in plain
+        assert {"a", "b"} <= set(plain)
 
     def test_a_child_that_nests_past_the_recursion_limit_leaves_no_work_dir(
         self, tmp_path, work_root, scrubbed
