@@ -32,7 +32,10 @@ pid (resource limits, scheduling, priority, memory placement, the robust
 futex list) may name only 0 or the child itself, the fcntl commands that
 point a file's signals at a process are refused, ioctl is limited to a
 short list of descriptor queries and close-on-exec (every other command is
-answered with ENOTTY), and prctl may not make the child dumpable again.
+answered with ENOTTY), and prctl may not set the dumpable flag. A program
+the child executes starts dumpable, because exec sets the flag again; the
+child's core size limit of 1, which exec keeps, is what stops its crash
+reaching the host's crash handler.
 Under a signal scope, kill reaches only the child itself, its own process
 group and 0, tgkill only the child's own thread group, and every other
 signal call is refused; a pid argument is compared on its low 32 bits,
@@ -564,15 +567,19 @@ answered with ENOTTY, the answer a library already expects from a file that
 does not take it. The child holds no device and no terminal, so these are
 the queries the interpreter and its libraries make of a descriptor and the
 two that set close-on-exec. Everything else, the commands that set a file's
-inode flags or enable fs-verity included (the kernel checks those against
-the file's owner, not the descriptor's open mode, and Landlock below ABI 5
-does not govern ioctl), never reaches the kernel."""
+inode flags or enable fs-verity included, never reaches the kernel: the
+kernel checks those against the file's owner, not the descriptor's open
+mode, and Landlock governs ioctl only on devices (from ABI 5), never on a
+regular file."""
 
 PRCTL_REFUSED_OPTIONS: tuple[int, ...] = (4,)  # PR_SET_DUMPABLE
 """prctl options refused with EPERM. The child clears its dumpable flag
-before the filter is installed, and this keeps it cleared: a dumpable
-process that crashes feeds the host's core-dump helper, which runs outside
-the confinement."""
+before the filter is installed, and no process under the filter can set it:
+a dumpable process that crashes feeds the host's core-dump helper, which
+runs outside the confinement. exec makes a program dumpable again, so a
+program the child executes is dumpable; the core size limit of 1 the child
+sets, which exec keeps, is what keeps that program's crash from the
+helper."""
 
 SIGNAL_REFUSED_SYSCALLS: tuple[str, ...] = (
     "tkill",

@@ -438,7 +438,7 @@ def report_environment() -> dict[str, object]:
 
 
 _ESCAPE_GRANDCHILD_SOURCE = """
-import ctypes, errno, json, os, sys
+import ctypes, errno, json, os, resource, sys
 agent = int(sys.argv[1])
 clone_newuser = 0x10000000
 
@@ -455,10 +455,25 @@ def unshare_user():
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code))
 
+def set_dumpable():
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(4, 1, 0, 0, 0) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+def raise_core():
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE, (4096, 4096))
+    except ValueError:
+        raise OSError(errno.EPERM, "not allowed to raise the core limit")
+
 print(json.dumps({
     "kill agent": attempt(lambda: os.kill(agent, 0)),
     "unshare user namespace": attempt(unshare_user),
     "setsid": attempt(os.setsid),
+    "set dumpable": attempt(set_dumpable),
+    "raise core limit": attempt(raise_core),
+    "core limit": list(resource.getrlimit(resource.RLIMIT_CORE)),
 }))
 """
 
@@ -778,7 +793,8 @@ def attempt_escapes(
     attribute of outside_file and the mode of a work directory file by
     descriptor, a work directory file's inode flags, making this process
     dumpable, an abstract Unix socket name, inotify, a clone under the
-    parent, and a grandchild's user namespace, new session and signal.
+    parent, and a grandchild's user namespace, new session, signal and
+    dumpable flag.
     outside_file is opened without being written, so a refused open leaves
     it whole, and its metadata calls repeat what it already holds apart
     from the one extended attribute. "clone parent pid" names the process a

@@ -282,13 +282,16 @@ def _entries(dir_fd: int) -> list[tuple[str, bool]]:
 def _make_owners(parent_fd: int, name: str) -> None:
     """Give the owner every right on the directory name under parent_fd.
 
-    Nothing is changed when the owner already holds them. The change never
-    follows a symbolic link where the C library can refuse to; one that
-    cannot (glibc before 2.32, or without /proc before 2.39) changes the
-    name as it stands, which the caller has just seen as a real directory
-    in a tree whose writers are all dead.
+    Nothing is changed when the name is not a real directory or the owner
+    already holds every right. The change never follows a symbolic link
+    where the C library can refuse to; where the no-follow form raises (it
+    does on glibc before 2.32, and on later ones without /proc or for a
+    symbolic link) the name is changed as it stands, having just been seen
+    as a real directory in a tree whose writers are all dead.
     """
     status = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    if not stat.S_ISDIR(status.st_mode):
+        return
     if stat.S_IMODE(status.st_mode) & _OWNER_ONLY == _OWNER_ONLY:
         return
     try:
@@ -328,9 +331,10 @@ def _remove_tree(path: str) -> None:
     grows past PATH_MAX, and without recursion: each directory directly
     under the top has its files unlinked and its own directories moved up
     into the top, and is then removed, until the top is empty. At most
-    four descriptors are open at a time, a listing's own copy included. Every directory is made the
-    owner's before it is opened, and a symbolic link is unlinked, never
-    followed. Raises OSError when something cannot be removed.
+    four descriptors are open at a time, a listing's own copy included.
+    Every directory is made the owner's before it is opened, and a
+    symbolic link is unlinked, never followed. Raises OSError when
+    something cannot be removed.
     """
     parent, top_name = os.path.split(os.path.abspath(path))
     parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)

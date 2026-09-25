@@ -146,9 +146,11 @@ plain top-level module exposes only its own file.
 
 The grant checks authorize resources at cooperating framework call sites.
 In-process they do not isolate arbitrary Python or intercept every network
-connection; model-written code runs only through `sandbox_code_execution`, in
-an isolated child. See the [threat model](THREAT_MODEL.md) for boundaries and
-deployment responsibilities.
+connection. fairlib runs model-written code through `sandbox_code_execution`,
+in an isolated child; `CodeExecutionTool` is the exception and runs student
+code in a plain subprocess on the host. See the
+[threat model](THREAT_MODEL.md) for boundaries and deployment
+responsibilities.
 
 ## Run the example and verification
 

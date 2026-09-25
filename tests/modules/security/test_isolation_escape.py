@@ -205,6 +205,7 @@ class TestTheAttemptsThemselves:
             "clone parent",
             "grandchild kill agent",
             "grandchild setsid",
+            "grandchild set dumpable",
         ):
             assert seen[attempt] == "ok", attempt
         assert seen["io_uring_setup"] != "EPERM"
@@ -343,6 +344,13 @@ class TestProcessesAndSignals:
             bounded_escapes, "grandchild unshare user namespace"
         )
         assert escapes["grandchild unshare user namespace"] == "EPERM"
+
+    def test_a_grandchild_cannot_set_its_dumpable_flag(self, escapes):
+        assert escapes["grandchild set dumpable"] == "EPERM"
+
+    def test_a_grandchild_holds_a_core_limit_no_crash_handler_takes(self, escapes):
+        assert escapes["grandchild core limit"] == "[1, 1]"
+        assert escapes["grandchild raise core limit"] == "EPERM"
 
     def test_a_grandchild_cannot_leave_the_session(self, escapes):
         assert escapes["grandchild setsid"] == "EPERM"

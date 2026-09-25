@@ -140,28 +140,30 @@ remains permissive for grant checks.
   `CLONE_PARENT`, the fcntl commands that point a file's signals at a process,
   every change of a file's mode, owner, extended attributes or times (by path
   or by descriptor), inotify, the mount listing, the socket address calls (so
-  the child's Unix stream pair takes no abstract name), making the child
-  dumpable again, and the calls that change the host itself are refused
-  outright. ioctl is limited to a few descriptor queries and close-on-exec;
-  every other command, the ones that set a file's inode flags included, is
-  answered with ENOTTY. The filter classifies every call number through the
-  last one Linux 6.8 defines and answers with ENOSYS any higher number and any
-  lower number 6.8 leaves unassigned, so a call a later kernel adds stays
-  closed until it is reviewed.
+  the child's Unix stream pair takes no abstract name), setting the dumpable
+  flag, and the calls that change the host itself are refused outright. ioctl
+  is limited to a few descriptor queries and close-on-exec; every other
+  command, the ones that set a file's inode flags included, is answered with
+  ENOTTY. The filter classifies every call number through the last one Linux
+  6.8 defines and answers with ENOSYS any higher number and any lower number
+  6.8 leaves unassigned, so a call a later kernel adds stays closed until it
+  is reviewed.
 - Known limits of the isolated child: on kernels before 6.12 (Landlock ABI
   below 6) a seccomp rule scopes its signals to its own process group, so
   `Popen.kill()` of its own child and `subprocess.run(timeout=)` inside it
-  fail with EPERM; `multiprocessing` fails, because `/dev/shm` is not
-  granted; a MEMORY bound trip reported by an isolated child is the child's
-  own report, so treat the attribution as advisory. Landlock does not govern
-  reading file metadata, so the child can stat, access and readlink any
-  path, read extended attributes and filesystem statistics, and learn from
-  `/proc/<pid>` which processes exist and whose they are, though it can
-  read no file there. The child runs with the agent's user and privileges,
-  so run the agent unprivileged. The child is never dumpable, but the host's
-  crash handler (a `core_pattern` pipe such as apport) runs outside the
-  confinement; on a host that runs model-written code, review what it
-  records.
+  fail with EPERM; `multiprocessing` fails, because `/dev/shm` is not granted;
+  a MEMORY bound trip reported by an isolated child is the child's own report,
+  so treat the attribution as advisory. Landlock does not govern reading file
+  metadata, so the child can stat, access and readlink any path, read extended
+  attributes and filesystem statistics, and learn from `/proc/<pid>` which
+  processes exist and whose they are, though it can read no file there. The
+  child runs with the agent's user and privileges, so run the agent
+  unprivileged. The child cannot set its dumpable flag, and a program it
+  executes, which starts dumpable, holds the child's core size limit of 1: the
+  kernel writes no core file below a page and hands no dump to a
+  `core_pattern` pipe helper (such as apport) at exactly 1. A host whose crash
+  handling works another way runs outside the confinement; on a host that runs
+  model-written code, review it.
 - If the agent process dies, the in-process watchdog thread and the
   child's own interval timer are what end an isolated child, and model code
   that shares that process can disable both: it then keeps running, with

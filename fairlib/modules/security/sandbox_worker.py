@@ -385,6 +385,15 @@ _MAX_FD = (1 << 31) - 1
 _PR_GET_DUMPABLE = 3
 _PR_SET_DUMPABLE = 4
 
+_NO_CORE = 1
+"""The core size limit the child and everything it starts hold, soft and
+hard. The kernel writes no core file below a page, and it refuses to hand
+a dump to a core_pattern pipe helper at exactly 1, which it reads as no
+dump at all; a pipe helper ignores a limit of 0. A program the child
+executes starts dumpable again, so this limit, which exec keeps and no
+process under it can raise, is what keeps a crash from reaching the
+host's crash handler."""
+
 DROPPED_VARIABLES: tuple[str, ...] = ("XDG_RUNTIME_DIR",)
 """Environment variables the child removes before anything else runs. The
 runtime directory reaches the user's service manager, which a parent may
@@ -1444,7 +1453,7 @@ class _Worker:
             return None, None, None
         infinity = resource.RLIM_INFINITY
         try:
-            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            resource.setrlimit(resource.RLIMIT_CORE, (_NO_CORE, _NO_CORE))
             for number, wanted in (
                 (resource.RLIMIT_AS, memory_bytes),
                 (resource.RLIMIT_FSIZE, file_bytes),
