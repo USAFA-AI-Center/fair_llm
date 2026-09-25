@@ -12,9 +12,15 @@ from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
 from fairlib.core.errors import FairlibError
 from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.limits import type_name
 from fairlib.core.message import Message, Usage
 from fairlib.core.prompts.models import PromptContent
-from fairlib.core.sandbox import Bound, ComputeBounds, IsolationLevel
+from fairlib.core.sandbox import (
+    Bound,
+    ComputeBounds,
+    IsolationLevel,
+    isolation_satisfies,
+)
 
 if TYPE_CHECKING:
     from fairlib.core.budget import BudgetScope
@@ -585,15 +591,19 @@ class BoundedRunEvent(FairlibEvent):
 
     Attributes:
         entry_point: The package.module:function string the run named.
-        isolation: The level the child ran under; for a run that produced
-            no result (refused, a tripped bound, or a failed child), the
-            level the caller required, which every level the child could
-            have run at satisfies.
+        required: The isolation level the caller required of the run.
+        achieved: The level the child attested in its handshake, which
+            satisfies required; None when the run produced no result
+            (refused, a tripped bound, or a failed child), because the
+            parent then holds no attested level it trusts. A COMPLETED or
+            RAISED run always names it.
         bounds: The effective bounds the run was held to, after the
             per-call value was clamped to the settings ceiling.
         outcome: How the run ended.
         duration_seconds: Wall-clock seconds from spawn to the end of the
-            run; 0.0 for a run refused before any child was spawned.
+            run; 0.0 for a refused run, whose entry point never ran: refused
+            before any child was spawned, by an isolated child that could
+            not confine itself, or by a task scope that did not start.
         tool_name: The name of the tool this run was a dispatch of, when the
             executor ran a tool bounded; None for a run of compute that is
             not a tool. Every bounded tool dispatch runs the same shipped
@@ -621,7 +631,8 @@ class BoundedRunEvent(FairlibEvent):
         FAILED = "failed"
 
     entry_point: str
-    isolation: IsolationLevel
+    required: IsolationLevel
+    achieved: Optional[IsolationLevel]
     bounds: ComputeBounds
     outcome: Outcome
     duration_seconds: float
@@ -634,7 +645,47 @@ class BoundedRunEvent(FairlibEvent):
         if self.tool_name is not None and type(self.tool_name) is not str:
             raise ConfigurationError(
                 "A BoundedRunEvent's tool_name must be a str or None, not a "
-                f"{type(self.tool_name).__name__}."
+                f"{type_name(self.tool_name)}."
+            )
+        if type(self.outcome) is not BoundedRunEvent.Outcome:
+            raise ConfigurationError(
+                "A BoundedRunEvent's outcome must be a BoundedRunEvent.Outcome, not "
+                f"a {type_name(self.outcome)}."
+            )
+        if type(self.bounds) is not ComputeBounds:
+            raise ConfigurationError(
+                "A BoundedRunEvent's bounds must be a ComputeBounds, not a "
+                f"{type_name(self.bounds)}."
+            )
+        if type(self.required) is not IsolationLevel:
+            raise ConfigurationError(
+                "A BoundedRunEvent's required must be an IsolationLevel, not a "
+                f"{type_name(self.required)}."
+            )
+        if self.achieved is not None:
+            if type(self.achieved) is not IsolationLevel:
+                raise ConfigurationError(
+                    "A BoundedRunEvent's achieved must be an IsolationLevel or None, "
+                    f"not a {type_name(self.achieved)}."
+                )
+            if not isolation_satisfies(self.achieved, self.required):
+                raise ConfigurationError(
+                    f"A BoundedRunEvent's achieved level {self.achieved.value} does "
+                    f"not satisfy its required level {self.required.value}."
+                )
+        ran = self.outcome in (
+            BoundedRunEvent.Outcome.COMPLETED,
+            BoundedRunEvent.Outcome.RAISED,
+        )
+        if ran and self.achieved is None:
+            raise ConfigurationError(
+                f"A {self.outcome.value} BoundedRunEvent names the achieved level "
+                "the child attested."
+            )
+        if not ran and self.achieved is not None:
+            raise ConfigurationError(
+                f"A {self.outcome.value} BoundedRunEvent carries no achieved level; "
+                "only a run that produced a result names one."
             )
         tripped = self.outcome is BoundedRunEvent.Outcome.BOUND_TRIPPED
         if tripped and self.bound is None:

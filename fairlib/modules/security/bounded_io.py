@@ -21,8 +21,11 @@ from typing import Mapping, Optional
 
 from fairlib.core.errors import (
     FairlibError,
+    GrantKind,
     ResourceBoundExceededError,
+    SandboxUnavailableError,
     SandboxWorkerError,
+    ToolInvocationError,
 )
 from fairlib.core.limits import (
     bounded,
@@ -35,9 +38,11 @@ from fairlib.core.limits import (
 from fairlib.core.sandbox import (
     Bound,
     ComputeBounds,
+    DeniedGrant,
     IsolationLevel,
     JsonValue,
     RaisedInChild,
+    is_artifact_name,
     is_json_value,
     isolation_satisfies,
 )
@@ -46,11 +51,14 @@ from fairlib.modules.security.sandbox_worker import (
     FRAME_ERROR_TOO_LARGE,
     READ_CHUNK_BYTES,
     FrameDecoder,
+    decode_artifact,
 )
 
 __all__ = [
     "DRAIN_BYTES",
+    "MAX_REPLY_BYTES",
     "MAX_REPLY_FRAMES",
+    "MAX_REPLY_NODES",
     "OutputPump",
     "ReplyPump",
     "ReplyReader",
@@ -68,6 +76,26 @@ reading for as long as it cares to write."""
 
 MAX_REPLY_FRAMES = 2
 """A reply is a handshake frame and a result frame, and nothing after them."""
+
+MAX_REPLY_BYTES = 64 << 20
+"""The most any reply may hold, whatever limits.compute.reply_bytes says.
+
+A protocol ceiling, not a policy: the reply is read into the parent's
+memory, so without one a child could grow the parent without limit while
+reply_bytes is 0. It sits well above the largest reply a run is expected
+to write, a rendered image with its framing included, so a reply over it
+is a child that misbehaved and is refused as a failed run, never as a
+tripped bound. A reply_bytes setting of 0, or one above this ceiling, is
+held to it."""
+
+MAX_REPLY_NODES = 1 << 20
+"""The most lists, objects and members one reply frame may hold.
+
+A protocol ceiling beside MAX_REPLY_BYTES: a frame of empty lists expands
+in the parent's memory to many times its bytes, so a frame over this count
+is refused before it is parsed, as a failed run. The files a result
+carries travel as base64 text and do not count against it; a result value
+of more than about a million items does, and is refused."""
 
 
 def _read_available(fd: int, want: int, channel: str) -> Optional[bytes]:
@@ -204,16 +232,21 @@ class ReplyPump:
     """Reads the child's reply frames under the reply cap.
 
     The cap counts every byte of the reply, both frames and their length
-    prefixes; 0 means unlimited. A frame whose stated length is over the
-    cap is refused when its prefix arrives, before any of it is buffered.
-    The first thing wrong with the stream is kept as problem and is final:
+    prefixes. The configured cap is limits.compute.reply_bytes, and the
+    protocol's MAX_REPLY_BYTES holds it: a cap of 0, or one above that
+    ceiling, is the ceiling. A frame whose stated length is over the cap
+    is refused when its prefix arrives, before any of it is buffered, and a
+    frame that holds more than MAX_REPLY_NODES values before it is parsed. The
+    first thing wrong with the stream is kept as problem and is final:
     nothing is read afterwards.
     """
 
     def __init__(self, fd: int, cap: int) -> None:
         self.fd = fd
-        self._cap = cap
-        self._decoder = FrameDecoder(cap)
+        ceiling = MAX_REPLY_BYTES
+        self._at_ceiling = cap == 0 or cap > ceiling
+        self._cap = ceiling if self._at_ceiling else cap
+        self._decoder = FrameDecoder(self._cap, max_nodes=MAX_REPLY_NODES)
         self._frames: list[dict[str, object]] = []
         self._received = 0
         self._ended = False
@@ -257,9 +290,7 @@ class ReplyPump:
     def _take(self, most: int) -> int:
         if self.finished:
             return 0
-        want = most
-        if self._cap != 0:
-            want = min(most, self._cap + 1 - self._received)
+        want = min(most, self._cap + 1 - self._received)
         chunk = _read_available(self.fd, want, "reply")
         if chunk is None:
             return 0
@@ -267,13 +298,18 @@ class ReplyPump:
             self._ended = True
             return 0
         self._received += len(chunk)
-        if self._cap != 0 and self._received > self._cap:
+        if self._received > self._cap:
             self._problem = self._over_cap()
             return len(chunk)
         self._frames.extend(self._decoder.feed(chunk))
         error = self._decoder.error
         if error == FRAME_ERROR_TOO_LARGE:
             self._problem = self._over_cap()
+        elif error == protocol.FRAME_ERROR_TOO_COMPLEX:
+            self._problem = (
+                f"the reply is {error}: a frame holds more than {MAX_REPLY_NODES} "
+                "lists, objects and members, the protocol's ceiling"
+            )
         elif error is not None:
             self._problem = f"the reply is malformed ({error})"
         elif len(self._frames) > MAX_REPLY_FRAMES:
@@ -281,6 +317,11 @@ class ReplyPump:
         return len(chunk)
 
     def _over_cap(self) -> str:
+        if self._at_ceiling:
+            return (
+                f"the reply is over the protocol's ceiling of {self._cap} bytes, "
+                "which holds whatever limits.compute.reply_bytes says"
+            )
         return (
             f"the reply is over the cap of {self._cap} bytes "
             "(limits.compute.reply_bytes)"
@@ -326,6 +367,8 @@ class ReplyReader:
         if optional_int(frame.get(protocol.FIELD_PID)) != self._pid:
             raise self._refuse("the handshake names another process")
         self._check_memory(frame)
+        self._check_file_size(frame)
+        self._check_tasks(frame)
         return self._level(frame.get(protocol.FIELD_ISOLATION))
 
     def _check_memory(self, frame: Mapping[str, object]) -> None:
@@ -337,6 +380,28 @@ class ReplyReader:
             raise self._refuse(
                 f"a memory bound of {wanted} bytes was asked for and the "
                 "handshake does not attest an address-space limit within it"
+            )
+
+    def _check_file_size(self, frame: Mapping[str, object]) -> None:
+        wanted = self._bounds.file_bytes
+        if wanted == 0:
+            return
+        applied = optional_int(frame.get(protocol.FIELD_FILE_SIZE_BYTES))
+        if applied is None or not 0 <= applied <= wanted:
+            raise self._refuse(
+                f"a file size bound of {wanted} bytes was asked for and the "
+                "handshake does not attest a file-size limit within it"
+            )
+
+    def _check_tasks(self, frame: Mapping[str, object]) -> None:
+        wanted = self._bounds.max_tasks
+        if wanted == 0:
+            return
+        applied = optional_int(frame.get(protocol.FIELD_TASKS_MAX))
+        if applied is None or not 0 < applied <= wanted:
+            raise self._refuse(
+                f"a bound of {wanted} tasks was asked for and the handshake "
+                "does not attest a task limit within it"
             )
 
     def _level(self, claimed: object) -> IsolationLevel:
@@ -372,6 +437,25 @@ class ReplyReader:
             f"The bounded child did not complete {self._entry_point}: {status}: {text}"
         )
 
+    def confinement_refusal(
+        self, frame: Mapping[str, object], available: frozenset[IsolationLevel]
+    ) -> SandboxUnavailableError:
+        """The refusal an isolated run's isolation_failed result amounts to.
+
+        Called for a result written before the handshake, when only the
+        child's own code has run, so the reason it gives is the host's: the
+        isolated level cannot be reached here, and the run is refused as one
+        the host cannot give rather than failed.
+        """
+        text = self._text(frame.get(protocol.FIELD_TEXT))
+        return SandboxUnavailableError(
+            f"The bounded child running {self._entry_point} could not reach the "
+            f"{self._required.value} level and refused the run before its entry "
+            f"point was imported: {text}",
+            required=self._required,
+            available=available,
+        )
+
     def value(self, frame: Mapping[str, object]) -> JsonValue:
         """The value of an ok result."""
         if protocol.FIELD_VALUE not in frame:
@@ -380,6 +464,32 @@ class ReplyReader:
         if not is_json_value(value):
             raise self._refuse("an ok result's value is not plain JSON data")
         return value
+
+    def artifacts(self, frame: Mapping[str, object]) -> dict[str, bytes]:
+        """The files an ok or raised result carries, by plain file name.
+
+        Absent means none. Each name must be a plain file name and each
+        content base64 text; anything else refuses the reply, since the
+        worker never writes it.
+        """
+        if protocol.FIELD_ARTIFACTS not in frame:
+            return {}
+        carried = frame[protocol.FIELD_ARTIFACTS]
+        if type(carried) is not dict:
+            raise self._refuse("a result's artifacts are not an object")
+        artifacts: dict[str, bytes] = {}
+        for name, text in carried.items():
+            if not is_artifact_name(name):
+                raise self._refuse(
+                    "a result names an artifact that is not a plain file name"
+                )
+            content = decode_artifact(text)
+            if content is None:
+                raise self._refuse(
+                    "a result carries an artifact that is not base64 text"
+                )
+            artifacts[name] = content
+        return artifacts
 
     def raised(self, frame: Mapping[str, object]) -> RaisedInChild:
         """What a raised result says the entry point raised."""
@@ -396,9 +506,29 @@ class ReplyReader:
             if kind is None:
                 raise self._refuse("a raised result's kind is not text")
             kind = self._text(kind)
+        denied: Optional[DeniedGrant] = None
+        if protocol.FIELD_DENIED in raised:
+            denied = self._denied(raised.get(protocol.FIELD_DENIED), kind)
         return RaisedInChild(
-            type_name=self._text(name), text=self._text(text), kind=kind
+            type_name=self._text(name), text=self._text(text), kind=kind, denied=denied
         )
+
+    def _denied(self, value: object, kind: Optional[str]) -> DeniedGrant:
+        """The grant a raised result says was denied, held to the capability_denied kind."""
+        if kind != ToolInvocationError.Kind.CAPABILITY_DENIED.value:
+            raise self._refuse("a raised result carries a denial without its kind")
+        if type(value) is not dict:
+            raise self._refuse("a raised result's denial is not an object")
+        axis = optional_str(value.get(protocol.FIELD_GRANT_KIND))
+        resource = optional_str(value.get(protocol.FIELD_RESOURCE))
+        grant_kind = next(
+            (member for member in GrantKind if member.value == axis), None
+        )
+        if grant_kind is None or resource is None:
+            raise self._refuse(
+                "a raised result's denial names no grant kind or no resource"
+            )
+        return DeniedGrant(grant_kind=grant_kind, resource=self._text(resource))
 
     def _text(self, value: object) -> str:
         text = optional_str(value)

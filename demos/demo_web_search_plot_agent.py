@@ -32,8 +32,17 @@ What it shows:
     plotting), so the prompt tells the manager to batch only truly
     independent lookups.
   - The Grapher worker keeps the conservative EXTERNAL default: it
-    executes generated plotting code and writes image files to
-    ./outputs, so its delegations run as a sequential barrier.
+    draws plots and writes image files to ./outputs, so its delegations
+    run as a sequential barrier.
+  - GraphingTool draws every plot in a child process through the
+    security manager of the Grapher's executor. A template plot is
+    fairlib's own drawing code and runs in a bounded child; when the
+    caller asks for styling, the model writes plot code, and that code
+    runs in an isolated child that can read nothing but its libraries and
+    write nothing but its own working directory. The data, the column
+    names and the title always reach the child as data. Each child run
+    prints its BoundedRunEvent: required=bounded for a template,
+    required=isolated for model-written code.
 
 Requirements: a Google CSE API key and search engine ID in settings, and
 a local HuggingFace model (the first run downloads weights). The run is
@@ -48,11 +57,12 @@ Run:
 
 import asyncio
 import os
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from fairlib import (
     AgentCapability,
     BasicSecurityManager,
+    BoundedRunEvent,
     Example,
     FormatInstruction,
     GraphingTool,
@@ -72,6 +82,7 @@ from fairlib import (
     settings,
 )
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
 
 
@@ -400,20 +411,22 @@ def create_worker(
     llm: AbstractChatModel,
     tools: List[AbstractTool],
     stateless: bool = True,
+    security_manager: Optional[AbstractSecurityManager] = None,
 ) -> SimpleAgent:
     """Build an ordinary stateless worker agent around its own tools.
 
     This is the same construction a standalone agent uses; nothing about
     a worker is manager-specific until WorkerAgentTool wraps it. Workers
     are stateless so each delegation is planned fresh, not against the
-    history of previous delegations.
+    history of previous delegations. A worker whose tools run children
+    gets a security manager on its executor.
     """
     tool_registry = ToolRegistry()
     for tool in tools:
         tool_registry.register_tool(tool)
 
     planner = ReActPlanner(llm, tool_registry)
-    executor = ToolExecutor(tool_registry)
+    executor = ToolExecutor(tool_registry, security_manager)
     memory = WorkingMemory()
 
     return SimpleAgent(
@@ -422,6 +435,16 @@ def create_worker(
         tool_executor=executor,
         memory=memory,
         stateless=stateless,
+    )
+
+
+def on_bounded_run(event: BoundedRunEvent) -> None:
+    """Print one child run of the Grapher: which code ran, at which level."""
+    achieved = event.achieved.value if event.achieved is not None else "none"
+    print(
+        f"[BoundedRunEvent] entry_point={event.entry_point} "
+        f"required={event.required.value} achieved={achieved} "
+        f"outcome={event.outcome.value} duration={event.duration_seconds:.2f}s"
     )
 
 
@@ -467,14 +490,22 @@ async def main():
         ],
     )
 
+    # The Grapher's executor holds the security manager GraphingTool draws
+    # through. The Grapher agent binds that manager to its own bus when it is
+    # built, so every child run the manager starts is subscribed to there.
+    grapher_security = BasicSecurityManager.from_settings(settings)
+    print(
+        "Isolation levels this host reaches: "
+        + ", ".join(
+            sorted(level.value for level in grapher_security.available_levels())
+        )
+    )
     grapher = create_worker(
         llm,
-        [
-            GraphingTool(
-                security_manager=BasicSecurityManager(), llm=llm, output_dir="./outputs"
-            )
-        ],
+        [GraphingTool(llm=llm, output_dir="./outputs")],
+        security_manager=grapher_security,
     )
+    grapher.events.subscribe(BoundedRunEvent, on_bounded_run)
 
     # Wrap each worker as a typed tool. The capability-derived description
     # is what the manager model reads in its rendered tool catalog.
@@ -557,7 +588,14 @@ Observation: [Grapher] {"status": "success", "plot_metadata": {"file_path": "./o
     )
 
     # Test query
-    user_query = "I want to generate a plot showing the temperature of the earth over the last 10 years."
+    # Explicit styling makes the Grapher pass instructions, so the model
+    # writes the plot code and it runs in an isolated child; the apostrophe
+    # in the title reaches the plot as data.
+    user_query = (
+        "Find the current population of each continent and plot it. Title the "
+        'chart "Earth\'s Population by Continent" and style it with dashed '
+        "lines, gridlines and the colour teal."
+    )
 
     print(f"\n{'=' * 100}")
     print(f"User Query: {user_query}")

@@ -9,12 +9,13 @@ truncated flag, so the agent knows whether there is more to fetch. A binary
 file is refused.
 """
 
-from typing import Optional
+from typing import Mapping, Optional
 
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
+from fairlib.core.sandbox import JsonValue
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
     RootedFileTool,
     looks_binary,
@@ -89,6 +90,10 @@ class ReadFileTool(RootedFileTool):
         self._max_bytes = int(
             resolve_setting(max_bytes, "limits", "files", "max_read_bytes") or 0
         )
+
+    def bounded_construction(self) -> Mapping[str, JsonValue]:
+        """Return the root and the byte cap this tool resolved at construction."""
+        return {**super().bounded_construction(), "max_bytes": self._max_bytes}
 
     async def acall(self, tool_input: ReadFileInput) -> ToolOutput:
         target = self._resolve(tool_input.path)

@@ -1,0 +1,1445 @@
+"""Kernel confinement for the isolated child: Landlock and a seccomp filter.
+
+The bounded child loads this file by its path, before anything from the
+fairlib package is imported, so the file imports the standard library and
+ctypes only and never a fairlib module. Importing it does nothing to the
+process: the tables and builders are pure, the support probe only asks the
+kernel questions, and the functions that confine are called by the child
+alone, in the order the child owns.
+
+A failure to confine is returned as a line of text, never raised: the child
+maps it to its confinement-failed status and exit code, and the parent turns
+that into a typed refusal. None means the step took effect.
+
+Seccomp program. The program first checks the audit architecture it was
+built for and kills the process on any other, then kills every x32 call on
+x86_64, then answers with ENOSYS every call number above the highest one it
+classifies and every number below it that the reviewed kernel leaves
+unassigned, so a call a later kernel adds is closed until it is reviewed.
+It refuses with EPERM every socket, every socket pair except a Unix
+stream pair (the asyncio self-pipe), the socket address calls, io_uring,
+new sessions and process groups, tracing and cross-process memory, the
+whole mount family and the mount listing, chroot, namespaces, the key
+store, BPF, perf, userfaultfd, handle-based opens, fanotify and inotify,
+quotas, the kernel log, path truncation, System V IPC and POSIX message
+queues, every change of a file's mode, owner, extended attributes or
+times (Landlock does not govern those), and the calls that change the
+host itself (reboot, modules, swap, clocks, host names, accounting). It lets
+personality only query, answers clone3 with ENOSYS so the C library falls
+back to clone, whose flags it can read, and refuses clone with any
+new-namespace flag or CLONE_PARENT. The calls that name another process by
+pid (resource limits, scheduling, priority, memory placement, the robust
+futex list) may name only 0 or the child itself, the fcntl commands that
+point a file's signals at a process are refused, ioctl is limited to a
+short list of descriptor queries and close-on-exec (every other command is
+answered with ENOTTY), and prctl may not set the dumpable flag. A program
+the child executes starts dumpable, because exec sets the flag again; the
+child's core size limit (1 where the host's hard limit allows it, see
+FIXED_LIMITS), which exec keeps and which no process under the filter may
+change, lower included, is what stops its crash reaching the host's crash
+handler.
+Under a signal scope, kill reaches only the child itself, its own process
+group and 0, tgkill only the child's own thread group, and every other
+signal call is refused; a pid argument is compared on its low 32 bits,
+which is what the kernel reads.
+
+Landlock. Every filesystem right the running ABI knows is handled, TCP bind
+and connect are handled with no port granted, and signals are scoped where
+the ABI can scope them. What the child may touch is a RuleSet: read roots,
+list-only roots, write roots and single-file rules.
+"""
+
+import ctypes
+import errno
+import functools
+import os
+import stat
+import sys
+import sysconfig
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Mapping, Optional, Sequence, Union
+
+_MIN_LANDLOCK_ABI = 4
+"""The lowest Landlock ABI the isolated level runs on: the one the escape
+suite ran against."""
+
+AUDIT_ARCH_X86_64 = 0xC000003E
+AUDIT_ARCH_AARCH64 = 0xC00000B7
+X32_SYSCALL_BIT = 0x40000000
+BPF_MAXINSNS = 4096
+
+_SIGNAL_SCOPE_ABI = 6
+_KNOWN_LANDLOCK_ABI = 9
+
+
+@dataclass(frozen=True)
+class SyscallTable:
+    """The call numbers of one architecture, keyed by the audit value the
+    kernel reports for it. An unverified table is shipped but never used to
+    confine: the support probe refuses its architecture. reviewed_through is
+    the highest call number the filter classifies, and unassigned holds the
+    inclusive ranges below it that the reviewed kernel leaves empty; every
+    number above reviewed_through or in one of those ranges is answered
+    with ENOSYS, because a later kernel may put a new call there."""
+
+    machine: str
+    audit_arch: int
+    x32_bit: bool
+    verified: bool
+    numbers: Mapping[str, int]
+    reviewed_through: int
+    unassigned: tuple[tuple[int, int], ...]
+
+
+_X86_64_NUMBERS = {
+    "socket": 41,
+    "socketpair": 53,
+    "io_uring_setup": 425,
+    "io_uring_enter": 426,
+    "io_uring_register": 427,
+    "setsid": 112,
+    "setpgid": 109,
+    "ptrace": 101,
+    "process_vm_readv": 310,
+    "process_vm_writev": 311,
+    "mount": 165,
+    "umount2": 166,
+    "fsopen": 430,
+    "fsconfig": 431,
+    "fsmount": 432,
+    "fspick": 433,
+    "move_mount": 429,
+    "open_tree": 428,
+    "mount_setattr": 442,
+    "pivot_root": 155,
+    "chroot": 161,
+    "unshare": 272,
+    "setns": 308,
+    "keyctl": 250,
+    "add_key": 248,
+    "request_key": 249,
+    "bpf": 321,
+    "perf_event_open": 298,
+    "userfaultfd": 323,
+    "pidfd_getfd": 438,
+    "process_madvise": 440,
+    "kcmp": 312,
+    "name_to_handle_at": 303,
+    "open_by_handle_at": 304,
+    "fanotify_init": 300,
+    "quotactl": 179,
+    "syslog": 103,
+    "truncate": 76,
+    "personality": 135,
+    "clone": 56,
+    "clone3": 435,
+    "kill": 62,
+    "tkill": 200,
+    "tgkill": 234,
+    "pidfd_send_signal": 424,
+    "rt_sigqueueinfo": 129,
+    "rt_tgsigqueueinfo": 297,
+    "prctl": 157,
+    "seccomp": 317,
+    "landlock_create_ruleset": 444,
+    "landlock_add_rule": 445,
+    "landlock_restrict_self": 446,
+    "prlimit64": 302,
+    "setrlimit": 160,
+    "setpriority": 141,
+    "sched_setparam": 142,
+    "sched_setscheduler": 144,
+    "sched_setaffinity": 203,
+    "sched_setattr": 314,
+    "ioprio_set": 251,
+    "migrate_pages": 256,
+    "move_pages": 279,
+    "get_robust_list": 274,
+    "fcntl": 72,
+    "ioctl": 16,
+    "shmget": 29,
+    "shmat": 30,
+    "shmctl": 31,
+    "shmdt": 67,
+    "semget": 64,
+    "semop": 65,
+    "semctl": 66,
+    "semtimedop": 220,
+    "msgget": 68,
+    "msgsnd": 69,
+    "msgrcv": 70,
+    "msgctl": 71,
+    "chmod": 90,
+    "fchmod": 91,
+    "fchmodat": 268,
+    "fchmodat2": 452,
+    "chown": 92,
+    "fchown": 93,
+    "lchown": 94,
+    "fchownat": 260,
+    "setxattr": 188,
+    "lsetxattr": 189,
+    "fsetxattr": 190,
+    "removexattr": 197,
+    "lremovexattr": 198,
+    "fremovexattr": 199,
+    "utime": 132,
+    "utimes": 235,
+    "futimesat": 261,
+    "utimensat": 280,
+    "inotify_init": 253,
+    "inotify_init1": 294,
+    "inotify_add_watch": 254,
+    "inotify_rm_watch": 255,
+    "bind": 49,
+    "listen": 50,
+    "connect": 42,
+    "accept": 43,
+    "accept4": 288,
+    "mq_open": 240,
+    "mq_unlink": 241,
+    "mq_timedsend": 242,
+    "mq_timedreceive": 243,
+    "mq_notify": 244,
+    "mq_getsetattr": 245,
+    "statmount": 457,
+    "listmount": 458,
+    "process_mrelease": 448,
+    "reboot": 169,
+    "kexec_load": 246,
+    "kexec_file_load": 320,
+    "init_module": 175,
+    "finit_module": 313,
+    "delete_module": 176,
+    "swapon": 167,
+    "swapoff": 168,
+    "sethostname": 170,
+    "setdomainname": 171,
+    "settimeofday": 164,
+    "clock_settime": 227,
+    "clock_adjtime": 305,
+    "adjtimex": 159,
+    "acct": 163,
+    "vhangup": 153,
+    "quotactl_fd": 443,
+    "lookup_dcookie": 212,
+    "iopl": 172,
+    "ioperm": 173,
+    "modify_ldt": 154,
+    "uselib": 134,
+}
+
+# The generic table arm64 uses. Unverified: never run on an arm64 host,
+# so the probe refuses it.
+_AARCH64_NUMBERS = {
+    "socket": 198,
+    "socketpair": 199,
+    "io_uring_setup": 425,
+    "io_uring_enter": 426,
+    "io_uring_register": 427,
+    "setsid": 157,
+    "setpgid": 154,
+    "ptrace": 117,
+    "process_vm_readv": 270,
+    "process_vm_writev": 271,
+    "mount": 40,
+    "umount2": 39,
+    "fsopen": 430,
+    "fsconfig": 431,
+    "fsmount": 432,
+    "fspick": 433,
+    "move_mount": 429,
+    "open_tree": 428,
+    "mount_setattr": 442,
+    "pivot_root": 41,
+    "chroot": 51,
+    "unshare": 97,
+    "setns": 268,
+    "keyctl": 219,
+    "add_key": 217,
+    "request_key": 218,
+    "bpf": 280,
+    "perf_event_open": 241,
+    "userfaultfd": 282,
+    "pidfd_getfd": 438,
+    "process_madvise": 440,
+    "kcmp": 272,
+    "name_to_handle_at": 264,
+    "open_by_handle_at": 265,
+    "fanotify_init": 262,
+    "quotactl": 60,
+    "syslog": 116,
+    "truncate": 45,
+    "personality": 92,
+    "clone": 220,
+    "clone3": 435,
+    "kill": 129,
+    "tkill": 130,
+    "tgkill": 131,
+    "pidfd_send_signal": 424,
+    "rt_sigqueueinfo": 138,
+    "rt_tgsigqueueinfo": 240,
+    "prctl": 167,
+    "seccomp": 277,
+    "landlock_create_ruleset": 444,
+    "landlock_add_rule": 445,
+    "landlock_restrict_self": 446,
+    "prlimit64": 261,
+    "setrlimit": 164,
+    "setpriority": 140,
+    "sched_setparam": 118,
+    "sched_setscheduler": 119,
+    "sched_setaffinity": 122,
+    "sched_setattr": 274,
+    "ioprio_set": 30,
+    "migrate_pages": 238,
+    "move_pages": 239,
+    "get_robust_list": 100,
+    "fcntl": 25,
+    "ioctl": 29,
+    "shmget": 194,
+    "shmat": 196,
+    "shmctl": 195,
+    "shmdt": 197,
+    "semget": 190,
+    "semop": 193,
+    "semctl": 191,
+    "semtimedop": 192,
+    "msgget": 186,
+    "msgsnd": 189,
+    "msgrcv": 188,
+    "msgctl": 187,
+    "fchmod": 52,
+    "fchmodat": 53,
+    "fchmodat2": 452,
+    "fchown": 55,
+    "fchownat": 54,
+    "setxattr": 5,
+    "lsetxattr": 6,
+    "fsetxattr": 7,
+    "removexattr": 14,
+    "lremovexattr": 15,
+    "fremovexattr": 16,
+    "utimensat": 88,
+    "inotify_init1": 26,
+    "inotify_add_watch": 27,
+    "inotify_rm_watch": 28,
+    "bind": 200,
+    "listen": 201,
+    "connect": 203,
+    "accept": 202,
+    "accept4": 242,
+    "mq_open": 180,
+    "mq_unlink": 181,
+    "mq_timedsend": 182,
+    "mq_timedreceive": 183,
+    "mq_notify": 184,
+    "mq_getsetattr": 185,
+    "statmount": 457,
+    "listmount": 458,
+    "process_mrelease": 448,
+    "reboot": 142,
+    "kexec_load": 104,
+    "kexec_file_load": 294,
+    "init_module": 105,
+    "finit_module": 273,
+    "delete_module": 106,
+    "swapon": 224,
+    "swapoff": 225,
+    "sethostname": 161,
+    "setdomainname": 162,
+    "settimeofday": 170,
+    "clock_settime": 112,
+    "clock_adjtime": 266,
+    "adjtimex": 171,
+    "acct": 89,
+    "vhangup": 58,
+    "quotactl_fd": 443,
+    "lookup_dcookie": 18,
+}
+
+_REVIEWED_THROUGH = 461
+"""The highest call number whose every call was classified for this filter:
+the last one Linux 6.8 defines, on both architectures. The filter answers
+any higher number, and any lower number 6.8 leaves unassigned, with ENOSYS,
+so a call a later kernel adds stays closed until it is classified here."""
+
+SYSCALL_TABLES: Mapping[int, SyscallTable] = MappingProxyType(
+    {
+        AUDIT_ARCH_X86_64: SyscallTable(
+            machine="x86_64",
+            audit_arch=AUDIT_ARCH_X86_64,
+            x32_bit=True,
+            verified=True,
+            numbers=MappingProxyType(_X86_64_NUMBERS),
+            reviewed_through=_REVIEWED_THROUGH,
+            unassigned=((335, 423),),
+        ),
+        AUDIT_ARCH_AARCH64: SyscallTable(
+            machine="aarch64",
+            audit_arch=AUDIT_ARCH_AARCH64,
+            x32_bit=False,
+            verified=False,
+            numbers=MappingProxyType(_AARCH64_NUMBERS),
+            reviewed_through=_REVIEWED_THROUGH,
+            unassigned=((244, 259), (295, 423)),
+        ),
+    }
+)
+
+
+def table_for_machine(machine: str) -> Optional[SyscallTable]:
+    """Return the table for a machine name as uname reports it, or None."""
+    for table in SYSCALL_TABLES.values():
+        if table.machine == machine:
+            return table
+    return None
+
+
+# Seccomp program construction.
+
+REFUSED_SYSCALLS: tuple[str, ...] = (
+    "socket",
+    "io_uring_setup",
+    "io_uring_enter",
+    "io_uring_register",
+    "setsid",
+    "setpgid",
+    "ptrace",
+    "process_vm_readv",
+    "process_vm_writev",
+    "mount",
+    "umount2",
+    "fsopen",
+    "fsconfig",
+    "fsmount",
+    "fspick",
+    "move_mount",
+    "open_tree",
+    "mount_setattr",
+    "pivot_root",
+    "chroot",
+    "unshare",
+    "setns",
+    "keyctl",
+    "add_key",
+    "request_key",
+    "bpf",
+    "perf_event_open",
+    "userfaultfd",
+    "pidfd_getfd",
+    "process_madvise",
+    "kcmp",
+    "name_to_handle_at",
+    "open_by_handle_at",
+    "fanotify_init",
+    "quotactl",
+    "syslog",
+    "truncate",
+    "shmget",
+    "shmat",
+    "shmctl",
+    "shmdt",
+    "semget",
+    "semop",
+    "semctl",
+    "semtimedop",
+    "msgget",
+    "msgsnd",
+    "msgrcv",
+    "msgctl",
+    "mq_open",
+    "mq_unlink",
+    "mq_timedsend",
+    "mq_timedreceive",
+    "mq_notify",
+    "mq_getsetattr",
+    "chmod",
+    "fchmod",
+    "fchmodat",
+    "fchmodat2",
+    "chown",
+    "fchown",
+    "lchown",
+    "fchownat",
+    "setxattr",
+    "lsetxattr",
+    "fsetxattr",
+    "removexattr",
+    "lremovexattr",
+    "fremovexattr",
+    "utime",
+    "utimes",
+    "futimesat",
+    "utimensat",
+    "inotify_init",
+    "inotify_init1",
+    "inotify_add_watch",
+    "inotify_rm_watch",
+    "bind",
+    "listen",
+    "connect",
+    "accept",
+    "accept4",
+    "statmount",
+    "listmount",
+    "process_mrelease",
+    "reboot",
+    "kexec_load",
+    "kexec_file_load",
+    "init_module",
+    "finit_module",
+    "delete_module",
+    "swapon",
+    "swapoff",
+    "sethostname",
+    "setdomainname",
+    "settimeofday",
+    "clock_settime",
+    "clock_adjtime",
+    "adjtimex",
+    "acct",
+    "vhangup",
+    "quotactl_fd",
+    "lookup_dcookie",
+    "iopl",
+    "ioperm",
+    "modify_ldt",
+    "uselib",
+)
+"""Calls refused with EPERM whatever their arguments. A name an
+architecture does not have (the path forms of chmod, chown and utime, the
+first inotify_init, the x86 port and descriptor-table calls, uselib) is
+absent from its table and needs no rule there.
+
+The System V and POSIX message queue calls are here because their objects
+are shared by every process of the same user, outside any filesystem rule.
+The metadata calls (mode, owner, extended attributes, times) are here
+because Landlock does not govern them: without these rules a child could
+change any file its user owns, wherever it lies, and the descriptor forms
+reach a file opened under a read rule. inotify would let a child watch any
+path's activity, and statmount and listmount would list the host's mounts.
+A Unix stream pair is the only socket a child holds, and it is connected
+at birth, so the address calls are refused: bind would take a name in the
+host's abstract namespace. The rest change the host itself (reboot,
+modules, swap, clocks, host names, accounting, port access) and a child
+without privilege is refused them anyway; the rules keep that true for a
+child started by a privileged agent."""
+
+OWN_PID_SYSCALLS: tuple[str, ...] = (
+    "prlimit64",
+    "sched_setparam",
+    "sched_setscheduler",
+    "sched_setaffinity",
+    "sched_setattr",
+    "migrate_pages",
+    "move_pages",
+    "get_robust_list",
+)
+"""Calls whose first argument names a process: allowed only for 0 or the
+child's own pid, refused with EPERM for any other process. A thread of the
+child other than its first names itself by its thread id, which the filter
+cannot know in advance, so such a call from that thread is refused too."""
+
+FIXED_LIMITS: tuple[int, ...] = (4,)  # RLIMIT_CORE
+"""Resource limits the child may read and never change, lower included.
+The core size limit is set before the filter is installed, to 1 where the
+host's hard limit allows it: the kernel hands no dump to a core_pattern
+pipe helper at exactly 1, and a program the child executes starts
+dumpable, so a lowered limit would let its crash reach the host's crash
+handler. setrlimit naming one is refused with EPERM, and so is prlimit64
+naming one with a new value; prlimit64 that only reads it passes."""
+
+WHO_PID_SYSCALLS: Mapping[str, int] = MappingProxyType(
+    {"setpriority": 0, "ioprio_set": 1}
+)
+"""Calls that name their target as a (which, who) pair: allowed only when
+which is the single-process selector given here and who is 0 or the child's
+own pid. A process group or user target is refused with EPERM."""
+
+FCNTL_REFUSED_COMMANDS: tuple[int, ...] = (
+    8,  # F_SETOWN
+    10,  # F_SETSIG
+    15,  # F_SETOWN_EX
+)
+"""fcntl commands refused with EPERM: each points a file's signals at a
+process of the caller's choosing, which would deliver a signal around the
+signal scope."""
+
+IOCTL_ALLOWED_COMMANDS: tuple[int, ...] = (
+    0x5401,  # TCGETS
+    0x5413,  # TIOCGWINSZ
+    0x541B,  # FIONREAD
+    0x5421,  # FIONBIO
+    0x5450,  # FIONCLEX
+    0x5451,  # FIOCLEX
+)
+"""The only ioctl commands the child may make; every other command is
+answered with ENOTTY, the answer a library already expects from a file that
+does not take it. The child holds no device and no terminal, so these are
+the queries the interpreter and its libraries make of a descriptor and the
+two that set close-on-exec. Everything else, the commands that set a file's
+inode flags or enable fs-verity included, never reaches the kernel: the
+kernel checks those against the file's owner, not the descriptor's open
+mode, and Landlock governs ioctl only on devices (from ABI 5), never on a
+regular file."""
+
+PRCTL_REFUSED_OPTIONS: tuple[int, ...] = (4,)  # PR_SET_DUMPABLE
+"""prctl options refused with EPERM. The child clears its dumpable flag
+before the filter is installed, and no process under the filter can set it:
+a dumpable process that crashes feeds the host's core-dump helper, which
+runs outside the confinement. exec makes a program dumpable again, so a
+program the child executes is dumpable; the fixed core size limit (see
+FIXED_LIMITS) keeps that program's crash from the helper, except on a host
+whose hard core limit is 0, where that host's own policy governs."""
+
+SIGNAL_REFUSED_SYSCALLS: tuple[str, ...] = (
+    "tkill",
+    "pidfd_send_signal",
+    "rt_sigqueueinfo",
+    "rt_tgsigqueueinfo",
+)
+"""Signal calls refused outright under a signal scope: their target cannot
+be checked against the child from the argument registers."""
+
+SECCOMP_RET_KILL_PROCESS = 0x80000000
+SECCOMP_RET_ERRNO = 0x00050000
+SECCOMP_RET_ALLOW = 0x7FFF0000
+
+# Every new-namespace flag clone(2) can carry. The time namespace flag is
+# absent on purpose: in clone(2) that bit is part of the exit signal byte.
+CLONE_NAMESPACE_FLAGS = (
+    0x00020000  # mount
+    | 0x02000000  # cgroup
+    | 0x04000000  # uts
+    | 0x08000000  # ipc
+    | 0x10000000  # user
+    | 0x20000000  # pid
+    | 0x40000000  # network
+)
+CLONE_PARENT = 0x00008000
+CLONE_REFUSED_FLAGS = CLONE_NAMESPACE_FLAGS | CLONE_PARENT
+"""Clone flags refused with EPERM: every new namespace, and CLONE_PARENT,
+which would make the new process a child of the agent rather than of the
+isolated child, outside its process group and its kill."""
+PERSONALITY_QUERY = 0xFFFFFFFF
+
+_AF_UNIX = 1
+_SOCK_STREAM = 1
+_SOCK_TYPE_MASK = 0xF
+
+_BPF_LD_W_ABS = 0x20
+_BPF_ALU_AND_K = 0x54
+_BPF_JEQ_K = 0x15
+_BPF_JGE_K = 0x35
+_BPF_JSET_K = 0x45
+_BPF_RET_K = 0x06
+
+# Offsets into struct seccomp_data; the argument words are the low halves
+# on the little-endian architectures this module knows.
+_DATA_NR = 0
+_DATA_ARCH = 4
+_DATA_ARG0 = 16
+_DATA_ARG1 = 24
+_DATA_ARG2 = 32
+_DATA_ARG2_HIGH = 36
+
+
+class _Instruction(ctypes.Structure):
+    _fields_ = [
+        ("code", ctypes.c_uint16),
+        ("jt", ctypes.c_uint8),
+        ("jf", ctypes.c_uint8),
+        ("k", ctypes.c_uint32),
+    ]
+
+
+class _SockFprog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+
+
+@dataclass(frozen=True)
+class SignalScope:
+    """The only signal targets a scoped child may name: itself and its own
+    process group."""
+
+    pid: int
+    pgid: int
+
+
+def signal_scope_needed(landlock_abi: int) -> bool:
+    """True when the seccomp program must scope signals: Landlock scopes
+    them itself from ABI 6 on."""
+    return landlock_abi < _SIGNAL_SCOPE_ABI
+
+
+def _op(code: int, k: int, jt: int = 0, jf: int = 0) -> tuple[int, int, int, int]:
+    return code, jt, jf, k & 0xFFFFFFFF
+
+
+def _errno(value: int) -> int:
+    return SECCOMP_RET_ERRNO | (value & 0xFFFF)
+
+
+def _guarded(
+    number: int, block: list[tuple[int, int, int, int]]
+) -> list[tuple[int, int, int, int]]:
+    """Run block when the call number matches, else jump past it."""
+    return [_op(_BPF_JEQ_K, number, 0, len(block)), *block]
+
+
+def _allow_values(
+    offset: int, values: Sequence[int], refusal: int = errno.EPERM
+) -> list[tuple[int, int, int, int]]:
+    """Allow the call when the argument word equals one of values, else
+    answer with the refusal errno."""
+    block = [_op(_BPF_LD_W_ABS, offset)]
+    for value in values:
+        block.append(_op(_BPF_JEQ_K, value, 0, 1))
+        block.append(_op(_BPF_RET_K, SECCOMP_RET_ALLOW))
+    block.append(_op(_BPF_RET_K, _errno(refusal)))
+    return block
+
+
+def _refuse_values(
+    offset: int, values: Sequence[int]
+) -> list[tuple[int, int, int, int]]:
+    """Refuse the call with EPERM when the argument word equals one of values,
+    else reload the call number and fall through."""
+    block = [_op(_BPF_LD_W_ABS, offset)]
+    for value in values:
+        block.append(_op(_BPF_JEQ_K, value, 0, 1))
+        block.append(_op(_BPF_RET_K, _errno(errno.EPERM)))
+    block.append(_op(_BPF_LD_W_ABS, _DATA_NR))
+    return block
+
+
+def _allow_selector_and_values(
+    selector: int, values: Sequence[int]
+) -> list[tuple[int, int, int, int]]:
+    """Allow the call when the first argument word is selector and the second
+    equals one of values, else EPERM."""
+    tail = _allow_values(_DATA_ARG1, values)
+    return [
+        _op(_BPF_LD_W_ABS, _DATA_ARG0),
+        _op(_BPF_JEQ_K, selector, 0, len(tail) - 1),
+        *tail,
+    ]
+
+
+def _prlimit_block(own: int) -> list[tuple[int, int, int, int]]:
+    """Allow prlimit64 for 0 or own, except a new value for a fixed limit."""
+    allow = _op(_BPF_RET_K, SECCOMP_RET_ALLOW)
+    eperm = _op(_BPF_RET_K, _errno(errno.EPERM))
+    fixed = len(FIXED_LIMITS)
+    block = [
+        _op(_BPF_LD_W_ABS, _DATA_ARG0),
+        _op(_BPF_JEQ_K, 0, 1, 0),
+        # Any other pid jumps past the resource checks to the final EPERM.
+        _op(_BPF_JEQ_K, own, 0, fixed + 7),
+        _op(_BPF_LD_W_ABS, _DATA_ARG1),
+    ]
+    for index, resource in enumerate(FIXED_LIMITS):
+        # A match jumps to the new-value check; the last miss allows.
+        block.append(_op(_BPF_JEQ_K, resource, fixed - index, 0))
+    block += [
+        allow,
+        _op(_BPF_LD_W_ABS, _DATA_ARG2),
+        _op(_BPF_JEQ_K, 0, 0, 3),
+        _op(_BPF_LD_W_ABS, _DATA_ARG2_HIGH),
+        _op(_BPF_JEQ_K, 0, 0, 1),
+        allow,
+        eperm,
+    ]
+    return block
+
+
+def build_seccomp_program(
+    table: SyscallTable, signal_scope: Optional[SignalScope], own_pid: int
+) -> bytes:
+    """Build the filter for one architecture as the bytes of a sock_filter array.
+
+    own_pid is the pid of the child that installs the filter: the calls that
+    name a process may name only it or 0. Each block starts with the call
+    number in the accumulator and either returns or reloads the number before
+    the next block runs.
+    """
+    numbers = table.numbers
+    eperm = _errno(errno.EPERM)
+    own = own_pid & 0xFFFFFFFF
+    program = [
+        _op(_BPF_LD_W_ABS, _DATA_ARCH),
+        _op(_BPF_JEQ_K, table.audit_arch, 1, 0),
+        _op(_BPF_RET_K, SECCOMP_RET_KILL_PROCESS),
+        _op(_BPF_LD_W_ABS, _DATA_NR),
+    ]
+    if table.x32_bit:
+        program.append(_op(_BPF_JGE_K, X32_SYSCALL_BIT, 0, 1))
+        program.append(_op(_BPF_RET_K, SECCOMP_RET_KILL_PROCESS))
+    program.append(_op(_BPF_JGE_K, table.reviewed_through + 1, 0, 1))
+    program.append(_op(_BPF_RET_K, _errno(errno.ENOSYS)))
+    for low, high in table.unassigned:
+        program.append(_op(_BPF_JGE_K, low, 0, 2))
+        program.append(_op(_BPF_JGE_K, high + 1, 1, 0))
+        program.append(_op(_BPF_RET_K, _errno(errno.ENOSYS)))
+    program += _guarded(
+        numbers["socketpair"],
+        [
+            _op(_BPF_LD_W_ABS, _DATA_ARG0),
+            _op(_BPF_JEQ_K, _AF_UNIX, 0, 4),
+            _op(_BPF_LD_W_ABS, _DATA_ARG1),
+            _op(_BPF_ALU_AND_K, _SOCK_TYPE_MASK),
+            _op(_BPF_JEQ_K, _SOCK_STREAM, 0, 1),
+            _op(_BPF_RET_K, SECCOMP_RET_ALLOW),
+            _op(_BPF_RET_K, eperm),
+        ],
+    )
+    program += _guarded(numbers["clone3"], [_op(_BPF_RET_K, _errno(errno.ENOSYS))])
+    program += _guarded(
+        numbers["clone"],
+        [
+            _op(_BPF_LD_W_ABS, _DATA_ARG0),
+            _op(_BPF_JSET_K, CLONE_REFUSED_FLAGS, 0, 1),
+            _op(_BPF_RET_K, eperm),
+            _op(_BPF_LD_W_ABS, _DATA_NR),
+        ],
+    )
+    program += _guarded(
+        numbers["personality"], _allow_values(_DATA_ARG0, [PERSONALITY_QUERY])
+    )
+    program += _guarded(numbers["prlimit64"], _prlimit_block(own))
+    program += _guarded(numbers["setrlimit"], _refuse_values(_DATA_ARG0, FIXED_LIMITS))
+    for name in OWN_PID_SYSCALLS:
+        if name != "prlimit64":
+            program += _guarded(numbers[name], _allow_values(_DATA_ARG0, [0, own]))
+    for name, selector in WHO_PID_SYSCALLS.items():
+        program += _guarded(
+            numbers[name], _allow_selector_and_values(selector, [0, own])
+        )
+    program += _guarded(
+        numbers["fcntl"], _refuse_values(_DATA_ARG1, FCNTL_REFUSED_COMMANDS)
+    )
+    program += _guarded(
+        numbers["ioctl"],
+        _allow_values(_DATA_ARG1, IOCTL_ALLOWED_COMMANDS, errno.ENOTTY),
+    )
+    program += _guarded(
+        numbers["prctl"], _refuse_values(_DATA_ARG0, PRCTL_REFUSED_OPTIONS)
+    )
+    if signal_scope is not None:
+        scoped = signal_scope.pid & 0xFFFFFFFF
+        group = -signal_scope.pgid & 0xFFFFFFFF
+        program += _guarded(
+            numbers["kill"], _allow_values(_DATA_ARG0, [scoped, 0, group])
+        )
+        program += _guarded(numbers["tgkill"], _allow_values(_DATA_ARG0, [scoped]))
+        for name in SIGNAL_REFUSED_SYSCALLS:
+            program += _guarded(numbers[name], [_op(_BPF_RET_K, eperm)])
+    for name in REFUSED_SYSCALLS:
+        number = numbers.get(name)
+        if number is not None:
+            program += _guarded(number, [_op(_BPF_RET_K, eperm)])
+    program.append(_op(_BPF_RET_K, SECCOMP_RET_ALLOW))
+    array = (_Instruction * len(program))(*(_Instruction(*op) for op in program))
+    return bytes(array)
+
+
+# Landlock tables and structures.
+
+LANDLOCK_ACCESS_FS_EXECUTE = 1 << 0
+LANDLOCK_ACCESS_FS_WRITE_FILE = 1 << 1
+LANDLOCK_ACCESS_FS_READ_FILE = 1 << 2
+LANDLOCK_ACCESS_FS_READ_DIR = 1 << 3
+LANDLOCK_ACCESS_FS_REFER = 1 << 13
+LANDLOCK_ACCESS_FS_TRUNCATE = 1 << 14
+LANDLOCK_ACCESS_FS_IOCTL_DEV = 1 << 15
+LANDLOCK_ACCESS_FS_RESOLVE_UNIX = 1 << 16
+LANDLOCK_ACCESS_NET_BIND_TCP = 1 << 0
+LANDLOCK_ACCESS_NET_CONNECT_TCP = 1 << 1
+LANDLOCK_SCOPE_SIGNAL = 1 << 1
+
+_ABI_1_FS = (1 << 13) - 1
+
+READ_DIR_ACCESS = (
+    LANDLOCK_ACCESS_FS_EXECUTE
+    | LANDLOCK_ACCESS_FS_READ_FILE
+    | LANDLOCK_ACCESS_FS_READ_DIR
+)
+LIST_DIR_ACCESS = LANDLOCK_ACCESS_FS_READ_DIR
+READ_FILE_ACCESS = LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE
+WRITE_FILE_ACCESS = (
+    LANDLOCK_ACCESS_FS_READ_FILE
+    | LANDLOCK_ACCESS_FS_WRITE_FILE
+    | LANDLOCK_ACCESS_FS_TRUNCATE
+)
+
+_LANDLOCK_CREATE_RULESET_VERSION = 1 << 0
+_LANDLOCK_RULE_PATH_BENEATH = 1
+
+
+@dataclass(frozen=True)
+class LandlockMasks:
+    """What one Landlock ABI can handle, and the ruleset attribute size that
+    carries it."""
+
+    fs: int
+    net: int
+    scoped: int
+    attr_size: int
+
+
+def _masks_for(abi: int) -> LandlockMasks:
+    fs = _ABI_1_FS
+    if abi >= 2:
+        fs |= LANDLOCK_ACCESS_FS_REFER
+    if abi >= 3:
+        fs |= LANDLOCK_ACCESS_FS_TRUNCATE
+    if abi >= 5:
+        fs |= LANDLOCK_ACCESS_FS_IOCTL_DEV
+    if abi >= 9:
+        fs |= LANDLOCK_ACCESS_FS_RESOLVE_UNIX
+    net = (
+        LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP
+        if abi >= 4
+        else 0
+    )
+    scoped = LANDLOCK_SCOPE_SIGNAL if abi >= _SIGNAL_SCOPE_ABI else 0
+    attr_size = 8 if abi < 4 else 16 if abi < _SIGNAL_SCOPE_ABI else 24
+    return LandlockMasks(fs=fs, net=net, scoped=scoped, attr_size=attr_size)
+
+
+LANDLOCK_MASKS: Mapping[int, LandlockMasks] = MappingProxyType(
+    {abi: _masks_for(abi) for abi in range(1, _KNOWN_LANDLOCK_ABI + 1)}
+)
+
+
+def landlock_masks(abi: int) -> Optional[LandlockMasks]:
+    """Return the masks for an ABI, the newest known ones for a newer ABI,
+    or None when Landlock is absent."""
+    if abi < 1:
+        return None
+    return LANDLOCK_MASKS[min(abi, _KNOWN_LANDLOCK_ABI)]
+
+
+class LandlockRulesetAttr(ctypes.Structure):
+    """struct landlock_ruleset_attr up to the scoped field; the size passed
+    to the kernel is the prefix the running ABI knows."""
+
+    _fields_ = [
+        ("handled_access_fs", ctypes.c_uint64),
+        ("handled_access_net", ctypes.c_uint64),
+        ("scoped", ctypes.c_uint64),
+    ]
+
+
+class LandlockPathBeneathAttr(ctypes.Structure):
+    """struct landlock_path_beneath_attr, packed: twelve bytes."""
+
+    _pack_ = 1
+    _fields_ = [
+        ("allowed_access", ctypes.c_uint64),
+        ("parent_fd", ctypes.c_int32),
+    ]
+
+
+# The rule set.
+
+FAIRLIB_ROOT = os.path.dirname(
+    os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+)
+"""The fairlib package directory this file ships in."""
+
+_FAIRLIB_SUB_PACKAGES = ("core", "modules", "utils", "__pycache__")
+_FAIRLIB_CONFIG = "config"
+_WHOLE_SYSTEM_ROOTS = ("/", "/usr")
+_NEVER_GRANTED_TREES = ("/proc", "/dev/shm")
+_VENV_CONFIG = "pyvenv.cfg"
+
+
+@dataclass(frozen=True)
+class InterpreterLayout:
+    """Where the running interpreter keeps its code, as sysconfig and sys
+    report it."""
+
+    stdlib: str
+    platstdlib: str
+    purelib: str
+    platlib: str
+    libdir: str
+    multiarch: str
+    executable: str
+    prefix: str
+    base_prefix: str
+    sys_path: tuple[str, ...] = field(default=())
+
+    @classmethod
+    def current(cls) -> "InterpreterLayout":
+        paths = sysconfig.get_paths()
+        return cls(
+            stdlib=paths.get("stdlib", ""),
+            platstdlib=paths.get("platstdlib", ""),
+            purelib=paths.get("purelib", ""),
+            platlib=paths.get("platlib", ""),
+            libdir=_config_text("LIBDIR"),
+            multiarch=_config_text("MULTIARCH"),
+            executable=sys.executable,
+            prefix=sys.prefix,
+            base_prefix=sys.base_prefix,
+            sys_path=tuple(sys.path),
+        )
+
+
+def _config_text(name: str) -> str:
+    value: object = sysconfig.get_config_var(name)
+    return value if isinstance(value, str) else ""
+
+
+@dataclass(frozen=True)
+class RuleSet:
+    """What a confined child may reach, every path resolved.
+
+    read_dirs grant execute, read and listing beneath; list_dirs grant
+    listing names only; write_dirs grant every handled right beneath;
+    read_files and write_files are single-file rules.
+    """
+
+    read_dirs: tuple[str, ...]
+    list_dirs: tuple[str, ...]
+    write_dirs: tuple[str, ...]
+    read_files: tuple[str, ...]
+    write_files: tuple[str, ...]
+
+
+def _real(path: str) -> str:
+    return os.path.realpath(path)
+
+
+def _within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def _library_roots(layout: InterpreterLayout) -> list[str]:
+    roots = [
+        layout.stdlib,
+        layout.platstdlib,
+        layout.purelib,
+        layout.platlib,
+        layout.libdir,
+    ]
+    if layout.libdir and layout.multiarch:
+        nested = os.path.join(layout.libdir, layout.multiarch)
+        if os.path.isdir(nested):
+            roots.append(nested)
+    return [_real(root) for root in roots if root]
+
+
+def _split_around(
+    root: str, kept_out: str
+) -> Union[tuple[list[str], list[str], list[str]], str]:
+    """Grant everything under root except the path to kept_out.
+
+    Returns the list-only directories on the way down, and the directories
+    and files beside that path, each resolved. An entry that resolves to
+    nothing, such as a dangling symlink, gets no rule.
+    """
+    lists: list[str] = []
+    dirs: list[str] = []
+    files: list[str] = []
+    current = root
+    for part in os.path.relpath(kept_out, root).split(os.sep):
+        lists.append(current)
+        try:
+            entries = sorted(os.scandir(current), key=lambda entry: entry.name)
+        except OSError as exc:
+            return f"The directory {current} could not be listed: {os.strerror(exc.errno or 0)}."
+        for entry in entries:
+            if entry.name == part:
+                continue
+            resolved = _real(entry.path)
+            if not os.path.exists(resolved):
+                continue
+            (dirs if os.path.isdir(resolved) else files).append(resolved)
+        current = os.path.join(current, part)
+    return lists, dirs, files
+
+
+def _refusal(path: str, kind: str, exact: Sequence[str], config: str) -> Optional[str]:
+    if path in exact:
+        return f"The {kind} {path} would grant the whole of it."
+    for tree in (*_NEVER_GRANTED_TREES, config):
+        if _within(path, tree):
+            return f"The {kind} {path} lies inside {tree}, which is never granted."
+        if kind != "list root" and kind != "file" and _within(tree, path):
+            return f"The {kind} {path} holds {tree}, which is never granted."
+    return None
+
+
+def build_rule_set(
+    work_dir: str,
+    layout: InterpreterLayout,
+    *,
+    fairlib_root: str = FAIRLIB_ROOT,
+    read_dirs: Sequence[str] = (),
+    read_files: Sequence[str] = (),
+    list_dirs: Sequence[str] = (),
+    write_dirs: Sequence[str] = (),
+    write_files: Sequence[str] = (),
+) -> Union[RuleSet, str]:
+    """Describe what a confined child may reach, or say why it cannot be.
+
+    The library roots come from the layout, never from the base prefix. A
+    root that holds the fairlib package is listed, not read, and everything
+    beside the package is granted instead. fairlib itself contributes its
+    top-level files and its code sub-packages and never its configuration
+    directory. Every sys.path directory outside the read roots is list-only,
+    so a project root on the path shows names but no file. In a virtual
+    environment its pyvenv.cfg is readable, which an interpreter the child
+    starts reads before anything else. The work directory and the null
+    device are writable. The extra arguments add
+    the caller's own rules; they are checked like the rest.
+    """
+    package = _real(fairlib_root)
+    config = os.path.join(package, _FAIRLIB_CONFIG)
+    exact = (*_WHOLE_SYSTEM_ROOTS, _real(layout.base_prefix))
+    reads: list[str] = []
+    lists: list[str] = [package, *(_real(path) for path in list_dirs)]
+    files: list[str] = [_real(layout.executable), *(_real(path) for path in read_files)]
+    venv_config = os.path.join(layout.prefix, _VENV_CONFIG)
+    if _real(layout.prefix) != _real(layout.base_prefix) and os.path.isfile(
+        venv_config
+    ):
+        files.append(_real(venv_config))
+    for root in (*_library_roots(layout), *(_real(path) for path in read_dirs)):
+        if root in exact or not (_within(package, root) and root != package):
+            reads.append(root)
+            continue
+        split = _split_around(root, package)
+        if isinstance(split, str):
+            return split
+        lists += split[0]
+        reads += split[1]
+        files += split[2]
+    try:
+        entries = sorted(os.scandir(package), key=lambda entry: entry.name)
+    except OSError as exc:
+        return f"The fairlib package {package} could not be listed: {os.strerror(exc.errno or 0)}."
+    for entry in entries:
+        if entry.name in _FAIRLIB_SUB_PACKAGES and entry.is_dir(follow_symlinks=False):
+            reads.append(entry.path)
+        elif entry.name.endswith(".py") and entry.is_file(follow_symlinks=False):
+            files.append(entry.path)
+    for entry_path in layout.sys_path:
+        if not os.path.isabs(entry_path) or not os.path.isdir(entry_path):
+            continue
+        resolved = _real(entry_path)
+        if not any(_within(resolved, root) for root in reads):
+            lists.append(resolved)
+    writes = [_real(work_dir), *(_real(path) for path in write_dirs)]
+    written = [_real(path) for path in write_files]
+    checks = (
+        (reads, "read root"),
+        (writes, "write root"),
+        (lists, "list root"),
+        (files, "file"),
+        (written, "written file"),
+    )
+    for paths, kind in checks:
+        for path in paths:
+            refusal = _refusal(path, kind, exact, config)
+            if refusal is not None:
+                return refusal
+    return RuleSet(
+        read_dirs=tuple(sorted(set(reads))),
+        list_dirs=tuple(sorted(set(lists))),
+        write_dirs=tuple(sorted(set(writes))),
+        read_files=tuple(sorted(set(files))),
+        write_files=tuple(sorted({os.devnull, *written})),
+    )
+
+
+# Talking to the kernel. Every call goes through syscall(2), or prctl(2)
+# through the C library, with each argument wrapped in its C type, so no
+# value is truncated to a C int.
+
+_PR_GET_SECCOMP = 21
+_PR_SET_NO_NEW_PRIVS = 38
+_SECCOMP_SET_MODE_FILTER = 1
+_SECCOMP_GET_ACTION_AVAIL = 2
+_SECCOMP_FILTER_FLAG_TSYNC = 1
+_SECCOMP_MODE_STRICT = 1
+
+
+@functools.lru_cache(maxsize=1)
+def _libc() -> ctypes.CDLL:
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    return libc
+
+
+def _syscall(number: int, *arguments: object) -> tuple[int, int]:
+    """Make one call; return its result and the errno it left, 0 on success."""
+    ctypes.set_errno(0)
+    result = int(_libc().syscall(ctypes.c_long(number), *arguments))
+    return result, ctypes.get_errno() if result < 0 else 0
+
+
+def prctl(option: int, value: int = 0) -> tuple[int, int]:
+    """Make one prctl(2) call; return its result and the errno it left.
+
+    The remaining arguments are zero. The answer is -1 with ENOSYS off
+    Linux or when the C library cannot be reached, so a caller never sees
+    a raise. This is the one prctl wrapper the bounded child uses.
+    """
+    if not sys.platform.startswith("linux"):
+        return -1, errno.ENOSYS
+    zero = ctypes.c_ulong(0)
+    try:
+        call = _libc().prctl
+        ctypes.set_errno(0)
+        result = int(
+            call(ctypes.c_int(option), ctypes.c_ulong(value), zero, zero, zero)
+        )
+    except (OSError, AttributeError):
+        return -1, errno.ENOSYS
+    return result, ctypes.get_errno() if result < 0 else 0
+
+
+def syscall(number: int, *arguments: object) -> tuple[int, int]:
+    """Make one syscall(2) call; return its result and the errno it left.
+
+    The arguments are ctypes values. The answer is -1 with ENOSYS off Linux
+    or when the C library cannot be reached, so a caller never sees a raise.
+    """
+    if not sys.platform.startswith("linux"):
+        return -1, errno.ENOSYS
+    try:
+        return _syscall(number, *arguments)
+    except (OSError, AttributeError):
+        return -1, errno.ENOSYS
+
+
+def _failure(step: str, code: int) -> str:
+    return f"{step} failed: {os.strerror(code) if code else 'unknown error'}."
+
+
+@dataclass(frozen=True)
+class ConfinementSupport:
+    """What this host offers the isolated level; reason is empty when the
+    host is verified and names the missing piece otherwise."""
+
+    arch: str
+    landlock_abi: int
+    seccomp: bool
+    reason: str
+
+    @property
+    def verified(self) -> bool:
+        """True only when no reason is given and the facts themselves
+        qualify: a verified syscall table, the minimum Landlock ABI and the
+        seccomp filter mode."""
+        table = table_for_machine(self.arch)
+        return (
+            not self.reason
+            and table is not None
+            and table.verified
+            and self.landlock_abi >= _MIN_LANDLOCK_ABI
+            and self.seccomp
+        )
+
+
+def assess_support(
+    machine: str, landlock_abi: int, seccomp: bool
+) -> ConfinementSupport:
+    """Decide from the three facts whether the isolated level may run."""
+    table = table_for_machine(machine)
+    if table is None:
+        reason = f"The {machine} architecture has no syscall table."
+    elif not table.verified:
+        reason = f"The {machine} architecture has no recorded escape-suite run."
+    elif landlock_abi < 1:
+        reason = "Landlock is not available in this kernel."
+    elif landlock_abi < _MIN_LANDLOCK_ABI:
+        reason = (
+            f"Landlock ABI {landlock_abi} is below the required {_MIN_LANDLOCK_ABI}."
+        )
+    elif not seccomp:
+        reason = "The seccomp filter mode is not available."
+    else:
+        reason = ""
+    return ConfinementSupport(machine, landlock_abi, seccomp, reason)
+
+
+# The errors that mean this kernel has no Landlock: not built in, or built
+# in but not enabled at boot.
+_LANDLOCK_ABSENT_ERRNOS = frozenset({errno.ENOSYS, errno.EOPNOTSUPP})
+
+
+def _landlock_abi_and_errno(table: SyscallTable) -> tuple[int, int]:
+    result, code = _syscall(
+        table.numbers["landlock_create_ruleset"],
+        ctypes.c_void_p(None),
+        ctypes.c_size_t(0),
+        ctypes.c_uint32(_LANDLOCK_CREATE_RULESET_VERSION),
+    )
+    return max(result, 0), code
+
+
+def read_landlock_abi(table: SyscallTable) -> int:
+    """Return the kernel's Landlock ABI, or 0 when it cannot be read."""
+    return _landlock_abi_and_errno(table)[0]
+
+
+def seccomp_filter_available(table: SyscallTable) -> bool:
+    """True when this process may install a filter using the actions the
+    program returns. Only asks; installs nothing."""
+    mode, code = prctl(_PR_GET_SECCOMP)
+    if code or mode == _SECCOMP_MODE_STRICT:
+        return False
+    for action in (SECCOMP_RET_KILL_PROCESS, SECCOMP_RET_ERRNO, SECCOMP_RET_ALLOW):
+        value = ctypes.c_uint32(action)
+        result, _code = _syscall(
+            table.numbers["seccomp"],
+            ctypes.c_uint(_SECCOMP_GET_ACTION_AVAIL),
+            ctypes.c_uint(0),
+            ctypes.byref(value),
+        )
+        if result != 0:
+            return False
+    return True
+
+
+def probe_support() -> ConfinementSupport:
+    """Ask this kernel what the isolated level needs. Changes nothing."""
+    machine = os.uname().machine
+    table = table_for_machine(machine) if sys.platform.startswith("linux") else None
+    if table is None:
+        return assess_support(machine, 0, False)
+    try:
+        abi, code = _landlock_abi_and_errno(table)
+        seccomp = seccomp_filter_available(table)
+    except (OSError, AttributeError) as exc:
+        return ConfinementSupport(
+            machine,
+            0,
+            False,
+            f"The kernel could not be asked through the C library: "
+            f"{type(exc).__name__}.",
+        )
+    if abi == 0 and code and code not in _LANDLOCK_ABSENT_ERRNOS:
+        return ConfinementSupport(
+            machine, 0, seccomp, _failure("Reading the Landlock ABI", code)
+        )
+    return assess_support(machine, abi, seccomp)
+
+
+# Applying confinement. Called by the isolated child only, never here.
+
+
+def set_no_new_privs(table: SyscallTable) -> Optional[str]:
+    """Forbid privilege gain across exec, which both confinements need."""
+    result, code = prctl(_PR_SET_NO_NEW_PRIVS, 1)
+    return None if result == 0 else _failure("Setting no_new_privs", code)
+
+
+def _add_rule(
+    table: SyscallTable, ruleset_fd: int, path: str, access: int, directory: bool
+) -> Optional[str]:
+    try:
+        fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+    except OSError as exc:
+        return _failure(f"Opening {path} for a Landlock rule", exc.errno or 0)
+    try:
+        if stat.S_ISDIR(os.fstat(fd).st_mode) != directory:
+            kind = "directory" if directory else "file"
+            return f"The Landlock rule for {path} expects a {kind}."
+        attr = LandlockPathBeneathAttr(allowed_access=access, parent_fd=fd)
+        result, code = _syscall(
+            table.numbers["landlock_add_rule"],
+            ctypes.c_int(ruleset_fd),
+            ctypes.c_int(_LANDLOCK_RULE_PATH_BENEATH),
+            ctypes.byref(attr),
+            ctypes.c_uint32(0),
+        )
+        return (
+            None
+            if result == 0
+            else _failure(f"Adding the Landlock rule for {path}", code)
+        )
+    finally:
+        os.close(fd)
+
+
+def apply_landlock(
+    table: SyscallTable, rules: RuleSet, landlock_abi: int
+) -> Optional[str]:
+    """Create the ruleset, add every rule, and restrict the calling thread.
+
+    Needs no_new_privs first. Landlock binds the calling thread and the
+    threads it starts later, never a thread already running.
+    """
+    masks = landlock_masks(landlock_abi)
+    if masks is None:
+        return "Landlock is not available in this kernel."
+    attr = LandlockRulesetAttr(
+        handled_access_fs=masks.fs, handled_access_net=masks.net, scoped=masks.scoped
+    )
+    ruleset_fd, code = _syscall(
+        table.numbers["landlock_create_ruleset"],
+        ctypes.byref(attr),
+        ctypes.c_size_t(masks.attr_size),
+        ctypes.c_uint32(0),
+    )
+    if ruleset_fd < 0:
+        return _failure("Creating the Landlock ruleset", code)
+    try:
+        grants = (
+            (rules.read_dirs, READ_DIR_ACCESS, True),
+            (rules.list_dirs, LIST_DIR_ACCESS, True),
+            (rules.write_dirs, masks.fs, True),
+            (rules.read_files, READ_FILE_ACCESS, False),
+            (rules.write_files, WRITE_FILE_ACCESS, False),
+        )
+        for paths, access, directory in grants:
+            for path in paths:
+                failure = _add_rule(
+                    table, ruleset_fd, path, access & masks.fs, directory
+                )
+                if failure is not None:
+                    return failure
+        result, code = _syscall(
+            table.numbers["landlock_restrict_self"],
+            ctypes.c_int(ruleset_fd),
+            ctypes.c_uint32(0),
+        )
+        return (
+            None
+            if result == 0
+            else _failure("Restricting to the Landlock ruleset", code)
+        )
+    finally:
+        os.close(ruleset_fd)
+
+
+def apply_seccomp(table: SyscallTable, program: bytes) -> Optional[str]:
+    """Install the program on every thread of the process at once.
+
+    Needs no_new_privs first. A thread that cannot take the filter fails
+    the whole install, and the kernel names that thread.
+    """
+    count, remainder = divmod(len(program), ctypes.sizeof(_Instruction))
+    if remainder or not 0 < count <= BPF_MAXINSNS:
+        return f"The seccomp program is malformed: {len(program)} bytes."
+    buffer = ctypes.create_string_buffer(program, len(program))
+    fprog = _SockFprog(len=count, filter=ctypes.addressof(buffer))
+    result, code = _syscall(
+        table.numbers["seccomp"],
+        ctypes.c_uint(_SECCOMP_SET_MODE_FILTER),
+        ctypes.c_uint(_SECCOMP_FILTER_FLAG_TSYNC),
+        ctypes.byref(fprog),
+    )
+    if result > 0:
+        return (
+            f"Installing the seccomp filter failed: thread {result} could not take it."
+        )
+    return None if result == 0 else _failure("Installing the seccomp filter", code)

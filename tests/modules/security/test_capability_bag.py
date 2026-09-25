@@ -16,6 +16,7 @@ from fairlib.core.capability_bag import (
 from fairlib.core.errors import (
     CapabilityAttenuationError,
     CapabilityDeniedError,
+    ConfigurationError,
     ToolInvocationError,
 )
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
@@ -359,12 +360,6 @@ def test_deny_all_manager_does_not_downgrade_on_with_capability_bag():
     from fairlib.core.interfaces.security import AbstractSecurityManager
 
     class DenyAll(AbstractSecurityManager):
-        def sandbox_code_execution(self, code, language="python"):
-            return None
-
-        async def asandbox_code_execution(self, code, language="python"):
-            return None
-
         def validate_input(self, input_data, schema=None):
             return False
 
@@ -382,8 +377,8 @@ def test_basic_security_manager_subclass_preserved_on_with_capability_bag():
     """Spawn must not downgrade a BasicSecurityManager subclass."""
 
     class Hardened(BasicSecurityManager):
-        def sandbox_code_execution(self, code, language="python"):
-            return "hardened-sandbox"
+        def validate_input(self, input_data, schema=None):
+            return input_data == "hardened"
 
     parent = Hardened(capability_bag=CapabilityBag.from_grants(tools=["echo"]))
     child_bag = CapabilityBag.from_grants(tools=["echo"])
@@ -391,7 +386,8 @@ def test_basic_security_manager_subclass_preserved_on_with_capability_bag():
     assert type(derived) is Hardened
     assert derived is not parent
     assert derived.get_capability_bag() == child_bag
-    assert derived.sandbox_code_execution("x") == "hardened-sandbox"
+    assert derived.validate_input("hardened") is True
+    assert derived.validate_input("anything else") is False
     assert derived.validation_patterns is not parent.validation_patterns
     assert parent.get_capability_bag().tools == frozenset({"echo"})
 
@@ -616,8 +612,8 @@ def test_basic_security_manager_subclass_clone_serves_run_bounded(
     """The clone with_capability_bag returns keeps the subclass and its bounded runs."""
 
     class Hardened(BasicSecurityManager):
-        def sandbox_code_execution(self, code, language="python"):
-            return "hardened-sandbox"
+        def validate_input(self, input_data, schema=None):
+            return input_data == "hardened"
 
     parent = Hardened(capability_bag=CapabilityBag.from_grants(tools=["echo"]))
     derived = parent.with_capability_bag(CapabilityBag.from_grants(tools=[]))
@@ -631,3 +627,92 @@ def test_basic_security_manager_subclass_clone_serves_run_bounded(
     assert result.value == {"k": [1, 2]}
     assert result.isolation is IsolationLevel.BOUNDED
     assert len(bounded_spawned) == 1
+
+
+class TestTheBagValidatesItsFields:
+    """A bag is checked on construction, so one rebuilt in a bounded child is too."""
+
+    def test_a_bag_from_grants_is_valid_and_a_direct_equal_bag_is_too(self, tmp_path):
+        built = CapabilityBag.from_grants(
+            tools=["read_file"],
+            path_prefixes=[str(tmp_path)],
+            hosts=["Example.com:443", "[::1]"],
+            models=["m"],
+        )
+        direct = CapabilityBag(
+            tools=built.tools,
+            path_prefixes=built.path_prefixes,
+            hosts=built.hosts,
+            models=built.models,
+        )
+        assert direct == built
+
+    @pytest.mark.parametrize("field", ["tools", "path_prefixes", "hosts", "models"])
+    def test_a_field_that_is_not_a_frozenset_is_refused(self, field):
+        with pytest.raises(ConfigurationError, match=field):
+            CapabilityBag(**{field: {"/x"}})
+
+    @pytest.mark.parametrize("field", ["tools", "path_prefixes", "hosts", "models"])
+    def test_a_member_that_is_not_text_is_refused(self, field):
+        with pytest.raises(ConfigurationError, match=field):
+            CapabilityBag(**{field: frozenset({7})})
+
+    @pytest.mark.parametrize(
+        "prefix", ["relative/dir", "~/data", "/srv/../etc", "/srv/", "//srv", ""]
+    )
+    def test_a_prefix_that_is_not_absolute_and_normalized_is_refused(self, prefix):
+        with pytest.raises(ConfigurationError, match="path_prefixes"):
+            CapabilityBag(path_prefixes=frozenset({prefix}))
+
+    @pytest.mark.parametrize("host", ["Example.com", " example.com", "", "[a:1]"])
+    def test_a_host_not_in_the_normalized_grant_form_is_refused(self, host):
+        with pytest.raises(ConfigurationError, match="hosts"):
+            CapabilityBag(hosts=frozenset({host}))
+
+
+class TestTheWireFormOfABag:
+    def test_a_bag_survives_the_wire_unchanged(self, tmp_path: Path) -> None:
+        from fairlib.core.capability_bag import bag_from_wire, bag_to_wire
+
+        bag = CapabilityBag.from_grants(
+            tools=["b_tool", "a_tool"],
+            path_prefixes=[str(tmp_path / "z"), str(tmp_path / "a")],
+            hosts=["example.com:443"],
+            models=["m"],
+        )
+        wire = bag_to_wire(bag)
+        assert wire == {
+            "tools": ["a_tool", "b_tool"],
+            "path_prefixes": sorted([str(tmp_path / "z"), str(tmp_path / "a")]),
+            "hosts": ["example.com:443"],
+            "models": ["m"],
+        }
+        assert bag_from_wire(wire) == bag
+
+    @pytest.mark.parametrize(
+        "carried",
+        [
+            None,
+            ["/srv"],
+            {"tools": [], "path_prefixes": [], "hosts": []},
+            {"tools": [], "path_prefixes": [], "hosts": [], "models": [], "x": []},
+            {"tools": [3], "path_prefixes": [], "hosts": [], "models": []},
+            {"tools": [], "path_prefixes": ["relative"], "hosts": [], "models": []},
+        ],
+    )
+    def test_anything_but_the_wire_form_is_refused(self, carried: object) -> None:
+        from fairlib.core.capability_bag import bag_from_wire
+
+        with pytest.raises(ConfigurationError):
+            bag_from_wire(carried)
+
+
+class TestEmptyGrantsInABagBuiltDirectly:
+    @pytest.mark.parametrize("field", ["tools", "models"])
+    def test_an_empty_member_is_refused(self, field: str) -> None:
+        with pytest.raises(ConfigurationError, match="empty grant"):
+            CapabilityBag(**{field: frozenset({""})})
+
+    def test_a_member_that_is_not_text_is_named_by_its_type(self) -> None:
+        with pytest.raises(ConfigurationError, match="holds a int"):
+            CapabilityBag(tools=frozenset({3}))  # type: ignore[arg-type]

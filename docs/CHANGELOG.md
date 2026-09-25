@@ -34,6 +34,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   handle all fairlib errors. Keep configuration-repair handling in a separate
   `except ConfigurationError` clause.
 
+- **Breaking:** `CapabilityBag` validates its fields on construction: each is
+  a `frozenset` of `str`, path prefixes are absolute and normalized, hosts are
+  in the normalized grant form, and a violation raises `ConfigurationError`.
+  `CapabilityBag.from_grants` produces valid bags.
+  **Migration:** build bags with `from_grants`.
+
+- **Breaking:** `AbstractSecurityManager.sandbox_code_execution(code, *,
+  language="python", bindings=None, bounds=None)` and
+  `asandbox_code_execution` run the code in an isolated child process and
+  return a `BoundedResult` (issue 48): `value` is the JSON value the code
+  assigns to a global named `result` (None when unset), `raised` carries the
+  exception the code raised (a `result` that is not plain JSON data comes
+  back as a raised `ConfigurationError`), and `stdout`, `stderr` and
+  `artifacts` carry its output. `bindings` are JSON values the code reads as
+  globals. Both methods are concrete on the ABC and run the shipped entry
+  point `fairlib.modules.security.code_run:run_code` (the
+  `CODE_RUN_ENTRY_POINT` constant) through `run_bounded` / `arun_bounded` at
+  `IsolationLevel.ISOLATED`, a level no caller can lower; the entry point
+  refuses to run the code unless the kernel reports the seccomp filter and
+  no_new_privs and a Landlock denial holds in its own process. A host without
+  isolation (every platform but Linux x86_64 with Landlock ABI 4 or later and
+  seccomp) or a manager that runs nothing bounded raises
+  `SandboxUnavailableError`, a language other than python, code that is not
+  a str or bindings that are not identifiers mapped to JSON values raise
+  `ConfigurationError` before any child starts, and a tripped bound raises
+  `ResourceBoundExceededError`. `BasicSecurityManager` runs no code in the
+  agent's process, and `validate_input` is the only abstract method of
+  `AbstractSecurityManager`.
+  **Migration:** read `result.value`, or `result.raised.text` when
+  `result.completed` is False, instead of the returned string; pass data
+  through `bindings=` rather than formatting it into the code; a manager
+  subclass deletes its `sandbox_code_execution` and
+  `asandbox_code_execution` overrides (the ABC implements both over
+  `run_bounded` and `arun_bounded`); catch `SandboxUnavailableError` where the
+  code may run on a host without isolation.
+
+- **Breaking:** `GraphingTool(llm=None, output_dir="./outputs",
+  allowed_libraries=None)` takes no `security_manager` (issue 228). It
+  renders through the security manager bound for the dispatch (the
+  executor binds its own) and raises `SandboxUnavailableError` when none is
+  bound. Data, column names and the title reach the renderer as JSON data,
+  never as source text, so quotes, backslashes and newlines in them are
+  drawn as the literal text they are. Template plots are drawn by the
+  shipped entry point
+  `fairlib.modules.action.tools.graphing_render:render_template` in a bounded
+  child, which exists only on Linux, so GraphingTool raises
+  `SandboxUnavailableError` on macOS and Windows; plot code the model writes
+  for `instructions` runs through `asandbox_code_execution` in an isolated
+  child, with the data, the column names and the title bound as the globals
+  `data`, `columns` and `title`. The PNG returns from the child as an
+  artifact, and the tool checks its PNG signature, calls
+  `check_path_capability` on the output path and writes it under
+  `output_dir`. Plots are saved at 150 dpi. The report names the renderer
+  (`template` or `model_code`);
+  a template report carries the title, the axis labels, the tick labels and
+  the legend entries read back from the drawn figure, and a model-code
+  report carries the model's code.
+  **Migration:** drop `security_manager=` and build the agent's executor
+  with a manager: `ToolExecutor(registry,
+  BasicSecurityManager.from_settings(settings))`. Agents built by
+  `AgentFactory` already have one. On macOS and Windows, plot outside the
+  agent until those platforms are verified.
+
+- The tool conformance suite's executor checks build their `ToolExecutor`
+  with the security manager bound where the suite runs
+  (`security_manager_scope`), none when none is bound, so a tool that renders
+  through its dispatch's manager is checked by binding one around
+  `check_tool_conformance`.
+
 ### Added
 
 - Capability-enforcement design record for 1.0 (issue 224): enforcement is
@@ -45,32 +114,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The public types of the bounded subprocess seam (issue 48), in
   `fairlib.core.sandbox` and exported from `fairlib`. `ComputeBounds` is a
   frozen value (cpu seconds, address-space bytes, wall-clock seconds, output
-  bytes; 0 = unlimited on each) that refuses a negative, NaN, infinite, bool
-  or non-numeric field with `ConfigurationError`. `ComputeBounds.effective`
-  clamps a per-call value to the `limits.compute` ceiling field by field, so
-  a per-call value tightens and never widens, the all-zero value included,
-  and a memory bound with no wall clock is refused. `BoundedResult` carries
-  a JSON `value` or a `RaisedInChild`, never both, with the bounded output
-  streams, the `IsolationLevel` the child ran under, its exit status and its
-  duration. `IsolationLevel` (`BOUNDED`, `ISOLATED`) is unordered and compared
-  through `isolation_satisfies`; `Bound` names the cpu, memory, wall and output
-  bounds; `JsonValue` is the recursive JSON alias; `@bounded_entry_point`
-  registers a plain function by identity and returns it unchanged. The
-  `limits.compute` settings group (`cpu_seconds`, `memory_bytes`,
-  `wall_seconds`, `output_bytes`, `reply_bytes`, `request_bytes`,
+  bytes, file bytes, tasks; 0 = unlimited on each) that refuses a negative,
+  NaN, infinite, bool or non-numeric field with `ConfigurationError`.
+  `ComputeBounds.effective` clamps a per-call value to the `limits.compute`
+  ceiling field by field, so a per-call value tightens and never widens, the
+  all-zero value included, and a memory bound with no wall clock is refused.
+  `BoundedResult` carries a JSON `value` or a `RaisedInChild`, never both,
+  with the bounded output streams, the `IsolationLevel` the child ran under,
+  its exit status and its duration. `IsolationLevel` (`BOUNDED`, `ISOLATED`)
+  is unordered and compared through `isolation_satisfies`; `Bound` names the
+  cpu, memory, wall, output and file size bounds; `JsonValue` is the recursive
+  JSON alias; `@bounded_entry_point` registers a plain function by identity
+  and returns it unchanged. The `limits.compute` settings group
+  (`cpu_seconds`, `memory_bytes`, `wall_seconds`, `output_bytes`,
+  `file_bytes`, `max_tasks`, `reply_bytes`, `request_bytes`,
   `kill_grace_seconds`) ships with every value 0 = unlimited;
   `kill_grace_seconds` is the one inverted field, where 0 means SIGKILL at
   once, the strictest value. Errors: the manager-side
   `ResourceBoundExceededError` (carrying `bound` and `limit`) is reported at a
   tool boundary by `ToolInvocationError.classify` as the tool-side
   `ResourceExhaustedError` (the same `bound` and `limit`) with the kind
-  `RESOURCE_EXHAUSTED`, which is not retryable and whose observation names
-  the bound; `SandboxWorkerError` covers
-  every other failure of a bounded child, and `SandboxUnavailableError` (a
-  `ConfigurationError`) carries the `required` level and the `available` set.
-  `BoundedRunEvent` (entry point, isolation level, effective bounds, outcome
-  `COMPLETED` / `RAISED` / `BOUND_TRIPPED` / `REFUSED` / `FAILED`, the
-  tripped bound, duration) is a bus event the trace recorder records.
+  `RESOURCE_EXHAUSTED`, which is not retryable and whose observation names the
+  bound; `SandboxWorkerError` covers every other failure of a bounded child,
+  and `SandboxUnavailableError` (a `ConfigurationError`) carries the
+  `required` level and the `available` set. `BoundedRunEvent` (entry point,
+  the required and the achieved isolation level, effective bounds, outcome
+  `COMPLETED` / `RAISED` / `BOUND_TRIPPED` / `REFUSED` / `FAILED`, the tripped
+  bound, duration) is a bus event the trace recorder records.
   `AbstractSecurityManager.run_bounded` / `arun_bounded` run a registered
   entry point (`@bounded_entry_point`, named `package.module:function`, in an
   installed package) with JSON arguments in a child process under
@@ -78,62 +148,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   implements both and computes the effective bounds from `limits.compute` at
   call time. The child starts in its own session with a scratch environment
   and no inherited descriptors, and ends itself when its parent goes away
-  (through a watchdog thread, so an entry point inside one long C call
-  delays that until the call returns; a wall clock is the backstop). A
-  tripped bound kills the whole process group (SIGTERM, the configured grace,
-  then SIGKILL) and raises `ResourceBoundExceededError`. Each run emits one
+  (through a watchdog thread, so an entry point inside one long C call delays
+  that until the call returns; a wall clock is the backstop). A tripped bound
+  kills the whole process group (SIGTERM, the configured grace, then SIGKILL)
+  and raises `ResourceBoundExceededError`. Each run emits one
   `BoundedRunEvent` on the caller's side, on the bus the manager holds
-  (outcome `COMPLETED`, `RAISED`, `BOUND_TRIPPED`, `REFUSED` or `FAILED`).
-  The guarantee is a resource bound, not isolation: a bounded child runs as
-  the same user and can read that user's files, open sockets, signal other
-  processes and create processes without a count bound, so it is for
-  fairlib's own compute, not model-written code;
-  `required=IsolationLevel.ISOLATED` raises `SandboxUnavailableError`, as does
-  a manager that does not implement the method and a platform with no
-  `resource` module. `arun_bounded` runs the child on one process-wide thread
-  pool of its own, so bounded calls never starve `asyncio.to_thread` users.
-  `AdvancedCalculusTool` evaluates off the event loop and declares
-  `IsolationLevel.BOUNDED`, so with compute bounds configured the executor
-  runs it in the bounded child; it takes no sandbox arguments and holds no
-  sandbox code, and a `MemoryError` is never rendered as error text (the
-  child reports its memory bound; in-process it is a typed tool failure).
-  Demo: `demos/demo_bounded_tool_evaluation.py` (`FAIR_LLM_DEMO_MODEL`).
+  (outcome `COMPLETED`, `RAISED`, `BOUND_TRIPPED`, `REFUSED` or `FAILED`). The
+  guarantee is a resource bound, not isolation: a bounded child runs as the
+  same user and can read that user's files, open sockets, signal other
+  processes and, without `limits.compute.max_tasks`, create processes without
+  a count bound, so it is for fairlib's own compute, not model-written code;
+  `required=IsolationLevel.ISOLATED` raises `SandboxUnavailableError` where
+  the manager does not reach that level, as does a manager that does not
+  implement the method and a platform with no `resource` module.
+  `arun_bounded` runs the child on one process-wide thread pool of its own, so
+  bounded calls never starve `asyncio.to_thread` users. `AdvancedCalculusTool`
+  evaluates off the event loop and declares `IsolationLevel.BOUNDED`, so with
+  compute bounds configured the executor runs it in the bounded child; it
+  takes no sandbox arguments and holds no sandbox code, and a `MemoryError` is
+  never rendered as error text (the child reports its memory bound; in-process
+  it is a typed tool failure). Demo: `demos/demo_bounded_tool_evaluation.py`
+  (`FAIR_LLM_DEMO_MODEL`).
 
 - A tool runs in the bounded child by declaration. `AbstractTool.isolation =
   IsolationLevel.BOUNDED` (one class attribute, beside `side_effect`) or the
-  tool's name under `limits.compute.tools` makes every dispatch of it
-  through a `ToolExecutor` that holds a security manager run under the
-  effective compute bounds; a tool that declares nothing and is not named
-  runs in-process as before, and so does a declared tool while nothing is
+  tool's name under `limits.compute.tools` makes every dispatch of it through
+  a `ToolExecutor` that holds a security manager run under the effective
+  compute bounds; a tool that declares nothing and is not named runs
+  in-process, and so does a tool declared `BOUNDED` or named while nothing is
   configured. The policy is one function, `ComputeBounds.for_tool`, applied
   through `dispatch_bounds` by `AbstractSecurityManager.compute_bounds_for`
-  (concrete on the ABC, so every manager answers alike): the tool's own
-  entry clamped to the ceiling, where a per-tool value tightens and never
-  widens, and an all-zero result means in-process. `limits.compute.tools`
-  maps a tool name to its own `cpu_seconds`, `memory_bytes`, `wall_seconds`
-  and `output_bytes` (0 inherits the ceiling) and ships empty;
-  `BasicSecurityManager(compute_bounds=, bounded_tools=)` is the
-  programmatic form of `limits.compute` and that map.
-  `AbstractTool.bounded_construction()` returns the keyword arguments that
-  rebuild the tool inside the child, `{}` by default, so a tool with
-  constructor parameters overrides one method and every other tool writes
-  nothing. `IsolationLevel.ISOLATED` as a declaration is refused with
-  `SandboxUnavailableError` until a manager reaches it. The bounded child
-  holds no security manager, so enforcement a tool does inside `acall`
-  cannot travel there and is never silently dropped: a tool that reaches the
-  network (`reaches_network`, declared `network_egress` targets, or an
-  EXTERNAL side effect; the verified-no-egress sentinel is not reach, and
-  `declares_network_reach` on the tool contract is the one predicate the
-  policy and the conformance suite ask) cannot run bounded, and a manager
-  that holds a capability bag refuses every bounded dispatch, both with
-  `ConfigurationError` naming the fix; a tool the policy leaves in-process
-  is never refused. The tool conformance suite checks the declaration
-  (`isolation_declaration`, including that contradiction), and
-  `fairlib.core.limits.named_limits` reads a settings group of named
-  entries. The mechanism is `AbstractSecurityManager.arun_tool_bounded`
-  (concrete on the ABC, built on `arun_bounded`): the tool's class path, its
-  construction arguments and the validated input cross to the child as JSON,
-  the fairlib-shipped entry point
+  (concrete on the ABC, so every manager answers alike): the tool's own entry
+  clamped to the ceiling, where a per-tool value tightens and never widens,
+  and an all-zero result means in-process for a tool that does not declare
+  `IsolationLevel.ISOLATED`. `limits.compute.tools` maps a tool name to its
+  own `cpu_seconds`, `memory_bytes`, `wall_seconds`, `output_bytes`,
+  `file_bytes` and `max_tasks` (0 inherits the ceiling) and ships empty;
+  `BasicSecurityManager(compute_bounds=, bounded_tools=)` is the programmatic
+  form of `limits.compute` and that map. `AbstractTool.bounded_construction()`
+  returns the keyword arguments that rebuild the tool inside the child, `{}`
+  by default, so a tool with constructor parameters overrides one method and
+  every other tool writes nothing. `IsolationLevel.ISOLATED` as a declaration
+  is refused with `SandboxUnavailableError` where the manager does not reach
+  that level. The bounded child holds no egress allowlist, so egress
+  enforcement a tool does inside `acall` cannot travel there and is never
+  silently dropped: a tool that reaches the network (`reaches_network`,
+  declared `network_egress` targets, or an EXTERNAL side effect; the
+  verified-no-egress sentinel is not reach, and `declares_network_reach` on
+  the tool contract is the one predicate the policy and the conformance suite
+  ask) cannot run bounded, refused with `ConfigurationError` naming the fix; a
+  tool the policy leaves in-process is never refused. The tool conformance
+  suite checks the declaration (`isolation_declaration`, including that
+  contradiction), and `fairlib.core.limits.named_limits` reads a settings
+  group of named entries. The mechanism is
+  `AbstractSecurityManager.arun_tool_bounded` (concrete on the ABC, built on
+  `arun_bounded`): the tool's class path, its construction arguments and the
+  validated input cross to the child as JSON, the fairlib-shipped entry point
   `fairlib.modules.security.bounded_tool:run_tool` rebuilds the tool there,
   validates the input through its `input_schema`, runs `acall` on a private
   loop and returns the `output_schema` value, which the parent validates
@@ -144,29 +214,235 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   take, or a construction value that is not JSON
   (`fairlib.core.sandbox.is_json_value`, the one runtime statement of
   `JsonValue`, shared by the wire reader, the request and the conformance
-  suite: finite numbers, str keys, and no container that contains itself),
-  is refused with `ConfigurationError` before any child starts, surfaced at
-  the dispatch boundary as a `ToolInvocationError`. A `ToolInvocationError`
-  raised inside the child keeps its kind: the reply's `raised` mapping
-  carries an optional `kind`, `RaisedInChild.kind` holds it, and the parent
-  raises a `ToolInvocationError` of that kind (an input-validation failure
-  stays one). Every bounded tool dispatch runs the same shipped entry point,
-  so `run_bounded` / `arun_bounded` take `tool_name`,
-  `BoundedRunEvent.tool_name` names the dispatching tool, and the run's
-  texts name the tool in place of the entry point; the executor passes the
-  name it dispatches under, so the policy's `limits.compute.tools` lookup
-  and the run's name are the registered name, whatever the tool object says
-  at dispatch time. Under a memory bound the worker reports a thread that
-  could not start (the interpreter's RuntimeError for a stack it could not
-  map) as the memory bound. The shipped `SelftestTool`
-  (`fairlib.modules.security.sandbox_selftest`) is the bounded tool the
-  proving suite runs through the real child. The `ToolExecutor` asks the
-  manager's policy before every dispatch and routes a bounded one through
+  suite: finite numbers, str keys, and no container that contains itself), is
+  refused with `ConfigurationError` before any child starts, surfaced at the
+  dispatch boundary as a `ToolInvocationError`. A `ToolInvocationError` raised
+  inside the child keeps its kind: the reply's `raised` mapping carries an
+  optional `kind`, `RaisedInChild.kind` holds it, and the parent raises a
+  `ToolInvocationError` of that kind (an input-validation failure stays one).
+  Every bounded tool dispatch runs the same shipped entry point, so
+  `run_bounded` / `arun_bounded` take `tool_name`, `BoundedRunEvent.tool_name`
+  names the dispatching tool, and the run's texts name the tool in place of
+  the entry point; the executor passes the name it dispatches under, so the
+  policy's `limits.compute.tools` lookup and the run's name are the registered
+  name, whatever the tool object says at dispatch time. Under a memory bound
+  the worker reports a thread that could not start (the interpreter's
+  RuntimeError for a stack it could not map) as the memory bound. The shipped
+  `SelftestTool` (`fairlib.modules.security.sandbox_selftest`) is the bounded
+  tool the proving suite runs through the real child. The `ToolExecutor` asks
+  the manager's policy before every dispatch and routes a bounded one through
   `arun_tool_bounded`; with no manager bound and bounds configured (in
   settings, for a declared or named tool) it refuses with
-  `SandboxUnavailableError` naming the fix, surfaced at the dispatch
-  boundary as a `ToolInvocationError`, and never runs the tool in-process
-  under configured bounds. The batch path takes the same branch.
+  `SandboxUnavailableError` naming the fix, surfaced at the dispatch boundary
+  as a `ToolInvocationError`, and never runs the tool in-process under
+  configured bounds. The batch path takes the same branch.
+
+- `ComputeBounds.for_tool`, `dispatch_bounds` and
+  `AbstractSecurityManager.compute_bounds_for` answer a `BoundedDispatch`
+  (`bounds`, `required`), a frozen keyword-only value exported from
+  `fairlib`, or None for in-process: the effective bounds and the isolation
+  level the run requires are one decision. A tool that declares
+  `IsolationLevel.ISOLATED` is answered with a dispatch even when every bound
+  is 0, so its isolation never depends on a configured cap; the manager
+  refuses that run with `SandboxUnavailableError` before any child starts
+  where it does not reach `ISOLATED`. `arun_tool_bounded(tool, tool_input,
+  dispatch)` takes the dispatch and runs at its required level, and refuses
+  anything else with `ConfigurationError`; the `ToolExecutor` passes the
+  manager's answer through and refuses an answer that is not a
+  `BoundedDispatch` or None. `BoundedRunEvent` carries `required` (the level
+  the caller required) and `achieved` (the level the child attested in its
+  handshake, None for a run that produced no result); an `achieved` level
+  that does not satisfy `required`, or a `COMPLETED` or `RAISED` event
+  without one, is refused with `ConfigurationError`. The request to the
+  bounded child names the level the run requires. A reply is held to a fixed
+  protocol ceiling of 64 MiB whatever `limits.compute.reply_bytes` says (0
+  means up to that ceiling): a reply over it is a `SandboxWorkerError` and a
+  `FAILED` run, never a tripped bound. Every `ComputeBounds` helper walks the
+  dataclass fields, so each field is checked, clamped and read from the
+  settings alike.
+
+- `IsolationLevel.ISOLATED` runs on Linux x86_64 with Landlock ABI 4 or later
+  and the seccomp filter mode; every other platform, architecture (aarch64
+  included) and kernel refuses it with `SandboxUnavailableError` before any
+  child starts, never in-process. The isolated child confines itself before
+  its entry point is imported: it reads only the interpreter, its standard
+  library and library directories, the virtual environment's packages, the
+  fairlib code packages (never `fairlib/config/`) and the code of the module
+  it runs, and it writes only its working directory and the null device. It
+  cannot create a network or listening socket (only a connected Unix stream
+  pair), start io_uring, leave its process group, trace a process, signal a
+  process outside its own group, mount anything, make a namespace, read
+  `/proc`, use System V IPC or POSIX message queues, start a process under the
+  agent, point a file's signals at a process, change the resource limits,
+  priority, scheduling or memory placement of any process but itself, change
+  any file's mode, owner, times or extended attributes (by path or by
+  descriptor), watch a path with inotify, list the host's mounts, bind or
+  connect its Unix stream pair to a name, or change the host itself (reboot,
+  modules, swap, clocks, host names, accounting), and every process it starts
+  inherits all of that. Its ioctl calls are limited to a few descriptor
+  queries and close-on-exec (every other command is answered with `ENOTTY`),
+  and it cannot set its dumpable flag; it and every program it executes hold a
+  core size limit of 1, which none of them may change, at which the kernel
+  writes no core file and hands no dump to a crash-handler pipe (a host whose
+  hard core limit is 0 keeps 0, and its own core policy governs). The seccomp
+  filter classifies every call number through the last one Linux 6.8 defines
+  and answers with `ENOSYS` any higher number and any lower number 6.8 leaves
+  unassigned, so a call a later kernel adds stays closed until it is reviewed.
+  The child may still read file metadata (stat, access, readlink, extended
+  attribute reads), which Landlock does not govern. A plain top-level module
+  is granted its own file, so a `.env` beside it stays unreadable; a module
+  inside a package is granted that package's whole directory, so keep secrets
+  out of that package. Its settings come from a file the parent writes into
+  the working directory with the `limits` section and empty `api_keys` and
+  `models`, so no key reaches it. For a tool dispatch the tool's class module
+  is granted beside the entry point's. A child that cannot confine itself
+  refuses the run with `SandboxUnavailableError` carrying its reason, a
+  `REFUSED` run; only a step of the confinement says so. A bound the child
+  cannot apply, its watchdog thread included, is a `SandboxWorkerError`, and a
+  `MemoryError` under a memory bound before the entry point is imported is the
+  memory bound (`ResourceBoundExceededError`), never a host that cannot
+  isolate. Known limits: below Landlock ABI 6 the child may signal only its
+  own process group, so `Popen.kill()` and `subprocess.run(timeout=)` inside
+  it fail with EPERM; `multiprocessing` fails (no `/dev/shm`). If the agent
+  process dies, isolated code that disables its own watchdog thread and
+  interval timer runs on until something outside ends it; only
+  `limits.compute.max_tasks` (the systemd scope, whose runtime limit is the
+  wall clock) ends it without the agent.
+
+- `AbstractSecurityManager.available_levels()` returns the frozenset of
+  `IsolationLevel` members a run of the manager reaches on this host; the
+  `available` set of one `SandboxUnavailableError` is what that refusal found
+  and can be narrower (an isolated child that could not confine itself leaves
+  out `ISOLATED`, a task bound with no user systemd session reaches no level);
+  the default on the interface is the empty set, so a manager that runs
+  nothing bounded claims nothing, and `BasicSecurityManager` answers from its
+  runner (`BOUNDED` on Linux, `ISOLATED` beside it where the kernel probe
+  finds the confinement). The `ToolExecutor` holds a tool's isolation
+  declaration against the manager's `compute_bounds_for` answer, so an
+  override cannot answer it away: a tool that declares
+  `IsolationLevel.ISOLATED` answered None, or a declared tool answered a
+  `required` level that does not satisfy its declaration, raises
+  `SandboxUnavailableError` carrying the manager's `available_levels()`,
+  surfaced at the dispatch boundary as a `ToolInvocationError`, never an
+  in-process or weaker run. A tool that declares `ISOLATED` runs in an
+  isolated child with no compute bounds configured. `arun_tool_bounded`,
+  `sandbox_code_execution` and `asandbox_code_execution` hold the result of
+  every run to the level it required: a result that reports a weaker level,
+  whatever manager's `run_bounded` or `arun_bounded` produced it, raises
+  `SandboxUnavailableError` carrying the manager's `available_levels()`.
+
+- A manager that holds a capability bag runs bounded and isolated tools: the
+  bag crosses to the child as its four sorted lists of grants, already
+  normalized in the parent, and the child binds a `BasicSecurityManager` built
+  from that bag alone (no settings read, no key, bounds, allowlist or bus)
+  around `acall`, so the grants a tool checks there are the same bag. At
+  `IsolationLevel.ISOLATED` each granted path prefix is also a kernel rule:
+  read-only for a tool that does not declare `SideEffect.MUTATING`, read-write
+  for one that does; a granted path must exist, and a missing one is refused
+  with `ConfigurationError` before any child starts and is never created,
+  reported as a `REFUSED` `BoundedRunEvent`. A
+  denial in the child crosses back as `RaisedInChild.denied`, a `DeniedGrant`
+  (`grant_kind`, `resource`, exported from `fairlib`) valid only with the
+  capability-denied kind, and the dispatch raises `CapabilityDeniedError` and
+  emits `CapabilityDeniedEvent` only when the parent's own bag denies that
+  resource; any other report is a tool failure of the unknown kind, so a
+  child cannot forge an audited denial. The shipped rooted file tools
+  (`ReadFileTool`, `GlobTool`, `GrepTool`, `ListDirTool`, `WriteFileTool`,
+  `EditFileTool`) rebuild in the child through `bounded_construction`, which
+  returns their root and the byte cap they resolved at construction, so the
+  child never reads it again from its own settings. Tool grants, the budget,
+  the input scan and egress stay in the parent. The whole package directory
+  of an isolated tool's module is readable by the child; keep secrets out of
+  that package. The bag's path grants are the only host paths an isolated
+  tool reaches beyond its code and working directory: a rooted file tool's
+  root is a constructor argument, not a grant, so a rooted file tool declared
+  `ISOLATED` under a manager with no bag reaches nothing under its root.
+
+- `ComputeBounds.file_bytes` and `limits.compute.file_bytes` (also a field of
+  a `limits.compute.tools` entry) bound the size each file a bounded or
+  isolated child writes may reach; 0 = unlimited, the shipped value. The
+  kernel holds each file to it (`RLIMIT_FSIZE`), not the total the child
+  writes, so a child that writes many files uses the cap once per file until
+  another bound ends it. A write past it ends the child's leader with
+  SIGXFSZ, and the run raises `ResourceBoundExceededError` with
+  `bound=Bound.FILE_SIZE` (a `BOUND_TRIPPED` `BoundedRunEvent`), reported at a
+  tool boundary as `ResourceExhaustedError`; an entry point that ignores
+  SIGXFSZ sees the write fail with EFBIG, and that failure is its own raise.
+  The child states the limit it applied in its handshake, and a handshake that
+  states none within the bound is refused as a `SandboxWorkerError`.
+
+- `ComputeBounds.max_tasks` and `limits.compute.max_tasks` (also a field of a
+  `limits.compute.tools` entry) bound the processes AND threads a bounded or
+  isolated child's whole tree holds at once, the child's watchdog thread and
+  any thread a library starts included; 0 = unlimited, the shipped value. A
+  run with it set starts its child through `systemd-run --user --scope`
+  (looked up on the agent's PATH and started by its absolute path) with
+  `TasksMax` at the bound, so the tree stays held whatever session or process
+  group it moves to; a fork or a thread past it fails inside the child, which
+  is the entry point's own raise, and no bound trips. With a wall clock set,
+  the scope also stops the tree at the wall clock plus the kill grace
+  (`RuntimeMaxSec`, then SIGKILL after the grace), a backstop behind the
+  parent's own deadline that also ends a tree whose watchdog was disabled;
+  that stop is the wall bound. The scope needs a user systemd session with the
+  pids controller delegated to it; without one, a run with a task bound raises
+  `SandboxUnavailableError` before any process starts, and never runs without
+  the bound; a session that goes away after that check, so that `systemd-run`
+  itself fails to start the scope, is the same refusal. The child states its
+  cgroup's task limit in its handshake, and a handshake that states none
+  within the bound is refused as a `SandboxWorkerError`.
+
+- `BoundedResult.artifacts` maps the name of each regular file an entry point
+  left at the top level of its child's working directory to its bytes: a
+  read-only mapping, empty by default, whose names are plain file names (never
+  a path). The child reads the files after the entry point returned or raised,
+  never through a symbolic link, and a run that leaves more than 32 MiB of
+  files and returned is a `SandboxWorkerError` rather than a cut result, while
+  one that raised keeps its raise (type, text, kind and denial) with no files
+  and a note in its text; the files count against the reply's cap. A file the
+  child could not read (a pipe, a device, a symbolic link, a file it may not
+  open) is left out and named, with the reason, in the run's `stderr`. A tool
+  dispatch returns no files: its output is its `output_schema` value, so what
+  a tool writes to its working directory stays there and never fails the
+  dispatch. The child's `HOME`, `TMPDIR` and `MPLCONFIGDIR` are a `.cache`
+  subdirectory of its working directory, so a library's caches and temporary
+  files are never artifacts. The parent never reads the child's working
+  directory; it removes it after the run by descriptor and without recursion,
+  whatever depth of tree the child left, and a directory it cannot remove is a
+  `SandboxWorkerError`. A test scans fairlib for `exec`, `eval` and `compile`
+  calls, and the shipped code-run entry point is the only one.
+  `BasicSecurityManager` refuses a run of that entry point at any level but
+  `IsolationLevel.ISOLATED` with `ConfigurationError` before any child starts,
+  a `REFUSED` `BoundedRunEvent`; `sandbox_code_execution` is the way to run
+  model-written code. A reply frame that holds more than about a million
+  lists, objects and members is refused before it is parsed, a
+  `SandboxWorkerError`, so a small reply cannot expand in the agent's memory
+  to many times its size.
+
+- `ComputeBounds.max_tasks`, `limits.compute.max_tasks` and a
+  `limits.compute.tools` entry's `max_tasks` refuse 1 with
+  `ConfigurationError` (a settings validation error in the schema): a
+  child's leader and its watchdog thread are two tasks before its entry
+  point starts any.
+
+- `GraphingTool` takes the table from top-level `columns` and `rows` keys
+  when its input has no `data` key, turns rows given as records into lists in
+  column order, and names the `data` key in the error it raises when no table
+  is given. Its default `allowed_libraries` are matplotlib, numpy, pandas and
+  datetime, the libraries fairlib's own dependencies install.
+- `GraphingTool` draws every text of a template plot as literal text, with
+  matplotlib's math text off, so a dollar sign in a title, a label or a tick
+  is drawn as written, and gives its legend the column names itself, so a
+  column whose name starts with an underscore keeps its legend entry. It
+  checks the PNG from the child before writing anything: the header must
+  name at most 25 million pixels and every chunk must be whole, read
+  without decoding the image; a PNG that fails either is a
+  `ToolInvocationError` and nothing is written. Its declared description
+  names the input keys (`data` with `columns` and `rows`, or records, or
+  per-column lists; `title`; `instructions`) and says that `instructions`
+  runs model-written plot code in an isolated sandbox, so the generated
+  tool catalog tells the model both paths. A `CapabilityDeniedError` from a
+  child names the level the child ran at.
+
 
 ## [0.6.4] - 2026-09-23
 

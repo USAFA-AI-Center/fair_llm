@@ -82,16 +82,19 @@ def _describe(bounds: ComputeBounds | None) -> str:
         return "none (in-process)"
     return (
         f"cpu_seconds={bounds.cpu_seconds} memory_bytes={bounds.memory_bytes} "
-        f"wall_seconds={bounds.wall_seconds} output_bytes={bounds.output_bytes}"
+        f"wall_seconds={bounds.wall_seconds} output_bytes={bounds.output_bytes} "
+        f"file_bytes={bounds.file_bytes} max_tasks={bounds.max_tasks}"
     )
 
 
 def on_bounded_run(event: BoundedRunEvent) -> None:
     bound = event.bound.value if event.bound is not None else "none"
+    achieved = event.achieved.value if event.achieved is not None else "none"
     print(
         f"[BoundedRunEvent] tool_name={event.tool_name} "
         f"outcome={event.outcome.value} bound={bound} "
-        f"isolation={event.isolation.value} bounds=({_describe(event.bounds)}) "
+        f"required={event.required.value} achieved={achieved} "
+        f"bounds=({_describe(event.bounds)}) "
         f"duration={event.duration_seconds:.2f}s"
     )
 
@@ -133,7 +136,9 @@ async def main() -> None:
         f"tool declares:    isolation={tool.isolation.value if tool.isolation else None}"
     )
     print(f"manager bounds:   {_describe(BOUNDS)}")
-    print(f"effective bounds: {_describe(manager.compute_bounds_for(tool))}")
+    dispatch = manager.compute_bounds_for(tool)
+    print(f"effective bounds: {_describe(dispatch.bounds if dispatch else None)}")
+    print(f"required level:   {dispatch.required.value if dispatch else 'none'}")
     print("(0 = unlimited; effective = the manager's bounds clamped to limits.compute)")
 
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)

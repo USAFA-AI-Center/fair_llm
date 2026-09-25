@@ -223,7 +223,9 @@ limits:
   graphing:
     render_wait_seconds: 0       # wait for the plot serialization point; 0 = as long as it takes
   compute:
-    # Ceilings on a bounded child process (a security manager's bounded run).
+    # Ceilings on a bounded or isolated child process (a security manager's
+    # bounded run, a tool that declares an isolation level, and the code
+    # sandbox_code_execution runs).
     # A per-call ComputeBounds can tighten these values and never widen them.
     #
     # memory_bytes bounds ADDRESS SPACE (RLIMIT_AS), not resident memory, and
@@ -233,20 +235,36 @@ limits:
     # BLAS threads pinned to 1. Below its floor a child often spins instead
     # of failing, so a memory bound requires wall_seconds: setting
     # memory_bytes with wall_seconds at 0 is a ConfigurationError.
+    #
+    # file_bytes bounds each file the child writes (RLIMIT_FSIZE); a write
+    # past it stops the run as Bound.FILE_SIZE. It is per file: a child can
+    # still write many files, each under the bound, until wall_seconds.
+    #
+    # max_tasks is the systemd TasksMax of a user scope the child runs in,
+    # and it counts THREADS as well as processes: the child's own watchdog
+    # thread and every thread a library starts (a BLAS pool, a thread pool)
+    # count against it, so leave room above the processes you expect. A
+    # fork or thread start past it fails inside the child. It needs
+    # systemd-run and a user systemd session with the pids controller, which
+    # a login session has (a service account needs lingering enabled);
+    # without one a run with max_tasks set is refused with
+    # SandboxUnavailableError before any child starts.
     cpu_seconds: 0               # CPU seconds for the child's leader process; whole seconds, per process; a child blocked on I/O uses none, so a hang guarantee needs wall_seconds
     memory_bytes: 0              # address space the child may map; requires wall_seconds
     wall_seconds: 0              # spawn to the kill of the whole process group
     output_bytes: 0              # kept from each of the child's output streams
-    reply_bytes: 0               # child reply the parent reads; unset lets a child exhaust the parent's memory
+    file_bytes: 0                # size each file the child writes may reach; per file, not a total
+    max_tasks: 0                 # processes and threads of the child's tree; needs a user systemd session
+    reply_bytes: 0               # child reply the parent reads; 0 = up to the protocol ceiling of 64 MiB
     request_bytes: 0             # one request sent to the child
     kill_grace_seconds: 0        # SIGTERM to SIGKILL; 0 = SIGKILL at once, the strictest value, not unlimited
     # Tools that run in the bounded child by name, each with its own bounds
     # beneath the ceiling above (0 on a field inherits the ceiling). A tool
     # that declares isolation = IsolationLevel.BOUNDED needs no entry here;
     # an entry bounds a tool that declares nothing, such as one you do not
-    # own. The bounded child holds no security manager: a tool that reaches
-    # the network is refused, and so is every bounded dispatch from a
-    # manager that holds a capability bag. Example:
+    # own. The bounded child holds no egress allowlist, so a tool that
+    # reaches the network is refused; a manager's capability bag travels
+    # to the child and is enforced there. Example:
     #   tools:
     #     advanced_calculus_tool: {cpu_seconds: 8, wall_seconds: 10}
     tools: {}

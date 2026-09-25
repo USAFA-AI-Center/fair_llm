@@ -10,6 +10,7 @@ including by way of a symlink.
 """
 
 from pathlib import Path
+from typing import Mapping
 
 from fairlib.core.errors import (
     CapabilityDeniedError,
@@ -17,6 +18,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
+from fairlib.core.sandbox import JsonValue
 from fairlib.core.security_context import current_security_manager
 
 # Bytes sampled from the head of a file to decide whether it is binary. A NUL in
@@ -104,6 +106,17 @@ class _RootedTool(AbstractTool):
         """The absolute directory this tool is confined to."""
         return self._root
 
+    def bounded_construction(self) -> Mapping[str, JsonValue]:
+        """Return the root that rebuilds this tool in a bounded child.
+
+        A subclass with further constructor parameters adds them, resolved
+        here in the parent, so the child never reads them again from its
+        own settings. The root is a construction argument, not a grant: an
+        isolated child reaches the root only when the manager's capability
+        bag grants it, and with no bag it reaches nothing under the root.
+        """
+        return {"root": str(self._root)}
+
     def _resolve(self, candidate: str) -> Path:
         """Resolve a caller path within the root, or raise ToolInvocationError."""
         return resolve_within_root(self._root, candidate, self.name)
@@ -148,6 +161,10 @@ class RootedWriteTool(_RootedTool):
         self._max_bytes = int(
             resolve_setting(max_bytes, "limits", "files", "max_write_bytes") or 0
         )
+
+    def bounded_construction(self) -> Mapping[str, JsonValue]:
+        """Return the root and the byte cap this tool resolved at construction."""
+        return {**super().bounded_construction(), "max_bytes": self._max_bytes}
 
     def _check_size(self, data: bytes, path: str) -> None:
         """Refuse a write whose byte length exceeds the per-instance cap."""

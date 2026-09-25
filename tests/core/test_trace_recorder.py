@@ -117,7 +117,8 @@ def test_the_bounded_run_event_is_traced_as_plain_data():
     bus.emit(
         BoundedRunEvent(
             entry_point="pkg.module:function",
-            isolation=IsolationLevel.BOUNDED,
+            required=IsolationLevel.BOUNDED,
+            achieved=None,
             bounds=ComputeBounds(cpu_seconds=8, wall_seconds=10),
             outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED,
             duration_seconds=10.25,
@@ -131,12 +132,15 @@ def test_the_bounded_run_event_is_traced_as_plain_data():
     assert len(records) == 1
     assert records[0].payload == {
         "entry_point": "pkg.module:function",
-        "isolation": "bounded",
+        "required": "bounded",
+        "achieved": None,
         "bounds": {
             "cpu_seconds": 8.0,
             "memory_bytes": 0,
             "wall_seconds": 10.0,
             "output_bytes": 0,
+            "file_bytes": 0,
+            "max_tasks": 0,
         },
         "outcome": "bound_tripped",
         "duration_seconds": 10.25,
@@ -156,7 +160,8 @@ def test_a_bounded_run_with_no_tripped_bound_traces_a_null_bound():
     payload = _to_trace_payload(
         BoundedRunEvent(
             entry_point="pkg.module:function",
-            isolation=IsolationLevel.BOUNDED,
+            required=IsolationLevel.BOUNDED,
+            achieved=IsolationLevel.BOUNDED,
             bounds=ComputeBounds(),
             outcome=BoundedRunEvent.Outcome.COMPLETED,
             duration_seconds=0.1,
@@ -164,3 +169,5 @@ def test_a_bounded_run_with_no_tripped_bound_traces_a_null_bound():
     )
     assert payload["bound"] is None
     assert payload["outcome"] == "completed"
+    assert payload["required"] == "bounded"
+    assert payload["achieved"] == "bounded"

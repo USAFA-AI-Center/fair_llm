@@ -9,21 +9,63 @@ the run ends, the child's whole process group is killed before anything
 else happens, so nothing the entry point started outlives the call while it
 stays in the group.
 
-What this gives is a resource bound and nothing more. The child runs as the
-same user: it can read that user's files, open sockets and signal other
-processes, and a process that leaves the process group, with setpgid or
-setsid, survives the kill. The number of processes the child creates is
-not bounded: a child that forks in a loop fills the process table until
-the wall clock ends it. A child notices its parent's death through a
-watchdog thread, so an entry point inside one long C call outlives the
-parent until that call returns unless a wall clock ends it first, and the
-processes it started outlive it as long; the child's own wall-clock timer
-is displaced by an entry point that uses SIGALRM or the real-time interval
-timer itself, and an entry point can disable the watchdog or the timer,
-because it shares the process. Disk is not bounded, so the removal of the
-work directory after the kill takes as long as the tree the child left
-takes to remove. It is for fairlib's own compute, never for code a model
-wrote.
+At the bounded level this gives a resource bound and nothing more. The child
+runs as the same user: it can read that user's files, open sockets and
+signal other processes, and a process that leaves the process group, with
+setpgid or setsid, survives the kill. The number of processes the child
+creates is bounded only by the task bound: without it, a child that forks in
+a loop fills the process table until the wall clock ends it. A child notices
+its parent's death through a watchdog thread, so an entry point inside one
+long C call outlives the parent until that call returns unless a wall clock
+ends it first, and the processes it started outlive it as long; the child's
+own wall-clock timer is displaced by an entry point that uses SIGALRM or the
+real-time interval timer itself, and an entry point can disable the watchdog
+or the timer, because it shares the process. Disk is bounded only per file,
+by the file size bound when one is set: a write past it kills the leader and
+the run trips that bound, but a child that writes many files uses the cap
+once per file, so the removal of the work directory after the kill takes as
+long as the tree the child left takes to remove. It is for fairlib's own
+compute, never for code a model wrote.
+
+The isolated level adds kernel confinement where the confinement probe
+verifies the host (Linux x86_64, Landlock ABI 4 or later, the seccomp
+filter mode). The child then reads only the interpreter, its libraries,
+the fairlib code packages (never fairlib/config) and the code of the
+module it runs, and writes only its work directory; it cannot open a
+socket, leave its process group or signal a process outside it, and
+anything it starts inherits all of that. For that module the parent
+resolves what the child may read: a plain top-level module is one file
+and its directory's names; a module inside a package is that package's
+directory, with each enclosing package's __init__ file and names. The
+child's settings come from a file the parent writes into the work
+directory with the limits section and no key. A child that cannot confine
+itself refuses the run before its entry point is imported, and that
+refusal is a SandboxUnavailableError, never a run at a weaker level. Only a
+step of the confinement itself says so: a bound the child could not apply
+is a failed child, and running out of memory under a memory bound, at any
+step, is the memory bound.
+
+Scratch and files. The child's home, temporary and plot-cache directories
+are one subdirectory of its work directory, so what a library caches there
+never sits beside the files the entry point leaves. Those files, the
+regular files at the top level of the work directory, come back as the
+result's artifacts from every run except a tool dispatch, whose output is
+its value alone.
+
+The task bound. A run whose bounds set max_tasks starts its child through
+systemd-run as a transient scope of the user's service manager, whose
+TasksMax holds every process and thread of the child's tree, whatever
+session or group it moves to; with a wall clock set, the scope's
+RuntimeMaxSec is the wall clock plus the kill grace, a backstop behind the
+parent's own deadline that also ends a tree whose watchdog was disabled,
+and its TimeoutStopSec is the kill grace. systemd-run is looked up on this
+process's PATH and started by its absolute path, with the runtime directory
+that reaches the user's bus added to that one spawn's environment; the
+child drops it. The scope needs a user systemd session with the pids
+controller delegated to it; without one a run with a task bound is refused
+before any process starts, never run without it. The child reads the task
+limit of its cgroup back into its handshake, and a handshake that does not
+state one within the bound is refused.
 
 Trust. The handshake frame is written by the child's own code before any
 code of the entry point's module runs, so the isolation level a result
@@ -38,10 +80,12 @@ asked for.
 
 import importlib
 import importlib.util
+import json
 import os
 import selectors
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -49,8 +93,11 @@ import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Mapping, Optional
+from importlib.machinery import ModuleSpec
+from typing import Callable, Mapping, Optional, Sequence, Union
 
+from fairlib.core import config
+from fairlib.core.capability_bag import bag_from_wire
 from fairlib.core.errors import (
     ConfigurationError,
     FairlibError,
@@ -58,6 +105,7 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
     SandboxWorkerError,
 )
+from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.limits import (
     bounded,
     exception_text,
@@ -68,6 +116,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.sandbox import (
+    BOUNDED_TOOL_ENTRY_POINT,
     Bound,
     BoundedResult,
     ComputeBounds,
@@ -77,6 +126,7 @@ from fairlib.core.sandbox import (
     isolation_satisfies,
     names_missing_module,
 )
+from fairlib.modules.security import confinement
 from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.bounded_io import (
     OutputPump,
@@ -126,11 +176,49 @@ _LOG_TEXT_CHARS = 200
 _WORK_DIR_PREFIX = "fairlib-bounded-"
 
 _SCRATCH_VARIABLES: tuple[str, ...] = ("HOME", "TMPDIR", "MPLCONFIGDIR")
-"""The child's whole environment: each names the work directory."""
+"""The child's whole environment at the bounded level: each names the
+scratch subdirectory of the work directory."""
+
+_SCRATCH_DIRECTORY = ".cache"
+"""The subdirectory of the work directory that home, temporary files and
+library caches go to, so they are never taken for the entry point's files."""
+
+_SETTINGS_VARIABLE = "FAIR_LLM_SETTINGS"
+"""The variable fairlib's configuration reads its settings file from; an
+isolated child's names the key-free file the parent wrote."""
+
+_SETTINGS_DIRECTORY = ".fairlib"
+_SETTINGS_FILE = "settings.yml"
+_OWNER_READ_WRITE = 0o600
 
 _OWNER_ONLY = 0o700
 
 _MAIN_MODULE = "__main__"
+
+_TASK_LAUNCHER = "systemd-run"
+"""The program that starts a child with a task bound inside a transient scope."""
+
+_RUNTIME_VARIABLE = "XDG_RUNTIME_DIR"
+"""The variable that names the directory holding the user's bus socket."""
+
+_BUS_SOCKET = "bus"
+
+_UNIFIED_HIERARCHY = "/sys/fs/cgroup"
+_UNIFIED_CONTROLLERS = "cgroup.controllers"
+_PIDS_CONTROLLER = "pids"
+
+_MICROSECONDS = 1_000_000
+
+_LAUNCHER_EXIT_FAILURE = 1
+"""The status systemd-run exits with when it could not start the scope."""
+
+_LAUNCHER_FAILURE_PREFIX = "Failed to "
+"""How each error line systemd-run writes before it starts the child begins."""
+
+_SHORTEST_STOP_MICROSECONDS = 1000
+"""The scope's stop timeout when the kill grace is 0. A timeout of 0 would
+mean no timeout at all to systemd, so the strictest grace is one
+millisecond there."""
 
 _STDOUT = "stdout"
 _STDERR = "stderr"
@@ -143,6 +231,190 @@ class _Stop(Enum):
     OUTPUT = "output"
     CANCEL = "cancel"
     REPLY = "reply"
+
+
+@dataclass(frozen=True)
+class _TaskScope:
+    """How a child with a task bound is started: the launcher and the user's runtime directory."""
+
+    launcher: str
+    runtime_dir: str
+
+    def command(
+        self, bounds: ComputeBounds, grace_seconds: float, child: list[str]
+    ) -> list[str]:
+        """The command that starts child inside a scope holding bounds' task bound."""
+        command = [
+            self.launcher,
+            "--user",
+            "--scope",
+            "--collect",
+            "--quiet",
+            "-p",
+            f"TasksMax={bounds.max_tasks}",
+        ]
+        if bounds.wall_seconds != 0:
+            runtime = round((bounds.wall_seconds + grace_seconds) * _MICROSECONDS)
+            stop = max(
+                round(grace_seconds * _MICROSECONDS), _SHORTEST_STOP_MICROSECONDS
+            )
+            command += [
+                "-p",
+                f"RuntimeMaxSec={runtime}us",
+                "-p",
+                f"TimeoutStopSec={stop}us",
+            ]
+        return command + ["--"] + child
+
+
+_DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _entries(dir_fd: int) -> list[tuple[str, bool]]:
+    """The names in the open directory dir_fd, each with whether it is a directory.
+
+    A symbolic link is never a directory here, so nothing is followed.
+    """
+    with os.scandir(dir_fd) as listing:
+        return [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in listing]
+
+
+def _make_owners(parent_fd: int, name: str) -> None:
+    """Give the owner every right on the directory name under parent_fd.
+
+    Nothing is changed when the name is not a real directory or the owner
+    already holds every right. The change never follows a symbolic link
+    where the C library can refuse to; where the no-follow form raises (it
+    does on glibc before 2.32, and on later ones without /proc or for a
+    symbolic link) the name is changed as it stands, having just been seen
+    as a real directory in a tree whose writers are all dead.
+    """
+    status = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    if not stat.S_ISDIR(status.st_mode):
+        return
+    if stat.S_IMODE(status.st_mode) & _OWNER_ONLY == _OWNER_ONLY:
+        return
+    try:
+        os.chmod(name, _OWNER_ONLY, dir_fd=parent_fd, follow_symlinks=False)
+    except (NotImplementedError, ValueError):
+        os.chmod(name, _OWNER_ONLY, dir_fd=parent_fd)
+
+
+def _open_directory(parent_fd: int, name: str) -> int:
+    """Make the directory name under parent_fd the owner's to empty, then open it."""
+    _make_owners(parent_fd, name)
+    return os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
+
+
+def _hoist(from_fd: int, name: str, top_fd: int, serial: int) -> int:
+    """Move the directory name from from_fd to the top directory under a fresh name.
+
+    Returns the next serial to try. A name the top directory already holds
+    is skipped, never replaced.
+    """
+    while True:
+        target = f".fairlib-remove-{serial}"
+        serial += 1
+        try:
+            os.stat(target, dir_fd=top_fd, follow_symlinks=False)
+            continue
+        except FileNotFoundError:
+            pass
+        os.rename(name, target, src_dir_fd=from_fd, dst_dir_fd=top_fd)
+        return serial
+
+
+def _remove_tree(path: str) -> None:
+    """Remove the directory tree at path, however deep, however its modes are set.
+
+    The tree is taken apart by descriptor, never by joined path, so no path
+    grows past PATH_MAX, and without recursion: each directory directly
+    under the top has its files unlinked and its own directories moved up
+    into the top, and is then removed, until the top is empty. At most
+    four descriptors are open at a time, a listing's own copy included.
+    Every directory is made the owner's before it is opened, and a
+    symbolic link is unlinked, never followed. Raises OSError when
+    something cannot be removed.
+    """
+    parent, top_name = os.path.split(os.path.abspath(path))
+    parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        top_fd = _open_directory(parent_fd, top_name)
+        try:
+            serial = 0
+            while True:
+                entries = _entries(top_fd)
+                if not entries:
+                    break
+                for name, is_directory in entries:
+                    if not is_directory:
+                        os.unlink(name, dir_fd=top_fd)
+                        continue
+                    inner_fd = _open_directory(top_fd, name)
+                    try:
+                        for inner, inner_is_directory in _entries(inner_fd):
+                            if inner_is_directory:
+                                _make_owners(inner_fd, inner)
+                                serial = _hoist(inner_fd, inner, top_fd, serial)
+                            else:
+                                os.unlink(inner, dir_fd=inner_fd)
+                    finally:
+                        os.close(inner_fd)
+                    os.rmdir(name, dir_fd=top_fd)
+        finally:
+            os.close(top_fd)
+        os.rmdir(top_name, dir_fd=parent_fd)
+    finally:
+        os.close(parent_fd)
+
+
+def _task_scope() -> "Union[_TaskScope, str]":
+    """How this host starts a task scope, or why it cannot.
+
+    It needs systemd-run on this process's PATH, the user's bus socket in
+    the runtime directory, the cgroup v2 hierarchy, and the pids controller
+    delegated to the user's service manager. Nothing is started to find
+    out: only the environment and those files are read.
+    """
+    if not sys.platform.startswith("linux"):
+        return "a task scope is a feature of systemd on Linux"
+    launcher = shutil.which(_TASK_LAUNCHER)
+    if launcher is None:
+        return f"{_TASK_LAUNCHER} is not on this process's PATH"
+    runtime_dir = os.environ.get(_RUNTIME_VARIABLE, "")
+    if not os.path.isabs(runtime_dir):
+        return (
+            f"{_RUNTIME_VARIABLE} does not name an absolute directory, so the "
+            "user's service manager cannot be reached"
+        )
+    bus = os.path.join(runtime_dir, _BUS_SOCKET)
+    try:
+        is_socket = stat.S_ISSOCK(os.stat(bus).st_mode)
+    except OSError:
+        is_socket = False
+    if not is_socket:
+        return f"there is no user bus socket at {bus}"
+    if not os.path.isfile(os.path.join(_UNIFIED_HIERARCHY, _UNIFIED_CONTROLLERS)):
+        return f"the cgroup v2 hierarchy is not mounted at {_UNIFIED_HIERARCHY}"
+    uid = os.getuid()
+    manager = os.path.join(
+        _UNIFIED_HIERARCHY,
+        "user.slice",
+        f"user-{uid}.slice",
+        f"user@{uid}.service",
+        _UNIFIED_CONTROLLERS,
+    )
+    try:
+        with open(manager, encoding="ascii") as handle:
+            controllers = handle.read(4096).split()
+    except (OSError, UnicodeDecodeError):
+        controllers = []
+    if _PIDS_CONTROLLER not in controllers:
+        return (
+            f"the {_PIDS_CONTROLLER} controller is not delegated to the user's "
+            "service manager"
+        )
+    return _TaskScope(os.path.abspath(launcher), runtime_dir)
 
 
 def _platform_supports_bounds() -> bool:
@@ -174,13 +446,12 @@ def _exit_text(status: Optional[int]) -> str:
     return f"it exited with code {status}"
 
 
-def _resolve_origins(entry_point: object) -> tuple[str, ...]:
-    """Refuse an entry point no child could run; return where its module lives.
+def _module_of(entry_point: object) -> str:
+    """Refuse an entry point no child could run; return its module's name.
 
-    The paths are the module's file and, for a package, its search
-    locations. Looking a dotted name up imports its parent packages in this
-    process, which is acceptable only because an entry point is a constant
-    its caller wrote, never text from a model or a tool input.
+    Looking a dotted name up imports its parent packages in this process,
+    which is acceptable only because an entry point is a constant its caller
+    wrote, never text from a model or a tool input.
     """
     if (
         type(entry_point) is not str
@@ -196,28 +467,198 @@ def _resolve_origins(entry_point: object) -> tuple[str, ...]:
             f"{entry_point} names the {_MAIN_MODULE} module, which the bounded "
             "child cannot import. Move the function into an installed package."
         )
+    _module_spec(module, entry_point)
+    return module
+
+
+def _module_spec(module: str, subject: str) -> ModuleSpec:
+    """The import spec of module, which subject needs; refused when there is none."""
     try:
         spec = importlib.util.find_spec(module)
     except Exception as exc:  # the parent packages' imports are the caller's code
         if not names_missing_module(exc, module):
             raise SandboxWorkerError(
-                f"The module of {entry_point} could not be looked up: "
+                f"The module of {subject} could not be looked up: "
                 f"{exception_type_name(exc)}: {exception_text(exc)}"
             ) from exc
         spec = None
     if spec is None:
         raise SandboxWorkerError(
-            f"The module of {entry_point} cannot be found. A bounded entry "
+            f"The module of {subject} cannot be found. A bounded entry "
             "point must live in an installed package."
         )
-    origins: list[str] = []
-    if spec.has_location and type(spec.origin) is str:
-        origins.append(spec.origin)
-    if spec.submodule_search_locations is not None:
-        origins.extend(
-            path for path in spec.submodule_search_locations if type(path) is str
+    return spec
+
+
+def _locations(spec: ModuleSpec) -> list[str]:
+    found = spec.submodule_search_locations
+    return [] if found is None else [path for path in found if type(path) is str]
+
+
+def _file_of(spec: ModuleSpec, subject: str) -> str:
+    if not spec.has_location or type(spec.origin) is not str:
+        raise SandboxWorkerError(
+            f"The module {spec.name} of {subject} has no file an isolated child "
+            "could be granted."
         )
-    return tuple(origins)
+    return os.path.abspath(spec.origin)
+
+
+def _origin_rules(modules: Sequence[str], subject: str) -> dict[str, tuple[str, ...]]:
+    """What an isolated child may read of the modules it runs, by rule kind.
+
+    A plain top-level module is its own file, and its directory's names so
+    the import can find it; a file beside it stays closed. A package, or a
+    module inside one, is the package's directories, read whole. Each
+    package that encloses it contributes its __init__ file and its
+    directories' names, and the directory holding the top-level package
+    contributes its names, so the import resolves every level without
+    granting any other file on the way.
+    """
+    read_dirs: list[str] = []
+    read_files: list[str] = []
+    list_dirs: list[str] = []
+    for module in modules:
+        spec = _module_spec(module, subject)
+        parts = module.split(".")
+        if spec.submodule_search_locations is not None:
+            holder = len(parts)
+            read_dirs += _locations(spec)
+        elif len(parts) == 1:
+            origin = _file_of(spec, subject)
+            read_files.append(origin)
+            list_dirs.append(os.path.dirname(origin))
+            continue
+        else:
+            holder = len(parts) - 1
+            read_dirs += _locations(_module_spec(".".join(parts[:holder]), subject))
+        for depth in range(1, holder):
+            enclosing = _module_spec(".".join(parts[:depth]), subject)
+            if enclosing.has_location and type(enclosing.origin) is str:
+                read_files.append(os.path.abspath(enclosing.origin))
+            list_dirs += _locations(enclosing)
+        top = _module_spec(parts[0], subject)
+        list_dirs += [os.path.dirname(path) for path in _locations(top)]
+    return {
+        protocol.FIELD_READ_DIRS: tuple(os.path.abspath(p) for p in read_dirs),
+        protocol.FIELD_READ_FILES: tuple(read_files),
+        protocol.FIELD_LIST_DIRS: tuple(os.path.abspath(p) for p in list_dirs),
+    }
+
+
+_NO_ORIGINS: Mapping[str, tuple[str, ...]] = {
+    name: () for name in protocol.ORIGIN_FIELDS
+}
+
+_NO_GRANTS: Mapping[str, tuple[str, ...]] = {name: () for name in protocol.GRANT_FIELDS}
+
+_CARRIED_BAG = "capability_bag"
+"""The argument of a tool dispatch that carries the manager's capability bag."""
+
+
+def _modules_to_grant(
+    entry_point: str, module: str, arguments: Mapping[str, JsonValue]
+) -> list[str]:
+    """The entry point's module, and for a tool dispatch the tool's class module."""
+    modules = [module]
+    if entry_point == BOUNDED_TOOL_ENTRY_POINT:
+        tool = arguments.get("tool")
+        if (
+            type(tool) is not str
+            or protocol.ENTRY_POINT_PATTERN.fullmatch(tool) is None
+        ):
+            raise SandboxWorkerError(
+                "A bounded tool dispatch names its tool as package.module:ClassName; "
+                f"got {bounded(repr(tool), _LOG_TEXT_CHARS)}."
+            )
+        modules.append(tool.partition(":")[0])
+    return modules
+
+
+def _tool_mutates(tool: str) -> bool:
+    """Whether the tool class a dispatch names declares SideEffect.MUTATING.
+
+    The class is the one the parent already imported to build the request;
+    one that cannot be found here is taken as not mutating, the narrower
+    grant.
+    """
+    module_name, _, qualname = tool.partition(":")
+    cls = getattr(sys.modules.get(module_name), qualname, None)
+    return getattr(cls, "side_effect", None) is SideEffect.MUTATING
+
+
+def _path_grants(
+    arguments: Mapping[str, JsonValue], subject: str
+) -> dict[str, tuple[str, ...]]:
+    """The kernel rules an isolated tool dispatch gets from its carried bag.
+
+    Each path prefix of the bag becomes a rule on that path: read for a tool
+    that does not mutate, read and write for one that does, a directory
+    rule or a single-file rule by what the path is now. A rule needs an
+    existing path, so a prefix that does not exist is refused here, before
+    any child starts; nothing is created for it.
+    """
+    carried = arguments.get(_CARRIED_BAG)
+    if carried is None:
+        return dict(_NO_GRANTS)
+    try:
+        prefixes = sorted(bag_from_wire(carried).path_prefixes)
+    except ConfigurationError as exc:
+        raise SandboxWorkerError(
+            f"The capability bag carried by {subject} is not one a child can "
+            f"rebuild: {exception_text(exc)}"
+        ) from exc
+    dirs: list[str] = []
+    files: list[str] = []
+    for prefix in prefixes:
+        if not os.path.exists(prefix):
+            raise ConfigurationError(
+                f"The capability bag grants {prefix}, which does not exist; at the "
+                f"{IsolationLevel.ISOLATED.value} level each granted path is a "
+                f"kernel rule in the child of {subject}, and a rule needs an "
+                "existing path. Create it, or remove the grant."
+            )
+        (dirs if os.path.isdir(prefix) else files).append(os.path.realpath(prefix))
+    tool = arguments.get("tool")
+    if type(tool) is str and _tool_mutates(tool):
+        return {
+            protocol.FIELD_READ_DIRS: (),
+            protocol.FIELD_READ_FILES: (),
+            protocol.FIELD_WRITE_DIRS: tuple(dirs),
+            protocol.FIELD_WRITE_FILES: tuple(files),
+        }
+    return {
+        protocol.FIELD_READ_DIRS: tuple(dirs),
+        protocol.FIELD_READ_FILES: tuple(files),
+        protocol.FIELD_WRITE_DIRS: (),
+        protocol.FIELD_WRITE_FILES: (),
+    }
+
+
+def _collects_artifacts(entry_point: str) -> bool:
+    """Whether a run of entry_point returns the files it leaves.
+
+    A tool dispatch returns its output_schema value and nothing else, so
+    the files a tool writes to its working directory stay there; every
+    other entry point's files are its result's artifacts.
+    """
+    return entry_point != BOUNDED_TOOL_ENTRY_POINT
+
+
+def _child_settings_text() -> str:
+    """The settings file an isolated child reads, as text, holding no key.
+
+    The limits section is this process's own, so the child enforces what
+    the agent enforces. The model and key sections are empty: settings
+    need them present, and the child never calls a model.
+    """
+    document = {
+        "api_keys": {},
+        "models": {},
+        "default_model": "",
+        "limits": config.settings.limits.model_dump(mode="json"),
+    }
+    return json.dumps(document, allow_nan=False, sort_keys=True)
 
 
 @dataclass(frozen=True)
@@ -275,25 +716,32 @@ class _Run:
         arguments: Mapping[str, JsonValue],
         bounds: ComputeBounds,
         required: IsolationLevel,
-        origins: tuple[str, ...],
+        origins: Mapping[str, tuple[str, ...]],
+        grants: Mapping[str, tuple[str, ...]],
+        available: frozenset[IsolationLevel],
         knobs: _Knobs,
         cancel: Optional[threading.Event],
         audit: _Audit,
         label: Optional[str] = None,
+        scope: Optional[_TaskScope] = None,
     ) -> None:
         self._worker_path = worker_path
+        self._scope = scope
         self._entry_point = entry_point
         self._subject = _subject_of(entry_point, label)
         self._arguments = arguments
         self._bounds = bounds
         self._required = required
         self._origins = origins
+        self._grants = grants
+        self._available = available
         self._knobs = knobs
         self._cancel = cancel
         self._audit = audit
         self._result_read = -1
         self._result_write = -1
         self._work_dir: Optional[str] = None
+        self._settings_path: Optional[str] = None
         self._proc: Optional[subprocess.Popen[bytes]] = None
         self._selector: Optional[selectors.BaseSelector] = None
         self._process_fd = -1
@@ -319,14 +767,17 @@ class _Run:
         self._make_work_dir()
         self._spawn()
         self._watch(frame)
-        deadline: Optional[float] = None
-        if self._bounds.wall_seconds != 0:
-            deadline = self._spawned_at + self._bounds.wall_seconds
-        self._serve(deadline, watching=True)
+        self._serve(self._deadline(), watching=True)
         polite = self._stop in (_Stop.WALL, _Stop.OUTPUT, _Stop.CANCEL)
         if polite and not self._exited and self._knobs.grace_seconds > 0:
             self._signal_group(signal.SIGTERM)
             self._serve(time.monotonic() + self._knobs.grace_seconds, watching=False)
+
+    def _deadline(self) -> Optional[float]:
+        """When the parent stops the run for its wall clock; None without one."""
+        if self._bounds.wall_seconds == 0:
+            return None
+        return self._spawned_at + self._bounds.wall_seconds
 
     def _open_result_pipe(self) -> None:
         try:
@@ -350,10 +801,15 @@ class _Run:
                 memory_bytes=self._bounds.memory_bytes,
                 wall_seconds=self._bounds.wall_seconds,
                 output_bytes=self._bounds.output_bytes,
+                file_bytes=self._bounds.file_bytes,
+                max_tasks=self._bounds.max_tasks,
                 kill_grace_seconds=self._knobs.grace_seconds,
                 int_max_str_digits=sys.get_int_max_str_digits(),
                 text_chars=self._knobs.text_chars,
-                origin_paths=self._origins,
+                origins=self._origins,
+                grants=self._grants,
+                required=self._required.value,
+                collect_artifacts=_collects_artifacts(self._entry_point),
                 result_fd=self._result_write,
             )
         )
@@ -381,6 +837,36 @@ class _Run:
             self._work_dir = tempfile.mkdtemp(prefix=_WORK_DIR_PREFIX)
         except OSError as exc:
             raise self._os_failure("The work directory could not be made", exc) from exc
+        try:
+            os.mkdir(os.path.join(self._work_dir, _SCRATCH_DIRECTORY), _OWNER_ONLY)
+        except OSError as exc:
+            raise self._os_failure(
+                "The scratch directory could not be made", exc
+            ) from exc
+        if self._required is IsolationLevel.ISOLATED:
+            self._write_settings(self._work_dir)
+
+    def _write_settings(self, work_dir: str) -> None:
+        """Write the key-free settings file an isolated child imports fairlib under."""
+        try:
+            text = _child_settings_text()
+        except ValueError as exc:
+            raise SandboxWorkerError(
+                f"The settings of {self._subject}'s isolated child could not be "
+                f"written as JSON: {exception_text(exc)}"
+            ) from exc
+        directory = os.path.join(work_dir, _SETTINGS_DIRECTORY)
+        path = os.path.join(directory, _SETTINGS_FILE)
+        try:
+            os.mkdir(directory, _OWNER_ONLY)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _OWNER_READ_WRITE)
+            with os.fdopen(fd, "w", encoding="ascii") as handle:
+                handle.write(text)
+        except OSError as exc:
+            raise self._os_failure(
+                "The isolated child's settings file could not be written", exc
+            ) from exc
+        self._settings_path = path
 
     def _spawn(self) -> None:
         """Start the child in its own session with nothing of the parent's but its pipes."""
@@ -393,10 +879,15 @@ class _Run:
         work_dir = self._work_dir
         if work_dir is None:
             raise SandboxWorkerError("The bounded child has no work directory.")
+        command = [executable, "-I", self._worker_path]
+        if self._scope is not None:
+            command = self._scope.command(
+                self._bounds, self._knobs.grace_seconds, command
+            )
         self._spawned_at = time.monotonic()
         try:
             self._proc = subprocess.Popen(
-                [executable, "-I", self._worker_path],
+                command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -404,7 +895,7 @@ class _Run:
                 close_fds=True,
                 start_new_session=True,
                 cwd=work_dir,
-                env={name: work_dir for name in _SCRATCH_VARIABLES},
+                env=self._environment(work_dir),
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise self._os_failure(
@@ -414,6 +905,15 @@ class _Run:
             self._close(self._result_write)
             self._result_write = -1
         self._audit.pid = self._proc.pid
+
+    def _environment(self, work_dir: str) -> dict[str, str]:
+        scratch = os.path.join(work_dir, _SCRATCH_DIRECTORY)
+        environment = {name: scratch for name in _SCRATCH_VARIABLES}
+        if self._settings_path is not None:
+            environment[_SETTINGS_VARIABLE] = self._settings_path
+        if self._scope is not None:
+            environment[_RUNTIME_VARIABLE] = self._scope.runtime_dir
+        return environment
 
     def _watch(self, frame: bytes) -> None:
         """Make every pipe non-blocking and register it with one selector."""
@@ -655,14 +1155,8 @@ class _Run:
             return
         self._work_dir = None
         try:
-            os.chmod(work_dir, _OWNER_ONLY)
-            for root, names, _ in os.walk(work_dir):
-                for name in names:
-                    path = os.path.join(root, name)
-                    if not os.path.islink(path):
-                        os.chmod(path, _OWNER_ONLY)
-            shutil.rmtree(work_dir)
-        except OSError as exc:
+            _remove_tree(work_dir)
+        except Exception as exc:
             self._problems.append(
                 f"its work directory could not be removed "
                 f"({exception_type_name(exc)}: {exception_text(exc)})"
@@ -679,8 +1173,10 @@ class _Run:
         """
         bounds = self._bounds
         status = self._exit_status
-        if self._stop == _Stop.WALL or (
-            bounds.wall_seconds != 0 and status == -signal.SIGALRM
+        if (
+            self._stop == _Stop.WALL
+            or (bounds.wall_seconds != 0 and status == -signal.SIGALRM)
+            or self._scope_ended_it(status)
         ):
             raise self._tripped(Bound.WALL, bounds.wall_seconds, "seconds")
         if self._stop == _Stop.OUTPUT or (
@@ -689,6 +1185,8 @@ class _Run:
             raise self._tripped(Bound.OUTPUT, bounds.output_bytes, "bytes")
         if bounds.cpu_seconds != 0 and status == -signal.SIGXCPU:
             raise self._tripped(Bound.CPU, bounds.cpu_seconds, "seconds")
+        if bounds.file_bytes != 0 and status == -signal.SIGXFSZ:
+            raise self._tripped(Bound.FILE_SIZE, bounds.file_bytes, "bytes")
         if self._stop == _Stop.CANCEL:
             raise SandboxWorkerError(
                 f"The bounded run of {self._subject} was cancelled and its "
@@ -712,6 +1210,22 @@ class _Run:
                 + "."
             )
         return self._judge(problem)
+
+    def _scope_ended_it(self, status: Optional[int]) -> bool:
+        """Whether the task scope's runtime limit ended the leader.
+
+        The scope stops a run whose wall clock has passed with SIGTERM, and
+        with SIGKILL after the grace; the parent's own deadline normally
+        comes first. A leader that dies of either before its wall clock
+        has passed was not stopped by the scope.
+        """
+        if self._scope is None or self._stop is not None:
+            return False
+        wall = self._bounds.wall_seconds
+        if wall == 0 or status not in (-signal.SIGTERM, -signal.SIGKILL):
+            return False
+        ended = self._spawned_at if self._ended_at is None else self._ended_at
+        return ended - self._spawned_at >= wall
 
     def _tripped(
         self, bound: Bound, value: float, unit: str
@@ -742,6 +1256,9 @@ class _Run:
             raise self._died(f"{problem}; {_exit_text(status)}")
         frames = reply.frames
         if not frames:
+            launcher = self._launcher_failure(status)
+            if launcher is not None:
+                raise launcher
             raise self._died(f"{_exit_text(status)} and wrote no reply")
         if len(frames) == 1:
             return self._judge_lone(reader, frames[0])
@@ -760,19 +1277,67 @@ class _Run:
             raised = reader.raised(frames[1])
         else:
             value = reader.value(frames[1])
-        return self._result(level, value, raised)
+        return self._result(level, value, raised, reader.artifacts(frames[1]))
 
     def _judge_lone(
         self, reader: ReplyReader, frame: Mapping[str, object]
     ) -> BoundedResult:
-        """One frame alone is a failure before the handshake, or a death after it."""
+        """One frame alone is a failure before the handshake, or a death after it.
+
+        Of the failures before the handshake, only isolation_failed from a
+        run that required the isolated level is a refusal: the child wrote
+        it when a step of the confinement did not take, and only its own
+        code had run. Every other status is a failed child, or the memory
+        bound.
+        """
         if frame.get(protocol.FIELD_FRAME) == protocol.FRAME_HANDSHAKE:
             reader.handshake(frame)
             raise self._died(f"{_exit_text(self._exit_status)} and wrote no result")
         verdict = reader.status(frame)
         if verdict in (protocol.STATUS_OK, protocol.STATUS_RAISED):
             raise self._died("its result came with no handshake before it")
+        if (
+            verdict == protocol.STATUS_ISOLATION_FAILED
+            and self._required is IsolationLevel.ISOLATED
+        ):
+            # Only the child's own code has run: the isolated level is not
+            # reachable here, whatever the probe said, which is a refusal
+            # and not a failed child.
+            raise reader.confinement_refusal(
+                frame, self._available - {IsolationLevel.ISOLATED}
+            )
         raise reader.failure(verdict, frame)
+
+    def _launcher_failure(
+        self, status: Optional[int]
+    ) -> Optional[SandboxUnavailableError]:
+        """The refusal for a task scope that did not start; None for anything else.
+
+        systemd-run replaces itself with the child once the scope exists, so
+        a scoped run that exits with the launcher's failure status, wrote no
+        frame, and whose standard error opens with the launcher's own error
+        line never reached the child: the user's service manager went away
+        after the probe before the spawn. That is the task bound being
+        unreachable here, the same refusal the probe gives, and not a
+        failed child.
+        """
+        if self._scope is None or status != _LAUNCHER_EXIT_FAILURE:
+            return None
+        pump = next(
+            (item for item in self._outputs.values() if item.name == _STDERR), None
+        )
+        first = pump.text().lstrip().partition("\n")[0] if pump is not None else ""
+        if not first.startswith(_LAUNCHER_FAILURE_PREFIX):
+            return None
+        return SandboxUnavailableError(
+            f"The bounded run of {self._subject} has a task bound of "
+            f"{self._bounds.max_tasks} (max_tasks, limits.compute.max_tasks), and "
+            f"{_TASK_LAUNCHER} could not start its scope: "
+            f"{bounded(first, _LOG_TEXT_CHARS)} The run is refused rather than "
+            "run without the bound.",
+            required=self._required,
+            available=frozenset(),
+        )
 
     def _died(self, how: str) -> SandboxWorkerError:
         excerpt = ""
@@ -785,7 +1350,11 @@ class _Run:
         )
 
     def _result(
-        self, level: IsolationLevel, value: JsonValue, raised: Optional[RaisedInChild]
+        self,
+        level: IsolationLevel,
+        value: JsonValue,
+        raised: Optional[RaisedInChild],
+        artifacts: Mapping[str, bytes],
     ) -> BoundedResult:
         texts = {pump.name: pump.text() for pump in self._outputs.values()}
         ended = self._spawned_at if self._ended_at is None else self._ended_at
@@ -798,6 +1367,7 @@ class _Run:
             isolation=level,
             exit_status=self._exit_status,
             duration_seconds=max(0.0, ended - self._spawned_at),
+            artifacts=artifacts,
         )
 
     def _os_failure(self, what: str, exc: BaseException) -> SandboxWorkerError:
@@ -818,21 +1388,56 @@ class BoundedRunner:
         worker_path: The script the child runs. None means the worker
             fairlib ships; anything else is for tests that need a child
             that misbehaves.
+        isolation_probe: What this host offers the isolated level, asked
+            once per runner, the first time the levels are needed. None
+            means the confinement module's probe of this kernel; anything
+            else is for tests that need a host other than the one they run
+            on.
     """
 
-    def __init__(self, worker_path: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        worker_path: Optional[str] = None,
+        *,
+        isolation_probe: Optional[Callable[[], confinement.ConfinementSupport]] = None,
+    ) -> None:
         if worker_path is not None and type(worker_path) is not str:
             raise ConfigurationError(
                 f"worker_path must be a str or None, not a {type_name(worker_path)}."
             )
+        if isolation_probe is not None and not callable(isolation_probe):
+            raise ConfigurationError(
+                "isolation_probe must be a callable or None, not a "
+                f"{type_name(isolation_probe)}."
+            )
         chosen = protocol.__file__ if worker_path is None else worker_path
         self._worker_path = os.path.abspath(chosen)
+        self._isolation_probe = (
+            confinement.probe_support if isolation_probe is None else isolation_probe
+        )
+        self._isolation_support: Optional[confinement.ConfinementSupport] = None
+        self._probe_lock = threading.Lock()
 
     def available_levels(self) -> frozenset[IsolationLevel]:
         """The isolation levels a run can reach on this platform; empty for none."""
-        if _platform_supports_bounds():
-            return frozenset({IsolationLevel.BOUNDED})
-        return frozenset()
+        if not _platform_supports_bounds():
+            return frozenset()
+        if self._support().verified:
+            return frozenset({IsolationLevel.BOUNDED, IsolationLevel.ISOLATED})
+        return frozenset({IsolationLevel.BOUNDED})
+
+    def _support(self) -> confinement.ConfinementSupport:
+        """The probe's answer for this runner, asked on first use and kept."""
+        with self._probe_lock:
+            if self._isolation_support is None:
+                answer = self._isolation_probe()
+                if type(answer) is not confinement.ConfinementSupport:
+                    raise ConfigurationError(
+                        "An isolation probe must answer a ConfinementSupport, "
+                        f"not a {type_name(answer)}."
+                    )
+                self._isolation_support = answer
+            return self._isolation_support
 
     def run(
         self,
@@ -870,7 +1475,14 @@ class BoundedRunner:
 
         Raises:
             SandboxUnavailableError: This platform cannot enforce a bound,
-                or required is a level this runner does not reach.
+                required is a level this runner does not reach, the bounds
+                set a task bound and no user systemd scope can be started,
+                or an isolated child could not confine itself before its
+                entry point was imported.
+            ConfigurationError: required, bounds or label is not of its
+                type, or an isolated tool dispatch carries a capability bag
+                that grants a path that does not exist; refused before any
+                child starts.
             ResourceBoundExceededError: A bound stopped the run; bound says
                 which.
             SandboxWorkerError: Anything else: a refusal before the spawn,
@@ -912,7 +1524,8 @@ class BoundedRunner:
             return type_name(bounds)
         return (
             f"cpu={bounds.cpu_seconds} memory={bounds.memory_bytes} "
-            f"wall={bounds.wall_seconds} output={bounds.output_bytes}"
+            f"wall={bounds.wall_seconds} output={bounds.output_bytes} "
+            f"file={bounds.file_bytes} tasks={bounds.max_tasks}"
         )
 
     def _run(
@@ -934,12 +1547,22 @@ class BoundedRunner:
             raise ConfigurationError(
                 f"bounds must be a ComputeBounds, not a {type_name(bounds)}."
             )
+        scope = self._scope_for(entry_point, label, bounds, required)
         if cancel is not None and cancel.is_set():
             raise SandboxWorkerError(
                 f"The bounded run of {bounded(_subject_of(entry_point, label), _LOG_TEXT_CHARS)} "
                 "was cancelled before it started; no process was started."
             )
-        origins = _resolve_origins(entry_point)
+        module = _module_of(entry_point)
+        origins = _NO_ORIGINS
+        grants = _NO_GRANTS
+        if required is IsolationLevel.ISOLATED:
+            subject = _subject_of(entry_point, label)
+            origins = _origin_rules(
+                _modules_to_grant(entry_point, module, arguments), subject
+            )
+            if entry_point == BOUNDED_TOOL_ENTRY_POINT:
+                grants = _path_grants(arguments, subject)
         if not os.path.isfile(self._worker_path):
             raise SandboxWorkerError(
                 f"The bounded child's script is not a file: {self._worker_path}"
@@ -951,16 +1574,43 @@ class BoundedRunner:
             bounds,
             required,
             origins,
+            grants,
+            self.available_levels(),
             _Knobs.read(),
             cancel,
             audit,
             label,
+            scope,
         )
         try:
             run.execute()
         finally:
             run.end()
         return run.outcome()
+
+    @staticmethod
+    def _scope_for(
+        entry_point: str,
+        label: Optional[str],
+        bounds: ComputeBounds,
+        required: IsolationLevel,
+    ) -> Optional[_TaskScope]:
+        """The task scope a run with a task bound starts in; refused when there is none."""
+        if bounds.max_tasks == 0:
+            return None
+        found = _task_scope()
+        if isinstance(found, str):
+            subject = bounded(_subject_of(entry_point, label), _LOG_TEXT_CHARS)
+            raise SandboxUnavailableError(
+                f"The bounded run of {subject} has a task bound of "
+                f"{bounds.max_tasks} (max_tasks, limits.compute.max_tasks), which a "
+                "user systemd scope enforces, and no scope can be started here: "
+                f"{found}. No level reaches the bound on this host, so the run is "
+                "refused rather than run without it.",
+                required=required,
+                available=frozenset(),
+            )
+        return found
 
     def _require(self, required: IsolationLevel) -> None:
         """Refuse a level this platform or this runner does not reach."""
@@ -979,9 +1629,10 @@ class BoundedRunner:
                 required=required,
                 available=available,
             )
+        why = self._support().reason
         raise SandboxUnavailableError(
             f"A bounded child here reaches {IsolationLevel.BOUNDED.value} and not "
-            f"{required.value}: it bounds resources and isolates nothing.",
+            f"{required.value}: {why}",
             required=required,
             available=available,
         )

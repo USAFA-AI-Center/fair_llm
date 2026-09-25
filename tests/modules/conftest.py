@@ -5,7 +5,10 @@ processes through the shipped worker. Everything they share lives here: the
 patience constants, the Linux-only mark, the /proc helpers that watch a
 process group die, and the fixtures that record every process a test
 starts, put the work directory under the test's own directory, set
-limits.compute for one test, and give one test a bounded pool of its own.
+limits.compute for one test, give one test a bounded pool of its own, and
+give a runner or a manager an isolation probe that refuses the isolated
+level, with the mark for the twins that need a host able to confine and
+the mark for the tests that need a host able to start a task scope.
 Every process a test starts leads its own group and is force-killed when
 the test ends; nothing here limits, signals or confines the pytest process.
 """
@@ -13,6 +16,7 @@ the test ends; nothing here limits, signals or confines the pytest process.
 from __future__ import annotations
 
 import os
+import platform
 import shutil
 import signal
 import subprocess
@@ -27,6 +31,8 @@ import pytest
 
 import fairlib.core.config as config_mod
 import fairlib.modules.security.basic_security_manager as manager_mod
+from fairlib.modules.security import bounded_runner, confinement
+from fairlib.modules.security.bounded_runner import BoundedRunner
 
 # Generous on purpose: a loaded machine must not fail a test that is about
 # what happened, not how fast.
@@ -40,6 +46,26 @@ linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux"),
     reason="bounded runs are verified on Linux only: they need POSIX rlimits, "
     "process groups and /proc",
+)
+
+# What this host offers the isolated level, asked once: the probe only asks
+# the kernel and changes nothing in the pytest process.
+_HOST_SUPPORT = confinement.probe_support()
+
+supported_host_only = pytest.mark.skipif(
+    not _HOST_SUPPORT.verified,
+    reason="the isolated level needs a verified architecture, Landlock ABI 4 or "
+    "later and the seccomp filter mode: " + _HOST_SUPPORT.reason,
+)
+
+# Whether this host can start a task scope, asked once: the answer reads the
+# environment and the cgroup files only, and starts nothing.
+_TASK_SCOPE = bounded_runner._task_scope()
+
+task_scope_only = pytest.mark.skipif(
+    isinstance(_TASK_SCOPE, str),
+    reason="the task bound needs a user systemd session with the pids "
+    f"controller: {_TASK_SCOPE}",
 )
 
 
@@ -94,6 +120,46 @@ def _force_kill(pids: list[int]) -> None:
             os.kill(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
+
+
+class _IsolationHost:
+    """A host whose isolation probe gives the answer the test chose.
+
+    runner() builds a BoundedRunner through its private isolation_probe
+    parameter. install(manager) sets such a runner on the manager's private
+    _bounded_runner attribute, the one runner every bounded run of that
+    manager goes through; a manager has no public parameter for it, so a
+    manager-level test injects the probe this way and no other. calls counts
+    the probe's answers.
+    """
+
+    def __init__(self, support: confinement.ConfinementSupport) -> None:
+        self.support = support
+        self.calls = 0
+
+    def probe(self) -> confinement.ConfinementSupport:
+        self.calls += 1
+        return self.support
+
+    def runner(self, worker_path: Optional[str] = None) -> BoundedRunner:
+        return BoundedRunner(worker_path, isolation_probe=self.probe)
+
+    def install(
+        self, manager: manager_mod.BasicSecurityManager
+    ) -> manager_mod.BasicSecurityManager:
+        manager._bounded_runner = self.runner()
+        return manager
+
+
+@pytest.fixture
+def isolation_unsupported() -> _IsolationHost:
+    """A host that cannot confine a child: the isolated level is refused.
+
+    A test that uses the isolated level as its refusal trigger takes this,
+    so it keeps refusing on a host that can confine. Its runner or its
+    installed manager sees a probe naming a kernel without Landlock.
+    """
+    return _IsolationHost(confinement.assess_support(platform.machine(), 0, False))
 
 
 class _WorkRoot:
@@ -194,3 +260,11 @@ def bounded_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[int], No
                 f"bounded pool thread {thread.name} was still running "
                 f"{PATIENCE_SECONDS} seconds after the test ended"
             )
+
+
+def expected_core_limit() -> int:
+    """The core size limit a bounded child sets: 1, or 0 where the host's hard
+    limit is 0 and the child cannot raise it."""
+    import resource
+
+    return 0 if resource.getrlimit(resource.RLIMIT_CORE)[1] == 0 else 1

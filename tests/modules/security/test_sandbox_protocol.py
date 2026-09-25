@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import time
 from typing import Any
 
 import pytest
@@ -32,10 +33,20 @@ def _request(**overrides: object) -> dict[str, object]:
         "memory_bytes": 0,
         "wall_seconds": 0.0,
         "output_bytes": 0,
+        "file_bytes": 0,
+        "max_tasks": 0,
         "kill_grace_seconds": 0.0,
         "int_max_str_digits": 4300,
         "text_chars": 0,
-        "origin_paths": [],
+        "origins": {"read_dirs": [], "read_files": [], "list_dirs": []},
+        "grants": {
+            "read_dirs": [],
+            "read_files": [],
+            "write_dirs": [],
+            "write_files": [],
+        },
+        "required": "bounded",
+        "collect_artifacts": True,
         "result_fd": 5,
     }
     fields.update(overrides)
@@ -195,10 +206,24 @@ class TestRequest:
                 memory_bytes=1 << 30,
                 wall_seconds=9.5,
                 output_bytes=4096,
+                file_bytes=8192,
+                max_tasks=32,
                 kill_grace_seconds=0.25,
                 int_max_str_digits=0,
                 text_chars=200,
-                origin_paths=["/a/b.py"],
+                origins={
+                    "read_dirs": ["/a/pkg"],
+                    "read_files": ["/a/b.py"],
+                    "list_dirs": ["/a"],
+                },
+                grants={
+                    "read_dirs": ["/g/r"],
+                    "read_files": ["/g/r.txt"],
+                    "write_dirs": ["/g/w"],
+                    "write_files": ["/g/w.txt"],
+                },
+                required="isolated",
+                collect_artifacts=False,
                 result_fd=9,
             )
         )
@@ -211,10 +236,20 @@ class TestRequest:
             memory_bytes=1 << 30,
             wall_seconds=9.5,
             output_bytes=4096,
+            file_bytes=8192,
+            max_tasks=32,
             kill_grace_seconds=0.25,
             int_max_str_digits=0,
             text_chars=200,
-            origin_paths=("/a/b.py",),
+            origin_read_dirs=("/a/pkg",),
+            origin_read_files=("/a/b.py",),
+            origin_list_dirs=("/a",),
+            grant_read_dirs=("/g/r",),
+            grant_read_files=("/g/r.txt",),
+            grant_write_dirs=("/g/w",),
+            grant_write_files=("/g/w.txt",),
+            required="isolated",
+            collect_artifacts=False,
             result_fd=9,
         )
         assert type(parsed.cpu_seconds) is float
@@ -254,7 +289,10 @@ class TestRequest:
             "kill_grace_seconds",
             "int_max_str_digits",
             "text_chars",
-            "origin_paths",
+            "origins",
+            "grants",
+            "required",
+            "collect_artifacts",
             "result_fd",
         ],
     )
@@ -310,9 +348,12 @@ class TestRequest:
             ("text_chars", 1.5),
             ("arguments", []),
             ("arguments", {1: "x"}),
-            ("origin_paths", "path"),
-            ("origin_paths", [1]),
+            ("origins", "path"),
+            ("origins", ["/a"]),
             ("bounds", []),
+            ("collect_artifacts", 1),
+            ("collect_artifacts", "yes"),
+            ("collect_artifacts", None),
             ("result_fd", True),
             ("result_fd", 0),
             ("result_fd", 1),
@@ -329,6 +370,63 @@ class TestRequest:
         assert field in self._refused(frame)
 
     @pytest.mark.parametrize(
+        "origins",
+        [
+            {},
+            {"read_dirs": [], "read_files": []},
+            {"read_dirs": [], "read_files": [], "list_dirs": [], "write_dirs": []},
+            {"read_dirs": "/a", "read_files": [], "list_dirs": []},
+            {"read_dirs": [], "read_files": [1], "list_dirs": []},
+            {"read_dirs": [], "read_files": [], "list_dirs": ["relative/dir"]},
+            {"read_dirs": [""], "read_files": [], "list_dirs": []},
+        ],
+    )
+    def test_origins_other_than_three_lists_of_absolute_paths_are_refused(
+        self, origins
+    ):
+        frame = _request()
+        frame["origins"] = origins
+        assert "origins" in self._refused(frame)
+
+    def test_the_origin_lists_are_the_three_rule_kinds(self):
+        assert protocol.ORIGIN_FIELDS == ("read_dirs", "read_files", "list_dirs")
+
+    @pytest.mark.parametrize(
+        "grants",
+        [
+            {},
+            "path",
+            {"read_dirs": [], "read_files": [], "write_dirs": []},
+            {
+                "read_dirs": [],
+                "read_files": [],
+                "write_dirs": [],
+                "write_files": [],
+                "list_dirs": [],
+            },
+            {
+                "read_dirs": [],
+                "read_files": [],
+                "write_dirs": ["relative"],
+                "write_files": [],
+            },
+            {"read_dirs": [], "read_files": [3], "write_dirs": [], "write_files": []},
+        ],
+    )
+    def test_grants_other_than_four_lists_of_absolute_paths_are_refused(self, grants):
+        frame = _request()
+        frame["grants"] = grants
+        assert "grants" in self._refused(frame)
+
+    def test_the_grant_lists_are_the_four_rule_kinds_a_bag_needs(self):
+        assert protocol.GRANT_FIELDS == (
+            "read_dirs",
+            "read_files",
+            "write_dirs",
+            "write_files",
+        )
+
+    @pytest.mark.parametrize(
         ("name", "value"),
         [
             ("cpu_seconds", -0.5),
@@ -341,6 +439,12 @@ class TestRequest:
             ("memory_bytes", True),
             ("memory_bytes", 1 << 64),
             ("output_bytes", None),
+            ("file_bytes", -1),
+            ("file_bytes", 1.5),
+            ("file_bytes", True),
+            ("max_tasks", -1),
+            ("max_tasks", 2.5),
+            ("max_tasks", True),
         ],
     )
     def test_a_bad_bound_is_refused(self, name, value):
@@ -394,6 +498,7 @@ class TestStatuses:
                 protocol.STATUS_BAD_REQUEST,
                 protocol.STATUS_NOT_SERIALIZABLE,
                 protocol.STATUS_CONFINEMENT_FAILED,
+                protocol.STATUS_ISOLATION_FAILED,
                 protocol.STATUS_INTERNAL,
             }
         )
@@ -570,3 +675,210 @@ class TestIsJsonValueCycles:
         # forge it to skip a cycle.
         assert is_json_value((object(), id(cycle))) is False
         assert is_json_value([cycle, (object(), id(cycle))]) is False
+
+
+class TestTheRequiredLevel:
+    """The request names the level the run requires, as the public enum value."""
+
+    def test_the_level_names_are_the_public_enum_values(self) -> None:
+        assert protocol.ISOLATION_BOUNDED == IsolationLevel.BOUNDED.value
+        assert protocol.ISOLATION_ISOLATED == IsolationLevel.ISOLATED.value
+        assert protocol.ISOLATION_LEVELS == frozenset(
+            level.value for level in IsolationLevel
+        )
+
+    @pytest.mark.parametrize("level", sorted(level.value for level in IsolationLevel))
+    def test_every_level_parses(self, level: str) -> None:
+        parsed = parse_request(_request(required=level))
+        assert isinstance(parsed, WorkerRequest)
+        assert parsed.required == level
+
+    @pytest.mark.parametrize("bad", ["total", "", "BOUNDED", None, 1, ["bounded"]])
+    def test_a_level_the_protocol_does_not_name_is_refused(self, bad: object) -> None:
+        outcome = parse_request(_request(required=bad))
+        assert isinstance(outcome, str)
+        assert "required" in outcome
+
+    def test_the_protocol_version_counts_the_bound_fields_and_the_artifacts(
+        self,
+    ) -> None:
+        assert protocol.PROTOCOL_VERSION == 8
+        assert _request()["protocol"] == 8
+
+
+class TestArtifacts:
+    """The files an entry point leaves, collected by the child and read by the parent."""
+
+    def test_regular_files_at_the_top_level_are_collected_in_base64(
+        self, tmp_path
+    ) -> None:
+        (tmp_path / "plot.png").write_bytes(b"\x89PNG\r\n\x1a\nbody")
+        (tmp_path / "notes.txt").write_text("hi")
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / "inner.txt").write_text("deep")
+        found = protocol.collect_artifacts(str(tmp_path))
+        assert isinstance(found, dict)
+        assert sorted(found) == ["notes.txt", "plot.png"]
+        assert protocol.decode_artifact(found["notes.txt"]) == b"hi"
+        assert protocol.decode_artifact(found["plot.png"]) == b"\x89PNG\r\n\x1a\nbody"
+
+    def test_a_symbolic_link_is_never_followed(self, tmp_path) -> None:
+        secret = tmp_path.parent / f"{tmp_path.name}-secret.txt"
+        secret.write_text("do not ship")
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "plot.png").symlink_to(secret)
+        assert protocol.collect_artifacts(str(work)) == {}
+
+    def test_files_over_the_ceiling_are_refused_not_cut(self, tmp_path) -> None:
+        (tmp_path / "a.bin").write_bytes(b"x" * 10)
+        (tmp_path / "b.bin").write_bytes(b"y" * 10)
+        refused = protocol.collect_artifacts(str(tmp_path), ceiling=15)
+        assert isinstance(refused, str)
+        assert "15 bytes" in refused
+        assert protocol.collect_artifacts(str(tmp_path), ceiling=20) != refused
+
+    def test_a_missing_directory_is_a_reason(self, tmp_path) -> None:
+        assert isinstance(protocol.collect_artifacts(str(tmp_path / "gone")), str)
+
+    @pytest.mark.parametrize("text", ["not base64!", 3, None, chr(0xE9)])
+    def test_text_that_is_not_base64_decodes_to_none(self, text: object) -> None:
+        assert protocol.decode_artifact(text) is None
+
+    def test_ok_and_raised_replies_carry_artifacts_and_others_do_not(self) -> None:
+        carried = {"plot.png": "iVBO"}
+        ok = protocol.Reply(protocol.STATUS_OK, value=1, artifacts=carried).message()
+        raised = protocol.Reply(
+            protocol.STATUS_RAISED, "boom", type_name="E", artifacts=carried
+        ).message()
+        failed = protocol.Reply(
+            protocol.STATUS_INTERNAL, "no", artifacts=carried
+        ).message()
+        assert ok["artifacts"] == carried
+        assert raised["artifacts"] == carried
+        assert "artifacts" not in failed
+        assert "artifacts" not in protocol.Reply(protocol.STATUS_OK, value=1).message()
+
+
+class TestReplyReaderArtifacts:
+    def _reader(self) -> Any:
+        from fairlib.modules.security.bounded_io import ReplyReader
+
+        return ReplyReader("m:f", ComputeBounds(), IsolationLevel.BOUNDED, 200, 1)
+
+    def test_absent_means_none(self) -> None:
+        assert self._reader().artifacts({"frame": "result", "status": "ok"}) == {}
+
+    def test_base64_under_plain_names_is_decoded(self) -> None:
+        frame = {"artifacts": {"plot.png": "aGk="}}
+        assert self._reader().artifacts(frame) == {"plot.png": b"hi"}
+
+    @pytest.mark.parametrize(
+        "artifacts",
+        [
+            ["plot.png"],
+            {"../plot.png": "aGk="},
+            {"a/b": "aGk="},
+            {"..": "aGk="},
+            {"plot.png": "not base64!"},
+            {"plot.png": 3},
+        ],
+    )
+    def test_anything_else_refuses_the_reply(self, artifacts: object) -> None:
+        from fairlib.core.errors import SandboxWorkerError
+
+        with pytest.raises(SandboxWorkerError, match="artifact"):
+            self._reader().artifacts({"artifacts": artifacts})
+
+
+class TestNodeCeiling:
+    """A frame whose JSON would expand far past its bytes is refused before it is parsed."""
+
+    def _frame(self, value: object) -> bytes:
+        frame = encode_frame({"frame": "result", "value": value})
+        assert frame is not None
+        return frame
+
+    def test_containers_and_members_are_counted_outside_strings(self):
+        assert protocol.json_node_count(b'{"a": [1, 2, [3]], "b": {}}') == 7
+        assert protocol.json_node_count(b'{"text": "[[[,,,{{{"}') == 1
+        assert protocol.json_node_count(b'{"q": "a \\" [ , {"}') == 1
+
+    def test_a_frame_over_the_node_ceiling_is_too_complex(self):
+        decoder = FrameDecoder(max_nodes=50)
+        assert decoder.feed(self._frame([[] for _ in range(100)])) == []
+        assert decoder.error == protocol.FRAME_ERROR_TOO_COMPLEX
+
+    def test_a_frame_within_the_ceiling_and_zero_meaning_none_are_decoded(self):
+        frame = self._frame([[] for _ in range(100)])
+        assert FrameDecoder(max_nodes=500).feed(frame) != []
+        assert FrameDecoder().feed(frame) != []
+
+    def test_text_that_holds_brackets_is_not_counted(self):
+        frame = self._frame("[{," * 1000)
+        assert FrameDecoder(max_nodes=10).feed(frame) != []
+
+
+class TestArtifactsThatAreSkipped:
+    def test_a_fifo_is_skipped_without_waiting_for_a_writer(self, tmp_path) -> None:
+        import base64
+        import os
+        import threading
+
+        os.mkfifo(tmp_path / "plot.png")
+        (tmp_path / "real.txt").write_text("mine")
+        skipped: list[str] = []
+        outcome: list[object] = []
+        reader = threading.Thread(
+            target=lambda: outcome.append(
+                protocol.collect_artifacts(str(tmp_path), skipped=skipped)
+            ),
+            daemon=True,
+        )
+        reader.start()
+        reader.join(30)
+        assert not reader.is_alive(), "collecting artifacts waited on a FIFO"
+        assert outcome == [{"real.txt": base64.b64encode(b"mine").decode()}]
+        assert len(skipped) == 1 and skipped[0].startswith("plot.png")
+
+    def test_a_file_that_cannot_be_opened_is_named_with_its_reason(
+        self, tmp_path
+    ) -> None:
+        import os
+
+        if os.geteuid() == 0:
+            pytest.skip("root opens a file whatever its mode")
+        locked = tmp_path / "locked.txt"
+        locked.write_text("hidden")
+        locked.chmod(0)
+        skipped: list[str] = []
+        try:
+            assert protocol.collect_artifacts(str(tmp_path), skipped=skipped) == {}
+        finally:
+            locked.chmod(0o600)
+        assert skipped == ["locked.txt: EACCES"]
+
+    def test_a_directory_is_not_reported_as_skipped(self, tmp_path) -> None:
+        (tmp_path / "sub").mkdir()
+        skipped: list[str] = []
+        assert protocol.collect_artifacts(str(tmp_path), skipped=skipped) == {}
+        assert skipped == []
+
+
+class TestNodeCountOnUnterminatedStrings:
+    """An unterminated string is counted in time linear in the payload."""
+
+    def test_an_unterminated_string_of_escaped_quotes_is_counted_fast(self):
+        payload = b'"' + b'\\"' * 200_000
+        started = time.monotonic()
+        assert protocol.json_node_count(payload) == 0
+        assert time.monotonic() - started < 2.0
+
+    def test_a_trailing_lone_backslash_is_counted_fast(self):
+        payload = b'"' + b'\\"' * 200_000 + b"\\"
+        started = time.monotonic()
+        assert protocol.json_node_count(payload) == 0
+        assert time.monotonic() - started < 2.0
+
+    def test_brackets_after_an_unterminated_string_are_inside_it(self):
+        assert protocol.json_node_count(b'[1, "abc [ , {') == 2

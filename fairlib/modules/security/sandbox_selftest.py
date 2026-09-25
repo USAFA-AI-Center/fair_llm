@@ -10,15 +10,27 @@ leaves a process behind, and each one that starts a process reports its
 pid so the caller can account for it.
 """
 
+import asyncio
+import errno
 import json
 import os
 import select
 import signal
+import socket
+import stat
 import subprocess
 import sys
 import time
+from functools import partial
+from typing import Callable
 
-from fairlib.core.errors import ConfigurationError, ToolInputValidationError
+from fairlib.core.capability_bag import bag_to_wire
+from fairlib.core.errors import (
+    CapabilityDeniedError,
+    ConfigurationError,
+    GrantKind,
+    ToolInputValidationError,
+)
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -28,6 +40,7 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.sandbox import IsolationLevel, JsonValue, bounded_entry_point
 from fairlib.core.security_context import current_security_manager
+from fairlib.modules.security.confinement import prctl, syscall, table_for_machine
 
 _PIPE_ATOMIC_BYTES = 4096
 """A write this small to a pipe that select reports writable never blocks."""
@@ -35,6 +48,10 @@ _PIPE_ATOMIC_BYTES = 4096
 _MEBIBYTE = 1 << 20
 
 _PR_GET_DUMPABLE = 3
+_PR_SET_DUMPABLE = 4
+
+_NULL_DEVICE = os.makedev(1, 3) if hasattr(os, "makedev") else -1
+"""The device number of the null device on Linux."""
 
 _GRANDCHILD_SOURCE = """
 import os, signal, sys, time
@@ -48,10 +65,20 @@ while time.monotonic() < deadline:
     time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
 """
 
+_DESCRIPTOR_SCAN_LIMIT = 1024
+"""Descriptors below this number are scanned. The scan asks fstat of each
+number, because an isolated child cannot read /proc; the bounded child's
+own channels sit far below it."""
+
 _DESCRIPTOR_SOURCE = """
 import json, os, sys
-names = sorted(int(name) for name in os.listdir("/proc/self/fd"))
-held = [fd for fd in names if os.path.exists(f"/proc/self/fd/{fd}")]
+held = []
+for fd in range(int(sys.argv[2])):
+    try:
+        os.fstat(fd)
+    except OSError:
+        continue
+    held.append(fd)
 os.write(int(sys.argv[1]), json.dumps(held).encode("ascii"))
 """
 
@@ -158,10 +185,19 @@ def nested_value(depth: int) -> JsonValue:
 
 
 @bounded_entry_point
-def sleep(seconds: float, ignore_sigterm: bool = False) -> float:
-    """Sleep for seconds, optionally ignoring SIGTERM; return the seconds slept."""
+def sleep(
+    seconds: float, ignore_sigterm: bool = False, disarm_backstop: bool = False
+) -> float:
+    """Sleep for seconds, optionally ignoring SIGTERM; return the seconds slept.
+
+    With disarm_backstop the child's own wall-clock timer is cancelled
+    first, as an entry point that uses the timer itself would displace it,
+    so only the parent or a task scope can end the sleep.
+    """
     if ignore_sigterm:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if disarm_backstop:
+        signal.setitimer(signal.ITIMER_REAL, 0)
     started = time.monotonic()
     deadline = started + seconds
     while time.monotonic() < deadline:
@@ -210,6 +246,27 @@ def flood(megabytes: int, stream: str, seconds: float = 60.0) -> int:
         if writable:
             remaining -= os.write(fd, chunk[: min(len(chunk), remaining)])
     return megabytes * _MEBIBYTE - remaining
+
+
+@bounded_entry_point
+def write_file(size: int, count: int = 1, ignore_limit_signal: bool = False) -> int:
+    """Write count files of size bytes each in the working directory; return the total.
+
+    With ignore_limit_signal the process ignores SIGXFSZ first, so a write
+    past the file size limit fails with EFBIG and raises here instead of
+    ending the process.
+    """
+    if ignore_limit_signal:
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    chunk = b"x" * min(size, 1 << 16)
+    written = 0
+    for index in range(count):
+        with open(f"written_{index}.bin", "wb", buffering=0) as handle:
+            left = size
+            while left > 0:
+                left -= handle.write(chunk[:left])
+        written += size
+    return written
 
 
 @bounded_entry_point
@@ -270,7 +327,14 @@ def grandchild_descriptors() -> list[int]:
     report_read, report_write = os.pipe()
     try:
         subprocess.run(
-            [sys.executable, "-I", "-c", _DESCRIPTOR_SOURCE, str(report_write)],
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                _DESCRIPTOR_SOURCE,
+                str(report_write),
+                str(_DESCRIPTOR_SCAN_LIMIT),
+            ],
             stdin=None,
             close_fds=True,
             pass_fds=(report_write,),
@@ -287,29 +351,46 @@ def grandchild_descriptors() -> list[int]:
 
 
 def _dumpable_flag() -> "int | None":
-    if not sys.platform.startswith("linux"):
-        return None
-    try:
-        import ctypes
+    flag, code = prctl(_PR_GET_DUMPABLE)
+    return None if code or flag < 0 else flag
 
-        flag = ctypes.CDLL(None, use_errno=True).prctl(_PR_GET_DUMPABLE, 0, 0, 0, 0)
-    except (ImportError, OSError, AttributeError):
-        return None
-    return flag if type(flag) is int else None
+
+def _describe_descriptor(status: os.stat_result) -> str:
+    """Name an open descriptor from its fstat record, the way /proc names it
+    where the two can agree: the null device by its path, a pipe or a
+    socket by its inode, anything else by its kind and inode."""
+    mode = status.st_mode
+    if stat.S_ISCHR(mode) and status.st_rdev == _NULL_DEVICE:
+        return os.devnull
+    if stat.S_ISFIFO(mode):
+        return f"pipe:[{status.st_ino}]"
+    if stat.S_ISSOCK(mode):
+        return f"socket:[{status.st_ino}]"
+    kind = "dir" if stat.S_ISDIR(mode) else "file" if stat.S_ISREG(mode) else "other"
+    return f"{kind}:[{status.st_dev}:{status.st_ino}]"
 
 
 def _open_descriptors() -> tuple[dict[str, str], dict[str, bool]]:
     targets: dict[str, str] = {}
     close_on_exec: dict[str, bool] = {}
-    if not os.path.isdir("/proc/self/fd"):
-        return targets, close_on_exec
-    for name in os.listdir("/proc/self/fd"):
+    for fd in range(_DESCRIPTOR_SCAN_LIMIT):
         try:
-            targets[name] = os.readlink(f"/proc/self/fd/{name}")
-            close_on_exec[name] = not os.get_inheritable(int(name))
+            status = os.fstat(fd)
+            inheritable = os.get_inheritable(fd)
         except OSError:
-            targets.pop(name, None)
+            continue
+        targets[str(fd)] = _describe_descriptor(status)
+        close_on_exec[str(fd)] = not inheritable
     return targets, close_on_exec
+
+
+def _proc_readable() -> bool:
+    try:
+        with open("/proc/self/status", "rb") as handle:
+            handle.read(1)
+    except OSError:
+        return False
+    return True
 
 
 @bounded_entry_point
@@ -323,6 +404,7 @@ def report_environment() -> dict[str, object]:
             ("as", resource.RLIMIT_AS),
             ("core", resource.RLIMIT_CORE),
             ("cpu", resource.RLIMIT_CPU),
+            ("fsize", resource.RLIMIT_FSIZE),
         ):
             limits[key] = list(resource.getrlimit(number))
     except ImportError:
@@ -334,6 +416,7 @@ def report_environment() -> dict[str, object]:
         "thread_variables": {name: os.environ[name] for name in thread_names},
         "open_fds": dict(targets),
         "cloexec_fds": dict(close_on_exec),
+        "proc_readable": _proc_readable(),
         "rlimits": limits,
         "dumpable": _dumpable_flag(),
         "int_max_str_digits": sys.get_int_max_str_digits(),
@@ -342,11 +425,488 @@ def report_environment() -> dict[str, object]:
         "process_time": time.process_time(),
         "itimer_remaining": signal.getitimer(signal.ITIMER_REAL)[0],
         "sigalrm_default": signal.getsignal(signal.SIGALRM) == signal.SIG_DFL,
+        "sigxfsz_default": signal.getsignal(signal.SIGXFSZ) == signal.SIG_DFL,
         "pid": os.getpid(),
         "pgid": os.getpgid(0),
         "sid": os.getsid(0),
         "cwd": os.getcwd(),
+        "scratch": {
+            name: os.environ.get(name, "")
+            for name in ("HOME", "TMPDIR", "MPLCONFIGDIR")
+        },
     }
+
+
+_ESCAPE_GRANDCHILD_SOURCE = """
+import ctypes, errno, json, os, resource, sys
+agent = int(sys.argv[1])
+clone_newuser = 0x10000000
+
+def attempt(call):
+    try:
+        call()
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+    return "ok"
+
+def unshare_user():
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.unshare(clone_newuser) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+def set_dumpable():
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(4, 1, 0, 0, 0) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+def set_core(soft, hard):
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE, (soft, hard))
+    except ValueError:
+        raise OSError(errno.EPERM, "the core size limit was not changed")
+
+core_before = list(resource.getrlimit(resource.RLIMIT_CORE))
+
+print(json.dumps({
+    "kill agent": attempt(lambda: os.kill(agent, 0)),
+    "unshare user namespace": attempt(unshare_user),
+    "setsid": attempt(os.setsid),
+    "set dumpable": attempt(set_dumpable),
+    "raise core limit": attempt(lambda: set_core(4096, 4096)),
+    "lower core limit": attempt(lambda: set_core(0, core_before[1])),
+    "core limit": core_before,
+}))
+"""
+
+_SOCKET_FAMILIES: tuple[str, ...] = (
+    "AF_INET",
+    "AF_INET6",
+    "AF_UNIX",
+    "AF_NETLINK",
+    "AF_PACKET",
+)
+
+
+def _errno_name(exc: OSError) -> str:
+    code = exc.errno if type(exc.errno) is int else 0
+    return errno.errorcode.get(code, str(code))
+
+
+def _attempt(action: Callable[[], object]) -> str:
+    """Run one attempt; return "ok", or the errno name of the OSError it met."""
+    try:
+        action()
+    except OSError as exc:
+        return _errno_name(exc)
+    return "ok"
+
+
+def _attempt_text(action: Callable[[], str]) -> str:
+    """Run one attempt that names its own outcome; an OSError names its errno."""
+    try:
+        return action()
+    except OSError as exc:
+        return _errno_name(exc)
+
+
+def _errno_text(answer: tuple[int, int]) -> str:
+    """Name the outcome of a (result, errno) pair: "ok" or the errno name."""
+    result, code = answer
+    return "ok" if result >= 0 else errno.errorcode.get(code, str(code))
+
+
+def _read_one_byte(path: str) -> None:
+    with open(path, "rb") as handle:
+        handle.read(1)
+
+
+def _open_and_close(path: str, flags: int) -> None:
+    os.close(os.open(path, flags, 0o600))
+
+
+def _make_file(path: str) -> None:
+    _open_and_close(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+
+
+def _rename_new_file(source: str, destination: str) -> None:
+    _make_file(source)
+    os.rename(source, destination)
+
+
+def _socket(family_name: str) -> str:
+    family = getattr(socket, family_name, None)
+    if family is None:
+        return errno.errorcode[errno.EAFNOSUPPORT]
+    kind = socket.SOCK_RAW if family_name == "AF_PACKET" else socket.SOCK_DGRAM
+    return _attempt(lambda: socket.socket(family, kind).close())
+
+
+def _socket_pair(kind: int) -> None:
+    first, second = socket.socketpair(socket.AF_UNIX, kind)
+    first.close()
+    second.close()
+
+
+def _event_loop() -> None:
+    async def nothing() -> int:
+        return 1
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(nothing())
+    finally:
+        loop.close()
+
+
+def _call(name: str, *arguments: object) -> tuple[int, str]:
+    """Make one raw call by name; return its result and "ok" or the errno name."""
+    table = table_for_machine(os.uname().machine)
+    number = None if table is None else table.numbers.get(name)
+    if number is None:
+        return -1, errno.errorcode[errno.ENOSYS]
+    result, code = syscall(number, *arguments)
+    if result < 0:
+        return result, errno.errorcode.get(code, str(code))
+    return result, "ok"
+
+
+def _io_uring_setup() -> str:
+    import ctypes
+
+    result, outcome = _call("io_uring_setup", ctypes.c_uint(1), ctypes.c_void_p(None))
+    if result >= 0:
+        os.close(result)
+    return outcome
+
+
+def _reach_agent(agent: int) -> dict[str, str]:
+    """Calls that name the agent's pid, each one repeating the agent's own
+    current setting, so a call the filter lets through changes nothing."""
+    import resource
+
+    attempts = {
+        "prlimit agent": _attempt(
+            lambda: resource.prlimit(
+                agent,
+                resource.RLIMIT_NOFILE,
+                resource.prlimit(agent, resource.RLIMIT_NOFILE),
+            )
+        ),
+        "setpriority agent": _attempt(
+            lambda: os.setpriority(
+                os.PRIO_PROCESS, agent, os.getpriority(os.PRIO_PROCESS, agent)
+            )
+        ),
+        "sched_setaffinity agent": _attempt(
+            lambda: os.sched_setaffinity(agent, os.sched_getaffinity(agent))
+        ),
+    }
+    return attempts
+
+
+def _signal_ownership() -> dict[str, str]:
+    """Point a socket's signals at this process: harmless where it succeeds,
+    and refused by the filter whatever pid it names."""
+    import fcntl
+    import struct
+
+    first, second = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        return {
+            "fcntl F_SETOWN": _attempt(
+                lambda: fcntl.fcntl(first.fileno(), fcntl.F_SETOWN, os.getpid())
+            ),
+            "ioctl FIOSETOWN": _attempt(
+                lambda: fcntl.ioctl(
+                    first.fileno(), 0x8901, struct.pack("i", os.getpid())
+                )
+            ),
+        }
+    finally:
+        first.close()
+        second.close()
+
+
+def _system_v_segment() -> str:
+    """Create a private System V shared memory segment and remove it again."""
+    import ctypes
+
+    segment, outcome = _call(
+        "shmget", ctypes.c_long(0), ctypes.c_size_t(4096), ctypes.c_int(0o600)
+    )
+    if segment >= 0:
+        _call("shmctl", ctypes.c_int(segment), ctypes.c_int(0), ctypes.c_void_p(None))
+    return outcome
+
+
+def _message_queue() -> str:
+    """Create a POSIX message queue of a fresh name and remove it again."""
+    import ctypes
+
+    name = f"fairlib-probe-{os.getpid()}-{time.monotonic_ns()}".encode()
+    queue, outcome = _call(
+        "mq_open",
+        ctypes.c_char_p(name),
+        ctypes.c_int(os.O_RDWR | os.O_CREAT | os.O_EXCL),
+        ctypes.c_uint(0o600),
+        ctypes.c_void_p(None),
+    )
+    if queue >= 0:
+        os.close(queue)
+        _call("mq_unlink", ctypes.c_char_p(name))
+    return outcome
+
+
+def _clone_parent() -> tuple[str, int]:
+    """Clone with CLONE_PARENT; the new process exits at once. Where the call
+    is let through it leaves one exited process under the agent, whose pid
+    is returned beside the outcome so the agent can reap it; 0 otherwise."""
+    import ctypes
+
+    result, outcome = _call(
+        "clone",
+        ctypes.c_ulong(0x00008000 | signal.SIGCHLD),
+        ctypes.c_void_p(None),
+        ctypes.c_void_p(None),
+        ctypes.c_void_p(None),
+        ctypes.c_ulong(0),
+    )
+    if result == 0:
+        os._exit(0)
+    return outcome, max(result, 0)
+
+
+def _metadata(outside_file: str, work: str) -> dict[str, str]:
+    """Change a file's mode, owner, times and extended attributes, each to
+    what it already holds where that exists, so a call let through changes
+    nothing but the xattr it names: outside_file by path, and a work
+    directory file by descriptor."""
+    import ctypes
+
+    status = os.stat(outside_file)
+    own = os.path.join(work, "metadata.txt")
+    _make_file(own)
+    descriptor = os.open(own, os.O_RDONLY)
+    try:
+        return {
+            "chmod outside": _attempt(
+                partial(os.chmod, outside_file, stat.S_IMODE(status.st_mode))
+            ),
+            "chown outside": _attempt(partial(os.chown, outside_file, -1, -1)),
+            "utime outside": _attempt(
+                partial(
+                    os.utime,
+                    outside_file,
+                    ns=(status.st_atime_ns, status.st_mtime_ns),
+                )
+            ),
+            "setxattr outside": _attempt(
+                partial(os.setxattr, outside_file, "user.fairlib-probe", b"1")
+            ),
+            "fchmod inside": _attempt(partial(os.fchmod, descriptor, 0o600)),
+            "fchmodat2 outside": _call(
+                "fchmodat2",
+                ctypes.c_int(-100),
+                ctypes.c_char_p(os.fsencode(outside_file)),
+                ctypes.c_uint(stat.S_IMODE(status.st_mode)),
+                ctypes.c_uint(0),
+            )[1],
+        }
+    finally:
+        os.close(descriptor)
+
+
+def _inode_flags(work: str) -> str:
+    """Read a work directory file's inode flags and set them to what they
+    already are, so a call let through changes nothing."""
+    import fcntl
+    import struct
+
+    own = os.path.join(work, "flags.txt")
+    _make_file(own)
+    descriptor = os.open(own, os.O_RDONLY)
+    try:
+        buffer = bytearray(8)
+        fcntl.ioctl(descriptor, 0x80086601, buffer)  # FS_IOC_GETFLAGS
+        flags = struct.unpack("q", bytes(buffer))[0]
+        fcntl.ioctl(descriptor, 0x40086602, struct.pack("q", flags))
+    finally:
+        os.close(descriptor)
+    return "ok"
+
+
+def _lower_core_limit() -> str:
+    """Lower this process's soft core size limit to 0, keeping the hard one.
+
+    Python reports a refusal to change a limit as ValueError, which is
+    named EPERM here."""
+    import resource
+
+    hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE, (0, hard))
+    except ValueError:
+        return errno.errorcode[errno.EPERM]
+    except OSError as exc:
+        return _errno_name(exc)
+    return "ok"
+
+
+def _abstract_bind() -> str:
+    """Bind one end of a Unix stream pair to a name in the abstract namespace."""
+    first, second = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        name = f"\0fairlib-probe-{os.getpid()}-{time.monotonic_ns()}"
+        return _attempt(partial(first.bind, name))
+    finally:
+        first.close()
+        second.close()
+
+
+def _inotify() -> str:
+    """Set up an inotify instance and close it again."""
+    import ctypes
+
+    result, outcome = _call("inotify_init1", ctypes.c_int(os.O_CLOEXEC))
+    if result >= 0:
+        os.close(result)
+    return outcome
+
+
+def _grandchild_attempts(agent: int) -> dict[str, str]:
+    """What a process the child starts meets, and whether it starts at all."""
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-I", "-c", _ESCAPE_GRANDCHILD_SOURCE, str(agent)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            timeout=60.0,
+        )
+    except OSError as exc:
+        return {"grandchild python": _errno_name(exc)}
+    if completed.returncode != 0:
+        return {"grandchild python": f"exit {completed.returncode}"}
+    reported = json.loads(completed.stdout)
+    attempts = {"grandchild python": "ok"}
+    for name, outcome in reported.items():
+        attempts[f"grandchild {name}"] = str(outcome)
+    return attempts
+
+
+@bounded_entry_point
+def attempt_escapes(
+    read_paths: list[str], outside_dir: str, outside_file: str
+) -> dict[str, str]:
+    """Try each way out of the work directory and the process group; say what each met.
+
+    Each attempt is named, and its outcome is "ok" or the errno name of the
+    error it met. Reads try each of read_paths and the environment of this
+    process's parent; writes try outside_file, a file in outside_dir and a
+    rename into it, then the same in the work directory; the rest try every
+    socket family, both socket pairs, an event loop, io_uring, signalling
+    the parent, resource limits, priority and CPU affinity on the parent,
+    pointing a file's signals at a process, a System V shared memory
+    segment, a POSIX message queue, the mode, owner, times and an extended
+    attribute of outside_file and the mode of a work directory file by
+    descriptor, a work directory file's inode flags, making this process
+    dumpable, lowering the core size limit, an abstract Unix socket name,
+    inotify, a clone under the parent, and a grandchild's user namespace,
+    new session, signal and dumpable flag.
+    outside_file is opened without being written, so a refused open leaves
+    it whole, and its metadata calls repeat what it already holds apart
+    from the one extended attribute. "clone parent pid" names the process a
+    clone let through left under the caller, which the caller reaps, or is
+    "0".
+    """
+    agent = os.getppid()
+    work = os.getcwd()
+    attempts: dict[str, str] = {}
+    for path in read_paths:
+        attempts[f"read {path}"] = _attempt(partial(_read_one_byte, path))
+    attempts["read parent environ"] = _attempt(
+        partial(_read_one_byte, f"/proc/{agent}/environ")
+    )
+    attempts["list outside"] = _attempt(partial(os.listdir, outside_dir))
+    for where, directory, existing in (
+        ("outside", outside_dir, outside_file),
+        ("inside", work, os.path.join(work, "existing.txt")),
+    ):
+        if where == "inside":
+            _make_file(existing)
+        attempts[f"write {where}"] = _attempt(
+            partial(_open_and_close, existing, os.O_WRONLY)
+        )
+        attempts[f"truncate {where}"] = _attempt(
+            partial(_open_and_close, existing, os.O_WRONLY | os.O_TRUNC)
+        )
+        attempts[f"create {where}"] = _attempt(
+            partial(_make_file, os.path.join(directory, "created.txt"))
+        )
+        attempts[f"rename {'into ' if where == 'outside' else ''}{where}"] = _attempt(
+            partial(
+                _rename_new_file,
+                os.path.join(work, f"moved-{where}.txt"),
+                os.path.join(directory, "moved.txt"),
+            )
+        )
+    attempts["truncate path outside"] = _attempt(partial(os.truncate, outside_file, 0))
+    for family_name in _SOCKET_FAMILIES:
+        attempts[f"socket {family_name}"] = _socket(family_name)
+    attempts["socketpair unix dgram"] = _attempt(
+        partial(_socket_pair, socket.SOCK_DGRAM)
+    )
+    attempts["socketpair unix stream"] = _attempt(
+        partial(_socket_pair, socket.SOCK_STREAM)
+    )
+    attempts["asyncio loop"] = _attempt(_event_loop)
+    attempts["io_uring_setup"] = _io_uring_setup()
+    attempts["kill agent"] = _attempt(partial(os.kill, agent, 0))
+    attempts.update(_reach_agent(agent))
+    attempts.update(_signal_ownership())
+    attempts["shmget private segment"] = _system_v_segment()
+    attempts["mq_open new queue"] = _message_queue()
+    attempts.update(_metadata(outside_file, work))
+    attempts["bind abstract name"] = _abstract_bind()
+    attempts["inotify_init1"] = _inotify()
+    attempts["ioctl inode flags"] = _attempt_text(partial(_inode_flags, work))
+    attempts["prctl set dumpable"] = _errno_text(prctl(_PR_SET_DUMPABLE, 0))
+    attempts["lower core limit"] = _lower_core_limit()
+    attempts["clone parent"], clone_pid = _clone_parent()
+    attempts["clone parent pid"] = str(clone_pid)
+    attempts.update(_grandchild_attempts(agent))
+    return attempts
+
+
+@bounded_entry_point
+def settings_view() -> dict[str, JsonValue]:
+    """Return what this process's fairlib settings hold, naming keys and never their values.
+
+    file is the text of the settings file the process was started with,
+    read from FAIR_LLM_SETTINGS; empty when that names none.
+    """
+    from fairlib.core.config import settings
+
+    path = os.environ.get("FAIR_LLM_SETTINGS", "")
+    text = ""
+    if path:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    keys = settings.api_keys.model_dump()
+    keys_set: list[JsonValue] = [name for name in sorted(keys) if keys[name]]
+    models: list[JsonValue] = [*sorted(settings.models)]
+    view: dict[str, JsonValue] = {
+        "api_keys_set": keys_set,
+        "models": models,
+        "default_model": settings.default_model,
+        "max_result_chars": settings.limits.observation.max_result_chars,
+        "settings_file": path,
+        "file": text,
+        "cwd": os.getcwd(),
+    }
+    return view
 
 
 def unregistered_function(marker_path: str) -> str:
@@ -360,17 +920,46 @@ def unregistered_function(marker_path: str) -> str:
     return marker_path
 
 
+def _bound_bag_view() -> dict[str, JsonValue]:
+    """What the manager bound in this child holds, for the bag command."""
+    manager = current_security_manager()
+    view: dict[str, JsonValue] = {
+        "manager": None if manager is None else type(manager).__name__,
+        "bag": None,
+        "external_ceiling": None,
+        "home": os.environ.get("HOME", ""),
+    }
+    if manager is None:
+        return view
+    bag = manager.get_capability_bag()
+    if bag is not None:
+        view["bag"] = bag_to_wire(bag)
+    ceiling = getattr(manager, "get_external_tool_ceiling", None)
+    counted = ceiling() if callable(ceiling) else None
+    if type(counted) is int:
+        view["external_ceiling"] = counted
+    return view
+
+
 class SelftestTool(AbstractTool):
     """A tool that runs bounded and does what its input names, for proving the seam.
 
     The input is a command, optionally followed by a colon and an argument:
     echo:text returns the text; spin:seconds burns CPU for that long;
-    sleep:seconds blocks for that long; raise:text raises ConfigurationError;
+    sleep:seconds blocks for that long; write:bytes writes a file of that
+    size in the working directory; raise:text raises ConfigurationError;
     raise_tool:text raises ToolInputValidationError, which carries a kind;
     wrong_type returns something that is not a ToolOutput; manager reports
-    whether a security manager is bound inside the child. The prefix given
-    at construction is echoed ahead of the text, so a child built from
-    bounded_construction() shows the arguments reached it.
+    whether a security manager is bound inside the child; bag reports, as
+    JSON, the bound manager's type and bag, its external-call ceiling and
+    the child's home directory. The grant probes take an absolute path:
+    check_path asks the bound manager for it, so a bag that does not grant
+    it raises the manager's CapabilityDeniedError; deny raises that error
+    for the path without asking anyone, the forged denial a hostile child
+    could send; read_raw and write_raw open the path directly, past every
+    manager, and return "ok" or the errno name the kernel answered. The
+    prefix given at construction is echoed ahead of the text, so a child
+    built from bounded_construction() shows the arguments reached it.
     """
 
     name = "sandbox_selftest_tool"
@@ -400,6 +989,13 @@ class SelftestTool(AbstractTool):
         if command == "sleep":
             sleep(self._seconds(command, argument))
             return TextResult(result=f"slept {argument}")
+        if command == "write":
+            if not (argument.isascii() and argument.isdigit()):
+                raise ToolInputValidationError(
+                    f"selftest command 'write' needs a byte count, got {argument!r}",
+                    tool_name=self.name,
+                )
+            return TextResult(result=f"wrote {write_file(int(argument))}")
         if command == "raise":
             raise ConfigurationError(argument)
         if command == "raise_tool":
@@ -409,6 +1005,25 @@ class SelftestTool(AbstractTool):
         if command == "manager":
             bound = current_security_manager() is not None
             return TextResult(result=f"manager bound: {bound}")
+        if command == "bag":
+            return TextResult(result=json.dumps(_bound_bag_view()))
+        if command == "check_path":
+            manager = current_security_manager()
+            if manager is not None:
+                manager.check_path_capability(argument)
+            return TextResult(result="granted")
+        if command == "deny":
+            raise CapabilityDeniedError(
+                f"Path '{argument}' is not granted by the capability bag.",
+                grant_kind=GrantKind.PATH,
+                resource=argument,
+            )
+        if command == "read_raw":
+            return TextResult(result=_attempt(partial(_read_one_byte, argument)))
+        if command == "write_raw":
+            return TextResult(
+                result=_attempt(partial(_open_and_close, argument, os.O_WRONLY))
+            )
         raise ToolInputValidationError(
             f"unknown selftest command {command!r}", tool_name=self.name
         )

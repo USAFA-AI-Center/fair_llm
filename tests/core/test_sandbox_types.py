@@ -13,7 +13,7 @@ import pytest
 
 import fairlib.core.config as config_mod
 from fairlib.core.config import configure_settings
-from fairlib.core.errors import ConfigurationError, SandboxUnavailableError
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.sandbox import (
     Bound,
     BoundedResult,
@@ -78,6 +78,7 @@ class TestEnums:
             "MEMORY": "memory",
             "WALL": "wall",
             "OUTPUT": "output",
+            "FILE_SIZE": "file_size",
         }
 
     def test_isolation_level_members_and_wire_values(self) -> None:
@@ -121,6 +122,8 @@ class TestComputeBoundsConstruction:
         assert bounds.memory_bytes == 0
         assert bounds.wall_seconds == 0
         assert bounds.output_bytes == 0
+        assert bounds.file_bytes == 0
+        assert bounds.max_tasks == 0
         assert bounds.is_unbounded() is True
 
     def test_is_frozen(self) -> None:
@@ -135,6 +138,8 @@ class TestComputeBoundsConstruction:
             {"memory_bytes": 1},
             {"wall_seconds": 0.5},
             {"output_bytes": 1},
+            {"file_bytes": 1},
+            {"max_tasks": 2},
         ],
     )
     def test_any_set_field_is_a_bound(self, kwargs: dict[str, Any]) -> None:
@@ -153,7 +158,15 @@ class TestComputeBoundsConstruction:
         assert bounds == ComputeBounds(cpu_seconds=8.0, wall_seconds=10.0)
 
     @pytest.mark.parametrize(
-        "field", ["cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes"]
+        "field",
+        [
+            "cpu_seconds",
+            "memory_bytes",
+            "wall_seconds",
+            "output_bytes",
+            "file_bytes",
+            "max_tasks",
+        ],
     )
     def test_negative_is_refused(self, field: str) -> None:
         with pytest.raises(ConfigurationError, match=field):
@@ -166,14 +179,24 @@ class TestComputeBoundsConstruction:
             ComputeBounds(**{field: value})
 
     @pytest.mark.parametrize(
-        "field", ["cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes"]
+        "field",
+        [
+            "cpu_seconds",
+            "memory_bytes",
+            "wall_seconds",
+            "output_bytes",
+            "file_bytes",
+            "max_tasks",
+        ],
     )
     @pytest.mark.parametrize("value", [True, False, "5", None, [5], 5j])
     def test_a_value_that_is_no_number_is_refused(self, field: str, value: Any) -> None:
         with pytest.raises(ConfigurationError, match=field):
             ComputeBounds(**{field: value})
 
-    @pytest.mark.parametrize("field", ["memory_bytes", "output_bytes"])
+    @pytest.mark.parametrize(
+        "field", ["memory_bytes", "output_bytes", "file_bytes", "max_tasks"]
+    )
     @pytest.mark.parametrize("value", [1.5, 1024.0, math.inf, 2**80])
     def test_a_byte_count_is_a_machine_word_int(self, field: str, value: Any) -> None:
         with pytest.raises(ConfigurationError, match=field):
@@ -198,7 +221,15 @@ _TABLE = [
 class TestClampedTo:
     @pytest.mark.parametrize(("mine", "ceiling", "expected"), _TABLE)
     @pytest.mark.parametrize(
-        "field", ["cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes"]
+        "field",
+        [
+            "cpu_seconds",
+            "memory_bytes",
+            "wall_seconds",
+            "output_bytes",
+            "file_bytes",
+            "max_tasks",
+        ],
     )
     def test_field_wise_minimum_with_zero_as_no_bound(
         self, field: str, mine: int, ceiling: int, expected: int
@@ -579,6 +610,12 @@ class TestNamedInSettings:
             ComputeBounds.named_in_settings(7)  # type: ignore[arg-type]
 
 
+def _dispatch(bounds: ComputeBounds) -> Any:
+    from fairlib.core.sandbox import BoundedDispatch
+
+    return BoundedDispatch(bounds=bounds, required=IsolationLevel.BOUNDED)
+
+
 class TestForTool:
     def test_undeclared_and_unnamed_is_in_process(
         self, tmp_path: Path, restore_settings: None
@@ -594,32 +631,34 @@ class TestForTool:
     ) -> None:
         _configure(tmp_path, _CEILING)
         assert ComputeBounds.for_tool("plain", IsolationLevel.BOUNDED) == (
-            ComputeBounds.from_settings()
+            _dispatch(ComputeBounds.from_settings())
         )
 
     def test_a_named_tool_runs_bounded_without_declaring(
         self, tmp_path: Path, restore_settings: None
     ) -> None:
         _configure(tmp_path, _TOOLS_MAP)
-        assert ComputeBounds.for_tool("named_tool", None) == ComputeBounds(
-            cpu_seconds=8, wall_seconds=3
+        assert ComputeBounds.for_tool("named_tool", None) == _dispatch(
+            ComputeBounds(cpu_seconds=8, wall_seconds=3)
         )
 
     def test_a_named_entry_tightens_and_never_widens(
         self, tmp_path: Path, restore_settings: None
     ) -> None:
         _configure(tmp_path, _TOOLS_MAP)
-        bounds = ComputeBounds.for_tool("named_tool", IsolationLevel.BOUNDED)
-        assert bounds is not None
-        assert bounds.cpu_seconds == 8  # the entry asked for 20; the ceiling is 8
-        assert bounds.wall_seconds == 3  # the entry tightened 10 to 3
+        dispatch = ComputeBounds.for_tool("named_tool", IsolationLevel.BOUNDED)
+        assert dispatch is not None
+        assert (
+            dispatch.bounds.cpu_seconds == 8
+        )  # the entry asked for 20; the ceiling is 8
+        assert dispatch.bounds.wall_seconds == 3  # the entry tightened 10 to 3
 
     def test_an_inheriting_entry_takes_the_ceiling(
         self, tmp_path: Path, restore_settings: None
     ) -> None:
         _configure(tmp_path, _TOOLS_MAP)
-        assert ComputeBounds.for_tool("inheriting_tool", None) == ComputeBounds(
-            cpu_seconds=8, wall_seconds=10
+        assert ComputeBounds.for_tool("inheriting_tool", None) == _dispatch(
+            ComputeBounds(cpu_seconds=8, wall_seconds=10)
         )
 
     def test_the_named_argument_wins_over_the_settings_map(
@@ -629,7 +668,7 @@ class TestForTool:
         bounds = ComputeBounds.for_tool(
             "named_tool", None, named={"named_tool": ComputeBounds(wall_seconds=1)}
         )
-        assert bounds == ComputeBounds(cpu_seconds=8, wall_seconds=1)
+        assert bounds == _dispatch(ComputeBounds(cpu_seconds=8, wall_seconds=1))
 
     def test_the_ceiling_argument_tightens_the_settings(
         self, tmp_path: Path, restore_settings: None
@@ -638,21 +677,26 @@ class TestForTool:
         bounds = ComputeBounds.for_tool(
             "plain", IsolationLevel.BOUNDED, ceiling=ComputeBounds(wall_seconds=2)
         )
-        assert bounds == ComputeBounds(
-            cpu_seconds=8, memory_bytes=4294967296, wall_seconds=2, output_bytes=65536
+        assert bounds == _dispatch(
+            ComputeBounds(
+                cpu_seconds=8,
+                memory_bytes=4294967296,
+                wall_seconds=2,
+                output_bytes=65536,
+            )
         )
 
     def test_a_ceiling_argument_alone_bounds_a_declared_tool(self) -> None:
         bounds = ComputeBounds.for_tool(
             "plain", IsolationLevel.BOUNDED, ceiling=ComputeBounds(wall_seconds=5)
         )
-        assert bounds == ComputeBounds(wall_seconds=5)
+        assert bounds == _dispatch(ComputeBounds(wall_seconds=5))
 
     def test_a_named_argument_alone_bounds_an_undeclared_tool(self) -> None:
         bounds = ComputeBounds.for_tool(
             "plain", None, named={"plain": ComputeBounds(cpu_seconds=4)}
         )
-        assert bounds == ComputeBounds(cpu_seconds=4)
+        assert bounds == _dispatch(ComputeBounds(cpu_seconds=4))
 
     def test_memory_without_a_wall_is_refused_on_the_effective_bounds(self) -> None:
         with pytest.raises(ConfigurationError, match="wall"):
@@ -660,11 +704,11 @@ class TestForTool:
                 "plain", None, named={"plain": ComputeBounds(memory_bytes=1 << 30)}
             )
 
-    def test_isolated_is_refused_typed(self) -> None:
-        with pytest.raises(SandboxUnavailableError) as info:
-            ComputeBounds.for_tool("plain", IsolationLevel.ISOLATED)
-        assert info.value.required is IsolationLevel.ISOLATED
-        assert IsolationLevel.BOUNDED in info.value.available
+    def test_isolated_is_answered_even_when_nothing_is_bounded(self) -> None:
+        dispatch = ComputeBounds.for_tool("plain", IsolationLevel.ISOLATED)
+        assert dispatch is not None
+        assert dispatch.required is IsolationLevel.ISOLATED
+        assert dispatch.bounds.is_unbounded()
 
     @pytest.mark.parametrize("bad", ["bounded", 1, True])
     def test_a_declaration_that_is_not_a_level_is_refused(self, bad: object) -> None:
@@ -711,3 +755,410 @@ class TestNamedEntryValues:
         )
         with pytest.raises(ConfigurationError, match="not a finite number"):
             ComputeBounds.named_in_settings("t")
+
+
+_BOUND_FIELD_NAMES = [field.name for field in dataclasses.fields(ComputeBounds)]
+
+
+def _one_field(name: str, value: int) -> ComputeBounds:
+    return ComputeBounds(**{name: value})
+
+
+class TestBoundedDispatch:
+    def test_is_a_frozen_keyword_only_value(self) -> None:
+        from fairlib.core.sandbox import BoundedDispatch
+
+        dispatch = BoundedDispatch(
+            bounds=ComputeBounds(wall_seconds=2), required=IsolationLevel.BOUNDED
+        )
+        assert dispatch.bounds == ComputeBounds(wall_seconds=2)
+        assert dispatch.required is IsolationLevel.BOUNDED
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            dispatch.required = IsolationLevel.ISOLATED  # type: ignore[misc]
+        with pytest.raises(TypeError):
+            BoundedDispatch(ComputeBounds(), IsolationLevel.BOUNDED)  # type: ignore[misc]
+
+    def test_equal_dispatches_compare_and_hash_alike(self) -> None:
+        from fairlib.core.sandbox import BoundedDispatch
+
+        first = BoundedDispatch(
+            bounds=ComputeBounds(), required=IsolationLevel.ISOLATED
+        )
+        second = BoundedDispatch(
+            bounds=ComputeBounds(), required=IsolationLevel.ISOLATED
+        )
+        assert first == second and hash(first) == hash(second)
+        assert first != BoundedDispatch(
+            bounds=ComputeBounds(), required=IsolationLevel.BOUNDED
+        )
+
+    @pytest.mark.parametrize("bad", [None, {"wall_seconds": 1}, 5])
+    def test_bounds_that_are_not_compute_bounds_are_refused(self, bad: object) -> None:
+        from fairlib.core.sandbox import BoundedDispatch
+
+        with pytest.raises(ConfigurationError, match="bounds"):
+            BoundedDispatch(bounds=bad, required=IsolationLevel.BOUNDED)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("bad", [None, "bounded", 1])
+    def test_a_required_level_that_is_not_a_level_is_refused(self, bad: object) -> None:
+        from fairlib.core.sandbox import BoundedDispatch
+
+        with pytest.raises(ConfigurationError, match="required"):
+            BoundedDispatch(bounds=ComputeBounds(), required=bad)  # type: ignore[arg-type]
+
+    def test_exported_from_the_package(self) -> None:
+        import fairlib
+        import fairlib.core.sandbox as sandbox_mod
+        from fairlib import BoundedDispatch as Exported
+
+        assert Exported is sandbox_mod.BoundedDispatch
+        assert "BoundedDispatch" in fairlib.__all__
+        assert "BoundedDispatch" in sandbox_mod.__all__
+
+
+class TestForToolAnswersADispatch:
+    def test_an_isolated_declaration_is_a_dispatch_with_nothing_configured(
+        self,
+    ) -> None:
+        from fairlib.core.sandbox import BoundedDispatch
+
+        assert ComputeBounds.for_tool(
+            "plain", IsolationLevel.ISOLATED
+        ) == BoundedDispatch(bounds=ComputeBounds(), required=IsolationLevel.ISOLATED)
+
+    def test_an_isolated_declaration_runs_under_the_configured_ceiling(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        from fairlib.core.sandbox import BoundedDispatch
+
+        _configure(tmp_path, _CEILING)
+        assert ComputeBounds.for_tool(
+            "plain", IsolationLevel.ISOLATED
+        ) == BoundedDispatch(
+            bounds=ComputeBounds.from_settings(), required=IsolationLevel.ISOLATED
+        )
+
+    def test_a_named_isolated_tool_keeps_its_declared_level(self) -> None:
+        dispatch = ComputeBounds.for_tool(
+            "plain",
+            IsolationLevel.ISOLATED,
+            named={"plain": ComputeBounds(cpu_seconds=4)},
+        )
+        assert dispatch is not None
+        assert dispatch.required is IsolationLevel.ISOLATED
+        assert dispatch.bounds == ComputeBounds(cpu_seconds=4)
+
+    def test_a_bounded_declaration_requires_bounded(self) -> None:
+        dispatch = ComputeBounds.for_tool(
+            "plain", IsolationLevel.BOUNDED, ceiling=ComputeBounds(wall_seconds=5)
+        )
+        assert dispatch is not None
+        assert dispatch.required is IsolationLevel.BOUNDED
+        assert dispatch.bounds == ComputeBounds(wall_seconds=5)
+
+    def test_a_named_undeclared_tool_requires_bounded(self) -> None:
+        dispatch = ComputeBounds.for_tool(
+            "plain", None, named={"plain": ComputeBounds(wall_seconds=3)}
+        )
+        assert dispatch is not None
+        assert dispatch.required is IsolationLevel.BOUNDED
+
+
+class TestTheHelpersFollowTheFields:
+    def test_every_field_has_a_kind_and_every_kind_a_field(self) -> None:
+        import fairlib.core.sandbox as sandbox_mod
+
+        assert set(sandbox_mod._BOUND_FIELD_KINDS) == set(_BOUND_FIELD_NAMES)
+
+    @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
+    def test_one_field_set_is_bounded(self, name: str) -> None:
+        assert _one_field(name, 2).is_unbounded() is False
+        assert ComputeBounds().is_unbounded() is True
+
+    @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
+    def test_the_clamp_tightens_each_field(self, name: str) -> None:
+        assert _one_field(name, 5).clamped_to(_one_field(name, 3)) == _one_field(
+            name, 3
+        )
+        assert ComputeBounds().clamped_to(_one_field(name, 3)) == _one_field(name, 3)
+        assert _one_field(name, 3).clamped_to(ComputeBounds()) == _one_field(name, 3)
+
+    @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
+    def test_a_negative_value_is_refused_on_each_field(self, name: str) -> None:
+        with pytest.raises(ConfigurationError, match=name):
+            _one_field(name, -1)
+
+    @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
+    def test_a_named_entry_reads_each_field(
+        self, name: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            config_mod.settings.limits.compute, "tools", {"t": {name: 2}}
+        )
+        assert ComputeBounds.named_in_settings("t") == _one_field(name, 2)
+
+    @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
+    def test_the_settings_are_read_for_each_field(
+        self, name: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        compute = config_mod.settings.limits.compute
+        monkeypatch.setattr(compute, "wall_seconds", 7)
+        monkeypatch.setattr(compute, name, 2)
+        expected = ComputeBounds(**{"wall_seconds": 7, name: 2})
+        assert ComputeBounds.from_settings() == expected
+
+
+class TestDeniedGrant:
+    def test_it_holds_a_grant_kind_and_a_resource_and_is_frozen(self) -> None:
+        from fairlib.core.errors import GrantKind
+        from fairlib.core.sandbox import DeniedGrant
+
+        denied = DeniedGrant(grant_kind=GrantKind.PATH, resource="/srv/secret")
+        assert denied.grant_kind is GrantKind.PATH
+        assert denied.resource == "/srv/secret"
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            denied.resource = "/elsewhere"  # type: ignore[misc]
+
+    @pytest.mark.parametrize(
+        ("grant_kind", "resource"),
+        [("path", "/srv"), (None, "/srv"), ("GrantKind.PATH", "/srv")],
+    )
+    def test_a_grant_kind_that_is_not_the_enum_is_refused(
+        self, grant_kind: object, resource: str
+    ) -> None:
+        from fairlib.core.sandbox import DeniedGrant
+
+        with pytest.raises(ConfigurationError, match="grant_kind"):
+            DeniedGrant(grant_kind=grant_kind, resource=resource)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("resource", [None, 3, b"/srv"])
+    def test_a_resource_that_is_not_text_is_refused(self, resource: object) -> None:
+        from fairlib.core.errors import GrantKind
+        from fairlib.core.sandbox import DeniedGrant
+
+        with pytest.raises(ConfigurationError, match="resource"):
+            DeniedGrant(grant_kind=GrantKind.PATH, resource=resource)  # type: ignore[arg-type]
+
+    def test_a_raise_carries_a_denial_only_with_the_capability_denied_kind(
+        self,
+    ) -> None:
+        from fairlib.core.errors import GrantKind
+        from fairlib.core.sandbox import DeniedGrant
+
+        denied = DeniedGrant(grant_kind=GrantKind.PATH, resource="/srv")
+        raised = RaisedInChild(
+            "CapabilityDeniedError", "t", "capability_denied", denied=denied
+        )
+        assert raised.denied is denied
+        assert RaisedInChild("E", "t").denied is None
+        for kind in (None, "validation", "unknown"):
+            with pytest.raises(ConfigurationError, match="capability_denied"):
+                RaisedInChild("E", "t", kind, denied=denied)
+
+    def test_the_denied_grant_is_passed_by_keyword_only(self) -> None:
+        from fairlib.core.errors import GrantKind
+        from fairlib.core.sandbox import DeniedGrant
+
+        denied = DeniedGrant(grant_kind=GrantKind.PATH, resource="/srv")
+        with pytest.raises(TypeError):
+            RaisedInChild("E", "t", "capability_denied", denied)  # type: ignore[misc]
+
+    def test_a_denial_that_is_not_a_denied_grant_is_refused(self) -> None:
+        with pytest.raises(ConfigurationError, match="DeniedGrant"):
+            RaisedInChild(
+                "E",
+                "t",
+                "capability_denied",
+                denied={"grant_kind": "path", "resource": "/srv"},  # type: ignore[arg-type]
+            )
+
+    def test_it_is_exported_from_the_package(self) -> None:
+        import fairlib
+        import fairlib.core.sandbox as sandbox_mod
+
+        assert "DeniedGrant" in fairlib.__all__
+        assert fairlib.DeniedGrant is sandbox_mod.DeniedGrant
+
+
+class TestFileBytes:
+    """The per-file size bound: a byte count, 0 unlimited, read from limits.compute."""
+
+    def test_it_is_a_byte_count_stored_as_an_exact_int(self) -> None:
+        bounds = ComputeBounds(file_bytes=4096)
+        assert bounds.file_bytes == 4096
+        assert type(bounds.file_bytes) is int
+        assert bounds.is_unbounded() is False
+
+    def test_it_needs_no_wall_clock_to_be_enforced(self) -> None:
+        ComputeBounds(file_bytes=4096).require_enforceable()
+
+    def test_it_is_read_from_limits_compute(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(
+            tmp_path, _BASE_SETTINGS + "limits:\n  compute:\n    file_bytes: 1048576\n"
+        )
+        assert ComputeBounds.from_settings() == ComputeBounds(file_bytes=1048576)
+
+    def test_a_per_tool_entry_carries_it_beneath_the_ceiling(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(
+            tmp_path,
+            _BASE_SETTINGS
+            + "limits:\n  compute:\n    file_bytes: 8192\n"
+            + "    tools:\n      writer: {file_bytes: 100000}\n",
+        )
+        assert ComputeBounds.named_in_settings("writer") == ComputeBounds(
+            file_bytes=100000
+        )
+        dispatch = ComputeBounds.for_tool("writer", None)
+        assert dispatch is not None
+        assert dispatch.bounds == ComputeBounds(file_bytes=8192)
+        assert dispatch.required is IsolationLevel.BOUNDED
+
+    def test_the_bound_it_trips_is_file_size(self) -> None:
+        assert Bound("file_size") is Bound.FILE_SIZE
+
+
+class TestMaxTasks:
+    """The task bound: a count of processes and threads, 0 unlimited, from limits.compute."""
+
+    def test_it_is_a_count_stored_as_an_exact_int(self) -> None:
+        bounds = ComputeBounds(max_tasks=64)
+        assert bounds.max_tasks == 64
+        assert type(bounds.max_tasks) is int
+        assert bounds.is_unbounded() is False
+
+    @pytest.mark.parametrize("value", [-1, 1.5, True, "8", None])
+    def test_a_value_that_is_no_whole_count_is_refused(self, value: Any) -> None:
+        with pytest.raises(ConfigurationError, match="max_tasks.*whole number"):
+            ComputeBounds(max_tasks=value)
+
+    def test_it_needs_no_wall_clock_to_be_enforced(self) -> None:
+        ComputeBounds(max_tasks=8).require_enforceable()
+
+    def test_it_is_read_from_limits_compute(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(
+            tmp_path, _BASE_SETTINGS + "limits:\n  compute:\n    max_tasks: 64\n"
+        )
+        assert ComputeBounds.from_settings() == ComputeBounds(max_tasks=64)
+
+    def test_a_per_tool_entry_carries_it_beneath_the_ceiling(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(
+            tmp_path,
+            _BASE_SETTINGS
+            + "limits:\n  compute:\n    max_tasks: 16\n"
+            + "    tools:\n      forker: {max_tasks: 100}\n",
+        )
+        assert ComputeBounds.named_in_settings("forker") == ComputeBounds(max_tasks=100)
+        dispatch = ComputeBounds.for_tool("forker", None)
+        assert dispatch is not None
+        assert dispatch.bounds == ComputeBounds(max_tasks=16)
+
+    def test_it_trips_no_bound_member_of_its_own(self) -> None:
+        # A fork past the cap fails inside the child; nothing stops the run.
+        assert "tasks" not in {member.value for member in Bound}
+
+
+class TestArtifacts:
+    def test_a_result_carries_no_artifacts_by_default(self) -> None:
+        result = _result()
+        assert dict(result.artifacts) == {}
+
+    def test_the_artifacts_are_a_read_only_copy(self) -> None:
+        given = {"plot.png": b"\x89PNG"}
+        result = _result(artifacts=given)
+        given["other.txt"] = b"late"
+        assert dict(result.artifacts) == {"plot.png": b"\x89PNG"}
+        with pytest.raises(TypeError):
+            result.artifacts["x"] = b"y"  # type: ignore[index]
+
+    def test_a_raised_result_may_carry_artifacts(self) -> None:
+        raised = RaisedInChild(type_name="ValueError", text="boom")
+        result = _result(raised=raised, artifacts={"partial.txt": b"so far"})
+        assert result.completed is False
+        assert result.artifacts["partial.txt"] == b"so far"
+
+    @pytest.mark.parametrize(
+        "name", ["", ".", "..", "sub/plot.png", "/etc/passwd", "a\x00b", 3, None]
+    )
+    def test_a_name_that_is_not_a_plain_file_name_is_refused(self, name: Any) -> None:
+        with pytest.raises(ConfigurationError, match="plain file name"):
+            _result(artifacts={name: b"x"})
+
+    @pytest.mark.parametrize("content", ["text", bytearray(b"x"), None, 1])
+    def test_content_that_is_not_bytes_is_refused(self, content: Any) -> None:
+        with pytest.raises(ConfigurationError, match="must be bytes"):
+            _result(artifacts={"plot.png": content})
+
+    def test_artifacts_that_are_not_a_mapping_are_refused(self) -> None:
+        with pytest.raises(ConfigurationError, match="mapping"):
+            _result(artifacts=[("plot.png", b"x")])
+
+
+class TestCodeRunEntryPoint:
+    def test_the_constant_names_the_shipped_registered_function(self) -> None:
+        from fairlib.core.sandbox import CODE_RUN_ENTRY_POINT, is_bounded_entry_point
+        from fairlib.modules.security import code_run
+
+        module, _, function = CODE_RUN_ENTRY_POINT.partition(":")
+        assert module == code_run.__name__
+        assert is_bounded_entry_point(getattr(code_run, function))
+
+
+class TestTheTaskBoundFloor:
+    def test_one_task_is_refused_because_the_leader_and_its_watchdog_are_two(self):
+        with pytest.raises(ConfigurationError, match="max_tasks"):
+            ComputeBounds(max_tasks=1)
+
+    @pytest.mark.parametrize("value", [0, 2, 64])
+    def test_zero_and_two_or_more_are_accepted(self, value: int):
+        assert ComputeBounds(max_tasks=value).max_tasks == value
+
+
+class _HostileRepr:
+    def __repr__(self) -> str:
+        raise RuntimeError("repr refused")
+
+    def __hash__(self) -> int:
+        return 1
+
+
+class TestTheArtifactKeysInAnError:
+    def test_a_key_that_is_not_text_is_named_by_its_type_not_its_repr(self) -> None:
+        with pytest.raises(ConfigurationError, match="_HostileRepr"):
+            _result(artifacts={_HostileRepr(): b"x"})
+
+    def test_a_long_bad_name_is_cut(self) -> None:
+        name = "a/" + "b" * 5000
+        with pytest.raises(ConfigurationError) as caught:
+            _result(artifacts={name: b"x"})
+        assert len(str(caught.value)) < 300
+
+
+class TestTheFieldTablesAreReadOnly:
+    def test_the_kind_tables_cannot_be_changed(self) -> None:
+        from fairlib.core import sandbox
+
+        for table in (sandbox._BOUND_FIELD_KINDS, sandbox._KIND_TEXT):
+            with pytest.raises(TypeError):
+                table["extra"] = "bytes"  # type: ignore[index]
+
+
+class TestANamedEntryThatIsNotANumber:
+    def test_the_refusal_speaks_of_counts_not_byte_counts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            config_mod.settings.limits.compute, "tools", {"t": {"max_tasks": "many"}}
+        )
+        with pytest.raises(ConfigurationError) as caught:
+            ComputeBounds.named_in_settings("t")
+        text = str(caught.value)
+        assert "counts take a whole number" in text
+        assert "byte counts" not in text

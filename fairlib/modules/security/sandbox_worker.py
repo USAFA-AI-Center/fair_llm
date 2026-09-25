@@ -4,6 +4,26 @@ A security manager starts this file as a script under an isolated
 interpreter. The child reads one request, confines itself, says what it
 applied, and only then imports and calls the entry point the request names.
 
+Order. The child clears its dumpable flag, pins numeric libraries to one
+thread, sets its resource limits, reads back the task limit of its cgroup
+when the request bounds tasks, moves the request pipe aside and points
+descriptor 0 at the null device, and drops the variables in
+DROPPED_VARIABLES. A run that requires the isolated level then loads the
+confinement module from the file beside this one, checks that it is the
+only thread, sets no_new_privs, restricts itself with Landlock and installs
+its seccomp filter on every thread. Only then does the watchdog thread
+start and the wall-clock backstop arm, so no thread ever runs unconfined.
+Any step of the isolated level that does not take refuses the run with the
+isolation_failed status, the reason written to the result frame and to
+descriptor 2; that status is the host's answer, so the parent reports it as
+a level the host cannot reach. A bound the child owns that cannot be
+applied, the watchdog thread included, is the confinement_failed status, a
+failed child, and a MemoryError under a memory bound at any step is the
+memory status. After the handshake the child imports the entry point, and
+only then sets its CPU limit and gives SIGXFSZ its default action, so the
+import is not charged to the entry point and a bytecode file the import
+could not write past the file size limit does not end the run.
+
 The protocol lives in this file because the child must be one file that
 imports the standard library only: an isolated interpreter does not put the
 script's directory on its path, so a sibling module is reachable only
@@ -25,17 +45,22 @@ effort against the entry point itself: with the parent gone, processes a
 delayed leader started survive until the watchdog runs; an entry point
 that arms SIGALRM or the real-time interval timer for its own use
 displaces the backstop; and an entry point can disable either, because
-it shares this process. Before it imports the entry point the
-child moves the liveness channel to a private close-on-exec descriptor and
-points descriptor 0 at the null device, so the entry point and its
-children read an empty standard input. Descriptors 1 and 2 are the entry
-point's own standard output and standard error, two separate pipes the
-child never touches. The reply travels on the result pipe alone, so
-nothing the entry point or a library writes can corrupt it.
-The request names the result pipe's descriptor in result_fd; the child
-moves it to a private close-on-exec descriptor and closes the number it was
-handed, so no process the entry point starts holds the result pipe, and the
-pipe reaches its end when the child exits whatever else is still running.
+it shares this process. So if the agent process dies, isolated code that
+disables its own watchdog thread and interval timer keeps running, with
+its process group, until something outside ends it. Only
+limits.compute.max_tasks ends it without the parent: the child then runs
+in a systemd scope, whose runtime limit is set when wall_seconds is.
+Before it imports the entry point the child moves the liveness channel
+to a private close-on-exec descriptor and points descriptor 0 at the
+null device, so the entry point and its children read an empty standard
+input. Descriptors 1 and 2 are the entry point's own standard output and
+standard error, two separate pipes the child never touches. The reply
+travels on the result pipe alone, so nothing the entry point or a
+library writes can corrupt it. The request names the result pipe's
+descriptor in result_fd; the child moves it to a private close-on-exec
+descriptor and closes the number it was handed, so no process the entry
+point starts holds the result pipe, and the pipe reaches its end when
+the child exits whatever else is still running.
 
 Frames. Every message in either direction is one frame: eight lowercase
 hexadecimal digits giving the byte length of the payload, then the payload,
@@ -47,52 +72,88 @@ Request, one frame, every field required and no other field accepted (both
 ends ship in one package, so an unknown field is a defect, not a newer
 peer): protocol, entry_point (package.module:function), arguments (an
 object), bounds (an object of cpu_seconds, memory_bytes, wall_seconds,
-output_bytes, 0 meaning unlimited), kill_grace_seconds, int_max_str_digits,
-text_chars (the cap on a status text and on a raised message, 0 meaning
-unlimited), origin_paths (a list of strings, carried for a confinement this
-child does not apply) and result_fd (a descriptor number of 3 or more). The request is parsed under the interpreter's
-default integer digit limit, so a longer integer travels as a string. The
-parent enforces its configured request cap; the child refuses only a length
-above MAX_REQUEST_BYTES.
+output_bytes, file_bytes, max_tasks, 0 meaning unlimited),
+kill_grace_seconds, int_max_str_digits, text_chars (the cap on a status text
+and on a raised message, 0 meaning unlimited), origins (an object of three
+lists of absolute paths the parent resolved from the entry point's module
+and, for a tool, the tool's class module: read_dirs, directories an isolated
+child may read beneath; read_files, single files it may read; list_dirs,
+directories whose names it may list and whose files it may not read; all
+empty below the isolated level), grants (an object of four lists of absolute
+paths the parent resolved from the path grants of the capability bag a tool
+dispatch carries: read_dirs and read_files for a tool that does not mutate,
+write_dirs and write_files for one that does; all empty below the isolated
+level and without a bag), required (the isolation level the run requires, by
+its public name: bounded or isolated), collect_artifacts (true when the
+reply carries the files the entry point left, false for a tool dispatch,
+whose output is its value alone) and result_fd (a descriptor number of 3 or
+more). The request is parsed under the interpreter's default integer digit
+limit, so a longer integer travels as a string. The parent enforces its
+configured request cap; the child refuses only a length above
+MAX_REQUEST_BYTES.
 
 Reply. A run that reaches the entry point's import writes exactly two
 frames. The first is the handshake, written by this file alone before any
-code of the entry point's module runs: frame, protocol, isolation, pid,
-group_leader, address_space_bytes and core_bytes (the limits read back from
-the kernel, null meaning none), dumpable (the flag read back, null when it
-could not be cleared), threads_pinned, wall_backstop_seconds and
-int_max_str_digits. The second is the result: frame, status, and value when
-the status is ok, raised (type_name and text) when it is raised, or text
-for every other status. It is written after the entry point's code ran and
-deserves no trust. A failure before the handshake writes the result frame
-alone. A request that gives the child no usable result descriptor - a
-malformed frame, or a result_fd that is missing, out of range or not open -
-leaves no reply channel: the child writes one line of reason to descriptor
-2, writes no frame, and exits with the bad_request code. The statuses are a closed set, and EXIT_CODES gives the exit code
-that goes with each.
+code of the entry point's module runs: frame, protocol, isolation (the level
+applied, which is the level the request requires), pid, group_leader,
+address_space_bytes, file_size_bytes and core_bytes (the limits read back
+from the kernel, null meaning none), tasks_max (the task limit of the cgroup
+the child runs in, read back from the cgroup v2 files when the request
+bounds tasks, null when it does not or when that cgroup has none), dumpable
+(the flag read back, null when it could not be cleared), threads_pinned,
+wall_backstop_seconds and int_max_str_digits. The second is the result:
+frame, status, and value when the status is ok, raised (type_name and text,
+with kind when the entry point raised a tool failure that has one, and
+denied, an object of grant_kind and resource, when that failure is a
+capability denial) when it is raised, or text for every other status. Under
+ok and raised it also carries artifacts when the request asks for them and
+the entry point left any: an object mapping the name of each regular file at
+the top level of the working directory to its bytes in base64, read after
+the entry point ended, never through a symbolic link, and no more than
+ARTIFACT_BYTES_CEILING bytes in all. A file that could not be read is left
+out and named, with the reason, on descriptor 2. Files over the ceiling
+refuse an ok result with the not_serializable status, and leave a raised
+result as it is, without files and with a note in its text. It is written
+after the entry point's code ran and deserves no trust. A failure before the
+handshake writes the result frame alone. A request that gives the child no
+usable result descriptor - a malformed frame, or a result_fd that is
+missing, out of range or not open - leaves no reply channel: the child
+writes one line of reason to descriptor 2, writes no frame, and exits with
+the bad_request code. The statuses are a closed set, and EXIT_CODES gives
+the exit code that goes with each.
 """
 
+import base64
+import binascii
+import errno
 import importlib
+import importlib.util
 import json
 import math
 import os
 import re
 import signal
+import stat
 import sys
 import threading
 import time
 from dataclasses import dataclass
-from types import MappingProxyType
+from types import MappingProxyType, ModuleType
 from typing import Callable, Mapping, Optional, Union
 
 __all__ = [
+    "ARTIFACT_BYTES_CEILING",
     "ENTRY_POINT_PATTERN",
     "EXIT_CODES",
     "FRAME_HANDSHAKE",
     "FRAME_RESULT",
+    "GRANT_FIELDS",
     "ISOLATION_BOUNDED",
+    "ISOLATION_ISOLATED",
+    "ISOLATION_LEVELS",
     "MAX_FRAME_BYTES",
     "MAX_REQUEST_BYTES",
+    "ORIGIN_FIELDS",
     "PINNED_THREAD_VARIABLES",
     "PROTOCOL_VERSION",
     "STATUSES",
@@ -101,7 +162,10 @@ __all__ = [
     "WorkerRequest",
     "bounded_text",
     "build_request",
+    "collect_artifacts",
     "cpu_limit",
+    "decode_artifact",
+    "describe_denial",
     "describe_exception",
     "encode_frame",
     "parse_request",
@@ -109,7 +173,7 @@ __all__ = [
     "result_fd_of",
 ]
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 8
 
 PREFIX_DIGITS = 8
 """Hexadecimal digits in a frame's length prefix."""
@@ -126,11 +190,28 @@ gigabytes before any limit is in place."""
 READ_CHUNK_BYTES = 1 << 16
 """Bytes asked of the kernel per read; the size of a pipe's buffer."""
 
+ARTIFACT_BYTES_CEILING = 32 << 20
+"""The most the files an entry point leaves may hold in all before base64.
+
+Encoded, they stay below the parent's reply ceiling with room for the rest
+of the reply; a run that returned and leaves more is refused with the
+not_serializable status rather than have its files cut, and a run that
+raised keeps its raise and returns no files."""
+
 FRAME_HANDSHAKE = "handshake"
 FRAME_RESULT = "result"
 
 ISOLATION_BOUNDED = "bounded"
-"""The level this child reaches: resource bounds and nothing more."""
+"""The level of resource bounds and nothing more."""
+
+ISOLATION_ISOLATED = "isolated"
+"""The level that adds kernel confinement: a Landlock ruleset over the
+filesystem and TCP, and a seccomp filter over sockets, namespaces, tracing
+and signals. The child applies it itself, from the confinement module that
+sits beside this file, and refuses the run when any step does not take."""
+
+ISOLATION_LEVELS: frozenset[str] = frozenset({ISOLATION_BOUNDED, ISOLATION_ISOLATED})
+"""Every level a request may require, by the public enum value."""
 
 STATUS_OK = "ok"
 STATUS_RAISED = "raised"
@@ -140,6 +221,7 @@ STATUS_NOT_IMPORTABLE = "not_importable"
 STATUS_BAD_REQUEST = "bad_request"
 STATUS_NOT_SERIALIZABLE = "not_serializable"
 STATUS_CONFINEMENT_FAILED = "confinement_failed"
+STATUS_ISOLATION_FAILED = "isolation_failed"
 STATUS_INTERNAL = "internal"
 
 EXIT_CODES: Mapping[str, int] = MappingProxyType(
@@ -153,6 +235,7 @@ EXIT_CODES: Mapping[str, int] = MappingProxyType(
         STATUS_MEMORY: 68,
         STATUS_CONFINEMENT_FAILED: 69,
         STATUS_INTERNAL: 70,
+        STATUS_ISOLATION_FAILED: 71,
     }
 )
 """The exit code that accompanies each status. The entry point ran to its
@@ -171,15 +254,27 @@ FIELD_CPU_SECONDS = "cpu_seconds"
 FIELD_MEMORY_BYTES = "memory_bytes"
 FIELD_WALL_SECONDS = "wall_seconds"
 FIELD_OUTPUT_BYTES = "output_bytes"
+FIELD_FILE_BYTES = "file_bytes"
+FIELD_MAX_TASKS = "max_tasks"
 FIELD_KILL_GRACE_SECONDS = "kill_grace_seconds"
 FIELD_INT_MAX_STR_DIGITS = "int_max_str_digits"
 FIELD_TEXT_CHARS = "text_chars"
-FIELD_ORIGIN_PATHS = "origin_paths"
+FIELD_ORIGINS = "origins"
+FIELD_READ_DIRS = "read_dirs"
+FIELD_READ_FILES = "read_files"
+FIELD_LIST_DIRS = "list_dirs"
+FIELD_GRANTS = "grants"
+FIELD_WRITE_DIRS = "write_dirs"
+FIELD_WRITE_FILES = "write_files"
+FIELD_REQUIRED = "required"
+FIELD_COLLECT_ARTIFACTS = "collect_artifacts"
 FIELD_RESULT_FD = "result_fd"
 FIELD_ISOLATION = "isolation"
 FIELD_PID = "pid"
 FIELD_GROUP_LEADER = "group_leader"
 FIELD_ADDRESS_SPACE_BYTES = "address_space_bytes"
+FIELD_FILE_SIZE_BYTES = "file_size_bytes"
+FIELD_TASKS_MAX = "tasks_max"
 FIELD_CORE_BYTES = "core_bytes"
 FIELD_DUMPABLE = "dumpable"
 FIELD_THREADS_PINNED = "threads_pinned"
@@ -190,6 +285,10 @@ FIELD_RAISED = "raised"
 FIELD_TYPE_NAME = "type_name"
 FIELD_TEXT = "text"
 FIELD_KIND = "kind"
+FIELD_DENIED = "denied"
+FIELD_GRANT_KIND = "grant_kind"
+FIELD_RESOURCE = "resource"
+FIELD_ARTIFACTS = "artifacts"
 
 _REQUEST_FIELDS: frozenset[str] = frozenset(
     {
@@ -200,13 +299,34 @@ _REQUEST_FIELDS: frozenset[str] = frozenset(
         FIELD_KILL_GRACE_SECONDS,
         FIELD_INT_MAX_STR_DIGITS,
         FIELD_TEXT_CHARS,
-        FIELD_ORIGIN_PATHS,
+        FIELD_ORIGINS,
+        FIELD_GRANTS,
+        FIELD_REQUIRED,
+        FIELD_COLLECT_ARTIFACTS,
         FIELD_RESULT_FD,
     }
 )
 
+ORIGIN_FIELDS: tuple[str, ...] = (FIELD_READ_DIRS, FIELD_READ_FILES, FIELD_LIST_DIRS)
+"""The lists an origins object holds, every one required."""
+
+GRANT_FIELDS: tuple[str, ...] = (
+    FIELD_READ_DIRS,
+    FIELD_READ_FILES,
+    FIELD_WRITE_DIRS,
+    FIELD_WRITE_FILES,
+)
+"""The lists a grants object holds, every one required."""
+
 _BOUND_FIELDS: frozenset[str] = frozenset(
-    {FIELD_CPU_SECONDS, FIELD_MEMORY_BYTES, FIELD_WALL_SECONDS, FIELD_OUTPUT_BYTES}
+    {
+        FIELD_CPU_SECONDS,
+        FIELD_MEMORY_BYTES,
+        FIELD_WALL_SECONDS,
+        FIELD_OUTPUT_BYTES,
+        FIELD_FILE_BYTES,
+        FIELD_MAX_TASKS,
+    }
 )
 
 FRAME_ERROR_BAD_PREFIX = "bad_prefix"
@@ -217,6 +337,25 @@ FRAME_ERROR_NOT_JSON = "not_json"
 FRAME_ERROR_NON_FINITE = "non_finite"
 FRAME_ERROR_NOT_OBJECT = "not_object"
 FRAME_ERROR_TOO_DEEP = "too_deep"
+FRAME_ERROR_TOO_COMPLEX = "too_complex"
+
+_JSON_STRING = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z)', re.DOTALL)
+"""A JSON string, escapes included, as it stands in an encoded payload. A
+string left open runs to the end of the payload, so every match start
+succeeds and the scan stays linear in the payload's length."""
+
+
+def json_node_count(payload: bytes) -> int:
+    """How many containers and members payload holds, counted outside its strings.
+
+    Every list and object opens with a bracket and every member after the
+    first follows a comma, so the count of those three bytes outside the
+    strings bounds the objects a parse of payload makes, before any of
+    them is made.
+    """
+    bare = _JSON_STRING.sub(b"", payload)
+    return bare.count(b",") + bare.count(b"[") + bare.count(b"{")
+
 
 ENTRY_POINT_PATTERN = re.compile(
     r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*",
@@ -246,6 +385,120 @@ _MAX_FD = (1 << 31) - 1
 _PR_GET_DUMPABLE = 3
 _PR_SET_DUMPABLE = 4
 
+_NO_CORE = 1
+"""The core size limit the child and everything it starts hold, soft and hard,
+where the host's hard limit allows it. The kernel writes no core file below
+a page, and it refuses to hand a dump to a core_pattern pipe helper at
+exactly 1, which it reads as no dump at all; a pipe helper ignores a limit
+of 0. A program the child executes starts dumpable again, so this limit,
+which exec keeps and which the isolated child's filter lets no process
+change, is what keeps a crash from reaching the host's crash handler; a
+bounded child has no filter, so there the limit holds only until the code it
+runs changes it. A host whose hard limit is 0 keeps 0: the child cannot
+raise a hard limit, and that host's own core policy then governs its crash
+handling."""
+
+DROPPED_VARIABLES: tuple[str, ...] = ("XDG_RUNTIME_DIR",)
+"""Environment variables the child removes before anything else runs. The
+runtime directory reaches the user's service manager, which a parent may
+need to start the child and the child never does."""
+
+_SELF_CGROUP = "/proc/self/cgroup"
+_CGROUP_HIERARCHY = "/sys/fs/cgroup"
+_UNIFIED_PREFIX = "0::"
+_PIDS_MAX = "pids.max"
+_READ_LIMIT_BYTES = 4096
+
+_CONFINEMENT_FILE = "confinement.py"
+_CONFINEMENT_MODULE = "_fairlib_bounded_confinement"
+_TASK_DIRECTORY = "/proc/self/task"
+_FAILURE_LINE_CHARS = 400
+
+
+def _tasks_limit(
+    self_cgroup: str = _SELF_CGROUP, hierarchy: str = _CGROUP_HIERARCHY
+) -> Optional[int]:
+    """The task limit of the cgroup v2 group this process runs in; None for none.
+
+    The group is the unified line of self_cgroup, and its limit is the
+    pids.max file of that group beneath hierarchy. Anything else - no
+    unified line, a path that climbs out of the hierarchy, an unreadable
+    file, max, or text that is not a positive count - is no limit.
+    """
+    try:
+        with open(self_cgroup, "rb") as handle:
+            lines = handle.read(_READ_LIMIT_BYTES).decode("ascii").splitlines()
+        group = next(
+            (
+                line[len(_UNIFIED_PREFIX) :]
+                for line in lines
+                if line.startswith(_UNIFIED_PREFIX)
+            ),
+            None,
+        )
+        if group is None or not group.startswith("/") or ".." in group.split("/"):
+            return None
+        with open(
+            os.path.join(hierarchy, group.lstrip("/"), _PIDS_MAX), "rb"
+        ) as handle:
+            text = handle.read(_READ_LIMIT_BYTES).decode("ascii").strip()
+        limit = int(text) if text.isdigit() else 0
+    except (OSError, ValueError):
+        return None
+    return limit if limit > 0 else None
+
+
+def _load_confinement() -> Union[ModuleType, str]:
+    """Load the confinement module from the file beside this one, or say why not.
+
+    The module is loaded by its path, never through the fairlib package,
+    whose import reads configuration before the child has confined itself.
+    It is registered under a private name before it runs, as a module
+    defining dataclasses must be.
+    """
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), _CONFINEMENT_FILE)
+    spec = importlib.util.spec_from_file_location(_CONFINEMENT_MODULE, path)
+    if spec is None or spec.loader is None:
+        return f"The confinement module {path} could not be found."
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[_CONFINEMENT_MODULE] = module
+    try:
+        spec.loader.exec_module(module)
+    except MemoryError:
+        # Exhaustion under a memory bound is the bound, never a host that
+        # cannot isolate; the run's own handler reports it.
+        sys.modules.pop(_CONFINEMENT_MODULE, None)
+        raise
+    except Exception as exc:  # any failure to load it refuses the run
+        sys.modules.pop(_CONFINEMENT_MODULE, None)
+        name, text = describe_exception(exc, 200)
+        return f"The confinement module {path} did not load: {name}: {text}"
+    return module
+
+
+def single_threaded() -> Optional[str]:
+    """Return why this process is not one thread, or None when it is.
+
+    Landlock restricts only the thread that asks and the threads it starts
+    afterwards, so a thread already running would stay unconfined. The
+    interpreter's own count sees Python threads; the kernel's task list
+    sees a thread a C extension started as well, and is read while /proc
+    is still reachable.
+    """
+    count = threading.active_count()
+    if count != 1:
+        return f"The child runs {count} Python threads; confinement needs one."
+    try:
+        tasks = len(os.listdir(_TASK_DIRECTORY))
+    except OSError as exc:
+        return (
+            f"The child could not count its threads in {_TASK_DIRECTORY}: "
+            f"{os.strerror(exc.errno or 0)}."
+        )
+    if tasks != 1:
+        return f"The child runs {tasks} threads; confinement needs one."
+    return None
+
 
 def encode_frame(message: Mapping[str, object]) -> Optional[bytes]:
     """Return message as one frame, or None when it cannot be one.
@@ -270,11 +523,14 @@ class FrameDecoder:
     malformed stream sets error to one of the FRAME_ERROR names and is
     final: nothing fed afterwards is decoded. A length above max_frame_bytes
     (0 means unlimited) is refused as soon as its prefix is read, before any
-    of its payload is buffered.
+    of its payload is buffered. A payload that holds more than max_nodes
+    containers and members (0 means unlimited) is refused before it is
+    parsed, so a small payload cannot make a parse that grows far past it.
     """
 
-    def __init__(self, max_frame_bytes: int = 0) -> None:
+    def __init__(self, max_frame_bytes: int = 0, max_nodes: int = 0) -> None:
         self._max_frame_bytes = max_frame_bytes
+        self._max_nodes = max_nodes
         self._buffer = bytearray()
         self._length: Optional[int] = None
         self._error: Optional[str] = None
@@ -334,6 +590,9 @@ class FrameDecoder:
         self._length = length
 
     def _decode(self, payload: bytes) -> Optional[dict[str, object]]:
+        if self._max_nodes != 0 and json_node_count(payload) > self._max_nodes:
+            self._error = FRAME_ERROR_TOO_COMPLEX
+            return None
         try:
             text = payload.decode("utf-8")
         except UnicodeDecodeError:
@@ -369,10 +628,20 @@ class WorkerRequest:
     memory_bytes: int
     wall_seconds: float
     output_bytes: int
+    file_bytes: int
+    max_tasks: int
     kill_grace_seconds: float
     int_max_str_digits: int
     text_chars: int
-    origin_paths: tuple[str, ...]
+    origin_read_dirs: tuple[str, ...]
+    origin_read_files: tuple[str, ...]
+    origin_list_dirs: tuple[str, ...]
+    grant_read_dirs: tuple[str, ...]
+    grant_read_files: tuple[str, ...]
+    grant_write_dirs: tuple[str, ...]
+    grant_write_files: tuple[str, ...]
+    required: str
+    collect_artifacts: bool
     result_fd: int
 
 
@@ -384,10 +653,15 @@ def build_request(
     memory_bytes: int,
     wall_seconds: float,
     output_bytes: int,
+    file_bytes: int,
+    max_tasks: int,
     kill_grace_seconds: float,
     int_max_str_digits: int,
     text_chars: int,
-    origin_paths: "list[str] | tuple[str, ...]",
+    origins: "Mapping[str, list[str] | tuple[str, ...]]",
+    grants: "Mapping[str, list[str] | tuple[str, ...]]",
+    required: str,
+    collect_artifacts: bool,
     result_fd: int,
 ) -> dict[str, object]:
     """Return the request message for one run, ready for encode_frame.
@@ -404,11 +678,16 @@ def build_request(
             FIELD_MEMORY_BYTES: memory_bytes,
             FIELD_WALL_SECONDS: wall_seconds,
             FIELD_OUTPUT_BYTES: output_bytes,
+            FIELD_FILE_BYTES: file_bytes,
+            FIELD_MAX_TASKS: max_tasks,
         },
         FIELD_KILL_GRACE_SECONDS: kill_grace_seconds,
         FIELD_INT_MAX_STR_DIGITS: int_max_str_digits,
         FIELD_TEXT_CHARS: text_chars,
-        FIELD_ORIGIN_PATHS: list(origin_paths),
+        FIELD_ORIGINS: {name: list(paths) for name, paths in origins.items()},
+        FIELD_GRANTS: {name: list(paths) for name, paths in grants.items()},
+        FIELD_REQUIRED: required,
+        FIELD_COLLECT_ARTIFACTS: collect_artifacts,
         FIELD_RESULT_FD: result_fd,
     }
 
@@ -455,6 +734,29 @@ def result_fd_of(frame: Mapping[str, object]) -> Optional[int]:
     return None
 
 
+def _path_lists(
+    value: object, field: str, names: tuple[str, ...]
+) -> "Union[tuple[tuple[str, ...], ...], str]":
+    """The path lists of one request object, in the order of names, or why not.
+
+    Each list holds absolute paths only: the child resolves nothing against
+    its own working directory.
+    """
+    if type(value) is not dict or set(value) != set(names):
+        return f"The request's {field} field is not an object of exactly " + (
+            ", ".join(names) + "."
+        )
+    lists: list[tuple[str, ...]] = []
+    for name in names:
+        paths = value[name]
+        if type(paths) is not list or any(
+            type(path) is not str or not os.path.isabs(path) for path in paths
+        ):
+            return f"The request's {field} {name} is not a list of absolute paths."
+        lists.append(tuple(paths))
+    return tuple(lists)
+
+
 def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
     """Return the request a frame carries, or the reason it is refused.
 
@@ -496,7 +798,12 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
                 f"The request's {name} bound is not a finite number that is 0 or more."
             )
         seconds[name] = value
-    for name in (FIELD_MEMORY_BYTES, FIELD_OUTPUT_BYTES):
+    for name in (
+        FIELD_MEMORY_BYTES,
+        FIELD_OUTPUT_BYTES,
+        FIELD_FILE_BYTES,
+        FIELD_MAX_TASKS,
+    ):
         count = _count(bounds.get(name))
         if count is None:
             return (
@@ -514,9 +821,18 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
     text_chars = _count(frame[FIELD_TEXT_CHARS])
     if text_chars is None:
         return "The request's text_chars is not a whole number that is 0 or more."
-    paths = frame[FIELD_ORIGIN_PATHS]
-    if type(paths) is not list or any(type(path) is not str for path in paths):
-        return "The request's origin_paths field is not a list of text."
+    origins = _path_lists(frame[FIELD_ORIGINS], FIELD_ORIGINS, ORIGIN_FIELDS)
+    if isinstance(origins, str):
+        return origins
+    grants = _path_lists(frame[FIELD_GRANTS], FIELD_GRANTS, GRANT_FIELDS)
+    if isinstance(grants, str):
+        return grants
+    required = frame[FIELD_REQUIRED]
+    if type(required) is not str or required not in ISOLATION_LEVELS:
+        return "The request's required field names no isolation level."
+    collect = frame[FIELD_COLLECT_ARTIFACTS]
+    if type(collect) is not bool:
+        return "The request's collect_artifacts is not true or false."
     result_fd = result_fd_of(frame)
     if result_fd is None:
         return "The request's result_fd is not a descriptor number of 3 or more."
@@ -530,10 +846,20 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
         memory_bytes=counts[FIELD_MEMORY_BYTES],
         wall_seconds=seconds[FIELD_WALL_SECONDS],
         output_bytes=counts[FIELD_OUTPUT_BYTES],
+        file_bytes=counts[FIELD_FILE_BYTES],
+        max_tasks=counts[FIELD_MAX_TASKS],
         kill_grace_seconds=grace,
         int_max_str_digits=digits,
         text_chars=text_chars,
-        origin_paths=tuple(paths),
+        origin_read_dirs=origins[0],
+        origin_read_files=origins[1],
+        origin_list_dirs=origins[2],
+        grant_read_dirs=grants[0],
+        grant_read_files=grants[1],
+        grant_write_dirs=grants[2],
+        grant_write_files=grants[3],
+        required=required,
+        collect_artifacts=collect,
         result_fd=result_fd,
     )
 
@@ -612,22 +938,149 @@ def describe_tool_failure(exc: BaseException) -> str:
 
     A ToolInvocationError raised by a tool running in this child carries a
     kind the parent's dispatch boundary needs (an input-validation failure
-    stays one); every other exception carries none. The check reads the
+    stays one), a CapabilityDeniedError raised as it is carries the
+    capability_denied kind the executor gives it in-process, and every
+    other exception carries none. The check reads the
     exception's real type through fairlib's own helper, imported here
     because this module is run as a script and imports fairlib only when
     it must.
     """
     try:
-        from fairlib.core.errors import ToolInvocationError
+        from fairlib.core.errors import CapabilityDeniedError, ToolInvocationError
         from fairlib.core.limits import exact_isinstance
-    except BaseException:  # a broken install has no kinds to report
+    except Exception:  # a broken install has no kinds to report
         return ""
+    if exact_isinstance(exc, CapabilityDeniedError):
+        return str.__str__(str(ToolInvocationError.Kind.CAPABILITY_DENIED.value))
     if not exact_isinstance(exc, ToolInvocationError):
         return ""
     kind = getattr(exc, "kind", None)
     if not exact_isinstance(kind, ToolInvocationError.Kind):
         return ""
     return str.__str__(str(kind.value))
+
+
+def describe_denial(exc: BaseException, cap: int) -> Optional[tuple[str, str]]:
+    """Return the grant kind and resource of a capability denial exc carries, or None.
+
+    The denial is exc itself when it is a CapabilityDeniedError, or the
+    cause of a ToolInvocationError of the capability_denied kind, which is
+    how a rooted file tool reports one. Real types are read, and the
+    resource is flattened to plain bounded text. The parent believes the
+    report only when its own bag denies the same resource.
+    """
+    try:
+        from fairlib.core.errors import CapabilityDeniedError, ToolInvocationError
+        from fairlib.core.limits import exact_isinstance
+    except Exception:  # a broken install has no denials to report
+        return None
+    denial: object = exc
+    if exact_isinstance(exc, ToolInvocationError):
+        if getattr(exc, "kind", None) is not ToolInvocationError.Kind.CAPABILITY_DENIED:
+            return None
+        denial = exc.__cause__
+    if not exact_isinstance(denial, CapabilityDeniedError):
+        return None
+    try:
+        grant_kind = str.__str__(str(getattr(denial, "grant_kind", "")))
+        resource = str.__str__(str(getattr(denial, "resource", "")))
+    except Exception:  # a hostile attribute is no denial
+        return None
+    return bounded_text(grant_kind, cap), bounded_text(resource, cap)
+
+
+def collect_artifacts(
+    directory: str,
+    ceiling: int = ARTIFACT_BYTES_CEILING,
+    skipped: Optional[list[str]] = None,
+) -> Union[dict[str, str], str]:
+    """Read the regular files at the top level of directory; return why not.
+
+    The answer maps each file's name to its bytes in base64. Every name is
+    opened beneath directory without following a link and without waiting
+    on a pipe, and kept only when the open descriptor is a regular file.
+    A directory is passed over; every other name that is not kept - a
+    symbolic link, a device, a pipe, a file that cannot be opened or read,
+    a name that is not text - is appended to skipped as the name and the
+    reason. Files that hold more than ceiling bytes in all are refused with
+    the reason rather than cut.
+    """
+    notes: list[str] = [] if skipped is None else skipped
+    found: dict[str, str] = {}
+    total = 0
+    try:
+        directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as exc:
+        return (
+            f"The working directory could not be opened: {os.strerror(exc.errno or 0)}."
+        )
+    try:
+        names = sorted(os.listdir(directory_fd))
+        for name in names:
+            try:
+                name.encode("utf-8")
+            except UnicodeEncodeError:
+                notes.append(f"{ascii(name)}: the name is not text")
+                continue
+            try:
+                fd = os.open(
+                    name,
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                    dir_fd=directory_fd,
+                )
+            except IsADirectoryError:
+                continue
+            except OSError as exc:
+                notes.append(f"{name}: {_errno_name(exc)}")
+                continue
+            try:
+                mode = os.fstat(fd).st_mode
+                if stat.S_ISDIR(mode):
+                    continue
+                if not stat.S_ISREG(mode):
+                    notes.append(f"{name}: not a regular file")
+                    continue
+                chunks: list[bytes] = []
+                while True:
+                    chunk = os.read(fd, READ_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > ceiling:
+                        return (
+                            "The files the entry point left in its working "
+                            f"directory hold more than {ceiling} bytes."
+                        )
+                    chunks.append(chunk)
+            except OSError as exc:
+                notes.append(f"{name}: {_errno_name(exc)}")
+                continue
+            finally:
+                os.close(fd)
+            found[name] = base64.b64encode(b"".join(chunks)).decode("ascii")
+    except OSError as exc:
+        return (
+            f"The working directory could not be read: {os.strerror(exc.errno or 0)}."
+        )
+    finally:
+        os.close(directory_fd)
+    return found
+
+
+def _errno_name(exc: OSError) -> str:
+    """The symbolic name of the error an operating-system call met."""
+    number = exc.errno or 0
+    return errno.errorcode.get(number, f"errno {number}")
+
+
+def decode_artifact(text: object) -> Optional[bytes]:
+    """The bytes an artifact's base64 text stands for, or None when it is not base64."""
+    if type(text) is not str:
+        return None
+    try:
+        return base64.b64decode(text.encode("ascii"), validate=True)
+    except (UnicodeEncodeError, binascii.Error, ValueError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -639,6 +1092,8 @@ class Reply:
     value: object = None
     type_name: str = ""
     kind: str = ""
+    denied: Optional[tuple[str, str]] = None
+    artifacts: Optional[Mapping[str, str]] = None
 
     def message(self) -> dict[str, object]:
         """Return the result frame's message."""
@@ -655,9 +1110,17 @@ class Reply:
             }
             if self.kind:
                 raised[FIELD_KIND] = self.kind
+            if self.denied is not None:
+                raised[FIELD_DENIED] = {
+                    FIELD_GRANT_KIND: self.denied[0],
+                    FIELD_RESOURCE: self.denied[1],
+                }
             message[FIELD_RAISED] = raised
         else:
             message[FIELD_TEXT] = self.text
+            return message
+        if self.artifacts:
+            message[FIELD_ARTIFACTS] = dict(self.artifacts)
         return message
 
 
@@ -755,10 +1218,13 @@ class _Worker:
         self._owns_group = False
         self._memory_frame: Optional[bytes] = None
         self._attested: dict[str, object] = {}
+        self._work_dir = ""
+        self._confinement_module: Union[ModuleType, str, None] = None
 
     def run(self) -> int:
         """Serve one request and return the exit code."""
         try:
+            self._work_dir = os.getcwd()
             request = self._read_request()
             if self._result_fd < 0:
                 reason = request.text if isinstance(request, Reply) else ""
@@ -829,29 +1295,60 @@ class _Worker:
         return parsed
 
     def _confine(self, request: WorkerRequest) -> Optional[Reply]:
-        """Apply every bound the child owns and record what took effect."""
+        """Apply every bound the child owns and record what took effect.
+
+        The order is fixed. The steps that need a readable /proc or an open
+        path come first; the kernel confinement of an isolated run comes
+        next, while this is the only thread; the watchdog thread starts
+        and the wall-clock backstop is armed only after it, so the
+        watchdog runs confined as well.
+        """
+        if request.memory_bytes != 0:
+            # Encoded while memory is still free, so exhaustion at any later
+            # step, the confinement's included, is reported as the bound.
+            self._memory_frame = encode_frame(
+                Reply(STATUS_MEMORY, _MEMORY_TEXT).message()
+            )
         dumpable = self._clear_dumpable()
         for name in PINNED_THREAD_VARIABLES:
             os.environ[name] = "1"
-        limits = self._apply_limits(request.memory_bytes)
+        limits = self._apply_limits(request.memory_bytes, request.file_bytes)
         if isinstance(limits, Reply):
             return limits
         sys.set_int_max_str_digits(request.int_max_str_digits)
         self._owns_group = os.getpgid(0) == os.getpid()
-        backstop = self._arm_liveness(request)
+        tasks = _tasks_limit() if request.max_tasks != 0 else None
+        liveness_fd = self._hide_request_pipe()
+        if isinstance(liveness_fd, Reply):
+            return liveness_fd
+        for name in DROPPED_VARIABLES:
+            os.environ.pop(name, None)
+        if request.required == ISOLATION_ISOLATED:
+            failure = self._isolate(request)
+            if failure is not None:
+                _write_all(
+                    2,
+                    bounded_text(failure, _FAILURE_LINE_CHARS).encode(
+                        "ascii", "replace"
+                    )
+                    + b"\n",
+                )
+                return Reply(
+                    STATUS_ISOLATION_FAILED,
+                    bounded_text(failure, request.text_chars),
+                )
+        backstop = self._arm_liveness(request, liveness_fd)
         if isinstance(backstop, Reply):
             return backstop
-        if request.memory_bytes != 0:
-            self._memory_frame = encode_frame(
-                Reply(STATUS_MEMORY, _MEMORY_TEXT).message()
-            )
         self._attested = {
             FIELD_FRAME: FRAME_HANDSHAKE,
             FIELD_PROTOCOL: PROTOCOL_VERSION,
-            FIELD_ISOLATION: ISOLATION_BOUNDED,
+            FIELD_ISOLATION: request.required,
             FIELD_PID: os.getpid(),
             FIELD_GROUP_LEADER: self._owns_group,
             FIELD_ADDRESS_SPACE_BYTES: limits[0],
+            FIELD_FILE_SIZE_BYTES: limits[2],
+            FIELD_TASKS_MAX: tasks,
             FIELD_CORE_BYTES: limits[1],
             FIELD_DUMPABLE: dumpable,
             FIELD_THREADS_PINNED: list(PINNED_THREAD_VARIABLES),
@@ -860,68 +1357,169 @@ class _Worker:
         }
         return None
 
+    def _isolate(self, request: WorkerRequest) -> Optional[str]:
+        """Confine this process to the isolated level; return why it could not be.
+
+        The ruleset grants the interpreter, its libraries, the fairlib code
+        packages, the origins and the path grants the request names and the
+        working directory. The child must lead its own process group, because the
+        signal scope names that group. Every step is checked, and a step
+        that does not take refuses the run: nothing runs half confined.
+        """
+        if not sys.platform.startswith("linux"):
+            return "The isolated level runs on Linux only."
+        if not self._owns_group:
+            return (
+                "The isolated child does not lead its own process group, so "
+                "its signal scope cannot be drawn."
+            )
+        module = self._confinement()
+        if isinstance(module, str):
+            return module
+        support = module.probe_support()
+        if not support.verified:
+            return f"This host cannot confine the child: {support.reason}"
+        table = module.table_for_machine(support.arch)
+        if table is None:
+            return f"The {support.arch} architecture has no syscall table."
+        rules = module.build_rule_set(
+            os.getcwd(),
+            module.InterpreterLayout.current(),
+            read_dirs=(*request.origin_read_dirs, *request.grant_read_dirs),
+            read_files=(*request.origin_read_files, *request.grant_read_files),
+            list_dirs=request.origin_list_dirs,
+            write_dirs=request.grant_write_dirs,
+            write_files=request.grant_write_files,
+        )
+        if isinstance(rules, str):
+            return rules
+        scope = (
+            module.SignalScope(pid=os.getpid(), pgid=os.getpid())
+            if module.signal_scope_needed(support.landlock_abi)
+            else None
+        )
+        program = module.build_seccomp_program(table, scope, os.getpid())
+        refusal = single_threaded()
+        if refusal is not None:
+            return refusal
+        for step in (
+            lambda: module.set_no_new_privs(table),
+            lambda: module.apply_landlock(table, rules, support.landlock_abi),
+            lambda: module.apply_seccomp(table, program),
+        ):
+            failure = step()
+            if failure is not None:
+                return str(failure)
+        return None
+
+    def _confinement(self) -> Union[ModuleType, str]:
+        """The confinement module, loaded once, or why it could not be."""
+        if self._confinement_module is None:
+            self._confinement_module = _load_confinement()
+        return self._confinement_module
+
     def _clear_dumpable(self) -> Optional[int]:
         """Clear the dumpable flag on Linux; return the flag read back, or None.
 
         A process that is not dumpable feeds no core-dump helper when a
         limit kills it and cannot be attached to by another process of the
-        same user. Failing to clear it is reported, not fatal.
+        same user. Failing to clear it is reported, not fatal. The call goes
+        through the confinement module's prctl wrapper, the one the
+        isolated level uses.
         """
         if not sys.platform.startswith("linux"):
             return None
-        try:
-            import ctypes
-
-            libc = ctypes.CDLL(None, use_errno=True)
-            libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0)
-            flag = libc.prctl(_PR_GET_DUMPABLE, 0, 0, 0, 0)
-        except (ImportError, OSError, AttributeError):
+        module = self._confinement()
+        if isinstance(module, str):
             return None
-        return flag if type(flag) is int and flag >= 0 else None
+        module.prctl(_PR_SET_DUMPABLE, 0)
+        flag, code = module.prctl(_PR_GET_DUMPABLE)
+        return flag if not code and flag >= 0 else None
 
     def _apply_limits(
-        self, memory_bytes: int
-    ) -> "Union[tuple[Optional[int], Optional[int]], Reply]":
-        """Set the core and address-space limits; return both as read back."""
+        self, memory_bytes: int, file_bytes: int
+    ) -> "Union[tuple[Optional[int], Optional[int], Optional[int]], Reply]":
+        """Set the core, address-space and file-size limits; return them as read back.
+
+        The three values are the address-space, core and file-size limits,
+        in that order.
+        """
         try:
             import resource
         except ImportError:
-            if memory_bytes != 0:
-                return Reply(
-                    STATUS_CONFINEMENT_FAILED,
-                    "This platform has no resource module, so the memory bound "
-                    "cannot be applied.",
-                )
-            return None, None
+            for bound, value in (("memory", memory_bytes), ("file size", file_bytes)):
+                if value != 0:
+                    return Reply(
+                        STATUS_CONFINEMENT_FAILED,
+                        f"This platform has no resource module, so the {bound} "
+                        "bound cannot be applied.",
+                    )
+            return None, None, None
         infinity = resource.RLIM_INFINITY
         try:
-            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-            if memory_bytes != 0:
-                hard = resource.getrlimit(resource.RLIMIT_AS)[1]
-                granted = memory_bytes if hard == infinity else min(memory_bytes, hard)
-                resource.setrlimit(resource.RLIMIT_AS, (granted, granted))
+            core_limits = resource.getrlimit(resource.RLIMIT_CORE)
+            no_core = 0 if core_limits[1] == 0 else _NO_CORE
+            if core_limits != (no_core, no_core):
+                # A child started under an isolated child's filter inherits
+                # the limit and may not set it again, even to the same value.
+                resource.setrlimit(resource.RLIMIT_CORE, (no_core, no_core))
+            for number, wanted in (
+                (resource.RLIMIT_AS, memory_bytes),
+                (resource.RLIMIT_FSIZE, file_bytes),
+            ):
+                if wanted != 0:
+                    hard = resource.getrlimit(number)[1]
+                    granted = wanted if hard == infinity else min(wanted, hard)
+                    resource.setrlimit(number, (granted, granted))
             address_space = resource.getrlimit(resource.RLIMIT_AS)[0]
             core = resource.getrlimit(resource.RLIMIT_CORE)[0]
+            file_size = resource.getrlimit(resource.RLIMIT_FSIZE)[0]
         except (OSError, ValueError) as exc:
             name, text = describe_exception(exc, 200)
             return Reply(
                 STATUS_CONFINEMENT_FAILED,
                 f"A resource limit could not be set: {name}: {text}",
             )
-        return _limit_value(address_space, infinity), _limit_value(core, infinity)
+        return (
+            _limit_value(address_space, infinity),
+            _limit_value(core, infinity),
+            _limit_value(file_size, infinity),
+        )
 
-    def _arm_liveness(self, request: WorkerRequest) -> Union[float, Reply]:
-        """Hide the request pipe, watch it, and arm the wall-clock backstop.
+    def _hide_request_pipe(self) -> Union[int, Reply]:
+        """Move the request pipe to a private descriptor; return it.
 
-        Returns the seconds the backstop timer was armed with, 0 for none.
-        The timer's signal keeps its default action, so the kernel ends this
-        process whatever the interpreter is doing at the time.
+        Descriptor 0 then reads the null device, so the entry point and
+        its children read an empty standard input. The null device is
+        opened here, before any confinement could deny the path.
         """
         try:
             liveness_fd = os.dup(0)
             null_fd = os.open(os.devnull, os.O_RDONLY)
             os.dup2(null_fd, 0)
             os.close(null_fd)
+        except OSError as exc:
+            name, text = describe_exception(exc, 200)
+            return Reply(
+                STATUS_CONFINEMENT_FAILED,
+                f"The liveness watch could not be armed: {name}: {text}",
+            )
+        return liveness_fd
+
+    def _arm_liveness(
+        self, request: WorkerRequest, liveness_fd: int
+    ) -> Union[float, Reply]:
+        """Watch the request pipe and arm the wall-clock backstop.
+
+        Returns the seconds the backstop timer was armed with, 0 for none.
+        The timer's signal keeps its default action, so the kernel ends this
+        process whatever the interpreter is doing at the time. A watchdog
+        thread that cannot start is the confinement_failed status, a failed
+        child: the interpreter reports a stack it could not map and a
+        process limit it met with the same error, so neither is taken for
+        the other.
+        """
+        try:
             watchdog = threading.Thread(
                 target=self._watch, args=(liveness_fd,), daemon=True
             )
@@ -984,6 +1582,30 @@ class _Worker:
             )
         return None
 
+    def _arm_file_size_signal(self, file_bytes: int) -> Optional[Reply]:
+        """Give SIGXFSZ its default action, so a write past the file size kills.
+
+        The interpreter ignores the signal from its start, and a write past
+        the limit would then only fail inside the entry point, where a
+        caught error could hide the bound. With the default action the
+        kernel ends this process and the parent attributes the file size
+        bound from the signal. It is armed after the entry point is
+        imported, so a cached bytecode file the import could not write
+        never ends the run.
+        """
+        if file_bytes == 0:
+            return None
+        try:
+            signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGXFSZ})
+        except (OSError, ValueError, AttributeError) as exc:
+            name, text = describe_exception(exc, 200)
+            return Reply(
+                STATUS_CONFINEMENT_FAILED,
+                f"The file size bound could not be applied: {name}: {text}",
+            )
+        return None
+
     def _serve(self, request: WorkerRequest) -> Reply:
         """Import the entry point, bound its CPU, call it, and describe the outcome."""
         memory_bound = request.memory_bytes != 0
@@ -997,16 +1619,16 @@ class _Worker:
         if isinstance(target, Reply):
             return target
         refusal = self._limit_cpu(request.cpu_seconds)
+        if refusal is None:
+            refusal = self._arm_file_size_signal(request.file_bytes)
         if refusal is not None:
             return refusal
+        collect = request.collect_artifacts
         try:
             value = target(**request.arguments)
-        except MemoryError as exc:
-            if memory_bound:
-                return Reply(STATUS_MEMORY, _MEMORY_TEXT)
-            name, text = describe_exception(exc, request.text_chars)
-            return Reply(STATUS_RAISED, text, type_name=name)
         except BaseException as exc:  # whatever the entry point raised is the outcome
+            if memory_bound and type(exc) is MemoryError:
+                return Reply(STATUS_MEMORY, _MEMORY_TEXT)
             if memory_bound and is_thread_start_failure(exc):
                 # A thread the entry point needed could not get its stack
                 # under the address-space bound: exhaustion, reported as
@@ -1014,8 +1636,52 @@ class _Worker:
                 return Reply(STATUS_MEMORY, _MEMORY_TEXT)
             name, text = describe_exception(exc, request.text_chars)
             kind = describe_tool_failure(exc)
-            return Reply(STATUS_RAISED, text, type_name=name, kind=kind)
-        return Reply(STATUS_OK, value=value)
+            denied = describe_denial(exc, request.text_chars)
+            raised = Reply(
+                STATUS_RAISED, text, type_name=name, kind=kind, denied=denied
+            )
+            return self._with_artifacts(raised) if collect else raised
+        returned = Reply(STATUS_OK, value=value)
+        return self._with_artifacts(returned) if collect else returned
+
+    def _with_artifacts(self, reply: Reply) -> Reply:
+        """The reply with the files the entry point left, or without them and why.
+
+        The working directory is the one the child started in; a worker that
+        never started a run has none, and its reply carries no files. Files
+        over the ceiling refuse a value with the not_serializable status; a
+        raise keeps its type, text, kind and denial, carries no files, and
+        says in its text that they were not returned. A file left out is
+        named on descriptor 2, the entry point's standard error.
+        """
+        if not self._work_dir:
+            return reply
+        skipped: list[str] = []
+        found = collect_artifacts(self._work_dir, ARTIFACT_BYTES_CEILING, skipped)
+        for note in skipped:
+            line = f"fairlib: file not returned: {note}"
+            _write_all(2, bounded_text(line, 400).encode("ascii", "replace") + b"\n")
+        if isinstance(found, str):
+            if reply.status != STATUS_RAISED:
+                return Reply(STATUS_NOT_SERIALIZABLE, found)
+            return Reply(
+                reply.status,
+                f"{reply.text} (Its files were not returned: {found})",
+                type_name=reply.type_name,
+                kind=reply.kind,
+                denied=reply.denied,
+            )
+        if not found:
+            return reply
+        return Reply(
+            reply.status,
+            reply.text,
+            value=reply.value,
+            type_name=reply.type_name,
+            kind=reply.kind,
+            denied=reply.denied,
+            artifacts=found,
+        )
 
     def _write(self, message: Mapping[str, object]) -> bool:
         frame = encode_frame(message)

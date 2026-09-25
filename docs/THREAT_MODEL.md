@@ -82,9 +82,16 @@ remains permissive for grant checks.
 
 ## Limits and deployment responsibilities
 
-- A capability bag is not an OS sandbox. `BasicSecurityManager`'s code execution
-  method uses Python `exec` in the host process. Do not grant untrusted code
-  access to that implementation; use external process/container isolation.
+- A capability bag is not an OS sandbox. Kernel confinement comes from the
+  isolation level, not the bag: `sandbox_code_execution` and
+  `asandbox_code_execution` run model-written code only in a child at
+  `IsolationLevel.ISOLATED` (Landlock and seccomp, Linux x86_64 with Landlock
+  ABI 4 or later), and refuse with `SandboxUnavailableError` on any other
+  host; nothing runs model-written code in the agent's process.
+  `CodeExecutionTool` is the exception: it runs student code with a plain
+  subprocess on the host and is not sandboxed. Where a stronger boundary than
+  one kernel's Landlock and seccomp is required, use container or microVM
+  isolation around the agent.
 - A custom `AbstractSecurityManager` must override `check_tool_capability`,
   `check_path_capability`, `check_model_capability`, and
   `validate_network_egress`; the interface defaults permit even when an
@@ -99,7 +106,9 @@ remains permissive for grant checks.
   complete egress confinement is required. Tools that derive targets from
   input must validate the actual target before connecting.
 - Rooted file checks and normalized path grants do not provide kernel-enforced
-  filesystem isolation or eliminate filesystem races with hostile local code.
+  filesystem isolation in-process or in a bounded child, and they do not
+  eliminate filesystem races with hostile local code; an isolated child's
+  granted paths are kernel rules.
 - Prompt screening is a heuristic, not proof that content is safe or that an
   agent will follow instructions. Resource grants remain necessary even when
   input passes screening.
@@ -107,13 +116,72 @@ remains permissive for grant checks.
   Configure those independently for the deployment. Narrow delegated worker
   grants using attenuation; a child must never gain its parent's ungranted
   resources.
-- A manager that holds a capability bag refuses every bounded dispatch. The
-  bounded child holds no security manager to check the bag's grants, so the
-  policy raises `ConfigurationError`, which dispatch reports as
-  `ToolInvocationError` with that cause. Bounded compute and grant enforcement
-  do not combine in one manager. A bounded child is a resource bound, not
-  isolation: it runs as the same user and is for fairlib's own compute, never
-  model-written code.
+- A manager that holds a capability bag carries it into a bounded or isolated
+  child, where a manager built from that bag alone checks the grants a tool
+  checks in `acall`; that check is as cooperative as it is in-process. At
+  `ISOLATED` the granted path prefixes are also Landlock rules, so code in the
+  child reaches no host path beyond its own code, its working directory and
+  those grants, even past the tool's own checks (the next item says what the
+  child's code covers); at
+  `BOUNDED` nothing beneath those checks enforces the grants. A denial the
+  child reports is audited only when the parent's own bag denies that
+  resource. A bounded child is a resource bound, not isolation: it runs as the
+  same user and is for fairlib's own compute, never model-written code.
+- An isolated child reaches a host path beyond its code and working directory
+  only through the bag's path grants. With no bag it holds no path rule at
+  all, so an isolated rooted file tool reaches nothing under its root; the
+  root is a constructor argument, not a grant. The whole package directory of
+  an isolated tool's module is readable by the child, so keep secrets out of
+  that package.
+- The isolated child's seccomp filter lets a call that names a process by pid
+  (resource limits, scheduling, priority, memory placement) name only 0 or the
+  child itself; a second thread of the child that names itself by its thread
+  id is refused too. System V IPC and POSIX message queues, clone with
+  `CLONE_PARENT`, the fcntl commands that point a file's signals at a process,
+  every change of a file's mode, owner, extended attributes or times (by path
+  or by descriptor), inotify, the mount listing, the socket address calls (so
+  the child's Unix stream pair takes no abstract name), setting the dumpable
+  flag, and the calls that change the host itself are refused outright. ioctl
+  is limited to a few descriptor queries and close-on-exec; every other
+  command, the ones that set a file's inode flags included, is answered with
+  ENOTTY. The filter classifies every call number through the last one Linux
+  6.8 defines and answers with ENOSYS any higher number and any lower number
+  6.8 leaves unassigned, so a call a later kernel adds stays closed until it
+  is reviewed.
+- Known limits of the isolated child: on kernels before 6.12 (Landlock ABI
+  below 6) a seccomp rule scopes its signals to its own process group, so
+  `Popen.kill()` of its own child and `subprocess.run(timeout=)` inside it
+  fail with EPERM; `multiprocessing` fails, because `/dev/shm` is not granted;
+  a MEMORY bound trip reported by an isolated child is the child's own report,
+  so treat the attribution as advisory. Landlock does not govern reading file
+  metadata, so the child can stat, access and readlink any path, read extended
+  attributes and filesystem statistics, and learn from `/proc/<pid>` which
+  processes exist and whose they are, though it can read no file there. The
+  child runs with the agent's user and privileges, so run the agent
+  unprivileged. The child cannot set its dumpable flag, and a program it
+  executes, which starts dumpable, holds the child's core size limit of 1,
+  which no process under the filter may change, lower included: the kernel
+  writes no core file below a page and hands no dump to a `core_pattern` pipe
+  helper (such as apport) at exactly 1. On a host whose hard core limit is 0
+  the child keeps 0, which a pipe crash handler ignores, so there a crash of a
+  program the child executes can reach it; that host's own crash-handler
+  policy governs. A host whose crash handling works another way runs outside
+  the confinement; on a host that runs model-written code, review it.
+- If the agent process dies, the in-process watchdog thread and the
+  child's own interval timer are what end an isolated child, and model code
+  that shares that process can disable both: it then keeps running, with
+  its process group, until something outside ends it, and its working
+  directory stays. Only `limits.compute.max_tasks`, whose systemd scope
+  carries the wall clock as its runtime limit when `wall_seconds` is set,
+  ends such a child without the agent.
+- `limits.compute.file_bytes` bounds each file a child writes, not the total;
+  a child can write many files, each under the bound, until the wall clock
+  ends it. `limits.compute.max_tasks` bounds the processes and threads of the
+  child's tree through a `systemd-run --user --scope` and needs a user
+  systemd session with the pids controller (a login session, or lingering
+  for a service account); without one a run with it set is refused with
+  `SandboxUnavailableError` before any child starts. Without `max_tasks` a
+  child that forks in a loop is ended only by the wall clock.
 
 The [repository security policy](../SECURITY.md) covers vulnerability reporting
 and dependency controls.

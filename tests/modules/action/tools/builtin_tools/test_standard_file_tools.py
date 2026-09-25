@@ -11,7 +11,10 @@ import sys
 import pytest
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
-from fairlib.core.interfaces.tools import SideEffect, ToolOutput
+from fairlib.core.interfaces.security import bounded_tool_request
+from fairlib.core.interfaces.tools import SideEffect, StringInput, ToolOutput
+from fairlib.core.sandbox import is_json_value
+from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobInput, GlobTool
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput, GrepTool
 from fairlib.modules.action.tools.builtin_tools.list_dir import (
@@ -22,6 +25,7 @@ from fairlib.modules.action.tools.builtin_tools.read_file import (
     ReadFileInput,
     ReadFileTool,
 )
+from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
 
 
 @pytest.fixture
@@ -283,3 +287,74 @@ async def test_read_file_byte_cap_reads_settings(tree, restore_settings_singleto
     assert out.content == "# Title"
     assert out.truncated is True
     assert out.size_bytes > 7
+
+
+# Rebuilding in a bounded child
+
+_ROOTED_TOOLS = [
+    ReadFileTool,
+    GlobTool,
+    GrepTool,
+    ListDirTool,
+    WriteFileTool,
+    EditFileTool,
+]
+
+
+@pytest.mark.parametrize("cls", _ROOTED_TOOLS)
+def test_every_rooted_tool_round_trips_through_its_construction(cls, tree):
+    tool = cls(tree)
+    construction = tool.bounded_construction()
+    assert is_json_value(dict(construction))
+    assert construction["root"] == str(tree.resolve())
+    rebuilt = cls(**construction)
+    assert rebuilt.root == tool.root
+    assert rebuilt.bounded_construction() == construction
+
+
+@pytest.mark.parametrize("cls", _ROOTED_TOOLS)
+def test_every_rooted_tool_passes_the_bounded_request_checks(cls, tree):
+    request = bounded_tool_request(cls(tree), StringInput(input="x"))
+    assert request["construction"] == cls(tree).bounded_construction()
+
+
+@pytest.mark.parametrize("cls", [ReadFileTool, WriteFileTool, EditFileTool])
+def test_an_explicit_byte_cap_travels(cls, tree):
+    assert cls(tree, max_bytes=50).bounded_construction() == {
+        "root": str(tree.resolve()),
+        "max_bytes": 50,
+    }
+
+
+@pytest.mark.parametrize("cls", [GlobTool, GrepTool, ListDirTool])
+def test_a_tool_without_further_parameters_carries_its_root_alone(cls, tree):
+    assert cls(tree).bounded_construction() == {"root": str(tree.resolve())}
+
+
+@pytest.mark.parametrize(
+    ("cls", "setting"),
+    [
+        (ReadFileTool, "max_read_bytes"),
+        (WriteFileTool, "max_write_bytes"),
+        (EditFileTool, "max_write_bytes"),
+    ],
+)
+def test_the_byte_cap_is_resolved_in_the_parent_not_again_in_the_child(
+    cls, setting, tree, monkeypatch
+):
+    import fairlib.core.config as config_mod
+
+    monkeypatch.setattr(config_mod.settings.limits.files, setting, 123)
+    construction = cls(tree).bounded_construction()
+    assert construction["max_bytes"] == 123
+    monkeypatch.setattr(config_mod.settings.limits.files, setting, 999)
+    assert cls(**construction).bounded_construction()["max_bytes"] == 123
+
+
+def test_a_shell_tool_is_refused_before_any_spawn(tree):
+    from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    tool = ShellTool(tree, BasicSecurityManager())
+    with pytest.raises(ConfigurationError, match="security"):
+        bounded_tool_request(tool, StringInput(input="x"))

@@ -39,9 +39,16 @@ from fairlib.core.errors import (
 from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_bounds
-from fairlib.core.limits import bounded, exception_text, type_name
+from fairlib.core.limits import bounded, type_name
 from fairlib.core.log import get_logger
-from fairlib.core.sandbox import BoundedResult, ComputeBounds, IsolationLevel, JsonValue
+from fairlib.core.sandbox import (
+    CODE_RUN_ENTRY_POINT,
+    BoundedDispatch,
+    BoundedResult,
+    ComputeBounds,
+    IsolationLevel,
+    JsonValue,
+)
 from fairlib.modules.security.bounded_runner import BoundedRunner
 
 if TYPE_CHECKING:
@@ -79,7 +86,10 @@ def _bounded_pool() -> ThreadPoolExecutor:
 
 
 _BoundedFailure = Union[
-    ResourceBoundExceededError, SandboxUnavailableError, SandboxWorkerError
+    ResourceBoundExceededError,
+    SandboxUnavailableError,
+    SandboxWorkerError,
+    ConfigurationError,
 ]
 
 
@@ -153,8 +163,12 @@ class _ExternalRunBudget:
 class BasicSecurityManager(AbstractSecurityManager):
     """
     Validates text input against regular-expression patterns to catch simple
-    prompt-injection attempts, and enforces an optional network-egress
-    allowlist. Its code-execution path is a non-secure placeholder.
+    prompt-injection attempts, enforces an optional network-egress
+    allowlist, and runs bounded and isolated children through its runner.
+    Model-written code runs through the sandbox_code_execution the base
+    class implements, in an isolated child; nothing runs in this process.
+    It confines a child at the isolated level on Linux x86_64 with Landlock
+    ABI 4 or later and seccomp, and refuses such a run anywhere else.
 
     Capability enforcement is opt-in by design for 1.0. With capability_bag=None,
     grants are not enforced. Supplying any bag enables default-deny checks;
@@ -186,8 +200,9 @@ class BasicSecurityManager(AbstractSecurityManager):
                 host, and model.
             external_call_ceiling: Per-run ceiling on SideEffect.EXTERNAL
                 dispatches; 0 means unlimited.
-            events: Optional bus for BudgetExceededEvent on first EXTERNAL
-                ceiling cross.
+            events: Optional bus for BudgetExceededEvent on the first
+                EXTERNAL ceiling cross and BoundedRunEvent for each bounded
+                or isolated run; see bind_event_bus.
             compute_bounds: The programmatic form of limits.compute: a
                 ceiling applied beneath the settings ceiling to every bounded
                 dispatch this manager decides. None means the settings apply
@@ -262,7 +277,17 @@ class BasicSecurityManager(AbstractSecurityManager):
         return self._external_run.ceiling
 
     def bind_event_bus(self, events: Optional[AbstractEventBus]) -> None:
-        """Attach a bus for BudgetExceededEvent on EXTERNAL ceiling crosses."""
+        """Attach the bus this manager emits on.
+
+        It carries BudgetExceededEvent when the EXTERNAL call ceiling is
+        crossed and one BoundedRunEvent for each bounded or isolated run,
+        including the runs of sandbox_code_execution. from_settings binds no
+        bus, a copy from with_capability_bag shares this one, and a manager
+        without a bus emits nothing. A SimpleAgent whose executor holds this
+        manager binds it to the agent's own bus when the agent is built,
+        replacing any bus bound before, so the runs of that agent's tools are
+        seen by subscribing on the agent's events.
+        """
         self._events = events
 
     def get_external_tool_count(self) -> int:
@@ -455,36 +480,20 @@ class BasicSecurityManager(AbstractSecurityManager):
         """True when an allowlist is configured, so external tools must declare targets."""
         return self._allowed_egress is not None
 
-    def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        """
-        Execute code with Python's built-in exec.
+    def available_levels(self) -> frozenset[IsolationLevel]:
+        """Return the isolation levels a run of this manager reaches on this host.
 
-        Not a sandbox: this runs arbitrary code and exists only to satisfy
-        the interface for demonstrations. A production implementation uses
-        real isolation such as a container or gVisor.
+        The answer of the runner every bounded run of this manager goes
+        through: BOUNDED on a verified platform, ISOLATED beside it where
+        the kernel probe finds the confinement the isolated level needs,
+        and the empty set elsewhere.
         """
-        logger.warning("Executing code in a non-secure environment.")
-        if language.lower() == "python":
-            try:
-                local_scope = {}
-                exec(code, globals(), local_scope)
-                return local_scope.get(
-                    "result", 'Execution finished without a "result" variable.'
-                )
-            except Exception as e:
-                # The code is the model's; so is the exception it raised.
-                return f"Error during execution: {exception_text(e)}"
-        else:
-            return f"Unsupported language: {language}"
-
-    async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        """Async form of sandbox_code_execution; the same warning applies."""
-        return self.sandbox_code_execution(code, language)
+        return self._bounded_runner.available_levels()
 
     def compute_bounds_for(
         self, tool: "AbstractTool", *, tool_name: Optional[str] = None
-    ) -> Optional[ComputeBounds]:
-        """Return the bounds a dispatch of tool runs under, or None for in-process.
+    ) -> Optional[BoundedDispatch]:
+        """Return how a dispatch of tool runs, or None for in-process.
 
         The shared policy (ComputeBounds.for_tool) applied to the settings
         plus this manager's compute_bounds= ceiling and bounded_tools= map,
@@ -497,7 +506,6 @@ class BasicSecurityManager(AbstractSecurityManager):
             tool_name=tool_name,
             ceiling=self._compute_bounds,
             named=self._bounded_tools,
-            capability_bag=self.get_capability_bag(),
         )
 
     def run_bounded(
@@ -517,8 +525,11 @@ class BasicSecurityManager(AbstractSecurityManager):
         ConfigurationError before a run exists and emits nothing. Every
         accepted run, whatever its outcome, emits one BoundedRunEvent on
         this thread to the bus this manager holds (events= at construction,
-        or bind_event_bus); a manager with no bus emits nothing. The error
-        texts are the runner's; the manager adds none.
+        or bind_event_bus); a manager with no bus emits nothing. A request
+        accepted and then refused before any child starts - the code-run
+        entry point asked for below IsolationLevel.ISOLATED, a capability
+        bag grant that does not exist, a level or a task scope this host
+        does not reach - raises its error with a REFUSED event.
         """
         effective = self._accept_bounded_request(bounds, required, tool_name)
         report = self._bounded_report(
@@ -640,12 +651,13 @@ class BasicSecurityManager(AbstractSecurityManager):
         Shared by the sync and async forms: the event is built here, on the
         thread that ran the child, and emitted by the caller on its own.
         """
-        # For the three error outcomes the event's isolation is the level
-        # the caller required: every level the child could have run at
-        # satisfies it. The measured duration includes the pre-spawn lookup;
+        # For the three error outcomes the event names no achieved level:
+        # the parent holds no handshake it trusts for a run that produced
+        # no result. The measured duration includes the pre-spawn lookup;
         # the runner's own measure is on the result only.
         started = time.monotonic()
         try:
+            _refuse_code_below_isolated(entry_point, required)
             result = self._bounded_runner.run(
                 entry_point,
                 arguments,
@@ -660,7 +672,8 @@ class BasicSecurityManager(AbstractSecurityManager):
                 BoundedRunEvent(
                     entry_point=entry_point,
                     tool_name=tool_name,
-                    isolation=required,
+                    required=required,
+                    achieved=None,
                     bounds=effective,
                     outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED,
                     duration_seconds=time.monotonic() - started,
@@ -668,13 +681,31 @@ class BasicSecurityManager(AbstractSecurityManager):
                 ),
             )
         except SandboxUnavailableError as exc:
-            # Nothing was spawned, so the run took no time.
+            # Refused before any spawn, or by an isolated child before its
+            # entry point was imported: no entry point ran, so the run is
+            # reported as taking no time.
             return _BoundedReport(
                 exc,
                 BoundedRunEvent(
                     entry_point=entry_point,
                     tool_name=tool_name,
-                    isolation=required,
+                    required=required,
+                    achieved=None,
+                    bounds=effective,
+                    outcome=BoundedRunEvent.Outcome.REFUSED,
+                    duration_seconds=0.0,
+                ),
+            )
+        except ConfigurationError as exc:
+            # Refused before any child started, for a reason of the request
+            # itself: no entry point ran.
+            return _BoundedReport(
+                exc,
+                BoundedRunEvent(
+                    entry_point=entry_point,
+                    tool_name=tool_name,
+                    required=required,
+                    achieved=None,
                     bounds=effective,
                     outcome=BoundedRunEvent.Outcome.REFUSED,
                     duration_seconds=0.0,
@@ -686,7 +717,8 @@ class BasicSecurityManager(AbstractSecurityManager):
                 BoundedRunEvent(
                     entry_point=entry_point,
                     tool_name=tool_name,
-                    isolation=required,
+                    required=required,
+                    achieved=None,
                     bounds=effective,
                     outcome=BoundedRunEvent.Outcome.FAILED,
                     duration_seconds=time.monotonic() - started,
@@ -701,7 +733,8 @@ class BasicSecurityManager(AbstractSecurityManager):
             BoundedRunEvent(
                 entry_point=entry_point,
                 tool_name=tool_name,
-                isolation=result.isolation,
+                required=required,
+                achieved=result.isolation,
                 bounds=effective,
                 outcome=outcome,
                 duration_seconds=result.duration_seconds,
@@ -716,3 +749,19 @@ class BasicSecurityManager(AbstractSecurityManager):
         if isinstance(outcome, BoundedResult):
             return outcome
         raise outcome
+
+
+def _refuse_code_below_isolated(entry_point: str, required: IsolationLevel) -> None:
+    """Refuse a run of the code-run entry point at any level but the isolated one.
+
+    Model-written code runs only through sandbox_code_execution, which
+    always asks for IsolationLevel.ISOLATED. The entry point refuses in a
+    child that is not confined as well, but a request for it at a weaker
+    level is the caller's mistake, refused here before any child starts.
+    """
+    if entry_point == CODE_RUN_ENTRY_POINT and required is not IsolationLevel.ISOLATED:
+        raise ConfigurationError(
+            f"{CODE_RUN_ENTRY_POINT} runs model-written code and runs only at the "
+            f"{IsolationLevel.ISOLATED.value} level, not {required.value}; run the "
+            "code through sandbox_code_execution."
+        )

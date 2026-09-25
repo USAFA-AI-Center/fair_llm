@@ -12,6 +12,7 @@ one left behind fails the test that left it.
 from __future__ import annotations
 
 import errno
+import importlib
 import json
 import logging
 import os
@@ -36,13 +37,14 @@ from fairlib.core.errors import (
     SandboxWorkerError,
 )
 from fairlib.core.sandbox import (
+    BOUNDED_TOOL_ENTRY_POINT,
     Bound,
     BoundedResult,
     ComputeBounds,
     IsolationLevel,
     RaisedInChild,
 )
-from fairlib.modules.security import bounded_io, bounded_runner
+from fairlib.modules.security import bounded_io, bounded_runner, confinement
 from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.bounded_io import OutputPump, ReplyPump, RequestPump
 from fairlib.modules.security.bounded_runner import BoundedRunner
@@ -55,6 +57,8 @@ from tests.modules.conftest import (
     _wait_gone,
     _wait_group_gone,
     linux_only,
+    supported_host_only,
+    task_scope_only,
 )
 
 # Every test here may start a child, so every work directory goes under the
@@ -117,7 +121,7 @@ def frame(message):
 
 def handshake(**changes):
     message = {
-        "frame": "handshake", "protocol": 1, "isolation": "bounded",
+        "frame": "handshake", "protocol": PROTOCOL, "isolation": "bounded",
         "pid": os.getpid(), "group_leader": True, "address_space_bytes": None,
         "core_bytes": 0, "dumpable": 0, "threads_pinned": [],
         "wall_backstop_seconds": 0.0, "int_max_str_digits": 4300,
@@ -142,7 +146,12 @@ _READ_REQUEST = "fd = read_request()['result_fd']\n"
 def _fake_worker(tmp_path: Path, body: str, read_request: bool = True) -> BoundedRunner:
     """A runner whose child is a script that speaks the protocol as body says."""
     script = tmp_path / "fake_worker.py"
-    source = _FAKE_PRELUDE + (_READ_REQUEST if read_request else "") + body
+    source = (
+        f"PROTOCOL = {protocol.PROTOCOL_VERSION}\n"
+        + _FAKE_PRELUDE
+        + (_READ_REQUEST if read_request else "")
+        + body
+    )
     script.write_text(source, encoding="ascii")
     return BoundedRunner(worker_path=str(script))
 
@@ -343,6 +352,57 @@ class TestResourceBounds:
                 ComputeBounds(wall_seconds=PATIENCE_SECONDS),
             )
         assert caught.value.bound is Bound.WALL
+
+    def test_a_file_written_past_the_file_size_bound_is_the_file_size_bound(self):
+        started = time.monotonic()
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "write_file",
+                {"size": 1 << 20},
+                ComputeBounds(file_bytes=1 << 16, wall_seconds=PATIENCE_SECONDS),
+            )
+        assert caught.value.bound is Bound.FILE_SIZE
+        assert caught.value.limit == 1 << 16
+        assert "file_size bound of 65536 bytes" in str(caught.value)
+        assert time.monotonic() - started < PATIENCE_SECONDS
+
+    def test_a_file_within_the_file_size_bound_completes(self):
+        result = _run(
+            "write_file",
+            {"size": 1 << 12},
+            ComputeBounds(file_bytes=1 << 16, wall_seconds=PATIENCE_SECONDS),
+        )
+        assert result.completed and result.value == 1 << 12
+
+    def test_the_file_size_bound_holds_each_file_not_the_total(self):
+        result = _run(
+            "write_file",
+            {"size": 1 << 12, "count": 4},
+            ComputeBounds(file_bytes=1 << 13, wall_seconds=PATIENCE_SECONDS),
+        )
+        assert result.completed and result.value == 1 << 14
+
+    def test_a_target_that_catches_the_limit_itself_is_its_own_raise(self):
+        result = _run(
+            "write_file",
+            {"size": 1 << 20, "ignore_limit_signal": True},
+            ComputeBounds(file_bytes=1 << 16, wall_seconds=PATIENCE_SECONDS),
+        )
+        assert not result.completed
+        assert result.raised is not None
+        assert result.raised.type_name == "OSError"
+        assert "EFBIG" in result.raised.text or "too large" in result.raised.text
+
+    @supported_host_only
+    def test_the_file_size_bound_holds_at_the_isolated_level(self):
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "write_file",
+                {"size": 1 << 20},
+                ComputeBounds(file_bytes=1 << 16, wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert caught.value.bound is Bound.FILE_SIZE
 
     @pytest.mark.parametrize("number", [signal.SIGALRM, signal.SIGXCPU])
     def test_a_bound_signal_with_no_such_bound_set_is_a_worker_error(self, number):
@@ -792,12 +852,29 @@ class TestRefusalsBeforeAnythingIsStarted:
             _run("echo", {"value": "x" * 2000})
         assert spawned == []
 
-    def test_the_isolated_level_is_refused_in_this_slice(self, spawned):
+    def test_the_isolated_level_is_refused_where_the_probe_says_unsupported(
+        self, spawned, isolation_unsupported
+    ):
         with pytest.raises(SandboxUnavailableError) as caught:
-            _run("echo", {"value": 1}, required=IsolationLevel.ISOLATED)
+            isolation_unsupported.runner().run(
+                _entry("echo"),
+                {"value": 1},
+                ComputeBounds(),
+                required=IsolationLevel.ISOLATED,
+            )
         assert caught.value.required is IsolationLevel.ISOLATED
         assert caught.value.available == frozenset({IsolationLevel.BOUNDED})
+        assert isolation_unsupported.support.reason in str(caught.value)
+        assert isolation_unsupported.calls == 1
         assert spawned == []
+
+    @supported_host_only
+    def test_the_isolated_level_runs_on_a_host_that_confines(self, spawned):
+        result = _run("echo", {"value": 1}, required=IsolationLevel.ISOLATED)
+        assert result.completed
+        assert result.value == 1
+        assert result.isolation is IsolationLevel.ISOLATED
+        assert len(spawned) == 1
 
     def test_a_level_or_bounds_of_the_wrong_type(self, spawned):
         no_bounds: Any = None
@@ -929,7 +1006,9 @@ _HOSTILE_REPLIES = {
     ),
     "group_leader_false": "send(fd, handshake(group_leader=False) + result(value=1))\n",
     "group_leader_not_a_bool": "send(fd, handshake(group_leader=1) + result(value=1))\n",
-    "a_wrong_protocol_version": "send(fd, handshake(protocol=2) + result(value=1))\n",
+    "a_wrong_protocol_version": (
+        "send(fd, handshake(protocol=PROTOCOL + 1) + result(value=1))\n"
+    ),
     "a_protocol_version_that_is_a_bool": (
         "send(fd, handshake(protocol=True) + result(value=1))\n"
     ),
@@ -1024,6 +1103,28 @@ class TestHostileReplies:
         bounds = ComputeBounds(memory_bytes=1 << 30, wall_seconds=PATIENCE_SECONDS)
         with pytest.raises(SandboxWorkerError, match="address"):
             _run_fake(tmp_path, body, bounds)
+
+    def test_a_file_size_signal_with_no_file_size_bound_is_a_worker_error(
+        self, tmp_path
+    ):
+        body = (
+            "send(fd, handshake())\n"
+            "signal.signal(signal.SIGXFSZ, signal.SIG_DFL)\n"
+            "os.kill(os.getpid(), signal.SIGXFSZ)\n"
+            "time.sleep(5)\n"
+        )
+        with pytest.raises(SandboxWorkerError, match="SIGXFSZ"):
+            _run_fake(tmp_path, body)
+
+    def test_a_file_size_bound_the_handshake_does_not_attest(self, tmp_path):
+        body = "send(fd, handshake() + result(value=1))\n"
+        with pytest.raises(SandboxWorkerError, match="file-size"):
+            _run_fake(tmp_path, body, ComputeBounds(file_bytes=4096))
+
+    def test_a_file_size_limit_wider_than_the_bound_is_refused(self, tmp_path):
+        body = "send(fd, handshake(file_size_bytes=8192) + result(value=1))\n"
+        with pytest.raises(SandboxWorkerError, match="file-size"):
+            _run_fake(tmp_path, body, ComputeBounds(file_bytes=4096))
 
     def test_a_child_that_never_reads_its_request_is_the_wall_bound(self, tmp_path):
         started = time.monotonic()
@@ -1150,7 +1251,7 @@ class TestEveryOsFailureIsTyped:
             raise _os_error(errno.EBUSY)
 
         work_root.expect_leak = True
-        monkeypatch.setattr(shutil, "rmtree", refuse)
+        monkeypatch.setattr(bounded_runner, "_remove_tree", refuse)
         with pytest.raises(SandboxWorkerError, match="could not be removed"):
             _run("echo", {"value": 1})
         monkeypatch.undo()
@@ -1163,7 +1264,7 @@ class TestEveryOsFailureIsTyped:
 
         work_root.expect_leak = True
         caplog.set_level(logging.WARNING, logger=bounded_runner.__name__)
-        monkeypatch.setattr(shutil, "rmtree", refuse)
+        monkeypatch.setattr(bounded_runner, "_remove_tree", refuse)
         with pytest.raises(ResourceBoundExceededError):
             _run(
                 "sleep",
@@ -1298,9 +1399,14 @@ except SandboxUnavailableError as exc:
 
 class TestAvailability:
     @linux_only
-    def test_this_platform_reaches_the_bounded_level_only(self):
+    def test_this_platform_reaches_the_levels_its_probe_allows(self):
         levels = BoundedRunner().available_levels()
-        assert levels == frozenset({IsolationLevel.BOUNDED})
+        if confinement.probe_support().verified:
+            assert levels == frozenset(
+                {IsolationLevel.BOUNDED, IsolationLevel.ISOLATED}
+            )
+        else:
+            assert levels == frozenset({IsolationLevel.BOUNDED})
 
     def test_the_module_imports_and_refuses_where_the_posix_pieces_are_absent(self):
         done = subprocess.run(
@@ -1328,6 +1434,66 @@ class TestAvailability:
         assert spawned == []
 
 
+class _CountingProbe:
+    def __init__(self, answer: object) -> None:
+        self.answer = answer
+        self.calls = 0
+
+    def __call__(self) -> object:
+        self.calls += 1
+        return self.answer
+
+
+class TestTheIsolationProbe:
+    def test_the_default_probe_is_the_confinement_probe(self, monkeypatch):
+        probe = _CountingProbe(confinement.assess_support("x86_64", 0, False))
+        monkeypatch.setattr(confinement, "probe_support", probe)
+        runner = BoundedRunner()
+        runner.available_levels()
+        assert probe.calls == (1 if bounded_runner._platform_supports_bounds() else 0)
+
+    @linux_only
+    def test_a_runner_asks_the_probe_once(self, spawned):
+        probe = _CountingProbe(confinement.assess_support("x86_64", 0, False))
+        runner = BoundedRunner(isolation_probe=probe)
+        runner.available_levels()
+        runner.available_levels()
+        for _attempt in range(2):
+            with pytest.raises(SandboxUnavailableError):
+                runner.run(
+                    _entry("echo"),
+                    {"value": 1},
+                    ComputeBounds(),
+                    required=IsolationLevel.ISOLATED,
+                )
+        assert runner.run(_entry("echo"), {"value": 1}, ComputeBounds()).value == 1
+        assert probe.calls == 1
+
+    @linux_only
+    def test_a_supported_answer_offers_the_isolated_level(self):
+        probe = _CountingProbe(confinement.assess_support("x86_64", 4, True))
+        assert probe.answer.verified
+        runner = BoundedRunner(isolation_probe=probe)
+        assert runner.available_levels() == frozenset(
+            {IsolationLevel.BOUNDED, IsolationLevel.ISOLATED}
+        )
+        assert probe.calls == 1
+
+    @pytest.mark.parametrize("probe", ["probe_support", 0, object()])
+    def test_a_probe_that_is_not_callable_is_refused(self, probe):
+        with pytest.raises(ConfigurationError, match="isolation_probe"):
+            BoundedRunner(isolation_probe=probe)
+
+    @linux_only
+    def test_an_answer_that_is_not_a_support_record_is_refused(self, spawned):
+        runner = BoundedRunner(isolation_probe=_CountingProbe({"reason": ""}))
+        with pytest.raises(ConfigurationError, match="ConfinementSupport"):
+            runner.available_levels()
+        with pytest.raises(ConfigurationError, match="ConfinementSupport"):
+            runner.run(_entry("echo"), {"value": 1}, ComputeBounds())
+        assert spawned == []
+
+
 class TestTheSourcesStayClean:
     _EVERYWHERE = ("pickle", "marshal", "preexec_fn", "multiprocessing")
     # Descriptor numbers pass 1023 only in a long-lived parent, so the call
@@ -1347,3 +1513,1112 @@ class TestTheSourcesStayClean:
         source = (Path(protocol.__file__).parent / name).read_text(encoding="utf-8")
         forbidden = self._EVERYWHERE + (self._IN_THE_PARENT if parent_side else ())
         assert [word for word in forbidden if word in source] == []
+
+
+@linux_only
+class TestTheReplyCeiling:
+    """The protocol caps a reply whatever limits.compute.reply_bytes says."""
+
+    def test_the_ceiling_is_a_private_protocol_constant(self):
+        import fairlib
+
+        assert bounded_io.MAX_REPLY_BYTES == 64 << 20
+        assert "MAX_REPLY_BYTES" not in fairlib.__all__
+
+    def test_an_unlimited_setting_still_stops_at_the_ceiling(
+        self, compute, monkeypatch, spawned
+    ):
+        compute(reply_bytes=0)
+        monkeypatch.setattr(bounded_io, "MAX_REPLY_BYTES", 4096)
+        started = time.monotonic()
+        with pytest.raises(SandboxWorkerError, match="ceiling of 4096"):
+            _run("echo", {"value": "v" * 100000}, ComputeBounds(wall_seconds=30))
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_a_setting_above_the_ceiling_is_held_to_it(self, compute, monkeypatch):
+        compute(reply_bytes=1 << 20)
+        monkeypatch.setattr(bounded_io, "MAX_REPLY_BYTES", 4096)
+        with pytest.raises(SandboxWorkerError, match="ceiling of 4096"):
+            _run("echo", {"value": "v" * 100000}, ComputeBounds(wall_seconds=30))
+
+    def test_a_setting_below_the_ceiling_is_the_cap(self, compute, monkeypatch):
+        compute(reply_bytes=2048)
+        monkeypatch.setattr(bounded_io, "MAX_REPLY_BYTES", 1 << 20)
+        with pytest.raises(SandboxWorkerError, match="reply_bytes"):
+            _run("echo", {"value": "v" * 100000}, ComputeBounds(wall_seconds=30))
+
+    def test_a_reply_under_the_ceiling_is_accepted(self, compute):
+        compute(reply_bytes=0)
+        assert _run("echo", {"value": "v" * 100000}).value == "v" * 100000
+
+    def test_a_pump_given_no_cap_takes_the_ceiling(self, monkeypatch):
+        monkeypatch.setattr(bounded_io, "MAX_REPLY_BYTES", 16)
+        frame = protocol.encode_frame({"frame": "result", "value": "x" * 64})
+        assert frame is not None
+        read_end, write_end = os.pipe()
+        try:
+            os.set_blocking(read_end, False)
+            os.write(write_end, frame)
+            os.close(write_end)
+            pump = ReplyPump(read_end, 0)
+            pump.drain()
+            pump.finish()
+            assert pump.problem is not None and "ceiling" in pump.problem
+        finally:
+            os.close(read_end)
+
+
+@linux_only
+class TestTheRequestNamesTheRequiredLevel:
+    def test_the_child_receives_the_required_level(self, tmp_path):
+        body = (
+            "request = read_request()\n"
+            "send(request['result_fd'], handshake() + "
+            "result(value=request['required']))\n"
+        )
+        result = _run_fake(tmp_path, body, read_request=False)
+        assert result.value == IsolationLevel.BOUNDED.value
+
+
+def _supported() -> confinement.ConfinementSupport:
+    return confinement.assess_support("x86_64", 4, True)
+
+
+@linux_only
+class TestAnIsolatedChildThatCannotConfineItself:
+    def test_its_refusal_is_sandbox_unavailable_with_its_reason(
+        self, tmp_path, spawned
+    ):
+        body = (
+            "send(fd, result('isolation_failed', "
+            "text='Landlock ABI 2 is below the required 4.'))\n"
+            "sys.exit(71)\n"
+        )
+        script = tmp_path / "refusing_worker.py"
+        script.write_text(
+            f"PROTOCOL = {protocol.PROTOCOL_VERSION}\n"
+            + _FAKE_PRELUDE
+            + _READ_REQUEST
+            + body,
+            encoding="ascii",
+        )
+        runner = BoundedRunner(str(script), isolation_probe=_supported)
+        with pytest.raises(SandboxUnavailableError) as caught:
+            runner.run(
+                _entry("echo"),
+                {"value": 1},
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert not isinstance(caught.value, SandboxWorkerError)
+        assert caught.value.required is IsolationLevel.ISOLATED
+        assert caught.value.available == frozenset({IsolationLevel.BOUNDED})
+        assert "Landlock ABI 2 is below the required 4." in str(caught.value)
+        assert len(spawned) == 1
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_the_same_status_after_the_handshake_stays_a_failed_child(self, tmp_path):
+        body = (
+            "send(fd, handshake(isolation='isolated') + "
+            "result('isolation_failed', text='forged'))\n"
+            "sys.exit(71)\n"
+        )
+        script = tmp_path / "late_worker.py"
+        script.write_text(
+            f"PROTOCOL = {protocol.PROTOCOL_VERSION}\n"
+            + _FAKE_PRELUDE
+            + _READ_REQUEST
+            + body,
+            encoding="ascii",
+        )
+        runner = BoundedRunner(str(script), isolation_probe=_supported)
+        with pytest.raises(SandboxWorkerError, match="isolation_failed"):
+            runner.run(
+                _entry("echo"),
+                {"value": 1},
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+
+
+_REPORT_REQUEST_AND_SETTINGS = """
+request = read_request()
+path = os.environ.get("FAIR_LLM_SETTINGS", "")
+text = open(path).read() if path else ""
+send(request["result_fd"], handshake(isolation=request["required"]) + result(value={
+    "origins": request["origins"],
+    "grants": request["grants"],
+    "environ": sorted(os.environ),
+    "settings_path": path,
+    "settings": text,
+    "cwd": os.getcwd(),
+}))
+"""
+
+
+def _report(
+    tmp_path: Path,
+    entry_point: str,
+    arguments: dict[str, Any],
+    required: IsolationLevel,
+) -> dict[str, Any]:
+    script = tmp_path / "reporting_worker.py"
+    script.write_text(
+        f"PROTOCOL = {protocol.PROTOCOL_VERSION}\n"
+        + _FAKE_PRELUDE
+        + _REPORT_REQUEST_AND_SETTINGS,
+        encoding="ascii",
+    )
+    runner = BoundedRunner(str(script), isolation_probe=_supported)
+    result = runner.run(
+        entry_point,
+        arguments,
+        ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+        required=required,
+    )
+    assert isinstance(result.value, dict)
+    return result.value
+
+
+@linux_only
+class TestWhatAnIsolatedRequestCarries:
+    def test_a_bounded_request_carries_no_origins_and_no_settings(self, tmp_path):
+        seen = _report(tmp_path, _entry("echo"), {"value": 1}, IsolationLevel.BOUNDED)
+        assert seen["origins"] == {"read_dirs": [], "read_files": [], "list_dirs": []}
+        assert "FAIR_LLM_SETTINGS" not in seen["environ"]
+
+    def test_an_isolated_request_names_a_key_free_settings_file_in_the_work_dir(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(
+            config_mod.settings.api_keys, "openai_api_key", "sk-runner-sentinel"
+        )
+        seen = _report(tmp_path, _entry("echo"), {"value": 1}, IsolationLevel.ISOLATED)
+        settings_path = Path(seen["settings_path"])
+        assert settings_path.parent.parent == Path(seen["cwd"])
+        document = json.loads(seen["settings"])
+        assert document == json.loads(bounded_runner._child_settings_text())
+        assert "sk-runner-sentinel" not in seen["settings"]
+        assert "FAIR_LLM_SETTINGS" in seen["environ"]
+
+    def test_fairlibs_own_entry_point_names_its_package_and_the_enclosing_names(
+        self, tmp_path
+    ):
+        seen = _report(tmp_path, _entry("echo"), {"value": 1}, IsolationLevel.ISOLATED)
+        package = Path(confinement.FAIRLIB_ROOT)
+        origins = seen["origins"]
+        assert origins["read_dirs"] == [str(package / "modules" / "security")]
+        # fairlib.modules is a namespace package: it has no __init__ file.
+        assert origins["read_files"] == [str(package / "__init__.py")]
+        assert origins["list_dirs"] == [
+            str(package),
+            str(package / "modules"),
+            str(package.parent),
+        ]
+
+    def test_a_tool_dispatch_names_the_tool_class_module_as_well(
+        self, tmp_path, monkeypatch
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "runner_origin_tool.py").write_text("VALUE = 1\n")
+        monkeypatch.syspath_prepend(str(project))
+        importlib.invalidate_caches()
+        seen = _report(
+            tmp_path,
+            BOUNDED_TOOL_ENTRY_POINT,
+            {
+                "tool": "runner_origin_tool:SomeTool",
+                "construction": {},
+                "tool_input": {},
+            },
+            IsolationLevel.ISOLATED,
+        )
+        origins = seen["origins"]
+        assert str(project / "runner_origin_tool.py") in origins["read_files"]
+        assert str(project) in origins["list_dirs"]
+        assert str(project) not in origins["read_dirs"]
+        sys.modules.pop("runner_origin_tool", None)
+
+    def test_a_tool_dispatch_without_a_class_path_is_refused_before_any_spawn(
+        self, spawned
+    ):
+        runner = BoundedRunner(isolation_probe=_supported)
+        with pytest.raises(SandboxWorkerError, match="ClassName"):
+            runner.run(
+                BOUNDED_TOOL_ENTRY_POINT,
+                {"tool": 7, "construction": {}, "tool_input": {}},
+                ComputeBounds(),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert spawned == []
+
+
+class TestOriginRules:
+    """What the parent lets an isolated child read of the modules it runs."""
+
+    @pytest.fixture
+    def project(self, tmp_path, monkeypatch) -> Path:
+        root = tmp_path / "project"
+        root.mkdir()
+        monkeypatch.syspath_prepend(str(root))
+        yield root
+        for name in list(sys.modules):
+            if name.split(".")[0] in {"origin_plain", "origin_pkg"}:
+                sys.modules.pop(name, None)
+
+    def test_a_plain_top_level_module_is_its_file_and_its_directory_names(
+        self, project
+    ):
+        (project / "origin_plain.py").write_text("")
+        importlib.invalidate_caches()
+        rules = bounded_runner._origin_rules(["origin_plain"], "test")
+        assert rules == {
+            "read_dirs": (),
+            "read_files": (str(project / "origin_plain.py"),),
+            "list_dirs": (str(project),),
+        }
+
+    def test_a_module_two_packages_down_is_its_package_and_the_enclosing_names(
+        self, project
+    ):
+        sub = project / "origin_pkg" / "sub"
+        sub.mkdir(parents=True)
+        (project / "origin_pkg" / "__init__.py").write_text("")
+        (sub / "__init__.py").write_text("")
+        (sub / "mod.py").write_text("")
+        importlib.invalidate_caches()
+        rules = bounded_runner._origin_rules(["origin_pkg.sub.mod"], "test")
+        assert rules == {
+            "read_dirs": (str(sub),),
+            "read_files": (str(project / "origin_pkg" / "__init__.py"),),
+            "list_dirs": (str(project / "origin_pkg"), str(project)),
+        }
+
+    def test_a_package_itself_is_its_directory(self, project):
+        (project / "origin_pkg").mkdir()
+        (project / "origin_pkg" / "__init__.py").write_text("")
+        importlib.invalidate_caches()
+        rules = bounded_runner._origin_rules(["origin_pkg"], "test")
+        assert rules == {
+            "read_dirs": (str(project / "origin_pkg"),),
+            "read_files": (),
+            "list_dirs": (str(project),),
+        }
+
+    def test_a_module_that_cannot_be_found_is_refused(self):
+        with pytest.raises(SandboxWorkerError, match="cannot be found"):
+            bounded_runner._origin_rules(["origin_nowhere_to_be_found"], "test")
+
+
+_WRITER = "fairlib.modules.action.tools.builtin_tools.write_file:WriteFileTool"
+_READER = "fairlib.modules.security.sandbox_selftest:SelftestTool"
+
+
+def _carrying(tool: str, *prefixes: str) -> dict[str, Any]:
+    return {
+        "tool": tool,
+        "construction": {},
+        "tool_input": {},
+        "capability_bag": {
+            "tools": [],
+            "path_prefixes": sorted(prefixes),
+            "hosts": [],
+            "models": [],
+        },
+    }
+
+
+@pytest.fixture
+def grant_tree(tmp_path: Path) -> Path:
+    root = (tmp_path / "grants").resolve()
+    (root / "dir").mkdir(parents=True)
+    (root / "file.txt").write_text("x")
+    return root
+
+
+@linux_only
+class TestTheBagsPathGrantsAtTheIsolatedLevel:
+    def test_a_read_only_tool_gets_read_rules_on_its_grants(self, tmp_path, grant_tree):
+        seen = _report(
+            tmp_path,
+            BOUNDED_TOOL_ENTRY_POINT,
+            _carrying(_READER, str(grant_tree / "dir"), str(grant_tree / "file.txt")),
+            IsolationLevel.ISOLATED,
+        )
+        assert seen["grants"] == {
+            "read_dirs": [str(grant_tree / "dir")],
+            "read_files": [str(grant_tree / "file.txt")],
+            "write_dirs": [],
+            "write_files": [],
+        }
+
+    def test_a_mutating_tool_gets_write_rules_on_its_grants(self, tmp_path, grant_tree):
+        # The runner reads the side effect from the class the parent already
+        # imported to dispatch it, so this test imports it the same way.
+        importlib.import_module(_WRITER.partition(":")[0])
+        seen = _report(
+            tmp_path,
+            BOUNDED_TOOL_ENTRY_POINT,
+            _carrying(_WRITER, str(grant_tree / "dir"), str(grant_tree / "file.txt")),
+            IsolationLevel.ISOLATED,
+        )
+        assert seen["grants"] == {
+            "read_dirs": [],
+            "read_files": [],
+            "write_dirs": [str(grant_tree / "dir")],
+            "write_files": [str(grant_tree / "file.txt")],
+        }
+
+    def test_a_bounded_run_carries_no_path_rules(self, tmp_path, grant_tree):
+        seen = _report(
+            tmp_path,
+            BOUNDED_TOOL_ENTRY_POINT,
+            _carrying(_READER, str(grant_tree / "dir")),
+            IsolationLevel.BOUNDED,
+        )
+        assert seen["grants"] == {
+            "read_dirs": [],
+            "read_files": [],
+            "write_dirs": [],
+            "write_files": [],
+        }
+
+    def test_a_grant_that_does_not_exist_is_refused_before_any_spawn(
+        self, tmp_path, grant_tree, spawned, work_root
+    ):
+        missing = grant_tree / "not-yet" / "made"
+        runner = BoundedRunner(isolation_probe=_supported)
+        with pytest.raises(ConfigurationError) as info:
+            runner.run(
+                BOUNDED_TOOL_ENTRY_POINT,
+                _carrying(_READER, str(missing)),
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert str(missing) in str(info.value)
+        assert not isinstance(info.value, SandboxUnavailableError)
+        assert spawned == []
+        assert not missing.exists() and not missing.parent.exists()
+        assert list(work_root.path.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        "carried",
+        [
+            "not a bag",
+            {"tools": [], "hosts": [], "models": []},
+            {"tools": [], "path_prefixes": ["relative"], "hosts": [], "models": []},
+            {"tools": [], "path_prefixes": [7], "hosts": [], "models": []},
+        ],
+    )
+    def test_a_carried_bag_of_the_wrong_shape_is_refused_before_any_spawn(
+        self, carried, spawned
+    ):
+        arguments = _carrying(_READER)
+        arguments["capability_bag"] = carried
+        runner = BoundedRunner(isolation_probe=_supported)
+        with pytest.raises(SandboxWorkerError, match="capability bag"):
+            runner.run(
+                BOUNDED_TOOL_ENTRY_POINT,
+                arguments,
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert spawned == []
+
+
+def _spawn_many(count: int) -> dict[str, Any]:
+    return {
+        "count": count,
+        "ignore_sigterm": False,
+        "hold_stdout": False,
+        "seconds": 2.0,
+        "linger": False,
+        "pid_file": "",
+    }
+
+
+@linux_only
+class TestTheTaskBoundIsRefusedWithoutAScope:
+    """No user systemd session, no task bound: refused before anything starts."""
+
+    def test_no_runtime_directory_is_a_refusal_naming_the_bound(
+        self, spawned, monkeypatch
+    ):
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+        with pytest.raises(SandboxUnavailableError, match="max_tasks") as caught:
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+        assert "XDG_RUNTIME_DIR" in str(caught.value)
+        assert caught.value.required is IsolationLevel.BOUNDED
+        assert caught.value.available == frozenset()
+        assert spawned == []
+
+    def test_a_runtime_directory_with_no_bus_is_a_refusal(
+        self, spawned, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        with pytest.raises(SandboxUnavailableError, match="bus"):
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+        assert spawned == []
+
+    def test_no_systemd_run_on_the_path_is_a_refusal(
+        self, spawned, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("PATH", str(tmp_path))
+        with pytest.raises(SandboxUnavailableError, match="systemd-run"):
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+        assert spawned == []
+
+    def test_a_relative_runtime_directory_is_a_refusal(self, spawned, monkeypatch):
+        monkeypatch.setenv("XDG_RUNTIME_DIR", "run/user")
+        with pytest.raises(SandboxUnavailableError, match="XDG_RUNTIME_DIR"):
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+        assert spawned == []
+
+    def test_without_a_task_bound_no_scope_is_asked_for(self, spawned, monkeypatch):
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+        assert _run("echo", {"value": 1}).value == 1
+        assert spawned[0].args[0] == sys.executable
+        assert "XDG_RUNTIME_DIR" not in str(spawned[0].args)
+
+
+@linux_only
+@task_scope_only
+class TestTheTaskBound:
+    def test_the_child_starts_under_an_absolute_systemd_run_scope(self, spawned):
+        result = _run("echo", {"value": 7}, ComputeBounds(max_tasks=16))
+        assert result.value == 7
+        argv = list(spawned[0].args)
+        assert os.path.isabs(argv[0]) and os.path.basename(argv[0]) == "systemd-run"
+        assert argv[1:4] == ["--user", "--scope", "--collect"]
+        assert "TasksMax=16" in argv
+        assert not any(item.startswith("RuntimeMaxSec=") for item in argv)
+        assert argv[argv.index("--") + 1 :][:2] == [sys.executable, "-I"]
+
+    def test_a_wall_bound_gives_the_scope_a_runtime_past_the_parents_deadline(
+        self, spawned, compute
+    ):
+        compute(kill_grace_seconds=0.5)
+        _run("echo", {"value": 1}, ComputeBounds(max_tasks=16, wall_seconds=30.0))
+        argv = list(spawned[0].args)
+        assert "RuntimeMaxSec=30500000us" in argv
+        assert "TimeoutStopSec=500000us" in argv
+
+    def test_the_leader_keeps_its_own_session_and_group(self):
+        result = _run("report_environment", bounds=ComputeBounds(max_tasks=16))
+        seen = result.value
+        assert isinstance(seen, dict)
+        assert seen["pid"] == seen["pgid"] == seen["sid"]
+        assert "XDG_RUNTIME_DIR" not in seen["environ_keys"]
+
+    def test_some_fork_past_the_cap_fails_in_the_child(self):
+        # The cap counts threads as well as processes, so where exactly the
+        # first fork fails is not pinned; that one does, and the run ends.
+        result = _run(
+            "spawn_children",
+            _spawn_many(16),
+            ComputeBounds(max_tasks=4, wall_seconds=PATIENCE_SECONDS),
+        )
+        assert not result.completed
+        assert result.raised is not None
+        assert result.raised.type_name == "BlockingIOError"
+
+    def test_forks_within_the_cap_complete(self):
+        result = _run(
+            "spawn_children",
+            _spawn_many(2),
+            ComputeBounds(max_tasks=64, wall_seconds=PATIENCE_SECONDS),
+        )
+        assert result.completed
+
+    @supported_host_only
+    def test_the_cap_holds_at_the_isolated_level(self):
+        result = _run(
+            "spawn_children",
+            _spawn_many(16),
+            ComputeBounds(max_tasks=4, wall_seconds=PATIENCE_SECONDS),
+            required=IsolationLevel.ISOLATED,
+        )
+        assert result.raised is not None
+        assert result.raised.type_name == "BlockingIOError"
+        assert result.isolation is IsolationLevel.ISOLATED
+
+    def test_the_scopes_runtime_stop_is_the_wall_bound(self, monkeypatch):
+        """With the parent's deadline and the child's timer both gone, the scope ends it."""
+        monkeypatch.setattr(bounded_runner._Run, "_deadline", lambda self: None)
+        started = time.monotonic()
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "sleep",
+                {"seconds": PATIENCE_SECONDS, "disarm_backstop": True},
+                ComputeBounds(max_tasks=16, wall_seconds=1.0),
+            )
+        assert caught.value.bound is Bound.WALL
+        assert time.monotonic() - started < PATIENCE_SECONDS / 2
+
+    def test_a_sigterm_before_the_wall_is_not_the_wall_bound(self):
+        with pytest.raises(SandboxWorkerError, match="SIGTERM"):
+            _run(
+                "kill_self",
+                {"signal_number": int(signal.SIGTERM)},
+                ComputeBounds(max_tasks=16, wall_seconds=PATIENCE_SECONDS),
+            )
+
+    def test_a_handshake_that_does_not_attest_the_task_limit_is_refused(self, tmp_path):
+        body = "send(fd, handshake() + result(value=1))\n"
+        with pytest.raises(SandboxWorkerError, match="task limit"):
+            _run_fake(tmp_path, body, ComputeBounds(max_tasks=16))
+
+    def test_a_task_limit_wider_than_the_bound_is_refused(self, tmp_path):
+        body = "send(fd, handshake(tasks_max=64) + result(value=1))\n"
+        with pytest.raises(SandboxWorkerError, match="task limit"):
+            _run_fake(tmp_path, body, ComputeBounds(max_tasks=16))
+
+    def test_the_audit_line_names_the_task_bound(self, caplog):
+        caplog.set_level(logging.INFO, logger=bounded_runner.__name__)
+        _run("echo", {"value": 1}, ComputeBounds(max_tasks=16))
+        (record,) = [r for r in caplog.records if r.name == bounded_runner.__name__]
+        assert "tasks=16" in record.getMessage()
+
+
+def _fake_launcher(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stderr: str, status: int
+) -> None:
+    """Start every scoped run through a script that writes stderr and exits, as a
+    launcher that could not reach the user's service manager does."""
+    launcher = tmp_path / "systemd-run"
+    launcher.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' {stderr!r} >&2\nexit {status}\n",
+        encoding="ascii",
+    )
+    launcher.chmod(0o700)
+    monkeypatch.setattr(
+        bounded_runner,
+        "_task_scope",
+        lambda: bounded_runner._TaskScope(str(launcher), str(tmp_path)),
+    )
+
+
+@linux_only
+class TestAScopeThatDidNotStart:
+    """The service manager can go away between the probe and the spawn."""
+
+    def test_the_launchers_own_failure_is_a_refusal_naming_the_bound(
+        self, monkeypatch, tmp_path
+    ):
+        _fake_launcher(
+            monkeypatch,
+            tmp_path,
+            "Failed to connect to bus: No such file or directory",
+            1,
+        )
+        with pytest.raises(SandboxUnavailableError, match="max_tasks") as caught:
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+        assert "Failed to connect to bus" in str(caught.value)
+        assert caught.value.required is IsolationLevel.BOUNDED
+        assert caught.value.available == frozenset()
+
+    def test_a_child_that_exits_1_with_its_own_text_is_a_failed_child(
+        self, monkeypatch, tmp_path
+    ):
+        _fake_launcher(monkeypatch, tmp_path, "Traceback (most recent call last):", 1)
+        with pytest.raises(SandboxWorkerError, match="wrote no reply"):
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+
+    def test_the_launchers_text_with_another_status_is_a_failed_child(
+        self, monkeypatch, tmp_path
+    ):
+        _fake_launcher(monkeypatch, tmp_path, "Failed to do something", 3)
+        with pytest.raises(SandboxWorkerError, match="wrote no reply"):
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+
+
+class TestTheTaskScopeSkipGuard:
+    def test_a_host_that_can_start_a_scope_never_skips_the_task_bound_tests(self):
+        """Fails when this host plainly starts a user scope but the probe says no."""
+        launcher = shutil.which("systemd-run")
+        if launcher is None or not sys.platform.startswith("linux"):
+            return
+        try:
+            started = subprocess.run(
+                [
+                    launcher,
+                    "--user",
+                    "--scope",
+                    "--collect",
+                    "--quiet",
+                    "-p",
+                    "TasksMax=8",
+                    "--",
+                    "true",
+                ],
+                capture_output=True,
+                timeout=PATIENCE_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return
+        pids = Path("/sys/fs/cgroup/user.slice") / f"user-{os.getuid()}.slice"
+        controllers = pids / f"user@{os.getuid()}.service" / "cgroup.controllers"
+        try:
+            delegated = "pids" in controllers.read_text().split()
+        except OSError:
+            delegated = False
+        if started.returncode == 0 and delegated:
+            assert not isinstance(bounded_runner._task_scope(), str), (
+                "this host starts a user scope with a task bound, yet the task "
+                f"bound tests would skip: {bounded_runner._task_scope()}"
+            )
+
+
+def _isolated_fake(tmp_path: Path, body: str) -> BoundedRunner:
+    script = tmp_path / "isolated_fake_worker.py"
+    script.write_text(
+        f"PROTOCOL = {protocol.PROTOCOL_VERSION}\n"
+        + _FAKE_PRELUDE
+        + _READ_REQUEST
+        + body,
+        encoding="ascii",
+    )
+    return BoundedRunner(str(script), isolation_probe=_supported)
+
+
+@linux_only
+class TestAFailureThatIsNotTheConfinement:
+    def test_a_bound_the_child_could_not_apply_is_a_failed_child(
+        self, tmp_path, spawned
+    ):
+        """Only the confinement steps say the host cannot isolate; this is not one."""
+        runner = _isolated_fake(
+            tmp_path,
+            "send(fd, result('confinement_failed', "
+            "text='The liveness watch could not be armed.'))\n"
+            "sys.exit(69)\n",
+        )
+        with pytest.raises(SandboxWorkerError) as caught:
+            runner.run(
+                _entry("echo"),
+                {"value": 1},
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert not isinstance(caught.value, SandboxUnavailableError)
+        assert "liveness watch" in str(caught.value)
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_memory_exhausted_before_the_handshake_is_the_memory_bound(self, tmp_path):
+        runner = _isolated_fake(
+            tmp_path,
+            "send(fd, result('memory', text='out of memory'))\nsys.exit(68)\n",
+        )
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            runner.run(
+                _entry("echo"),
+                {"value": 1},
+                ComputeBounds(memory_bytes=1 << 24, wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert caught.value.bound is Bound.MEMORY
+
+
+@linux_only
+@supported_host_only
+class TestAnIsolatedRunUnderASmallMemoryBound:
+    """Exhaustion before the handshake is never taken for a host that cannot isolate."""
+
+    @pytest.mark.parametrize("mebibytes", [2, 8, 16, 28])
+    def test_exhaustion_before_the_handshake_is_the_bound_or_a_failed_child(
+        self, spawned, mebibytes
+    ):
+        # The memory bound is headroom above what the child already maps, so
+        # where it runs out depends on the allocator: loading the confinement
+        # (the memory bound) or mapping the watchdog thread's stack (a failed
+        # child that names the watchdog). Neither is ever a refusal of the
+        # isolated level.
+        with pytest.raises((SandboxWorkerError, ResourceBoundExceededError)) as caught:
+            _run(
+                "echo",
+                {"value": 1},
+                ComputeBounds(
+                    memory_bytes=mebibytes << 20, wall_seconds=PATIENCE_SECONDS
+                ),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert not isinstance(caught.value, SandboxUnavailableError)
+        if isinstance(caught.value, ResourceBoundExceededError):
+            assert caught.value.bound is Bound.MEMORY
+        else:
+            assert "liveness watch" in str(caught.value)
+
+
+@linux_only
+class TestAHandshakeBelowTheRequiredLevel:
+    @pytest.mark.parametrize("claimed", ["bounded", "none", None])
+    def test_an_isolated_run_refuses_a_weaker_handshake(
+        self, tmp_path, spawned, claimed
+    ):
+        runner = _isolated_fake(
+            tmp_path,
+            f"send(fd, handshake(isolation={claimed!r}) + result(value=1))\n"
+            "sys.exit(0)\n",
+        )
+        with pytest.raises(SandboxWorkerError, match="satisfies isolated"):
+            runner.run(
+                _entry("echo"),
+                {"value": 1},
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert len(spawned) == 1
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    @pytest.mark.parametrize("claimed", ["bounded", "none", None, 3])
+    def test_the_reader_refuses_a_weaker_level(self, claimed):
+        reader = bounded_io.ReplyReader(
+            "m:f", ComputeBounds(), IsolationLevel.ISOLATED, 200, 42
+        )
+        frame = {
+            "frame": "handshake",
+            "protocol": protocol.PROTOCOL_VERSION,
+            "isolation": claimed,
+            "pid": 42,
+            "group_leader": True,
+        }
+        with pytest.raises(SandboxWorkerError, match="satisfies isolated"):
+            reader.handshake(frame)
+        frame["isolation"] = "isolated"
+        assert reader.handshake(frame) is IsolationLevel.ISOLATED
+
+
+def _attesting(**fields: Any) -> dict[str, Any]:
+    frame: dict[str, Any] = {
+        "frame": "handshake",
+        "protocol": protocol.PROTOCOL_VERSION,
+        "isolation": "bounded",
+        "pid": 42,
+        "group_leader": True,
+    }
+    frame.update(fields)
+    return frame
+
+
+class TestTheLimitsAHandshakeAttests:
+    """The parent believes a bound only when the handshake attests one within it."""
+
+    def _reader(self, bounds: ComputeBounds) -> bounded_io.ReplyReader:
+        return bounded_io.ReplyReader("m:f", bounds, IsolationLevel.BOUNDED, 200, 42)
+
+    @pytest.mark.parametrize("tasks_max", [0, -1, 17, None, "8"])
+    def test_a_task_limit_of_none_or_zero_or_past_the_bound_is_refused(self, tasks_max):
+        reader = self._reader(ComputeBounds(max_tasks=16))
+        with pytest.raises(SandboxWorkerError, match="task limit"):
+            reader.handshake(_attesting(tasks_max=tasks_max))
+
+    @pytest.mark.parametrize("tasks_max", [1, 16])
+    def test_a_task_limit_within_the_bound_is_believed(self, tasks_max):
+        reader = self._reader(ComputeBounds(max_tasks=16))
+        assert reader.handshake(_attesting(tasks_max=tasks_max)) is (
+            IsolationLevel.BOUNDED
+        )
+
+    @pytest.mark.parametrize("address_space", [(64 << 20) + 1, 1 << 40, None, -1])
+    def test_an_address_space_wider_than_the_memory_bound_is_refused(
+        self, address_space
+    ):
+        reader = self._reader(
+            ComputeBounds(memory_bytes=64 << 20, wall_seconds=PATIENCE_SECONDS)
+        )
+        with pytest.raises(SandboxWorkerError, match="address-space limit"):
+            reader.handshake(_attesting(address_space_bytes=address_space))
+
+    def test_an_address_space_at_the_memory_bound_is_believed(self):
+        reader = self._reader(
+            ComputeBounds(memory_bytes=64 << 20, wall_seconds=PATIENCE_SECONDS)
+        )
+        frame = _attesting(address_space_bytes=64 << 20)
+        assert reader.handshake(frame) is IsolationLevel.BOUNDED
+
+
+@linux_only
+class TestTheScratchDirectory:
+    def test_home_tmpdir_and_the_plot_cache_are_a_subdirectory_of_the_work_dir(self):
+        report = _run("report_environment").value
+        assert isinstance(report, dict)
+        scratch = os.path.join(report["cwd"], ".cache")
+        assert report["scratch"] == {
+            "HOME": scratch,
+            "TMPDIR": scratch,
+            "MPLCONFIGDIR": scratch,
+        }
+
+
+class TestWhichRunsCollectFiles:
+    def test_a_tool_dispatch_collects_none_and_every_other_run_does(self):
+        assert bounded_runner._collects_artifacts(BOUNDED_TOOL_ENTRY_POINT) is False
+        assert bounded_runner._collects_artifacts(_entry("echo")) is True
+        assert bounded_runner._collects_artifacts(
+            "fairlib.modules.security.code_run:run_code"
+        )
+
+
+@linux_only
+class TestAToolDispatchLeavesFilesBehind:
+    def _dispatch(self, command: str) -> BoundedResult:
+        from fairlib.core.interfaces.security import bounded_tool_request
+        from fairlib.core.interfaces.tools import StringInput
+        from fairlib.modules.security.sandbox_selftest import SelftestTool
+
+        return BoundedRunner().run(
+            BOUNDED_TOOL_ENTRY_POINT,
+            bounded_tool_request(SelftestTool(), StringInput(input=command)),
+            ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+        )
+
+    def test_the_files_a_tool_writes_do_not_come_back(self):
+        result = self._dispatch("write:100")
+        assert result.completed, result.raised
+        assert dict(result.artifacts) == {}
+
+    def test_more_than_the_artifact_ceiling_does_not_fail_the_dispatch(self):
+        size = protocol.ARTIFACT_BYTES_CEILING + (1 << 20)
+        result = self._dispatch(f"write:{size}")
+        assert result.completed, result.raised
+        assert result.value == {"result": f"wrote {size}"}
+
+
+@linux_only
+class TestTheArtifactCeilingThroughARealChild:
+    def test_a_run_that_returns_over_the_ceiling_is_refused_not_cut(self):
+        size = protocol.ARTIFACT_BYTES_CEILING + (1 << 20)
+        with pytest.raises(SandboxWorkerError, match="not_serializable"):
+            _run(
+                "write_file",
+                {"size": size},
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+            )
+
+
+class TestTheNodeCeilingOfAReply:
+    def test_a_reply_that_would_expand_past_the_node_ceiling_is_refused(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(bounded_io, "MAX_REPLY_NODES", 64)
+        frame = protocol.encode_frame(
+            {"frame": "result", "value": [[] for _ in range(200)]}
+        )
+        assert frame is not None
+        read_end, write_end = os.pipe()
+        try:
+            os.set_blocking(read_end, False)
+            os.write(write_end, frame)
+            os.close(write_end)
+            pump = ReplyPump(read_end, 0)
+            pump.drain()
+            pump.finish()
+            assert pump.problem is not None and "too_complex" in pump.problem
+        finally:
+            os.close(read_end)
+
+    def test_the_ceiling_leaves_room_for_every_shipped_reply(self):
+        assert bounded_io.MAX_REPLY_NODES >= 1 << 20
+
+
+def _deep_tree(root: Path, depth: int, name: str = "d") -> None:
+    """Nest depth directories under root, each opened by descriptor, never by path."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for level in range(depth):
+            os.mkdir(name, dir_fd=fd)
+            if level % 100 == 0:
+                os.close(os.open("file", os.O_WRONLY | os.O_CREAT, dir_fd=fd))
+            inner = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = inner
+        os.symlink(str(root.parent), "up", dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def _scrub(path: Path) -> None:
+    """Remove a tree of any depth without the remover under test and without recursion.
+
+    It walks down by relative chdir, one short name at a time, keeping the
+    names it took on a list, so pytest never meets a tree its own recursive
+    removal cannot take apart.
+    """
+    if not os.path.lexists(path):
+        return
+    saved = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+    names: list[str] = []
+    try:
+        os.chmod(path, 0o700)
+        os.chdir(path)
+        while True:
+            with os.scandir(".") as listing:
+                entries = [(e.name, e.is_dir(follow_symlinks=False)) for e in listing]
+            for name, is_directory in entries:
+                if not is_directory:
+                    os.unlink(name)
+            directories = [name for name, is_directory in entries if is_directory]
+            if directories:
+                os.chmod(directories[0], 0o700)
+                os.chdir(directories[0])
+                names.append(directories[0])
+                continue
+            if not names:
+                break
+            os.chdir("..")
+            os.rmdir(names.pop())
+    finally:
+        os.fchdir(saved)
+        os.close(saved)
+    os.rmdir(path)
+
+
+@pytest.fixture
+def scrubbed() -> Any:
+    """Paths the test registers are scrubbed at teardown, whatever the test did."""
+    paths: list[Path] = []
+    yield paths
+    for path in paths:
+        if path.is_dir() and not path.is_symlink():
+            for item in list(path.iterdir()) if path.name == "work" else [path]:
+                _scrub(item)
+
+
+@linux_only
+class TestADeepWorkTreeIsRemoved:
+    def test_a_tree_deeper_than_the_recursion_limit_is_removed(
+        self, tmp_path, scrubbed
+    ):
+        top = tmp_path / "top"
+        top.mkdir()
+        scrubbed.append(top)
+        _deep_tree(top, sys.getrecursionlimit() + 200)
+        bounded_runner._remove_tree(str(top))
+        assert not top.exists()
+        assert tmp_path.exists()
+
+    def test_a_tree_deeper_than_path_max_is_removed(self, tmp_path, scrubbed):
+        top = tmp_path / "top"
+        top.mkdir()
+        scrubbed.append(top)
+        _deep_tree(top, 2200, name="ab")
+        bounded_runner._remove_tree(str(top))
+        assert not top.exists()
+
+    def test_locked_directories_are_opened_and_symlinks_never_followed(
+        self, tmp_path, scrubbed
+    ):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "kept").write_text("x")
+        os.chmod(outside, 0o500)
+        top = tmp_path / "top"
+        scrubbed.append(top)
+        (top / "a" / "b").mkdir(parents=True)
+        (top / "a" / "b" / "file").write_text("x")
+        os.symlink(str(outside), top / "a" / "link")
+        os.chmod(top / "a" / "b", 0)
+        os.chmod(top / "a", 0)
+        try:
+            bounded_runner._remove_tree(str(top))
+            assert not top.exists()
+            assert (outside / "kept").exists()
+            assert os.stat(outside).st_mode & 0o777 == 0o500
+        finally:
+            os.chmod(outside, 0o700)
+
+    @pytest.mark.parametrize("refusal", [NotImplementedError, ValueError])
+    def test_a_c_library_without_a_no_follow_chmod_still_removes_the_tree(
+        self, tmp_path, scrubbed, monkeypatch, refusal
+    ):
+        real_chmod = os.chmod
+        plain = []
+
+        def older_libc(path, mode, *, dir_fd=None, follow_symlinks=True):
+            if not follow_symlinks:
+                raise refusal("chmod: follow_symlinks unavailable on this platform")
+            plain.append(path)
+            real_chmod(path, mode, dir_fd=dir_fd)
+
+        top = tmp_path / "top"
+        scrubbed.append(top)
+        (top / "a" / "b").mkdir(parents=True)
+        (top / "a" / "b" / "file").write_text("x")
+        (top / "open").mkdir()
+        os.chmod(top / "a" / "b", 0)
+        os.chmod(top / "a", 0)
+        monkeypatch.setattr(bounded_runner.os, "chmod", older_libc)
+        bounded_runner._remove_tree(str(top))
+        assert not top.exists()
+        assert "open" not in plain
+        assert {"a", "b"} <= set(plain)
+
+    def test_a_child_that_nests_past_the_recursion_limit_leaves_no_work_dir(
+        self, tmp_path, work_root, scrubbed
+    ):
+        scrubbed.append(work_root.path)
+        body = (
+            f"for _ in range({sys.getrecursionlimit() + 200}):\n"
+            "    os.mkdir('a')\n"
+            "    os.chdir('a')\n"
+            "send(fd, handshake() + result(value=1))\n"
+        )
+        assert _run_fake(tmp_path, body).value == 1
+        assert list(work_root.path.iterdir()) == []
+
+    def test_a_removal_that_raises_anything_is_a_problem_not_an_escape(
+        self, monkeypatch, work_root
+    ):
+        def overflow(path: str) -> None:
+            raise RecursionError("maximum recursion depth exceeded")
+
+        work_root.expect_leak = True
+        monkeypatch.setattr(bounded_runner, "_remove_tree", overflow)
+        with pytest.raises(SandboxWorkerError, match="could not be removed"):
+            _run("echo", {"value": 1})
+        monkeypatch.undo()
+
+
+_HARD_CORE_ZERO_SOURCE = """
+import json, resource, sys
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+from fairlib.core.sandbox import ComputeBounds, IsolationLevel
+from fairlib.modules.security.bounded_runner import BoundedRunner
+level = IsolationLevel(sys.argv[1])
+result = BoundedRunner().run(
+    "fairlib.modules.security.sandbox_selftest:report_environment",
+    {},
+    ComputeBounds(wall_seconds=30.0),
+    required=level,
+)
+print(json.dumps({"isolation": result.isolation.value, "completed": result.completed,
+                  "core": result.value["rlimits"]["core"]}))
+"""
+
+
+@linux_only
+class TestAHostWithAHardCoreLimitOfZero:
+    """A host that forbids core dumps outright still runs bounded children."""
+
+    def _run_under_hard_zero(self, level: IsolationLevel) -> dict[str, Any]:
+        completed = subprocess.run(
+            [sys.executable, "-c", _HARD_CORE_ZERO_SOURCE, level.value],
+            capture_output=True,
+            text=True,
+            timeout=PATIENCE_SECONDS * 2,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr[-2000:]
+        return json.loads(completed.stdout.strip().splitlines()[-1])
+
+    def test_a_bounded_run_keeps_the_hosts_zero(self):
+        seen = self._run_under_hard_zero(IsolationLevel.BOUNDED)
+        assert seen == {"isolation": "bounded", "completed": True, "core": [0, 0]}
+
+    @supported_host_only
+    def test_an_isolated_run_keeps_the_hosts_zero(self):
+        seen = self._run_under_hard_zero(IsolationLevel.ISOLATED)
+        assert seen == {"isolation": "isolated", "completed": True, "core": [0, 0]}

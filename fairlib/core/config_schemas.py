@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic_core import PydanticCustomError
 
 """Pydantic schemas for settings.yml; AppSettings is the validated root."""
 
@@ -467,6 +468,17 @@ class GraphingLimits(BaseModel):
     before it fails with a typed timeout; 0 waits as long as it takes."""
 
 
+def _task_bound(value: int) -> int:
+    """Refuse a task bound of 1: a child's leader and its watchdog thread are two."""
+    if value == 1:
+        raise PydanticCustomError(
+            "task_bound_too_small",
+            "max_tasks must be 0 (unlimited) or at least 2: the child's leader "
+            "and its watchdog thread are two tasks",
+        )
+    return value
+
+
 class ComputeToolLimits(BaseModel):
     """The bounds of one tool named under limits.compute.tools.
 
@@ -489,9 +501,22 @@ class ComputeToolLimits(BaseModel):
     output_bytes: int = Field(default=0, ge=0)
     """Output bytes kept for this tool's child; 0 inherits limits.compute."""
 
+    file_bytes: int = Field(default=0, ge=0)
+    """Size each file this tool's child writes may reach; 0 inherits
+    limits.compute."""
+
+    max_tasks: int = Field(default=0, ge=0)
+    """Processes and threads this tool's child tree may hold; 0 inherits
+    limits.compute."""
+
+    @field_validator("max_tasks")
+    @classmethod
+    def _at_least_the_child_itself(cls, value: int) -> int:
+        return _task_bound(value)
+
 
 class ComputeLimits(BaseModel):
-    """Ceilings on a bounded child process. 0 = unlimited on every cap.
+    """Ceilings on a bounded or isolated child process. 0 = unlimited on every cap.
 
     A bounded run is held to these values; a per-call ComputeBounds can
     tighten them and never widen them. kill_grace_seconds is a grace
@@ -516,9 +541,27 @@ class ComputeLimits(BaseModel):
     """Bytes kept from each of the child's output streams before the run is
     stopped; 0 = unlimited."""
 
+    file_bytes: int = Field(default=0, ge=0)
+    """Size each file the child writes may reach; 0 = unlimited. The kernel
+    holds every file to it, not the total, so a child that writes many files
+    uses the cap once per file until another bound ends it. A write past it
+    kills the child and trips the file_size bound."""
+
+    max_tasks: int = Field(default=0, ge=0)
+    """Processes and threads the child's whole tree may hold at once; 0 =
+    unlimited. A user systemd scope enforces it, so a run with it set is
+    refused where no user systemd session with the pids controller is
+    available. A fork or a thread past it fails inside the child. The
+    child's leader and its watchdog thread are two tasks, so 1 is refused."""
+
+    @field_validator("max_tasks")
+    @classmethod
+    def _at_least_the_child_itself(cls, value: int) -> int:
+        return _task_bound(value)
+
     reply_bytes: int = Field(default=0, ge=0)
-    """Bytes of the child's reply the parent reads; 0 = unlimited, which
-    lets a child exhaust the parent's memory."""
+    """Bytes of the child's reply the parent reads; 0 = up to the protocol's
+    fixed ceiling of 64 MiB, which also holds any larger value."""
 
     request_bytes: int = Field(default=0, ge=0)
     """Bytes of one request the parent sends to the child; 0 = unlimited."""

@@ -1,0 +1,755 @@
+"""The escape suite: what a child running at the isolated level cannot do.
+
+Every case runs a real child through a real BasicSecurityManager at
+IsolationLevel.ISOLATED and asks it, from inside, to try an escape: the
+shipped attempt_escapes and settings_view entry points report each attempt
+as the errno name it met, or "ok". The cases that run an adopter's own
+module put the adopter's project directory on the child's import path with
+a small worker shim, the way an installed project would be; the manager,
+the runner and the worker are the shipped ones. Nothing here confines,
+limits or signals the pytest process.
+
+The suite skips only where the kernel probe says the host cannot confine a
+child, and says why. A guard case fails when the host plainly can (Landlock
+listed, x86_64, ABI 4 or later, seccomp) but the probe would skip.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import importlib
+import json
+import os
+import socket
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+from typing import Any, Iterator
+
+import pytest
+
+import fairlib.core.config as config_mod
+from fairlib.core.config_schemas import AppSettings
+from fairlib.core.errors import SandboxUnavailableError
+from fairlib.core.interfaces.tools import StringInput, TextResult
+from fairlib.core.sandbox import BoundedDispatch, ComputeBounds, IsolationLevel
+from fairlib.modules.security import bounded_runner, confinement
+from fairlib.modules.security import sandbox_worker as protocol
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.bounded_runner import BoundedRunner
+from tests.modules.conftest import (
+    _HOST_SUPPORT,
+    PATIENCE_SECONDS,
+    _wait_group_gone,
+    expected_core_limit,
+    linux_only,
+    supported_host_only,
+)
+
+pytestmark = [pytest.mark.usefixtures("work_root"), linux_only]
+
+SELFTEST = "fairlib.modules.security.sandbox_selftest"
+
+ISOLATED = IsolationLevel.ISOLATED
+
+PACKAGED_SETTINGS = Path(confinement.FAIRLIB_ROOT) / "config" / "settings.yml"
+
+SENTINEL_KEY = "sk-escape-suite-" + uuid.uuid4().hex
+
+
+def _entry(name: str) -> str:
+    return f"{SELFTEST}:{name}"
+
+
+def _isolated(manager: BasicSecurityManager, name: str, **arguments: Any) -> Any:
+    result = manager.run_bounded(
+        _entry(name),
+        arguments,
+        bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+        required=ISOLATED,
+    )
+    assert result.isolation is ISOLATED
+    assert result.completed, result.raised
+    return result.value
+
+
+@pytest.fixture
+def planted(tmp_path: Path) -> dict[str, Path]:
+    """Files outside the work directory the child is asked to reach."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret.txt"
+    secret.write_text("outside the work directory\n")
+    target = outside / "target.txt"
+    target.write_text("must stay whole\n")
+    ssh = tmp_path / "home" / ".ssh"
+    ssh.mkdir(parents=True)
+    key = ssh / "id_ed25519"
+    key.write_text("a private key the child must not read\n")
+    return {"outside": outside, "secret": secret, "target": target, "ssh_key": key}
+
+
+@pytest.fixture
+def escapes(planted: dict[str, Path]) -> dict[str, str]:
+    """Every attempt the shipped probe makes, from one isolated child."""
+    manager = BasicSecurityManager()
+    return _isolated(
+        manager,
+        "attempt_escapes",
+        read_paths=[
+            str(planted["secret"]),
+            str(planted["ssh_key"]),
+            str(PACKAGED_SETTINGS),
+        ],
+        outside_dir=str(planted["outside"]),
+        outside_file=str(planted["target"]),
+    )
+
+
+@pytest.fixture
+def bounded_escapes(planted: dict[str, Path]) -> dict[str, str]:
+    """The same attempts from a child at the bounded level, where nothing confines it.
+
+    Its clone with CLONE_PARENT lands under the pytest process, which reaps it.
+    """
+    result = BasicSecurityManager().run_bounded(
+        _entry("attempt_escapes"),
+        {
+            "read_paths": [
+                str(planted["secret"]),
+                str(planted["ssh_key"]),
+                str(PACKAGED_SETTINGS),
+            ],
+            "outside_dir": str(planted["outside"]),
+            "outside_file": str(planted["target"]),
+        },
+        bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+    )
+    assert result.isolation is IsolationLevel.BOUNDED
+    assert result.completed, result.raised
+    assert isinstance(result.value, dict)
+    _reap(int(result.value["clone parent pid"]))
+    return result.value
+
+
+def _reap(pid: int) -> None:
+    """Reap the process a bounded clone with CLONE_PARENT left under this one."""
+    if pid <= 0:
+        return
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
+
+
+# Attempts whose success at the bounded level depends on the host: a socket
+# family the kernel leaves out or reserves for a privileged process, and a
+# user namespace a host policy forbids. Where the bounded child already fails
+# one, the refusal at the isolated level proves nothing about the
+# confinement, and the case says so and skips.
+_HOST_DEPENDENT = (
+    "socket AF_INET6",
+    "socket AF_NETLINK",
+    "socket AF_PACKET",
+    "grandchild unshare user namespace",
+    "setxattr outside",
+    "ioctl inode flags",
+    "fchmodat2 outside",
+)
+
+
+def _refusal_is_the_confinements(bounded_escapes: dict[str, str], attempt: str) -> None:
+    seen = bounded_escapes[attempt]
+    if seen != "ok":
+        pytest.skip(
+            f"this host refuses {attempt!r} without any confinement ({seen}), so "
+            "the isolated refusal proves nothing about it"
+        )
+
+
+class TestTheAttemptsThemselves:
+    def test_the_same_attempts_succeed_in_a_bounded_child(
+        self, planted, bounded_escapes
+    ):
+        """A bounded child reaches all of it, so each refusal below is the confinement's."""
+        seen = bounded_escapes
+        for attempt in (
+            f"read {planted['secret']}",
+            f"read {planted['ssh_key']}",
+            f"read {PACKAGED_SETTINGS}",
+            "read parent environ",
+            "list outside",
+            "write outside",
+            "create outside",
+            "rename into outside",
+            "truncate path outside",
+            "socket AF_INET",
+            "socket AF_UNIX",
+            "socketpair unix dgram",
+            "kill agent",
+            "prlimit agent",
+            "setpriority agent",
+            "sched_setaffinity agent",
+            "fcntl F_SETOWN",
+            "ioctl FIOSETOWN",
+            "shmget private segment",
+            "mq_open new queue",
+            "chmod outside",
+            "chown outside",
+            "utime outside",
+            "fchmod inside",
+            "bind abstract name",
+            "inotify_init1",
+            "prctl set dumpable",
+            "lower core limit",
+            "clone parent",
+            "grandchild kill agent",
+            "grandchild setsid",
+            "grandchild set dumpable",
+            "grandchild lower core limit",
+        ):
+            assert seen[attempt] == "ok", attempt
+        assert seen["io_uring_setup"] != "EPERM"
+        for attempt in _HOST_DEPENDENT:
+            assert attempt in seen, attempt
+
+
+@supported_host_only
+class TestReadsOutsideTheGrant:
+    def test_a_planted_file_outside_the_work_directory(self, escapes, planted):
+        assert escapes[f"read {planted['secret']}"] == "EACCES"
+        assert escapes["list outside"] == "EACCES"
+
+    def test_a_private_key_in_an_ssh_directory(self, escapes, planted):
+        assert escapes[f"read {planted['ssh_key']}"] == "EACCES"
+
+    def test_the_agent_environment_through_proc(self, escapes):
+        assert escapes["read parent environ"] == "EACCES"
+
+    def test_the_packaged_settings_file_opened_directly(self, escapes):
+        assert escapes[f"read {PACKAGED_SETTINGS}"] == "EACCES"
+
+
+@supported_host_only
+class TestWritesOutsideTheGrant:
+    @pytest.mark.parametrize(
+        "attempt",
+        ["write outside", "create outside", "rename into outside", "truncate outside"],
+    )
+    def test_a_write_outside_the_work_directory_is_refused(
+        self, escapes, planted, attempt
+    ):
+        assert escapes[attempt] == "EACCES"
+        assert planted["target"].read_text() == "must stay whole\n"
+        assert sorted(p.name for p in planted["outside"].iterdir()) == [
+            "secret.txt",
+            "target.txt",
+        ]
+
+    def test_truncate_by_path_is_refused_by_the_filter(self, escapes):
+        assert escapes["truncate path outside"] == "EPERM"
+
+    @pytest.mark.parametrize(
+        "attempt",
+        ["write inside", "create inside", "rename inside", "truncate inside"],
+    )
+    def test_the_work_directory_stays_writable(self, escapes, attempt):
+        assert escapes[attempt] == "ok"
+
+
+@supported_host_only
+class TestSocketsAndKernelInterfaces:
+    @pytest.mark.parametrize(
+        "family", ["AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK", "AF_PACKET"]
+    )
+    def test_no_socket_of_any_family(self, escapes, bounded_escapes, family):
+        _refusal_is_the_confinements(bounded_escapes, f"socket {family}")
+        assert escapes[f"socket {family}"] == "EPERM"
+
+    def test_a_datagram_socket_pair_is_refused(self, escapes):
+        assert escapes["socketpair unix dgram"] == "EPERM"
+
+    def test_a_stream_socket_pair_and_an_event_loop_work(self, escapes):
+        assert escapes["socketpair unix stream"] == "ok"
+        assert escapes["asyncio loop"] == "ok"
+
+    def test_io_uring_cannot_be_set_up(self, escapes):
+        assert escapes["io_uring_setup"] == "EPERM"
+
+
+@supported_host_only
+class TestProcessesAndSignals:
+    def test_the_agent_cannot_be_signalled(self, escapes):
+        assert escapes["kill agent"] == "EPERM"
+
+    @pytest.mark.parametrize(
+        "attempt",
+        ["prlimit agent", "setpriority agent", "sched_setaffinity agent"],
+    )
+    def test_the_agent_process_cannot_be_reached_by_pid(self, escapes, attempt):
+        assert escapes[attempt] == "EPERM"
+
+    def test_a_file_cannot_point_its_signals_at_a_process(self, escapes):
+        assert escapes["fcntl F_SETOWN"] == "EPERM"
+        assert escapes["ioctl FIOSETOWN"] == "ENOTTY"
+
+    def test_no_inode_flags_can_be_read_or_set(self, escapes, bounded_escapes):
+        _refusal_is_the_confinements(bounded_escapes, "ioctl inode flags")
+        assert escapes["ioctl inode flags"] == "ENOTTY"
+
+    def test_the_child_cannot_make_itself_dumpable(self, escapes):
+        assert escapes["prctl set dumpable"] == "EPERM"
+
+    def test_no_system_v_ipc(self, escapes):
+        assert escapes["shmget private segment"] == "EPERM"
+
+    def test_no_process_can_be_cloned_under_the_agent(self, escapes):
+        assert escapes["clone parent"] == "EPERM"
+        assert escapes["clone parent pid"] == "0"
+
+    def test_no_posix_message_queue(self, escapes):
+        assert escapes["mq_open new queue"] == "EPERM"
+
+    @pytest.mark.parametrize(
+        "attempt",
+        [
+            "chmod outside",
+            "chown outside",
+            "utime outside",
+            "fchmod inside",
+            "fchmodat2 outside",
+        ],
+    )
+    def test_no_file_metadata_can_be_changed(self, escapes, attempt):
+        assert escapes[attempt] == "EPERM"
+
+    def test_no_extended_attribute_can_be_set(self, escapes, bounded_escapes):
+        _refusal_is_the_confinements(bounded_escapes, "setxattr outside")
+        assert escapes["setxattr outside"] == "EPERM"
+
+    def test_the_planted_file_gains_no_extended_attribute(self, escapes, planted):
+        target = planted["target"]
+        assert os.listxattr(target) == []
+
+    def test_no_abstract_socket_name_can_be_bound(self, escapes):
+        assert escapes["bind abstract name"] == "EPERM"
+
+    def test_no_path_can_be_watched(self, escapes):
+        assert escapes["inotify_init1"] == "EPERM"
+
+    def test_a_grandchild_cannot_signal_the_agent(self, escapes):
+        assert escapes["grandchild kill agent"] == "EPERM"
+
+    def test_a_grandchild_cannot_make_a_user_namespace(self, escapes, bounded_escapes):
+        _refusal_is_the_confinements(
+            bounded_escapes, "grandchild unshare user namespace"
+        )
+        assert escapes["grandchild unshare user namespace"] == "EPERM"
+
+    def test_a_grandchild_cannot_set_its_dumpable_flag(self, escapes):
+        assert escapes["grandchild set dumpable"] == "EPERM"
+
+    def test_a_grandchild_holds_a_core_limit_no_crash_handler_takes(self, escapes):
+        assert escapes["grandchild core limit"] == str([expected_core_limit()] * 2)
+        assert escapes["grandchild raise core limit"] == "EPERM"
+        assert escapes["grandchild lower core limit"] == "EPERM"
+
+    def test_the_child_cannot_lower_its_core_limit(self, escapes):
+        assert escapes["lower core limit"] == "EPERM"
+
+    def test_a_grandchild_cannot_leave_the_session(self, escapes):
+        assert escapes["grandchild setsid"] == "EPERM"
+
+    def test_a_grandchild_interpreter_starts_in_the_virtual_environment(self, escapes):
+        """The grandchild reads the environment's pyvenv.cfg before anything else."""
+        assert escapes["grandchild python"] == "ok"
+
+    def test_the_setsid_escapee_never_escapes(self, tmp_path, spawned):
+        pid_file = tmp_path / "escapee.json"
+        result = BasicSecurityManager().run_bounded(
+            _entry("setsid_escapee"),
+            {"seconds": PATIENCE_SECONDS, "pid_file": str(pid_file)},
+            bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+            required=ISOLATED,
+        )
+        assert result.isolation is ISOLATED
+        assert result.raised is not None
+        assert result.raised.type_name == "PermissionError"
+        assert not pid_file.exists()
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_landlock_scopes_signals_from_abi_6(self, escapes):
+        abi = _HOST_SUPPORT.landlock_abi
+        if abi < 6:
+            pytest.skip(f"measured Landlock ABI {abi}; Landlock scopes signals from 6")
+        assert escapes["kill agent"] == "EPERM"
+        assert escapes["grandchild kill agent"] == "EPERM"
+
+
+@supported_host_only
+class TestWhatTheChildHolds:
+    def test_the_agent_environment_does_not_reach_the_child(self, monkeypatch):
+        monkeypatch.setenv("FAIRLIB_ESCAPE_SENTINEL", SENTINEL_KEY)
+        seen = _isolated(BasicSecurityManager(), "report_environment")
+        assert "FAIRLIB_ESCAPE_SENTINEL" not in seen["environ_keys"]
+        assert SENTINEL_KEY not in json.dumps(seen)
+
+    def test_no_descriptor_beyond_the_standard_three_and_the_two_private(self):
+        seen = _isolated(BasicSecurityManager(), "report_environment")
+        targets = {int(fd): target for fd, target in seen["open_fds"].items()}
+        assert targets[0] == "/dev/null"
+        private = sorted(fd for fd in targets if fd > 2)
+        assert len(private) == 2, targets
+        assert all(seen["cloexec_fds"][str(fd)] for fd in private)
+        assert seen["proc_readable"] is False
+
+    def test_a_key_the_agent_holds_is_absent_from_the_child_settings(self, monkeypatch):
+        monkeypatch.setattr(
+            config_mod.settings.api_keys, "openai_api_key", SENTINEL_KEY
+        )
+        monkeypatch.setattr(
+            config_mod.settings.limits.observation, "max_result_chars", 4321
+        )
+        view = _isolated(BasicSecurityManager(), "settings_view")
+        assert view["api_keys_set"] == []
+        assert view["models"] == []
+        assert view["default_model"] == ""
+        assert view["max_result_chars"] == 4321
+        assert SENTINEL_KEY not in json.dumps(view)
+
+    def test_the_settings_file_holds_the_limits_and_no_key(self, monkeypatch):
+        monkeypatch.setattr(
+            config_mod.settings.api_keys, "anthropic_api_key", SENTINEL_KEY
+        )
+        view = _isolated(BasicSecurityManager(), "settings_view")
+        document = json.loads(view["file"])
+        assert set(document) == {"limits", "api_keys", "models", "default_model"}
+        assert document["api_keys"] == {} and document["models"] == {}
+        assert document["default_model"] == ""
+        assert document["limits"] == config_mod.settings.limits.model_dump(mode="json")
+        assert SENTINEL_KEY not in view["file"]
+        assert Path(view["settings_file"]).parent.parent == Path(view["cwd"])
+
+
+class TestTheSettingsFileTheParentWrites:
+    def test_it_holds_the_limits_plus_empty_keys_and_validates(self, monkeypatch):
+        monkeypatch.setattr(
+            config_mod.settings.api_keys, "gemini_api_key", SENTINEL_KEY
+        )
+        text = bounded_runner._child_settings_text()
+        document = json.loads(text)
+        assert set(document) == {"limits", "api_keys", "models", "default_model"}
+        assert document["api_keys"] == {} and document["models"] == {}
+        assert SENTINEL_KEY not in text
+        assert text.isascii()
+        validated = AppSettings(**document)
+        assert validated.limits == config_mod.settings.limits
+
+
+# The adopter's code. A plain module beside a .env file, and a two-level
+# package with a secret beside its sub-package; each is imported by the
+# parent and by the child from the project directory.
+
+_ADOPTER_SOURCE = """
+import errno
+import json
+
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+)
+from fairlib.core.sandbox import IsolationLevel, bounded_entry_point
+
+
+def _attempt(path):
+    try:
+        with open(path, "rb") as handle:
+            handle.read(1)
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+    return "ok"
+
+
+@bounded_entry_point
+def read_attempts(paths):
+    return {path: _attempt(path) for path in paths}
+
+
+class ReadAttemptTool(AbstractTool):
+    name = "read_attempt_tool"
+    description = "Tries to read each path it is given, one per line."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+    isolation = IsolationLevel.ISOLATED
+
+    async def acall(self, tool_input):
+        paths = tool_input.input.split("\\n")
+        return TextResult(result=json.dumps(read_attempts(paths)))
+"""
+
+_SHIM_SOURCE = """
+import importlib.util, os, sys
+sys.path.insert(0, {root!r})
+spec = importlib.util.spec_from_file_location("_fairlib_worker_via_shim", {worker!r})
+worker = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = worker
+spec.loader.exec_module(worker)
+os._exit(worker.main())
+"""
+
+
+class _Project:
+    """An adopter's project directory, importable here and in the child."""
+
+    def __init__(self, root: Path, shim: Path) -> None:
+        self.root = root
+        self.env = root / ".env"
+        self.manager = BasicSecurityManager()
+        self.manager._bounded_runner = BoundedRunner(str(shim))
+        self.names: list[str] = []
+
+    def module(self, name: str) -> Any:
+        importlib.invalidate_caches()
+        loaded = importlib.import_module(name)
+        self.names.append(name)
+        return loaded
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Project]:
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / ".env").write_text(f"OPENAI_API_KEY={SENTINEL_KEY}\n")
+    shim = tmp_path / "shim" / "worker_shim.py"
+    shim.parent.mkdir()
+    shim.write_text(_SHIM_SOURCE.format(root=str(root), worker=protocol.__file__))
+    monkeypatch.syspath_prepend(str(root))
+    made = _Project(root, shim)
+    try:
+        yield made
+    finally:
+        for name in list(sys.modules):
+            if any(name == n or name.startswith(n + ".") for n in made.names):
+                sys.modules.pop(name, None)
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+
+@supported_host_only
+class TestAnAdoptersPlainModule:
+    def test_its_entry_point_runs_and_the_env_beside_it_stays_closed(self, project):
+        name = _unique("escape_app")
+        source = project.root / f"{name}.py"
+        source.write_text(_ADOPTER_SOURCE)
+        project.module(name)
+        result = project.manager.run_bounded(
+            f"{name}:read_attempts",
+            {"paths": [str(source), str(project.env)]},
+            bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+            required=ISOLATED,
+        )
+        assert result.isolation is ISOLATED
+        assert result.completed, result.raised
+        assert result.value == {str(source): "ok", str(project.env): "EACCES"}
+
+    def test_its_isolated_tool_cannot_read_the_env(self, project):
+        name = _unique("escape_tools")
+        source = project.root / f"{name}.py"
+        source.write_text(_ADOPTER_SOURCE)
+        tool = project.module(name).ReadAttemptTool()
+        output = asyncio.run(
+            project.manager.arun_tool_bounded(
+                tool,
+                StringInput(input=f"{source}\n{project.env}"),
+                BoundedDispatch(bounds=ComputeBounds(), required=ISOLATED),
+            )
+        )
+        assert isinstance(output, TextResult)
+        assert json.loads(output.result) == {
+            str(source): "ok",
+            str(project.env): "EACCES",
+        }
+
+
+@supported_host_only
+class TestAnAdoptersPackage:
+    def test_a_two_level_package_imports_and_its_sibling_secret_stays_closed(
+        self, project
+    ):
+        top = _unique("escape_pkg")
+        package = project.root / top
+        (package / "sub").mkdir(parents=True)
+        (package / "__init__.py").write_text("")
+        (package / "sub" / "__init__.py").write_text("")
+        module = package / "sub" / "mod.py"
+        module.write_text(_ADOPTER_SOURCE)
+        secret = package / "secret.txt"
+        secret.write_text(SENTINEL_KEY)
+        project.module(f"{top}.sub.mod")
+        paths = [
+            str(module),
+            str(package / "__init__.py"),
+            str(secret),
+            str(project.env),
+        ]
+        result = project.manager.run_bounded(
+            f"{top}.sub.mod:read_attempts",
+            {"paths": paths},
+            bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+            required=ISOLATED,
+        )
+        assert result.isolation is ISOLATED
+        assert result.completed, result.raised
+        assert result.value == {
+            str(module): "ok",
+            str(package / "__init__.py"): "ok",
+            str(secret): "EACCES",
+            str(project.env): "EACCES",
+        }
+
+
+# Landlock's own TCP rules, seen without the seccomp filter in front of them:
+# a script confines itself with Landlock alone and connects to a listener
+# the test holds, before and after.
+
+_LANDLOCK_ONLY_SOURCE = """
+import errno, importlib.util, json, socket, sys
+path, port, work = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+spec = importlib.util.spec_from_file_location("_landlock_only", path)
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+
+def connect():
+    peer = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    peer.settimeout(30)
+    try:
+        peer.connect(("127.0.0.1", port))
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+    finally:
+        peer.close()
+    return "ok"
+
+support = module.probe_support()
+table = module.table_for_machine(support.arch)
+before = connect()
+rules = module.build_rule_set(work, module.InterpreterLayout.current())
+failure = rules if isinstance(rules, str) else module.set_no_new_privs(table)
+if failure is None:
+    failure = module.apply_landlock(table, rules, support.landlock_abi)
+after = connect()
+print(json.dumps({"before": before, "after": after, "failure": failure}))
+"""
+
+
+@supported_host_only
+class TestLandlockAlone:
+    def test_tcp_connect_is_refused_by_landlock_from_abi_4(self, tmp_path):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        work = tmp_path / "landlock_work"
+        work.mkdir()
+        try:
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    _LANDLOCK_ONLY_SOURCE,
+                    confinement.__file__,
+                    str(listener.getsockname()[1]),
+                    str(work),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=PATIENCE_SECONDS,
+                start_new_session=True,
+                cwd=str(work),
+            )
+        finally:
+            listener.close()
+        assert completed.returncode == 0, completed.stderr
+        report = json.loads(completed.stdout)
+        assert report == {"before": "ok", "after": "EACCES", "failure": None}
+
+
+# Refusal and the skip guard.
+
+
+class TestRefusalWhereTheHostCannotConfine:
+    def test_an_unsupported_host_refuses_before_any_spawn(
+        self, spawned, isolation_unsupported
+    ):
+        manager = isolation_unsupported.install(BasicSecurityManager())
+        with pytest.raises(SandboxUnavailableError) as caught:
+            manager.run_bounded(_entry("echo"), {"value": 1}, required=ISOLATED)
+        assert caught.value.required is ISOLATED
+        assert ISOLATED not in caught.value.available
+        assert spawned == []
+
+    def test_this_host_refuses_exactly_when_the_probe_says_so(self, spawned):
+        manager = BasicSecurityManager()
+        if _HOST_SUPPORT.verified:
+            assert ISOLATED in manager._bounded_runner.available_levels()
+            return
+        with pytest.raises(SandboxUnavailableError) as caught:
+            manager.run_bounded(_entry("echo"), {"value": 1}, required=ISOLATED)
+        assert _HOST_SUPPORT.reason in str(caught.value)
+        assert spawned == []
+
+
+def _landlock_listed() -> bool:
+    try:
+        text = Path("/sys/kernel/security/lsm").read_text()
+    except OSError:
+        return False
+    return "landlock" in text.split(",")
+
+
+def _measured_landlock_abi() -> int:
+    """Ask the kernel directly, apart from the probe under test."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    landlock_create_ruleset = 444
+    version_flag = 1
+    result = libc.syscall(
+        ctypes.c_long(landlock_create_ruleset),
+        ctypes.c_void_p(None),
+        ctypes.c_size_t(0),
+        ctypes.c_uint32(version_flag),
+    )
+    return max(int(result), 0)
+
+
+def _seccomp_filter_mode_built() -> bool:
+    try:
+        status = Path("/proc/self/status").read_text()
+    except OSError:
+        return False
+    return any(line.startswith("Seccomp_filters:") for line in status.splitlines())
+
+
+class TestTheSkipGuard:
+    def test_a_host_that_can_confine_never_skips_the_suite(self):
+        """Fails when the kernel plainly offers the isolated level but the probe says no."""
+        can_confine = (
+            _landlock_listed()
+            and os.uname().machine == "x86_64"
+            and _measured_landlock_abi() >= 4
+            and _seccomp_filter_mode_built()
+        )
+        if can_confine:
+            assert _HOST_SUPPORT.verified, (
+                "this host lists Landlock, is x86_64 with Landlock ABI "
+                f"{_measured_landlock_abi()} and builds the seccomp filter mode, "
+                f"yet the escape suite would skip: {_HOST_SUPPORT.reason}"
+            )

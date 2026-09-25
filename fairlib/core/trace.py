@@ -60,8 +60,8 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     # request digest and counts, never the request or reply text.
     ModelInvocationEvent,
     # One record per bounded child run: the entry point, the tool it was a
-    # dispatch of, the level, the effective bounds and how the run ended,
-    # never its arguments or result.
+    # dispatch of, the level required and the level achieved, the effective
+    # bounds and how the run ended, never its arguments or result.
     BoundedRunEvent,
 )
 

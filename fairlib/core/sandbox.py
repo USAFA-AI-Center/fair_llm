@@ -11,10 +11,11 @@ import it.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from enum import Enum
-from types import FunctionType
+from types import FunctionType, MappingProxyType
 from typing import (
+    Any,
     Callable,
     Mapping,
     Optional,
@@ -26,8 +27,9 @@ from typing import (
 )
 from weakref import WeakSet
 
-from fairlib.core.errors import ConfigurationError, SandboxUnavailableError
+from fairlib.core.errors import ConfigurationError, GrantKind, ToolInvocationError
 from fairlib.core.limits import (
+    bounded,
     exact_isinstance,
     limit,
     limit_float,
@@ -40,8 +42,10 @@ from fairlib.core.limits import (
 
 __all__ = [
     "Bound",
+    "BoundedDispatch",
     "BoundedResult",
     "ComputeBounds",
+    "DeniedGrant",
     "IsolationLevel",
     "JsonValue",
     "RaisedInChild",
@@ -64,6 +68,7 @@ class Bound(Enum):
     MEMORY = "memory"
     WALL = "wall"
     OUTPUT = "output"
+    FILE_SIZE = "file_size"
 
 
 class IsolationLevel(Enum):
@@ -71,8 +76,17 @@ class IsolationLevel(Enum):
 
     BOUNDED is a resource bound and nothing more: the child runs as the
     same user and can read that user's files, open sockets and signal other
-    processes. ISOLATED adds confinement of the filesystem, the network and
-    the environment on top of the resource bound.
+    processes. ISOLATED adds confinement on top of the resource bound: the
+    child reads only the interpreter, its libraries and the code it runs,
+    writes only its own working directory, changes no file's mode, owner,
+    times or extended attributes, opens no network or listening socket
+    (only a connected Unix stream pair, which takes no name), reads no
+    /proc, signals nothing outside its own process group, and reaches a
+    host path beyond those only through a capability bag grant. It may
+    still read file metadata, such as whether a path exists and its mode
+    and size. A manager that cannot give a run this guarantee refuses a
+    run that requires it, never running it at a weaker level; which hosts
+    it can confine on is the manager's to document.
 
     The members are deliberately unordered. Compare levels with
     isolation_satisfies, so a level added later is a new row in one table
@@ -178,6 +192,71 @@ A string, so the layer that names it never imports the module that
 implements it; the child imports it by this name."""
 
 
+CODE_RUN_ENTRY_POINT = "fairlib.modules.security.code_run:run_code"
+"""The entry point that runs model-written code inside an isolated child.
+
+AbstractSecurityManager.sandbox_code_execution runs it, always at
+IsolationLevel.ISOLATED, and nothing else in fairlib runs code it was
+handed as text."""
+
+
+_SECONDS = "seconds"
+_BYTES = "bytes"
+_TASKS = "tasks"
+
+_BOUND_FIELD_KINDS: Mapping[str, str] = MappingProxyType(
+    {
+        "cpu_seconds": _SECONDS,
+        "memory_bytes": _BYTES,
+        "wall_seconds": _SECONDS,
+        "output_bytes": _BYTES,
+        "file_bytes": _BYTES,
+        "max_tasks": _TASKS,
+    }
+)
+"""The kind of every ComputeBounds field, which says how it is read and checked.
+
+Every helper of ComputeBounds walks the dataclass fields and asks this table
+how to treat each one, so a field added to the class is a row here and is
+never missed by one helper while another handles it. A field with no row is
+refused when a ComputeBounds is built.
+"""
+
+_MIN_TASKS = 2
+"""The smallest task bound a child can run under: its leader and its
+watchdog thread."""
+
+_KIND_TEXT: Mapping[str, str] = MappingProxyType(
+    {
+        _SECONDS: "a finite number of seconds",
+        _BYTES: "a whole number of bytes",
+        _TASKS: "a whole number of tasks",
+    }
+)
+
+
+def _kind_of(name: str) -> str:
+    """The kind of the ComputeBounds field name; a field with no kind is a defect."""
+    kind = _BOUND_FIELD_KINDS.get(name)
+    if kind is None:
+        raise ConfigurationError(
+            f"ComputeBounds.{name} has no entry in the field-kind table, so it "
+            "cannot be checked or read."
+        )
+    return kind
+
+
+def _read_field(kind: str, value: object) -> "Optional[Union[int, float]]":
+    """The value as its kind stores it, or None when it is not one of that kind.
+
+    Seconds are stored as an exact float and a count as an exact int.
+    """
+    if kind == _SECONDS:
+        return optional_float(value)
+    count = optional_int(value)
+    return None if count is None else int.__index__(count)
+
+
 def _tighter(mine: _N, ceiling: _N) -> _N:
     """The smaller of two caps, where 0 stands for no cap at all."""
     if mine == 0:
@@ -203,12 +282,29 @@ class ComputeBounds:
             group is killed.
         output_bytes: Bytes kept from each of the child's output streams
             before the run is stopped.
+        file_bytes: The size a file the child writes may reach. The kernel
+            holds each file to it, not the total the child writes, so a
+            child that writes many files can use the cap once per file
+            until another bound ends it. A write past it kills the child
+            and trips Bound.FILE_SIZE; an entry point that ignores the
+            signal sees the write fail instead, and that failure is its
+            own raise.
+        max_tasks: The processes and threads the child's whole tree may
+            hold at once, the watchdog thread and any thread a library
+            starts included. A user systemd scope holds the tree to it, so
+            the run is refused with SandboxUnavailableError where no user
+            systemd session with the pids controller is available. A fork
+            or a thread past it fails inside the child, which is the entry
+            point's own raise; no bound trips. The child's leader and its
+            watchdog thread are two tasks before the entry point starts
+            any, so a bound of 1 is refused.
 
     A seconds field takes an int or a float and is stored as an exact
-    float; a byte count takes an int no wider than a machine word and is
-    stored as an exact int. A negative value, NaN, an infinity (it would
+    float; a byte or task count takes an int no wider than a machine word
+    and is stored as an exact int. A negative value, NaN, an infinity (it would
     be a second spelling of 0), a bool, and any other type are refused
-    with ConfigurationError.
+    with ConfigurationError, and so is a max_tasks of 1, below the two
+    tasks every child holds.
 
     A value with memory_bytes set and no wall clock constructs, so that a
     per-call value can inherit the wall clock from settings; whether the
@@ -220,33 +316,29 @@ class ComputeBounds:
     memory_bytes: int = 0
     wall_seconds: float = 0.0
     output_bytes: int = 0
+    file_bytes: int = 0
+    max_tasks: int = 0
 
     def __post_init__(self) -> None:
-        for name in ("cpu_seconds", "wall_seconds"):
-            seconds = optional_float(getattr(self, name))
-            if seconds is None or seconds < 0:
+        for item in fields(self):
+            kind = _kind_of(item.name)
+            value = _read_field(kind, getattr(self, item.name))
+            if value is None or value < 0:
                 raise ConfigurationError(
-                    f"ComputeBounds.{name} must be a finite number of seconds "
+                    f"ComputeBounds.{item.name} must be {_KIND_TEXT[kind]} "
                     "that is 0 (unlimited) or greater."
                 )
-            object.__setattr__(self, name, seconds)
-        for name in ("memory_bytes", "output_bytes"):
-            count = optional_int(getattr(self, name))
-            if count is None or count < 0:
-                raise ConfigurationError(
-                    f"ComputeBounds.{name} must be a whole number of bytes "
-                    "that is 0 (unlimited) or greater."
-                )
-            object.__setattr__(self, name, int.__index__(count))
+            object.__setattr__(self, item.name, value)
+        if self.max_tasks == 1:
+            raise ConfigurationError(
+                "ComputeBounds.max_tasks must be 0 (unlimited) or at least "
+                f"{_MIN_TASKS}: the child's leader and its watchdog thread are "
+                f"{_MIN_TASKS} tasks before the entry point starts any."
+            )
 
     def is_unbounded(self) -> bool:
         """True when every field is 0, so nothing about the run is bounded."""
-        return (
-            self.cpu_seconds == 0
-            and self.memory_bytes == 0
-            and self.wall_seconds == 0
-            and self.output_bytes == 0
-        )
+        return all(getattr(self, item.name) == 0 for item in fields(self))
 
     def clamped_to(self, ceiling: "ComputeBounds") -> "ComputeBounds":
         """Return these bounds tightened to ceiling; a clamp never widens.
@@ -262,10 +354,12 @@ class ComputeBounds:
                 f"A ceiling must be a ComputeBounds, not a {type_name(ceiling)}."
             )
         return ComputeBounds(
-            cpu_seconds=_tighter(self.cpu_seconds, ceiling.cpu_seconds),
-            memory_bytes=_tighter(self.memory_bytes, ceiling.memory_bytes),
-            wall_seconds=_tighter(self.wall_seconds, ceiling.wall_seconds),
-            output_bytes=_tighter(self.output_bytes, ceiling.output_bytes),
+            **{
+                item.name: _tighter(
+                    getattr(self, item.name), getattr(ceiling, item.name)
+                )
+                for item in fields(self)
+            }
         )
 
     def require_enforceable(self) -> None:
@@ -288,12 +382,13 @@ class ComputeBounds:
     @classmethod
     def from_settings(cls) -> "ComputeBounds":
         """Return the bounds configured under limits.compute, checked for enforceability."""
-        configured = cls(
-            cpu_seconds=limit_float("limits", "compute", "cpu_seconds"),
-            memory_bytes=limit("limits", "compute", "memory_bytes"),
-            wall_seconds=limit_float("limits", "compute", "wall_seconds"),
-            output_bytes=limit("limits", "compute", "output_bytes"),
-        )
+        values: dict[str, Any] = {}
+        for item in fields(cls):
+            if _kind_of(item.name) == _SECONDS:
+                values[item.name] = limit_float("limits", "compute", item.name)
+            else:
+                values[item.name] = limit("limits", "compute", item.name)
+        configured = cls(**values)
         configured.require_enforceable()
         return configured
 
@@ -315,41 +410,31 @@ class ComputeBounds:
         entry = named_limits("limits", "compute", "tools").get(tool_name)
         if entry is None:
             return None
-        fields = ("cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes")
+        names = [item.name for item in fields(cls)]
         if not isinstance(entry, Mapping) and not all(
-            hasattr(entry, name) for name in fields
+            hasattr(entry, name) for name in names
         ):
             raise ConfigurationError(
                 f"limits.compute.tools.{tool_name} must be a mapping of bound fields, "
                 f"not a {type_name(entry)}."
             )
 
-        def field(name: str) -> object:
+        def entry_value(name: str) -> object:
             if isinstance(entry, Mapping):
                 return entry.get(name, 0)
             return getattr(entry, name, 0)
 
-        cpu_seconds = optional_float(field("cpu_seconds"))
-        memory_bytes = optional_int(field("memory_bytes"))
-        wall_seconds = optional_float(field("wall_seconds"))
-        output_bytes = optional_int(field("output_bytes"))
-        if (
-            cpu_seconds is None
-            or memory_bytes is None
-            or wall_seconds is None
-            or output_bytes is None
-        ):
-            raise ConfigurationError(
-                f"limits.compute.tools.{tool_name} holds a value that is not a "
-                "finite number: seconds take a number, byte counts take a whole "
-                "number."
-            )
-        return cls(
-            cpu_seconds=cpu_seconds,
-            memory_bytes=memory_bytes,
-            wall_seconds=wall_seconds,
-            output_bytes=output_bytes,
-        )
+        values: dict[str, Any] = {}
+        for name in names:
+            value = _read_field(_kind_of(name), entry_value(name))
+            if value is None:
+                raise ConfigurationError(
+                    f"limits.compute.tools.{tool_name} holds a value that is not a "
+                    "finite number: seconds take a number, counts take a whole "
+                    "number."
+                )
+            values[name] = value
+        return cls(**values)
 
     @classmethod
     def for_tool(
@@ -359,21 +444,26 @@ class ComputeBounds:
         *,
         ceiling: "Optional[ComputeBounds]" = None,
         named: "Optional[Mapping[str, ComputeBounds]]" = None,
-    ) -> "Optional[ComputeBounds]":
-        """Return the bounds a dispatch of tool_name runs under, or None for in-process.
+    ) -> "Optional[BoundedDispatch]":
+        """Return how a dispatch of tool_name runs, or None for in-process.
 
         This is the one policy every security manager applies, so the
         executor gets the same answer whichever manager it holds. A tool
-        runs bounded when it declares IsolationLevel.BOUNDED or when its
+        runs in a child when it declares an isolation level or when its
         name has an entry under limits.compute.tools (or in named, the
         programmatic form of that map); otherwise the answer is None and
         the tool runs in-process. The bounds are the tool's own entry
         clamped to the ceiling, where the ceiling is limits.compute
         tightened by the ceiling argument (the programmatic form of
         limits.compute); a per-tool value tightens and never widens.
-        When the clamped result is unbounded the answer is None: nothing is
-        configured, so nothing runs in a child. IsolationLevel.ISOLATED is
-        refused with SandboxUnavailableError: no manager reaches it yet.
+
+        The required level is the tool's declaration, and BOUNDED for a
+        tool that runs in a child only because it is named. A tool that
+        declares IsolationLevel.ISOLATED always gets a dispatch, even when
+        every bound is 0: isolation is a guarantee of the tool, not a cap,
+        so nothing configured never means in-process for it. For any other
+        tool an unbounded result is None: nothing is configured, so nothing
+        runs in a child.
 
         Args:
             tool_name: The tool's name, the key of limits.compute.tools.
@@ -401,20 +491,14 @@ class ComputeBounds:
             own = cls.named_in_settings(tool_name)
         if isolation is None and own is None:
             return None
-        if isolation is IsolationLevel.ISOLATED:
-            raise SandboxUnavailableError(
-                f"Tool {tool_name!r} declares IsolationLevel.ISOLATED, which no "
-                "security manager reaches yet; declare IsolationLevel.BOUNDED.",
-                required=IsolationLevel.ISOLATED,
-                available=(IsolationLevel.BOUNDED,),
-            )
         effective = cls.effective(ceiling)
         if own is not None:
             effective = own.clamped_to(effective)
             effective.require_enforceable()
-        if effective.is_unbounded():
+        required = IsolationLevel.BOUNDED if isolation is None else isolation
+        if required is not IsolationLevel.ISOLATED and effective.is_unbounded():
             return None
-        return effective
+        return BoundedDispatch(bounds=effective, required=required)
 
     @classmethod
     def effective(cls, requested: "Optional[ComputeBounds]") -> "ComputeBounds":
@@ -440,6 +524,71 @@ class ComputeBounds:
         return clamped
 
 
+@dataclass(frozen=True, kw_only=True)
+class BoundedDispatch:
+    """How one dispatch of a tool runs: under which bounds, at which level.
+
+    A security manager's compute_bounds_for answers with one of these, or
+    None for an in-process run, and arun_tool_bounded takes it. The bounds
+    and the level are one decision, so a tool that must run isolated can
+    never be answered in-process by bounds that happen to be all zero.
+
+    Attributes:
+        bounds: The effective bounds the run is held to, already clamped
+            to the settings ceiling; the all-zero value bounds nothing.
+        required: The isolation level the run must reach; the manager
+            refuses rather than run at a weaker one.
+    """
+
+    bounds: ComputeBounds
+    required: IsolationLevel
+
+    def __post_init__(self) -> None:
+        if type(self.bounds) is not ComputeBounds:
+            raise ConfigurationError(
+                "BoundedDispatch.bounds must be a ComputeBounds, not a "
+                f"{type_name(self.bounds)}."
+            )
+        if type(self.required) is not IsolationLevel:
+            raise ConfigurationError(
+                "BoundedDispatch.required must be an IsolationLevel, not a "
+                f"{type_name(self.required)}."
+            )
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeniedGrant:
+    """The capability-bag grant a tool running in the child was denied.
+
+    A tool in the child is held to the bag its manager carried there, and a
+    denial crosses back as this value on the RaisedInChild. It is the
+    child's report, so the parent believes it only when its own bag denies
+    the same resource: then the dispatch raises CapabilityDeniedError and
+    emits CapabilityDeniedEvent as an in-process denial does.
+
+    Attributes:
+        grant_kind: The axis of the denied grant.
+        resource: The path, host:port, tool or model that was denied.
+    """
+
+    grant_kind: GrantKind
+    resource: str
+
+    def __post_init__(self) -> None:
+        if type(self.grant_kind) is not GrantKind:
+            raise ConfigurationError(
+                "DeniedGrant.grant_kind must be a GrantKind, not a "
+                f"{type_name(self.grant_kind)}."
+            )
+        if type(self.resource) is not str:
+            raise ConfigurationError(
+                f"DeniedGrant.resource must be a str, not a {type_name(self.resource)}."
+            )
+
+
+_CAPABILITY_DENIED = ToolInvocationError.Kind.CAPABILITY_DENIED.value
+
+
 @dataclass(frozen=True)
 class RaisedInChild:
     """An exception the entry point raised inside the child, as bounded text.
@@ -447,12 +596,15 @@ class RaisedInChild:
     The exception object never crosses the process boundary; its type name
     and message do, and for a ToolInvocationError raised by a tool running
     in the child, the value of its kind, so the dispatch boundary keeps the
-    classification (an input-validation failure stays one).
+    classification (an input-validation failure stays one). A capability
+    denial also carries the grant that was denied, passed by keyword, and
+    only with the capability_denied kind.
     """
 
     type_name: str
     text: str
     kind: Optional[str] = None
+    denied: Optional[DeniedGrant] = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         for name in ("type_name", "text"):
@@ -464,6 +616,18 @@ class RaisedInChild:
         if self.kind is not None and type(self.kind) is not str:
             raise ConfigurationError(
                 f"RaisedInChild.kind must be a str or None, not a {type_name(self.kind)}."
+            )
+        if self.denied is None:
+            return
+        if type(self.denied) is not DeniedGrant:
+            raise ConfigurationError(
+                "RaisedInChild.denied must be a DeniedGrant or None, not a "
+                f"{type_name(self.denied)}."
+            )
+        if self.kind != _CAPABILITY_DENIED:
+            raise ConfigurationError(
+                f"RaisedInChild carries a denied grant only with the {_CAPABILITY_DENIED} "
+                f"kind, not {self.kind!r}."
             )
 
 
@@ -492,6 +656,11 @@ class BoundedResult:
         isolation: The level the child ran under.
         exit_status: The child's exit status; None when it has none.
         duration_seconds: Wall-clock seconds from spawn to exit.
+        artifacts: The regular files the entry point left at the top level
+            of its working directory, by file name, read by the child
+            after the entry point returned or raised, without following a
+            symbolic link. A read-only mapping; empty when it left none.
+            The names are plain file names, never a path.
     """
 
     value: JsonValue
@@ -502,8 +671,10 @@ class BoundedResult:
     isolation: IsolationLevel
     exit_status: Optional[int]
     duration_seconds: float
+    artifacts: Mapping[str, bytes] = field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "artifacts", _artifact_map(self.artifacts))
         if self.raised is None:
             return
         if type(self.raised) is not RaisedInChild:
@@ -520,6 +691,44 @@ class BoundedResult:
     def completed(self) -> bool:
         """True when the entry point returned, False when it raised."""
         return self.raised is None
+
+
+def is_artifact_name(name: object) -> bool:
+    """Whether name is a plain file name an artifact may carry: never a path.
+
+    A plain name is a non-empty str without a slash or a NUL, and neither
+    of the two names that stand for a directory itself.
+    """
+    return (
+        type(name) is str
+        and name not in ("", ".", "..")
+        and "/" not in name
+        and "\x00" not in name
+    )
+
+
+def _artifact_map(value: object) -> "Mapping[str, bytes]":
+    """A read-only copy of value, refused unless it maps plain file names to bytes."""
+    if not isinstance(value, Mapping):
+        raise ConfigurationError(
+            "BoundedResult.artifacts must be a mapping of file names to bytes, not "
+            f"a {type_name(value)}."
+        )
+    copied: dict[str, bytes] = {}
+    for name, content in value.items():
+        if not is_artifact_name(name):
+            shown = bounded(repr(name), 80) if type(name) is str else type_name(name)
+            raise ConfigurationError(
+                f"BoundedResult.artifacts holds {shown}, which is not a plain file "
+                "name."
+            )
+        if type(content) is not bytes:
+            raise ConfigurationError(
+                f"BoundedResult.artifacts[{bounded(repr(name), 80)}] must be bytes, "
+                f"not a {type_name(content)}."
+            )
+        copied[name] = content
+    return MappingProxyType(copied)
 
 
 _EntryPoint = TypeVar("_EntryPoint", bound=Callable[..., object])

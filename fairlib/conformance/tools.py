@@ -24,9 +24,12 @@ read by a static check, that blocks the thread without ever yielding
 preempted from inside the loop; that hang is a property of running the
 tool at all, and the loop check reports the shape when it can see it.
 
-The executor the backstop check builds carries no security manager, so
-network egress is checked as a declaration only; enforcement is the
-executor's job under a configured manager.
+The executor the backstop check builds carries the security manager bound
+where the suite runs (security_manager_scope), and none when none is bound,
+so network egress is checked as a declaration only; enforcement is the
+executor's job under a configured manager. A tool that renders through its
+dispatch's manager, as GraphingTool does, is checked with one bound around
+the suite, so its direct calls and its executor calls meet the same manager.
 """
 
 from __future__ import annotations
@@ -76,6 +79,7 @@ from fairlib.core.limits import (
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.prompts.builders import PromptBuilder
 from fairlib.core.sandbox import IsolationLevel, is_json_value
+from fairlib.core.security_context import current_security_manager
 from fairlib.core.text_hygiene import log_safe
 from fairlib.modules.action.executor import (
     OBSERVATION_TRUNCATION_MARKER,
@@ -488,8 +492,8 @@ async def _check_isolation_declaration(case: ToolConformanceCase) -> Conformance
     if declares_network_reach(case.tool):
         return _failed(
             check,
-            "a tool that reaches the network cannot declare BOUNDED: the bounded "
-            "child holds no security manager to validate its egress",
+            "a tool that reaches the network cannot declare an isolation level: the "
+            "bounded child holds no egress allowlist to validate it against",
         )
     return _passed(
         check, f"{isolation.value}; {len(construction)} construction argument(s)"
@@ -738,17 +742,17 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
         case.prepare()
         direct = exact_str(
             await case.bounded(
-                ToolExecutor(local, max_observation_chars=cap).aexecute(
-                    case.tool.name, payload
-                )
+                ToolExecutor(
+                    local, current_security_manager(), max_observation_chars=cap
+                ).aexecute(case.tool.name, payload)
             )
         )
         case.prepare()
         through_composite = exact_str(
             await case.bounded(
-                ToolExecutor(composite, max_observation_chars=cap).aexecute(
-                    case.tool.name, payload
-                )
+                ToolExecutor(
+                    composite, current_security_manager(), max_observation_chars=cap
+                ).aexecute(case.tool.name, payload)
             )
         )
     except ResetHookError as exc:
@@ -774,9 +778,9 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
             case.prepare()
             composite_full = exact_str(
                 await case.bounded(
-                    ToolExecutor(composite, max_observation_chars=0).aexecute(
-                        case.tool.name, payload
-                    )
+                    ToolExecutor(
+                        composite, current_security_manager(), max_observation_chars=0
+                    ).aexecute(case.tool.name, payload)
                 )
             )
         except Exception as exc:

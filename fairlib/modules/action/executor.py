@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import fields as dataclass_fields
 from typing import List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ValidationError
@@ -41,7 +42,7 @@ from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
-from fairlib.core.sandbox import ComputeBounds, IsolationLevel
+from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, isolation_satisfies
 from fairlib.core.security_context import (
     reset_security_manager,
     set_security_manager,
@@ -52,6 +53,63 @@ logger = get_logger(__name__)
 
 # Appended to an observation cut at max_observation_chars; the cap counts it.
 OBSERVATION_TRUNCATION_MARKER = "\n... [observation truncated]"
+
+
+def _hold_to_declaration(
+    tool: AbstractTool,
+    tool_name: str,
+    decided: Optional[BoundedDispatch],
+    manager: AbstractSecurityManager,
+) -> None:
+    """Refuse a manager's answer that does not give the tool its declared level.
+
+    A declared isolation level is a guarantee of the tool, not a cap, so a
+    compute_bounds_for override cannot answer it away: ISOLATED answered
+    None, or any declared level answered a required level that does not
+    satisfy it, raises SandboxUnavailableError carrying what the manager
+    reaches. BOUNDED answered None stays in-process, the shared policy's
+    own answer while nothing is configured.
+    """
+    declared = getattr(tool, "isolation", None)
+    if declared is None:
+        return
+    if type(declared) is not IsolationLevel:
+        raise ConfigurationError(
+            f"Tool '{tool_name}' isolation must be an IsolationLevel or None, "
+            f"not a {type(declared).__name__}."
+        )
+    if decided is None:
+        if declared is not IsolationLevel.ISOLATED:
+            return
+        answered = "in-process"
+    elif isolation_satisfies(decided.required, declared):
+        return
+    else:
+        answered = f"the {decided.required.value} level"
+    raise SandboxUnavailableError(
+        f"Tool '{tool_name}' declares the {declared.value} level and "
+        f"{type(manager).__name__}.compute_bounds_for answered {answered}. A "
+        "declared level is a guarantee of the tool, so the dispatch is refused "
+        "rather than run without it.",
+        required=declared,
+        available=_levels_of(manager),
+    )
+
+
+def _levels_of(manager: AbstractSecurityManager) -> frozenset[IsolationLevel]:
+    """Return what manager says it reaches, refusing an answer that is not levels."""
+    ask = getattr(manager, "available_levels", None)
+    if not callable(ask):
+        return frozenset()
+    answer = ask()
+    if type(answer) is not frozenset or any(
+        type(level) is not IsolationLevel for level in answer
+    ):
+        raise ConfigurationError(
+            f"{type(manager).__name__}.available_levels must return a frozenset "
+            f"of IsolationLevel, not a {type(answer).__name__}."
+        )
+    return answer
 
 
 class ToolExecutor(AbstractToolExecutor):
@@ -304,26 +362,26 @@ class ToolExecutor(AbstractToolExecutor):
 
         security_token = set_security_manager(self.security_manager)
         try:
-            bounds = self._bounds_for(tool, tool_name)
+            dispatch = self._dispatch_for(tool, tool_name)
             manager = self.security_manager
-            if bounds is None:
+            if dispatch is None:
                 result = await tool.acall(model)
             elif manager is None:
-                # _bounds_for refuses this case itself; the guard keeps the
+                # _dispatch_for refuses this case itself; the guard keeps the
                 # invariant typed rather than assumed.
                 raise SandboxUnavailableError(
-                    f"Tool '{tool_name}' runs under compute bounds and no security "
-                    "manager is bound to the executor.",
-                    required=IsolationLevel.BOUNDED,
+                    f"Tool '{tool_name}' runs in a child and no security manager "
+                    "is bound to the executor.",
+                    required=dispatch.required,
                     available=(),
                 )
             else:
-                # The manager decided this dispatch runs bounded and owns the
-                # mechanism: the tool is rebuilt in the bounded child and its
+                # The manager decided this dispatch runs in a child and owns the
+                # mechanism: the tool is rebuilt in the child and its
                 # output_schema value comes back as the ToolOutput rendered
                 # below like any other. The tool itself knows nothing of this.
                 result = await manager.arun_tool_bounded(
-                    tool, model, bounds, tool_name=tool_name
+                    tool, model, dispatch, tool_name=tool_name
                 )
         except CapabilityDeniedError as exc:
             # Path (and other in-tool) capability denials bubble as typed denials.
@@ -400,42 +458,52 @@ class ToolExecutor(AbstractToolExecutor):
             )
         return self._cap_observation(rendered)
 
-    def _bounds_for(
+    def _dispatch_for(
         self, tool: AbstractTool, tool_name: str
-    ) -> Optional[ComputeBounds]:
-        """Return the bounds this dispatch runs under, or None for in-process.
+    ) -> Optional[BoundedDispatch]:
+        """Return how this dispatch runs in a child, or None for in-process.
 
         The security manager decides (compute_bounds_for: the tool's
         isolation declaration or its limits.compute.tools entry, under the
-        configured ceiling). With no manager bound, the same policy is read
-        from the settings alone, and bounds it answers with cannot be
-        enforced: that is a SandboxUnavailableError naming the fix, never
-        an in-process run under configured bounds. A manager without the
+        configured ceiling) and answers the bounds and the required level
+        together. With no manager bound, the same policy is read from the
+        settings alone, and a dispatch it answers with cannot be run: that
+        is a SandboxUnavailableError naming the fix, never an in-process
+        run of a tool that must run in a child. A manager without the
         policy method is treated the same way.
+
+        The tool's isolation declaration is held against the manager's
+        answer, whoever wrote the policy: a tool that declares
+        IsolationLevel.ISOLATED answered None, or any declared tool
+        answered a required level that does not satisfy its declaration, is
+        a SandboxUnavailableError, never an in-process or weaker run.
         """
         manager = self.security_manager
         if manager is not None and callable(
             getattr(manager, "compute_bounds_for", None)
         ):
             decided = manager.compute_bounds_for(tool, tool_name=tool_name)
-            if decided is not None and type(decided) is not ComputeBounds:
+            if decided is not None and type(decided) is not BoundedDispatch:
                 raise ConfigurationError(
                     f"{type(manager).__name__}.compute_bounds_for must return a "
-                    f"ComputeBounds or None, not a {type(decided).__name__}."
+                    f"BoundedDispatch or None, not a {type(decided).__name__}."
                 )
+            _hold_to_declaration(tool, tool_name, decided, manager)
             return decided
-        bounds = dispatch_bounds(tool, tool_name=tool_name)
-        if bounds is None:
+        dispatch = dispatch_bounds(tool, tool_name=tool_name)
+        if dispatch is None:
             return None
+        described = ", ".join(
+            f"{item.name}={getattr(dispatch.bounds, item.name)}"
+            for item in dataclass_fields(dispatch.bounds)
+        )
         raise SandboxUnavailableError(
-            f"Tool '{tool_name}' runs under compute bounds (cpu_seconds="
-            f"{bounds.cpu_seconds}, memory_bytes={bounds.memory_bytes}, "
-            f"wall_seconds={bounds.wall_seconds}, output_bytes={bounds.output_bytes}) "
-            "and no security manager that runs bounded tools is bound to the "
-            "executor. Bind one, for example ToolExecutor(registry, "
-            "BasicSecurityManager()); a tool never runs in-process under "
-            "configured bounds.",
-            required=IsolationLevel.BOUNDED,
+            f"Tool '{tool_name}' runs in a child at the {dispatch.required.value} "
+            f"level under compute bounds ({described}) and no security manager "
+            "that runs tools in a child is bound to the executor. Bind one, for "
+            "example ToolExecutor(registry, BasicSecurityManager()); such a tool "
+            "never runs in-process.",
+            required=dispatch.required,
             available=(),
         )
 

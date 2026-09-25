@@ -30,12 +30,6 @@ class AllowAllSecurity(AbstractSecurityManager):
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
         return True
 
-    def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        return None
-
-    async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        return None
-
 
 class RejectAllSecurity(AllowAllSecurity):
     """A security manager that rejects every command - the deny path under test."""

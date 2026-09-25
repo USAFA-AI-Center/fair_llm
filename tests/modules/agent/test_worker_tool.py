@@ -773,12 +773,6 @@ def test_deny_all_with_capability_bag_raises_instead_of_downgrade():
     from fairlib.core.interfaces.security import AbstractSecurityManager
 
     class DenyAll(AbstractSecurityManager):
-        def sandbox_code_execution(self, code, language="python"):
-            return None
-
-        async def asandbox_code_execution(self, code, language="python"):
-            return None
-
         def validate_input(self, input_data, schema=None):
             return False
 

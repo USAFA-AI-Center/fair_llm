@@ -8,12 +8,15 @@ import abc
 import importlib.util
 import inspect
 import sys
-from typing import TYPE_CHECKING, Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional
 
 from pydantic import BaseModel
 
+from fairlib.core.capability_bag import bag_to_wire
 from fairlib.core.errors import (
+    CapabilityDeniedError,
     ConfigurationError,
+    GrantKind,
     SandboxUnavailableError,
     ToolInvocationError,
 )
@@ -25,11 +28,15 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.limits import bounded, exception_text, exception_type_name, type_name
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
+    CODE_RUN_ENTRY_POINT,
+    BoundedDispatch,
     BoundedResult,
     ComputeBounds,
+    DeniedGrant,
     IsolationLevel,
     JsonValue,
     is_json_value,
+    isolation_satisfies,
     names_missing_module,
 )
 
@@ -41,23 +48,32 @@ class AbstractSecurityManager(abc.ABC):
     """
     An abstract interface for a class that handles security-sensitive operations.
 
-    A manager gives two guarantees. The first is bounded compute for
-    fairlib's own code: run_bounded and arun_bounded run a registered entry
-    point in a child process under a ComputeBounds. That is a resource
-    bound, not isolation. A BOUNDED child runs as the same user with no
-    isolation; it can read the user's files, SSH keys and .env; read the
-    parent's environment through /proc/<ppid>/environ; open any socket,
-    including a reachable docker.sock; signal or kill the agent; and escape
-    the group kill by leaving the process group, with setpgid() or setsid().
-    RLIMIT_CPU is per process, not per tree; the number of processes the
-    child creates is not bounded; disk is not bounded, and the removal of the
-    child's work directory after the kill is not time-bounded either. BOUNDED
-    is for fairlib's own compute, never for model-written code. The second
-    is sandboxed execution of model-written code through
-    sandbox_code_execution, an isolated environment that cannot reach or
-    harm the host. Alongside both, input validation inspects data from
-    external sources (users, tools) so it is safe and conforms to the
-    expected format.
+    A manager gives two guarantees. The first is bounded compute for fairlib's
+    own code: run_bounded and arun_bounded run a registered entry point in a
+    child process under a ComputeBounds. That is a resource bound, not
+    isolation. A BOUNDED child runs as the same user with no isolation; it can
+    read the user's files, SSH keys and .env; read the parent's environment
+    through /proc/<ppid>/environ; open any socket, including a reachable
+    docker.sock; signal or kill the agent; and escape the group kill by leaving
+    the process group, with setpgid() or setsid(). RLIMIT_CPU is per process,
+    not per tree; the number of processes and threads the child's tree holds is
+    bounded only by the max_tasks bound, where a user systemd session can hold
+    it; disk is bounded only per file, by the file_bytes bound when it is set,
+    never as a total, and the removal of the child's work directory after the
+    kill is not time-bounded either. BOUNDED is for fairlib's own compute,
+    never for model-written code. The second is execution of model-written code
+    through sandbox_code_execution, which runs it in a child at
+    IsolationLevel.ISOLATED and never in this process: the child reads only the
+    interpreter, its libraries and the code it runs, writes only its own working
+    directory, opens no network or listening socket (only a connected Unix
+    stream pair) and signals nothing outside its own process group. A host or a
+    manager that cannot give that level refuses the run. The concrete
+    sandbox_code_execution runs fairlib's code-run entry point, which verifies
+    Landlock and seccomp confinement in its own process, so a manager that
+    reaches the isolated level by another mechanism, such as a container or a
+    microVM, overrides sandbox_code_execution and asandbox_code_execution.
+    Alongside both, input validation inspects data from external sources (users,
+    tools) so it is safe and conforms to the expected format.
 
     Capability enforcement is opt-in by design for 1.0. The default hooks
     permit access and expose no bag. A manager that supports capability bags
@@ -81,35 +97,83 @@ class AbstractSecurityManager(abc.ABC):
         """
         return
 
-    @abc.abstractmethod
-    def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        """
-        Synchronously executes a string of code in a sandboxed environment.
+    def sandbox_code_execution(
+        self,
+        code: str,
+        *,
+        language: Literal["python"] = "python",
+        bindings: Optional[Mapping[str, JsonValue]] = None,
+        bounds: Optional[ComputeBounds] = None,
+    ) -> BoundedResult:
+        """Run model-written code in an isolated child and return what it produced.
+
+        Implemented here over run_bounded: the code runs through fairlib's
+        code-run entry point at IsolationLevel.ISOLATED, a level no caller
+        can lower, and a manager that runs nothing bounded refuses it.
+        Before the code runs, that entry point verifies from the kernel that
+        its own process is under Landlock and seccomp confinement, and
+        refuses otherwise. A manager that reaches the isolated level by
+        another mechanism, such as a container or a microVM, overrides this
+        method and asandbox_code_execution.
+
+        The code runs as a module body whose globals are the bindings. The
+        result's value is the JSON value the code leaves in a global named
+        result (None when it sets none); raised carries the exception the
+        code raised, stdout and stderr its output, and artifacts the files
+        it wrote at the top level of its working directory, by name.
 
         Args:
-            code: The code to execute.
-            language: The programming language of the code (defaults to "python").
+            code: The source text to run.
+            language: The language of code; python is the only one.
+            bindings: Plain JSON values the code reads as globals, by name.
+                Data reaches the code this way, never by formatting it into
+                the source.
+            bounds: A per-call opinion on the bounds, clamped to
+                limits.compute as run_bounded says.
 
-        Returns:
-            The result of the execution: standard output, an error message, or
-            a return value. Typed as Any.
+        Raises:
+            ConfigurationError: A language other than python, code that is
+                not a str, or bindings that are not identifiers mapped to
+                plain JSON values; refused before any child starts.
+            SandboxUnavailableError: This host or this manager cannot run
+                a child at the isolated level, or the run's result reports
+                a level that does not satisfy it.
+            ResourceBoundExceededError: A bound stopped the run.
+            SandboxWorkerError: The child failed outside the code.
+
+        A result global that is not plain JSON data is the code's own
+        failure: it comes back in raised, as a ConfigurationError.
         """
-        ...
+        arguments = code_run_arguments(code, language=language, bindings=bindings)
+        result = self.run_bounded(
+            CODE_RUN_ENTRY_POINT,
+            arguments,
+            bounds=bounds,
+            required=IsolationLevel.ISOLATED,
+        )
+        return _reached_level(self, result, IsolationLevel.ISOLATED)
 
-    @abc.abstractmethod
-    async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
+    async def asandbox_code_execution(
+        self,
+        code: str,
+        *,
+        language: Literal["python"] = "python",
+        bindings: Optional[Mapping[str, JsonValue]] = None,
+        bounds: Optional[ComputeBounds] = None,
+    ) -> BoundedResult:
+        """Run model-written code in an isolated child without blocking the loop.
+
+        The asynchronous form of sandbox_code_execution, built on
+        arun_bounded, with the same parameters, return value and errors.
         """
-        Asynchronously executes a string of code in a sandboxed environment.
-        Preferred over sandbox_code_execution in asyncio applications.
-
-        Args:
-            code: The code to execute.
-            language: The programming language of the code (defaults to "python").
-
-        Returns:
-            The result of the execution.
-        """
-        ...
+        arguments = code_run_arguments(code, language=language, bindings=bindings)
+        result = await self.arun_bounded(
+            CODE_RUN_ENTRY_POINT,
+            arguments,
+            bounds=bounds,
+            required=IsolationLevel.ISOLATED,
+        )
+        return _reached_level(self, result, IsolationLevel.ISOLATED)
 
     @abc.abstractmethod
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
@@ -150,35 +214,59 @@ class AbstractSecurityManager(abc.ABC):
 
     def compute_bounds_for(
         self, tool: "AbstractTool", *, tool_name: Optional[str] = None
-    ) -> Optional[ComputeBounds]:
-        """Return the bounds a dispatch of tool runs under, or None for in-process.
+    ) -> Optional[BoundedDispatch]:
+        """Return how a dispatch of tool runs, or None for in-process.
 
-        The executor asks this before every dispatch. A tool runs bounded
-        when it declares IsolationLevel.BOUNDED or is named under
-        limits.compute.tools, and only when the resulting bounds are not
-        all zero; the policy itself is ComputeBounds.for_tool, applied to
-        the settings, so every manager answers alike. A manager that adds
-        programmatic bounds (BasicSecurityManager's compute_bounds= and
-        bounded_tools=) passes them to that same policy. A non-None answer
-        from a manager whose arun_bounded is the default here ends in
-        SandboxUnavailableError at dispatch: configured bounds are never
-        enforced in-process.
+        The executor asks this before every dispatch and hands a non-None
+        answer to arun_tool_bounded. It holds the answer against the tool's
+        isolation declaration first, so an override cannot answer a declared
+        level away: None for a tool that declares IsolationLevel.ISOLATED,
+        or a required level that does not satisfy the declaration, is
+        refused with SandboxUnavailableError. The answer is a
+        BoundedDispatch: the effective bounds and the isolation level the
+        run requires, one decision, so a tool that declares
+        IsolationLevel.ISOLATED is answered with a dispatch even when every
+        bound is 0. A tool that declares IsolationLevel.BOUNDED or is named
+        under limits.compute.tools runs in a child only when the resulting
+        bounds are not all zero. The policy itself is ComputeBounds.for_tool,
+        applied to the settings, so every manager answers alike. A manager
+        that adds programmatic bounds (BasicSecurityManager's
+        compute_bounds= and bounded_tools=) passes them to that same policy.
+        A non-None answer from a manager whose arun_bounded is the default
+        here ends in SandboxUnavailableError at dispatch: configured bounds
+        are never enforced in-process.
 
-        The bounded child holds no security manager, so a dispatch whose
-        enforcement lives inside acall cannot travel there and is refused
-        with ConfigurationError rather than run with that enforcement
-        missing: a tool that reaches the network (its egress check runs in
-        acall), and any tool while this manager holds a capability bag (a
-        path or host grant is checked in acall, and an empty bag denies).
+        A tool that reaches the network is refused with ConfigurationError
+        rather than run in a child: its egress check runs in acall, and the
+        child holds no egress allowlist to check against. A capability bag
+        this manager holds travels with the dispatch, as dispatch_bounds
+        says.
 
         tool_name is the name the registry dispatches the tool under, which
         the executor passes; an override keys its policy on it, because a
         tool's own name can differ from its registered name at dispatch
         time. None reads the tool's own name.
         """
-        return dispatch_bounds(
-            tool, tool_name=tool_name, capability_bag=self.get_capability_bag()
-        )
+        return dispatch_bounds(tool, tool_name=tool_name)
+
+    def available_levels(self) -> frozenset[IsolationLevel]:
+        """Return the isolation levels a run of this manager reaches on this host.
+
+        An application asks this before it offers a feature that needs a
+        level (running model-written code needs IsolationLevel.ISOLATED)
+        instead of learning it from a refusal. It is the host's standing
+        answer; the available set a SandboxUnavailableError carries is what
+        that one refusal found, and can be narrower: an isolated child that
+        could not confine itself leaves out ISOLATED, a run with a task
+        bound and no user systemd session to hold it reaches no level, and a
+        tool with no manager to run it reaches none. Levels are unordered,
+        so the answer is a set and not a single highest level. A manager
+        that runs children overrides this together with run_bounded and
+        arun_bounded. The default is the empty set, the answer of a manager
+        that runs nothing bounded: an unknown manager reaches nothing rather
+        than claim a guarantee it cannot give.
+        """
+        return frozenset()
 
     def run_bounded(
         self,
@@ -192,12 +280,13 @@ class AbstractSecurityManager(abc.ABC):
         """Run a registered entry point in a child process under resource bounds.
 
         The direct path for compute that is not a tool, and the primitive
-        arun_tool_bounded is built on; a tool never calls it, because the
-        executor runs a tool bounded from its isolation declaration. The
-        call blocks until the child has ended and returns what its entry
-        point produced: a BoundedResult carrying the returned JSON value,
-        or the exception the entry point raised inside the child. A refusal
-        and a tripped bound raise instead of returning.
+        arun_tool_bounded is built on. A tool does not call it to run itself
+        bounded, because the executor does that from the tool's isolation
+        declaration; a tool may call it for compute of its own, as GraphingTool
+        does for a template plot. The call blocks until the child has ended and
+        returns what its entry point produced: a BoundedResult carrying the
+        returned JSON value, or the exception the entry point raised inside the
+        child. A refusal and a tripped bound raise instead of returning.
 
         Args:
             entry_point: A caller constant of the form package.module:function
@@ -269,14 +358,16 @@ class AbstractSecurityManager(abc.ABC):
         self,
         tool: "AbstractTool",
         tool_input: BaseModel,
-        bounds: ComputeBounds,
+        dispatch: BoundedDispatch,
         *,
         tool_name: Optional[str] = None,
     ) -> "ToolOutput":
-        """Run one dispatch of tool inside the bounded child and return its output.
+        """Run one dispatch of tool in a child at the dispatch's level and return its output.
 
         The mechanism behind a tool's isolation declaration, called by the
-        executor once compute_bounds_for has answered with bounds. The tool
+        executor with the BoundedDispatch compute_bounds_for answered: the
+        run is held to its bounds and must reach its required level, and a
+        result that reports a weaker level is refused. The tool
         is rebuilt in the child from its class and bounded_construction(),
         the validated input crosses as JSON, and what comes back is
         validated through the tool's own output_schema and returned as the
@@ -285,7 +376,15 @@ class AbstractSecurityManager(abc.ABC):
         raises SandboxUnavailableError: configured bounds are never
         enforced in-process.
 
-        Refused with ConfigurationError before any child starts: a tool
+        The capability bag this manager holds crosses with the request, and
+        the child binds a manager built from that bag alone around acall, so
+        a grant the tool checks there is checked against the same bag. A
+        denial the child reports is a CapabilityDeniedError here only when
+        this manager's own bag denies that resource; any other report is a
+        plain tool failure, so a child cannot forge an audited denial.
+
+        Refused with ConfigurationError before any child starts: a
+        dispatch that is not a BoundedDispatch; a tool
         whose class is defined in __main__, nested inside another
         definition, in a module no clean interpreter can import (the
         child runs with -I, so the class must live in an installed
@@ -298,24 +397,41 @@ class AbstractSecurityManager(abc.ABC):
             ToolInvocationError: What the tool raised in the child, with its
                 kind when the child reported one, or an output the
                 output_schema refuses.
+            CapabilityDeniedError: The child reported a denied grant that
+                this manager's own bag denies as well.
             ResourceBoundExceededError: A bound stopped the run.
             SandboxWorkerError: The child failed outside the tool.
-            SandboxUnavailableError: This manager runs nothing bounded.
-            ConfigurationError: The tool cannot be rebuilt in a child.
+            SandboxUnavailableError: This manager or this host does not
+                reach the dispatch's required level, a task bound has no
+                user systemd session to hold it, or the result reports a
+                level that does not satisfy the required one.
+            ConfigurationError: The tool cannot be rebuilt in a child, or
+                an isolated dispatch carries a bag that grants a path that
+                does not exist.
 
         tool_name is the name the registry dispatches the tool under; it
         names the run on its event and in its texts. None reads the tool's
         own name.
         """
+        if type(dispatch) is not BoundedDispatch:
+            raise ConfigurationError(
+                "arun_tool_bounded takes the BoundedDispatch compute_bounds_for "
+                f"answered, not a {type_name(dispatch)}."
+            )
         name = _tool_name_of(tool, tool_name)
-        request = bounded_tool_request(tool, tool_input, tool_name=name)
+        bag = self.get_capability_bag()
+        request = bounded_tool_request(
+            tool, tool_input, tool_name=name, capability_bag=bag
+        )
         result = await self.arun_bounded(
             BOUNDED_TOOL_ENTRY_POINT,
             request,
-            bounds=bounds,
+            bounds=dispatch.bounds,
+            required=dispatch.required,
             tool_name=name,
         )
-        return bounded_tool_output(tool, result, tool_name=name)
+        result = _reached_level(self, result, dispatch.required)
+        return bounded_tool_output(tool, result, tool_name=name, capability_bag=bag)
 
     def get_capability_bag(self) -> Optional["CapabilityBag"]:
         """Return the attached capability bag, or None when grants are not enforced."""
@@ -363,6 +479,82 @@ _MAIN_MODULE = "__main__"
 _REFUSAL_TEXT_CHARS = 200
 
 
+_CODE_LANGUAGES = ("python",)
+
+
+def _reached_level(
+    manager: AbstractSecurityManager, result: object, required: IsolationLevel
+) -> BoundedResult:
+    """Return result when the level it reports satisfies required; refuse it otherwise.
+
+    The check every path of the interface makes after a run, whatever
+    manager ran it, so an override of run_bounded or arun_bounded that
+    answers at a weaker level than it was asked for never passes a weaker
+    run off as the one required.
+    """
+    level = getattr(result, "isolation", None)
+    if (
+        type(result) is not BoundedResult
+        or type(level) is not IsolationLevel
+        or not isolation_satisfies(level, required)
+    ):
+        reported = level.value if type(level) is IsolationLevel else type_name(level)
+        raise SandboxUnavailableError(
+            f"{type_name(manager)} was asked for a run at the "
+            f"{required.value} level and answered one at {reported}; the "
+            "result is refused rather than taken for the level required.",
+            required=required,
+            available=manager.available_levels(),
+        )
+    return result
+
+
+def code_run_arguments(
+    code: object, *, language: object = "python", bindings: object = None
+) -> dict[str, JsonValue]:
+    """Return the arguments the code-run entry point takes, or refuse before any spawn.
+
+    The one check of what sandbox_code_execution accepts: code is a str,
+    the language is python, and the bindings are a mapping of identifiers
+    that do not start with two underscores to plain JSON values.
+    """
+    if type(language) is not str:
+        raise ConfigurationError(
+            f"The language must be a str, not a {type_name(language)}."
+        )
+    if language not in _CODE_LANGUAGES:
+        raise ConfigurationError(
+            f"sandbox_code_execution runs python only, not {bounded(repr(language), 80)}."
+        )
+    if type(code) is not str:
+        raise ConfigurationError(
+            f"The code to run must be a str, not a {type_name(code)}."
+        )
+    names: dict[str, JsonValue] = {}
+    if bindings is not None:
+        if not isinstance(bindings, Mapping):
+            raise ConfigurationError(
+                "bindings must be a mapping of names to JSON values, not a "
+                f"{type_name(bindings)}."
+            )
+        for name, value in bindings.items():
+            if type(name) is not str:
+                raise ConfigurationError(
+                    f"A binding name must be a str, not a {type_name(name)}."
+                )
+            if not name.isidentifier() or name.startswith("__"):
+                raise ConfigurationError(
+                    f"The binding name {bounded(repr(name), 80)} is not an identifier "
+                    "the code can read as a global."
+                )
+            if not is_json_value(value):
+                raise ConfigurationError(
+                    f"The binding {bounded(repr(name), 80)} is not plain JSON data."
+                )
+            names[name] = value
+    return {"code": code, "bindings": names}
+
+
 def _tool_name_of(tool: "AbstractTool", tool_name: Optional[str] = None) -> str:
     """Return the name a dispatch of tool is keyed by.
 
@@ -392,56 +584,70 @@ def dispatch_bounds(
     tool_name: Optional[str] = None,
     ceiling: Optional[ComputeBounds] = None,
     named: Optional[Mapping[str, ComputeBounds]] = None,
-    capability_bag: Optional["CapabilityBag"] = None,
-) -> Optional[ComputeBounds]:
-    """Return the bounds one dispatch of tool runs under, or None for in-process.
+) -> Optional[BoundedDispatch]:
+    """Return how one dispatch of tool runs, or None for in-process.
 
     The policy every manager applies (ComputeBounds.for_tool on the tool's
-    declaration and name, under the ceiling and the named map), with the
-    two refusals that keep a bounded run from silently dropping the
-    enforcement a tool does inside acall: the child holds no security
-    manager, so a tool that reaches the network cannot validate its egress
-    there, and while capability_bag is held no path or host grant can be
-    checked there (an empty bag denies, so even a bag without grants
-    changes the answer). Both are ConfigurationError naming the fix. A
-    tool that runs in-process by the policy is never refused: the
-    refusals apply to a dispatch that would have run bounded. tool_name is
-    the name the registry dispatches the tool under, which the executor
-    passes so the settings entry for a registered name is the one consulted;
-    None reads the tool's own name.
+    declaration and name, under the ceiling and the named map, answering
+    the bounds and the required level together), with one refusal that
+    keeps a run in a child from silently dropping enforcement the tool does
+    inside acall: a tool that reaches the network validates its egress
+    there, and the child holds no allowlist to validate it with, so such a
+    tool is refused with ConfigurationError naming the fix. A tool that
+    runs in-process by the policy is never refused.
+
+    A capability bag is not a reason to refuse. The manager's bag travels
+    with the request, and the child binds a manager built from that bag
+    alone around acall, so a path grant a tool checks there (the rooted
+    file tools check every path) is checked against the same bag. At
+    IsolationLevel.ISOLATED each granted path prefix is also a kernel rule
+    in the child: read-only for a tool that does not declare
+    SideEffect.MUTATING, read-write for one that does, and a prefix that
+    does not exist is refused with ConfigurationError before any child
+    starts, because a rule needs an existing path. Those prefixes are the
+    only paths an isolated tool reaches beyond the code it runs and its own
+    working directory: with no bag
+    the child holds no path rule at all, so a rooted file tool declared
+    IsolationLevel.ISOLATED reaches nothing under its root until a bag
+    grants that root. Tool grants, the budget, the input scan and egress
+    are decided in the parent before dispatch.
+
+    tool_name is the name the registry dispatches the tool under, which the
+    executor passes so the settings entry for a registered name is the one
+    consulted; None reads the tool's own name.
     """
     tool_name = _tool_name_of(tool, tool_name)
-    bounds = ComputeBounds.for_tool(
+    dispatch = ComputeBounds.for_tool(
         tool_name, getattr(tool, "isolation", None), ceiling=ceiling, named=named
     )
-    if bounds is None:
+    if dispatch is None:
         return None
     if declares_network_reach(tool):
         raise ConfigurationError(
             f"Tool {tool_name!r} would run bounded but reaches the network, and the "
-            "bounded child holds no security manager to validate its egress. A "
-            "network tool runs in-process: do not declare it BOUNDED or name it "
-            "under limits.compute.tools."
+            "bounded child holds no egress allowlist to validate it against. A "
+            "network tool runs in-process: do not declare an isolation level on "
+            "it or name it under limits.compute.tools."
         )
-    if capability_bag is not None:
-        raise ConfigurationError(
-            f"Tool {tool_name!r} would run bounded but this security manager holds "
-            "a capability bag, and the bounded child holds no manager to check the "
-            "bag's path and host grants. Dispatch bounded tools from a manager "
-            "without a bag, or leave the tool unbounded."
-        )
-    return bounds
+    return dispatch
 
 
 def bounded_tool_request(
-    tool: "AbstractTool", tool_input: BaseModel, *, tool_name: Optional[str] = None
+    tool: "AbstractTool",
+    tool_input: BaseModel,
+    *,
+    tool_name: Optional[str] = None,
+    capability_bag: Optional["CapabilityBag"] = None,
 ) -> dict[str, JsonValue]:
     """Return the arguments the bounded-tool entry point takes, or refuse before any spawn.
 
     The refusals are the reach rules of a bounded child, applied to the
     tool's class instead of a function: an importable, module-level class
     in an installed package, rebuilt from JSON construction arguments that
-    cover every required constructor parameter.
+    cover every required constructor parameter. A capability bag crosses
+    as four sorted lists of its grants, already normalized in this
+    process, so the child rebuilds the same bag without expanding a path
+    again against its own home and working directory.
     """
     tool_name = _tool_name_of(tool, tool_name)
     cls = type(tool)
@@ -536,26 +742,76 @@ def bounded_tool_request(
                     f"Tool {tool_name!r}: bounded_construction() supplies {key!r}, "
                     "which its constructor does not take."
                 )
-    return {
+    request: dict[str, JsonValue] = {
         "tool": f"{module}:{qualname}",
         "construction": arguments,
         "tool_input": tool_input.model_dump(mode="json"),
     }
+    if capability_bag is not None:
+        request["capability_bag"] = bag_to_wire(capability_bag)
+    return request
+
+
+def _bag_denies(bag: "CapabilityBag", denied: DeniedGrant) -> bool:
+    """Whether this process's own bag denies the grant a child reported denied."""
+    resource = denied.resource
+    if denied.grant_kind is GrantKind.PATH:
+        return not bag.allows_path(resource)
+    if denied.grant_kind is GrantKind.TOOL:
+        return not bag.allows_tool(resource)
+    if denied.grant_kind is GrantKind.MODEL:
+        return not bag.allows_model(resource)
+    host, separator, port = resource.rpartition(":")
+    if (
+        not separator
+        or not host
+        or not (port.isascii() and port.isdigit() and len(port) <= 5)
+    ):
+        return False
+    return not bag.allows_host(host.strip("[]"), int(port))
 
 
 def bounded_tool_output(
-    tool: "AbstractTool", result: BoundedResult, *, tool_name: Optional[str] = None
+    tool: "AbstractTool",
+    result: BoundedResult,
+    *,
+    tool_name: Optional[str] = None,
+    capability_bag: Optional["CapabilityBag"] = None,
 ) -> "ToolOutput":
-    """Return the ToolOutput a bounded child produced for tool, or raise what it raised."""
+    """Return the ToolOutput a bounded child produced for tool, or raise what it raised.
+
+    A capability denial the child reports is believed only when
+    capability_bag, the bag of the manager that dispatched the run, denies
+    the same resource: it is then a CapabilityDeniedError, which the
+    executor audits as it audits a denial in-process. Any other report of
+    the capability-denied kind is a plain tool failure of the unknown
+    kind, so a child cannot forge an audited denial.
+    """
     tool_name = _tool_name_of(tool, tool_name)
     raised = result.raised
     if raised is not None:
+        denied = raised.denied
+        if (
+            denied is not None
+            and capability_bag is not None
+            and _bag_denies(capability_bag, denied)
+        ):
+            axis = denied.grant_kind.value
+            raise CapabilityDeniedError(
+                f"{axis.capitalize()} '{denied.resource}' is not granted by the "
+                f"capability bag; tool {tool_name!r} was denied it in its "
+                f"{result.isolation.value} child.",
+                grant_kind=denied.grant_kind,
+                resource=denied.resource,
+            )
         kind = ToolInvocationError.Kind.UNKNOWN
         if raised.kind is not None:
             for member in ToolInvocationError.Kind:
                 if member.value == raised.kind:
                     kind = member
                     break
+        if kind is ToolInvocationError.Kind.CAPABILITY_DENIED:
+            kind = ToolInvocationError.Kind.UNKNOWN
         raise ToolInvocationError(
             raised.text, tool_name=tool_name, kind=kind, raw_output=raised.type_name
         )

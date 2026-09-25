@@ -118,19 +118,39 @@ enforcement is enabled in code by passing a bag to the security manager; it is
 not configurable through `settings.yml` or the agent factory. Attach a bag
 explicitly or use the construction above.
 
-A manager that holds a capability bag refuses every tool dispatch that would
-run bounded (a tool declared `IsolationLevel.BOUNDED` or named under
-`limits.compute.tools`, while some compute bound is configured; with every
-bound 0 the tool runs in-process and is not refused). The bounded child holds
-no security manager, so it cannot check the bag's path and host grants: the
-policy raises `ConfigurationError`, which dispatch reports as
-`ToolInvocationError` with that error as `__cause__`. Bounded tools and grant
-enforcement do not combine in one manager; dispatch bounded tools from a
-manager without a bag, or leave those tools unbounded.
+A manager that holds a capability bag runs bounded and isolated tools with
+the bag's grants intact. The bag travels to the child, and a manager built
+from that bag alone (it reads no settings and holds no key, bounds, allowlist,
+or bus) is bound around the tool's `acall`, so a rooted file tool checks every
+path against the grants it meets in-process. At `IsolationLevel.ISOLATED`
+each granted path prefix is also a kernel rule in the child: read-only for a
+tool that does not declare `SideEffect.MUTATING`, read-write for one that
+does. A granted path must exist before an isolated dispatch; a missing one is
+refused with `ConfigurationError` before any child starts, and nothing is
+created for it. Those prefixes are the only host paths an isolated tool
+reaches beyond the code it runs and its own working directory. A rooted file
+tool's `root` is a constructor argument, not a grant, so `ReadFileTool(root=...)`
+declared `IsolationLevel.ISOLATED` under a manager with no bag reaches nothing
+under its root: every read fails with a permission error. Grant the root in
+the bag. A denial in the child is a `CapabilityDeniedError` and a
+`CapabilityDeniedEvent` only when the manager's own bag denies that resource,
+so a child cannot forge an audited denial. Tool grants, the budget, input
+screening, and egress are decided in the parent before dispatch. A tool that
+reaches the network runs in-process: declaring `IsolationLevel.ISOLATED` on
+it is refused with `ConfigurationError`, and so is declaring
+`IsolationLevel.BOUNDED` on it or naming it under `limits.compute.tools`
+while a compute bound is configured.
+The whole package directory of an ISOLATED tool's module is readable by the
+child. Keep secrets (keys, `.env` files, credentials) out of that package; a
+plain top-level module exposes only its own file.
 
-These controls authorize resources at cooperating framework call sites. They
-do not isolate arbitrary Python or intercept every network connection; see the
-[threat model](THREAT_MODEL.md) for boundaries and deployment responsibilities.
+The grant checks authorize resources at cooperating framework call sites.
+In-process they do not isolate arbitrary Python or intercept every network
+connection. fairlib runs model-written code through `sandbox_code_execution`,
+in an isolated child; `CodeExecutionTool` is the exception and runs student
+code in a plain subprocess on the host. See the
+[threat model](THREAT_MODEL.md) for boundaries and deployment
+responsibilities.
 
 ## Run the example and verification
 
@@ -138,7 +158,9 @@ From an installed source checkout with `fair-llm[local]`, the
 [secure-configuration demo](../demos/demo_secure_configuration.py) loads a
 local HuggingFace model (`FAIR_LLM_DEMO_MODEL`, default
 `Qwen/Qwen2.5-7B-Instruct`) and shows an empty-bag model refusal, a granted
-path read, and an ungranted path `CAPABILITY_DENIED`:
+path read, and an ungranted path `CAPABILITY_DENIED`, then the same reads with
+`ReadFileTool` declared `IsolationLevel.ISOLATED`, where the child reaches only
+the granted paths:
 
 ```bash
 python -m demos.demo_secure_configuration
