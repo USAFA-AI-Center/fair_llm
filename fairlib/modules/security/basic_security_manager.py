@@ -194,8 +194,9 @@ class BasicSecurityManager(AbstractSecurityManager):
                 host, and model.
             external_call_ceiling: Per-run ceiling on SideEffect.EXTERNAL
                 dispatches; 0 means unlimited.
-            events: Optional bus for BudgetExceededEvent on first EXTERNAL
-                ceiling cross.
+            events: Optional bus for BudgetExceededEvent on the first
+                EXTERNAL ceiling cross and BoundedRunEvent for each bounded
+                or isolated run; see bind_event_bus.
             compute_bounds: The programmatic form of limits.compute: a
                 ceiling applied beneath the settings ceiling to every bounded
                 dispatch this manager decides. None means the settings apply
@@ -270,7 +271,14 @@ class BasicSecurityManager(AbstractSecurityManager):
         return self._external_run.ceiling
 
     def bind_event_bus(self, events: Optional[AbstractEventBus]) -> None:
-        """Attach a bus for BudgetExceededEvent on EXTERNAL ceiling crosses."""
+        """Attach the bus this manager emits on.
+
+        It carries BudgetExceededEvent when the EXTERNAL call ceiling is
+        crossed and one BoundedRunEvent for each bounded or isolated run,
+        including the runs of sandbox_code_execution. from_settings binds no
+        bus, a copy from with_capability_bag shares this one, and a manager
+        without a bus emits nothing.
+        """
         self._events = events
 
     def get_external_tool_count(self) -> int:

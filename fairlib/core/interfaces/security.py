@@ -555,8 +555,13 @@ def dispatch_bounds(
     in the child: read-only for a tool that does not declare
     SideEffect.MUTATING, read-write for one that does, and a prefix that
     does not exist is refused with ConfigurationError before any child
-    starts, because a rule needs an existing path. Tool grants, the budget,
-    the input scan and egress are decided in the parent before dispatch.
+    starts, because a rule needs an existing path. Those prefixes are the
+    only paths an isolated tool reaches beyond the code it runs and its own
+    working directory: with no bag
+    the child holds no path rule at all, so a rooted file tool declared
+    IsolationLevel.ISOLATED reaches nothing under its root until a bag
+    grants that root. Tool grants, the budget, the input scan and egress
+    are decided in the parent before dispatch.
 
     tool_name is the name the registry dispatches the tool under, which the
     executor passes so the settings entry for a registered name is the one

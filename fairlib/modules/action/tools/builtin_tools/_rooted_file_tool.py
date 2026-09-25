@@ -111,7 +111,9 @@ class _RootedTool(AbstractTool):
 
         A subclass with further constructor parameters adds them, resolved
         here in the parent, so the child never reads them again from its
-        own settings.
+        own settings. The root is a construction argument, not a grant: an
+        isolated child reaches the root only when the manager's capability
+        bag grants it, and with no bag it reaches nothing under the root.
         """
         return {"root": str(self._root)}
 

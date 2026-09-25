@@ -21,7 +21,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, `WorkerInstruction`, and more. Planners merge their own mandatory format instructions with the application content these blocks provide, so prompt content and parse format cannot drift apart.
   * **MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) using `MCPToolRegistry`, `CompositeToolRegistry`, and `create_mcp_enhanced_registry`. Configure MCP connections via `MCPServerConfig` in `settings.yml`.
   * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus, with `KVFinalAnswerStreamFilter` extracting just the final-answer text for chat surfaces. SimpleReAct streams use the default unanchored filter; ReActPlanner chat surfaces must construct `KVFinalAnswerStreamFilter(anchored=True)` so a prose-prefixed format echo is not shown as a phantom final answer. The run's return value is unchanged. See `demos/demo_streaming_agent.py`.
-  * **Secure by Design**: The framework includes foundational components for security, such as the `BasicSecurityManager` for input validation and explicit warnings and placeholders for sandboxed tool execution to mitigate risks.
+  * **Secure by Design**: The `BasicSecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `asandbox_code_execution` runs model-written code only in an isolated child. See [Security](#security).
   * **Reliable Structured Output**: Comes with patterns and demos (see `demo_structured_output.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
   * **Agent Configuration Persistence**: Save and reload complete agent configurations - including prompt definitions, tool setup, and model settings - via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
 
@@ -232,11 +232,71 @@ MCP SSE adapters declare transport hosts (stdio MCP uses
 `VERIFIED_NO_AGENT_SIDE_EGRESS`).
 
 **Compensating controls you still need:** OS/network firewalls, secret management,
-MCP server trust boundaries, sandboxed code execution (the shipped
-`BasicSecurityManager.asandbox_code_execution` is a demo stub), and reviewing tool
-implementations for undeclared outbound calls. Multi-agent setups must set
-`security_manager` on each agent level (`build_worker_manager` forwards the
-manager's policy recursively to nested worker executors).
+MCP server trust boundaries, isolation for the tools that run in-process or at
+the bounded level (see below), and reviewing tool implementations for undeclared
+outbound calls. Multi-agent setups must set `security_manager` on each agent
+level (`build_worker_manager` forwards the manager's policy recursively to nested
+worker executors).
+
+### Bounded and isolated runs
+
+A tool declares where it runs; the executor's security manager runs it there.
+`isolation = IsolationLevel.BOUNDED` runs the tool in a child process held to
+the `limits.compute` bounds (CPU, address space, wall clock, output, per-file
+size, and the task count). That child runs as the same user and is a resource
+bound, not isolation: it is for fairlib's own compute, never model-written
+code. `isolation = IsolationLevel.ISOLATED` runs the tool in a child confined by
+Landlock and seccomp: it reads only the interpreter, its libraries, the fairlib
+packages (never `fairlib/config/`) and the module it runs, writes only its own
+working directory, opens no socket, reads no `/proc`, and signals nothing
+outside its own process group. Its settings are a key-free file the parent
+writes, so no API key reaches it.
+
+```python
+from fairlib import BasicSecurityManager, settings
+
+manager = BasicSecurityManager.from_settings(settings)
+print(manager.available_levels())  # the levels this host reaches
+result = manager.sandbox_code_execution(
+    "result = sum(rows)", bindings={"rows": [1, 2, 3]}
+)
+answer = result.value if result.completed else result.raised.text
+```
+
+- `sandbox_code_execution` (and its async twin `asandbox_code_execution`) runs
+  model-written code only at `ISOLATED`, and the child proves from the kernel
+  that it is confined before the code runs. Data reaches the code through `bindings`, never by
+  formatting it into the source; the JSON value the code leaves in `result` is
+  `result.value`, and files it writes in its working directory come back as
+  `result.artifacts`.
+- `ISOLATED` runs on Linux x86_64 with Landlock ABI 4 or later (kernel 6.7+)
+  and seccomp. Everywhere else, and on aarch64 until it is verified, a run that
+  requires it raises `SandboxUnavailableError`; it never runs at a weaker
+  level or in-process. `BOUNDED` runs on Linux only.
+- A manager that holds a `CapabilityBag` carries it into the child. At
+  `ISOLATED` each granted path prefix is also a kernel rule, and those grants
+  are the only host paths the tool reaches: a rooted file tool such as
+  `ReadFileTool(root=...)` declared `ISOLATED` under a manager with no bag
+  reaches nothing under its root, because its root is a constructor argument,
+  not a grant. Grant the root in the bag. A granted path must exist; a missing
+  one is refused with `ConfigurationError` before any child starts.
+- The whole package directory of an isolated tool's module is readable by the
+  child; keep secrets out of that package.
+- `limits.compute.max_tasks` bounds the processes AND threads of the child's
+  tree through a `systemd-run --user --scope`; it needs a user systemd session
+  with the pids controller (a login session, or lingering for a service
+  account), and without one a run with it set raises `SandboxUnavailableError`
+  before any child starts. `limits.compute.file_bytes` bounds each file the
+  child writes, not the total.
+- `GraphingTool` renders through the executor's manager: template plots at
+  `BOUNDED`, plot code the model writes at `ISOLATED`. It therefore needs a
+  bound security manager and raises `SandboxUnavailableError` on macOS and
+  Windows.
+- `CodeExecutionTool` still runs student code with a plain subprocess on the
+  host; it is not sandboxed.
+
+See [docs/SECURITY.md](docs/SECURITY.md) and
+[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the full boundary.
 
 Point the framework at your own config instead of the packaged `settings.yml`:
 
@@ -263,7 +323,7 @@ The `demos/` directory contains executable scripts that are the best way to lear
   * `demo_model_comparison.py`: See the Model Abstraction Layer in action by comparing responses from different LLMs side-by-side.
   * `demo_multi_agent.py`: The most advanced agent demo. Learn how to orchestrate a team of specialized agents to solve a complex problem that's impossible for a single agent.
   * `demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code.
-  * `demo_web_search_plot_agent.py`: An agent that combines web search and graphing tools to answer data-driven questions.
+  * `demo_web_search_plot_agent.py`: An agent that combines web search and graphing tools to answer data-driven questions; `GraphingTool` renders through the worker executor's security manager, template plots in a bounded child and model-written plot code in an isolated one, reported through `BoundedRunEvent`.
   * `demo_orchestration_layer.py`: Leased durable work queue with `CheckpointWorkRunner` crash/resume via session store and `CostBudget` (`FAIR_LLM_DEMO_MODEL`).
 
 ## Learn with Our Developer's Guide
@@ -291,7 +351,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `perception/`: Input preprocessing components (`TextParser`, `EchoPreprocessor`).
       * `communication/`: Agent-to-agent communication (`InMemoryCommunicator`).
       * `learning/`: Model selection and learning utilities.
-      * `security/`: Security components like the `BasicSecurityManager`.
+      * `security/`: The `BasicSecurityManager` and the bounded and isolated child runner behind it (the runner, the child worker, Landlock and seccomp confinement, and the code-run entry point).
   * `config/`: Centralized YAML configuration (`settings.yml`), including MCP server configuration.
   * `utils/`: Utility code - `document_processor`, `autograder_utils`, `math_expression_parser`, `rag_prompts`, `chart_utils`, `WolframGPT`, and more.
   * `fairlib/__init__.py`: The central, user-facing API providing lazy-loaded access to all framework components.
@@ -334,6 +394,7 @@ fair_llm/
 |   |   |   |   |-- code_execution_tool.py
 |   |   |   |   |-- composite_registry.py  (CompositeToolRegistry)
 |   |   |   |   |-- grading_tool.py
+|   |   |   |   |-- graphing_render.py
 |   |   |   |   |-- graphing_tool.py
 |   |   |   |   |-- rag_tool.py
 |   |   |   |   `-- registry.py
@@ -379,7 +440,11 @@ fair_llm/
 |   |   |   |-- react_planner.py           (ReActPlanner)
 |   |   |   `-- simple_react_planner.py    (SimpleReActPlanner)
 |   |   `-- security/
-|   |       `-- basic_security_manager.py
+|   |       |-- basic_security_manager.py
+|   |       |-- bounded_runner.py        (starts and bounds the child)
+|   |       |-- code_run.py              (runs model-written code, isolated)
+|   |       |-- confinement.py           (Landlock + seccomp)
+|   |       `-- sandbox_worker.py        (the child process)
 |   |-- utils/
 |   |   |-- autograder_utils.py
 |   |   |-- chart_utils.py

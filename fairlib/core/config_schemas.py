@@ -499,7 +499,7 @@ class ComputeToolLimits(BaseModel):
 
 
 class ComputeLimits(BaseModel):
-    """Ceilings on a bounded child process. 0 = unlimited on every cap.
+    """Ceilings on a bounded or isolated child process. 0 = unlimited on every cap.
 
     A bounded run is held to these values; a per-call ComputeBounds can
     tighten them and never widen them. kill_grace_seconds is a grace

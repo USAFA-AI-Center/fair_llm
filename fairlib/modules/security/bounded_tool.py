@@ -1,8 +1,9 @@
 """The entry point that runs any tool inside the bounded child.
 
-A tool that declares IsolationLevel.BOUNDED, or is named under
-limits.compute.tools, is dispatched by the executor through the security
-manager's bounded run, and this module is what the child calls. It rebuilds
+A tool that declares an isolation level (IsolationLevel.BOUNDED or
+IsolationLevel.ISOLATED), or is named under limits.compute.tools, is
+dispatched by the executor through the security manager's bounded run, and
+this module is what the child calls. It rebuilds
 the tool from its class and its construction arguments, validates the input
 through the tool's own input_schema, runs acall on a loop of its own, and
 returns the output_schema value as JSON. The tool writes none of this.
@@ -12,7 +13,9 @@ capability bag, the bag crosses with the request and the child binds a
 manager built from that bag alone around acall: no settings are read for
 it, and it holds no key, no bounds, no allowlist and no bus. A grant the
 tool checks through current_security_manager() is then checked against the
-same bag it would meet in-process; with no bag, no manager is bound. What
+same bag it would meet in-process; with no bag, no manager is bound. In an
+isolated child the bag's path grants are also the only host paths the tool
+reaches, so with no bag a rooted file tool reaches nothing under its root. What
 the tool raises is the outcome the worker reports, a ToolInvocationError
 keeps its kind on the way back, and a capability denial carries the grant
 that was denied.

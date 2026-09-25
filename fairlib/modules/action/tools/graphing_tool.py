@@ -90,7 +90,10 @@ class GraphingTool(AbstractTool):
     none is bound. A template plot runs at the bounded level; plot code a
     model writes for instructions runs at the isolated level. The data,
     the column names and the title reach the child as data, never as
-    source text.
+    source text. The bounded level runs only on Linux, so the tool raises
+    SandboxUnavailableError on macOS and Windows; a styled plot also needs
+    the isolated level, which runs on Linux x86_64 with Landlock ABI 4 or
+    later and seccomp, and raises SandboxUnavailableError elsewhere.
 
     Every other failure is a ToolInvocationError carrying the tool name:
     input with no plottable data, plotting that raised in the child or

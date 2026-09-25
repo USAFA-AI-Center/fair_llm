@@ -127,7 +127,12 @@ each granted path prefix is also a kernel rule in the child: read-only for a
 tool that does not declare `SideEffect.MUTATING`, read-write for one that
 does. A granted path must exist before an isolated dispatch; a missing one is
 refused with `ConfigurationError` before any child starts, and nothing is
-created for it. A denial in the child is a `CapabilityDeniedError` and a
+created for it. Those prefixes are the only host paths an isolated tool
+reaches beyond the code it runs and its own working directory. A rooted file
+tool's `root` is a constructor argument, not a grant, so `ReadFileTool(root=...)`
+declared `IsolationLevel.ISOLATED` under a manager with no bag reaches nothing
+under its root: every read fails with a permission error. Grant the root in
+the bag. A denial in the child is a `CapabilityDeniedError` and a
 `CapabilityDeniedEvent` only when the manager's own bag denies that resource,
 so a child cannot forge an audited denial. Tool grants, the budget, input
 screening, and egress are decided in the parent before dispatch. A tool that

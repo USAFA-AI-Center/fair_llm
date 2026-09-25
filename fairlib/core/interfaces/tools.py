@@ -239,7 +239,9 @@ class AbstractTool(ABC):
     # SandboxUnavailableError, never in-process. The manager's capability
     # bag travels to the child, where a manager built from it alone checks
     # the grants acall checks; at ISOLATED its path grants are also kernel
-    # rules. The child holds no egress allowlist, so a tool that reaches
+    # rules, and the only paths it reaches: with no bag an isolated child
+    # holds no path rule, so a rooted file tool reaches nothing under its
+    # root. The child holds no egress allowlist, so a tool that reaches
     # the network cannot declare an isolation level.
     isolation: Optional[IsolationLevel] = None
 

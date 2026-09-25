@@ -309,7 +309,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   child never reads it again from its own settings. Tool grants, the budget,
   the input scan and egress stay in the parent. The whole package directory
   of an isolated tool's module is readable by the child; keep secrets out of
-  that package.
+  that package. The bag's path grants are the only host paths an isolated
+  tool reaches beyond its code and working directory: a rooted file tool's
+  root is a constructor argument, not a grant, so a rooted file tool declared
+  `ISOLATED` under a manager with no bag reaches nothing under its root.
 
 - `ComputeBounds.file_bytes` and `limits.compute.file_bytes` (also a field of
   a `limits.compute.tools` entry) bound the size each file a bounded or

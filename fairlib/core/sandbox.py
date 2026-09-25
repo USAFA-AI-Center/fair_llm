@@ -75,8 +75,13 @@ class IsolationLevel(Enum):
 
     BOUNDED is a resource bound and nothing more: the child runs as the
     same user and can read that user's files, open sockets and signal other
-    processes. ISOLATED adds confinement of the filesystem, the network and
-    the environment on top of the resource bound.
+    processes. ISOLATED adds confinement on top of the resource bound: the
+    child reads only the interpreter, its libraries and the code it runs,
+    writes only its own working directory, opens no socket, reads no
+    /proc, signals nothing outside its own process group, and reaches a
+    host path beyond those only through a capability bag grant. It runs
+    on Linux x86_64 with Landlock ABI 4 or later and seccomp; elsewhere a
+    run that requires it is refused, never run at a weaker level.
 
     The members are deliberately unordered. Compare levels with
     isolation_satisfies, so a level added later is a new row in one table

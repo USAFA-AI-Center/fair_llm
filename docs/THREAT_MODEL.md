@@ -82,9 +82,16 @@ remains permissive for grant checks.
 
 ## Limits and deployment responsibilities
 
-- A capability bag is not an OS sandbox. `BasicSecurityManager`'s code execution
-  method uses Python `exec` in the host process. Do not grant untrusted code
-  access to that implementation; use external process/container isolation.
+- A capability bag is not an OS sandbox. Kernel confinement comes from the
+  isolation level, not the bag: `sandbox_code_execution` and
+  `asandbox_code_execution` run model-written code only in a child at
+  `IsolationLevel.ISOLATED` (Landlock and seccomp, Linux x86_64 with Landlock
+  ABI 4 or later), and refuse with `SandboxUnavailableError` on any other
+  host; nothing runs model-written code in the agent's process.
+  `CodeExecutionTool` is the exception: it runs student code with a plain
+  subprocess on the host and is not sandboxed. Where a stronger boundary than
+  one kernel's Landlock and seccomp is required, use container or microVM
+  isolation around the agent.
 - A custom `AbstractSecurityManager` must override `check_tool_capability`,
   `check_path_capability`, `check_model_capability`, and
   `validate_network_egress`; the interface defaults permit even when an
@@ -118,6 +125,26 @@ remains permissive for grant checks.
   child reports is audited only when the parent's own bag denies that
   resource. A bounded child is a resource bound, not isolation: it runs as the
   same user and is for fairlib's own compute, never model-written code.
+- An isolated child reaches a host path beyond its code and working directory
+  only through the bag's path grants. With no bag it holds no path rule at
+  all, so an isolated rooted file tool reaches nothing under its root; the
+  root is a constructor argument, not a grant. The whole package directory of
+  an isolated tool's module is readable by the child, so keep secrets out of
+  that package.
+- Known limits of the isolated child: on kernels before 6.12 (Landlock ABI
+  below 6) a seccomp rule scopes its signals to its own process group, so
+  `Popen.kill()` of its own child and `subprocess.run(timeout=)` inside it
+  fail with EPERM; `multiprocessing` fails, because `/dev/shm` is not
+  granted; a MEMORY bound trip reported by an isolated child is the child's
+  own report, so treat the attribution as advisory.
+- `limits.compute.file_bytes` bounds each file a child writes, not the total;
+  a child can write many files, each under the bound, until the wall clock
+  ends it. `limits.compute.max_tasks` bounds the processes and threads of the
+  child's tree through a `systemd-run --user --scope` and needs a user
+  systemd session with the pids controller (a login session, or lingering
+  for a service account); without one a run with it set is refused with
+  `SandboxUnavailableError` before any child starts. Without `max_tasks` a
+  child that forks in a loop is ended only by the wall clock.
 
 The [repository security policy](../SECURITY.md) covers vulnerability reporting
 and dependency controls.
