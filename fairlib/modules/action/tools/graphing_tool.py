@@ -162,7 +162,6 @@ class GraphingTool(AbstractTool):
             "matplotlib",
             "numpy",
             "pandas",
-            "seaborn",
             "datetime",
         ]
 
@@ -285,7 +284,9 @@ class GraphingTool(AbstractTool):
 
         if "data" not in data:
             # WebDataExtractor output: use its first dataset.
-            if "extracted_data" in data and data["extracted_data"]:
+            if "columns" in data and "rows" in data:
+                data["data"] = {"columns": data["columns"], "rows": data["rows"]}
+            elif "extracted_data" in data and data["extracted_data"]:
                 extracted = data["extracted_data"][0]
                 data["data"] = {
                     "columns": extracted["columns"],
@@ -293,7 +294,9 @@ class GraphingTool(AbstractTool):
                 }
             else:
                 raise ToolInvocationError(
-                    "No data provided for plotting", tool_name=self.name
+                    'No data provided for plotting: put the table under a "data" '
+                    'key, as {"data": {"columns": [...], "rows": [[...], ...]}}.',
+                    tool_name=self.name,
                 )
         else:
             data_content = data["data"]
@@ -303,6 +306,17 @@ class GraphingTool(AbstractTool):
                     converted_data = self._convert_to_standard_format(data_content)
                     data["data"] = converted_data
 
+        table = data["data"]
+        if isinstance(table, dict) and isinstance(table.get("columns"), list):
+            columns = table["columns"]
+            rows = table.get("rows")
+            # Rows given as records become lists in column order.
+            if (
+                isinstance(rows, list)
+                and rows
+                and all(isinstance(r, dict) for r in rows)
+            ):
+                table["rows"] = [[row.get(name) for name in columns] for row in rows]
         return data
 
     def _convert_to_standard_format(

@@ -388,6 +388,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   child's leader and its watchdog thread are two tasks before its entry
   point starts any.
 
+- `GraphingTool` takes the table from top-level `columns` and `rows` keys
+  when its input has no `data` key, turns rows given as records into lists in
+  column order, and names the `data` key in the error it raises when no table
+  is given. Its default `allowed_libraries` are matplotlib, numpy, pandas and
+  datetime, the libraries fairlib's own dependencies install.
 - `GraphingTool` draws every text of a template plot as literal text, with
   matplotlib's math text off, so a dollar sign in a title, a label or a tick
   is drawn as written, and gives its legend the column names itself, so a

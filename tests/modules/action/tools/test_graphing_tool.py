@@ -914,3 +914,57 @@ class TestTextIsNeverParsedAsMath:
         )
         report = json.loads(_use(tool, payload, manager))
         assert report["rendered"]["legend"] == ["_v", "$w$"]
+
+
+class TestTheTableOutsideTheDataKey:
+    def test_top_level_columns_and_rows_are_the_table(self, tmp_path):
+        tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
+        out = tool._parse_input(
+            json.dumps(
+                {
+                    "columns": ["Continent", "Population"],
+                    "rows": [["Asia", 4.7], ["Africa", 1.4]],
+                    "title": "t",
+                }
+            )
+        )
+        assert out["data"] == {
+            "columns": ["Continent", "Population"],
+            "rows": [["Asia", 4.7], ["Africa", 1.4]],
+        }
+        assert out["title"] == "t"
+
+    def test_rows_given_as_records_become_lists_in_column_order(self, tmp_path):
+        tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
+        out = tool._parse_input(
+            json.dumps(
+                {
+                    "data": {
+                        "columns": ["Continent", "Population"],
+                        "rows": [
+                            {"Population": 4.7, "Continent": "Asia"},
+                            {"Continent": "Africa", "Population": 1.4},
+                        ],
+                    }
+                }
+            )
+        )
+        assert out["data"]["rows"] == [["Asia", 4.7], ["Africa", 1.4]]
+
+    def test_the_no_data_error_names_the_data_key(self, tmp_path):
+        tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
+        with pytest.raises(ToolInvocationError, match='"data"'):
+            tool._parse_input(json.dumps({"title": "t", "instructions": "teal"}))
+
+
+def test_the_default_libraries_are_ones_the_package_installs(tmp_path):
+    """The prompt names only libraries fairlib's own dependencies bring."""
+    import importlib.util
+
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
+    missing = [
+        name
+        for name in tool.allowed_libraries
+        if importlib.util.find_spec(name) is None
+    ]
+    assert missing == []
