@@ -973,3 +973,225 @@ class TestWriteFileRules:
         )
         assert isinstance(refusal, str)
         assert str(CONFIG_DIR) in refusal
+
+
+class TestADanglingEntryBesideThePackage:
+    def test_an_entry_that_resolves_to_nothing_gets_no_rule(
+        self, tmp_path: Path
+    ) -> None:
+        site = tmp_path / "site-packages"
+        package = site / "fairlib"
+        (package / "core").mkdir(parents=True)
+        (package / "config").mkdir()
+        (site / "numpy").mkdir()
+        (site / "gone").symlink_to(tmp_path / "removed-long-ago")
+        work = tmp_path / "work"
+        work.mkdir()
+        layout = _layout("/opt/py", purelib=str(site), platlib=str(site), libdir="")
+        rules = build_rule_set(str(work), layout, fairlib_root=str(package))
+        assert isinstance(rules, RuleSet)
+        assert str(site / "numpy") in rules.read_dirs
+        missing = str(tmp_path / "removed-long-ago")
+        assert missing not in _all_paths(rules)
+        assert str(site / "gone") not in _all_paths(rules)
+
+
+class TestTheFactsDecideVerified:
+    @pytest.mark.parametrize(
+        ("machine", "abi", "seccomp"),
+        [
+            ("aarch64", 6, True),
+            ("riscv64", 6, True),
+            ("x86_64", 3, True),
+            ("x86_64", 0, True),
+            ("x86_64", 6, False),
+        ],
+    )
+    def test_an_empty_reason_does_not_make_facts_that_fall_short_verified(
+        self, machine: str, abi: int, seccomp: bool
+    ) -> None:
+        assert ConfinementSupport(machine, abi, seccomp, "").verified is False
+
+    def test_a_reason_refuses_even_facts_that_qualify(self) -> None:
+        assert ConfinementSupport("x86_64", 6, True, "no").verified is False
+
+    def test_facts_that_qualify_with_no_reason_are_verified(self) -> None:
+        assert ConfinementSupport("x86_64", 4, True, "").verified is True
+
+
+def _fake_syscalls(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, tuple[int, int]]
+) -> list[str]:
+    """Answer every raw call by name from answers; no call reaches the kernel."""
+    table = confinement.table_for_machine("x86_64")
+    assert table is not None
+    names = {number: name for name, number in table.numbers.items()}
+    made: list[str] = []
+
+    def fake(number: int, *arguments: object) -> tuple[int, int]:
+        name = names[number]
+        made.append(name)
+        return answers.get(name, (0, 0))
+
+    monkeypatch.setattr(confinement, "_syscall", fake)
+    return made
+
+
+def _one_rule(tmp_path: Path) -> RuleSet:
+    return RuleSet(
+        read_dirs=(str(tmp_path),),
+        list_dirs=(),
+        write_dirs=(),
+        read_files=(),
+        write_files=(),
+    )
+
+
+class TestLandlockApplyFailures:
+    """Each failing step returns its reason; nothing is restricted in this process."""
+
+    def _table(self) -> confinement.SyscallTable:
+        table = confinement.table_for_machine("x86_64")
+        assert table is not None
+        return table
+
+    def test_no_landlock_abi_is_a_refusal(self, tmp_path: Path) -> None:
+        failure = confinement.apply_landlock(self._table(), _one_rule(tmp_path), 0)
+        assert failure == "Landlock is not available in this kernel."
+
+    def test_a_ruleset_that_cannot_be_created_names_its_errno(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        made = _fake_syscalls(
+            monkeypatch, {"landlock_create_ruleset": (-1, errno.ENOMEM)}
+        )
+        failure = confinement.apply_landlock(self._table(), _one_rule(tmp_path), 4)
+        assert failure is not None
+        assert failure.startswith("Creating the Landlock ruleset failed")
+        assert os.strerror(errno.ENOMEM) in failure
+        assert "landlock_restrict_self" not in made
+
+    def test_a_rule_that_cannot_be_added_stops_before_the_restriction(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        ruleset = os.open(os.devnull, os.O_RDONLY)
+        made = _fake_syscalls(
+            monkeypatch,
+            {
+                "landlock_create_ruleset": (ruleset, 0),
+                "landlock_add_rule": (-1, errno.EINVAL),
+            },
+        )
+        failure = confinement.apply_landlock(self._table(), _one_rule(tmp_path), 4)
+        assert failure is not None
+        assert f"Adding the Landlock rule for {tmp_path} failed" in failure
+        assert "landlock_restrict_self" not in made
+        with pytest.raises(OSError):
+            os.fstat(ruleset)
+
+    def test_a_restriction_that_does_not_take_names_its_errno(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        ruleset = os.open(os.devnull, os.O_RDONLY)
+        _fake_syscalls(
+            monkeypatch,
+            {
+                "landlock_create_ruleset": (ruleset, 0),
+                "landlock_restrict_self": (-1, errno.EPERM),
+            },
+        )
+        failure = confinement.apply_landlock(self._table(), _one_rule(tmp_path), 4)
+        assert failure is not None
+        assert failure.startswith("Restricting to the Landlock ruleset failed")
+
+    def test_a_rule_path_that_does_not_exist_is_named(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        ruleset = os.open(os.devnull, os.O_RDONLY)
+        made = _fake_syscalls(monkeypatch, {"landlock_create_ruleset": (ruleset, 0)})
+        rules = _one_rule(tmp_path / "absent")
+        failure = confinement.apply_landlock(self._table(), rules, 4)
+        assert failure is not None
+        assert "Opening" in failure and "absent" in failure
+        assert "landlock_restrict_self" not in made
+
+    def test_a_directory_rule_on_a_file_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        ruleset = os.open(os.devnull, os.O_RDONLY)
+        made = _fake_syscalls(monkeypatch, {"landlock_create_ruleset": (ruleset, 0)})
+        plain = tmp_path / "plain.txt"
+        plain.write_text("x")
+        failure = confinement.apply_landlock(self._table(), _one_rule(plain), 4)
+        assert failure == f"The Landlock rule for {plain} expects a directory."
+        assert "landlock_add_rule" not in made
+
+
+class TestTheProbeNamesItsCause:
+    def test_a_landlock_read_that_fails_otherwise_names_the_errno(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(os, "uname", lambda: _Uname("x86_64"))
+        monkeypatch.setattr(sys, "platform", "linux")
+        _fake_syscalls(monkeypatch, {"landlock_create_ruleset": (-1, errno.EFAULT)})
+        monkeypatch.setattr(confinement, "seccomp_filter_available", lambda t: True)
+        support = probe_support()
+        assert support.verified is False
+        assert "Reading the Landlock ABI failed" in support.reason
+        assert os.strerror(errno.EFAULT) in support.reason
+
+    @pytest.mark.parametrize("code", [errno.ENOSYS, errno.EOPNOTSUPP])
+    def test_a_kernel_without_landlock_says_so(
+        self, monkeypatch: pytest.MonkeyPatch, code: int
+    ) -> None:
+        monkeypatch.setattr(os, "uname", lambda: _Uname("x86_64"))
+        monkeypatch.setattr(sys, "platform", "linux")
+        _fake_syscalls(monkeypatch, {"landlock_create_ruleset": (-1, code)})
+        monkeypatch.setattr(confinement, "seccomp_filter_available", lambda t: True)
+        assert probe_support().reason == "Landlock is not available in this kernel."
+
+    def test_a_c_library_that_cannot_be_reached_is_named(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(os, "uname", lambda: _Uname("x86_64"))
+        monkeypatch.setattr(sys, "platform", "linux")
+
+        def unreachable(number: int, *arguments: object) -> tuple[int, int]:
+            raise OSError("no libc")
+
+        monkeypatch.setattr(confinement, "_syscall", unreachable)
+        support = probe_support()
+        assert support.verified is False
+        assert "C library" in support.reason and "OSError" in support.reason
+
+
+class _Uname:
+    def __init__(self, machine: str) -> None:
+        self.machine = machine
+
+
+class TestTheSharedPrctl:
+    def test_off_linux_it_answers_enosys_without_a_call(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sys, "platform", "darwin")
+        assert confinement.prctl(21) == (-1, errno.ENOSYS)
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux prctl")
+    def test_it_reads_this_process_state_and_changes_nothing(self) -> None:
+        get_no_new_privs = 39
+        result, code = confinement.prctl(get_no_new_privs)
+        assert code == 0
+        assert result == 0
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux prctl")
+    def test_an_unknown_option_returns_its_errno(self) -> None:
+        result, code = confinement.prctl(0x7FFF_FFFF)
+        assert result == -1
+        assert code == errno.EINVAL
+
+    def test_the_child_modules_load_no_c_library_of_their_own(self) -> None:
+        security = MODULE_PATH.parent
+        for name in ("code_run.py", "sandbox_worker.py"):
+            source = (security / name).read_text(encoding="utf-8")
+            assert "CDLL" not in source, name

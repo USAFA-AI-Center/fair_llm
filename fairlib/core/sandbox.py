@@ -29,6 +29,7 @@ from weakref import WeakSet
 
 from fairlib.core.errors import ConfigurationError, GrantKind, ToolInvocationError
 from fairlib.core.limits import (
+    bounded,
     exact_isinstance,
     limit,
     limit_float,
@@ -77,11 +78,12 @@ class IsolationLevel(Enum):
     same user and can read that user's files, open sockets and signal other
     processes. ISOLATED adds confinement on top of the resource bound: the
     child reads only the interpreter, its libraries and the code it runs,
-    writes only its own working directory, opens no socket, reads no
-    /proc, signals nothing outside its own process group, and reaches a
-    host path beyond those only through a capability bag grant. It runs
-    on Linux x86_64 with Landlock ABI 4 or later and seccomp; elsewhere a
-    run that requires it is refused, never run at a weaker level.
+    writes only its own working directory, opens no network or listening
+    socket (only a connected Unix stream pair), reads no /proc, signals
+    nothing outside its own process group, and reaches a host path beyond
+    those only through a capability bag grant. It runs on Linux x86_64
+    with Landlock ABI 4 or later and seccomp; elsewhere a run that
+    requires it is refused, never run at a weaker level.
 
     The members are deliberately unordered. Compare levels with
     isolation_satisfies, so a level added later is a new row in one table
@@ -199,14 +201,16 @@ _SECONDS = "seconds"
 _BYTES = "bytes"
 _TASKS = "tasks"
 
-_BOUND_FIELD_KINDS: Mapping[str, str] = {
-    "cpu_seconds": _SECONDS,
-    "memory_bytes": _BYTES,
-    "wall_seconds": _SECONDS,
-    "output_bytes": _BYTES,
-    "file_bytes": _BYTES,
-    "max_tasks": _TASKS,
-}
+_BOUND_FIELD_KINDS: Mapping[str, str] = MappingProxyType(
+    {
+        "cpu_seconds": _SECONDS,
+        "memory_bytes": _BYTES,
+        "wall_seconds": _SECONDS,
+        "output_bytes": _BYTES,
+        "file_bytes": _BYTES,
+        "max_tasks": _TASKS,
+    }
+)
 """The kind of every ComputeBounds field, which says how it is read and checked.
 
 Every helper of ComputeBounds walks the dataclass fields and asks this table
@@ -219,11 +223,13 @@ _MIN_TASKS = 2
 """The smallest task bound a child can run under: its leader and its
 watchdog thread."""
 
-_KIND_TEXT: Mapping[str, str] = {
-    _SECONDS: "a finite number of seconds",
-    _BYTES: "a whole number of bytes",
-    _TASKS: "a whole number of tasks",
-}
+_KIND_TEXT: Mapping[str, str] = MappingProxyType(
+    {
+        _SECONDS: "a finite number of seconds",
+        _BYTES: "a whole number of bytes",
+        _TASKS: "a whole number of tasks",
+    }
+)
 
 
 def _kind_of(name: str) -> str:
@@ -410,18 +416,18 @@ class ComputeBounds:
                 f"not a {type_name(entry)}."
             )
 
-        def field(name: str) -> object:
+        def entry_value(name: str) -> object:
             if isinstance(entry, Mapping):
                 return entry.get(name, 0)
             return getattr(entry, name, 0)
 
         values: dict[str, Any] = {}
         for name in names:
-            value = _read_field(_kind_of(name), field(name))
+            value = _read_field(_kind_of(name), entry_value(name))
             if value is None:
                 raise ConfigurationError(
                     f"limits.compute.tools.{tool_name} holds a value that is not a "
-                    "finite number: seconds take a number, byte counts take a whole "
+                    "finite number: seconds take a number, counts take a whole "
                     "number."
                 )
             values[name] = value
@@ -588,14 +594,14 @@ class RaisedInChild:
     and message do, and for a ToolInvocationError raised by a tool running
     in the child, the value of its kind, so the dispatch boundary keeps the
     classification (an input-validation failure stays one). A capability
-    denial also carries the grant that was denied, and only with the
-    capability_denied kind.
+    denial also carries the grant that was denied, passed by keyword, and
+    only with the capability_denied kind.
     """
 
     type_name: str
     text: str
     kind: Optional[str] = None
-    denied: Optional[DeniedGrant] = None
+    denied: Optional[DeniedGrant] = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         for name in ("type_name", "text"):
@@ -708,14 +714,15 @@ def _artifact_map(value: object) -> "Mapping[str, bytes]":
     copied: dict[str, bytes] = {}
     for name, content in value.items():
         if not is_artifact_name(name):
+            shown = bounded(repr(name), 80) if type(name) is str else type_name(name)
             raise ConfigurationError(
-                f"BoundedResult.artifacts holds {name!r}, which is not a plain file "
+                f"BoundedResult.artifacts holds {shown}, which is not a plain file "
                 "name."
             )
         if type(content) is not bytes:
             raise ConfigurationError(
-                f"BoundedResult.artifacts[{name!r}] must be bytes, not a "
-                f"{type_name(content)}."
+                f"BoundedResult.artifacts[{bounded(repr(name), 80)}] must be bytes, "
+                f"not a {type_name(content)}."
             )
         copied[name] = content
     return MappingProxyType(copied)

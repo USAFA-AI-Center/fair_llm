@@ -1572,3 +1572,36 @@ class TestTheCollectFlagOnTheWire:
         child, code = _run(spawn, _request("write_file", {"size": 10}))
         assert code == 0, child.stderr
         assert sorted(child.frames[1]["artifacts"]) == ["written_0.bin"]
+
+
+class TestABrokenInstallWhileDescribingARaise:
+    """A failed fairlib import reports no kind; an interrupt is never swallowed."""
+
+    def _import_raising(
+        self, monkeypatch: pytest.MonkeyPatch, error: BaseException
+    ) -> None:
+        real_import = builtins.__import__
+
+        def importing(name: str, *args: Any, **kwargs: Any) -> Any:
+            if name == "fairlib.core.errors":
+                raise error
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", importing)
+
+    def test_an_import_error_reports_no_kind_and_no_denial(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._import_raising(monkeypatch, ImportError("broken"))
+        assert protocol.describe_tool_failure(ValueError("x")) == ""
+        assert protocol.describe_denial(ValueError("x"), 100) is None
+
+    @pytest.mark.parametrize("error", [KeyboardInterrupt(), SystemExit(3)])
+    def test_an_interrupt_or_exit_passes_through(
+        self, monkeypatch: pytest.MonkeyPatch, error: BaseException
+    ) -> None:
+        self._import_raising(monkeypatch, error)
+        with pytest.raises(type(error)):
+            protocol.describe_tool_failure(ValueError("x"))
+        with pytest.raises(type(error)):
+            protocol.describe_denial(ValueError("x"), 100)

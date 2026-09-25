@@ -328,9 +328,6 @@ class ReplyPump:
         )
 
 
-_CAPABILITY_DENIED_KIND = ToolInvocationError.Kind.CAPABILITY_DENIED.value
-
-
 class ReplyReader:
     """Reads the child's frames as untrusted data and says what they amount to."""
 
@@ -518,7 +515,7 @@ class ReplyReader:
 
     def _denied(self, value: object, kind: Optional[str]) -> DeniedGrant:
         """The grant a raised result says was denied, held to the capability_denied kind."""
-        if kind != _CAPABILITY_DENIED_KIND:
+        if kind != ToolInvocationError.Kind.CAPABILITY_DENIED.value:
             raise self._refuse("a raised result carries a denial without its kind")
         if type(value) is not dict:
             raise self._refuse("a raised result's denial is not an object")

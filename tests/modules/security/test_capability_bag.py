@@ -668,3 +668,51 @@ class TestTheBagValidatesItsFields:
     def test_a_host_not_in_the_normalized_grant_form_is_refused(self, host):
         with pytest.raises(ConfigurationError, match="hosts"):
             CapabilityBag(hosts=frozenset({host}))
+
+
+class TestTheWireFormOfABag:
+    def test_a_bag_survives_the_wire_unchanged(self, tmp_path: Path) -> None:
+        from fairlib.core.capability_bag import bag_from_wire, bag_to_wire
+
+        bag = CapabilityBag.from_grants(
+            tools=["b_tool", "a_tool"],
+            path_prefixes=[str(tmp_path / "z"), str(tmp_path / "a")],
+            hosts=["example.com:443"],
+            models=["m"],
+        )
+        wire = bag_to_wire(bag)
+        assert wire == {
+            "tools": ["a_tool", "b_tool"],
+            "path_prefixes": sorted([str(tmp_path / "z"), str(tmp_path / "a")]),
+            "hosts": ["example.com:443"],
+            "models": ["m"],
+        }
+        assert bag_from_wire(wire) == bag
+
+    @pytest.mark.parametrize(
+        "carried",
+        [
+            None,
+            ["/srv"],
+            {"tools": [], "path_prefixes": [], "hosts": []},
+            {"tools": [], "path_prefixes": [], "hosts": [], "models": [], "x": []},
+            {"tools": [3], "path_prefixes": [], "hosts": [], "models": []},
+            {"tools": [], "path_prefixes": ["relative"], "hosts": [], "models": []},
+        ],
+    )
+    def test_anything_but_the_wire_form_is_refused(self, carried: object) -> None:
+        from fairlib.core.capability_bag import bag_from_wire
+
+        with pytest.raises(ConfigurationError):
+            bag_from_wire(carried)
+
+
+class TestEmptyGrantsInABagBuiltDirectly:
+    @pytest.mark.parametrize("field", ["tools", "models"])
+    def test_an_empty_member_is_refused(self, field: str) -> None:
+        with pytest.raises(ConfigurationError, match="empty grant"):
+            CapabilityBag(**{field: frozenset({""})})
+
+    def test_a_member_that_is_not_text_is_named_by_its_type(self) -> None:
+        with pytest.raises(ConfigurationError, match="holds a int"):
+            CapabilityBag(tools=frozenset({3}))  # type: ignore[arg-type]

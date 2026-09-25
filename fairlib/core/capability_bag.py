@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Iterable, Optional, Tuple
+from typing import Iterable, Mapping, Optional, Tuple
 
 from fairlib.core.errors import CapabilityAttenuationError, ConfigurationError
+from fairlib.core.limits import type_name
+from fairlib.core.sandbox import JsonValue
 
 
 def normalize_path_grant(path: str) -> str:
@@ -155,13 +157,18 @@ class CapabilityBag:
             if type(value) is not frozenset:
                 raise ConfigurationError(
                     f"CapabilityBag.{name} must be a frozenset of str, not a "
-                    f"{type(value).__name__}."
+                    f"{type_name(value)}."
                 )
             for member in value:
                 if type(member) is not str:
                     raise ConfigurationError(
-                        f"CapabilityBag.{name} holds a {type(member).__name__}; "
+                        f"CapabilityBag.{name} holds a {type_name(member)}; "
                         "every grant is a str."
+                    )
+                if not member:
+                    raise ConfigurationError(
+                        f"CapabilityBag.{name} holds an empty grant; "
+                        "build the bag with CapabilityBag.from_grants."
                     )
         for prefix in self.path_prefixes:
             why = _refuse_path_prefix(prefix)
@@ -281,6 +288,45 @@ def attenuate(parent: CapabilityBag, requested: CapabilityBag) -> CapabilityBag:
             requested=requested,
         )
     return requested
+
+
+def bag_to_wire(bag: CapabilityBag) -> dict[str, JsonValue]:
+    """The grants of bag as the JSON object a bounded child rebuilds it from.
+
+    The object has exactly the four bag fields, each a sorted list of str.
+    bag_from_wire is its inverse.
+    """
+    wire: dict[str, JsonValue] = {}
+    for name in _BAG_FIELDS:
+        members: list[JsonValue] = [*sorted(getattr(bag, name))]
+        wire[name] = members
+    return wire
+
+
+def bag_from_wire(carried: object) -> CapabilityBag:
+    """Rebuild a bag from the object bag_to_wire made, exactly as it was sent.
+
+    Not from_grants: the grants were normalized where the bag was built, and
+    a path expanded again would resolve against another process's home and
+    working directory. Anything but an object of exactly the four fields,
+    each a list of str in the normalized form, is refused with
+    ConfigurationError.
+    """
+    if not isinstance(carried, Mapping) or set(carried) != set(_BAG_FIELDS):
+        raise ConfigurationError(
+            "A carried capability bag is an object of exactly "
+            + ", ".join(_BAG_FIELDS)
+            + "."
+        )
+    lists: dict[str, frozenset[str]] = {}
+    for name in _BAG_FIELDS:
+        grants = carried[name]
+        if type(grants) is not list or any(type(g) is not str for g in grants):
+            raise ConfigurationError(
+                f"A carried capability bag's {name} is not a list of str."
+            )
+        lists[name] = frozenset(grants)
+    return CapabilityBag(**lists)
 
 
 __all__ = [

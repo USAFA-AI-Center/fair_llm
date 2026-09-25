@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional
 
 from pydantic import BaseModel
 
+from fairlib.core.capability_bag import bag_to_wire
 from fairlib.core.errors import (
     CapabilityDeniedError,
     ConfigurationError,
@@ -47,29 +48,28 @@ class AbstractSecurityManager(abc.ABC):
     """
     An abstract interface for a class that handles security-sensitive operations.
 
-    A manager gives two guarantees. The first is bounded compute for
-    fairlib's own code: run_bounded and arun_bounded run a registered entry
-    point in a child process under a ComputeBounds. That is a resource
-    bound, not isolation. A BOUNDED child runs as the same user with no
-    isolation; it can read the user's files, SSH keys and .env; read the
-    parent's environment through /proc/<ppid>/environ; open any socket,
-    including a reachable docker.sock; signal or kill the agent; and escape
-    the group kill by leaving the process group, with setpgid() or setsid().
-    RLIMIT_CPU is per process, not per tree; the number of processes and
-    threads the child's tree holds is bounded only by the max_tasks bound,
-    where a user systemd session can hold it; disk is bounded only per
-    file, by the file_bytes bound when it is set, never as a total, and the
-    removal of the child's work directory after the kill is not
-    time-bounded either. BOUNDED
-    is for fairlib's own compute, never for model-written code. The second
-    is execution of model-written code through sandbox_code_execution,
-    which runs it in a child at IsolationLevel.ISOLATED and never in this
-    process: the child reads only the interpreter, its libraries and the
-    code it runs, writes only its own working directory, opens no socket
-    and signals nothing outside its own process group. A host or a
-    manager that cannot give that level refuses the run. Alongside both,
-    input validation inspects data from external sources (users, tools)
-    so it is safe and conforms to the expected format.
+    A manager gives two guarantees. The first is bounded compute for fairlib's
+    own code: run_bounded and arun_bounded run a registered entry point in a
+    child process under a ComputeBounds. That is a resource bound, not
+    isolation. A BOUNDED child runs as the same user with no isolation; it can
+    read the user's files, SSH keys and .env; read the parent's environment
+    through /proc/<ppid>/environ; open any socket, including a reachable
+    docker.sock; signal or kill the agent; and escape the group kill by leaving
+    the process group, with setpgid() or setsid(). RLIMIT_CPU is per process,
+    not per tree; the number of processes and threads the child's tree holds is
+    bounded only by the max_tasks bound, where a user systemd session can hold
+    it; disk is bounded only per file, by the file_bytes bound when it is set,
+    never as a total, and the removal of the child's work directory after the
+    kill is not time-bounded either. BOUNDED is for fairlib's own compute,
+    never for model-written code. The second is execution of model-written code
+    through sandbox_code_execution, which runs it in a child at
+    IsolationLevel.ISOLATED and never in this process: the child reads only the
+    interpreter, its libraries and the code it runs, writes only its own
+    working directory, opens no network or listening socket (only a connected
+    Unix stream pair) and signals nothing outside its own process group. A host
+    or a manager that cannot give that level refuses the run. Alongside both,
+    input validation inspects data from external sources (users, tools) so it
+    is safe and conforms to the expected format.
 
     Capability enforcement is opt-in by design for 1.0. The default hooks
     permit access and expose no bag. A manager that supports capability bags
@@ -493,7 +493,7 @@ def _reached_level(
     ):
         reported = level.value if type(level) is IsolationLevel else type_name(level)
         raise SandboxUnavailableError(
-            f"{type(manager).__name__} was asked for a run at the "
+            f"{type_name(manager)} was asked for a run at the "
             f"{required.value} level and answered one at {reported}; the "
             "result is refused rather than taken for the level required.",
             required=required,
@@ -542,7 +542,7 @@ def code_run_arguments(
                 )
             if not is_json_value(value):
                 raise ConfigurationError(
-                    f"The binding {name!r} is not plain JSON data."
+                    f"The binding {bounded(repr(name), 80)} is not plain JSON data."
                 )
             names[name] = value
     return {"code": code, "bindings": names}
@@ -741,18 +741,8 @@ def bounded_tool_request(
         "tool_input": tool_input.model_dump(mode="json"),
     }
     if capability_bag is not None:
-        request["capability_bag"] = _carried_bag(capability_bag)
+        request["capability_bag"] = bag_to_wire(capability_bag)
     return request
-
-
-def _carried_bag(bag: "CapabilityBag") -> dict[str, JsonValue]:
-    """The grants of bag as the JSON a bounded child rebuilds it from."""
-    return {
-        "tools": list(sorted(bag.tools)),
-        "path_prefixes": list(sorted(bag.path_prefixes)),
-        "hosts": list(sorted(bag.hosts)),
-        "models": list(sorted(bag.models)),
-    }
 
 
 def _bag_denies(bag: "CapabilityBag", denied: DeniedGrant) -> bool:

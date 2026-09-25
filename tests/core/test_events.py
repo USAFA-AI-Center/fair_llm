@@ -458,6 +458,10 @@ def _bounded_run_event(**overrides):
         "duration_seconds": 0.5,
     }
     fields.update(overrides)
+    produced = (BoundedRunEvent.Outcome.COMPLETED, BoundedRunEvent.Outcome.RAISED)
+    if "achieved" not in overrides and fields["outcome"] not in produced:
+        # A run that produced no result names no achieved level.
+        fields["achieved"] = None
     return BoundedRunEvent(**fields)
 
 
@@ -627,6 +631,40 @@ class TestBoundedRunEventLevels:
 
         with pytest.raises(ConfigurationError, match="achieved"):
             _bounded_run_event(outcome=BoundedRunEvent.Outcome[outcome], achieved=None)
+
+    @pytest.mark.parametrize("outcome", ["BOUND_TRIPPED", "REFUSED", "FAILED"])
+    def test_a_run_without_a_result_is_refused_an_achieved_level(
+        self, outcome: str
+    ) -> None:
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.events import BoundedRunEvent
+        from fairlib.core.sandbox import Bound, IsolationLevel
+
+        bound = Bound.WALL if outcome == "BOUND_TRIPPED" else None
+        with pytest.raises(ConfigurationError, match="no achieved level"):
+            _bounded_run_event(
+                outcome=BoundedRunEvent.Outcome[outcome],
+                achieved=IsolationLevel.BOUNDED,
+                bound=bound,
+            )
+
+    @pytest.mark.parametrize("outcome", ["completed", None, 1])
+    def test_an_outcome_that_is_not_an_outcome_member_is_refused(
+        self, outcome: object
+    ) -> None:
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="outcome"):
+            _bounded_run_event(outcome=outcome)
+
+    @pytest.mark.parametrize("bounds", [None, {"wall_seconds": 10}, 10])
+    def test_bounds_that_are_not_compute_bounds_are_refused(
+        self, bounds: object
+    ) -> None:
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="ComputeBounds"):
+            _bounded_run_event(bounds=bounds)
 
     def test_an_achieved_level_that_does_not_satisfy_the_required_one_is_refused(
         self,

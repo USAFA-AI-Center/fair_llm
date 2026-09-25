@@ -50,7 +50,10 @@ from fairlib.core.security_context import current_security_manager
 logger = get_logger(__name__)
 
 # Renders take one process-wide serialization point, one child render at a
-# time; limits.graphing.render_wait_seconds bounds the wait.
+# time; limits.graphing.render_wait_seconds bounds the wait. With the shipped
+# values (no wait bound and no wall-clock bound) a render that never ends
+# holds every later render in this process, so set a wall clock where a
+# model's plot code can loop.
 _PLOT_LOCK = threading.Lock()
 
 _RENDER_ENTRY_POINT = "fairlib.modules.action.tools.graphing_render:render_template"
@@ -147,7 +150,9 @@ class GraphingTool(AbstractTool):
         Args:
             llm: Optional LLM for instruction-driven plot code.
             output_dir: Directory to save generated plots.
-            allowed_libraries: Python libraries the model's plot code may use.
+            allowed_libraries: Python libraries the prompt tells the model its
+                plot code may use. The list is prompt text and is not enforced;
+                the isolated child is what bounds the code, whatever it imports.
         """
         self.llm = llm
         self.output_dir = Path(output_dir)

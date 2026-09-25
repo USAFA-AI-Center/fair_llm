@@ -24,6 +24,7 @@ import time
 from functools import partial
 from typing import Callable
 
+from fairlib.core.capability_bag import bag_to_wire
 from fairlib.core.errors import (
     CapabilityDeniedError,
     ConfigurationError,
@@ -39,7 +40,7 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.sandbox import IsolationLevel, JsonValue, bounded_entry_point
 from fairlib.core.security_context import current_security_manager
-from fairlib.modules.security.confinement import table_for_machine
+from fairlib.modules.security.confinement import prctl, table_for_machine
 
 _PIPE_ATOMIC_BYTES = 4096
 """A write this small to a pipe that select reports writable never blocks."""
@@ -349,15 +350,8 @@ def grandchild_descriptors() -> list[int]:
 
 
 def _dumpable_flag() -> "int | None":
-    if not sys.platform.startswith("linux"):
-        return None
-    try:
-        import ctypes
-
-        flag = ctypes.CDLL(None, use_errno=True).prctl(_PR_GET_DUMPABLE, 0, 0, 0, 0)
-    except (ImportError, OSError, AttributeError):
-        return None
-    return flag if type(flag) is int else None
+    flag, code = prctl(_PR_GET_DUMPABLE)
+    return None if code or flag < 0 else flag
 
 
 def _describe_descriptor(status: os.stat_result) -> str:
@@ -763,7 +757,7 @@ def settings_view() -> dict[str, JsonValue]:
             text = handle.read()
     keys = settings.api_keys.model_dump()
     keys_set: list[JsonValue] = [name for name in sorted(keys) if keys[name]]
-    models: list[JsonValue] = list(sorted(settings.models))
+    models: list[JsonValue] = [*sorted(settings.models)]
     view: dict[str, JsonValue] = {
         "api_keys_set": keys_set,
         "models": models,
@@ -800,12 +794,7 @@ def _bound_bag_view() -> dict[str, JsonValue]:
         return view
     bag = manager.get_capability_bag()
     if bag is not None:
-        view["bag"] = {
-            "tools": list(sorted(bag.tools)),
-            "path_prefixes": list(sorted(bag.path_prefixes)),
-            "hosts": list(sorted(bag.hosts)),
-            "models": list(sorted(bag.models)),
-        }
+        view["bag"] = bag_to_wire(bag)
     ceiling = getattr(manager, "get_external_tool_ceiling", None)
     counted = ceiling() if callable(ceiling) else None
     if type(counted) is int:

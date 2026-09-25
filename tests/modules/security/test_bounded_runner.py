@@ -2082,6 +2082,96 @@ class TestTheTaskBound:
         assert "tasks=16" in record.getMessage()
 
 
+def _fake_launcher(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stderr: str, status: int
+) -> None:
+    """Start every scoped run through a script that writes stderr and exits, as a
+    launcher that could not reach the user's service manager does."""
+    launcher = tmp_path / "systemd-run"
+    launcher.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' {stderr!r} >&2\nexit {status}\n",
+        encoding="ascii",
+    )
+    launcher.chmod(0o700)
+    monkeypatch.setattr(
+        bounded_runner,
+        "_task_scope",
+        lambda: bounded_runner._TaskScope(str(launcher), str(tmp_path)),
+    )
+
+
+@linux_only
+class TestAScopeThatDidNotStart:
+    """The service manager can go away between the probe and the spawn."""
+
+    def test_the_launchers_own_failure_is_a_refusal_naming_the_bound(
+        self, monkeypatch, tmp_path
+    ):
+        _fake_launcher(
+            monkeypatch,
+            tmp_path,
+            "Failed to connect to bus: No such file or directory",
+            1,
+        )
+        with pytest.raises(SandboxUnavailableError, match="max_tasks") as caught:
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+        assert "Failed to connect to bus" in str(caught.value)
+        assert caught.value.required is IsolationLevel.BOUNDED
+        assert caught.value.available == frozenset()
+
+    def test_a_child_that_exits_1_with_its_own_text_is_a_failed_child(
+        self, monkeypatch, tmp_path
+    ):
+        _fake_launcher(monkeypatch, tmp_path, "Traceback (most recent call last):", 1)
+        with pytest.raises(SandboxWorkerError, match="wrote no reply"):
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+
+    def test_the_launchers_text_with_another_status_is_a_failed_child(
+        self, monkeypatch, tmp_path
+    ):
+        _fake_launcher(monkeypatch, tmp_path, "Failed to do something", 3)
+        with pytest.raises(SandboxWorkerError, match="wrote no reply"):
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+
+
+class TestTheTaskScopeSkipGuard:
+    def test_a_host_that_can_start_a_scope_never_skips_the_task_bound_tests(self):
+        """Fails when this host plainly starts a user scope but the probe says no."""
+        launcher = shutil.which("systemd-run")
+        if launcher is None or not sys.platform.startswith("linux"):
+            return
+        try:
+            started = subprocess.run(
+                [
+                    launcher,
+                    "--user",
+                    "--scope",
+                    "--collect",
+                    "--quiet",
+                    "-p",
+                    "TasksMax=8",
+                    "--",
+                    "true",
+                ],
+                capture_output=True,
+                timeout=PATIENCE_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return
+        pids = Path("/sys/fs/cgroup/user.slice") / f"user-{os.getuid()}.slice"
+        controllers = pids / f"user@{os.getuid()}.service" / "cgroup.controllers"
+        try:
+            delegated = "pids" in controllers.read_text().split()
+        except OSError:
+            delegated = False
+        if started.returncode == 0 and delegated:
+            assert not isinstance(bounded_runner._task_scope(), str), (
+                "this host starts a user scope with a task bound, yet the task "
+                f"bound tests would skip: {bounded_runner._task_scope()}"
+            )
+
+
 def _isolated_fake(tmp_path: Path, body: str) -> BoundedRunner:
     script = tmp_path / "isolated_fake_worker.py"
     script.write_text(
@@ -2206,6 +2296,55 @@ class TestAHandshakeBelowTheRequiredLevel:
             reader.handshake(frame)
         frame["isolation"] = "isolated"
         assert reader.handshake(frame) is IsolationLevel.ISOLATED
+
+
+def _attesting(**fields: Any) -> dict[str, Any]:
+    frame: dict[str, Any] = {
+        "frame": "handshake",
+        "protocol": protocol.PROTOCOL_VERSION,
+        "isolation": "bounded",
+        "pid": 42,
+        "group_leader": True,
+    }
+    frame.update(fields)
+    return frame
+
+
+class TestTheLimitsAHandshakeAttests:
+    """The parent believes a bound only when the handshake attests one within it."""
+
+    def _reader(self, bounds: ComputeBounds) -> bounded_io.ReplyReader:
+        return bounded_io.ReplyReader("m:f", bounds, IsolationLevel.BOUNDED, 200, 42)
+
+    @pytest.mark.parametrize("tasks_max", [0, -1, 17, None, "8"])
+    def test_a_task_limit_of_none_or_zero_or_past_the_bound_is_refused(self, tasks_max):
+        reader = self._reader(ComputeBounds(max_tasks=16))
+        with pytest.raises(SandboxWorkerError, match="task limit"):
+            reader.handshake(_attesting(tasks_max=tasks_max))
+
+    @pytest.mark.parametrize("tasks_max", [1, 16])
+    def test_a_task_limit_within_the_bound_is_believed(self, tasks_max):
+        reader = self._reader(ComputeBounds(max_tasks=16))
+        assert reader.handshake(_attesting(tasks_max=tasks_max)) is (
+            IsolationLevel.BOUNDED
+        )
+
+    @pytest.mark.parametrize("address_space", [(64 << 20) + 1, 1 << 40, None, -1])
+    def test_an_address_space_wider_than_the_memory_bound_is_refused(
+        self, address_space
+    ):
+        reader = self._reader(
+            ComputeBounds(memory_bytes=64 << 20, wall_seconds=PATIENCE_SECONDS)
+        )
+        with pytest.raises(SandboxWorkerError, match="address-space limit"):
+            reader.handshake(_attesting(address_space_bytes=address_space))
+
+    def test_an_address_space_at_the_memory_bound_is_believed(self):
+        reader = self._reader(
+            ComputeBounds(memory_bytes=64 << 20, wall_seconds=PATIENCE_SECONDS)
+        )
+        frame = _attesting(address_space_bytes=64 << 20)
+        assert reader.handshake(frame) is IsolationLevel.BOUNDED
 
 
 @linux_only

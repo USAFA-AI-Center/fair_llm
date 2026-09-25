@@ -120,7 +120,9 @@ remains permissive for grant checks.
   child, where a manager built from that bag alone checks the grants a tool
   checks in `acall`; that check is as cooperative as it is in-process. At
   `ISOLATED` the granted path prefixes are also Landlock rules, so code in the
-  child cannot read or write outside them even past the tool's own checks; at
+  child reaches no host path beyond its own code, its working directory and
+  those grants, even past the tool's own checks (the next item says what the
+  child's code covers); at
   `BOUNDED` nothing beneath those checks enforces the grants. A denial the
   child reports is audited only when the parent's own bag denies that
   resource. A bounded child is a resource bound, not isolation: it runs as the

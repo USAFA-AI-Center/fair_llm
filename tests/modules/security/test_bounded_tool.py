@@ -892,7 +892,7 @@ def _denied_result(grant_kind: str, resource: str) -> BoundedResult:
             "ToolInvocationError",
             "denied in the child",
             "capability_denied",
-            DeniedGrant(grant_kind=GrantKind(grant_kind), resource=resource),
+            denied=DeniedGrant(grant_kind=GrantKind(grant_kind), resource=resource),
         ),
     )
 

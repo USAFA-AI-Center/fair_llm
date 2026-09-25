@@ -15,10 +15,8 @@ and must be plain JSON data; the files it writes at the top level of its
 working directory return to the parent as the result's artifacts.
 """
 
-import ctypes
 import errno
 import os
-import sys
 from typing import Mapping, Optional
 
 from fairlib.core.errors import ConfigurationError, SandboxUnavailableError
@@ -29,6 +27,7 @@ from fairlib.core.sandbox import (
     bounded_entry_point,
     is_json_value,
 )
+from fairlib.modules.security.confinement import prctl
 
 __all__ = ["run_code"]
 
@@ -47,18 +46,6 @@ _MODULE_NAME = "__sandbox__"
 _SOURCE_NAME = "<sandboxed code>"
 
 
-def _prctl(option: int) -> int:
-    """The answer of one prctl query, or -1 when it cannot be asked."""
-    if not sys.platform.startswith("linux"):
-        return -1
-    try:
-        libc = ctypes.CDLL(None, use_errno=True)
-        answer = libc.prctl(option, 0, 0, 0, 0)
-    except (OSError, AttributeError):
-        return -1
-    return answer if type(answer) is int else -1
-
-
 def _landlock_denies() -> bool:
     """Whether opening a path outside every rule is denied, as confinement makes it."""
     try:
@@ -73,9 +60,9 @@ def _landlock_denies() -> bool:
 
 def confinement_gap() -> Optional[str]:
     """Why this process is not confined enough to run model code; None when it is."""
-    if _prctl(_PR_GET_SECCOMP) != _SECCOMP_MODE_FILTER:
+    if prctl(_PR_GET_SECCOMP)[0] != _SECCOMP_MODE_FILTER:
         return "the seccomp filter is not installed"
-    if _prctl(_PR_GET_NO_NEW_PRIVS) != 1:
+    if prctl(_PR_GET_NO_NEW_PRIVS)[0] != 1:
         return "no_new_privs is not set"
     if not _landlock_denies():
         return "the Landlock ruleset is not in force"

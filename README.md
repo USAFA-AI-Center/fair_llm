@@ -244,14 +244,15 @@ A tool declares where it runs; the executor's security manager runs it there.
 `isolation = IsolationLevel.BOUNDED` runs the tool in a child process held to
 the `limits.compute` bounds (CPU, address space, wall clock, output, per-file
 size, and the task count). That child runs as the same user and is a resource
-bound, not isolation: it is for fairlib's own compute, never model-written
-code. `isolation = IsolationLevel.ISOLATED` runs the tool in a child confined by
+bound, not isolation: it is for fairlib's own compute, never model-written code.
+`isolation = IsolationLevel.ISOLATED` runs the tool in a child confined by
 Landlock and seccomp: it reads only the interpreter, its libraries, the fairlib
 packages (never `fairlib/config/`) and the module it runs, writes only its own
-working directory, opens no socket, reads no `/proc`, uses no System V IPC,
-signals nothing outside its own process group, and changes the limits,
-priority or scheduling of no process but itself. Its settings are a key-free file the parent
-writes, so no API key reaches it.
+working directory, opens no network or listening socket (only a connected Unix
+stream pair), reads no `/proc`, uses no System V IPC, signals nothing outside
+its own process group, and changes the limits, priority or scheduling of no
+process but itself. Its settings are a key-free file the parent writes, so no
+API key reaches it.
 
 ```python
 from fairlib import BasicSecurityManager, settings
@@ -266,10 +267,10 @@ answer = result.value if result.completed else result.raised.text
 
 - `sandbox_code_execution` (and its async twin `asandbox_code_execution`) runs
   model-written code only at `ISOLATED`, and the child proves from the kernel
-  that it is confined before the code runs. Data reaches the code through `bindings`, never by
-  formatting it into the source; the JSON value the code leaves in `result` is
-  `result.value`, and files it writes in its working directory come back as
-  `result.artifacts`.
+  that it is confined before the code runs. Data reaches the code through
+  `bindings`, never by formatting it into the source; the JSON value the code
+  leaves in `result` is `result.value`, and files it writes in its working
+  directory come back as `result.artifacts`.
 - `ISOLATED` runs on Linux x86_64 with Landlock ABI 4 or later (kernel 6.7+)
   and seccomp. Everywhere else, and on aarch64 until it is verified, a run that
   requires it raises `SandboxUnavailableError`; it never runs at a weaker

@@ -25,7 +25,7 @@ import asyncio
 import importlib
 from typing import TYPE_CHECKING, Any, Coroutine, Mapping, Optional
 
-from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.capability_bag import CapabilityBag, bag_from_wire
 from fairlib.core.errors import (
     ConfigurationError,
     ToolInputValidationError,
@@ -78,34 +78,6 @@ def _run_on_a_private_loop(coroutine: "Coroutine[Any, Any, object]") -> object:
         loop.close()
 
 
-_BAG_FIELDS: tuple[str, ...] = ("tools", "path_prefixes", "hosts", "models")
-
-
-def _rebuilt_bag(carried: object) -> CapabilityBag:
-    """Rebuild the parent's bag from its four lists, exactly as they were sent.
-
-    Not from_grants: the grants were normalized in the parent, and a path
-    expanded again here would resolve against this child's own home and
-    working directory. The bag's own checks refuse anything not in the
-    normalized form.
-    """
-    if not isinstance(carried, Mapping) or set(carried) != set(_BAG_FIELDS):
-        raise ConfigurationError(
-            "A carried capability bag is an object of exactly "
-            + ", ".join(_BAG_FIELDS)
-            + "."
-        )
-    lists: dict[str, frozenset[str]] = {}
-    for name in _BAG_FIELDS:
-        grants = carried[name]
-        if type(grants) is not list or any(type(g) is not str for g in grants):
-            raise ConfigurationError(
-                f"A carried capability bag's {name} is not a list of str."
-            )
-        lists[name] = frozenset(grants)
-    return CapabilityBag(**lists)
-
-
 def _child_manager(bag: CapabilityBag) -> "AbstractSecurityManager":
     """A manager that holds bag and nothing else: no settings, keys, bounds or bus."""
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -139,7 +111,9 @@ def run_tool(
     """
     cls = _tool_class(tool)
     manager = (
-        None if capability_bag is None else _child_manager(_rebuilt_bag(capability_bag))
+        None
+        if capability_bag is None
+        else _child_manager(bag_from_wire(capability_bag))
     )
     if not isinstance(construction, Mapping):
         raise ConfigurationError(

@@ -9,24 +9,23 @@ the run ends, the child's whole process group is killed before anything
 else happens, so nothing the entry point started outlives the call while it
 stays in the group.
 
-At the bounded level this gives a resource bound and nothing more. The
-child runs as the same user: it can read that user's files, open sockets
-and signal other processes, and a process that leaves the process group,
-with setpgid or setsid, survives the kill. The number of processes the
-child creates is bounded only by the task bound: without it, a child that
-forks in a loop fills the process table until the wall clock ends it. A
-child notices its parent's death through a watchdog thread, so an entry
-point inside one long C call outlives the parent until that call returns
-unless a wall clock ends it first, and the processes it started outlive it
-as long; the child's own wall-clock timer
-is displaced by an entry point that uses SIGALRM or the real-time interval
-timer itself, and an entry point can disable the watchdog or the timer,
-because it shares the process. Disk is bounded only per file, by the
-file size bound when one is set: a write past it kills the leader and the
-run trips that bound, but a child that writes many files uses the cap once
-per file, so the removal of the work directory after the kill takes as long
-as the tree the child left takes to remove. It is for fairlib's own compute, never for code a model
-wrote.
+At the bounded level this gives a resource bound and nothing more. The child
+runs as the same user: it can read that user's files, open sockets and
+signal other processes, and a process that leaves the process group, with
+setpgid or setsid, survives the kill. The number of processes the child
+creates is bounded only by the task bound: without it, a child that forks in
+a loop fills the process table until the wall clock ends it. A child notices
+its parent's death through a watchdog thread, so an entry point inside one
+long C call outlives the parent until that call returns unless a wall clock
+ends it first, and the processes it started outlive it as long; the child's
+own wall-clock timer is displaced by an entry point that uses SIGALRM or the
+real-time interval timer itself, and an entry point can disable the watchdog
+or the timer, because it shares the process. Disk is bounded only per file,
+by the file size bound when one is set: a write past it kills the leader and
+the run trips that bound, but a child that writes many files uses the cap
+once per file, so the removal of the work directory after the kill takes as
+long as the tree the child left takes to remove. It is for fairlib's own
+compute, never for code a model wrote.
 
 The isolated level adds kernel confinement where the confinement probe
 verifies the host (Linux x86_64, Landlock ABI 4 or later, the seccomp
@@ -98,6 +97,7 @@ from importlib.machinery import ModuleSpec
 from typing import Callable, Mapping, Optional, Sequence, Union
 
 from fairlib.core import config
+from fairlib.core.capability_bag import bag_from_wire
 from fairlib.core.errors import (
     ConfigurationError,
     FairlibError,
@@ -208,6 +208,12 @@ _UNIFIED_CONTROLLERS = "cgroup.controllers"
 _PIDS_CONTROLLER = "pids"
 
 _MICROSECONDS = 1_000_000
+
+_LAUNCHER_EXIT_FAILURE = 1
+"""The status systemd-run exits with when it could not start the scope."""
+
+_LAUNCHER_FAILURE_PREFIX = "Failed to "
+"""How each error line systemd-run writes before it starts the child begins."""
 
 _SHORTEST_STOP_MICROSECONDS = 1000
 """The scope's stop timeout when the kill grace is 0. A timeout of 0 would
@@ -448,8 +454,6 @@ _NO_GRANTS: Mapping[str, tuple[str, ...]] = {name: () for name in protocol.GRANT
 _CARRIED_BAG = "capability_bag"
 """The argument of a tool dispatch that carries the manager's capability bag."""
 
-_CARRIED_PATHS = "path_prefixes"
-
 
 def _modules_to_grant(
     entry_point: str, module: str, arguments: Mapping[str, JsonValue]
@@ -496,19 +500,13 @@ def _path_grants(
     carried = arguments.get(_CARRIED_BAG)
     if carried is None:
         return dict(_NO_GRANTS)
-    listed = carried.get(_CARRIED_PATHS) if type(carried) is dict else None
-    prefixes = (
-        [path for path in listed if type(path) is str] if type(listed) is list else []
-    )
-    if (
-        type(listed) is not list
-        or len(prefixes) != len(listed)
-        or not all(os.path.isabs(path) for path in prefixes)
-    ):
+    try:
+        prefixes = sorted(bag_from_wire(carried).path_prefixes)
+    except ConfigurationError as exc:
         raise SandboxWorkerError(
-            f"The capability bag carried by {subject} is not an object whose "
-            f"{_CARRIED_PATHS} is a list of absolute paths."
-        )
+            f"The capability bag carried by {subject} is not one a child can "
+            f"rebuild: {exception_text(exc)}"
+        ) from exc
     dirs: list[str] = []
     files: list[str] = []
     for prefix in prefixes:
@@ -1163,6 +1161,9 @@ class _Run:
             raise self._died(f"{problem}; {_exit_text(status)}")
         frames = reply.frames
         if not frames:
+            launcher = self._launcher_failure(status)
+            if launcher is not None:
+                raise launcher
             raise self._died(f"{_exit_text(status)} and wrote no reply")
         if len(frames) == 1:
             return self._judge_lone(reader, frames[0])
@@ -1211,6 +1212,37 @@ class _Run:
                 frame, self._available - {IsolationLevel.ISOLATED}
             )
         raise reader.failure(verdict, frame)
+
+    def _launcher_failure(
+        self, status: Optional[int]
+    ) -> Optional[SandboxUnavailableError]:
+        """The refusal for a task scope that did not start; None for anything else.
+
+        systemd-run replaces itself with the child once the scope exists, so
+        a scoped run that exits with the launcher's failure status, wrote no
+        frame, and whose standard error opens with the launcher's own error
+        line never reached the child: the user's service manager went away
+        after the probe before the spawn. That is the task bound being
+        unreachable here, the same refusal the probe gives, and not a
+        failed child.
+        """
+        if self._scope is None or status != _LAUNCHER_EXIT_FAILURE:
+            return None
+        pump = next(
+            (item for item in self._outputs.values() if item.name == _STDERR), None
+        )
+        first = pump.text().lstrip().partition("\n")[0] if pump is not None else ""
+        if not first.startswith(_LAUNCHER_FAILURE_PREFIX):
+            return None
+        return SandboxUnavailableError(
+            f"The bounded run of {self._subject} has a task bound of "
+            f"{self._bounds.max_tasks} (max_tasks, limits.compute.max_tasks), and "
+            f"{_TASK_LAUNCHER} could not start its scope: "
+            f"{bounded(first, _LOG_TEXT_CHARS)} The run is refused rather than "
+            "run without the bound.",
+            required=self._required,
+            available=frozenset(),
+        )
 
     def _died(self, how: str) -> SandboxWorkerError:
         excerpt = ""

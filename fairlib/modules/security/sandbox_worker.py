@@ -67,56 +67,55 @@ Request, one frame, every field required and no other field accepted (both
 ends ship in one package, so an unknown field is a defect, not a newer
 peer): protocol, entry_point (package.module:function), arguments (an
 object), bounds (an object of cpu_seconds, memory_bytes, wall_seconds,
-output_bytes, file_bytes, max_tasks, 0 meaning unlimited), kill_grace_seconds,
-int_max_str_digits,
-text_chars (the cap on a status text and on a raised message, 0 meaning
-unlimited), origins (an object of three lists of absolute paths the
-parent resolved from the entry point's module and, for a tool, the tool's
-class module: read_dirs, directories an isolated child may read beneath;
-read_files, single files it may read; list_dirs, directories whose names it
-may list and whose files it may not read; all empty below the isolated
-level), grants (an object of four lists of absolute paths the parent
-resolved from the path grants of the capability bag a tool dispatch
-carries: read_dirs and read_files for a tool that does not mutate,
+output_bytes, file_bytes, max_tasks, 0 meaning unlimited),
+kill_grace_seconds, int_max_str_digits, text_chars (the cap on a status text
+and on a raised message, 0 meaning unlimited), origins (an object of three
+lists of absolute paths the parent resolved from the entry point's module
+and, for a tool, the tool's class module: read_dirs, directories an isolated
+child may read beneath; read_files, single files it may read; list_dirs,
+directories whose names it may list and whose files it may not read; all
+empty below the isolated level), grants (an object of four lists of absolute
+paths the parent resolved from the path grants of the capability bag a tool
+dispatch carries: read_dirs and read_files for a tool that does not mutate,
 write_dirs and write_files for one that does; all empty below the isolated
-level and without a bag), required (the
-isolation level the run requires, by its public name: bounded or isolated)
-collect_artifacts (true when the reply carries the files the entry point
-left, false for a tool dispatch, whose output is its value alone) and
-result_fd (a descriptor number of 3 or more). The request is parsed under the interpreter's
-default integer digit limit, so a longer integer travels as a string. The
-parent enforces its configured request cap; the child refuses only a length
-above MAX_REQUEST_BYTES.
+level and without a bag), required (the isolation level the run requires, by
+its public name: bounded or isolated), collect_artifacts (true when the
+reply carries the files the entry point left, false for a tool dispatch,
+whose output is its value alone) and result_fd (a descriptor number of 3 or
+more). The request is parsed under the interpreter's default integer digit
+limit, so a longer integer travels as a string. The parent enforces its
+configured request cap; the child refuses only a length above
+MAX_REQUEST_BYTES.
 
 Reply. A run that reaches the entry point's import writes exactly two
 frames. The first is the handshake, written by this file alone before any
-code of the entry point's module runs: frame, protocol, isolation (the
-level applied, which is the level the request requires), pid,
-group_leader, address_space_bytes, file_size_bytes and core_bytes (the
-limits read back from the kernel, null meaning none), tasks_max (the task
-limit of the cgroup the child runs in, read back from the cgroup v2 files
-when the request bounds tasks, null when it does not or when that cgroup
-has none), dumpable (the flag read back, null when it
-could not be cleared), threads_pinned, wall_backstop_seconds and
-int_max_str_digits. The second is the result: frame, status, and value when
-the status is ok, raised (type_name and text, with kind when the entry
-point raised a tool failure that has one, and denied, an object of
-grant_kind and resource, when that failure is a capability denial) when it
-is raised, or text for every other status. Under ok and raised it also
-carries artifacts when the request asks for them and the entry point left
-any: an object mapping the name of each regular file at the top level of
-the working directory to its bytes in base64, read after the entry point
-ended, never through a symbolic link, and no more than
+code of the entry point's module runs: frame, protocol, isolation (the level
+applied, which is the level the request requires), pid, group_leader,
+address_space_bytes, file_size_bytes and core_bytes (the limits read back
+from the kernel, null meaning none), tasks_max (the task limit of the cgroup
+the child runs in, read back from the cgroup v2 files when the request
+bounds tasks, null when it does not or when that cgroup has none), dumpable
+(the flag read back, null when it could not be cleared), threads_pinned,
+wall_backstop_seconds and int_max_str_digits. The second is the result:
+frame, status, and value when the status is ok, raised (type_name and text,
+with kind when the entry point raised a tool failure that has one, and
+denied, an object of grant_kind and resource, when that failure is a
+capability denial) when it is raised, or text for every other status. Under
+ok and raised it also carries artifacts when the request asks for them and
+the entry point left any: an object mapping the name of each regular file at
+the top level of the working directory to its bytes in base64, read after
+the entry point ended, never through a symbolic link, and no more than
 ARTIFACT_BYTES_CEILING bytes in all. A file that could not be read is left
 out and named, with the reason, on descriptor 2. Files over the ceiling
 refuse an ok result with the not_serializable status, and leave a raised
 result as it is, without files and with a note in its text. It is written
-after the entry point's code ran and deserves no trust. A failure before the handshake writes the result frame
-alone. A request that gives the child no usable result descriptor - a
-malformed frame, or a result_fd that is missing, out of range or not open -
-leaves no reply channel: the child writes one line of reason to descriptor
-2, writes no frame, and exits with the bad_request code. The statuses are a closed set, and EXIT_CODES gives the exit code
-that goes with each.
+after the entry point's code ran and deserves no trust. A failure before the
+handshake writes the result frame alone. A request that gives the child no
+usable result descriptor - a malformed frame, or a result_fd that is
+missing, out of range or not open - leaves no reply channel: the child
+writes one line of reason to descriptor 2, writes no frame, and exits with
+the bad_request code. The statuses are a closed set, and EXIT_CODES gives
+the exit code that goes with each.
 """
 
 import base64
@@ -929,7 +928,7 @@ def describe_tool_failure(exc: BaseException) -> str:
     try:
         from fairlib.core.errors import CapabilityDeniedError, ToolInvocationError
         from fairlib.core.limits import exact_isinstance
-    except BaseException:  # a broken install has no kinds to report
+    except Exception:  # a broken install has no kinds to report
         return ""
     if exact_isinstance(exc, CapabilityDeniedError):
         return str.__str__(str(ToolInvocationError.Kind.CAPABILITY_DENIED.value))
@@ -953,7 +952,7 @@ def describe_denial(exc: BaseException, cap: int) -> Optional[tuple[str, str]]:
     try:
         from fairlib.core.errors import CapabilityDeniedError, ToolInvocationError
         from fairlib.core.limits import exact_isinstance
-    except BaseException:  # a broken install has no denials to report
+    except Exception:  # a broken install has no denials to report
         return None
     denial: object = exc
     if exact_isinstance(exc, ToolInvocationError):
@@ -1200,6 +1199,7 @@ class _Worker:
         self._memory_frame: Optional[bytes] = None
         self._attested: dict[str, object] = {}
         self._work_dir = ""
+        self._confinement_module: Union[ModuleType, str, None] = None
 
     def run(self) -> int:
         """Serve one request and return the exit code."""
@@ -1353,7 +1353,7 @@ class _Worker:
                 "The isolated child does not lead its own process group, so "
                 "its signal scope cannot be drawn."
             )
-        module = _load_confinement()
+        module = self._confinement()
         if isinstance(module, str):
             return module
         support = module.probe_support()
@@ -1392,24 +1392,29 @@ class _Worker:
                 return str(failure)
         return None
 
+    def _confinement(self) -> Union[ModuleType, str]:
+        """The confinement module, loaded once, or why it could not be."""
+        if self._confinement_module is None:
+            self._confinement_module = _load_confinement()
+        return self._confinement_module
+
     def _clear_dumpable(self) -> Optional[int]:
         """Clear the dumpable flag on Linux; return the flag read back, or None.
 
         A process that is not dumpable feeds no core-dump helper when a
         limit kills it and cannot be attached to by another process of the
-        same user. Failing to clear it is reported, not fatal.
+        same user. Failing to clear it is reported, not fatal. The call goes
+        through the confinement module's prctl wrapper, the one the
+        isolated level uses.
         """
         if not sys.platform.startswith("linux"):
             return None
-        try:
-            import ctypes
-
-            libc = ctypes.CDLL(None, use_errno=True)
-            libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0)
-            flag = libc.prctl(_PR_GET_DUMPABLE, 0, 0, 0, 0)
-        except (ImportError, OSError, AttributeError):
+        module = self._confinement()
+        if isinstance(module, str):
             return None
-        return flag if type(flag) is int and flag >= 0 else None
+        module.prctl(_PR_SET_DUMPABLE, 0)
+        flag, code = module.prctl(_PR_GET_DUMPABLE)
+        return flag if not code and flag >= 0 else None
 
     def _apply_limits(
         self, memory_bytes: int, file_bytes: int

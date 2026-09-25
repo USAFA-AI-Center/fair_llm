@@ -151,7 +151,8 @@ _X86_64_NUMBERS = {
     "msgctl": 71,
 }
 
-# The generic table arm64 uses. Not yet run on an arm64 host.
+# The generic table arm64 uses. Unverified: never run on an arm64 host,
+# so the probe refuses it.
 _AARCH64_NUMBERS = {
     "socket": 198,
     "socketpair": 199,
@@ -754,7 +755,8 @@ def _split_around(
     """Grant everything under root except the path to kept_out.
 
     Returns the list-only directories on the way down, and the directories
-    and files beside that path, each resolved.
+    and files beside that path, each resolved. An entry that resolves to
+    nothing, such as a dangling symlink, gets no rule.
     """
     lists: list[str] = []
     dirs: list[str] = []
@@ -770,6 +772,8 @@ def _split_around(
             if entry.name == part:
                 continue
             resolved = _real(entry.path)
+            if not os.path.exists(resolved):
+                continue
             (dirs if os.path.isdir(resolved) else files).append(resolved)
         current = os.path.join(current, part)
     return lists, dirs, files
@@ -869,8 +873,9 @@ def build_rule_set(
     )
 
 
-# Talking to the kernel. Every call goes through syscall(2) with each
-# argument wrapped in its C type, so no value is truncated to a C int.
+# Talking to the kernel. Every call goes through syscall(2), or prctl(2)
+# through the C library, with each argument wrapped in its C type, so no
+# value is truncated to a C int.
 
 _PR_GET_SECCOMP = 21
 _PR_SET_NO_NEW_PRIVS = 38
@@ -894,16 +899,25 @@ def _syscall(number: int, *arguments: object) -> tuple[int, int]:
     return result, ctypes.get_errno() if result < 0 else 0
 
 
-def _prctl(table: SyscallTable, option: int, value: int = 0) -> tuple[int, int]:
+def prctl(option: int, value: int = 0) -> tuple[int, int]:
+    """Make one prctl(2) call; return its result and the errno it left.
+
+    The remaining arguments are zero. The answer is -1 with ENOSYS off
+    Linux or when the C library cannot be reached, so a caller never sees
+    a raise. This is the one prctl wrapper the bounded child uses.
+    """
+    if not sys.platform.startswith("linux"):
+        return -1, errno.ENOSYS
     zero = ctypes.c_ulong(0)
-    return _syscall(
-        table.numbers["prctl"],
-        ctypes.c_int(option),
-        ctypes.c_ulong(value),
-        zero,
-        zero,
-        zero,
-    )
+    try:
+        call = _libc().prctl
+        ctypes.set_errno(0)
+        result = int(
+            call(ctypes.c_int(option), ctypes.c_ulong(value), zero, zero, zero)
+        )
+    except (OSError, AttributeError):
+        return -1, errno.ENOSYS
+    return result, ctypes.get_errno() if result < 0 else 0
 
 
 def _failure(step: str, code: int) -> str:
@@ -922,7 +936,17 @@ class ConfinementSupport:
 
     @property
     def verified(self) -> bool:
-        return not self.reason
+        """True only when no reason is given and the facts themselves
+        qualify: a verified syscall table, the minimum Landlock ABI and the
+        seccomp filter mode."""
+        table = table_for_machine(self.arch)
+        return (
+            not self.reason
+            and table is not None
+            and table.verified
+            and self.landlock_abi >= _MIN_LANDLOCK_ABI
+            and self.seccomp
+        )
 
 
 def assess_support(
@@ -947,21 +971,30 @@ def assess_support(
     return ConfinementSupport(machine, landlock_abi, seccomp, reason)
 
 
-def read_landlock_abi(table: SyscallTable) -> int:
-    """Return the kernel's Landlock ABI, or 0 when Landlock is absent."""
-    result, _code = _syscall(
+# The errors that mean this kernel has no Landlock: not built in, or built
+# in but not enabled at boot.
+_LANDLOCK_ABSENT_ERRNOS = frozenset({errno.ENOSYS, errno.EOPNOTSUPP})
+
+
+def _landlock_abi_and_errno(table: SyscallTable) -> tuple[int, int]:
+    result, code = _syscall(
         table.numbers["landlock_create_ruleset"],
         ctypes.c_void_p(None),
         ctypes.c_size_t(0),
         ctypes.c_uint32(_LANDLOCK_CREATE_RULESET_VERSION),
     )
-    return max(result, 0)
+    return max(result, 0), code
+
+
+def read_landlock_abi(table: SyscallTable) -> int:
+    """Return the kernel's Landlock ABI, or 0 when it cannot be read."""
+    return _landlock_abi_and_errno(table)[0]
 
 
 def seccomp_filter_available(table: SyscallTable) -> bool:
     """True when this process may install a filter using the actions the
     program returns. Only asks; installs nothing."""
-    mode, code = _prctl(table, _PR_GET_SECCOMP)
+    mode, code = prctl(_PR_GET_SECCOMP)
     if code or mode == _SECCOMP_MODE_STRICT:
         return False
     for action in (SECCOMP_RET_KILL_PROCESS, SECCOMP_RET_ERRNO, SECCOMP_RET_ALLOW):
@@ -984,10 +1017,20 @@ def probe_support() -> ConfinementSupport:
     if table is None:
         return assess_support(machine, 0, False)
     try:
-        abi = read_landlock_abi(table)
+        abi, code = _landlock_abi_and_errno(table)
         seccomp = seccomp_filter_available(table)
-    except (OSError, AttributeError):
-        return assess_support(machine, 0, False)
+    except (OSError, AttributeError) as exc:
+        return ConfinementSupport(
+            machine,
+            0,
+            False,
+            f"The kernel could not be asked through the C library: "
+            f"{type(exc).__name__}.",
+        )
+    if abi == 0 and code and code not in _LANDLOCK_ABSENT_ERRNOS:
+        return ConfinementSupport(
+            machine, 0, seccomp, _failure("Reading the Landlock ABI", code)
+        )
     return assess_support(machine, abi, seccomp)
 
 
@@ -996,7 +1039,7 @@ def probe_support() -> ConfinementSupport:
 
 def set_no_new_privs(table: SyscallTable) -> Optional[str]:
     """Forbid privilege gain across exec, which both confinements need."""
-    result, code = _prctl(table, _PR_SET_NO_NEW_PRIVS, 1)
+    result, code = prctl(_PR_SET_NO_NEW_PRIVS, 1)
     return None if result == 0 else _failure("Setting no_new_privs", code)
 
 

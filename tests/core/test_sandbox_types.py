@@ -947,13 +947,21 @@ class TestDeniedGrant:
 
         denied = DeniedGrant(grant_kind=GrantKind.PATH, resource="/srv")
         raised = RaisedInChild(
-            "CapabilityDeniedError", "t", "capability_denied", denied
+            "CapabilityDeniedError", "t", "capability_denied", denied=denied
         )
         assert raised.denied is denied
         assert RaisedInChild("E", "t").denied is None
         for kind in (None, "validation", "unknown"):
             with pytest.raises(ConfigurationError, match="capability_denied"):
-                RaisedInChild("E", "t", kind, denied)
+                RaisedInChild("E", "t", kind, denied=denied)
+
+    def test_the_denied_grant_is_passed_by_keyword_only(self) -> None:
+        from fairlib.core.errors import GrantKind
+        from fairlib.core.sandbox import DeniedGrant
+
+        denied = DeniedGrant(grant_kind=GrantKind.PATH, resource="/srv")
+        with pytest.raises(TypeError):
+            RaisedInChild("E", "t", "capability_denied", denied)  # type: ignore[misc]
 
     def test_a_denial_that_is_not_a_denied_grant_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="DeniedGrant"):
@@ -961,7 +969,7 @@ class TestDeniedGrant:
                 "E",
                 "t",
                 "capability_denied",
-                {"grant_kind": "path", "resource": "/srv"},  # type: ignore[arg-type]
+                denied={"grant_kind": "path", "resource": "/srv"},  # type: ignore[arg-type]
             )
 
     def test_it_is_exported_from_the_package(self) -> None:
@@ -1111,3 +1119,46 @@ class TestTheTaskBoundFloor:
     @pytest.mark.parametrize("value", [0, 2, 64])
     def test_zero_and_two_or_more_are_accepted(self, value: int):
         assert ComputeBounds(max_tasks=value).max_tasks == value
+
+
+class _HostileRepr:
+    def __repr__(self) -> str:
+        raise RuntimeError("repr refused")
+
+    def __hash__(self) -> int:
+        return 1
+
+
+class TestTheArtifactKeysInAnError:
+    def test_a_key_that_is_not_text_is_named_by_its_type_not_its_repr(self) -> None:
+        with pytest.raises(ConfigurationError, match="_HostileRepr"):
+            _result(artifacts={_HostileRepr(): b"x"})
+
+    def test_a_long_bad_name_is_cut(self) -> None:
+        name = "a/" + "b" * 5000
+        with pytest.raises(ConfigurationError) as caught:
+            _result(artifacts={name: b"x"})
+        assert len(str(caught.value)) < 300
+
+
+class TestTheFieldTablesAreReadOnly:
+    def test_the_kind_tables_cannot_be_changed(self) -> None:
+        from fairlib.core import sandbox
+
+        for table in (sandbox._BOUND_FIELD_KINDS, sandbox._KIND_TEXT):
+            with pytest.raises(TypeError):
+                table["extra"] = "bytes"  # type: ignore[index]
+
+
+class TestANamedEntryThatIsNotANumber:
+    def test_the_refusal_speaks_of_counts_not_byte_counts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            config_mod.settings.limits.compute, "tools", {"t": {"max_tasks": "many"}}
+        )
+        with pytest.raises(ConfigurationError) as caught:
+            ComputeBounds.named_in_settings("t")
+        text = str(caught.value)
+        assert "counts take a whole number" in text
+        assert "byte counts" not in text

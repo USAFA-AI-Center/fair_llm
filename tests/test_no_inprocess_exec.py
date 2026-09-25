@@ -1,8 +1,9 @@
 """No shipped path runs code it was handed as text in the agent's process.
 
-An AST scan of fairlib/: the only call to exec, eval or compile - by bare
-name, as an attribute of builtins, or through getattr on builtins - is in
-modules/security/code_run.py, whose entry point refuses to run unless its
+An AST scan of fairlib/: the only reference to exec, eval or compile - by
+bare name (called or bound to another name), as an attribute of builtins
+under any alias, imported from builtins under any name, or through getattr
+on builtins - is in modules/security/code_run.py, whose entry point refuses to run unless its
 process is confined. runpy and code are never imported in fairlib/, and
 pickle and marshal never in the security package or core/sandbox.py, the
 code that reads what a child sends back.
@@ -30,28 +31,51 @@ def _sources() -> list[Path]:
     return sorted(FAIRLIB.rglob("*.py"))
 
 
+def _builtins_aliases(tree: ast.AST) -> frozenset[str]:
+    """The names the builtins module is reachable by in tree, aliases included."""
+    names = set(BUILTINS_NAMES)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(
+                alias.asname
+                for alias in node.names
+                if alias.name == "builtins" and alias.asname
+            )
+    return frozenset(names)
+
+
 def _exec_calls(tree: ast.AST) -> list[tuple[int, str]]:
-    """Every call that runs text as code, with its line and spelling."""
+    """Every reference that can run text as code, with its line and spelling.
+
+    A reference is enough: exec bound to another name, or imported from
+    builtins under another name, runs text as code when the new name is
+    called.
+    """
+    modules = _builtins_aliases(tree)
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if isinstance(func, ast.Name) and func.id in EXEC_NAMES:
-            found.append((node.lineno, func.id))
+        if isinstance(node, ast.Name) and node.id in EXEC_NAMES:
+            found.append((node.lineno, node.id))
         elif (
-            isinstance(func, ast.Attribute)
-            and func.attr in EXEC_NAMES
-            and isinstance(func.value, ast.Name)
-            and func.value.id in BUILTINS_NAMES
+            isinstance(node, ast.Attribute)
+            and node.attr in EXEC_NAMES
+            and isinstance(node.value, ast.Name)
+            and node.value.id in modules
         ):
-            found.append((node.lineno, f"{func.value.id}.{func.attr}"))
+            found.append((node.lineno, f"{node.value.id}.{node.attr}"))
+        elif isinstance(node, ast.ImportFrom) and node.module == "builtins":
+            found.extend(
+                (node.lineno, f"from builtins import {alias.name}")
+                for alias in node.names
+                if alias.name in EXEC_NAMES or alias.name == "*"
+            )
         elif (
-            isinstance(func, ast.Name)
-            and func.id == "getattr"
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
             and len(node.args) >= 2
             and isinstance(node.args[0], ast.Name)
-            and node.args[0].id in BUILTINS_NAMES
+            and node.args[0].id in modules
             and isinstance(node.args[1], ast.Constant)
             and node.args[1].value in EXEC_NAMES
         ):
@@ -101,6 +125,12 @@ def test_code_run_calls_exec_on_compiled_source_once() -> None:
         ("builtins.exec(text)", "builtins.exec"),
         ("__builtins__.eval(text)", "__builtins__.eval"),
         ("getattr(builtins, 'compile')(text)", "getattr(builtins, 'compile')"),
+        ("from builtins import exec as run\nrun(text)", "from builtins import exec"),
+        ("from builtins import *\nrun(text)", "from builtins import *"),
+        ("run = builtins.exec\nrun(text)", "builtins.exec"),
+        ("import builtins as b\nb.exec(text)", "b.exec"),
+        ("import builtins as b\ngetattr(b, 'eval')(text)", "getattr(builtins, 'eval')"),
+        ("e = exec\ne(text)", "exec"),
     ],
 )
 def test_the_scan_catches_every_spelling(source: str, spelling: str) -> None:
