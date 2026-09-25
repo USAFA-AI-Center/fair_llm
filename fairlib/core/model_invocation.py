@@ -21,7 +21,8 @@ from contextvars import ContextVar
 from enum import Enum
 from typing import TYPE_CHECKING, Callable, Iterator, List, Optional, Sequence, Tuple
 
-from fairlib.core.errors import ConfigurationError, DayLedgerBusyError, FairlibError
+from fairlib.core.budget import CostBudget, require_cost_budget
+from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
 from fairlib.core.limits import (
     exact_isinstance,
@@ -36,7 +37,7 @@ from fairlib.core.message import Message, Usage
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
-    from fairlib.core.interfaces.llm import ModelDescription
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 
 __all__ = [
     "DIGEST_UNAVAILABLE",
@@ -133,8 +134,8 @@ def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelI
 def reserved_usd(answer: object) -> float:
     """Return the USD a budget's reserve_before_model says it reserved.
 
-    A budget is any object with that method, so its answer is read by its
-    identity and its real type alone, never through its own truth test or
+    A CostBudget subclass may override that method, so its answer is read by
+    its identity and its real type alone, never through its own truth test or
     its own conversion (optional_float converts through the base type and
     hands back an exact float): None and a real zero reserve nothing, a negative amount counts as zero, and
     anything that is not a finite real number is a ConfigurationError, because
@@ -210,7 +211,9 @@ class StreamBudgetHold:
     priced at zero is still the stream's to hand over.
     """
 
-    def __init__(self, budget: Optional[object], amount: float, digest: str) -> None:
+    def __init__(
+        self, budget: Optional["CostBudget"], amount: float, digest: str
+    ) -> None:
         self._budget = budget
         self._amount = amount
         self._digest = digest
@@ -245,7 +248,7 @@ class StreamBudgetHold:
             amount, self._amount = self._amount, 0.0
             return amount
 
-    def claim(self, budget: object, digest: str) -> Optional[float]:
+    def claim(self, budget: "CostBudget", digest: str) -> Optional[float]:
         """Claim the request for an invocation on budget and return the amount it adopts.
 
         A claim that succeeds returns the amount adopted, which is zero when
@@ -302,6 +305,9 @@ class ModelInvocation:
     total helper that yields a sentinel or None on any failure, and
     __exit__ reads only values already materialized as base types plus
     one guarded emit. With no bus bound the block costs one clock read.
+
+    Construction refuses a non-None budget outside the CostBudget hierarchy
+    with ConfigurationError, before any reservation or provider call.
     """
 
     def __init__(
@@ -310,9 +316,10 @@ class ModelInvocation:
         *,
         identity: Optional[ModelIdentity],
         messages: List[Message],
-        budget: Optional[object] = None,
-        llm: Optional[object] = None,
+        budget: Optional["CostBudget"] = None,
+        llm: Optional["AbstractChatModel"] = None,
     ) -> None:
+        budget = require_cost_budget(budget)
         if bus is not None and identity is None:
             # Loud at construction, before any transport call: an override
             # of bind_event_bus skipped the base implementation, or a
@@ -402,39 +409,21 @@ class ModelInvocation:
             return
         if reserved_usd <= 0.0 and self._usage is None:
             return
-        consume = getattr(budget, "consume_reservation", None)
-        if callable(consume):
-            # BudgetExceededError from pre-call reserve must reach the caller;
-            # post-spend hard-stop is deferred so paid replies are not discarded.
-            consume(reserved_usd, self._usage)
+        # BudgetExceededError from pre-call reserve must reach the caller;
+        # post-spend hard-stop is deferred so paid replies are not discarded.
+        budget.consume_reservation(reserved_usd, self._usage)
 
     def _safe_settle_budget(self, reserved_usd: float) -> None:
-        try:
+        budget = self._budget
+        if budget is None:
+            return
+        with budget.ledger_fail_soft("settle"):
             self._settle_budget(reserved_usd)
-        except DayLedgerBusyError as exc:
-            # Spend was kept in-process; do not lock the budget shut.
-            logger.warning(
-                "CostBudget settle deferred on busy day ledger: %s: %s",
-                exception_type_name(exc),
-                exception_text(exc),
-            )
-        except Exception as exc:  # noqa: BLE001 - ledger I/O must not discard reply
-            logger.warning(
-                "CostBudget settle failed after paid reply; marking ledger unusable: %s: %s",
-                exception_type_name(exc),
-                exception_text(exc),
-            )
-            mark = getattr(self._budget, "mark_ledger_unusable", None)
-            if callable(mark):
-                mark(exc)
 
     def _reserve_budget(self) -> None:
         budget = self._budget
         llm = self._llm
         if budget is None or llm is None:
-            return
-        reserve = getattr(budget, "reserve_before_model", None)
-        if not callable(reserve):
             return
         # Inside a stream built on this one-shot call, the stream's
         # reservation for the same request becomes this call's, with no
@@ -453,7 +442,7 @@ class ModelInvocation:
                 # gated a second time.
                 self._reserved_usd = adopted
                 return
-        reserved = reserve(llm, self._messages)
+        reserved = budget.reserve_before_model(llm, self._messages)
         self._reserved_usd = reserved_usd(reserved)
 
     def _release_budget(self) -> None:
@@ -462,28 +451,15 @@ class ModelInvocation:
         self._reserved_usd = 0.0
         if budget is None or amount <= 0.0:
             return
-        release = getattr(budget, "release_reservation", None)
-        if callable(release):
-            release(amount)
+        budget.release_reservation(amount)
 
     def _safe_release_budget(self) -> None:
-        try:
+        budget = self._budget
+        if budget is None:
+            self._reserved_usd = 0.0
+            return
+        with budget.ledger_fail_soft("release"):
             self._release_budget()
-        except DayLedgerBusyError as exc:
-            logger.warning(
-                "CostBudget release deferred on busy day ledger: %s: %s",
-                exception_type_name(exc),
-                exception_text(exc),
-            )
-        except Exception as exc:  # noqa: BLE001 - must not mask provider error
-            logger.warning(
-                "CostBudget release failed; marking ledger unusable: %s: %s",
-                exception_type_name(exc),
-                exception_text(exc),
-            )
-            mark = getattr(self._budget, "mark_ledger_unusable", None)
-            if callable(mark):
-                mark(exc)
 
 
 def _materialize_request(messages: List[Message]) -> Tuple[str, int]:
