@@ -4,6 +4,7 @@ import dataclasses
 
 import pytest
 
+from fairlib.core.budget import CostBudget
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
@@ -508,10 +509,11 @@ def test_an_enum_in_metadata_digests_as_its_value():
     assert request_digest([with_member]) == request_digest([with_value])
 
 
-class _RecordingBudget:
+class _RecordingBudget(CostBudget):
     """Records reserve, release and consume calls; reserves a fixed amount."""
 
     def __init__(self, reserve: float) -> None:
+        super().__init__()
         self.reserve = reserve
         self.calls = []
 

@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** The model-invocation and streaming seams accept only
+  `CostBudget` instances (including subclasses) or `None` (issue 226).
+  `bind_cost_budget`, `ModelInvocation`, and `consume_model_stream` refuse
+  other budget types with `ConfigurationError` before any reservation or
+  provider call, using `require_cost_budget` in `fairlib.core.budget` to
+  report the rejected type. `ModelInvocation` and `StreamBudgetHold` type
+  their budget as `Optional[CostBudget]`; `ModelInvocation` types its model as
+  `Optional[AbstractChatModel]`.
+  `CostBudget.ledger_fail_soft(action)` owns the fail-soft policy for settle
+  and release, including streams with a zero-priced reservation that report
+  usage: busy-ledger failures defer with the budget open; other ledger
+  failures mark it unusable while preserving the paid result or provider
+  error. **Migration:** a custom budget subclasses `CostBudget`; use
+  `ledger_fail_soft` for post-call settle and release steps.
+
 - **Breaking:** `DayLedgerBusyError` subclasses `FairlibError` directly,
   not `ConfigurationError` (issue 225). A busy shared day-ledger lock is
   runtime contention, so `except ConfigurationError` does not catch it.
