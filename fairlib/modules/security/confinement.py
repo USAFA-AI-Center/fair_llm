@@ -34,9 +34,10 @@ point a file's signals at a process are refused, ioctl is limited to a
 short list of descriptor queries and close-on-exec (every other command is
 answered with ENOTTY), and prctl may not set the dumpable flag. A program
 the child executes starts dumpable, because exec sets the flag again; the
-child's core size limit of 1, which exec keeps and which no process under
-the filter may change, lower included, is what stops its crash reaching
-the host's crash handler.
+child's core size limit (1 where the host's hard limit allows it, see
+FIXED_LIMITS), which exec keeps and which no process under the filter may
+change, lower included, is what stops its crash reaching the host's crash
+handler.
 Under a signal scope, kill reaches only the child itself, its own process
 group and 0, tgkill only the child's own thread group, and every other
 signal call is refused; a pid argument is compared on its low 32 bits,
@@ -590,7 +591,8 @@ before the filter is installed, and no process under the filter can set it:
 a dumpable process that crashes feeds the host's core-dump helper, which
 runs outside the confinement. exec makes a program dumpable again, so a
 program the child executes is dumpable; the fixed core size limit (see
-FIXED_LIMITS) keeps that program's crash from the helper."""
+FIXED_LIMITS) keeps that program's crash from the helper, except on a host
+whose hard core limit is 0, where that host's own policy governs."""
 
 SIGNAL_REFUSED_SYSCALLS: tuple[str, ...] = (
     "tkill",

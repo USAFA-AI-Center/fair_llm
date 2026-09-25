@@ -386,17 +386,17 @@ _PR_GET_DUMPABLE = 3
 _PR_SET_DUMPABLE = 4
 
 _NO_CORE = 1
-"""The core size limit the child and everything it starts hold, soft and
-hard, where the host's hard limit allows it. The kernel writes no core file
-below a page, and it refuses to hand a dump to a core_pattern pipe helper at
+"""The core size limit the child and everything it starts hold, soft and hard,
+where the host's hard limit allows it. The kernel writes no core file below
+a page, and it refuses to hand a dump to a core_pattern pipe helper at
 exactly 1, which it reads as no dump at all; a pipe helper ignores a limit
 of 0. A program the child executes starts dumpable again, so this limit,
 which exec keeps and which the isolated child's filter lets no process
 change, is what keeps a crash from reaching the host's crash handler; a
-bounded child has no filter, so there the limit holds only until the code
-it runs changes it. A host
-whose hard limit is 0 keeps 0: the child cannot raise a hard limit, and that
-host's own core policy then governs its crash handling."""
+bounded child has no filter, so there the limit holds only until the code it
+runs changes it. A host whose hard limit is 0 keeps 0: the child cannot
+raise a hard limit, and that host's own core policy then governs its crash
+handling."""
 
 DROPPED_VARIABLES: tuple[str, ...] = ("XDG_RUNTIME_DIR",)
 """Environment variables the child removes before anything else runs. The

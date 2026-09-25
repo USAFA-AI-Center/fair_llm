@@ -813,9 +813,8 @@ def attempt_escapes(
     attribute of outside_file and the mode of a work directory file by
     descriptor, a work directory file's inode flags, making this process
     dumpable, lowering the core size limit, an abstract Unix socket name,
-    inotify, a clone under the
-    parent, and a grandchild's user namespace, new session, signal and
-    dumpable flag.
+    inotify, a clone under the parent, and a grandchild's user namespace,
+    new session, signal and dumpable flag.
     outside_file is opened without being written, so a refused open leaves
     it whole, and its metadata calls repeat what it already holds apart
     from the one extended attribute. "clone parent pid" names the process a
