@@ -1112,8 +1112,14 @@ isolation_supported = pytest.mark.skipif(
 
 
 def _key_free_settings(home: Path) -> dict[str, str]:
-    """Write the settings an isolated child reads, holding no key; return its env."""
-    path = home / "child_settings.yml"
+    """Write the settings an isolated child reads, holding no key; return its env.
+
+    The file sits in a directory of its own, as the runner keeps it, so the
+    files a run leaves at the top of its working directory stay its own.
+    """
+    directory = home / ".fairlib"
+    directory.mkdir(exist_ok=True)
+    path = directory / "child_settings.yml"
     path.write_text(
         json.dumps({"api_keys": {}, "models": {}, "default_model": ""}),
         encoding="ascii",

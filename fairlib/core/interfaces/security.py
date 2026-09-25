@@ -8,7 +8,7 @@ import abc
 import importlib.util
 import inspect
 import sys
-from typing import TYPE_CHECKING, Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional
 
 from pydantic import BaseModel
 
@@ -27,6 +27,7 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.limits import bounded, exception_text, exception_type_name, type_name
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
+    CODE_RUN_ENTRY_POINT,
     BoundedDispatch,
     BoundedResult,
     ComputeBounds,
@@ -60,11 +61,14 @@ class AbstractSecurityManager(abc.ABC):
     removal of the child's work directory after the kill is not
     time-bounded either. BOUNDED
     is for fairlib's own compute, never for model-written code. The second
-    is sandboxed execution of model-written code through
-    sandbox_code_execution, an isolated environment that cannot reach or
-    harm the host. Alongside both, input validation inspects data from
-    external sources (users, tools) so it is safe and conforms to the
-    expected format.
+    is execution of model-written code through sandbox_code_execution,
+    which runs it in a child at IsolationLevel.ISOLATED and never in this
+    process: the child reads only the interpreter, its libraries and the
+    code it runs, writes only its own working directory, opens no socket
+    and signals nothing outside its own process group. A host or a
+    manager that cannot give that level refuses the run. Alongside both,
+    input validation inspects data from external sources (users, tools)
+    so it is safe and conforms to the expected format.
 
     Capability enforcement is opt-in by design for 1.0. The default hooks
     permit access and expose no bag. A manager that supports capability bags
@@ -88,35 +92,78 @@ class AbstractSecurityManager(abc.ABC):
         """
         return
 
-    @abc.abstractmethod
-    def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        """
-        Synchronously executes a string of code in a sandboxed environment.
+    def sandbox_code_execution(
+        self,
+        code: str,
+        *,
+        language: Literal["python"] = "python",
+        bindings: Optional[Mapping[str, JsonValue]] = None,
+        bounds: Optional[ComputeBounds] = None,
+    ) -> BoundedResult:
+        """Run model-written code in an isolated child and return what it produced.
+
+        Implemented once, here, over run_bounded: the code runs through the
+        shipped code-run entry point at IsolationLevel.ISOLATED, a level no
+        caller can lower, so a manager that runs children gets this method
+        for free and one that runs nothing bounded refuses it. Before the
+        code runs, the child proves from the kernel that it is confined,
+        and refuses otherwise.
+
+        The code runs as a module body whose globals are the bindings. The
+        result's value is the JSON value the code leaves in a global named
+        result (None when it sets none); raised carries the exception the
+        code raised, stdout and stderr its output, and artifacts the files
+        it wrote at the top level of its working directory, by name.
 
         Args:
-            code: The code to execute.
-            language: The programming language of the code (defaults to "python").
+            code: The source text to run.
+            language: The language of code; python is the only one.
+            bindings: Plain JSON values the code reads as globals, by name.
+                Data reaches the code this way, never by formatting it into
+                the source.
+            bounds: A per-call opinion on the bounds, clamped to
+                limits.compute as run_bounded says.
 
-        Returns:
-            The result of the execution: standard output, an error message, or
-            a return value. Typed as Any.
+        Raises:
+            ConfigurationError: A language other than python, code that is
+                not a str, or bindings that are not identifiers mapped to
+                plain JSON values; refused before any child starts.
+            SandboxUnavailableError: This host or this manager cannot run
+                a child at the isolated level.
+            ResourceBoundExceededError: A bound stopped the run.
+            SandboxWorkerError: The child failed outside the code.
+
+        A result global that is not plain JSON data is the code's own
+        failure: it comes back in raised, as a ConfigurationError.
         """
-        ...
+        arguments = code_run_arguments(code, language=language, bindings=bindings)
+        return self.run_bounded(
+            CODE_RUN_ENTRY_POINT,
+            arguments,
+            bounds=bounds,
+            required=IsolationLevel.ISOLATED,
+        )
 
-    @abc.abstractmethod
-    async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
+    async def asandbox_code_execution(
+        self,
+        code: str,
+        *,
+        language: Literal["python"] = "python",
+        bindings: Optional[Mapping[str, JsonValue]] = None,
+        bounds: Optional[ComputeBounds] = None,
+    ) -> BoundedResult:
+        """Run model-written code in an isolated child without blocking the loop.
+
+        The asynchronous form of sandbox_code_execution, built on
+        arun_bounded, with the same parameters, return value and errors.
         """
-        Asynchronously executes a string of code in a sandboxed environment.
-        Preferred over sandbox_code_execution in asyncio applications.
-
-        Args:
-            code: The code to execute.
-            language: The programming language of the code (defaults to "python").
-
-        Returns:
-            The result of the execution.
-        """
-        ...
+        arguments = code_run_arguments(code, language=language, bindings=bindings)
+        return await self.arun_bounded(
+            CODE_RUN_ENTRY_POINT,
+            arguments,
+            bounds=bounds,
+            required=IsolationLevel.ISOLATED,
+        )
 
     @abc.abstractmethod
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
@@ -408,6 +455,55 @@ class AbstractSecurityManager(abc.ABC):
 
 _MAIN_MODULE = "__main__"
 _REFUSAL_TEXT_CHARS = 200
+
+
+_CODE_LANGUAGES = ("python",)
+
+
+def code_run_arguments(
+    code: object, *, language: object = "python", bindings: object = None
+) -> dict[str, JsonValue]:
+    """Return the arguments the code-run entry point takes, or refuse before any spawn.
+
+    The one check of what sandbox_code_execution accepts: code is a str,
+    the language is python, and the bindings are a mapping of identifiers
+    that do not start with two underscores to plain JSON values.
+    """
+    if type(language) is not str:
+        raise ConfigurationError(
+            f"The language must be a str, not a {type_name(language)}."
+        )
+    if language not in _CODE_LANGUAGES:
+        raise ConfigurationError(
+            f"sandbox_code_execution runs python only, not {bounded(repr(language), 80)}."
+        )
+    if type(code) is not str:
+        raise ConfigurationError(
+            f"The code to run must be a str, not a {type_name(code)}."
+        )
+    names: dict[str, JsonValue] = {}
+    if bindings is not None:
+        if not isinstance(bindings, Mapping):
+            raise ConfigurationError(
+                "bindings must be a mapping of names to JSON values, not a "
+                f"{type_name(bindings)}."
+            )
+        for name, value in bindings.items():
+            if type(name) is not str:
+                raise ConfigurationError(
+                    f"A binding name must be a str, not a {type_name(name)}."
+                )
+            if not name.isidentifier() or name.startswith("__"):
+                raise ConfigurationError(
+                    f"The binding name {bounded(repr(name), 80)} is not an identifier "
+                    "the code can read as a global."
+                )
+            if not is_json_value(value):
+                raise ConfigurationError(
+                    f"The binding {name!r} is not plain JSON data."
+                )
+            names[name] = value
+    return {"code": code, "bindings": names}
 
 
 def _tool_name_of(tool: "AbstractTool", tool_name: Optional[str] = None) -> str:

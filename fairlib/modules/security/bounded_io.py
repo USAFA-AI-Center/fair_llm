@@ -42,6 +42,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     JsonValue,
     RaisedInChild,
+    is_artifact_name,
     is_json_value,
     isolation_satisfies,
 )
@@ -50,6 +51,7 @@ from fairlib.modules.security.sandbox_worker import (
     FRAME_ERROR_TOO_LARGE,
     READ_CHUNK_BYTES,
     FrameDecoder,
+    decode_artifact,
 )
 
 __all__ = [
@@ -449,6 +451,32 @@ class ReplyReader:
         if not is_json_value(value):
             raise self._refuse("an ok result's value is not plain JSON data")
         return value
+
+    def artifacts(self, frame: Mapping[str, object]) -> dict[str, bytes]:
+        """The files an ok or raised result carries, by plain file name.
+
+        Absent means none. Each name must be a plain file name and each
+        content base64 text; anything else refuses the reply, since the
+        worker never writes it.
+        """
+        if protocol.FIELD_ARTIFACTS not in frame:
+            return {}
+        carried = frame[protocol.FIELD_ARTIFACTS]
+        if type(carried) is not dict:
+            raise self._refuse("a result's artifacts are not an object")
+        artifacts: dict[str, bytes] = {}
+        for name, text in carried.items():
+            if not is_artifact_name(name):
+                raise self._refuse(
+                    "a result names an artifact that is not a plain file name"
+                )
+            content = decode_artifact(text)
+            if content is None:
+                raise self._refuse(
+                    "a result carries an artifact that is not base64 text"
+                )
+            artifacts[name] = content
+        return artifacts
 
     def raised(self, frame: Mapping[str, object]) -> RaisedInChild:
         """What a raised result says the entry point raised."""

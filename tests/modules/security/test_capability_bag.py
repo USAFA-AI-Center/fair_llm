@@ -360,12 +360,6 @@ def test_deny_all_manager_does_not_downgrade_on_with_capability_bag():
     from fairlib.core.interfaces.security import AbstractSecurityManager
 
     class DenyAll(AbstractSecurityManager):
-        def sandbox_code_execution(self, code, language="python"):
-            return None
-
-        async def asandbox_code_execution(self, code, language="python"):
-            return None
-
         def validate_input(self, input_data, schema=None):
             return False
 
@@ -383,8 +377,8 @@ def test_basic_security_manager_subclass_preserved_on_with_capability_bag():
     """Spawn must not downgrade a BasicSecurityManager subclass."""
 
     class Hardened(BasicSecurityManager):
-        def sandbox_code_execution(self, code, language="python"):
-            return "hardened-sandbox"
+        def validate_input(self, input_data, schema=None):
+            return input_data == "hardened"
 
     parent = Hardened(capability_bag=CapabilityBag.from_grants(tools=["echo"]))
     child_bag = CapabilityBag.from_grants(tools=["echo"])
@@ -392,7 +386,8 @@ def test_basic_security_manager_subclass_preserved_on_with_capability_bag():
     assert type(derived) is Hardened
     assert derived is not parent
     assert derived.get_capability_bag() == child_bag
-    assert derived.sandbox_code_execution("x") == "hardened-sandbox"
+    assert derived.validate_input("hardened") is True
+    assert derived.validate_input("anything else") is False
     assert derived.validation_patterns is not parent.validation_patterns
     assert parent.get_capability_bag().tools == frozenset({"echo"})
 
@@ -617,8 +612,8 @@ def test_basic_security_manager_subclass_clone_serves_run_bounded(
     """The clone with_capability_bag returns keeps the subclass and its bounded runs."""
 
     class Hardened(BasicSecurityManager):
-        def sandbox_code_execution(self, code, language="python"):
-            return "hardened-sandbox"
+        def validate_input(self, input_data, schema=None):
+            return input_data == "hardened"
 
     parent = Hardened(capability_bag=CapabilityBag.from_grants(tools=["echo"]))
     derived = parent.with_capability_bag(CapabilityBag.from_grants(tools=[]))

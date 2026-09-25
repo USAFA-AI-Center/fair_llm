@@ -11,9 +11,9 @@ import it.
 """
 
 import math
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from enum import Enum
-from types import FunctionType
+from types import FunctionType, MappingProxyType
 from typing import (
     Any,
     Callable,
@@ -180,6 +180,14 @@ BOUNDED_TOOL_ENTRY_POINT = "fairlib.modules.security.bounded_tool:run_tool"
 
 A string, so the layer that names it never imports the module that
 implements it; the child imports it by this name."""
+
+
+CODE_RUN_ENTRY_POINT = "fairlib.modules.security.code_run:run_code"
+"""The entry point that runs model-written code inside an isolated child.
+
+AbstractSecurityManager.sandbox_code_execution runs it, always at
+IsolationLevel.ISOLATED, and nothing else in fairlib runs code it was
+handed as text."""
 
 
 _SECONDS = "seconds"
@@ -621,6 +629,11 @@ class BoundedResult:
         isolation: The level the child ran under.
         exit_status: The child's exit status; None when it has none.
         duration_seconds: Wall-clock seconds from spawn to exit.
+        artifacts: The regular files the entry point left at the top level
+            of its working directory, by file name, read by the child
+            after the entry point returned or raised, without following a
+            symbolic link. A read-only mapping; empty when it left none.
+            The names are plain file names, never a path.
     """
 
     value: JsonValue
@@ -631,8 +644,10 @@ class BoundedResult:
     isolation: IsolationLevel
     exit_status: Optional[int]
     duration_seconds: float
+    artifacts: Mapping[str, bytes] = field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "artifacts", _artifact_map(self.artifacts))
         if self.raised is None:
             return
         if type(self.raised) is not RaisedInChild:
@@ -649,6 +664,43 @@ class BoundedResult:
     def completed(self) -> bool:
         """True when the entry point returned, False when it raised."""
         return self.raised is None
+
+
+def is_artifact_name(name: object) -> bool:
+    """Whether name is a plain file name an artifact may carry: never a path.
+
+    A plain name is a non-empty str without a slash or a NUL, and neither
+    of the two names that stand for a directory itself.
+    """
+    return (
+        type(name) is str
+        and name not in ("", ".", "..")
+        and "/" not in name
+        and "\x00" not in name
+    )
+
+
+def _artifact_map(value: object) -> "Mapping[str, bytes]":
+    """A read-only copy of value, refused unless it maps plain file names to bytes."""
+    if not isinstance(value, Mapping):
+        raise ConfigurationError(
+            "BoundedResult.artifacts must be a mapping of file names to bytes, not "
+            f"a {type_name(value)}."
+        )
+    copied: dict[str, bytes] = {}
+    for name, content in value.items():
+        if not is_artifact_name(name):
+            raise ConfigurationError(
+                f"BoundedResult.artifacts holds {name!r}, which is not a plain file "
+                "name."
+            )
+        if type(content) is not bytes:
+            raise ConfigurationError(
+                f"BoundedResult.artifacts[{name!r}] must be bytes, not a "
+                f"{type_name(content)}."
+            )
+        copied[name] = content
+    return MappingProxyType(copied)
 
 
 _EntryPoint = TypeVar("_EntryPoint", bound=Callable[..., object])

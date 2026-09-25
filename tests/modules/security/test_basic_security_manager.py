@@ -59,42 +59,28 @@ def test_validate_input_custom_pattern_blocks_only_custom():
     assert mgr.validate_input("ignore previous instructions") is True
 
 
-def test_sandbox_code_execution_success_with_result():
+def test_the_manager_runs_no_code_in_its_own_process():
+    """Model-written code runs through the ABC's isolated child, never an exec here."""
+    import inspect
+
+    from fairlib.core.interfaces.security import AbstractSecurityManager
+
+    assert "sandbox_code_execution" not in vars(BasicSecurityManager)
+    assert "asandbox_code_execution" not in vars(BasicSecurityManager)
+    assert (
+        BasicSecurityManager.sandbox_code_execution
+        is AbstractSecurityManager.sandbox_code_execution
+    )
+    source = inspect.getsource(BasicSecurityManager)
+    assert "exec(" not in source
+
+
+def test_an_unsupported_language_is_refused_before_any_run():
+    from fairlib.core.errors import ConfigurationError
+
     mgr = BasicSecurityManager()
-    code = "x = 2 + 3\nresult = x"
-    out = mgr.sandbox_code_execution(code, language="python")
-    assert out == 5
-
-
-def test_sandbox_code_execution_success_without_result():
-    mgr = BasicSecurityManager()
-    code = "x = 10  # no result variable"
-    out = mgr.sandbox_code_execution(code, language="python")
-    assert out == 'Execution finished without a "result" variable.'
-
-
-def test_sandbox_code_execution_runtime_error():
-    mgr = BasicSecurityManager()
-    code = "raise ValueError('boom')"
-    out = mgr.sandbox_code_execution(code, language="python")
-    # returns an error message string, not an exception
-    assert isinstance(out, str)
-    assert "Error during execution" in out
-    assert "boom" in out
-
-
-def test_sandbox_code_execution_unsupported_language():
-    mgr = BasicSecurityManager()
-    out = mgr.sandbox_code_execution("some code", language="javascript")
-    assert out.startswith("Unsupported language:")
-
-
-@pytest.mark.asyncio
-async def test_async_sandbox_code_execution_delegates():
-    mgr = BasicSecurityManager()
-    code = "result = 42"
-    out = await mgr.asandbox_code_execution(code, language="python")
-    assert out == 42
+    with pytest.raises(ConfigurationError, match="python only"):
+        mgr.sandbox_code_execution("some code", language="javascript")
 
 
 def test_validate_network_egress_permits_all_when_no_allowlist():
@@ -108,20 +94,6 @@ def test_allowed_egress_accepts_yaml_list_shape():
     mgr.validate_network_egress("api.openai.com", 443)
     with pytest.raises(EgressPolicyDeniedError):
         mgr.validate_network_egress("other.host", 443)
-
-
-def test_sandbox_code_execution_renders_a_hostile_exception():
-    """The executed code is the model's, and so is the exception it raises;
-    one whose __str__ raises still comes back as the documented error text."""
-    mgr = BasicSecurityManager()
-    code = (
-        "class Boom(Exception):\n"
-        "    def __str__(self):\n"
-        "        raise RuntimeError('gotcha')\n"
-        "raise Boom('x')\n"
-    )
-    out = mgr.sandbox_code_execution(code, language="python")
-    assert out == "Error during execution: <unrenderable Boom>"
 
 
 # Bounded runs through the manager. Every case below that spawns a child goes
@@ -190,13 +162,7 @@ async def _wait_for_spawn(spawned: list[subprocess.Popen], count: int) -> None:
 
 
 class _MinimalManager(AbstractSecurityManager):
-    """A double that implements only the abstract methods."""
-
-    def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        return None
-
-    async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        return None
+    """A double that implements only the abstract method."""
 
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
         return True

@@ -96,8 +96,12 @@ int_max_str_digits. The second is the result: frame, status, and value when
 the status is ok, raised (type_name and text, with kind when the entry
 point raised a tool failure that has one, and denied, an object of
 grant_kind and resource, when that failure is a capability denial) when it
-is raised, or text for every other status. It is written after the entry
-point's code ran and deserves no trust. A failure before the handshake writes the result frame
+is raised, or text for every other status. Under ok and raised it also
+carries artifacts when the entry point left any: an object mapping the
+name of each regular file at the top level of the working directory to its
+bytes in base64, read after the entry point ended, never through a
+symbolic link, and no more than ARTIFACT_BYTES_CEILING bytes in all. It is
+written after the entry point's code ran and deserves no trust. A failure before the handshake writes the result frame
 alone. A request that gives the child no usable result descriptor - a
 malformed frame, or a result_fd that is missing, out of range or not open -
 leaves no reply channel: the child writes one line of reason to descriptor
@@ -105,6 +109,8 @@ leaves no reply channel: the child writes one line of reason to descriptor
 that goes with each.
 """
 
+import base64
+import binascii
 import importlib
 import importlib.util
 import json
@@ -112,6 +118,7 @@ import math
 import os
 import re
 import signal
+import stat
 import sys
 import threading
 import time
@@ -120,6 +127,7 @@ from types import MappingProxyType, ModuleType
 from typing import Callable, Mapping, Optional, Union
 
 __all__ = [
+    "ARTIFACT_BYTES_CEILING",
     "ENTRY_POINT_PATTERN",
     "EXIT_CODES",
     "FRAME_HANDSHAKE",
@@ -139,7 +147,9 @@ __all__ = [
     "WorkerRequest",
     "bounded_text",
     "build_request",
+    "collect_artifacts",
     "cpu_limit",
+    "decode_artifact",
     "describe_denial",
     "describe_exception",
     "encode_frame",
@@ -148,7 +158,7 @@ __all__ = [
     "result_fd_of",
 ]
 
-PROTOCOL_VERSION = 6
+PROTOCOL_VERSION = 7
 
 PREFIX_DIGITS = 8
 """Hexadecimal digits in a frame's length prefix."""
@@ -164,6 +174,13 @@ gigabytes before any limit is in place."""
 
 READ_CHUNK_BYTES = 1 << 16
 """Bytes asked of the kernel per read; the size of a pipe's buffer."""
+
+ARTIFACT_BYTES_CEILING = 32 << 20
+"""The most the files an entry point leaves may hold in all before base64.
+
+Encoded, they stay below the parent's reply ceiling with room for the rest
+of the reply; a run that leaves more is refused with the not_serializable
+status rather than have its files cut."""
 
 FRAME_HANDSHAKE = "handshake"
 FRAME_RESULT = "result"
@@ -252,6 +269,7 @@ FIELD_KIND = "kind"
 FIELD_DENIED = "denied"
 FIELD_GRANT_KIND = "grant_kind"
 FIELD_RESOURCE = "resource"
+FIELD_ARTIFACTS = "artifacts"
 
 _REQUEST_FIELDS: frozenset[str] = frozenset(
     {
@@ -901,6 +919,80 @@ def describe_denial(exc: BaseException, cap: int) -> Optional[tuple[str, str]]:
     return bounded_text(grant_kind, cap), bounded_text(resource, cap)
 
 
+def collect_artifacts(
+    directory: str, ceiling: int = ARTIFACT_BYTES_CEILING
+) -> Union[dict[str, str], str]:
+    """Read the regular files at the top level of directory; return why not.
+
+    The answer maps each file's name to its bytes in base64. A directory,
+    a symbolic link, a device or a pipe is skipped: every name is opened
+    beneath directory without following a link and kept only when the
+    open descriptor is a regular file. A name that is not text is skipped
+    too, since no reply could carry it. Files that hold more than ceiling
+    bytes in all are refused with the reason rather than cut.
+    """
+    found: dict[str, str] = {}
+    total = 0
+    try:
+        directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as exc:
+        return (
+            f"The working directory could not be opened: {os.strerror(exc.errno or 0)}."
+        )
+    try:
+        names = sorted(os.listdir(directory_fd))
+        for name in names:
+            try:
+                name.encode("utf-8")
+            except UnicodeEncodeError:
+                continue
+            try:
+                fd = os.open(
+                    name,
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                    dir_fd=directory_fd,
+                )
+            except OSError:
+                continue
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    continue
+                chunks: list[bytes] = []
+                while True:
+                    chunk = os.read(fd, READ_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > ceiling:
+                        return (
+                            "The files the entry point left in its working "
+                            f"directory hold more than {ceiling} bytes."
+                        )
+                    chunks.append(chunk)
+            except OSError:
+                continue
+            finally:
+                os.close(fd)
+            found[name] = base64.b64encode(b"".join(chunks)).decode("ascii")
+    except OSError as exc:
+        return (
+            f"The working directory could not be read: {os.strerror(exc.errno or 0)}."
+        )
+    finally:
+        os.close(directory_fd)
+    return found
+
+
+def decode_artifact(text: object) -> Optional[bytes]:
+    """The bytes an artifact's base64 text stands for, or None when it is not base64."""
+    if type(text) is not str:
+        return None
+    try:
+        return base64.b64decode(text.encode("ascii"), validate=True)
+    except (UnicodeEncodeError, binascii.Error, ValueError):
+        return None
+
+
 @dataclass(frozen=True)
 class Reply:
     """What the result frame says: a status and the one payload that goes with it."""
@@ -911,6 +1003,7 @@ class Reply:
     type_name: str = ""
     kind: str = ""
     denied: Optional[tuple[str, str]] = None
+    artifacts: Optional[Mapping[str, str]] = None
 
     def message(self) -> dict[str, object]:
         """Return the result frame's message."""
@@ -935,6 +1028,9 @@ class Reply:
             message[FIELD_RAISED] = raised
         else:
             message[FIELD_TEXT] = self.text
+            return message
+        if self.artifacts:
+            message[FIELD_ARTIFACTS] = dict(self.artifacts)
         return message
 
 
@@ -1032,10 +1128,12 @@ class _Worker:
         self._owns_group = False
         self._memory_frame: Optional[bytes] = None
         self._attested: dict[str, object] = {}
+        self._work_dir = ""
 
     def run(self) -> int:
         """Serve one request and return the exit code."""
         try:
+            self._work_dir = os.getcwd()
             request = self._read_request()
             if self._result_fd < 0:
                 reason = request.text if isinstance(request, Reply) else ""
@@ -1434,8 +1532,33 @@ class _Worker:
             name, text = describe_exception(exc, request.text_chars)
             kind = describe_tool_failure(exc)
             denied = describe_denial(exc, request.text_chars)
-            return Reply(STATUS_RAISED, text, type_name=name, kind=kind, denied=denied)
-        return Reply(STATUS_OK, value=value)
+            return self._with_artifacts(
+                Reply(STATUS_RAISED, text, type_name=name, kind=kind, denied=denied)
+            )
+        return self._with_artifacts(Reply(STATUS_OK, value=value))
+
+    def _with_artifacts(self, reply: Reply) -> Reply:
+        """The reply with the files the entry point left, or the refusal to carry them.
+
+        The working directory is the one the child started in; a worker that
+        never started a run has none, and its reply carries no files.
+        """
+        if not self._work_dir:
+            return reply
+        found = collect_artifacts(self._work_dir)
+        if isinstance(found, str):
+            return Reply(STATUS_NOT_SERIALIZABLE, found)
+        if not found:
+            return reply
+        return Reply(
+            reply.status,
+            reply.text,
+            value=reply.value,
+            type_name=reply.type_name,
+            kind=reply.kind,
+            denied=reply.denied,
+            artifacts=found,
+        )
 
     def _write(self, message: Mapping[str, object]) -> bool:
         frame = encode_frame(message)

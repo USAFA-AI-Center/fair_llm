@@ -13,7 +13,7 @@ import inspect
 import json
 import time
 from pathlib import Path
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Mapping, Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -22,6 +22,13 @@ from fairlib.conformance import ToolConformanceCase, check_tool_conformance
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.interfaces.tools import AbstractTool, StringInput
 from fairlib.core.message import Message
+from fairlib.core.sandbox import (
+    BoundedResult,
+    ComputeBounds,
+    IsolationLevel,
+    JsonValue,
+)
+from fairlib.core.security_context import security_manager_scope
 from fairlib.core.types import Document
 from fairlib.modules.action.tools.advanced_calculus_tool import (
     AdvancedCalculusTool,
@@ -148,19 +155,42 @@ class FakeRetriever:
 
 
 class PlotWritingSecurityManager(BasicSecurityManager):
-    """Stands in for the plotting sandbox: writes the PNG the code would have saved."""
+    """Stands in for the plotting child: answers every run with the PNG it would save."""
 
-    def sandbox_code_execution(self, code: str, language: str = "python"):
+    async def arun_bounded(
+        self,
+        entry_point: str,
+        arguments: Mapping[str, JsonValue],
+        *,
+        bounds: Optional[ComputeBounds] = None,
+        required: IsolationLevel = IsolationLevel.BOUNDED,
+        tool_name: Optional[str] = None,
+    ) -> BoundedResult:
+        import io
+
         from PIL import Image
 
-        time.sleep(_COLLABORATOR_SECONDS)
+        await asyncio.sleep(_COLLABORATOR_SECONDS)
+        buffer = io.BytesIO()
+        Image.new("RGB", (2, 2)).save(buffer, format="PNG")
+        return BoundedResult(
+            value={"title": "Data Visualization"},
+            raised=None,
+            stdout="",
+            stderr="",
+            truncated=frozenset(),
+            isolation=required,
+            exit_status=0,
+            duration_seconds=_COLLABORATOR_SECONDS,
+            artifacts={"plot.png": buffer.getvalue()},
+        )
 
-        for line in code.splitlines():
-            if "savefig(" in line and ".png" in line:
-                quote = "'" if "'" in line else '"'
-                path = line.split(quote)[1]
-                Image.new("RGB", (2, 2)).save(path)
-        return "Plot saved successfully"
+
+# A tool that renders through its dispatch's manager is checked with one bound
+# around the suite, so its direct and executor calls meet the same manager.
+CASE_MANAGERS: Dict[str, Callable[[], BasicSecurityManager]] = {
+    "graphing": PlotWritingSecurityManager,
+}
 
 
 class EchoWorker(BaseAgent):
@@ -337,10 +367,7 @@ CASES: Dict[str, Callable] = {
         ),
     ),
     "graphing": lambda tmp: ToolConformanceCase(
-        GraphingTool(
-            security_manager=PlotWritingSecurityManager(),
-            output_dir=str(tmp / "plots"),
-        ),
+        GraphingTool(output_dir=str(tmp / "plots")),
         StringInput(
             input=json.dumps(
                 {"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3], [3, 5]]}}
@@ -403,7 +430,9 @@ def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
         case = _with_sample_from_schema(
             case, "hello from the conformance suite", "explode"
         )
-    report = check_tool_conformance(case)
+    manager = CASE_MANAGERS.get(key)
+    with security_manager_scope(manager() if manager is not None else None):
+        report = check_tool_conformance(case)
     assert report.ok, report.render()
     skipped = {f.check for f in report.skipped}
     assert "returns_output_schema" not in skipped or key in STATIC_ONLY, report.render()

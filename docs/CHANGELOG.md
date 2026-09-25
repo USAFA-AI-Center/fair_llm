@@ -25,6 +25,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CapabilityBag.from_grants` produces valid bags.
   **Migration:** build bags with `from_grants`.
 
+- **Breaking:** `AbstractSecurityManager.sandbox_code_execution(code, *,
+  language="python", bindings=None, bounds=None)` and
+  `asandbox_code_execution` run the code in an isolated child process and
+  return a `BoundedResult` (issue 48): `value` is the JSON value the code
+  assigns to a global named `result` (None when unset), `raised` carries the
+  exception the code raised (a `result` that is not plain JSON data comes
+  back as a raised `ConfigurationError`), and `stdout`, `stderr` and
+  `artifacts` carry its output. `bindings` are JSON values the code reads as
+  globals. Both methods are concrete on the ABC and run the shipped entry
+  point `fairlib.modules.security.code_run:run_code` (the
+  `CODE_RUN_ENTRY_POINT` constant) through `run_bounded` / `arun_bounded` at
+  `IsolationLevel.ISOLATED`, a level no caller can lower; the entry point
+  refuses to run the code unless the kernel reports the seccomp filter and
+  no_new_privs and a Landlock denial holds in its own process. A host without
+  isolation (every platform but Linux x86_64 with Landlock ABI 4 or later and
+  seccomp) or a manager that runs nothing bounded raises
+  `SandboxUnavailableError`, a language other than python, code that is not
+  a str or bindings that are not identifiers mapped to JSON values raise
+  `ConfigurationError` before any child starts, and a tripped bound raises
+  `ResourceBoundExceededError`. `BasicSecurityManager` runs no code in the
+  agent's process, and `validate_input` is the only abstract method of
+  `AbstractSecurityManager`.
+  **Migration:** read `result.value`, or `result.raised.text` when
+  `result.completed` is False, instead of the returned string; pass data
+  through `bindings=` rather than formatting it into the code; a manager
+  subclass deletes its `sandbox_code_execution` and
+  `asandbox_code_execution` overrides (the ABC implements both over
+  `run_bounded` and `arun_bounded`); catch `SandboxUnavailableError` where the
+  code may run on a host without isolation.
+
+- **Breaking:** `GraphingTool(llm=None, output_dir="./outputs",
+  allowed_libraries=None)` takes no `security_manager` (issue 228). It
+  renders through the security manager bound for the dispatch (the
+  executor binds its own) and raises `SandboxUnavailableError` when none is
+  bound. Data, column names and the title reach the renderer as JSON data,
+  never as source text, so quotes, backslashes and newlines in them are
+  drawn as the literal text they are. Template plots are drawn by the
+  shipped entry point
+  `fairlib.modules.action.tools.graphing_render:render_template` in a bounded
+  child, which exists only on Linux, so GraphingTool raises
+  `SandboxUnavailableError` on macOS and Windows; plot code the model writes
+  for `instructions` runs through `asandbox_code_execution` in an isolated
+  child, with the data, the column names and the title bound as the globals
+  `data`, `columns` and `title`. The PNG returns from the child as an
+  artifact, and the tool checks its PNG signature, calls
+  `check_path_capability` on the output path and writes it under
+  `output_dir`. The report names the renderer (`template` or `model_code`);
+  a template report carries the title, the axis labels, the tick labels and
+  the legend entries read back from the drawn figure, and a model-code
+  report carries the model's code.
+  **Migration:** drop `security_manager=` and build the agent's executor
+  with a manager: `ToolExecutor(registry,
+  BasicSecurityManager.from_settings(settings))`. Agents built by
+  `AgentFactory` already have one. On macOS and Windows, plot outside the
+  agent until those platforms are verified.
+
+- The tool conformance suite's executor checks build their `ToolExecutor`
+  with the security manager bound where the suite runs
+  (`security_manager_scope`), none when none is bound, so a tool that renders
+  through its dispatch's manager is checked by binding one around
+  `check_tool_conformance`.
+
 ### Added
 
 - Capability-enforcement design record for 1.0 (issue 224): enforcement is
@@ -280,6 +342,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without the bound. The child states its cgroup's task limit in its
   handshake, and a handshake that states none within the bound is refused as
   a `SandboxWorkerError`.
+
+- `BoundedResult.artifacts` maps the name of each regular file an entry
+  point left at the top level of its child's working directory to its bytes:
+  a read-only mapping, empty by default, whose names are plain file names
+  (never a path). The child reads the files after the entry point returned
+  or raised, never through a symbolic link, and a run that leaves more than
+  32 MiB of files is a `SandboxWorkerError` rather than a cut result; the
+  files count against the reply's cap. The parent never reads the child's
+  working directory. A test scans fairlib for `exec`, `eval` and `compile`
+  calls, and the shipped code-run entry point is the only one.
 
 ## [0.6.4] - 2026-09-23
 

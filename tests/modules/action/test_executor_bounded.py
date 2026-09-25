@@ -76,12 +76,6 @@ class _RecordingManager(AbstractSecurityManager):
     def validate_input(self, text: str) -> bool:
         return True
 
-    def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        raise NotImplementedError
-
-    async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        raise NotImplementedError
-
     async def arun_bounded(
         self, entry_point, arguments, *, bounds=None, required=None, tool_name=None
     ):

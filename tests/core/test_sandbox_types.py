@@ -1055,3 +1055,49 @@ class TestMaxTasks:
     def test_it_trips_no_bound_member_of_its_own(self) -> None:
         # A fork past the cap fails inside the child; nothing stops the run.
         assert "tasks" not in {member.value for member in Bound}
+
+
+class TestArtifacts:
+    def test_a_result_carries_no_artifacts_by_default(self) -> None:
+        result = _result()
+        assert dict(result.artifacts) == {}
+
+    def test_the_artifacts_are_a_read_only_copy(self) -> None:
+        given = {"plot.png": b"\x89PNG"}
+        result = _result(artifacts=given)
+        given["other.txt"] = b"late"
+        assert dict(result.artifacts) == {"plot.png": b"\x89PNG"}
+        with pytest.raises(TypeError):
+            result.artifacts["x"] = b"y"  # type: ignore[index]
+
+    def test_a_raised_result_may_carry_artifacts(self) -> None:
+        raised = RaisedInChild(type_name="ValueError", text="boom")
+        result = _result(raised=raised, artifacts={"partial.txt": b"so far"})
+        assert result.completed is False
+        assert result.artifacts["partial.txt"] == b"so far"
+
+    @pytest.mark.parametrize(
+        "name", ["", ".", "..", "sub/plot.png", "/etc/passwd", "a\x00b", 3, None]
+    )
+    def test_a_name_that_is_not_a_plain_file_name_is_refused(self, name: Any) -> None:
+        with pytest.raises(ConfigurationError, match="plain file name"):
+            _result(artifacts={name: b"x"})
+
+    @pytest.mark.parametrize("content", ["text", bytearray(b"x"), None, 1])
+    def test_content_that_is_not_bytes_is_refused(self, content: Any) -> None:
+        with pytest.raises(ConfigurationError, match="must be bytes"):
+            _result(artifacts={"plot.png": content})
+
+    def test_artifacts_that_are_not_a_mapping_are_refused(self) -> None:
+        with pytest.raises(ConfigurationError, match="mapping"):
+            _result(artifacts=[("plot.png", b"x")])
+
+
+class TestCodeRunEntryPoint:
+    def test_the_constant_names_the_shipped_registered_function(self) -> None:
+        from fairlib.core.sandbox import CODE_RUN_ENTRY_POINT, is_bounded_entry_point
+        from fairlib.modules.security import code_run
+
+        module, _, function = CODE_RUN_ENTRY_POINT.partition(":")
+        assert module == code_run.__name__
+        assert is_bounded_entry_point(getattr(code_run, function))

@@ -1149,7 +1149,7 @@ class _Run:
             raised = reader.raised(frames[1])
         else:
             value = reader.value(frames[1])
-        return self._result(level, value, raised)
+        return self._result(level, value, raised, reader.artifacts(frames[1]))
 
     def _judge_lone(
         self, reader: ReplyReader, frame: Mapping[str, object]
@@ -1184,7 +1184,11 @@ class _Run:
         )
 
     def _result(
-        self, level: IsolationLevel, value: JsonValue, raised: Optional[RaisedInChild]
+        self,
+        level: IsolationLevel,
+        value: JsonValue,
+        raised: Optional[RaisedInChild],
+        artifacts: Mapping[str, bytes],
     ) -> BoundedResult:
         texts = {pump.name: pump.text() for pump in self._outputs.values()}
         ended = self._spawned_at if self._ended_at is None else self._ended_at
@@ -1197,6 +1201,7 @@ class _Run:
             isolation=level,
             exit_status=self._exit_status,
             duration_seconds=max(0.0, ended - self._spawned_at),
+            artifacts=artifacts,
         )
 
     def _os_failure(self, what: str, exc: BaseException) -> SandboxWorkerError:

@@ -39,7 +39,7 @@ from fairlib.core.errors import (
 from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_bounds
-from fairlib.core.limits import bounded, exception_text, type_name
+from fairlib.core.limits import bounded, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.sandbox import (
     BoundedDispatch,
@@ -159,8 +159,10 @@ class _ExternalRunBudget:
 class BasicSecurityManager(AbstractSecurityManager):
     """
     Validates text input against regular-expression patterns to catch simple
-    prompt-injection attempts, and enforces an optional network-egress
-    allowlist. Its code-execution path is a non-secure placeholder.
+    prompt-injection attempts, enforces an optional network-egress
+    allowlist, and runs bounded and isolated children through its runner.
+    Model-written code runs through the sandbox_code_execution the base
+    class implements, in an isolated child; nothing runs in this process.
 
     Capability enforcement is opt-in by design for 1.0. With capability_bag=None,
     grants are not enforced. Supplying any bag enables default-deny checks;
@@ -460,32 +462,6 @@ class BasicSecurityManager(AbstractSecurityManager):
     def requires_declared_egress(self) -> bool:
         """True when an allowlist is configured, so external tools must declare targets."""
         return self._allowed_egress is not None
-
-    def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        """
-        Execute code with Python's built-in exec.
-
-        Not a sandbox: this runs arbitrary code and exists only to satisfy
-        the interface for demonstrations. A production implementation uses
-        real isolation such as a container or gVisor.
-        """
-        logger.warning("Executing code in a non-secure environment.")
-        if language.lower() == "python":
-            try:
-                local_scope = {}
-                exec(code, globals(), local_scope)
-                return local_scope.get(
-                    "result", 'Execution finished without a "result" variable.'
-                )
-            except Exception as e:
-                # The code is the model's; so is the exception it raised.
-                return f"Error during execution: {exception_text(e)}"
-        else:
-            return f"Unsupported language: {language}"
-
-    async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        """Async form of sandbox_code_execution; the same warning applies."""
-        return self.sandbox_code_execution(code, language)
 
     def available_levels(self) -> frozenset[IsolationLevel]:
         """Return the isolation levels a run of this manager reaches on this host.

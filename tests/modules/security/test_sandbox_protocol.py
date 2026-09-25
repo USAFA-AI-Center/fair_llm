@@ -690,8 +690,93 @@ class TestTheRequiredLevel:
         assert isinstance(outcome, str)
         assert "required" in outcome
 
-    def test_the_protocol_version_counts_the_file_bytes_and_max_tasks_fields(
+    def test_the_protocol_version_counts_the_bound_fields_and_the_artifacts(
         self,
     ) -> None:
-        assert protocol.PROTOCOL_VERSION == 6
-        assert _request()["protocol"] == 6
+        assert protocol.PROTOCOL_VERSION == 7
+        assert _request()["protocol"] == 7
+
+
+class TestArtifacts:
+    """The files an entry point leaves, collected by the child and read by the parent."""
+
+    def test_regular_files_at_the_top_level_are_collected_in_base64(
+        self, tmp_path
+    ) -> None:
+        (tmp_path / "plot.png").write_bytes(b"\x89PNG\r\n\x1a\nbody")
+        (tmp_path / "notes.txt").write_text("hi")
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / "inner.txt").write_text("deep")
+        found = protocol.collect_artifacts(str(tmp_path))
+        assert isinstance(found, dict)
+        assert sorted(found) == ["notes.txt", "plot.png"]
+        assert protocol.decode_artifact(found["notes.txt"]) == b"hi"
+        assert protocol.decode_artifact(found["plot.png"]) == b"\x89PNG\r\n\x1a\nbody"
+
+    def test_a_symbolic_link_is_never_followed(self, tmp_path) -> None:
+        secret = tmp_path.parent / f"{tmp_path.name}-secret.txt"
+        secret.write_text("do not ship")
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "plot.png").symlink_to(secret)
+        assert protocol.collect_artifacts(str(work)) == {}
+
+    def test_files_over_the_ceiling_are_refused_not_cut(self, tmp_path) -> None:
+        (tmp_path / "a.bin").write_bytes(b"x" * 10)
+        (tmp_path / "b.bin").write_bytes(b"y" * 10)
+        refused = protocol.collect_artifacts(str(tmp_path), ceiling=15)
+        assert isinstance(refused, str)
+        assert "15 bytes" in refused
+        assert protocol.collect_artifacts(str(tmp_path), ceiling=20) != refused
+
+    def test_a_missing_directory_is_a_reason(self, tmp_path) -> None:
+        assert isinstance(protocol.collect_artifacts(str(tmp_path / "gone")), str)
+
+    @pytest.mark.parametrize("text", ["not base64!", 3, None, chr(0xE9)])
+    def test_text_that_is_not_base64_decodes_to_none(self, text: object) -> None:
+        assert protocol.decode_artifact(text) is None
+
+    def test_ok_and_raised_replies_carry_artifacts_and_others_do_not(self) -> None:
+        carried = {"plot.png": "iVBO"}
+        ok = protocol.Reply(protocol.STATUS_OK, value=1, artifacts=carried).message()
+        raised = protocol.Reply(
+            protocol.STATUS_RAISED, "boom", type_name="E", artifacts=carried
+        ).message()
+        failed = protocol.Reply(
+            protocol.STATUS_INTERNAL, "no", artifacts=carried
+        ).message()
+        assert ok["artifacts"] == carried
+        assert raised["artifacts"] == carried
+        assert "artifacts" not in failed
+        assert "artifacts" not in protocol.Reply(protocol.STATUS_OK, value=1).message()
+
+
+class TestReplyReaderArtifacts:
+    def _reader(self) -> Any:
+        from fairlib.modules.security.bounded_io import ReplyReader
+
+        return ReplyReader("m:f", ComputeBounds(), IsolationLevel.BOUNDED, 200, 1)
+
+    def test_absent_means_none(self) -> None:
+        assert self._reader().artifacts({"frame": "result", "status": "ok"}) == {}
+
+    def test_base64_under_plain_names_is_decoded(self) -> None:
+        frame = {"artifacts": {"plot.png": "aGk="}}
+        assert self._reader().artifacts(frame) == {"plot.png": b"hi"}
+
+    @pytest.mark.parametrize(
+        "artifacts",
+        [
+            ["plot.png"],
+            {"../plot.png": "aGk="},
+            {"a/b": "aGk="},
+            {"..": "aGk="},
+            {"plot.png": "not base64!"},
+            {"plot.png": 3},
+        ],
+    )
+    def test_anything_else_refuses_the_reply(self, artifacts: object) -> None:
+        from fairlib.core.errors import SandboxWorkerError
+
+        with pytest.raises(SandboxWorkerError, match="artifact"):
+            self._reader().artifacts({"artifacts": artifacts})

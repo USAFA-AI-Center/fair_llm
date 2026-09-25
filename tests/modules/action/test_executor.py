@@ -39,12 +39,6 @@ class _StringOnlyManager(AbstractSecurityManager):
             return True
         return self.SENTINEL not in input_data
 
-    def sandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        raise NotImplementedError
-
-    async def asandbox_code_execution(self, code: str, language: str = "python") -> Any:
-        raise NotImplementedError
-
 
 class _PairInput(BaseModel):
     a: str

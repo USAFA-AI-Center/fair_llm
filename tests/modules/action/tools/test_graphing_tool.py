@@ -1,71 +1,113 @@
 import asyncio
 import base64
+import io
 import json
 from pathlib import Path
+from typing import Any, Mapping, Optional
 
 import pytest
 from PIL import Image
 
 import fairlib.modules.action.tools.graphing_tool as gt_mod
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import (
+    CapabilityDeniedError,
+    GrantKind,
+    SandboxUnavailableError,
+    ToolInvocationError,
+)
+from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import StringInput
+from fairlib.core.sandbox import (
+    CODE_RUN_ENTRY_POINT,
+    BoundedResult,
+    ComputeBounds,
+    IsolationLevel,
+    JsonValue,
+    RaisedInChild,
+)
+from fairlib.core.security_context import security_manager_scope
 
 
-def _use(tool, raw: str) -> str:
-    """Run the tool over the typed contract and return the rendered observation."""
-    output = asyncio.run(tool.acall(StringInput(input=raw)))
-    return output.render()
+def _png(size: tuple[int, int] = (64, 48)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", size, (40, 140, 220)).save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
-class FakeSecurityManager:
+PNG = _png()
+
+
+def _use(tool, raw: str, manager: Optional[AbstractSecurityManager] = None) -> str:
+    """Run the tool over the typed contract under a bound manager; return the observation."""
+    bound = FakeSecurityManager() if manager is None else manager
+
+    async def run():
+        with security_manager_scope(bound):
+            return await tool.acall(StringInput(input=raw))
+
+    return asyncio.run(run()).render()
+
+
+async def _acall(tool, raw: str, manager: AbstractSecurityManager):
+    with security_manager_scope(manager):
+        return await tool.acall(StringInput(input=raw))
+
+
+class FakeSecurityManager(AbstractSecurityManager):
+    """Stands in for the child: records every bounded run and answers with a PNG.
+
+    sandbox_code_execution is the ABC's own, so a model-code render reaches
+    arun_bounded here as the code-run entry point with its code and bindings.
     """
-    Simulates sandboxed code execution. Instead of executing the code,
-    it just creates a valid PNG at the path (which GraphingTool already substituted).
-    """
 
-    def __init__(self, should_raise=False):
-        self.should_raise = should_raise
-        self.calls = []
+    def __init__(
+        self,
+        *,
+        raised: Optional[RaisedInChild] = None,
+        artifacts: Optional[Mapping[str, bytes]] = None,
+        deny_paths: bool = False,
+    ) -> None:
+        self.raised = raised
+        self.artifacts = {"plot.png": PNG} if artifacts is None else dict(artifacts)
+        self.deny_paths = deny_paths
+        self.runs: list[dict[str, Any]] = []
+        self.checked_paths: list[str] = []
 
-    def sandbox_code_execution(self, code: str, language: str = "python"):
-        self.calls.append((code, language))
-        if self.should_raise:
-            raise RuntimeError("Sandbox exploded")
+    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
+        return True
 
-        # Find the first occurrence of a .png path in the code to write the image.
-        # GraphingTool replaces '__PLOT_PATH__' before calling, so the path is literal.
-        target = None
-        for line in code.splitlines():
-            if ".png" in line and "savefig(" in line:
-                # Extract between savefig('...') or savefig("...")
-                start = line.find("savefig(")
-                if start >= 0:
-                    # naive parse
-                    s = line[start:]
-                    q1 = s.find("'")
-                    q2 = s.find('"')
-                    if q1 == -1 and q2 == -1:
-                        continue
-                    # pick the first quote char
-                    if q1 == -1 or (q2 != -1 and q2 < q1):
-                        q = '"'
-                    else:
-                        q = "'"
-                    first = s.find(q)
-                    last = s.find(q, first + 1)
-                    if first != -1 and last != -1:
-                        target = s[first + 1 : last]
-                        break
+    def check_path_capability(self, path: str) -> None:
+        self.checked_paths.append(path)
+        if self.deny_paths:
+            raise CapabilityDeniedError(
+                f"Path '{path}' is not granted.",
+                grant_kind=GrantKind.PATH,
+                resource=path,
+            )
 
-        # If we found a plot path, write a small PNG
-        if target:
-            p = Path(target)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            img = Image.new("RGB", (64, 48), (40, 140, 220))
-            img.save(p, format="PNG")
-            return {"ok": True, "path": str(p)}
-
-        return {"ok": True, "note": "no file path detected"}
+    async def arun_bounded(
+        self,
+        entry_point: str,
+        arguments: Mapping[str, JsonValue],
+        *,
+        bounds: Optional[ComputeBounds] = None,
+        required: IsolationLevel = IsolationLevel.BOUNDED,
+        tool_name: Optional[str] = None,
+    ) -> BoundedResult:
+        self.runs.append(
+            {"entry_point": entry_point, "arguments": arguments, "required": required}
+        )
+        return BoundedResult(
+            value=None if self.raised is not None else {"title": "drawn"},
+            raised=self.raised,
+            stdout="",
+            stderr="",
+            truncated=frozenset(),
+            isolation=required,
+            exit_status=0,
+            duration_seconds=0.01,
+            artifacts=self.artifacts,
+        )
 
 
 class FakeLLM:
@@ -80,10 +122,8 @@ class FakeLLM:
         return self.code
 
 
-def test_parse_input_from_extracted_data():
-    tool = gt_mod.GraphingTool(
-        security_manager=FakeSecurityManager(), output_dir="test_out"
-    )
+def test_parse_input_from_extracted_data(tmp_path):
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
     payload = {
         "extracted_data": [
             {
@@ -97,8 +137,8 @@ def test_parse_input_from_extracted_data():
     assert out["data"]["rows"] == [["2020", "1"], ["2021", "2"]]
 
 
-def test_parse_input_convert_various_formats():
-    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager())
+def test_parse_input_convert_various_formats(tmp_path):
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
 
     # Separate arrays format -> handled via _parse_input auto-convert
     data1 = {"data": {"months": ["Jan", "Feb"], "values": [1, 2]}}
@@ -119,14 +159,14 @@ def test_parse_input_convert_various_formats():
     assert out3["data"]["rows"] == [[10, 3], [20, 4]]
 
 
-def test_parse_input_errors_when_no_data():
-    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager())
+def test_parse_input_errors_when_no_data(tmp_path):
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
     with pytest.raises(ToolInvocationError):
         tool._parse_input("{}")  # no data or extracted_data
 
 
-def test_analyze_data_suggests_line_for_years():
-    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager())
+def test_analyze_data_suggests_line_for_years(tmp_path):
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
     data = {"columns": ["year", "value"], "rows": [[2020, 1], [2021, 2], [2022, 3]]}
     analysis = tool._analyze_data(data)
     assert analysis["has_time_series"] is True
@@ -135,126 +175,133 @@ def test_analyze_data_suggests_line_for_years():
     assert "value" in analysis["numeric_columns"]
 
 
-def _assert_common_plot_elements(code: str):
-    assert "__PLOT_PATH__" in code
-    assert "plt.savefig(" in code
-    assert "result = 'Plot saved successfully'" in code
-
-
-def test_generate_line_code_from_time_series():
-    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager())
-    data = {
-        "columns": ["date", "value"],
-        "rows": [["2020-01-01", 1], ["2020-02-01", 2]],
-    }
+def _arguments_for(tmp_path, data):
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
     analysis = tool._analyze_data(data)
-    assert analysis["suggested_plot_type"] == "line"
-    code = tool._generate_plot_code(data, analysis, instructions="", title="Line")
-    _assert_common_plot_elements(code)
-    assert "ax.plot(" in code  # line plot path
+    arguments = tool._template_arguments(data, analysis, "T")
+    # Data, never source: the columns and rows reach the child as they came.
+    assert arguments["columns"] == data["columns"]
+    assert arguments["rows"] == data["rows"]
+    assert arguments["title"] == "T"
+    json.dumps(arguments)
+    return arguments
 
 
-def test_generate_bar_code_from_small_categorical():
-    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager())
-    data = {"columns": ["category", "value"], "rows": [["A", 3], ["B", 5], ["A", 2]]}
-    analysis = tool._analyze_data(data)
-    # small row count + categorical -> bar
-    assert analysis["suggested_plot_type"] == "bar"
-    code = tool._generate_plot_code(data, analysis, instructions="", title="Bar")
-    _assert_common_plot_elements(code)
-    assert "groupby(" in code and "kind='bar'" in code
-
-
-def test_generate_scatter_code_from_two_numeric():
-    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager())
-    data = {"columns": ["x", "y"], "rows": [[1, 2], [2, 3], [3, 5]]}
-    analysis = tool._analyze_data(data)
-    # two numeric, no time series -> scatter
-    assert analysis["suggested_plot_type"] == "scatter"
-    code = tool._generate_plot_code(data, analysis, instructions="", title="Scatter")
-    _assert_common_plot_elements(code)
-    assert "ax.scatter(" in code and "np.polyfit" in code  # trend line added
-
-
-def test_generate_histogram_code_from_single_numeric():
-    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager())
-    data = {"columns": ["value"], "rows": [[1], [2], [2], [3], [5]]}
-    analysis = tool._analyze_data(data)
-    assert analysis["suggested_plot_type"] == "histogram"
-    code = tool._generate_plot_code(data, analysis, instructions="", title="Hist")
-    _assert_common_plot_elements(code)
-    assert ".hist(" in code and "axvline" in code  # mean/median markers
-
-
-def test_generate_box_code_from_large_categorical():
-    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager())
-    # many rows + categorical + numeric -> box (per _suggest_plot_type)
-    rows = []
-    for i in range(30):
-        cat = "A" if i % 2 == 0 else "B"
-        rows.append([cat, i % 7])
-    data = {"columns": ["group", "score"], "rows": rows}
-    analysis = tool._analyze_data(data)
-    assert analysis["suggested_plot_type"] == "box"
-    code = tool._generate_plot_code(data, analysis, instructions="", title="Box")
-    _assert_common_plot_elements(code)
-    assert "boxplot(" in code
-
-
-def test_generate_default_code_when_heatmap_suggested():
-    tool = gt_mod.GraphingTool(security_manager=FakeSecurityManager())
-    # >2 numeric columns -> _suggest_plot_type returns 'heatmap'
-    data = {
-        "columns": ["n1", "n2", "n3"],
-        "rows": [[1, 2, 3], [2, 4, 1], [3, 1, 5]],
-    }
-    analysis = tool._analyze_data(data)
-    assert analysis["suggested_plot_type"] == "heatmap"
-    code = tool._generate_plot_code(data, analysis, instructions="", title="Default")
-    _assert_common_plot_elements(code)
-    assert "numeric_cols = df.select_dtypes" in code
-
-
-def test_execute_plot_code_success_creates_file(tmp_path):
-    # Fake sandbox writes a PNG file at the path inside code
-    sec = FakeSecurityManager()
-    tool = gt_mod.GraphingTool(security_manager=sec, output_dir=str(tmp_path))
-
-    # Minimal code that will be parsed by FakeSecurityManager to find the path and create a PNG
-    code = "import matplotlib.pyplot as plt\nplt.figure(); plt.savefig('__PLOT_PATH__', dpi=200); result='Plot saved successfully'"
-
-    res = tool._execute_plot_code(code)
-    assert res["success"] is True
-    assert Path(res["plot_path"]).exists()
-    assert Path(res["plot_path"]).suffix == ".png"
-
-
-def test_execute_plot_code_error_bubbles_as_error(tmp_path):
-    sec = FakeSecurityManager(should_raise=True)
-    tool = gt_mod.GraphingTool(security_manager=sec, output_dir=str(tmp_path))
-
-    code = "plt.savefig('__PLOT_PATH__')"
-    out = tool._execute_plot_code(code)
-    assert out["success"] is False
-    assert "Sandbox exploded" in out["error"]
-
-
-def test_generate_plot_code_with_llm_prepends_data_when_missing(tmp_path):
-    # LLM returns fenced code without "data ="
-    fenced = "```python\nimport matplotlib.pyplot as plt\nplt.figure(); plt.savefig('__PLOT_PATH__')\nresult='Plot saved successfully'\n```"
-    llm = FakeLLM(fenced)
-    tool = gt_mod.GraphingTool(
-        security_manager=FakeSecurityManager(), llm=llm, output_dir=str(tmp_path)
+def test_template_arguments_for_a_time_series(tmp_path):
+    arguments = _arguments_for(
+        tmp_path,
+        {"columns": ["date", "value"], "rows": [["2020-01-01", 1], ["2020-02-01", 2]]},
     )
+    assert arguments["plot_type"] == "line"
+    assert arguments["date_column"] == "date"
+    assert arguments["date_kind"] == "date"
+    assert arguments["numeric_columns"] == ["value"]
+
+
+def test_template_arguments_carry_a_month_column_kind(tmp_path):
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
+    data = {"columns": ["period", "value"], "rows": [["January", 1], ["March", 2]]}
+    analysis = {
+        "suggested_plot_type": "line",
+        "date_columns": ["period"],
+        "column_types": {"period": "month", "value": "numeric"},
+        "numeric_columns": ["value"],
+        "text_columns": [],
+    }
+    arguments = tool._template_arguments(data, analysis, "T")
+    assert arguments["date_column"] == "period"
+    assert arguments["date_kind"] == "month"
+
+
+def test_template_arguments_for_a_small_categorical(tmp_path):
+    arguments = _arguments_for(
+        tmp_path,
+        {"columns": ["category", "value"], "rows": [["A", 3], ["B", 5], ["A", 2]]},
+    )
+    assert arguments["plot_type"] == "bar"
+    assert arguments["text_columns"] == ["category"]
+    assert arguments["date_column"] is None
+
+
+def test_template_arguments_for_two_numeric(tmp_path):
+    arguments = _arguments_for(
+        tmp_path, {"columns": ["x", "y"], "rows": [[1, 2], [2, 3], [3, 5]]}
+    )
+    assert arguments["plot_type"] == "scatter"
+
+
+def test_template_arguments_for_a_single_numeric(tmp_path):
+    arguments = _arguments_for(
+        tmp_path, {"columns": ["value"], "rows": [[1], [2], [2], [3], [5]]}
+    )
+    assert arguments["plot_type"] == "histogram"
+
+
+def test_template_arguments_for_a_large_categorical(tmp_path):
+    rows = [["A" if i % 2 == 0 else "B", i % 7] for i in range(30)]
+    arguments = _arguments_for(tmp_path, {"columns": ["group", "score"], "rows": rows})
+    assert arguments["plot_type"] == "box"
+
+
+def test_template_arguments_when_a_heatmap_is_suggested(tmp_path):
+    arguments = _arguments_for(
+        tmp_path,
+        {"columns": ["n1", "n2", "n3"], "rows": [[1, 2, 3], [2, 4, 1], [3, 1, 5]]},
+    )
+    assert arguments["plot_type"] == "heatmap"
+
+
+def test_a_raised_render_is_a_typed_failure_carrying_the_code(tmp_path):
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
+    result = _bounded(
+        raised=RaisedInChild(type_name="ValueError", text="Sandbox exploded")
+    )
+    with pytest.raises(ToolInvocationError, match="Sandbox exploded") as info:
+        tool._plot_bytes(result, "the code")
+    assert info.value.raw_output == "the code"
+
+
+def test_a_render_that_saved_no_plot_is_a_typed_failure(tmp_path):
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
+    with pytest.raises(ToolInvocationError, match="saved no plot.png"):
+        tool._plot_bytes(_bounded(artifacts={"other.png": PNG}), None)
+
+
+def test_a_plot_that_is_not_a_png_is_refused(tmp_path):
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
+    with pytest.raises(ToolInvocationError, match="not a PNG"):
+        tool._plot_bytes(_bounded(artifacts={"plot.png": b"GIF89a..."}), None)
+    assert tool._plot_bytes(_bounded(artifacts={"plot.png": PNG}), None) == PNG
+
+
+def _bounded(
+    *, raised: Optional[RaisedInChild] = None, artifacts: Optional[dict] = None
+) -> BoundedResult:
+    return BoundedResult(
+        value=None,
+        raised=raised,
+        stdout="",
+        stderr="",
+        truncated=frozenset(),
+        isolation=IsolationLevel.BOUNDED,
+        exit_status=0,
+        duration_seconds=0.01,
+        artifacts=artifacts or {},
+    )
+
+
+def test_the_models_plot_code_is_returned_as_it_wrote_it(tmp_path):
+    # The data is a binding the code reads, so nothing is prepended to it.
+    fenced = "```python\nimport matplotlib.pyplot as plt\nplt.plot(data['rows'])\n```"
+    llm = FakeLLM(fenced)
+    tool = gt_mod.GraphingTool(llm=llm, output_dir=str(tmp_path))
 
     data = {"columns": ["a", "b"], "rows": [[1, 2], [3, 4]]}
     analysis = tool._analyze_data({"columns": ["a", "b"], "rows": [[1, 2], [3, 4]]})
-    code = tool._generate_plot_code(
-        data, analysis, instructions="custom", title="LLM Plot"
-    )
+    code = tool._plot_code_from_llm(data, analysis, "custom", "LLM Plot")
 
-    assert code.lstrip().startswith("data = ")
-    assert "__PLOT_PATH__" in code
+    assert code == "\nimport matplotlib.pyplot as plt\nplt.plot(data['rows'])\n"
+    assert "data = " not in code
     assert llm.calls, "LLM should have been called"
 
 
@@ -264,13 +311,11 @@ def test_save_plot_and_preview(tmp_path):
     img = Image.new("RGB", (100, 50), (200, 100, 50))
     img.save(img_path, format="PNG")
 
-    tool = gt_mod.GraphingTool(
-        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
-    )
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
     input_data = {"data": {"columns": ["x", "y"], "rows": [[1, 2]]}, "title": "T"}
     analysis = {"suggested_plot_type": "line"}
 
-    meta = tool._save_plot(str(img_path), input_data, analysis)
+    meta = tool._save_plot(img_path, img_path.read_bytes(), input_data, analysis)
     assert meta["file_path"] == str(img_path)
     assert meta["dimensions"]["width"] == 100
     assert meta["dimensions"]["height"] == 50
@@ -283,9 +328,7 @@ def test_save_plot_and_preview(tmp_path):
 
 
 def test_generate_preview_handles_errors(tmp_path, monkeypatch):
-    tool = gt_mod.GraphingTool(
-        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
-    )
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
 
     # Monkeypatch PIL to raise when opening
     class BadImage:
@@ -303,7 +346,7 @@ def test_generate_preview_handles_errors(tmp_path, monkeypatch):
 
 def test_use_happy_path_end_to_end(tmp_path):
     sec = FakeSecurityManager()
-    tool = gt_mod.GraphingTool(security_manager=sec, output_dir=str(tmp_path))
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
 
     payload = {
         "data": {
@@ -313,23 +356,31 @@ def test_use_happy_path_end_to_end(tmp_path):
         "title": "Demo",
     }
 
-    result = _use(tool, json.dumps(payload))
+    result = _use(tool, json.dumps(payload), sec)
     j = json.loads(result)
     assert j["status"] == "success"
     assert "plot_metadata" in j
-    assert Path(j["plot_metadata"]["file_path"]).exists()
-    assert "code_executed" in j
+    assert Path(j["plot_metadata"]["file_path"]).read_bytes() == PNG
+    assert j["renderer"] == "template"
+    assert j["rendered"] == {"title": "drawn"}
+    assert "code_executed" not in j
     assert "data_analysis" in j
+    assert sec.checked_paths == [str(Path(j["plot_metadata"]["file_path"]).resolve())]
 
 
 def test_use_raises_when_execution_fails(tmp_path, caplog):
-    sec = FakeSecurityManager(should_raise=True)
-    tool = gt_mod.GraphingTool(security_manager=sec, output_dir=str(tmp_path))
+    sec = FakeSecurityManager(
+        raised=RaisedInChild(type_name="ValueError", text="Sandbox exploded")
+    )
+    tool = gt_mod.GraphingTool(llm=FakeLLM("plt.plot([1])"), output_dir=str(tmp_path))
 
-    payload = {"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}}
+    payload = {
+        "data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]},
+        "instructions": "dashed",
+    }
     with caplog.at_level("DEBUG", logger=gt_mod.logger.name):
         with pytest.raises(ToolInvocationError) as info:
-            _use(tool, json.dumps(payload))
+            _use(tool, json.dumps(payload), sec)
     # One failure, one report: the raised error, no ERROR record of the tool's own.
     assert not [
         r for r in caplog.records if r.name == gt_mod.logger.name and r.levelno >= 40
@@ -337,16 +388,15 @@ def test_use_raises_when_execution_fails(tmp_path, caplog):
     assert info.value.tool_name == tool.name
     assert "Plot code execution failed" in str(info.value)
     assert "Sandbox exploded" in str(info.value)
-    assert "savefig" in info.value.raw_output
+    assert info.value.raw_output == "plt.plot([1])"
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_input_without_data_is_a_typed_error(tmp_path, caplog):
     # The tool's own rejection (no data to plot) reaches the executor as a
     # ToolInvocationError; the executor renders and audits it, so the tool
     # itself logs nothing and no traceback is emitted.
-    tool = gt_mod.GraphingTool(
-        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
-    )
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
     with caplog.at_level("DEBUG", logger=gt_mod.logger.name):
         with pytest.raises(ToolInvocationError) as info:
             _use(tool, json.dumps({"instructions": "plot it"}))
@@ -360,9 +410,7 @@ def test_raw_render_exception_is_wrapped_typed(tmp_path, monkeypatch):
         def __str__(self):
             raise RuntimeError("no text for you")
 
-    tool = gt_mod.GraphingTool(
-        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
-    )
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
 
     def boom(data):
         raise Hostile()
@@ -379,31 +427,26 @@ def test_raw_render_exception_is_wrapped_typed(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_concurrent_renders_never_overlap_in_the_sandbox(tmp_path):
     # pyplot is process-global, so the sandbox section runs one render at a time.
-    import time as _time
-
     class OverlapCountingSecurityManager(FakeSecurityManager):
         active = 0
         peak = 0
 
-        def sandbox_code_execution(self, code: str, language: str = "python"):
+        async def arun_bounded(self, entry_point, arguments, **options):
             OverlapCountingSecurityManager.active += 1
             OverlapCountingSecurityManager.peak = max(
                 OverlapCountingSecurityManager.peak,
                 OverlapCountingSecurityManager.active,
             )
-            _time.sleep(0.05)
+            await asyncio.sleep(0.05)
             try:
-                return super().sandbox_code_execution(code, language)
+                return await super().arun_bounded(entry_point, arguments, **options)
             finally:
                 OverlapCountingSecurityManager.active -= 1
 
-    tool = gt_mod.GraphingTool(
-        security_manager=OverlapCountingSecurityManager(), output_dir=str(tmp_path)
-    )
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
+    manager = OverlapCountingSecurityManager()
     payload = json.dumps({"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}})
-    results = await asyncio.gather(
-        *(tool.acall(StringInput(input=payload)) for _ in range(4))
-    )
+    results = await asyncio.gather(*(_acall(tool, payload, manager) for _ in range(4)))
     assert all(json.loads(r.render())["status"] == "success" for r in results)
     assert OverlapCountingSecurityManager.peak == 1
 
@@ -417,9 +460,7 @@ async def test_a_wedged_render_costs_later_renders_a_typed_timeout_not_a_wait(
     import fairlib.core.config as config_mod
 
     config_mod.settings.limits.graphing.render_wait_seconds = 1
-    tool = gt_mod.GraphingTool(
-        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
-    )
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
     payload = json.dumps({"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}})
     # The test stands in for a render that never returns: it holds the point.
     assert gt_mod._PLOT_LOCK.acquire(timeout=1)
@@ -428,7 +469,7 @@ async def test_a_wedged_render_costs_later_renders_a_typed_timeout_not_a_wait(
         # Bounded by the test as well, so a wait that stopped being bounded
         # fails here instead of hanging the run.
         with pytest.raises(ToolInvocationError) as info:
-            await asyncio.wait_for(tool.acall(StringInput(input=payload)), 5)
+            await asyncio.wait_for(_acall(tool, payload, FakeSecurityManager()), 5)
         assert info.value.kind is ToolInvocationError.Kind.TIMEOUT
         assert info.value.tool_name == tool.name
         assert "render_wait_seconds" in str(info.value)
@@ -437,7 +478,7 @@ async def test_a_wedged_render_costs_later_renders_a_typed_timeout_not_a_wait(
     finally:
         gt_mod._PLOT_LOCK.release()
     # Once the point is free again a render goes through: nothing was damaged.
-    result = await tool.acall(StringInput(input=payload))
+    result = await _acall(tool, payload, FakeSecurityManager())
     assert json.loads(result.render())["status"] == "success"
     assert not gt_mod._PLOT_LOCK.locked()
 
@@ -446,14 +487,12 @@ async def test_a_wedged_render_costs_later_renders_a_typed_timeout_not_a_wait(
 async def test_the_default_render_wait_is_as_long_as_it_takes(tmp_path):
     import threading
 
-    tool = gt_mod.GraphingTool(
-        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
-    )
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
     payload = json.dumps({"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}})
     assert gt_mod._PLOT_LOCK.acquire(timeout=1)
     threading.Timer(0.3, gt_mod._PLOT_LOCK.release).start()
     try:
-        result = await tool.acall(StringInput(input=payload))
+        result = await _acall(tool, payload, FakeSecurityManager())
     finally:
         if gt_mod._PLOT_LOCK.locked():
             gt_mod._PLOT_LOCK.release()
@@ -462,9 +501,7 @@ async def test_the_default_render_wait_is_as_long_as_it_takes(tmp_path):
 
 @pytest.mark.parametrize("raw", ["42", "null", '"my data"'])
 def test_parse_input_json_that_is_not_an_object_carries_no_data(tmp_path, raw):
-    tool = gt_mod.GraphingTool(
-        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
-    )
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
     with pytest.raises(ToolInvocationError, match="No data provided"):
         tool._parse_input(raw)
 
@@ -477,19 +514,303 @@ def test_parse_input_json_that_is_not_an_object_carries_no_data(tmp_path, raw):
     ],
 )
 def test_analyze_data_rejects_a_repeated_column_name(tmp_path, columns, rows):
-    tool = gt_mod.GraphingTool(
-        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
-    )
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
     with pytest.raises(ToolInvocationError, match="more than once") as excinfo:
         tool._analyze_data({"columns": columns, "rows": rows})
     assert excinfo.value.tool_name == "graphing_tool"
 
 
 def test_llm_plot_code_without_an_llm_is_a_typed_failure(tmp_path):
-    tool = gt_mod.GraphingTool(
-        security_manager=FakeSecurityManager(), output_dir=str(tmp_path)
-    )
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
     data = {"columns": ["a", "b"], "rows": [[1, 2], [3, 4]]}
     analysis = tool._analyze_data(data)
     with pytest.raises(ToolInvocationError, match="language model"):
-        tool._generate_plot_code_with_llm(data, analysis, "custom", "T")
+        tool._plot_code_from_llm(data, analysis, "custom", "T")
+
+
+# The render seam: the tool holds no manager of its own, draws through the one
+# bound for the dispatch, and hands the child data, never source text.
+
+SENTINEL_TITLE = "SENTINEL-TITLE-7c1e'\"\\\n)"
+SENTINEL_COLUMN = "SENTINEL-COLUMN-51ad'\"\\\n)"
+SENTINEL_VALUE = "SENTINEL-VALUE-e90b'\"\\\n)"
+SENTINELS = ("SENTINEL-TITLE-7c1e", "SENTINEL-COLUMN-51ad", "SENTINEL-VALUE-e90b")
+
+MODEL_CODE = "import matplotlib.pyplot as plt\nplt.plot([1, 2, 3])"
+
+
+def _sentinel_payload(**extra: Any) -> str:
+    return json.dumps(
+        {
+            "data": {
+                "columns": [SENTINEL_COLUMN, "value"],
+                "rows": [[SENTINEL_VALUE, 1], ["b", 2], [SENTINEL_VALUE, 3]],
+            },
+            "title": SENTINEL_TITLE,
+            **extra,
+        }
+    )
+
+
+def test_the_tool_takes_no_security_manager():
+    import inspect
+
+    parameters = inspect.signature(gt_mod.GraphingTool.__init__).parameters
+    assert list(parameters) == ["self", "llm", "output_dir", "allowed_libraries"]
+
+
+def test_no_bound_manager_is_a_typed_refusal_naming_the_fix(tmp_path):
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
+    payload = json.dumps({"data": {"columns": ["x", "y"], "rows": [[1, 2]]}})
+    with pytest.raises(SandboxUnavailableError) as info:
+        asyncio.run(tool.acall(StringInput(input=payload)))
+    assert info.value.required is IsolationLevel.BOUNDED
+    assert "ToolExecutor(registry" in str(info.value)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_template_plot_runs_the_data_only_entry_point_at_bounded(tmp_path):
+    sec = FakeSecurityManager()
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
+    _use(tool, _sentinel_payload(), sec)
+    assert len(sec.runs) == 1
+    run = sec.runs[0]
+    assert run["entry_point"] == (
+        "fairlib.modules.action.tools.graphing_render:render_template"
+    )
+    assert run["required"] is IsolationLevel.BOUNDED
+    assert run["arguments"]["title"] == SENTINEL_TITLE
+    assert run["arguments"]["columns"] == [SENTINEL_COLUMN, "value"]
+
+
+def test_model_plot_code_runs_isolated_with_the_data_bound(tmp_path):
+    sec = FakeSecurityManager()
+    tool = gt_mod.GraphingTool(llm=FakeLLM(MODEL_CODE), output_dir=str(tmp_path))
+    report = json.loads(_use(tool, _sentinel_payload(instructions="dashed"), sec))
+    assert report["renderer"] == "model_code"
+    assert report["code_executed"] == MODEL_CODE
+    (run,) = sec.runs
+    assert run["entry_point"] == CODE_RUN_ENTRY_POINT
+    assert run["required"] is IsolationLevel.ISOLATED
+    arguments = run["arguments"]
+    assert arguments["code"] == (
+        gt_mod._MODEL_CODE_HEADER + MODEL_CODE + gt_mod._MODEL_CODE_TRAILER
+    )
+    assert arguments["bindings"]["title"] == SENTINEL_TITLE
+    assert arguments["bindings"]["columns"] == [SENTINEL_COLUMN, "value"]
+    assert arguments["bindings"]["data"]["rows"][0] == [SENTINEL_VALUE, 1]
+
+
+@pytest.mark.parametrize("instructions", ["", "dashed purple lines"])
+def test_no_sentinel_reaches_any_source_the_tool_produces(tmp_path, instructions):
+    sec = FakeSecurityManager()
+    tool = gt_mod.GraphingTool(llm=FakeLLM(MODEL_CODE), output_dir=str(tmp_path))
+    _use(tool, _sentinel_payload(instructions=instructions), sec)
+    sources = [
+        run["arguments"]["code"]
+        for run in sec.runs
+        if run["entry_point"] == CODE_RUN_ENTRY_POINT
+    ]
+    for source in sources:
+        for sentinel in SENTINELS:
+            assert sentinel not in source
+    # The template path hands the child no source at all.
+    if not instructions:
+        assert sources == []
+
+
+def test_every_source_producing_function_is_enumerated():
+    """A new function that builds source text must join the sentinel test above."""
+    import inspect
+
+    import fairlib.modules.action.tools.graphing_render as render_mod
+
+    source_like = ("code", "source", "script", "snippet", "template")
+    found = set()
+    for owner in (gt_mod.GraphingTool, gt_mod, render_mod):
+        for name, member in inspect.getmembers(owner, inspect.isfunction):
+            if member.__module__ not in (gt_mod.__name__, render_mod.__name__):
+                continue
+            if any(word in name.lower() for word in source_like):
+                found.add(name)
+    assert found == {"_plot_code_from_llm", "_template_arguments", "render_template"}
+    # Of those, only the model's own code is source; the two template
+    # functions build and take JSON arguments.
+    assert "_generate_plot_code_template" not in dir(gt_mod.GraphingTool)
+
+
+def test_the_png_is_written_only_after_the_path_grant(tmp_path):
+    sec = FakeSecurityManager(deny_paths=True)
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
+    payload = json.dumps({"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}})
+    with pytest.raises(CapabilityDeniedError):
+        _use(tool, payload, sec)
+    assert len(sec.checked_paths) == 1
+    assert Path(sec.checked_paths[0]).parent == tmp_path.resolve()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_render_that_left_no_png_writes_nothing(tmp_path):
+    sec = FakeSecurityManager(artifacts={"plot.png": b"not a png"})
+    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
+    payload = json.dumps({"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}})
+    with pytest.raises(ToolInvocationError, match="not a PNG"):
+        _use(tool, payload, sec)
+    assert sec.checked_paths == []
+    assert list(tmp_path.iterdir()) == []
+
+
+# Through real children: the shipped entry points under a real manager.
+from tests.modules.conftest import (  # noqa: E402
+    PATIENCE_SECONDS,
+    linux_only,
+    supported_host_only,
+)
+
+LITERAL_TITLE = 'Earth\'s "Population" \\ by\nContinent'
+LITERAL_COLUMN = 'it\'s "the" \\ region\nname'
+
+
+def _executor_with(tool, manager):
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    return ToolExecutor(registry, manager, events=manager.events_for_test)
+
+
+def _real_manager(**options: Any):
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import BoundedRunEvent, CapabilityDeniedEvent
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    bus = AgentEventBus()
+    seen: list[Any] = []
+    bus.subscribe(BoundedRunEvent, seen.append)
+    bus.subscribe(CapabilityDeniedEvent, seen.append)
+    manager = BasicSecurityManager(
+        events=bus,
+        compute_bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+        **options,
+    )
+    # The executor shares the manager's bus, so its denial events land beside
+    # the manager's run events in one list.
+    manager.events_for_test = bus
+    return manager, seen
+
+
+@linux_only
+@pytest.mark.usefixtures("work_root", "spawned")
+class TestRealChildRender:
+    def test_quotes_backslashes_and_newlines_render_as_literal_text(self, tmp_path):
+        manager, seen = _real_manager()
+        tool = gt_mod.GraphingTool(output_dir=str(tmp_path / "plots"))
+        payload = json.dumps(
+            {
+                "data": {
+                    "columns": [LITERAL_COLUMN, "people"],
+                    "rows": [["Asia", 4.7], ["Africa", 1.4], ["Asia", 0.1]],
+                },
+                "title": LITERAL_TITLE,
+            }
+        )
+        observation = asyncio.run(
+            _executor_with(tool, manager).aexecute("graphing_tool", payload)
+        )
+        report = json.loads(observation)
+        assert report["renderer"] == "template"
+        drawn = report["rendered"]
+        assert drawn["title"] == LITERAL_TITLE
+        assert drawn["xlabel"] == LITERAL_COLUMN
+        assert report["plot_metadata"]["title"] == LITERAL_TITLE
+        written = Path(report["plot_metadata"]["file_path"])
+        assert written.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        (event,) = seen
+        assert event.required is IsolationLevel.BOUNDED
+        assert event.achieved is IsolationLevel.BOUNDED
+        assert event.outcome.value == "completed"
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            {
+                "columns": ["date", "value"],
+                "rows": [["2020-01-01", 1], ["2020-03-01", 2]],
+            },
+            {"columns": ["month", "value"], "rows": [["February", 1], ["January", 2]]},
+            {"columns": ["category", "value"], "rows": [["A", 3], ["B", 5], ["A", 2]]},
+            {"columns": ["x", "y"], "rows": [[1, 2], [2, 3], [3, 5]]},
+            {"columns": ["value"], "rows": [[1], [2], [2], [3], [5]]},
+            {
+                "columns": ["group", "score"],
+                "rows": [["A" if i % 2 else "B", i % 7] for i in range(30)],
+            },
+            {"columns": ["n1", "n2", "n3"], "rows": [[1, 2, 3], [2, 4, 1], [3, 1, 5]]},
+        ],
+        ids=["dates", "months", "bar", "scatter", "histogram", "box", "default"],
+    )
+    def test_every_template_renders_a_png(self, tmp_path, data):
+        manager, _ = _real_manager()
+        tool = gt_mod.GraphingTool(output_dir=str(tmp_path / "plots"))
+        report = json.loads(
+            _use(tool, json.dumps({"data": data, "title": "T"}), manager)
+        )
+        assert report["rendered"]["title"] == "T"
+        with Image.open(report["plot_metadata"]["file_path"]) as image:
+            assert image.format == "PNG"
+
+    @supported_host_only
+    def test_model_plot_code_runs_in_an_isolated_child(self, tmp_path):
+        manager, seen = _real_manager()
+        code = (
+            "import pandas as pd\n"
+            "import matplotlib.pyplot as plt\n"
+            "df = pd.DataFrame(data['rows'], columns=data['columns'])\n"
+            "fig, ax = plt.subplots()\n"
+            "ax.plot(df[columns[0]], df[columns[1]], linestyle='--', color='purple')\n"
+            "ax.set_title(title)\n"
+            "ax.grid(True)\n"
+        )
+        tool = gt_mod.GraphingTool(
+            llm=FakeLLM(code), output_dir=str(tmp_path / "plots")
+        )
+        payload = json.dumps(
+            {
+                "data": {"columns": ["year", "value"], "rows": [[2020, 1], [2021, 3]]},
+                "title": LITERAL_TITLE,
+                "instructions": "dashed purple line with a grid",
+            }
+        )
+        report = json.loads(_use(tool, payload, manager))
+        assert report["renderer"] == "model_code"
+        written = Path(report["plot_metadata"]["file_path"])
+        assert written.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        (event,) = seen
+        assert event.entry_point == CODE_RUN_ENTRY_POINT
+        assert event.required is IsolationLevel.ISOLATED
+        assert event.achieved is IsolationLevel.ISOLATED
+
+    def test_an_output_path_the_bag_does_not_grant_is_denied(self, tmp_path):
+        from fairlib.core.capability_bag import CapabilityBag
+        from fairlib.core.events import CapabilityDeniedEvent
+
+        elsewhere = tmp_path / "granted"
+        elsewhere.mkdir()
+        bag = CapabilityBag.from_grants(
+            tools=["graphing_tool"], path_prefixes=[str(elsewhere)]
+        )
+        manager, seen = _real_manager(capability_bag=bag)
+        plots = tmp_path / "plots"
+        tool = gt_mod.GraphingTool(output_dir=str(plots))
+        payload = json.dumps(
+            {"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}}
+        )
+        with pytest.raises(ToolInvocationError) as info:
+            asyncio.run(
+                _executor_with(tool, manager).aexecute("graphing_tool", payload)
+            )
+        assert info.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
+        denials = [event for event in seen if isinstance(event, CapabilityDeniedEvent)]
+        assert len(denials) == 1
+        assert list(plots.iterdir()) == []

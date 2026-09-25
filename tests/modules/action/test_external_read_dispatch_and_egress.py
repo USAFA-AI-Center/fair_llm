@@ -142,12 +142,6 @@ class _NoEgressManager(AbstractSecurityManager):
     def validate_input(self, input_data, schema: Optional[dict] = None) -> bool:
         return True
 
-    def sandbox_code_execution(self, code: str, language: str = "python"):
-        raise NotImplementedError
-
-    async def asandbox_code_execution(self, code: str, language: str = "python"):
-        raise NotImplementedError
-
     def validate_network_egress(self, host: str, port: int) -> None:
         raise AssertionError("should not be called without declared egress")
 
@@ -674,12 +668,6 @@ def test_web_data_extractor_acall_propagates_runtime_egress_denial() -> None:
 class _LegacyNetworkEgressManager(AbstractSecurityManager):
     def validate_input(self, input_data, schema: Optional[dict] = None) -> bool:
         return True
-
-    def sandbox_code_execution(self, code: str, language: str = "python"):
-        raise NotImplementedError
-
-    async def asandbox_code_execution(self, code: str, language: str = "python"):
-        raise NotImplementedError
 
     def validate_network_egress(self, host: str, port: int) -> None:
         raise NetworkEgressDeniedError(
