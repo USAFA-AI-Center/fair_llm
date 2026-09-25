@@ -352,8 +352,12 @@ should study:
   \textbf{\texttt{GradeCodeFromRubricTool}:} examples of tools that wrap more
   involved evaluation logic.
 \item
-  \textbf{\texttt{CodeExecutionTool}:} an important example for discussing risk,
-  validation, and sandboxing requirements.
+  \textbf{\texttt{CodeExecutionTool}:} runs code against pytest tests in an
+  isolated child; an important example for discussing risk, validation, and
+  sandboxing requirements.
+\item
+  \textbf{\texttt{ShellTool}:} runs shell commands in an isolated child that
+  writes only the paths its capability bag grants.
 \item
   \textbf{\texttt{WebDataExtractor}:} a tool for fetching and extracting structured
   data from web pages, demonstrating how to wrap HTTP-based capabilities.
@@ -532,10 +536,12 @@ is where risks become concrete.
   \textbf{Filesystem and code tools are sensitive.} Restrict paths, validate
   arguments, and avoid broad privileges.
 \item
-  \textbf{The current \texttt{CodeExecutionTool} should be treated as a lab or
-  demo capability unless it is wrapped in a real sandbox.} If execution matters
-  in a higher-trust environment, use proper isolation such as containers or more
-  hardened sandboxing approaches.
+  \textbf{Execution tools run confined, and the confinement has limits.}
+  \texttt{CodeExecutionTool} and \texttt{ShellTool} run in a child confined by
+  Landlock and seccomp on Linux; the grants you give them decide what that child
+  reaches, and one kernel's confinement is the whole boundary. If execution
+  matters in a higher-trust environment, add isolation such as containers or
+  microVMs around the agent.
 \item
   \textbf{Least privilege should be the default.} A tool should only be able to
   do the one job it was created to do.

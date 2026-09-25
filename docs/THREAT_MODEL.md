@@ -88,10 +88,39 @@ remains permissive for grant checks.
   `IsolationLevel.ISOLATED` (Landlock and seccomp, Linux x86_64 with Landlock
   ABI 4 or later), and refuse with `SandboxUnavailableError` on any other
   host; nothing runs model-written code in the agent's process.
-  `CodeExecutionTool` is the exception: it runs student code with a plain
-  subprocess on the host and is not sandboxed. Where a stronger boundary than
-  one kernel's Landlock and seccomp is required, use container or microVM
-  isolation around the agent.
+  `CodeExecutionTool` runs student code and its tests through
+  `asandbox_code_execution`, and `ShellTool` declares `ISOLATED` and runs
+  every command in its isolated child, refusing anywhere else. Where a
+  stronger boundary than one kernel's Landlock and seccomp is required, use
+  container or microVM isolation around the agent.
+- A tool's `executables` is a read and execute grant of named host programs,
+  not an allowlist of what its isolated child runs. The child can run what it
+  writes (a script in its working directory or a granted path), and that
+  program is confined like the child. A multi-call binary such as busybox or
+  uutils is one file, so declaring one of its names grants every applet it
+  holds. The fixed search path starts with the interpreter's directory, so in
+  a virtual environment a script there named like a declared program (a
+  `sort` or `find` installed by a package) shadows the system one.
+- An isolated tool that declares `SideEffect.MUTATING` writes every path its
+  manager's bag grants, not only the tool's own root. Give `ShellTool` a bag
+  that holds only its root (with `shell.exec` and the agent's model). Grant a
+  scratch copy of a project, never a live repository or a home directory:
+  git hooks, Makefiles, `.pth` files and other files the child writes there
+  may later run unconfined on the host, and a symlink it plants (such as
+  `ln -s /etc/passwd x`) may mislead a later unconfined reader of that tree.
+- The executor screens a tool input by passing its JSON text to the security
+  manager's `validate_input`. A pattern anchored to the start of a command,
+  or one spanning a newline, tab, quote or backslash, does not match the
+  JSON form the way it would the raw text, and a policy that parses a
+  command must read the `command` field from the JSON. Screening is not the
+  shell's boundary; the confinement is.
+- `CodeExecutionTool`'s grade is what the confined run reports, not a
+  tamper-proof one: the student code shares the interpreter with pytest and
+  can change what pytest reports. A result of any shape but the driver's is
+  never a pass, and a worker failure is never a grade. With its
+  `wall_seconds` and `limits.compute.wall_seconds` both 0, the default, a
+  grade that hangs never returns: the agent's run waits on it until a cancel
+  or the end of the process. Set `wall_seconds` per assignment.
 - A custom `AbstractSecurityManager` must override `check_tool_capability`,
   `check_path_capability`, `check_model_capability`, and
   `validate_network_egress`; the interface defaults permit even when an
@@ -151,7 +180,15 @@ remains permissive for grant checks.
 - Known limits of the isolated child: on kernels before 6.12 (Landlock ABI
   below 6) a seccomp rule scopes its signals to its own process group, so
   `Popen.kill()` of its own child and `subprocess.run(timeout=)` inside it
-  fail with EPERM; `multiprocessing` fails, because `/dev/shm` is not granted;
+  fail with EPERM, and in `ShellTool` so does a `kill` of a process the
+  command started. At every ABI the filter refuses a new process group, so job
+  control fails, and the `timeout` command, unable to lead a group of its own,
+  signals the group the tool's child leads; so does `kill 0`: either ends the
+  call as a `SandboxWorkerError`. The call's own timeout still ends the
+  command, from inside the child. The filter refuses every change of a file's
+  mode, owner or times, so `touch`, `chmod`, `cp -p`, `cp -a`, `tar x` and
+  `install` fail, and `sed -i` and `cp -r` warn; `multiprocessing` fails,
+  because `/dev/shm` is not granted;
   a MEMORY bound trip reported by an isolated child is the child's own report,
   so treat the attribution as advisory. Landlock does not govern reading file
   metadata, so the child can stat, access and readlink any path, read extended

@@ -427,7 +427,22 @@ component of the agent's design.
   named result, and the files it writes, come back to the agent. The
   GraphingTool works the same way: template plots are fairlib's own code
   and render in a bounded child, and plot code the model writes renders
-  in an isolated child.
+  in an isolated child. Each render runs in a child of its own, so
+  renders run side by side and the security manager bounds how many run
+  at once. The CodeExecutionTool runs student code against its pytest
+  tests the same way, in an isolated child, and returns a
+  \texttt{CodeTestReport} (exit code, passed, output, timed out).
+\item
+  \textbf{Shell commands:} The ShellTool declares the isolated level and
+  runs every command as \texttt{sh -c} in its isolated child, refusing
+  anywhere else; \texttt{current\_isolation()} tells a tool the level it
+  is confined under. A tool's \texttt{executables} names the host
+  programs its isolated child may run beyond the interpreter (the shell's
+  default set is \texttt{DEFAULT\_SHELL\_EXECUTABLES}). That is a grant,
+  not an allowlist: a program the child writes and runs is confined like
+  the child. Commands that change file metadata (touch, chmod, cp -p)
+  fail in the child, and a call's timeout ends the command and everything
+  it started and returns its partial output.
 \item
   \textbf{Where it runs:} The isolated level runs on Linux x86\_64 with
   Landlock ABI 4 or later (kernel 6.7 and later) and seccomp; the bounded
@@ -440,15 +455,23 @@ component of the agent's design.
   capability bag carries it into the child. At the isolated level each
   granted path is also a kernel rule, and those grants are the only host
   paths the tool reaches, so a rooted file tool declared isolated under a
-  manager with no bag reaches nothing under its root.
+  manager with no bag reaches nothing under its root. A tool that mutates
+  writes every path its bag grants, so the ShellTool's bag should hold
+  only its root.
 \end{itemize}
 
 What is still the adopter's responsibility:
 
 \begin{itemize}
 \item
-  The CodeExecutionTool runs student code with a plain subprocess on the
-  host and is \textbf{NOT SECURE}; it is a teaching tool, not a sandbox.
+  Grant the shell a scratch copy of a project, not a live repository:
+  hooks, Makefiles and other files the confined child writes there may
+  later run unconfined on the host.
+\item
+  The CodeExecutionTool's grade is what the confined run reports, not a
+  tamper-proof one, because the student code shares the interpreter with
+  pytest. Set its \texttt{wall\_seconds}: with no wall clock at all, a
+  grade that hangs never returns.
 \item
   The task bound (\texttt{limits.compute.max\_tasks}) counts threads as
   well as processes and needs a user systemd session; without one a run

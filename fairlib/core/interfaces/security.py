@@ -185,8 +185,15 @@ class AbstractSecurityManager(abc.ABC):
         Validates input data against a set of rules or a schema, such as a
         prompt-injection check, a type check, or a structural check.
 
+        The ToolExecutor passes a tool input as its JSON text, the
+        validated input model serialized with every field, so a pattern
+        anchored to the start of a field, or one spanning a newline, tab,
+        quote or backslash, meets that field's JSON form, not its raw text;
+        a policy that inspects one field parses the JSON and reads it.
+
         Args:
-            input_data: The data to validate (a user prompt, tool arguments).
+            input_data: The data to validate (a user prompt, or a tool
+                    input's JSON text from the executor).
             schema: An optional validation schema (a JSON Schema or Pydantic
                     model definition) the input must satisfy.
 

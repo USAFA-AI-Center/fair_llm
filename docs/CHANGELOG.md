@@ -103,16 +103,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through its dispatch's manager is checked by binding one around
   `check_tool_conformance`.
 
-- The executor refuses a tool instance whose isolation does not satisfy its
-  class declaration (issue 48). At the start of every dispatch, with a
-  security manager bound or none, an instance whose `isolation` is `None` or a
-  level that does not satisfy the level its class declares raises
+- **Breaking:** The executor refuses a tool instance whose isolation does not
+  satisfy its class declaration (issue 48). At the start of every dispatch,
+  with a security manager bound or none, an instance whose `isolation` is
+  `None` or a level that does not satisfy the level its class declares raises
   `SandboxUnavailableError` naming the tool, the class level and the
   instance's value (the cause of the call's `ToolInvocationError`); the tool
-  never runs. An instance may raise its class's
-  level. A value that is not an `IsolationLevel` keeps its
-  `ConfigurationError`. **Migration:** declare the weaker level on a subclass
-  instead of lowering it on an instance.
+  never runs. An instance may raise its class's level. A value that is not an
+  `IsolationLevel` keeps its `ConfigurationError`.
+  **Migration:** declare the weaker level on a subclass instead of lowering it
+  on an instance.
 
 - **Breaking:** `ShellTool(root, *, executables=DEFAULT_SHELL_EXECUTABLES)`
   declares `IsolationLevel.ISOLATED` and runs every command as `sh -c` in an
@@ -134,9 +134,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses the same way), without the root grant with a `ToolInvocationError`
   naming the fix. ShellTool has no screen of its own: the executor's manager
   screens the command in its JSON form, so a pattern anchored to the start of
-  a command or spanning a newline, tab, quote or backslash no longer matches
-  it, and a policy that parses the command must read the `command` field. A
-  timeout (the call's `timeout`, at least 1, or
+  a command or spanning a newline, tab, quote or backslash does not match it
+  the way it matches the raw text, and a policy that parses the command must
+  read the `command` field. A timeout (the call's `timeout`, at least 1, or
   `limits.shell.default_timeout_seconds`, 0 = none; `max_timeout_seconds`
   still refuses a call over it or without one) gives the command its full
   time, then ends its process tree and returns `ShellResult(timed_out=True,
@@ -172,9 +172,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conftest cutoff pinned there; each of stdout and stderr keeps its last 64 KiB
   of text, with a truncation note. `wall_seconds` bounds each run, the child's
   start-up included (0 = `limits.compute`), clamped to `limits.compute`; a
-  negative or non-finite value is a `ConfigurationError`. The fixed 30 s
-  timeout is gone: with no bound a hung grade never returns (the agent's run
-  waits on it until a cancel or the process ends). Exactly three outcomes are
+  negative or non-finite value is a `ConfigurationError`. There is no fixed
+  timeout: with no bound a hung grade never returns (the agent's run waits on
+  it until a cancel or the process ends). Exactly three outcomes are
   a grade: the driver's report (`passed` only when pytest exited 0), a raise in
   the child (`passed` false, `exit_code` -1, the raised text in `stderr`) and a
   run the wall bound ended (`timed_out` true, `exit_code` -1). A result of any
@@ -210,6 +210,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (for `BasicSecurityManager`, the size of its pool of child runs, not 1).
   **Migration:** delete `limits.graphing` from a settings file; a file that
   still carries it loads and the key is ignored.
+
+- `AbstractSecurityManager.validate_input` states that the `ToolExecutor`
+  passes a tool input as its JSON text, so a pattern anchored to the start of
+  a field or spanning a newline, tab, quote or backslash meets the field's
+  JSON form, and a policy that inspects one field parses the JSON (issue 48).
+  The README, `docs/SECURITY.md`, `docs/THREAT_MODEL.md` and the guide
+  chapters describe `ShellTool` and `CodeExecutionTool` in their isolated
+  children: `executables` as a grant rather than an allowlist, a
+  `SideEffect.MUTATING` isolated tool writing every path its bag grants (so
+  the shell's bag holds only its root), granting a scratch copy rather than a
+  live repository, what fails in the confined shell, and that the grade is not
+  tamper-proof. The README demo index lists `demo_sandboxed_edit_run.py`, and
+  `demo_tool_conformance.py` sets the case's `security_manager` to the
+  `BasicSecurityManager` its agent's executor holds.
 
 ### Added
 

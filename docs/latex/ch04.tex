@@ -116,8 +116,9 @@ The framework already provides several pieces you would reuse directly:
   \texttt{ManagerPlanner} and \texttt{HierarchicalAgentRunner} as the natural
   starting point for a coordinated specialist team.
 \item
-  \texttt{CodeExecutionTool} as a lab-grade execution capability for testing or
-  reproduction workflows.
+  \texttt{CodeExecutionTool}, which runs code against pytest tests in an
+  isolated child, and \texttt{ShellTool}, which runs shell commands in one,
+  for testing or reproduction workflows.
 \item
   PromptBuilder customization for tightly scoped worker identities and output
   contracts.
@@ -142,7 +143,8 @@ as:
 \item
   a secure file-reading or repository-inspection tool,
 \item
-  a sandboxed execution environment for generated code,
+  capability grants and wall-clock budgets chosen for its execution tools
+  (the isolated child is fairlib's; what it may reach is the application's),
 \item
   logging and artifact capture,
 \item
@@ -184,9 +186,12 @@ of a broader workflow.
 Any chapter about diagnosis and code execution has to say this plainly: a
 self-diagnosing system becomes much more realistic once it can execute or test
 code, and much more dangerous if that execution is not sandboxed. FAIR's
-\texttt{CodeExecutionTool} is best understood as a teaching and lab component.
-It is useful for prototyping the workflow, but it is not the last word in safe
-execution.
+\texttt{CodeExecutionTool} and \texttt{ShellTool} run code in a child the
+kernel confines with Landlock and seccomp on Linux, and refuse to run anywhere
+that confinement is unavailable. That is one kernel's boundary, not the last
+word in safe execution: the grade the code runner reports is not tamper-proof,
+and where a stronger boundary is needed the agent itself belongs in a
+container or microVM.
 
 For students, that is actually a valuable lesson. Agentic capability and safety
 usually grow together. The moment your agent can act on the world in more

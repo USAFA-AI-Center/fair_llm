@@ -77,9 +77,10 @@ class IsolationLevel(Enum):
     BOUNDED is a resource bound and nothing more: the child runs as the
     same user and can read that user's files, open sockets and signal other
     processes. ISOLATED adds confinement on top of the resource bound: the
-    child reads only the interpreter, its libraries and the code it runs,
-    writes only its own working directory, changes no file's mode, owner,
-    times or extended attributes, opens no network or listening socket
+    child reads only the interpreter, its libraries, the code it runs and
+    the host programs its tool declares in executables, writes only its own
+    working directory, changes no file's mode, owner, times or extended
+    attributes, opens no network or listening socket
     (only a connected Unix stream pair, which takes no name), reads no
     /proc, signals nothing outside its own process group, and reaches a
     host path beyond those only through a capability bag grant. It may

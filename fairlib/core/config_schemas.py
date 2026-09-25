@@ -451,13 +451,19 @@ class FileLimits(BaseModel):
 
 
 class ShellLimits(BaseModel):
-    """Timeouts for the built-in shell tool. 0 = no timeout."""
+    """Timeouts for the built-in shell tool, which runs in an isolated child.
+
+    The timeout is enforced inside that child: at the timeout the command
+    and everything it started are ended and the partial output returns
+    marked timed out. 0 = no timeout.
+    """
 
     default_timeout_seconds: int = Field(default=0, ge=0)
-    """Timeout applied when a call does not pass one."""
+    """Timeout applied when a call does not pass one; 0 = none."""
 
     max_timeout_seconds: int = Field(default=0, ge=0)
-    """Largest timeout a call may request."""
+    """Largest timeout a call may request; when set, a call left with no
+    timeout is refused too. 0 = no ceiling."""
 
 
 def _task_bound(value: int) -> int:

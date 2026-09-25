@@ -578,10 +578,11 @@ repository because it combines LLM-based review with optional code execution.
 efficiency review, rubric alignment, and optionally code execution against tests.
 From an agentic standpoint, this is an excellent example of mixing tool-based,
 verifiable signals with higher-level reasoning. From a software engineering
-standpoint, it also teaches an equally important negative lesson: execution of
-untrusted code is dangerous. The demo explicitly warns that its placeholder
-execution path is \emph{not} production-safe and must be replaced with a real
-sandboxing mechanism in any serious deployment.
+standpoint, it also teaches an equally important lesson: execution of
+untrusted code is dangerous. The demo passes the code runner a security manager
+and a wall-clock bound, so every grade runs in an isolated child that a
+submission which loops forever cannot hold past the wall, and it states that
+the grade is what the confined run reports, not a tamper-proof one.
 
 \textbf{Why it matters.} This is not just a grading script. It is a case study in
 how FAIR can support structured evaluation workflows while still respecting real

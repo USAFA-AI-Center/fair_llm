@@ -242,8 +242,11 @@ class AbstractTool(ABC):
     # the grants acall checks; at ISOLATED its path grants are also kernel
     # rules, and the only paths it reaches: with no bag an isolated child
     # holds no path rule, so a rooted file tool reaches nothing under its
-    # root. The child holds no egress allowlist, so a tool that reaches
-    # the network cannot declare an isolation level.
+    # root; a MUTATING isolated tool writes every path the bag grants. The
+    # child holds no egress allowlist, so a tool that reaches the network
+    # cannot declare an isolation level. An instance may raise its class's
+    # level, never lower it: the executor refuses an instance whose level
+    # does not satisfy the class declaration.
     isolation: Optional[IsolationLevel] = None
     executables: Tuple[str, ...] = ()
     """Host programs this tool's isolated child may execute beyond the interpreter.

@@ -146,11 +146,39 @@ plain top-level module exposes only its own file.
 
 The grant checks authorize resources at cooperating framework call sites.
 In-process they do not isolate arbitrary Python or intercept every network
-connection. fairlib runs model-written code through `sandbox_code_execution`,
-in an isolated child; `CodeExecutionTool` is the exception and runs student
-code in a plain subprocess on the host. See the
-[threat model](THREAT_MODEL.md) for boundaries and deployment
-responsibilities.
+connection. fairlib runs model-written code only in an isolated child:
+`sandbox_code_execution` runs it there, `CodeExecutionTool` runs student
+code and its pytest tests there through the manager's
+`asandbox_code_execution`, and `ShellTool` runs every command there as
+`sh -c`. See the [threat model](THREAT_MODEL.md) for boundaries and
+deployment responsibilities.
+
+A tool's `executables` names the host programs its isolated child may
+execute beyond the interpreter. It is a read and execute grant of each
+program's file, not an allowlist: the confinement is the boundary, and a
+program the child runs, or writes and runs, is confined like the child.
+Each name resolves on a fixed search path (the interpreter's directory,
+then `/usr/local/bin`, `/usr/bin`, `/bin`), never the agent's `PATH`, and a
+name that does not resolve refuses the run before any child starts.
+`current_isolation()` returns the level the running code is confined under
+(the achieved level inside a child, `None` in-process), and `ShellTool`
+refuses to run a command unless it reads `IsolationLevel.ISOLATED`. The
+executor refuses a tool instance whose `isolation` does not satisfy its
+class declaration with `SandboxUnavailableError`, so a caller cannot lower
+a tool's level on an instance.
+
+The executor screens a tool input by passing its JSON text to the security
+manager's `validate_input`, so a pattern anchored to the start of a field or
+spanning a newline, tab, quote or backslash does not match the way it would
+against the raw field; a policy that parses a field reads it from the JSON.
+For `ShellTool` the confinement, not the screen, is the boundary.
+
+`ShellTool` is `SideEffect.MUTATING`, and an isolated mutating tool writes
+every path its bag grants, so build its manager with a bag that holds only
+its root (and `shell.exec` and the model), and grant a scratch copy of a
+project rather than a live repository: files the shell writes there
+(git hooks, Makefiles, `.pth` files, symlinks) may later be read or run
+unconfined on the host.
 
 ## Run the example and verification
 
