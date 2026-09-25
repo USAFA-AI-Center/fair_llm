@@ -66,7 +66,11 @@ parent resolved from the entry point's module and, for a tool, the tool's
 class module: read_dirs, directories an isolated child may read beneath;
 read_files, single files it may read; list_dirs, directories whose names it
 may list and whose files it may not read; all empty below the isolated
-level), required (the
+level), grants (an object of four lists of absolute paths the parent
+resolved from the path grants of the capability bag a tool dispatch
+carries: read_dirs and read_files for a tool that does not mutate,
+write_dirs and write_files for one that does; all empty below the isolated
+level and without a bag), required (the
 isolation level the run requires, by its public name: bounded or isolated)
 and result_fd (a descriptor number of 3 or more). The request is parsed under the interpreter's
 default integer digit limit, so a longer integer travels as a string. The
@@ -81,9 +85,11 @@ group_leader, address_space_bytes and core_bytes (the limits read back from
 the kernel, null meaning none), dumpable (the flag read back, null when it
 could not be cleared), threads_pinned, wall_backstop_seconds and
 int_max_str_digits. The second is the result: frame, status, and value when
-the status is ok, raised (type_name and text) when it is raised, or text
-for every other status. It is written after the entry point's code ran and
-deserves no trust. A failure before the handshake writes the result frame
+the status is ok, raised (type_name and text, with kind when the entry
+point raised a tool failure that has one, and denied, an object of
+grant_kind and resource, when that failure is a capability denial) when it
+is raised, or text for every other status. It is written after the entry
+point's code ran and deserves no trust. A failure before the handshake writes the result frame
 alone. A request that gives the child no usable result descriptor - a
 malformed frame, or a result_fd that is missing, out of range or not open -
 leaves no reply channel: the child writes one line of reason to descriptor
@@ -110,6 +116,7 @@ __all__ = [
     "EXIT_CODES",
     "FRAME_HANDSHAKE",
     "FRAME_RESULT",
+    "GRANT_FIELDS",
     "ISOLATION_BOUNDED",
     "ISOLATION_ISOLATED",
     "ISOLATION_LEVELS",
@@ -125,6 +132,7 @@ __all__ = [
     "bounded_text",
     "build_request",
     "cpu_limit",
+    "describe_denial",
     "describe_exception",
     "encode_frame",
     "parse_request",
@@ -132,7 +140,7 @@ __all__ = [
     "result_fd_of",
 ]
 
-PROTOCOL_VERSION = 3
+PROTOCOL_VERSION = 4
 
 PREFIX_DIGITS = 8
 """Hexadecimal digits in a frame's length prefix."""
@@ -210,6 +218,9 @@ FIELD_ORIGINS = "origins"
 FIELD_READ_DIRS = "read_dirs"
 FIELD_READ_FILES = "read_files"
 FIELD_LIST_DIRS = "list_dirs"
+FIELD_GRANTS = "grants"
+FIELD_WRITE_DIRS = "write_dirs"
+FIELD_WRITE_FILES = "write_files"
 FIELD_REQUIRED = "required"
 FIELD_RESULT_FD = "result_fd"
 FIELD_ISOLATION = "isolation"
@@ -226,6 +237,9 @@ FIELD_RAISED = "raised"
 FIELD_TYPE_NAME = "type_name"
 FIELD_TEXT = "text"
 FIELD_KIND = "kind"
+FIELD_DENIED = "denied"
+FIELD_GRANT_KIND = "grant_kind"
+FIELD_RESOURCE = "resource"
 
 _REQUEST_FIELDS: frozenset[str] = frozenset(
     {
@@ -237,6 +251,7 @@ _REQUEST_FIELDS: frozenset[str] = frozenset(
         FIELD_INT_MAX_STR_DIGITS,
         FIELD_TEXT_CHARS,
         FIELD_ORIGINS,
+        FIELD_GRANTS,
         FIELD_REQUIRED,
         FIELD_RESULT_FD,
     }
@@ -244,6 +259,14 @@ _REQUEST_FIELDS: frozenset[str] = frozenset(
 
 ORIGIN_FIELDS: tuple[str, ...] = (FIELD_READ_DIRS, FIELD_READ_FILES, FIELD_LIST_DIRS)
 """The lists an origins object holds, every one required."""
+
+GRANT_FIELDS: tuple[str, ...] = (
+    FIELD_READ_DIRS,
+    FIELD_READ_FILES,
+    FIELD_WRITE_DIRS,
+    FIELD_WRITE_FILES,
+)
+"""The lists a grants object holds, every one required."""
 
 _BOUND_FIELDS: frozenset[str] = frozenset(
     {FIELD_CPU_SECONDS, FIELD_MEMORY_BYTES, FIELD_WALL_SECONDS, FIELD_OUTPUT_BYTES}
@@ -472,6 +495,10 @@ class WorkerRequest:
     origin_read_dirs: tuple[str, ...]
     origin_read_files: tuple[str, ...]
     origin_list_dirs: tuple[str, ...]
+    grant_read_dirs: tuple[str, ...]
+    grant_read_files: tuple[str, ...]
+    grant_write_dirs: tuple[str, ...]
+    grant_write_files: tuple[str, ...]
     required: str
     result_fd: int
 
@@ -488,6 +515,7 @@ def build_request(
     int_max_str_digits: int,
     text_chars: int,
     origins: "Mapping[str, list[str] | tuple[str, ...]]",
+    grants: "Mapping[str, list[str] | tuple[str, ...]]",
     required: str,
     result_fd: int,
 ) -> dict[str, object]:
@@ -510,6 +538,7 @@ def build_request(
         FIELD_INT_MAX_STR_DIGITS: int_max_str_digits,
         FIELD_TEXT_CHARS: text_chars,
         FIELD_ORIGINS: {name: list(paths) for name, paths in origins.items()},
+        FIELD_GRANTS: {name: list(paths) for name, paths in grants.items()},
         FIELD_REQUIRED: required,
         FIELD_RESULT_FD: result_fd,
     }
@@ -557,29 +586,27 @@ def result_fd_of(frame: Mapping[str, object]) -> Optional[int]:
     return None
 
 
-def _origins(
-    value: object,
-) -> "Union[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], str]":
-    """The three origin lists of a request, in ORIGIN_FIELDS order, or why not.
+def _path_lists(
+    value: object, field: str, names: tuple[str, ...]
+) -> "Union[tuple[tuple[str, ...], ...], str]":
+    """The path lists of one request object, in the order of names, or why not.
 
     Each list holds absolute paths only: the child resolves nothing against
     its own working directory.
     """
-    if type(value) is not dict or set(value) != set(ORIGIN_FIELDS):
-        return (
-            "The request's origins field is not an object of exactly "
-            + ", ".join(ORIGIN_FIELDS)
-            + "."
+    if type(value) is not dict or set(value) != set(names):
+        return f"The request's {field} field is not an object of exactly " + (
+            ", ".join(names) + "."
         )
     lists: list[tuple[str, ...]] = []
-    for name in ORIGIN_FIELDS:
+    for name in names:
         paths = value[name]
         if type(paths) is not list or any(
             type(path) is not str or not os.path.isabs(path) for path in paths
         ):
-            return f"The request's origins {name} is not a list of absolute paths."
+            return f"The request's {field} {name} is not a list of absolute paths."
         lists.append(tuple(paths))
-    return lists[0], lists[1], lists[2]
+    return tuple(lists)
 
 
 def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
@@ -641,9 +668,12 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
     text_chars = _count(frame[FIELD_TEXT_CHARS])
     if text_chars is None:
         return "The request's text_chars is not a whole number that is 0 or more."
-    origins = _origins(frame[FIELD_ORIGINS])
+    origins = _path_lists(frame[FIELD_ORIGINS], FIELD_ORIGINS, ORIGIN_FIELDS)
     if isinstance(origins, str):
         return origins
+    grants = _path_lists(frame[FIELD_GRANTS], FIELD_GRANTS, GRANT_FIELDS)
+    if isinstance(grants, str):
+        return grants
     required = frame[FIELD_REQUIRED]
     if type(required) is not str or required not in ISOLATION_LEVELS:
         return "The request's required field names no isolation level."
@@ -666,6 +696,10 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
         origin_read_dirs=origins[0],
         origin_read_files=origins[1],
         origin_list_dirs=origins[2],
+        grant_read_dirs=grants[0],
+        grant_read_files=grants[1],
+        grant_write_dirs=grants[2],
+        grant_write_files=grants[3],
         required=required,
         result_fd=result_fd,
     )
@@ -745,22 +779,55 @@ def describe_tool_failure(exc: BaseException) -> str:
 
     A ToolInvocationError raised by a tool running in this child carries a
     kind the parent's dispatch boundary needs (an input-validation failure
-    stays one); every other exception carries none. The check reads the
+    stays one), a CapabilityDeniedError raised as it is carries the
+    capability_denied kind the executor gives it in-process, and every
+    other exception carries none. The check reads the
     exception's real type through fairlib's own helper, imported here
     because this module is run as a script and imports fairlib only when
     it must.
     """
     try:
-        from fairlib.core.errors import ToolInvocationError
+        from fairlib.core.errors import CapabilityDeniedError, ToolInvocationError
         from fairlib.core.limits import exact_isinstance
     except BaseException:  # a broken install has no kinds to report
         return ""
+    if exact_isinstance(exc, CapabilityDeniedError):
+        return str.__str__(str(ToolInvocationError.Kind.CAPABILITY_DENIED.value))
     if not exact_isinstance(exc, ToolInvocationError):
         return ""
     kind = getattr(exc, "kind", None)
     if not exact_isinstance(kind, ToolInvocationError.Kind):
         return ""
     return str.__str__(str(kind.value))
+
+
+def describe_denial(exc: BaseException, cap: int) -> Optional[tuple[str, str]]:
+    """Return the grant kind and resource of a capability denial exc carries, or None.
+
+    The denial is exc itself when it is a CapabilityDeniedError, or the
+    cause of a ToolInvocationError of the capability_denied kind, which is
+    how a rooted file tool reports one. Real types are read, and the
+    resource is flattened to plain bounded text. The parent believes the
+    report only when its own bag denies the same resource.
+    """
+    try:
+        from fairlib.core.errors import CapabilityDeniedError, ToolInvocationError
+        from fairlib.core.limits import exact_isinstance
+    except BaseException:  # a broken install has no denials to report
+        return None
+    denial: object = exc
+    if exact_isinstance(exc, ToolInvocationError):
+        if getattr(exc, "kind", None) is not ToolInvocationError.Kind.CAPABILITY_DENIED:
+            return None
+        denial = exc.__cause__
+    if not exact_isinstance(denial, CapabilityDeniedError):
+        return None
+    try:
+        grant_kind = str.__str__(str(getattr(denial, "grant_kind", "")))
+        resource = str.__str__(str(getattr(denial, "resource", "")))
+    except Exception:  # a hostile attribute is no denial
+        return None
+    return bounded_text(grant_kind, cap), bounded_text(resource, cap)
 
 
 @dataclass(frozen=True)
@@ -772,6 +839,7 @@ class Reply:
     value: object = None
     type_name: str = ""
     kind: str = ""
+    denied: Optional[tuple[str, str]] = None
 
     def message(self) -> dict[str, object]:
         """Return the result frame's message."""
@@ -788,6 +856,11 @@ class Reply:
             }
             if self.kind:
                 raised[FIELD_KIND] = self.kind
+            if self.denied is not None:
+                raised[FIELD_DENIED] = {
+                    FIELD_GRANT_KIND: self.denied[0],
+                    FIELD_RESOURCE: self.denied[1],
+                }
             message[FIELD_RAISED] = raised
         else:
             message[FIELD_TEXT] = self.text
@@ -1023,7 +1096,8 @@ class _Worker:
         """Confine this process to the isolated level; return why it could not be.
 
         The ruleset grants the interpreter, its libraries, the fairlib code
-        packages, the origins the request names and the working directory. The child must lead its own process group, because the
+        packages, the origins and the path grants the request names and the
+        working directory. The child must lead its own process group, because the
         signal scope names that group. Every step is checked, and a step
         that does not take refuses the run: nothing runs half confined.
         """
@@ -1046,9 +1120,11 @@ class _Worker:
         rules = module.build_rule_set(
             os.getcwd(),
             module.InterpreterLayout.current(),
-            read_dirs=request.origin_read_dirs,
-            read_files=request.origin_read_files,
+            read_dirs=(*request.origin_read_dirs, *request.grant_read_dirs),
+            read_files=(*request.origin_read_files, *request.grant_read_files),
             list_dirs=request.origin_list_dirs,
+            write_dirs=request.grant_write_dirs,
+            write_files=request.grant_write_files,
         )
         if isinstance(rules, str):
             return rules
@@ -1243,7 +1319,8 @@ class _Worker:
                 return Reply(STATUS_MEMORY, _MEMORY_TEXT)
             name, text = describe_exception(exc, request.text_chars)
             kind = describe_tool_failure(exc)
-            return Reply(STATUS_RAISED, text, type_name=name, kind=kind)
+            denied = describe_denial(exc, request.text_chars)
+            return Reply(STATUS_RAISED, text, type_name=name, kind=kind, denied=denied)
         return Reply(STATUS_OK, value=value)
 
     def _write(self, message: Mapping[str, object]) -> bool:

@@ -24,7 +24,12 @@ import time
 from functools import partial
 from typing import Callable
 
-from fairlib.core.errors import ConfigurationError, ToolInputValidationError
+from fairlib.core.errors import (
+    CapabilityDeniedError,
+    ConfigurationError,
+    GrantKind,
+    ToolInputValidationError,
+)
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -636,6 +641,32 @@ def unregistered_function(marker_path: str) -> str:
     return marker_path
 
 
+def _bound_bag_view() -> dict[str, JsonValue]:
+    """What the manager bound in this child holds, for the bag command."""
+    manager = current_security_manager()
+    view: dict[str, JsonValue] = {
+        "manager": None if manager is None else type(manager).__name__,
+        "bag": None,
+        "external_ceiling": None,
+        "home": os.environ.get("HOME", ""),
+    }
+    if manager is None:
+        return view
+    bag = manager.get_capability_bag()
+    if bag is not None:
+        view["bag"] = {
+            "tools": list(sorted(bag.tools)),
+            "path_prefixes": list(sorted(bag.path_prefixes)),
+            "hosts": list(sorted(bag.hosts)),
+            "models": list(sorted(bag.models)),
+        }
+    ceiling = getattr(manager, "get_external_tool_ceiling", None)
+    counted = ceiling() if callable(ceiling) else None
+    if type(counted) is int:
+        view["external_ceiling"] = counted
+    return view
+
+
 class SelftestTool(AbstractTool):
     """A tool that runs bounded and does what its input names, for proving the seam.
 
@@ -644,9 +675,16 @@ class SelftestTool(AbstractTool):
     sleep:seconds blocks for that long; raise:text raises ConfigurationError;
     raise_tool:text raises ToolInputValidationError, which carries a kind;
     wrong_type returns something that is not a ToolOutput; manager reports
-    whether a security manager is bound inside the child. The prefix given
-    at construction is echoed ahead of the text, so a child built from
-    bounded_construction() shows the arguments reached it.
+    whether a security manager is bound inside the child; bag reports, as
+    JSON, the bound manager's type and bag, its external-call ceiling and
+    the child's home directory. The grant probes take an absolute path:
+    check_path asks the bound manager for it, so a bag that does not grant
+    it raises the manager's CapabilityDeniedError; deny raises that error
+    for the path without asking anyone, the forged denial a hostile child
+    could send; read_raw and write_raw open the path directly, past every
+    manager, and return "ok" or the errno name the kernel answered. The
+    prefix given at construction is echoed ahead of the text, so a child
+    built from bounded_construction() shows the arguments reached it.
     """
 
     name = "sandbox_selftest_tool"
@@ -685,6 +723,25 @@ class SelftestTool(AbstractTool):
         if command == "manager":
             bound = current_security_manager() is not None
             return TextResult(result=f"manager bound: {bound}")
+        if command == "bag":
+            return TextResult(result=json.dumps(_bound_bag_view()))
+        if command == "check_path":
+            manager = current_security_manager()
+            if manager is not None:
+                manager.check_path_capability(argument)
+            return TextResult(result="granted")
+        if command == "deny":
+            raise CapabilityDeniedError(
+                f"Path '{argument}' is not granted by the capability bag.",
+                grant_kind=GrantKind.PATH,
+                resource=argument,
+            )
+        if command == "read_raw":
+            return TextResult(result=_attempt(partial(_read_one_byte, argument)))
+        if command == "write_raw":
+            return TextResult(
+                result=_attempt(partial(_open_and_close, argument, os.O_WRONLY))
+            )
         raise ToolInputValidationError(
             f"unknown selftest command {command!r}", tool_name=self.name
         )

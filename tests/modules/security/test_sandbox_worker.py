@@ -49,6 +49,12 @@ def _request(function: str, arguments: Optional[dict[str, Any]] = None, **fields
         "int_max_str_digits": 4300,
         "text_chars": 0,
         "origins": {"read_dirs": [], "read_files": [], "list_dirs": []},
+        "grants": {
+            "read_dirs": [],
+            "read_files": [],
+            "write_dirs": [],
+            "write_files": [],
+        },
         "required": "bounded",
         "result_fd": 3,
     }

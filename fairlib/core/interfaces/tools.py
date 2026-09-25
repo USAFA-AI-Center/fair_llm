@@ -143,9 +143,9 @@ def declares_network_reach(tool: object) -> bool:
     True when the tool declares reaches_network, declares outbound targets
     (the verified-no-egress sentinel is the one declaration that says the
     opposite), or has an EXTERNAL or EXTERNAL_READ side effect. The bounded
-    child holds no security manager to validate egress, so this is the
-    predicate that keeps such a tool out of it, asked the same way by the
-    dispatch policy and by the tool conformance suite.
+    child holds no egress allowlist to validate a connection against, so
+    this is the predicate that keeps such a tool out of it, asked the same
+    way by the dispatch policy and by the tool conformance suite.
     """
     if getattr(tool, "reaches_network", False) is True:
         return True
@@ -227,17 +227,20 @@ class AbstractTool(ABC):
     # tools call validate_network_egress again inside acall for input-derived
     # hosts. Use VERIFIED_NO_AGENT_SIDE_EGRESS for stdio MCP.
     network_egress: Optional[Union[Sequence[Tuple[str, int]], object]] = None
-    # The isolation a dispatch of this tool runs under once a security
-    # manager with compute bounds is bound to the executor. None, the
-    # default, runs in-process always. IsolationLevel.BOUNDED runs acall in
-    # a bounded child process: fairlib rebuilds the tool there from its
-    # class and bounded_construction(), validates the input through
-    # input_schema and returns the output_schema value; the tool writes no
-    # sandbox code. With no bounds configured a BOUNDED tool runs in-process.
-    # The child holds no security manager, so a tool that reaches the
-    # network cannot declare BOUNDED, and a manager that holds a capability
-    # bag refuses every bounded dispatch: enforcement done inside acall
-    # cannot travel to the child, and it is never silently dropped.
+    # The isolation a dispatch of this tool runs under through an executor
+    # that holds a security manager. None, the default, runs in-process
+    # always. IsolationLevel.BOUNDED runs acall in a bounded child process
+    # once compute bounds are configured (with none it runs in-process):
+    # fairlib rebuilds the tool there from its class and
+    # bounded_construction(), validates the input through input_schema and
+    # returns the output_schema value; the tool writes no sandbox code.
+    # IsolationLevel.ISOLATED always runs in an isolated child, bounds or
+    # none, and where no manager reaches that level the dispatch raises
+    # SandboxUnavailableError, never in-process. The manager's capability
+    # bag travels to the child, where a manager built from it alone checks
+    # the grants acall checks; at ISOLATED its path grants are also kernel
+    # rules. The child holds no egress allowlist, so a tool that reaches
+    # the network cannot declare an isolation level.
     isolation: Optional[IsolationLevel] = None
 
     def bounded_construction(self) -> Mapping[str, JsonValue]:

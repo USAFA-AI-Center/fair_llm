@@ -16,6 +16,7 @@ from fairlib.core.capability_bag import (
 from fairlib.core.errors import (
     CapabilityAttenuationError,
     CapabilityDeniedError,
+    ConfigurationError,
     ToolInvocationError,
 )
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
@@ -631,3 +632,44 @@ def test_basic_security_manager_subclass_clone_serves_run_bounded(
     assert result.value == {"k": [1, 2]}
     assert result.isolation is IsolationLevel.BOUNDED
     assert len(bounded_spawned) == 1
+
+
+class TestTheBagValidatesItsFields:
+    """A bag is checked on construction, so one rebuilt in a bounded child is too."""
+
+    def test_a_bag_from_grants_is_valid_and_a_direct_equal_bag_is_too(self, tmp_path):
+        built = CapabilityBag.from_grants(
+            tools=["read_file"],
+            path_prefixes=[str(tmp_path)],
+            hosts=["Example.com:443", "[::1]"],
+            models=["m"],
+        )
+        direct = CapabilityBag(
+            tools=built.tools,
+            path_prefixes=built.path_prefixes,
+            hosts=built.hosts,
+            models=built.models,
+        )
+        assert direct == built
+
+    @pytest.mark.parametrize("field", ["tools", "path_prefixes", "hosts", "models"])
+    def test_a_field_that_is_not_a_frozenset_is_refused(self, field):
+        with pytest.raises(ConfigurationError, match=field):
+            CapabilityBag(**{field: {"/x"}})
+
+    @pytest.mark.parametrize("field", ["tools", "path_prefixes", "hosts", "models"])
+    def test_a_member_that_is_not_text_is_refused(self, field):
+        with pytest.raises(ConfigurationError, match=field):
+            CapabilityBag(**{field: frozenset({7})})
+
+    @pytest.mark.parametrize(
+        "prefix", ["relative/dir", "~/data", "/srv/../etc", "/srv/", "//srv", ""]
+    )
+    def test_a_prefix_that_is_not_absolute_and_normalized_is_refused(self, prefix):
+        with pytest.raises(ConfigurationError, match="path_prefixes"):
+            CapabilityBag(path_prefixes=frozenset({prefix}))
+
+    @pytest.mark.parametrize("host", ["Example.com", " example.com", "", "[a:1]"])
+    def test_a_host_not_in_the_normalized_grant_form_is_refused(self, host):
+        with pytest.raises(ConfigurationError, match="hosts"):
+            CapabilityBag(hosts=frozenset({host}))

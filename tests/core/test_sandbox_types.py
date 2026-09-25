@@ -875,3 +875,67 @@ class TestTheHelpersFollowTheFields:
         monkeypatch.setattr(compute, name, 2)
         expected = ComputeBounds(**{"wall_seconds": 7, name: 2})
         assert ComputeBounds.from_settings() == expected
+
+
+class TestDeniedGrant:
+    def test_it_holds_a_grant_kind_and_a_resource_and_is_frozen(self) -> None:
+        from fairlib.core.errors import GrantKind
+        from fairlib.core.sandbox import DeniedGrant
+
+        denied = DeniedGrant(grant_kind=GrantKind.PATH, resource="/srv/secret")
+        assert denied.grant_kind is GrantKind.PATH
+        assert denied.resource == "/srv/secret"
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            denied.resource = "/elsewhere"  # type: ignore[misc]
+
+    @pytest.mark.parametrize(
+        ("grant_kind", "resource"),
+        [("path", "/srv"), (None, "/srv"), ("GrantKind.PATH", "/srv")],
+    )
+    def test_a_grant_kind_that_is_not_the_enum_is_refused(
+        self, grant_kind: object, resource: str
+    ) -> None:
+        from fairlib.core.sandbox import DeniedGrant
+
+        with pytest.raises(ConfigurationError, match="grant_kind"):
+            DeniedGrant(grant_kind=grant_kind, resource=resource)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("resource", [None, 3, b"/srv"])
+    def test_a_resource_that_is_not_text_is_refused(self, resource: object) -> None:
+        from fairlib.core.errors import GrantKind
+        from fairlib.core.sandbox import DeniedGrant
+
+        with pytest.raises(ConfigurationError, match="resource"):
+            DeniedGrant(grant_kind=GrantKind.PATH, resource=resource)  # type: ignore[arg-type]
+
+    def test_a_raise_carries_a_denial_only_with_the_capability_denied_kind(
+        self,
+    ) -> None:
+        from fairlib.core.errors import GrantKind
+        from fairlib.core.sandbox import DeniedGrant
+
+        denied = DeniedGrant(grant_kind=GrantKind.PATH, resource="/srv")
+        raised = RaisedInChild(
+            "CapabilityDeniedError", "t", "capability_denied", denied
+        )
+        assert raised.denied is denied
+        assert RaisedInChild("E", "t").denied is None
+        for kind in (None, "validation", "unknown"):
+            with pytest.raises(ConfigurationError, match="capability_denied"):
+                RaisedInChild("E", "t", kind, denied)
+
+    def test_a_denial_that_is_not_a_denied_grant_is_refused(self) -> None:
+        with pytest.raises(ConfigurationError, match="DeniedGrant"):
+            RaisedInChild(
+                "E",
+                "t",
+                "capability_denied",
+                {"grant_kind": "path", "resource": "/srv"},  # type: ignore[arg-type]
+            )
+
+    def test_it_is_exported_from_the_package(self) -> None:
+        import fairlib
+        import fairlib.core.sandbox as sandbox_mod
+
+        assert "DeniedGrant" in fairlib.__all__
+        assert fairlib.DeniedGrant is sandbox_mod.DeniedGrant

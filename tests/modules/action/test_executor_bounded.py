@@ -95,6 +95,17 @@ class _RecordingManager(AbstractSecurityManager):
         return self.result
 
 
+class _BagRecordingManager(_RecordingManager):
+    """A recording manager that holds a capability bag."""
+
+    def __init__(self, bag: Any, result: Optional[BoundedResult] = None) -> None:
+        super().__init__(result)
+        self.bag = bag
+
+    def get_capability_bag(self) -> Any:
+        return self.bag
+
+
 def _result(**overrides: Any) -> BoundedResult:
     fields: dict[str, Any] = dict(
         value={"result": "from the child"},
@@ -328,30 +339,34 @@ class TestEnforcementThatCannotTravel:
         assert manager.requests == []
         assert tool.calls == []
 
-    def test_a_manager_with_a_capability_bag_refuses_before_any_spawn(self) -> None:
+    def test_a_manager_with_a_capability_bag_runs_the_tool_in_the_child_with_it(
+        self, compute
+    ) -> None:
         from fairlib.core.capability_bag import CapabilityBag
 
-        manager = BasicSecurityManager(
-            compute_bounds=ComputeBounds(wall_seconds=5),
-            capability_bag=CapabilityBag.from_grants(
-                tools=["rooted_tool"], path_prefixes=["/srv/public"]
-            ),
+        compute(wall_seconds=5.0)
+        bag = CapabilityBag.from_grants(
+            tools=["rooted_tool"], path_prefixes=["/srv/public"]
         )
+        manager = _BagRecordingManager(bag, _result())
         tool = _Rooted("/srv")
-        with pytest.raises(ToolInvocationError, match="capability bag") as info:
-            _run(_executor(tool, manager), "rooted_tool", "secret/flag.txt")
-        assert info.value.retryable is False
+        assert _run(_executor(tool, manager), "rooted_tool", "x") == "from the child"
         assert tool.calls == []
+        (_, arguments, _) = manager.requests[0]
+        assert arguments["capability_bag"]["path_prefixes"] == ["/srv/public"]
+        assert arguments["capability_bag"]["tools"] == ["rooted_tool"]
 
-    def test_an_empty_bag_refuses_too(self) -> None:
+    def test_an_empty_bag_is_carried_too(self) -> None:
         from fairlib.core.capability_bag import CapabilityBag
 
         manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=5))
         clone = manager.with_capability_bag(
             CapabilityBag.from_grants(tools=["declared_tool"])
         )
-        with pytest.raises(ToolInvocationError, match="capability bag"):
-            _run(_executor(_Declared(), clone), "declared_tool", "x")
+        dispatch = clone.compute_bounds_for(_Declared())
+        assert dispatch == BoundedDispatch(
+            bounds=ComputeBounds(wall_seconds=5), required=IsolationLevel.BOUNDED
+        )
 
     def test_a_bag_does_not_touch_a_tool_that_runs_in_process(self) -> None:
         from fairlib.core.capability_bag import CapabilityBag

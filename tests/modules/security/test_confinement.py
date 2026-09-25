@@ -823,3 +823,28 @@ print(json.dumps({{
         assert report["before"] == report["after"]
         assert report["after"]["status"]["NoNewPrivs"] == "0"
         assert report["after"]["status"]["Seccomp"] == "0"
+
+
+class TestWriteFileRules:
+    def test_a_write_file_is_a_single_file_rule_beside_the_null_device(
+        self, tmp_path: Path
+    ) -> None:
+        granted = tmp_path / "granted.txt"
+        granted.write_text("x")
+        rules = build_rule_set(
+            str(tmp_path / "work"), _layout("/opt/py"), write_files=(str(granted),)
+        )
+        assert isinstance(rules, RuleSet)
+        assert rules.write_files == ("/dev/null", str(granted.resolve()))
+        assert str(granted.resolve()) not in rules.write_dirs
+
+    def test_a_write_file_inside_the_config_directory_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        refusal = build_rule_set(
+            str(tmp_path),
+            _layout("/opt/py"),
+            write_files=(str(CONFIG_DIR / "settings.yml"),),
+        )
+        assert isinstance(refusal, str)
+        assert str(CONFIG_DIR) in refusal

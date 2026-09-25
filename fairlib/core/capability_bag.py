@@ -109,14 +109,74 @@ def _host_outside_parent(parent: "CapabilityBag", host_grant: str) -> bool:
     return name not in parent.hosts
 
 
+_BAG_FIELDS: Tuple[str, ...] = ("tools", "path_prefixes", "hosts", "models")
+
+
+def _refuse_path_prefix(prefix: str) -> Optional[str]:
+    """Say why a stored path prefix is not in normalized form, or None when it is."""
+    if not os.path.isabs(prefix):
+        return "is not absolute"
+    if os.path.normpath(prefix) != prefix or prefix.startswith("//"):
+        return "is not normalized"
+    return None
+
+
+def _refuse_host(host: str) -> Optional[str]:
+    """Say why a stored host grant is not in normalized form, or None when it is."""
+    try:
+        stored = _normalize_host_grant(host)
+    except ConfigurationError as exc:
+        return f"is not a host grant ({exc})"
+    if stored != host:
+        return f"is stored as {stored!r}"
+    return None
+
+
 @dataclass(frozen=True)
 class CapabilityBag:
-    """Explicit grants for tools, paths, hosts, and models. Default deny."""
+    """Explicit grants for tools, paths, hosts, and models. Default deny.
+
+    Every field is a frozenset of str, checked on construction: a path
+    prefix is absolute and normalized, and a host is in the normalized grant
+    form. from_grants builds a valid bag from what an author writes; a bag
+    built directly, such as the one a bounded child rebuilds from its
+    request, is held to the same form, and a violation is a
+    ConfigurationError.
+    """
 
     tools: frozenset[str] = frozenset()
     path_prefixes: frozenset[str] = frozenset()
     hosts: frozenset[str] = frozenset()
     models: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        for name in _BAG_FIELDS:
+            value = getattr(self, name)
+            if type(value) is not frozenset:
+                raise ConfigurationError(
+                    f"CapabilityBag.{name} must be a frozenset of str, not a "
+                    f"{type(value).__name__}."
+                )
+            for member in value:
+                if type(member) is not str:
+                    raise ConfigurationError(
+                        f"CapabilityBag.{name} holds a {type(member).__name__}; "
+                        "every grant is a str."
+                    )
+        for prefix in self.path_prefixes:
+            why = _refuse_path_prefix(prefix)
+            if why is not None:
+                raise ConfigurationError(
+                    f"CapabilityBag.path_prefixes holds {prefix!r}, which {why}; "
+                    "build the bag with CapabilityBag.from_grants."
+                )
+        for host in self.hosts:
+            why = _refuse_host(host)
+            if why is not None:
+                raise ConfigurationError(
+                    f"CapabilityBag.hosts holds {host!r}, which {why}; build the "
+                    "bag with CapabilityBag.from_grants."
+                )
 
     @classmethod
     def from_grants(

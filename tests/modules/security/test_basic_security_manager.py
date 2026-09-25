@@ -887,15 +887,17 @@ class TestComputeBoundsFor:
         with pytest.raises(ConfigurationError, match="bounded_tools"):
             BasicSecurityManager(bounded_tools=bad)  # type: ignore[arg-type]
 
-    def test_a_clone_with_a_bag_refuses_a_bounded_dispatch(self) -> None:
+    def test_a_clone_with_a_bag_answers_a_bounded_dispatch(self) -> None:
         from fairlib.core.capability_bag import CapabilityBag
-        from fairlib.core.errors import ConfigurationError
-        from fairlib.core.sandbox import ComputeBounds, IsolationLevel
+        from fairlib.core.sandbox import BoundedDispatch, ComputeBounds, IsolationLevel
 
         manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=2))
         clone = manager.with_capability_bag(CapabilityBag())
-        with pytest.raises(ConfigurationError, match="capability bag"):
-            clone.compute_bounds_for(_DeclaringTool("t", IsolationLevel.BOUNDED))
+        assert clone.compute_bounds_for(
+            _DeclaringTool("t", IsolationLevel.BOUNDED)
+        ) == BoundedDispatch(
+            bounds=ComputeBounds(wall_seconds=2), required=IsolationLevel.BOUNDED
+        )
         assert clone.compute_bounds_for(_DeclaringTool("t", None)) is None
 
 

@@ -13,7 +13,9 @@ from typing import TYPE_CHECKING, Any, Mapping, Optional
 from pydantic import BaseModel
 
 from fairlib.core.errors import (
+    CapabilityDeniedError,
     ConfigurationError,
+    GrantKind,
     SandboxUnavailableError,
     ToolInvocationError,
 )
@@ -28,6 +30,7 @@ from fairlib.core.sandbox import (
     BoundedDispatch,
     BoundedResult,
     ComputeBounds,
+    DeniedGrant,
     IsolationLevel,
     JsonValue,
     is_json_value,
@@ -173,21 +176,18 @@ class AbstractSecurityManager(abc.ABC):
         here ends in SandboxUnavailableError at dispatch: configured bounds
         are never enforced in-process.
 
-        The bounded child holds no security manager, so a dispatch whose
-        enforcement lives inside acall cannot travel there and is refused
-        with ConfigurationError rather than run with that enforcement
-        missing: a tool that reaches the network (its egress check runs in
-        acall), and any tool while this manager holds a capability bag (a
-        path or host grant is checked in acall, and an empty bag denies).
+        A tool that reaches the network is refused with ConfigurationError
+        rather than run in a child: its egress check runs in acall, and the
+        child holds no egress allowlist to check against. A capability bag
+        this manager holds travels with the dispatch, as dispatch_bounds
+        says.
 
         tool_name is the name the registry dispatches the tool under, which
         the executor passes; an override keys its policy on it, because a
         tool's own name can differ from its registered name at dispatch
         time. None reads the tool's own name.
         """
-        return dispatch_bounds(
-            tool, tool_name=tool_name, capability_bag=self.get_capability_bag()
-        )
+        return dispatch_bounds(tool, tool_name=tool_name)
 
     def available_levels(self) -> frozenset[IsolationLevel]:
         """Return the isolation levels a run of this manager reaches on this host.
@@ -310,6 +310,13 @@ class AbstractSecurityManager(abc.ABC):
         raises SandboxUnavailableError: configured bounds are never
         enforced in-process.
 
+        The capability bag this manager holds crosses with the request, and
+        the child binds a manager built from that bag alone around acall, so
+        a grant the tool checks there is checked against the same bag. A
+        denial the child reports is a CapabilityDeniedError here only when
+        this manager's own bag denies that resource; any other report is a
+        plain tool failure, so a child cannot forge an audited denial.
+
         Refused with ConfigurationError before any child starts: a
         dispatch that is not a BoundedDispatch; a tool
         whose class is defined in __main__, nested inside another
@@ -324,6 +331,8 @@ class AbstractSecurityManager(abc.ABC):
             ToolInvocationError: What the tool raised in the child, with its
                 kind when the child reported one, or an output the
                 output_schema refuses.
+            CapabilityDeniedError: The child reported a denied grant that
+                this manager's own bag denies as well.
             ResourceBoundExceededError: A bound stopped the run.
             SandboxWorkerError: The child failed outside the tool.
             SandboxUnavailableError: This manager runs nothing bounded.
@@ -339,7 +348,10 @@ class AbstractSecurityManager(abc.ABC):
                 f"answered, not a {type_name(dispatch)}."
             )
         name = _tool_name_of(tool, tool_name)
-        request = bounded_tool_request(tool, tool_input, tool_name=name)
+        bag = self.get_capability_bag()
+        request = bounded_tool_request(
+            tool, tool_input, tool_name=name, capability_bag=bag
+        )
         result = await self.arun_bounded(
             BOUNDED_TOOL_ENTRY_POINT,
             request,
@@ -347,7 +359,7 @@ class AbstractSecurityManager(abc.ABC):
             required=dispatch.required,
             tool_name=name,
         )
-        return bounded_tool_output(tool, result, tool_name=name)
+        return bounded_tool_output(tool, result, tool_name=name, capability_bag=bag)
 
     def get_capability_bag(self) -> Optional["CapabilityBag"]:
         """Return the attached capability bag, or None when grants are not enforced."""
@@ -424,24 +436,32 @@ def dispatch_bounds(
     tool_name: Optional[str] = None,
     ceiling: Optional[ComputeBounds] = None,
     named: Optional[Mapping[str, ComputeBounds]] = None,
-    capability_bag: Optional["CapabilityBag"] = None,
 ) -> Optional[BoundedDispatch]:
     """Return how one dispatch of tool runs, or None for in-process.
 
     The policy every manager applies (ComputeBounds.for_tool on the tool's
     declaration and name, under the ceiling and the named map, answering
-    the bounds and the required level together), with the
-    two refusals that keep a bounded run from silently dropping the
-    enforcement a tool does inside acall: the child holds no security
-    manager, so a tool that reaches the network cannot validate its egress
-    there, and while capability_bag is held no path or host grant can be
-    checked there (an empty bag denies, so even a bag without grants
-    changes the answer). Both are ConfigurationError naming the fix. A
-    tool that runs in-process by the policy is never refused: the
-    refusals apply to a dispatch that would have run bounded. tool_name is
-    the name the registry dispatches the tool under, which the executor
-    passes so the settings entry for a registered name is the one consulted;
-    None reads the tool's own name.
+    the bounds and the required level together), with one refusal that
+    keeps a run in a child from silently dropping enforcement the tool does
+    inside acall: a tool that reaches the network validates its egress
+    there, and the child holds no allowlist to validate it with, so such a
+    tool is refused with ConfigurationError naming the fix. A tool that
+    runs in-process by the policy is never refused.
+
+    A capability bag is not a reason to refuse. The manager's bag travels
+    with the request, and the child binds a manager built from that bag
+    alone around acall, so a path grant a tool checks there (the rooted
+    file tools check every path) is checked against the same bag. At
+    IsolationLevel.ISOLATED each granted path prefix is also a kernel rule
+    in the child: read-only for a tool that does not declare
+    SideEffect.MUTATING, read-write for one that does, and a prefix that
+    does not exist is refused with ConfigurationError before any child
+    starts, because a rule needs an existing path. Tool grants, the budget,
+    the input scan and egress are decided in the parent before dispatch.
+
+    tool_name is the name the registry dispatches the tool under, which the
+    executor passes so the settings entry for a registered name is the one
+    consulted; None reads the tool's own name.
     """
     tool_name = _tool_name_of(tool, tool_name)
     dispatch = ComputeBounds.for_tool(
@@ -452,29 +472,29 @@ def dispatch_bounds(
     if declares_network_reach(tool):
         raise ConfigurationError(
             f"Tool {tool_name!r} would run bounded but reaches the network, and the "
-            "bounded child holds no security manager to validate its egress. A "
-            "network tool runs in-process: do not declare it BOUNDED or name it "
-            "under limits.compute.tools."
-        )
-    if capability_bag is not None:
-        raise ConfigurationError(
-            f"Tool {tool_name!r} would run bounded but this security manager holds "
-            "a capability bag, and the bounded child holds no manager to check the "
-            "bag's path and host grants. Dispatch bounded tools from a manager "
-            "without a bag, or leave the tool unbounded."
+            "bounded child holds no egress allowlist to validate it against. A "
+            "network tool runs in-process: do not declare an isolation level on "
+            "it or name it under limits.compute.tools."
         )
     return dispatch
 
 
 def bounded_tool_request(
-    tool: "AbstractTool", tool_input: BaseModel, *, tool_name: Optional[str] = None
+    tool: "AbstractTool",
+    tool_input: BaseModel,
+    *,
+    tool_name: Optional[str] = None,
+    capability_bag: Optional["CapabilityBag"] = None,
 ) -> dict[str, JsonValue]:
     """Return the arguments the bounded-tool entry point takes, or refuse before any spawn.
 
     The refusals are the reach rules of a bounded child, applied to the
     tool's class instead of a function: an importable, module-level class
     in an installed package, rebuilt from JSON construction arguments that
-    cover every required constructor parameter.
+    cover every required constructor parameter. A capability bag crosses
+    as four sorted lists of its grants, already normalized in this
+    process, so the child rebuilds the same bag without expanding a path
+    again against its own home and working directory.
     """
     tool_name = _tool_name_of(tool, tool_name)
     cls = type(tool)
@@ -569,26 +589,82 @@ def bounded_tool_request(
                     f"Tool {tool_name!r}: bounded_construction() supplies {key!r}, "
                     "which its constructor does not take."
                 )
-    return {
+    request: dict[str, JsonValue] = {
         "tool": f"{module}:{qualname}",
         "construction": arguments,
         "tool_input": tool_input.model_dump(mode="json"),
     }
+    if capability_bag is not None:
+        request["capability_bag"] = _carried_bag(capability_bag)
+    return request
+
+
+def _carried_bag(bag: "CapabilityBag") -> dict[str, JsonValue]:
+    """The grants of bag as the JSON a bounded child rebuilds it from."""
+    return {
+        "tools": list(sorted(bag.tools)),
+        "path_prefixes": list(sorted(bag.path_prefixes)),
+        "hosts": list(sorted(bag.hosts)),
+        "models": list(sorted(bag.models)),
+    }
+
+
+def _bag_denies(bag: "CapabilityBag", denied: DeniedGrant) -> bool:
+    """Whether this process's own bag denies the grant a child reported denied."""
+    resource = denied.resource
+    if denied.grant_kind is GrantKind.PATH:
+        return not bag.allows_path(resource)
+    if denied.grant_kind is GrantKind.TOOL:
+        return not bag.allows_tool(resource)
+    if denied.grant_kind is GrantKind.MODEL:
+        return not bag.allows_model(resource)
+    host, separator, port = resource.rpartition(":")
+    if not separator or not host or not port.isdigit():
+        return False
+    return not bag.allows_host(host.strip("[]"), int(port))
 
 
 def bounded_tool_output(
-    tool: "AbstractTool", result: BoundedResult, *, tool_name: Optional[str] = None
+    tool: "AbstractTool",
+    result: BoundedResult,
+    *,
+    tool_name: Optional[str] = None,
+    capability_bag: Optional["CapabilityBag"] = None,
 ) -> "ToolOutput":
-    """Return the ToolOutput a bounded child produced for tool, or raise what it raised."""
+    """Return the ToolOutput a bounded child produced for tool, or raise what it raised.
+
+    A capability denial the child reports is believed only when
+    capability_bag, the bag of the manager that dispatched the run, denies
+    the same resource: it is then a CapabilityDeniedError, which the
+    executor audits as it audits a denial in-process. Any other report of
+    the capability-denied kind is a plain tool failure of the unknown
+    kind, so a child cannot forge an audited denial.
+    """
     tool_name = _tool_name_of(tool, tool_name)
     raised = result.raised
     if raised is not None:
+        denied = raised.denied
+        if (
+            denied is not None
+            and capability_bag is not None
+            and _bag_denies(capability_bag, denied)
+        ):
+            axis = denied.grant_kind.value
+            raise CapabilityDeniedError(
+                f"{axis.capitalize()} '{denied.resource}' is not granted by the "
+                f"capability bag; tool {tool_name!r} was denied it in its bounded "
+                "child.",
+                grant_kind=denied.grant_kind,
+                resource=denied.resource,
+            )
         kind = ToolInvocationError.Kind.UNKNOWN
         if raised.kind is not None:
             for member in ToolInvocationError.Kind:
                 if member.value == raised.kind:
                     kind = member
                     break
+        if kind is ToolInvocationError.Kind.CAPABILITY_DENIED:
+            kind = ToolInvocationError.Kind.UNKNOWN
         raise ToolInvocationError(
             raised.text, tool_name=tool_name, kind=kind, raw_output=raised.type_name
         )

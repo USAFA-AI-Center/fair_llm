@@ -9,6 +9,7 @@ from typing import Any, Optional
 import pytest
 from pydantic import BaseModel
 
+from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     ConfigurationError,
     ResourceBoundExceededError,
@@ -42,6 +43,7 @@ from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.bounded_io import ReplyReader
 from fairlib.modules.security.bounded_tool import run_tool
 from fairlib.modules.security.sandbox_selftest import SelftestTool
+from tests.modules.conftest import linux_only, supported_host_only
 
 _WALL = ComputeBounds(wall_seconds=10)
 
@@ -704,3 +706,461 @@ class TestTheDispatchReachesTheRun:
                 manager.arun_tool_bounded(_Echo(), StringInput(input="x"), bad)  # type: ignore[arg-type]
             )
         assert manager.requests == []
+
+
+_SELFTEST = "fairlib.modules.security.sandbox_selftest:SelftestTool"
+
+
+def _bag(**grants: Any) -> CapabilityBag:
+    return CapabilityBag.from_grants(**grants)
+
+
+class _BagManager(_RecordingManager):
+    """A recording manager that holds a capability bag, as a manager with grants does."""
+
+    def __init__(self, bag: CapabilityBag, result: Optional[BoundedResult] = None):
+        super().__init__(result)
+        self.bag = bag
+
+    def get_capability_bag(self) -> CapabilityBag:
+        return self.bag
+
+
+class TestTheBagInTheRequest:
+    def test_the_request_carries_the_bag_as_four_sorted_lists(self, tmp_path) -> None:
+        bag = _bag(
+            tools=["b_tool", "a_tool"],
+            path_prefixes=[str(tmp_path / "z"), str(tmp_path / "a")],
+            hosts=["example.org:443"],
+            models=["m"],
+        )
+        request = bounded_tool_request(
+            _Echo(), StringInput(input="x"), capability_bag=bag
+        )
+        assert request["capability_bag"] == {
+            "tools": ["a_tool", "b_tool"],
+            "path_prefixes": [str(tmp_path / "a"), str(tmp_path / "z")],
+            "hosts": ["example.org:443"],
+            "models": ["m"],
+        }
+
+    def test_without_a_bag_the_request_carries_none(self) -> None:
+        request = bounded_tool_request(_Echo(), StringInput(input="x"))
+        assert "capability_bag" not in request
+
+    def test_the_manager_sends_the_bag_it_holds(self, tmp_path) -> None:
+        bag = _bag(tools=["echo_tool"], path_prefixes=[str(tmp_path)])
+        manager = _BagManager(bag, _result())
+        asyncio.run(
+            manager.arun_tool_bounded(_Echo(), StringInput(input="x"), _bounded())
+        )
+        (_, arguments, _) = manager.requests[0]
+        assert arguments["capability_bag"]["path_prefixes"] == [str(tmp_path)]
+
+
+class _Unreadable:
+    """Stands in for the settings singleton; any read fails the test."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"the child manager read settings.{name}")
+
+
+class TestTheChildManager:
+    def test_run_tool_binds_a_manager_built_from_the_carried_bag_alone(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        import json
+
+        import fairlib.core.config as config_mod
+
+        carried = {
+            "tools": ["sandbox_selftest_tool"],
+            "path_prefixes": [str(tmp_path)],
+            "hosts": [],
+            "models": [],
+        }
+        monkeypatch.setattr(config_mod, "settings", _Unreadable())
+        value = run_tool(_SELFTEST, {}, {"input": "bag"}, capability_bag=carried)
+        assert isinstance(value, dict)
+        seen = json.loads(value["result"])
+        assert seen["manager"] == "BasicSecurityManager"
+        assert seen["bag"] == carried
+        assert seen["external_ceiling"] == 0
+
+    def test_without_a_bag_nothing_is_bound(self) -> None:
+        value = run_tool(_SELFTEST, {}, {"input": "manager"})
+        assert value == {"result": "manager bound: False"}
+
+    @pytest.mark.parametrize(
+        "carried",
+        [
+            ["/srv"],
+            {"tools": [], "path_prefixes": [], "hosts": []},
+            {"tools": [], "path_prefixes": "/srv", "hosts": [], "models": []},
+            {"tools": [], "path_prefixes": ["relative"], "hosts": [], "models": []},
+            {"tools": [], "path_prefixes": ["~/data"], "hosts": [], "models": []},
+        ],
+    )
+    def test_a_carried_bag_the_child_cannot_rebuild_is_refused(
+        self, carried: object
+    ) -> None:
+        with pytest.raises(ConfigurationError):
+            run_tool(_SELFTEST, {}, {"input": "bag"}, capability_bag=carried)  # type: ignore[arg-type]
+
+
+class TestTheDenialOnTheWire:
+    def _reader(self) -> ReplyReader:
+        return ReplyReader(
+            BOUNDED_TOOL_ENTRY_POINT, _WALL, IsolationLevel.BOUNDED, 1000, 1
+        )
+
+    def test_the_worker_adds_the_denial_only_when_it_has_one(self) -> None:
+        denied = protocol.Reply(
+            protocol.STATUS_RAISED,
+            "t",
+            type_name="CapabilityDeniedError",
+            kind="capability_denied",
+            denied=("path", "/srv/secret"),
+        ).message()
+        assert denied["raised"]["denied"] == {
+            "grant_kind": "path",
+            "resource": "/srv/secret",
+        }
+        plain = protocol.Reply(protocol.STATUS_RAISED, "t", type_name="E").message()
+        assert "denied" not in plain["raised"]
+
+    def test_describe_denial_reads_the_error_or_its_cause(self) -> None:
+        from fairlib.core.errors import CapabilityDeniedError, GrantKind
+
+        raw = CapabilityDeniedError("no", grant_kind=GrantKind.PATH, resource="/s")
+        wrapped = ToolInvocationError(
+            "no", tool_name="t", kind=ToolInvocationError.Kind.CAPABILITY_DENIED
+        )
+        wrapped.__cause__ = raw
+        assert protocol.describe_denial(raw, 100) == ("path", "/s")
+        assert protocol.describe_denial(wrapped, 100) == ("path", "/s")
+        assert protocol.describe_denial(ValueError("x"), 100) is None
+        other = ToolInvocationError("x", tool_name="t")
+        other.__cause__ = raw
+        assert protocol.describe_denial(other, 100) is None
+
+        class _Liar(Exception):
+            __class__ = CapabilityDeniedError  # type: ignore[assignment]
+
+        assert protocol.describe_denial(_Liar("x"), 100) is None
+
+    def test_a_raw_denial_reports_the_capability_denied_kind(self) -> None:
+        from fairlib.core.errors import CapabilityDeniedError, GrantKind
+
+        raw = CapabilityDeniedError("no", grant_kind=GrantKind.PATH, resource="/s")
+        assert protocol.describe_tool_failure(raw) == "capability_denied"
+
+    def test_the_reader_reads_a_denial(self) -> None:
+        from fairlib.core.errors import GrantKind
+        from fairlib.core.sandbox import DeniedGrant
+
+        raised = self._reader().raised(
+            {
+                "raised": {
+                    "type_name": "ToolInvocationError",
+                    "text": "t",
+                    "kind": "capability_denied",
+                    "denied": {"grant_kind": "path", "resource": "/srv/secret"},
+                }
+            }
+        )
+        assert raised.denied == DeniedGrant(
+            grant_kind=GrantKind.PATH, resource="/srv/secret"
+        )
+
+    @pytest.mark.parametrize(
+        ("kind", "denied"),
+        [
+            ("validation", {"grant_kind": "path", "resource": "/s"}),
+            ("capability_denied", {"grant_kind": "disk", "resource": "/s"}),
+            ("capability_denied", {"grant_kind": "path", "resource": 3}),
+            ("capability_denied", ["path", "/s"]),
+        ],
+    )
+    def test_the_reader_refuses_a_malformed_denial(
+        self, kind: str, denied: object
+    ) -> None:
+        with pytest.raises(SandboxWorkerError, match="denial"):
+            self._reader().raised(
+                {
+                    "raised": {
+                        "type_name": "E",
+                        "text": "t",
+                        "kind": kind,
+                        "denied": denied,
+                    }
+                }
+            )
+
+
+def _denied_result(grant_kind: str, resource: str) -> BoundedResult:
+    from fairlib.core.errors import GrantKind
+    from fairlib.core.sandbox import DeniedGrant
+
+    return _result(
+        value=None,
+        raised=RaisedInChild(
+            "ToolInvocationError",
+            "denied in the child",
+            "capability_denied",
+            DeniedGrant(grant_kind=GrantKind(grant_kind), resource=resource),
+        ),
+    )
+
+
+class TestTheDenialAtTheParent:
+    def test_a_denial_the_parents_bag_confirms_is_a_capability_denial(
+        self, tmp_path
+    ) -> None:
+        from fairlib.core.errors import CapabilityDeniedError
+
+        bag = _bag(path_prefixes=[str(tmp_path / "public")])
+        secret = str(tmp_path / "secret" / "key")
+        with pytest.raises(CapabilityDeniedError) as info:
+            bounded_tool_output(
+                _Echo(), _denied_result("path", secret), capability_bag=bag
+            )
+        assert info.value.grant_kind == "path"
+        assert info.value.resource == secret
+
+    def test_a_denial_the_parents_bag_allows_is_a_plain_failure(self, tmp_path) -> None:
+        bag = _bag(path_prefixes=[str(tmp_path)])
+        with pytest.raises(ToolInvocationError) as info:
+            bounded_tool_output(
+                _Echo(),
+                _denied_result("path", str(tmp_path / "granted")),
+                capability_bag=bag,
+            )
+        assert info.value.kind is ToolInvocationError.Kind.UNKNOWN
+        assert info.value.__cause__ is None
+
+    def test_a_denial_without_a_parent_bag_is_a_plain_failure(self) -> None:
+        with pytest.raises(ToolInvocationError) as info:
+            bounded_tool_output(_Echo(), _denied_result("path", "/srv/secret"))
+        assert info.value.kind is ToolInvocationError.Kind.UNKNOWN
+
+    def test_the_denied_kind_without_a_denial_is_a_plain_failure(self) -> None:
+        raised = RaisedInChild("ToolInvocationError", "t", "capability_denied")
+        with pytest.raises(ToolInvocationError) as info:
+            bounded_tool_output(
+                _Echo(), _result(value=None, raised=raised), capability_bag=_bag()
+            )
+        assert info.value.kind is ToolInvocationError.Kind.UNKNOWN
+
+    @pytest.mark.parametrize(
+        ("grant_kind", "resource", "granted"),
+        [
+            ("host", "example.org:443", {"hosts": ["example.org:443"]}),
+            ("tool", "read_file", {"tools": ["read_file"]}),
+            ("model", "m", {"models": ["m"]}),
+        ],
+    )
+    def test_every_axis_is_held_to_the_parents_bag(
+        self, grant_kind: str, resource: str, granted: dict[str, list[str]]
+    ) -> None:
+        from fairlib.core.errors import CapabilityDeniedError
+
+        with pytest.raises(CapabilityDeniedError) as info:
+            bounded_tool_output(
+                _Echo(), _denied_result(grant_kind, resource), capability_bag=_bag()
+            )
+        assert info.value.grant_kind == grant_kind
+        with pytest.raises(ToolInvocationError) as plain:
+            bounded_tool_output(
+                _Echo(),
+                _denied_result(grant_kind, resource),
+                capability_bag=_bag(**granted),
+            )
+        assert plain.value.kind is ToolInvocationError.Kind.UNKNOWN
+
+
+def _denials_and_runs() -> tuple[Any, list[Any], list[Any]]:
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import BoundedRunEvent, CapabilityDeniedEvent
+
+    bus = AgentEventBus()
+    denials: list[CapabilityDeniedEvent] = []
+    runs: list[BoundedRunEvent] = []
+    bus.subscribe(CapabilityDeniedEvent, denials.append)
+    bus.subscribe(BoundedRunEvent, runs.append)
+    return bus, denials, runs
+
+
+def _through_executor(
+    tool: AbstractTool, manager: Any, tool_input: Any, bus: Any = None
+) -> str:
+    """Dispatch one call the way an agent does, with the executor on bus."""
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    executor = ToolExecutor(registry, manager, events=bus)
+    return asyncio.run(executor.aexecute(tool.name, tool_input))
+
+
+@pytest.fixture
+def granted_tree(tmp_path):
+    """A root holding a granted public directory and an ungranted secret one."""
+    root = tmp_path / "tree"
+    (root / "public").mkdir(parents=True)
+    (root / "secret").mkdir()
+    (root / "public" / "notes.txt").write_text("public notes\n")
+    (root / "secret" / "key.txt").write_text("secret key\n")
+    return root.resolve()
+
+
+@linux_only
+class TestTheBagInTheBoundedChild:
+    def test_a_rooted_tool_reads_what_the_bag_grants_and_is_denied_the_rest(
+        self, work_root, granted_tree
+    ) -> None:
+        from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
+
+        bus, denials, runs = _denials_and_runs()
+        manager = BasicSecurityManager(
+            events=bus,
+            capability_bag=_bag(
+                tools=["read_file"], path_prefixes=[str(granted_tree / "public")]
+            ),
+            bounded_tools={"read_file": _WALL},
+        )
+        reader = ReadFileTool(root=granted_tree)
+        text = _through_executor(reader, manager, {"path": "public/notes.txt"}, bus)
+        assert "public notes" in text
+        with pytest.raises(ToolInvocationError) as info:
+            _through_executor(reader, manager, {"path": "secret/key.txt"}, bus)
+        assert info.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
+        assert "secret key" not in str(info.value)
+        assert [(d.grant_kind, d.resource) for d in denials] == [
+            ("path", str(granted_tree / "secret" / "key.txt"))
+        ]
+        assert [r.required for r in runs] == [IsolationLevel.BOUNDED] * 2
+
+    def test_a_denial_the_child_forges_for_a_granted_path_emits_no_audit(
+        self, work_root, granted_tree
+    ) -> None:
+        bus, denials, runs = _denials_and_runs()
+        manager = BasicSecurityManager(
+            events=bus,
+            compute_bounds=_WALL,
+            capability_bag=_bag(
+                tools=["sandbox_selftest_tool"],
+                path_prefixes=[str(granted_tree / "public")],
+            ),
+        )
+        granted = str(granted_tree / "public" / "notes.txt")
+        with pytest.raises(ToolInvocationError) as info:
+            _through_executor(SelftestTool(), manager, f"deny:{granted}", bus)
+        assert info.value.kind is ToolInvocationError.Kind.UNKNOWN
+        assert denials == []
+        ungranted = str(granted_tree / "secret" / "key.txt")
+        with pytest.raises(ToolInvocationError) as real:
+            _through_executor(SelftestTool(), manager, f"check_path:{ungranted}", bus)
+        assert real.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
+        assert [(d.grant_kind, d.resource) for d in denials] == [("path", ungranted)]
+        assert [r.outcome.value for r in runs] == ["raised", "raised"]
+
+    def test_a_tilde_is_not_expanded_again_in_the_child(
+        self, work_root, tmp_path, monkeypatch
+    ) -> None:
+        import json
+
+        home = tmp_path / "home"
+        (home / "data").mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(home))
+        bag = _bag(tools=["sandbox_selftest_tool"], path_prefixes=["~/data"])
+        manager = BasicSecurityManager(capability_bag=bag)
+        output = asyncio.run(
+            manager.arun_tool_bounded(
+                SelftestTool(), StringInput(input="bag"), _bounded()
+            )
+        )
+        seen = json.loads(output.render())
+        assert seen["bag"]["path_prefixes"] == [str((home / "data").resolve())]
+        assert seen["home"] != str(home)
+
+
+@linux_only
+@supported_host_only
+class TestTheBagInTheIsolatedChild:
+    def test_a_rooted_tool_declared_isolated_reads_its_grant_only(
+        self, work_root, granted_tree
+    ) -> None:
+        from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
+
+        bus, denials, runs = _denials_and_runs()
+        manager = BasicSecurityManager(
+            events=bus,
+            capability_bag=_bag(
+                tools=["read_file"], path_prefixes=[str(granted_tree / "public")]
+            ),
+        )
+        reader = ReadFileTool(root=granted_tree)
+        reader.isolation = IsolationLevel.ISOLATED
+        text = _through_executor(reader, manager, {"path": "public/notes.txt"}, bus)
+        assert "public notes" in text
+        with pytest.raises(ToolInvocationError) as info:
+            _through_executor(reader, manager, {"path": "secret/key.txt"}, bus)
+        assert info.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
+        assert [d.grant_kind for d in denials] == ["path"]
+        assert [(r.required, r.achieved) for r in runs] == [
+            (IsolationLevel.ISOLATED, IsolationLevel.ISOLATED)
+        ] * 2
+
+    def test_the_kernel_denies_what_the_bag_does_not_grant_without_the_manager(
+        self, work_root, granted_tree
+    ) -> None:
+        manager = BasicSecurityManager(
+            capability_bag=_bag(
+                tools=["sandbox_selftest_tool"],
+                path_prefixes=[str(granted_tree / "public")],
+            )
+        )
+        tool = SelftestTool()
+        tool.isolation = IsolationLevel.ISOLATED
+        public = granted_tree / "public" / "notes.txt"
+        secret = granted_tree / "secret" / "key.txt"
+        assert _through_executor(tool, manager, f"read_raw:{public}") == "ok"
+        assert _through_executor(tool, manager, f"read_raw:{secret}") == "EACCES"
+
+    def test_a_mutating_tool_writes_inside_its_grant(
+        self, work_root, granted_tree
+    ) -> None:
+        from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
+
+        out = granted_tree / "out"
+        out.mkdir()
+        manager = BasicSecurityManager(
+            capability_bag=_bag(tools=["write_file"], path_prefixes=[str(out)])
+        )
+        writer = WriteFileTool(root=granted_tree)
+        writer.isolation = IsolationLevel.ISOLATED
+        _through_executor(writer, manager, {"path": "out/made.txt", "content": "made"})
+        assert (out / "made.txt").read_text() == "made"
+        with pytest.raises(ToolInvocationError) as info:
+            _through_executor(
+                writer, manager, {"path": "public/made.txt", "content": "made"}
+            )
+        assert info.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
+        assert not (granted_tree / "public" / "made.txt").exists()
+
+    def test_a_read_only_tool_gets_no_write_rule_on_its_grant(
+        self, work_root, granted_tree
+    ) -> None:
+        manager = BasicSecurityManager(
+            capability_bag=_bag(
+                tools=["sandbox_selftest_tool"],
+                path_prefixes=[str(granted_tree / "public")],
+            )
+        )
+        tool = SelftestTool()
+        tool.isolation = IsolationLevel.ISOLATED
+        target = granted_tree / "public" / "notes.txt"
+        assert _through_executor(tool, manager, f"write_raw:{target}") == "EACCES"
+        assert target.read_text() == "public notes\n"

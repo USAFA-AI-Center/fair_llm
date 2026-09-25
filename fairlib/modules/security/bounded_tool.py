@@ -7,17 +7,22 @@ the tool from its class and its construction arguments, validates the input
 through the tool's own input_schema, runs acall on a loop of its own, and
 returns the output_schema value as JSON. The tool writes none of this.
 
-The child is a clean interpreter with no security manager bound, so
-current_security_manager() is None inside acall here; a tool that needs the
-manager while it runs is not a bounding candidate. What the tool raises is
-the outcome the worker reports, and a ToolInvocationError keeps its kind on
-the way back.
+The child is a clean interpreter. When the dispatching manager holds a
+capability bag, the bag crosses with the request and the child binds a
+manager built from that bag alone around acall: no settings are read for
+it, and it holds no key, no bounds, no allowlist and no bus. A grant the
+tool checks through current_security_manager() is then checked against the
+same bag it would meet in-process; with no bag, no manager is bound. What
+the tool raises is the outcome the worker reports, a ToolInvocationError
+keeps its kind on the way back, and a capability denial carries the grant
+that was denied.
 """
 
 import asyncio
 import importlib
-from typing import Any, Coroutine, Mapping
+from typing import TYPE_CHECKING, Any, Coroutine, Mapping, Optional
 
+from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     ConfigurationError,
     ToolInputValidationError,
@@ -26,6 +31,10 @@ from fairlib.core.errors import (
 from fairlib.core.interfaces.tools import AbstractTool, ToolOutput
 from fairlib.core.limits import exception_text, exception_type_name, type_name
 from fairlib.core.sandbox import JsonValue, bounded_entry_point
+from fairlib.core.security_context import reset_security_manager, set_security_manager
+
+if TYPE_CHECKING:
+    from fairlib.core.interfaces.security import AbstractSecurityManager
 
 __all__ = ["run_tool"]
 
@@ -66,11 +75,47 @@ def _run_on_a_private_loop(coroutine: "Coroutine[Any, Any, object]") -> object:
         loop.close()
 
 
+_BAG_FIELDS: tuple[str, ...] = ("tools", "path_prefixes", "hosts", "models")
+
+
+def _rebuilt_bag(carried: object) -> CapabilityBag:
+    """Rebuild the parent's bag from its four lists, exactly as they were sent.
+
+    Not from_grants: the grants were normalized in the parent, and a path
+    expanded again here would resolve against this child's own home and
+    working directory. The bag's own checks refuse anything not in the
+    normalized form.
+    """
+    if not isinstance(carried, Mapping) or set(carried) != set(_BAG_FIELDS):
+        raise ConfigurationError(
+            "A carried capability bag is an object of exactly "
+            + ", ".join(_BAG_FIELDS)
+            + "."
+        )
+    lists: dict[str, frozenset[str]] = {}
+    for name in _BAG_FIELDS:
+        grants = carried[name]
+        if type(grants) is not list or any(type(g) is not str for g in grants):
+            raise ConfigurationError(
+                f"A carried capability bag's {name} is not a list of str."
+            )
+        lists[name] = frozenset(grants)
+    return CapabilityBag(**lists)
+
+
+def _child_manager(bag: CapabilityBag) -> "AbstractSecurityManager":
+    """A manager that holds bag and nothing else: no settings, keys, bounds or bus."""
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    return BasicSecurityManager(capability_bag=bag)
+
+
 @bounded_entry_point
 def run_tool(
     tool: str,
     construction: Mapping[str, JsonValue],
     tool_input: Mapping[str, JsonValue],
+    capability_bag: Optional[Mapping[str, JsonValue]] = None,
 ) -> JsonValue:
     """Rebuild the named tool, run it over the validated input, return its output.
 
@@ -81,12 +126,18 @@ def run_tool(
         tool_input: The validated input as JSON data; the tool's own
             input_schema validates it again here, so the child trusts
             nothing it was sent.
+        capability_bag: The dispatching manager's bag as four sorted lists,
+            or None when it holds none. A manager built from it alone is
+            bound around acall.
 
     Returns:
         The output_schema value as JSON data, for the parent to validate
         through the same schema and render as it renders every tool.
     """
     cls = _tool_class(tool)
+    manager = (
+        None if capability_bag is None else _child_manager(_rebuilt_bag(capability_bag))
+    )
     if not isinstance(construction, Mapping):
         raise ConfigurationError(
             f"The construction arguments of {tool} must be a mapping, not a "
@@ -109,7 +160,11 @@ def run_tool(
             f"{exception_type_name(exc)}: {exception_text(exc)}",
             tool_name=tool_name,
         ) from exc
-    output = _run_on_a_private_loop(instance.acall(model))
+    token = set_security_manager(manager)
+    try:
+        output = _run_on_a_private_loop(instance.acall(model))
+    finally:
+        reset_security_manager(token)
     if not isinstance(output, ToolOutput):
         raise ToolInvocationError(
             f"Tool {tool_name!r} returned {type_name(output)}, which is not a ToolOutput.",

@@ -76,6 +76,7 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
     SandboxWorkerError,
 )
+from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.limits import (
     bounded,
     exception_text,
@@ -307,6 +308,13 @@ _NO_ORIGINS: Mapping[str, tuple[str, ...]] = {
     name: () for name in protocol.ORIGIN_FIELDS
 }
 
+_NO_GRANTS: Mapping[str, tuple[str, ...]] = {name: () for name in protocol.GRANT_FIELDS}
+
+_CARRIED_BAG = "capability_bag"
+"""The argument of a tool dispatch that carries the manager's capability bag."""
+
+_CARRIED_PATHS = "path_prefixes"
+
 
 def _modules_to_grant(
     entry_point: str, module: str, arguments: Mapping[str, JsonValue]
@@ -325,6 +333,72 @@ def _modules_to_grant(
             )
         modules.append(tool.partition(":")[0])
     return modules
+
+
+def _tool_mutates(tool: str) -> bool:
+    """Whether the tool class a dispatch names declares SideEffect.MUTATING.
+
+    The class is the one the parent already imported to build the request;
+    one that cannot be found here is taken as not mutating, the narrower
+    grant.
+    """
+    module_name, _, qualname = tool.partition(":")
+    cls = getattr(sys.modules.get(module_name), qualname, None)
+    return getattr(cls, "side_effect", None) is SideEffect.MUTATING
+
+
+def _path_grants(
+    arguments: Mapping[str, JsonValue], subject: str
+) -> dict[str, tuple[str, ...]]:
+    """The kernel rules an isolated tool dispatch gets from its carried bag.
+
+    Each path prefix of the bag becomes a rule on that path: read for a tool
+    that does not mutate, read and write for one that does, a directory
+    rule or a single-file rule by what the path is now. A rule needs an
+    existing path, so a prefix that does not exist is refused here, before
+    any child starts; nothing is created for it.
+    """
+    carried = arguments.get(_CARRIED_BAG)
+    if carried is None:
+        return dict(_NO_GRANTS)
+    listed = carried.get(_CARRIED_PATHS) if type(carried) is dict else None
+    prefixes = (
+        [path for path in listed if type(path) is str] if type(listed) is list else []
+    )
+    if (
+        type(listed) is not list
+        or len(prefixes) != len(listed)
+        or not all(os.path.isabs(path) for path in prefixes)
+    ):
+        raise SandboxWorkerError(
+            f"The capability bag carried by {subject} is not an object whose "
+            f"{_CARRIED_PATHS} is a list of absolute paths."
+        )
+    dirs: list[str] = []
+    files: list[str] = []
+    for prefix in prefixes:
+        if not os.path.exists(prefix):
+            raise ConfigurationError(
+                f"The capability bag grants {prefix}, which does not exist; at the "
+                f"{IsolationLevel.ISOLATED.value} level each granted path is a "
+                f"kernel rule in the child of {subject}, and a rule needs an "
+                "existing path. Create it, or remove the grant."
+            )
+        (dirs if os.path.isdir(prefix) else files).append(os.path.realpath(prefix))
+    tool = arguments.get("tool")
+    if type(tool) is str and _tool_mutates(tool):
+        return {
+            protocol.FIELD_READ_DIRS: (),
+            protocol.FIELD_READ_FILES: (),
+            protocol.FIELD_WRITE_DIRS: tuple(dirs),
+            protocol.FIELD_WRITE_FILES: tuple(files),
+        }
+    return {
+        protocol.FIELD_READ_DIRS: tuple(dirs),
+        protocol.FIELD_READ_FILES: tuple(files),
+        protocol.FIELD_WRITE_DIRS: (),
+        protocol.FIELD_WRITE_FILES: (),
+    }
 
 
 def _child_settings_text() -> str:
@@ -399,6 +473,7 @@ class _Run:
         bounds: ComputeBounds,
         required: IsolationLevel,
         origins: Mapping[str, tuple[str, ...]],
+        grants: Mapping[str, tuple[str, ...]],
         available: frozenset[IsolationLevel],
         knobs: _Knobs,
         cancel: Optional[threading.Event],
@@ -412,6 +487,7 @@ class _Run:
         self._bounds = bounds
         self._required = required
         self._origins = origins
+        self._grants = grants
         self._available = available
         self._knobs = knobs
         self._cancel = cancel
@@ -480,6 +556,7 @@ class _Run:
                 int_max_str_digits=sys.get_int_max_str_digits(),
                 text_chars=self._knobs.text_chars,
                 origins=self._origins,
+                grants=self._grants,
                 required=self._required.value,
                 result_fd=self._result_write,
             )
@@ -1145,11 +1222,14 @@ class BoundedRunner:
             )
         module = _module_of(entry_point)
         origins = _NO_ORIGINS
+        grants = _NO_GRANTS
         if required is IsolationLevel.ISOLATED:
+            subject = _subject_of(entry_point, label)
             origins = _origin_rules(
-                _modules_to_grant(entry_point, module, arguments),
-                _subject_of(entry_point, label),
+                _modules_to_grant(entry_point, module, arguments), subject
             )
+            if entry_point == BOUNDED_TOOL_ENTRY_POINT:
+                grants = _path_grants(arguments, subject)
         if not os.path.isfile(self._worker_path):
             raise SandboxWorkerError(
                 f"The bounded child's script is not a file: {self._worker_path}"
@@ -1161,6 +1241,7 @@ class BoundedRunner:
             bounds,
             required,
             origins,
+            grants,
             self.available_levels(),
             _Knobs.read(),
             cancel,

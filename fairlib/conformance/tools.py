@@ -488,8 +488,8 @@ async def _check_isolation_declaration(case: ToolConformanceCase) -> Conformance
     if declares_network_reach(case.tool):
         return _failed(
             check,
-            "a tool that reaches the network cannot declare BOUNDED: the bounded "
-            "child holds no security manager to validate its egress",
+            "a tool that reaches the network cannot declare an isolation level: the "
+            "bounded child holds no egress allowlist to validate it against",
         )
     return _passed(
         check, f"{isolation.value}; {len(construction)} construction argument(s)"

@@ -36,6 +36,12 @@ def _request(**overrides: object) -> dict[str, object]:
         "int_max_str_digits": 4300,
         "text_chars": 0,
         "origins": {"read_dirs": [], "read_files": [], "list_dirs": []},
+        "grants": {
+            "read_dirs": [],
+            "read_files": [],
+            "write_dirs": [],
+            "write_files": [],
+        },
         "required": "bounded",
         "result_fd": 5,
     }
@@ -204,6 +210,12 @@ class TestRequest:
                     "read_files": ["/a/b.py"],
                     "list_dirs": ["/a"],
                 },
+                grants={
+                    "read_dirs": ["/g/r"],
+                    "read_files": ["/g/r.txt"],
+                    "write_dirs": ["/g/w"],
+                    "write_files": ["/g/w.txt"],
+                },
                 required="isolated",
                 result_fd=9,
             )
@@ -223,6 +235,10 @@ class TestRequest:
             origin_read_dirs=("/a/pkg",),
             origin_read_files=("/a/b.py",),
             origin_list_dirs=("/a",),
+            grant_read_dirs=("/g/r",),
+            grant_read_files=("/g/r.txt",),
+            grant_write_dirs=("/g/w",),
+            grant_write_files=("/g/w.txt",),
             required="isolated",
             result_fd=9,
         )
@@ -264,6 +280,7 @@ class TestRequest:
             "int_max_str_digits",
             "text_chars",
             "origins",
+            "grants",
             "required",
             "result_fd",
         ],
@@ -359,6 +376,41 @@ class TestRequest:
 
     def test_the_origin_lists_are_the_three_rule_kinds(self):
         assert protocol.ORIGIN_FIELDS == ("read_dirs", "read_files", "list_dirs")
+
+    @pytest.mark.parametrize(
+        "grants",
+        [
+            {},
+            "path",
+            {"read_dirs": [], "read_files": [], "write_dirs": []},
+            {
+                "read_dirs": [],
+                "read_files": [],
+                "write_dirs": [],
+                "write_files": [],
+                "list_dirs": [],
+            },
+            {
+                "read_dirs": [],
+                "read_files": [],
+                "write_dirs": ["relative"],
+                "write_files": [],
+            },
+            {"read_dirs": [], "read_files": [3], "write_dirs": [], "write_files": []},
+        ],
+    )
+    def test_grants_other_than_four_lists_of_absolute_paths_are_refused(self, grants):
+        frame = _request()
+        frame["grants"] = grants
+        assert "grants" in self._refused(frame)
+
+    def test_the_grant_lists_are_the_four_rule_kinds_a_bag_needs(self):
+        assert protocol.GRANT_FIELDS == (
+            "read_dirs",
+            "read_files",
+            "write_dirs",
+            "write_files",
+        )
 
     @pytest.mark.parametrize(
         ("name", "value"),
@@ -626,8 +678,8 @@ class TestTheRequiredLevel:
         assert isinstance(outcome, str)
         assert "required" in outcome
 
-    def test_the_protocol_version_counts_the_required_and_origins_fields(
+    def test_the_protocol_version_counts_the_origins_and_grants_fields(
         self,
     ) -> None:
-        assert protocol.PROTOCOL_VERSION == 3
-        assert _request()["protocol"] == 3
+        assert protocol.PROTOCOL_VERSION == 4
+        assert _request()["protocol"] == 4

@@ -1574,6 +1574,7 @@ path = os.environ.get("FAIR_LLM_SETTINGS", "")
 text = open(path).read() if path else ""
 send(request["result_fd"], handshake(isolation=request["required"]) + result(value={
     "origins": request["origins"],
+    "grants": request["grants"],
     "environ": sorted(os.environ),
     "settings_path": path,
     "settings": text,
@@ -1735,3 +1736,116 @@ class TestOriginRules:
     def test_a_module_that_cannot_be_found_is_refused(self):
         with pytest.raises(SandboxWorkerError, match="cannot be found"):
             bounded_runner._origin_rules(["origin_nowhere_to_be_found"], "test")
+
+
+_WRITER = "fairlib.modules.action.tools.builtin_tools.write_file:WriteFileTool"
+_READER = "fairlib.modules.security.sandbox_selftest:SelftestTool"
+
+
+def _carrying(tool: str, *prefixes: str) -> dict[str, Any]:
+    return {
+        "tool": tool,
+        "construction": {},
+        "tool_input": {},
+        "capability_bag": {
+            "tools": [],
+            "path_prefixes": sorted(prefixes),
+            "hosts": [],
+            "models": [],
+        },
+    }
+
+
+@pytest.fixture
+def grant_tree(tmp_path: Path) -> Path:
+    root = (tmp_path / "grants").resolve()
+    (root / "dir").mkdir(parents=True)
+    (root / "file.txt").write_text("x")
+    return root
+
+
+@linux_only
+class TestTheBagsPathGrantsAtTheIsolatedLevel:
+    def test_a_read_only_tool_gets_read_rules_on_its_grants(self, tmp_path, grant_tree):
+        seen = _report(
+            tmp_path,
+            BOUNDED_TOOL_ENTRY_POINT,
+            _carrying(_READER, str(grant_tree / "dir"), str(grant_tree / "file.txt")),
+            IsolationLevel.ISOLATED,
+        )
+        assert seen["grants"] == {
+            "read_dirs": [str(grant_tree / "dir")],
+            "read_files": [str(grant_tree / "file.txt")],
+            "write_dirs": [],
+            "write_files": [],
+        }
+
+    def test_a_mutating_tool_gets_write_rules_on_its_grants(self, tmp_path, grant_tree):
+        seen = _report(
+            tmp_path,
+            BOUNDED_TOOL_ENTRY_POINT,
+            _carrying(_WRITER, str(grant_tree / "dir"), str(grant_tree / "file.txt")),
+            IsolationLevel.ISOLATED,
+        )
+        assert seen["grants"] == {
+            "read_dirs": [],
+            "read_files": [],
+            "write_dirs": [str(grant_tree / "dir")],
+            "write_files": [str(grant_tree / "file.txt")],
+        }
+
+    def test_a_bounded_run_carries_no_path_rules(self, tmp_path, grant_tree):
+        seen = _report(
+            tmp_path,
+            BOUNDED_TOOL_ENTRY_POINT,
+            _carrying(_READER, str(grant_tree / "dir")),
+            IsolationLevel.BOUNDED,
+        )
+        assert seen["grants"] == {
+            "read_dirs": [],
+            "read_files": [],
+            "write_dirs": [],
+            "write_files": [],
+        }
+
+    def test_a_grant_that_does_not_exist_is_refused_before_any_spawn(
+        self, tmp_path, grant_tree, spawned, work_root
+    ):
+        missing = grant_tree / "not-yet" / "made"
+        runner = BoundedRunner(isolation_probe=_supported)
+        with pytest.raises(ConfigurationError) as info:
+            runner.run(
+                BOUNDED_TOOL_ENTRY_POINT,
+                _carrying(_READER, str(missing)),
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert str(missing) in str(info.value)
+        assert not isinstance(info.value, SandboxUnavailableError)
+        assert spawned == []
+        assert not missing.exists() and not missing.parent.exists()
+        assert list(work_root.path.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        "carried",
+        [
+            "not a bag",
+            {"tools": [], "hosts": [], "models": []},
+            {"tools": [], "path_prefixes": ["relative"], "hosts": [], "models": []},
+            {"tools": [], "path_prefixes": [7], "hosts": [], "models": []},
+        ],
+    )
+    def test_a_carried_bag_of_the_wrong_shape_is_refused_before_any_spawn(
+        self, carried, spawned
+    ):
+        arguments = _carrying(_READER)
+        arguments["capability_bag"] = carried
+        runner = BoundedRunner(isolation_probe=_supported)
+        with pytest.raises(SandboxWorkerError, match="capability bag"):
+            runner.run(
+                BOUNDED_TOOL_ENTRY_POINT,
+                arguments,
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert spawned == []

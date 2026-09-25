@@ -27,7 +27,7 @@ from typing import (
 )
 from weakref import WeakSet
 
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, GrantKind, ToolInvocationError
 from fairlib.core.limits import (
     exact_isinstance,
     limit,
@@ -44,6 +44,7 @@ __all__ = [
     "BoundedDispatch",
     "BoundedResult",
     "ComputeBounds",
+    "DeniedGrant",
     "IsolationLevel",
     "JsonValue",
     "RaisedInChild",
@@ -499,6 +500,39 @@ class BoundedDispatch:
             )
 
 
+@dataclass(frozen=True, kw_only=True)
+class DeniedGrant:
+    """The capability-bag grant a tool running in the child was denied.
+
+    A tool in the child is held to the bag its manager carried there, and a
+    denial crosses back as this value on the RaisedInChild. It is the
+    child's report, so the parent believes it only when its own bag denies
+    the same resource: then the dispatch raises CapabilityDeniedError and
+    emits CapabilityDeniedEvent as an in-process denial does.
+
+    Attributes:
+        grant_kind: The axis of the denied grant.
+        resource: The path, host:port, tool or model that was denied.
+    """
+
+    grant_kind: GrantKind
+    resource: str
+
+    def __post_init__(self) -> None:
+        if type(self.grant_kind) is not GrantKind:
+            raise ConfigurationError(
+                "DeniedGrant.grant_kind must be a GrantKind, not a "
+                f"{type_name(self.grant_kind)}."
+            )
+        if type(self.resource) is not str:
+            raise ConfigurationError(
+                f"DeniedGrant.resource must be a str, not a {type_name(self.resource)}."
+            )
+
+
+_CAPABILITY_DENIED = ToolInvocationError.Kind.CAPABILITY_DENIED.value
+
+
 @dataclass(frozen=True)
 class RaisedInChild:
     """An exception the entry point raised inside the child, as bounded text.
@@ -506,12 +540,15 @@ class RaisedInChild:
     The exception object never crosses the process boundary; its type name
     and message do, and for a ToolInvocationError raised by a tool running
     in the child, the value of its kind, so the dispatch boundary keeps the
-    classification (an input-validation failure stays one).
+    classification (an input-validation failure stays one). A capability
+    denial also carries the grant that was denied, and only with the
+    capability_denied kind.
     """
 
     type_name: str
     text: str
     kind: Optional[str] = None
+    denied: Optional[DeniedGrant] = None
 
     def __post_init__(self) -> None:
         for name in ("type_name", "text"):
@@ -523,6 +560,18 @@ class RaisedInChild:
         if self.kind is not None and type(self.kind) is not str:
             raise ConfigurationError(
                 f"RaisedInChild.kind must be a str or None, not a {type_name(self.kind)}."
+            )
+        if self.denied is None:
+            return
+        if type(self.denied) is not DeniedGrant:
+            raise ConfigurationError(
+                "RaisedInChild.denied must be a DeniedGrant or None, not a "
+                f"{type_name(self.denied)}."
+            )
+        if self.kind != _CAPABILITY_DENIED:
+            raise ConfigurationError(
+                f"RaisedInChild carries a denied grant only with the {_CAPABILITY_DENIED} "
+                f"kind, not {self.kind!r}."
             )
 
 

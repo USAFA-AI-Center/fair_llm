@@ -21,9 +21,11 @@ from typing import Mapping, Optional
 
 from fairlib.core.errors import (
     FairlibError,
+    GrantKind,
     ResourceBoundExceededError,
     SandboxUnavailableError,
     SandboxWorkerError,
+    ToolInvocationError,
 )
 from fairlib.core.limits import (
     bounded,
@@ -36,6 +38,7 @@ from fairlib.core.limits import (
 from fairlib.core.sandbox import (
     Bound,
     ComputeBounds,
+    DeniedGrant,
     IsolationLevel,
     JsonValue,
     RaisedInChild,
@@ -307,6 +310,9 @@ class ReplyPump:
         )
 
 
+_CAPABILITY_DENIED_KIND = ToolInvocationError.Kind.CAPABILITY_DENIED.value
+
+
 class ReplyReader:
     """Reads the child's frames as untrusted data and says what they amount to."""
 
@@ -435,9 +441,29 @@ class ReplyReader:
             if kind is None:
                 raise self._refuse("a raised result's kind is not text")
             kind = self._text(kind)
+        denied: Optional[DeniedGrant] = None
+        if protocol.FIELD_DENIED in raised:
+            denied = self._denied(raised.get(protocol.FIELD_DENIED), kind)
         return RaisedInChild(
-            type_name=self._text(name), text=self._text(text), kind=kind
+            type_name=self._text(name), text=self._text(text), kind=kind, denied=denied
         )
+
+    def _denied(self, value: object, kind: Optional[str]) -> DeniedGrant:
+        """The grant a raised result says was denied, held to the capability_denied kind."""
+        if kind != _CAPABILITY_DENIED_KIND:
+            raise self._refuse("a raised result carries a denial without its kind")
+        if type(value) is not dict:
+            raise self._refuse("a raised result's denial is not an object")
+        axis = optional_str(value.get(protocol.FIELD_GRANT_KIND))
+        resource = optional_str(value.get(protocol.FIELD_RESOURCE))
+        grant_kind = next(
+            (member for member in GrantKind if member.value == axis), None
+        )
+        if grant_kind is None or resource is None:
+            raise self._refuse(
+                "a raised result's denial names no grant kind or no resource"
+            )
+        return DeniedGrant(grant_kind=grant_kind, resource=self._text(resource))
 
     def _text(self, value: object) -> str:
         text = optional_str(value)

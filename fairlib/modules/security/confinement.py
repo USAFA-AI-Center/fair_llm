@@ -644,6 +644,7 @@ def build_rule_set(
     read_files: Sequence[str] = (),
     list_dirs: Sequence[str] = (),
     write_dirs: Sequence[str] = (),
+    write_files: Sequence[str] = (),
 ) -> Union[RuleSet, str]:
     """Describe what a confined child may reach, or say why it cannot be.
 
@@ -695,11 +696,13 @@ def build_rule_set(
         if not any(_within(resolved, root) for root in reads):
             lists.append(resolved)
     writes = [_real(work_dir), *(_real(path) for path in write_dirs)]
+    written = [_real(path) for path in write_files]
     checks = (
         (reads, "read root"),
         (writes, "write root"),
         (lists, "list root"),
         (files, "file"),
+        (written, "written file"),
     )
     for paths, kind in checks:
         for path in paths:
@@ -711,7 +714,7 @@ def build_rule_set(
         list_dirs=tuple(sorted(set(lists))),
         write_dirs=tuple(sorted(set(writes))),
         read_files=tuple(sorted(set(files))),
-        write_files=(os.devnull,),
+        write_files=tuple(sorted({os.devnull, *written})),
     )
 
 

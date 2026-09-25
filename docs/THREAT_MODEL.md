@@ -99,7 +99,9 @@ remains permissive for grant checks.
   complete egress confinement is required. Tools that derive targets from
   input must validate the actual target before connecting.
 - Rooted file checks and normalized path grants do not provide kernel-enforced
-  filesystem isolation or eliminate filesystem races with hostile local code.
+  filesystem isolation in-process or in a bounded child, and they do not
+  eliminate filesystem races with hostile local code; an isolated child's
+  granted paths are kernel rules.
 - Prompt screening is a heuristic, not proof that content is safe or that an
   agent will follow instructions. Resource grants remain necessary even when
   input passes screening.
@@ -107,13 +109,15 @@ remains permissive for grant checks.
   Configure those independently for the deployment. Narrow delegated worker
   grants using attenuation; a child must never gain its parent's ungranted
   resources.
-- A manager that holds a capability bag refuses every bounded dispatch. The
-  bounded child holds no security manager to check the bag's grants, so the
-  policy raises `ConfigurationError`, which dispatch reports as
-  `ToolInvocationError` with that cause. Bounded compute and grant enforcement
-  do not combine in one manager. A bounded child is a resource bound, not
-  isolation: it runs as the same user and is for fairlib's own compute, never
-  model-written code.
+- A manager that holds a capability bag carries it into a bounded or isolated
+  child, where a manager built from that bag alone checks the grants a tool
+  checks in `acall`; that check is as cooperative as it is in-process. At
+  `ISOLATED` the granted path prefixes are also Landlock rules, so code in the
+  child cannot read or write outside them even past the tool's own checks; at
+  `BOUNDED` nothing beneath those checks enforces the grants. A denial the
+  child reports is audited only when the parent's own bag denies that
+  resource. A bounded child is a resource bound, not isolation: it runs as the
+  same user and is for fairlib's own compute, never model-written code.
 
 The [repository security policy](../SECURITY.md) covers vulnerability reporting
 and dependency controls.

@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   handle all fairlib errors. Keep configuration-repair handling in a separate
   `except ConfigurationError` clause.
 
+- **Breaking:** `CapabilityBag` validates its fields on construction: each is
+  a `frozenset` of `str`, path prefixes are absolute and normalized, hosts are
+  in the normalized grant form, and a violation raises `ConfigurationError`.
+  `CapabilityBag.from_grants` produces valid bags.
+  **Migration:** build bags with `from_grants`.
+
 ### Added
 
 - Capability-enforcement design record for 1.0 (issue 224): enforcement is
@@ -106,13 +112,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   constructor parameters overrides one method and every other tool writes
   nothing. `IsolationLevel.ISOLATED` as a declaration is refused with
   `SandboxUnavailableError` until a manager reaches it. The bounded child
-  holds no security manager, so enforcement a tool does inside `acall`
-  cannot travel there and is never silently dropped: a tool that reaches the
-  network (`reaches_network`, declared `network_egress` targets, or an
-  EXTERNAL side effect; the verified-no-egress sentinel is not reach, and
-  `declares_network_reach` on the tool contract is the one predicate the
-  policy and the conformance suite ask) cannot run bounded, and a manager
-  that holds a capability bag refuses every bounded dispatch, both with
+  holds no egress allowlist, so egress enforcement a tool does inside
+  `acall` cannot travel there and is never silently dropped: a tool that
+  reaches the network (`reaches_network`, declared `network_egress` targets,
+  or an EXTERNAL side effect; the verified-no-egress sentinel is not reach,
+  and `declares_network_reach` on the tool contract is the one predicate the
+  policy and the conformance suite ask) cannot run bounded, refused with
   `ConfigurationError` naming the fix; a tool the policy leaves in-process
   is never refused. The tool conformance suite checks the declaration
   (`isolation_declaration`, including that contradiction), and
@@ -218,6 +223,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   surfaced at the dispatch boundary as a `ToolInvocationError`, never an
   in-process or weaker run. A tool that declares `ISOLATED` runs in an
   isolated child with no compute bounds configured.
+
+- A manager that holds a capability bag runs bounded and isolated tools: the
+  bag crosses to the child as its four sorted lists of grants, already
+  normalized in the parent, and the child binds a `BasicSecurityManager` built
+  from that bag alone (no settings read, no key, bounds, allowlist or bus)
+  around `acall`, so the grants a tool checks there are the same bag. At
+  `IsolationLevel.ISOLATED` each granted path prefix is also a kernel rule:
+  read-only for a tool that does not declare `SideEffect.MUTATING`, read-write
+  for one that does; a granted path must exist, and a missing one is refused
+  with `ConfigurationError` before any child starts and is never created. A
+  denial in the child crosses back as `RaisedInChild.denied`, a `DeniedGrant`
+  (`grant_kind`, `resource`, exported from `fairlib`) valid only with the
+  capability-denied kind, and the dispatch raises `CapabilityDeniedError` and
+  emits `CapabilityDeniedEvent` only when the parent's own bag denies that
+  resource; any other report is a tool failure of the unknown kind, so a
+  child cannot forge an audited denial. The shipped rooted file tools
+  (`ReadFileTool`, `GlobTool`, `GrepTool`, `ListDirTool`, `WriteFileTool`,
+  `EditFileTool`) rebuild in the child through `bounded_construction`, which
+  returns their root and the byte cap they resolved at construction, so the
+  child never reads it again from its own settings. Tool grants, the budget,
+  the input scan and egress stay in the parent. The whole package directory
+  of an isolated tool's module is readable by the child; keep secrets out of
+  that package.
 
 ## [0.6.4] - 2026-09-23
 

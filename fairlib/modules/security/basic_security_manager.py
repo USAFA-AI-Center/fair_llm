@@ -513,7 +513,6 @@ class BasicSecurityManager(AbstractSecurityManager):
             tool_name=tool_name,
             ceiling=self._compute_bounds,
             named=self._bounded_tools,
-            capability_bag=self.get_capability_bag(),
         )
 
     def run_bounded(
