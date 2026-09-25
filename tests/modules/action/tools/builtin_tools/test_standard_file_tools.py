@@ -351,10 +351,18 @@ def test_the_byte_cap_is_resolved_in_the_parent_not_again_in_the_child(
     assert cls(**construction).bounded_construction()["max_bytes"] == 123
 
 
-def test_a_shell_tool_is_refused_before_any_spawn(tree):
-    from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+def test_a_shell_tool_is_rebuilt_in_the_child_from_its_root_and_programs(tree):
+    from fairlib.modules.action.tools.builtin_tools.shell_tool import (
+        ShellInput,
+        ShellTool,
+    )
 
-    tool = ShellTool(tree, BasicSecurityManager())
-    with pytest.raises(ConfigurationError, match="security"):
-        bounded_tool_request(tool, StringInput(input="x"))
+    tool = ShellTool(tree)
+    request = bounded_tool_request(tool, ShellInput(command="echo x"))
+    construction = request["construction"]
+    assert construction == {
+        "root": str(tool.root),
+        "executables": list(tool.executables),
+    }
+    rebuilt = ShellTool(**construction)  # type: ignore[arg-type]
+    assert rebuilt.bounded_construction() == construction

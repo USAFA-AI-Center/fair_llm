@@ -18,8 +18,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import fairlib.core.config as config_mod
 from fairlib.conformance import ToolConformanceCase, check_tool_conformance
 from fairlib.core.base_agent import BaseAgent
+from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.interfaces.tools import AbstractTool, StringInput
 from fairlib.core.message import Message
 from fairlib.core.sandbox import (
@@ -84,6 +86,7 @@ from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.sandbox_selftest import SelftestTool
+from tests.modules.conftest import _HOST_SUPPORT
 
 _GRADE_JSON = json.dumps(
     {
@@ -128,13 +131,15 @@ class FakeLLM:
         return Message(role="assistant", content=self._answer(messages))
 
 
-class RefusingSecurityManager(BasicSecurityManager):
-    """Screens like the basic manager and refuses one marked command."""
+# The shell's case sets this ceiling and asks for more on its failing input,
+# which the tool refuses in its isolated child.
+_SHELL_MAX_TIMEOUT = 5
 
-    def validate_input(self, input_data, schema=None) -> bool:
-        if "forbidden" in str(input_data):
-            return False
-        return super().validate_input(input_data, schema)
+
+def _shell_manager(root: Path) -> BasicSecurityManager:
+    """A manager that reaches the isolated level and grants the shell its root."""
+    bag = CapabilityBag.from_grants(tools=["shell.exec"], path_prefixes=[str(root)])
+    return BasicSecurityManager().with_capability_bag(bag)
 
 
 class FakeRetriever:
@@ -297,10 +302,16 @@ CASES: Dict[str, Callable] = {
         reset=lambda: _restore_file(tmp / "root"),
     ),
     "shell": lambda tmp: ToolConformanceCase(
-        ShellTool(_file_root(tmp), RefusingSecurityManager()),
-        ShellInput(command="echo conformance suite output line " * 2),
+        ShellTool(_file_root(tmp)),
+        ShellInput(
+            command="echo conformance suite output line " * 2,
+            timeout=_SHELL_MAX_TIMEOUT,
+        ),
         "conformance suite",
-        failing_input=ShellInput(command="echo forbidden"),
+        failing_input=ShellInput(
+            command="echo over the ceiling", timeout=_SHELL_MAX_TIMEOUT + 1
+        ),
+        security_manager=_shell_manager(_file_root(tmp)),
     ),
     "safe_calculator": lambda tmp: ToolConformanceCase(
         SafeCalculatorTool(),
@@ -421,6 +432,9 @@ STATIC_ONLY = {"web_searcher", "web_data_extractor"}
 # the exemption stays visible).
 NO_FAILING_INPUT = {"advanced_calculus", "weather", "code_execution"}
 
+# Tools whose every dispatch runs in an isolated child.
+ISOLATED_CASES = {"shell"}
+
 
 @pytest.mark.parametrize("key", sorted(CASES))
 def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
@@ -430,13 +444,21 @@ def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
         case = _with_sample_from_schema(
             case, "hello from the conformance suite", "explode"
         )
+    if key == "shell":
+        monkeypatch.setattr(
+            config_mod.settings.limits.shell, "max_timeout_seconds", _SHELL_MAX_TIMEOUT
+        )
     manager = CASE_MANAGERS.get(key)
     with security_manager_scope(manager() if manager is not None else None):
         report = check_tool_conformance(case)
     assert report.ok, report.render()
     skipped = {f.check for f in report.skipped}
-    assert "returns_output_schema" not in skipped or key in STATIC_ONLY, report.render()
-    exempt = STATIC_ONLY | NO_FAILING_INPUT
+    # A tool that runs in an isolated child is checked only where the host
+    # can confine one; elsewhere its behavioral checks skip with the reason.
+    unconfinable = set() if _HOST_SUPPORT.verified else ISOLATED_CASES
+    static = STATIC_ONLY | unconfinable
+    assert "returns_output_schema" not in skipped or key in static, report.render()
+    exempt = static | NO_FAILING_INPUT
     assert "typed_failure" not in skipped or key in exempt, report.render()
 
 

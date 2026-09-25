@@ -114,6 +114,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ConfigurationError`. **Migration:** declare the weaker level on a subclass
   instead of lowering it on an instance.
 
+- **Breaking:** `ShellTool(root, *, executables=DEFAULT_SHELL_EXECUTABLES)`
+  declares `IsolationLevel.ISOLATED` and runs every command as `sh -c` in an
+  isolated child (issue 48). The child writes only the paths its capability
+  bag grants, every one of them, and its scratch directory (give the shell a
+  bag that holds only its root); reads only those plus the interpreter, the
+  system libraries, fairlib's code and the declared programs; opens no network
+  or listening socket (only a connected Unix stream pair); and can still read
+  any path's metadata and see which processes exist.
+  `DEFAULT_SHELL_EXECUTABLES` (in `shell_tool`) names `sh`, `python3`,
+  `python`, `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `sort`, `uniq`, `sed`,
+  `find`, `mkdir`, `cp`, `mv`, `rm`, `ln`, `echo`, `env`, `date` and `diff`;
+  `executables=` replaces it, `sh` and `python3` are always added, and a host
+  lacking a declared program refuses every call, naming it. The tool's
+  description names the programs. It needs a `ToolExecutor` whose security
+  manager reaches `IsolationLevel.ISOLATED` and a `CapabilityBag` granting
+  `shell.exec` and its root: without the level every call is refused with
+  `SandboxUnavailableError` (a direct `acall` outside an isolated child
+  refuses the same way), without the root grant with a `ToolInvocationError`
+  naming the fix. ShellTool has no screen of its own: the executor's manager
+  screens the command in its JSON form, so a pattern anchored to the start of
+  a command or spanning a newline, tab, quote or backslash no longer matches
+  it, and a policy that parses the command must read the `command` field. A
+  timeout (the call's `timeout`, at least 1, or
+  `limits.shell.default_timeout_seconds`, 0 = none; `max_timeout_seconds`
+  still refuses a call over it or without one) gives the command its full
+  time, then ends its process tree and returns `ShellResult(timed_out=True,
+  exit_code=-1)` with the partial output about a second later, even for a
+  command that ignores SIGTERM; background processes end when a call returns;
+  a `limits.compute` wall not longer than the timeout plus start-up ends it
+  first as `ResourceExhaustedError`. Each of stdout and stderr keeps its first
+  1 MiB, with a truncation note. Commands that change file metadata fail
+  (touch, chmod, cp -p/-a, tar x, install; sed -i and cp -r warn), and so do
+  `timeout`, job control and multiprocessing; `kill 0` ends the tool's child,
+  a `SandboxWorkerError`. `date` prints UTC and `ls -l` numeric owners. A root
+  of `~name` whose home directory cannot be determined is a
+  `ConfigurationError` for every rooted file tool.
+  **Migration:** drop the `security` argument (`ShellTool(root, security)`
+  raises `TypeError`) and pass a manager that reaches ISOLATED
+  (`BasicSecurityManager` or a subclass) to `ToolExecutor` with a bag granting
+  `shell.exec`, the agent's model and the root:
+  `ToolExecutor(registry, manager.with_capability_bag(CapabilityBag.from_grants(
+  tools=["shell.exec"], path_prefixes=[str(root)], models=[model_id])))`. Add a
+  program with `ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES,
+  "git"))`.
+
 ### Added
 
 - `AbstractTool.executables` (issue 48): a read+execute grant of named host

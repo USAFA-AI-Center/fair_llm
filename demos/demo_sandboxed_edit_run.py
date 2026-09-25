@@ -12,8 +12,12 @@ the check through the shell to confirm the fix.
 
 Two containment boundaries are on display. Every file tool is confined to the
 granted root, so an edit cannot land outside the project. The shell tool runs
-every command through an injected security manager (here BasicSecurityManager)
-before it executes, with the root as its working directory.
+every command in an isolated child process: the executor's security manager
+(BasicSecurityManager) carries a capability bag that grants the tools, the
+agent's model and exactly the project root, and the child is confined by the
+kernel to what that bag grants. Each shell call runs under a timeout, after
+which the command and everything it started are ended. The demo prints a
+BoundedRunEvent for every shell call, naming the level the child reached.
 """
 
 import asyncio
@@ -21,6 +25,9 @@ import tempfile
 from pathlib import Path
 
 from fairlib import (
+    BasicSecurityManager,
+    BoundedRunEvent,
+    CapabilityBag,
     EditFileTool,
     GlobTool,
     GrepTool,
@@ -35,10 +42,23 @@ from fairlib import (
     ToolRegistry,
     WorkingMemory,
     WriteFileTool,
+    settings,
 )
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 MODEL_NAME = "Qwen/Qwen2.5-14B-Instruct"
+
+# Every shell call that passes no timeout of its own runs under this one.
+SHELL_TIMEOUT_SECONDS = 60
+
+# What the shell's isolated child can and cannot do with the bag built below.
+CONFINEMENT_CLAIM = (
+    "Commands run in a confined child. It writes only the paths its capability "
+    "bag grants (here, just the project root) and its own scratch directory; it "
+    "reads only those plus the interpreter, the system libraries, fairlib's code "
+    "and the declared programs; it opens no network or listening socket (only a "
+    "connected Unix stream pair); it can still read any path's metadata and see "
+    "which processes exist."
+)
 
 
 # A tiny project whose check script fails because add() subtracts. The agent is
@@ -77,6 +97,16 @@ def build_fixture(root: Path) -> None:
         path.write_text(content)
 
 
+def on_bounded_run(event: BoundedRunEvent) -> None:
+    """Print one child run: which tool ran, at which level, and how it ended."""
+    achieved = event.achieved.value if event.achieved is not None else "none"
+    print(
+        f"[BoundedRunEvent] tool={event.tool_name} "
+        f"required={event.required.value} achieved={achieved} "
+        f"outcome={event.outcome.value} duration={event.duration_seconds:.2f}s"
+    )
+
+
 async def main():
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
@@ -84,13 +114,28 @@ async def main():
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
 
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         build_fixture(root)
 
-        # The shell tool is the only one that takes a security manager; it
-        # screens every command before running it. All tools, file and shell,
-        # are confined to the granted root.
-        security = BasicSecurityManager()
+        # One capability bag for the whole executor: the tools by capability,
+        # the agent's own model, and exactly the project root. The shell's
+        # isolated child writes every path the bag grants, so the bag holds
+        # only the root.
+        model_id = llm.describe_config().model_name
+        bag = CapabilityBag.from_grants(
+            tools=["shell.exec", "filesystem.read", "filesystem.write"],
+            path_prefixes=[str(root)],
+            models=[model_id],
+        )
+        security = BasicSecurityManager.from_settings(settings)
+        print(
+            "Isolation levels this host reaches: "
+            + ", ".join(sorted(level.value for level in security.available_levels()))
+        )
+        settings.limits.shell.default_timeout_seconds = SHELL_TIMEOUT_SECONDS
+        print(f"Each shell call runs under a {SHELL_TIMEOUT_SECONDS} s timeout.")
+        print(CONFINEMENT_CLAIM)
+
         registry = ToolRegistry()
         tools = (
             ListDirTool(root),
@@ -99,14 +144,14 @@ async def main():
             ReadFileTool(root),
             EditFileTool(root),
             WriteFileTool(root),
-            ShellTool(root, security),
+            ShellTool(root),
         )
         for tool in tools:
             registry.register_tool(tool)
         print(f"Tools: {list(registry.get_all_tools())}")
         print(f"Project root: {root}\n")
 
-        executor = ToolExecutor(registry)
+        executor = ToolExecutor(registry, security.with_capability_bag(bag))
 
         planner = SimpleReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(
@@ -125,6 +170,7 @@ async def main():
             memory=WorkingMemory(),
             max_steps=15,
         )
+        agent.events.subscribe(BoundedRunEvent, on_bounded_run)
 
         print(f"Task:\n  {QUESTION}\n")
         print("Running sandboxed edit-run loop...\n")

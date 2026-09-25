@@ -1,38 +1,68 @@
-"""Tests for the shell tool: confinement, security screening, and outcomes.
+"""Tests for the shell tool: an isolated child, its timeout, and its outcomes.
 
-The shell tool is the one standard tool that takes an injected security manager.
-These tests prove the command is screened before it runs, that a rejected
-command never executes, that the command runs with the granted root as its
-working directory, and that a non-zero exit and a timeout are reported on the
-typed output rather than raised.
+The shell tool runs every command in an isolated child reached through a
+ToolExecutor whose security manager reaches IsolationLevel.ISOLATED and
+holds a capability bag granting shell.exec and the tool's root. The tests
+that start a child run the real worker, manager and confinement; they skip
+only where the kernel probe says the host cannot confine a child (the
+escape suite's guard fails when a host that plainly can would skip). The
+parent-side logic, the timeout policy, the construction, the output cap and
+the signal helper are proven in-process; the signal helper takes its signal
+functions as parameters, so nothing here ever signals the pytest process's
+own group.
 """
 
 from __future__ import annotations
 
+import asyncio
+import os
+import signal
+import sys
+import time
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
 import pytest
 
-from fairlib.core.errors import ConfigurationError, ToolInvocationError
-from fairlib.core.interfaces.security import AbstractSecurityManager
+import fairlib.core.config as config_mod
+from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.errors import (
+    ConfigurationError,
+    ResourceExhaustedError,
+    SandboxUnavailableError,
+    SandboxWorkerError,
+    ToolInvocationError,
+)
+from fairlib.core.interfaces.security import (
+    AbstractSecurityManager,
+    bounded_tool_request,
+)
 from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.sandbox import IsolationLevel
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.builtin_tools import shell_tool as shell_mod
 from fairlib.modules.action.tools.builtin_tools.shell_tool import (
+    DEFAULT_SHELL_EXECUTABLES,
     ShellInput,
+    ShellResult,
     ShellTool,
     _to_text,
 )
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from tests.modules.conftest import (
+    PATIENCE_SECONDS,
+    _force_kill,
+    _pid_alive,
+    _wait_gone,
+    linux_only,
+    supported_host_only,
+)
 
 
-class AllowAllSecurity(AbstractSecurityManager):
-    """A security manager that screens nothing - the allow path under test."""
-
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
-        return True
-
-
-class RejectAllSecurity(AllowAllSecurity):
-    """A security manager that rejects every command - the deny path under test."""
+class RejectAllSecurity(AbstractSecurityManager):
+    """A security manager that rejects every input - the deny path under test."""
 
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
         return False
@@ -40,77 +70,256 @@ class RejectAllSecurity(AllowAllSecurity):
 
 @pytest.fixture()
 def root(tmp_path: Path) -> Path:
-    (tmp_path / "hello.txt").write_text("file contents here\n")
-    return tmp_path
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "hello.txt").write_text("file contents here\n")
+    return project
 
 
-def test_requires_security_manager(root):
-    with pytest.raises(ConfigurationError):
-        ShellTool(root, None)
+def _executor(
+    tool: ShellTool,
+    *,
+    paths: Optional[list[str]] = None,
+    manager: Optional[AbstractSecurityManager] = None,
+) -> ToolExecutor:
+    """An executor whose manager reaches ISOLATED and grants the shell its root."""
+    if manager is None:
+        bag = CapabilityBag.from_grants(
+            tools=["shell.exec"],
+            path_prefixes=[str(tool.root)] if paths is None else paths,
+        )
+        manager = BasicSecurityManager().with_capability_bag(bag)
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    return ToolExecutor(registry, manager)
 
 
-def test_declares_mutating_contract(root):
-    tool = ShellTool(root, AllowAllSecurity())
+def _shell(executor: ToolExecutor, command: str, timeout: Optional[int] = None) -> str:
+    payload: dict[str, Any] = {"command": command}
+    if timeout is not None:
+        payload["timeout"] = timeout
+    return asyncio.run(executor.aexecute("shell", payload))
+
+
+def _marker() -> str:
+    return "fairlib-shell-test-" + uuid.uuid4().hex
+
+
+def _sleeper(marker: str) -> str:
+    """A command that sleeps a minute and carries marker on its command line."""
+    return f"python3 -c 'import time; time.sleep(60)' {marker}"
+
+
+def _processes_with(marker: str) -> list[int]:
+    """Every live process whose command line carries marker."""
+    found = []
+    needle = marker.encode()
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) == os.getpid():
+            continue
+        try:
+            cmdline = Path(f"/proc/{name}/cmdline").read_bytes()
+        except OSError:
+            continue
+        if needle in cmdline and _pid_alive(int(name)):
+            found.append(int(name))
+    return found
+
+
+def _survivors(marker: str) -> list[int]:
+    """The marked processes still alive after waiting; each is force-killed."""
+    alive = _wait_gone(_processes_with(marker), PATIENCE_SECONDS)
+    _force_kill(alive)
+    return alive
+
+
+# The contract, in-process.
+
+
+def test_declares_mutating_isolated_contract(root):
+    tool = ShellTool(root)
     assert tool.side_effect is SideEffect.MUTATING
     assert tool.required_capability == "shell.exec"
+    assert ShellTool.isolation is IsolationLevel.ISOLATED
+    assert tool.isolation is IsolationLevel.ISOLATED
 
 
-@pytest.mark.asyncio
-async def test_runs_command_and_captures_stdout(root):
-    out = await ShellTool(root, AllowAllSecurity()).acall(ShellInput(command="echo hi"))
-    assert out.exit_code == 0
-    assert out.timed_out is False
-    assert "hi" in out.stdout
+def test_the_old_security_argument_is_a_type_error(root):
+    with pytest.raises(TypeError):
+        ShellTool(root, BasicSecurityManager())  # type: ignore[misc]
 
 
-@pytest.mark.asyncio
-async def test_runs_in_the_root_as_cwd(root):
-    # Reading a root-relative file only works if the command's cwd is the root.
-    out = await ShellTool(root, AllowAllSecurity()).acall(
-        ShellInput(command="cat hello.txt")
+def test_a_root_naming_an_unknown_user_is_a_configuration_error():
+    with pytest.raises(ConfigurationError, match="home directory"):
+        ShellTool("~no_such_user_" + uuid.uuid4().hex[:12])
+
+
+def test_the_default_program_set_is_declared(root):
+    tool = ShellTool(root)
+    assert tool.executables == DEFAULT_SHELL_EXECUTABLES
+    assert DEFAULT_SHELL_EXECUTABLES[:2] == ("sh", "python3")
+    for name in ("ls", "cat", "grep", "sed", "find", "diff", "date", "env"):
+        assert name in DEFAULT_SHELL_EXECUTABLES
+
+
+def test_extra_programs_keep_sh_and_the_interpreter(root):
+    tool = ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES, "git"))
+    assert "git" in tool.executables
+    assert tool.executables[: len(DEFAULT_SHELL_EXECUTABLES)] == (
+        DEFAULT_SHELL_EXECUTABLES
     )
-    assert out.exit_code == 0
-    assert "file contents here" in out.stdout
-
-
-@pytest.mark.asyncio
-async def test_nonzero_exit_is_reported_not_raised(root):
-    out = await ShellTool(root, AllowAllSecurity()).acall(ShellInput(command="exit 3"))
-    assert out.exit_code == 3
-    assert out.timed_out is False
-
-
-@pytest.mark.asyncio
-async def test_stderr_is_captured(root):
-    out = await ShellTool(root, AllowAllSecurity()).acall(
-        ShellInput(command="ls __no_such_path_here__ 1>&2")
+    narrow = ShellTool(root, executables=("ls",))
+    assert narrow.executables == ("sh", "python3", "ls")
+    assert ShellTool(root, executables=["python3", "sh"]).executables == (
+        "python3",
+        "sh",
     )
-    assert out.exit_code != 0
-    assert out.stderr.strip()
 
 
-@pytest.mark.asyncio
-async def test_rejected_command_never_runs(root):
+@pytest.mark.parametrize("executables", ["ls", ("ls", ""), ("ls", 3), None])
+def test_executables_must_be_program_names(root, executables):
+    with pytest.raises(ConfigurationError, match="executables"):
+        ShellTool(root, executables=executables)  # type: ignore[arg-type]
+
+
+def test_the_construction_rebuilds_the_tool_in_the_child(root):
+    tool = ShellTool(root, executables=("ls", "git"))
+    construction = tool.bounded_construction()
+    assert construction == {
+        "root": str(root),
+        "executables": ["sh", "python3", "ls", "git"],
+    }
+    rebuilt = ShellTool(**construction)  # type: ignore[arg-type]
+    assert rebuilt.root == tool.root
+    assert rebuilt.executables == tool.executables
+
+
+def test_the_dispatch_request_carries_the_programs(root):
+    tool = ShellTool(root)
+    request = bounded_tool_request(tool, ShellInput(command="echo hi"))
+    assert request["construction"] == {
+        "root": str(root),
+        "executables": list(DEFAULT_SHELL_EXECUTABLES),
+    }
+    assert request["executables"] == list(DEFAULT_SHELL_EXECUTABLES)
+
+
+def test_the_description_names_the_programs_and_what_fails(root):
+    text = ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES, "git")).description
+    for name in (*DEFAULT_SHELL_EXECUTABLES, "git"):
+        assert name in text
+    for fragment in (
+        "touch",
+        "chmod",
+        "cp -p",
+        "tar x",
+        "install",
+        "sed -i",
+        "kill 0",
+        "job control",
+        "multiprocessing",
+        "no network",
+        "UTC",
+        "numeric owners",
+    ):
+        assert fragment in text
+    assert "git" not in ShellTool(root).description
+
+
+def test_a_direct_call_outside_an_isolated_child_refuses(root):
     marker = root / "should_not_exist.txt"
-    with pytest.raises(ToolInvocationError, match="rejected"):
-        await ShellTool(root, RejectAllSecurity()).acall(
-            ShellInput(command=f"touch {marker.name}")
+    with pytest.raises(SandboxUnavailableError) as caught:
+        asyncio.run(
+            ShellTool(root).acall(ShellInput(command=f"echo x > {marker.name}"))
         )
+    assert caught.value.required is IsolationLevel.ISOLATED
     assert not marker.exists()
 
 
-@pytest.mark.asyncio
-async def test_timeout_is_reported_on_output(root):
-    out = await ShellTool(root, AllowAllSecurity()).acall(
-        ShellInput(command="sleep 2", timeout=1)
-    )
-    assert out.timed_out is True
-    assert out.exit_code == -1
+def test_the_executor_screen_still_refuses_before_anything_runs(root):
+    marker = root / "should_not_exist.txt"
+    executor = _executor(ShellTool(root), manager=RejectAllSecurity())
+    with pytest.raises(ToolInvocationError, match="Input validation failed"):
+        _shell(executor, f"echo x > {marker.name}")
+    assert not marker.exists()
+
+
+def test_an_instance_below_its_class_level_is_refused(root):
+    tool = ShellTool(root)
+    tool.isolation = None
+    with pytest.raises(ToolInvocationError) as caught:
+        _shell(_executor(tool), "echo hi")
+    assert isinstance(caught.value.__cause__, SandboxUnavailableError)
+
+
+def test_no_manager_refuses(root):
+    registry = ToolRegistry()
+    registry.register_tool(ShellTool(root))
+    with pytest.raises(ToolInvocationError) as caught:
+        asyncio.run(ToolExecutor(registry).aexecute("shell", {"command": "echo"}))
+    assert isinstance(caught.value.__cause__, SandboxUnavailableError)
+
+
+# The timeout policy, in-process.
+
+
+def test_no_limits_means_no_timeout(restore_settings_singleton):
+    assert shell_mod._effective_timeout(None, "shell") is None
+    assert shell_mod._effective_timeout(7, "shell") == 7
+
+
+def test_the_default_timeout_applies_when_a_call_passes_none(
+    restore_settings_singleton,
+):
+    config_mod.settings.limits.shell.default_timeout_seconds = 4
+    assert shell_mod._effective_timeout(None, "shell") == 4
+    assert shell_mod._effective_timeout(2, "shell") == 2
+
+
+def test_the_timeout_ceiling_reads_settings(restore_settings_singleton):
+    config_mod.settings.limits.shell.max_timeout_seconds = 2
+    with pytest.raises(ToolInvocationError, match="exceeds limits.shell.max_timeout"):
+        shell_mod._effective_timeout(5, "shell")
+    with pytest.raises(ToolInvocationError, match="No timeout was requested"):
+        shell_mod._effective_timeout(None, "shell")
+    assert shell_mod._effective_timeout(2, "shell") == 2
+
+
+def test_a_timeout_below_one_second_is_refused_by_the_schema():
+    with pytest.raises(ValueError):
+        ShellInput(command="echo", timeout=0)
+
+
+# The root check, in-process.
+
+
+def test_a_readable_root_passes_the_open_check(root):
+    shell_mod._check_root_reachable(root, "shell")
+
+
+def test_an_unreadable_root_names_the_fix(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root reads a mode-000 directory")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        with pytest.raises(ToolInvocationError) as caught:
+            shell_mod._check_root_reachable(locked, "shell")
+    finally:
+        locked.chmod(0o700)
+    assert "grant the root in a CapabilityBag path prefix" in str(caught.value)
+
+
+def test_a_missing_root_is_a_typed_failure(tmp_path):
+    with pytest.raises(ToolInvocationError, match="could not be opened"):
+        shell_mod._check_root_reachable(tmp_path / "gone", "shell")
+
+
+# The output cap and the rendering, in-process.
 
 
 def test_to_text_handles_bytes_str_and_none():
-    # TimeoutExpired carries partial output as raw bytes even under text=True;
-    # the decode helper must accept bytes, str, and None without raising.
     assert _to_text(None) == ""
     assert _to_text("plain") == "plain"
     assert _to_text(b"bytes here") == "bytes here"
@@ -118,15 +327,346 @@ def test_to_text_handles_bytes_str_and_none():
     assert _to_text(b"\xff\xfe") == "\ufffd\ufffd"
 
 
-@pytest.mark.asyncio
-async def test_timeout_ceiling_reads_settings(root, restore_settings_singleton):
-    import fairlib.core.config as config_mod
+def test_the_capped_buffer_keeps_the_head_and_marks_the_rest():
+    buffer = shell_mod._CappedBuffer(limit=10)
+    buffer.add(b"0123456")
+    buffer.add(b"789abcdef")
+    text = buffer.text()
+    assert text.startswith("0123456789")
+    assert "output truncated" in text
+    assert "10 of 16 bytes" in text
+    whole = shell_mod._CappedBuffer(limit=10)
+    whole.add(b"short")
+    assert whole.text() == "short"
 
-    config_mod.settings.limits.shell.max_timeout_seconds = 2
-    tool = ShellTool(root, AllowAllSecurity())
-    with pytest.raises(ToolInvocationError, match="exceeds limits.shell.max_timeout"):
-        await tool.acall(ShellInput(command="echo hi", timeout=5))
-    with pytest.raises(ToolInvocationError, match="No timeout was requested"):
-        await tool.acall(ShellInput(command="echo hi"))
-    out = await tool.acall(ShellInput(command="echo hi", timeout=1))
-    assert "hi" in out.render()
+
+def test_the_cap_is_well_below_the_reply_ceiling():
+    assert shell_mod._OUTPUT_CAP_BYTES * 2 < 64 * 1024 * 1024
+
+
+def test_render_shows_status_and_streams():
+    done = ShellResult(
+        command="ls", exit_code=0, stdout="a\n", stderr="", timed_out=False
+    )
+    assert done.render() == "$ ls  (exit 0)\nstdout:\na"
+    late = ShellResult(
+        command="x", exit_code=-1, stdout="", stderr="err\n", timed_out=True
+    )
+    assert late.render() == "$ x  (timed out)\nstderr:\nerr"
+    empty = ShellResult(
+        command="true", exit_code=0, stdout="", stderr="", timed_out=False
+    )
+    assert empty.render().endswith("(no output)")
+
+
+# The signal helper and the command runner, in-process. The injected signal
+# functions record their calls and signal nothing.
+
+
+class _Signals:
+    def __init__(self, previous: Any = signal.SIG_DFL, kill_raises: bool = False):
+        self.calls: list[tuple[str, int, Any]] = []
+        self.previous = previous
+        self.kill_raises = kill_raises
+
+    def kill_group(self, pgid: int, signum: int) -> None:
+        self.calls.append(("kill", pgid, signum))
+        if self.kill_raises:
+            raise PermissionError("refused")
+
+    def set_handler(self, signum: int, handler: Any) -> Any:
+        self.calls.append(("handler", signum, handler))
+        return self.previous
+
+
+def test_the_group_is_signalled_with_sigterm_ignored_then_restored():
+    signals = _Signals(previous=signal.default_int_handler)
+
+    async def scenario() -> None:
+        readers = asyncio.get_running_loop().create_future()
+        readers.set_result(None)
+        await shell_mod._end_own_group(
+            readers,
+            grace=0.1,
+            kill_group=signals.kill_group,
+            set_handler=signals.set_handler,
+        )
+
+    asyncio.run(scenario())
+    assert signals.calls == [
+        ("handler", signal.SIGTERM, signal.SIG_IGN),
+        ("kill", 0, signal.SIGTERM),
+        ("handler", signal.SIGTERM, signal.default_int_handler),
+    ]
+
+
+def test_the_handler_is_restored_when_the_signal_fails():
+    signals = _Signals(previous=None, kill_raises=True)
+
+    async def scenario() -> None:
+        readers = asyncio.get_running_loop().create_future()
+        await shell_mod._end_own_group(
+            readers,
+            grace=0.05,
+            kill_group=signals.kill_group,
+            set_handler=signals.set_handler,
+        )
+        assert readers.cancelled()
+
+    asyncio.run(scenario())
+    # A handler Python did not install reads as None and is restored as the default.
+    assert signals.calls[-1] == ("handler", signal.SIGTERM, signal.SIG_DFL)
+
+
+def test_a_handler_that_cannot_be_set_is_a_typed_failure():
+    def off_the_main_thread(signum: int, handler: Any) -> Any:
+        raise ValueError("signal only works in main thread")
+
+    async def scenario() -> None:
+        readers = asyncio.get_running_loop().create_future()
+        await shell_mod._end_own_group(
+            readers,
+            grace=0.05,
+            kill_group=_Signals().kill_group,
+            set_handler=off_the_main_thread,
+            tool_name="shell",
+        )
+
+    with pytest.raises(ToolInvocationError, match="main thread"):
+        asyncio.run(scenario())
+
+
+def test_the_collection_grace_is_bounded():
+    async def scenario() -> float:
+        readers = asyncio.get_running_loop().create_future()
+        started = time.monotonic()
+        await shell_mod._collect(readers, 0.2)
+        assert readers.cancelled()
+        return time.monotonic() - started
+
+    assert asyncio.run(scenario()) < 5
+
+
+def _run(command: str, cwd: Path, timeout: Optional[float], **kwargs: Any) -> Any:
+    return asyncio.run(
+        shell_mod._run_command(
+            "/bin/sh", command, cwd, timeout, tool_name="shell", **kwargs
+        )
+    )
+
+
+@linux_only
+def test_the_runner_captures_output_and_exit_status(root):
+    result = _run("cat hello.txt; echo oops 1>&2; exit 3", root, None)
+    assert result.exit_code == 3
+    assert result.timed_out is False
+    assert "file contents here" in result.stdout
+    assert "oops" in result.stderr
+
+
+@linux_only
+def test_the_runner_caps_each_stream(root, monkeypatch):
+    monkeypatch.setattr(shell_mod, "_OUTPUT_CAP_BYTES", 1000)
+    command = f"{sys.executable} -c \"import sys; sys.stdout.write('x' * 5000)\""
+    result = _run(command, root, None)
+    assert result.exit_code == 0
+    assert result.stdout.startswith("x" * 1000)
+    assert "output truncated" in result.stdout
+    assert len(result.stdout) < 1200
+
+
+@linux_only
+def test_the_runner_waits_on_the_exit_status_not_the_pipes(root):
+    marker = _marker()
+    command = (
+        f"{sys.executable} -c 'import time; time.sleep(3)' {marker} & echo started"
+    )
+    started = time.monotonic()
+    result = _run(command, root, None, grace=0.2)
+    elapsed = time.monotonic() - started
+    _force_kill(_processes_with(marker))
+    assert result.exit_code == 0
+    assert "started" in result.stdout
+    assert elapsed < 2.5
+
+
+@linux_only
+def test_the_runner_times_out_with_partial_output(root):
+    marker = _marker()
+
+    class _EndsTheMarked(_Signals):
+        # Stands in for the group signal: it ends only this test's command.
+        def kill_group(self, pgid: int, signum: int) -> None:
+            super().kill_group(pgid, signum)
+            _force_kill(_processes_with(marker))
+
+    signals = _EndsTheMarked()
+    command = (
+        "echo partial-out; echo partial-err 1>&2; "
+        f"exec {sys.executable} -c 'import time; time.sleep(60)' {marker}"
+    )
+    try:
+        result = _run(
+            command,
+            root,
+            0.5,
+            grace=0.5,
+            kill_group=signals.kill_group,
+            set_handler=signals.set_handler,
+        )
+    finally:
+        _force_kill(_processes_with(marker))
+    assert result.timed_out is True
+    assert result.exit_code == -1
+    assert "partial-out" in result.stdout
+    assert "partial-err" in result.stderr
+    assert ("kill", 0, signal.SIGTERM) in signals.calls
+
+
+def test_a_command_that_cannot_start_is_a_typed_failure(root):
+    with pytest.raises(ToolInvocationError, match="could not start"):
+        asyncio.run(
+            shell_mod._run_command(
+                str(root / "no-such-shell"), "echo", root, None, tool_name="shell"
+            )
+        )
+
+
+# The real isolated child, through the executor.
+
+
+@linux_only
+@supported_host_only
+@pytest.mark.usefixtures("work_root")
+class TestInTheIsolatedChild:
+    def test_echo(self, root):
+        text = _shell(_executor(ShellTool(root)), "echo hi")
+        assert "(exit 0)" in text
+        assert "hi" in text
+
+    def test_a_pipe(self, root):
+        text = _shell(_executor(ShellTool(root)), "cat hello.txt | grep contents")
+        assert "(exit 0)" in text
+        assert "file contents here" in text
+
+    def test_a_redirect_into_the_root(self, root):
+        text = _shell(_executor(ShellTool(root)), "echo written > out.txt")
+        assert "(exit 0)" in text
+        assert (root / "out.txt").read_text() == "written\n"
+
+    def test_python3_is_the_running_interpreter(self, root):
+        text = _shell(
+            _executor(ShellTool(root)), "python3 -c 'import sys; print(sys.prefix)'"
+        )
+        assert "(exit 0)" in text
+        assert sys.prefix in text
+
+    def test_a_write_outside_the_root_fails(self, root, tmp_path):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        text = _shell(_executor(ShellTool(root)), f"echo x > {outside}/leak.txt")
+        assert "(exit 0)" not in text
+        assert "Permission denied" in text
+        assert not (outside / "leak.txt").exists()
+
+    def test_a_second_bag_path_is_writable_too(self, root, tmp_path):
+        other = tmp_path / "other"
+        other.mkdir()
+        executor = _executor(ShellTool(root), paths=[str(root), str(other)])
+        text = _shell(executor, f"echo x > {other}/also.txt")
+        assert "(exit 0)" in text
+        assert (other / "also.txt").read_text() == "x\n"
+
+    def test_a_socket_fails(self, root):
+        probe = (
+            "python3 -c 'import socket\n"
+            "try:\n"
+            "    socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+            '    print("socket-opened")\n'
+            "except OSError as exc:\n"
+            '    print("socket-refused", exc.errno)\''
+        )
+        text = _shell(_executor(ShellTool(root)), probe)
+        assert "stdout:\nsocket-refused" in text
+        assert "stdout:\nsocket-opened" not in text
+
+    def test_no_grant_for_the_root_names_the_fix(self, root, tmp_path):
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        executor = _executor(ShellTool(root), paths=[str(elsewhere)])
+        with pytest.raises(ToolInvocationError) as caught:
+            _shell(executor, "echo hi")
+        assert "grant the root in a CapabilityBag path prefix" in str(caught.value)
+
+    def test_the_timeout_ceiling_is_refused(self, root, restore_settings_singleton):
+        config_mod.settings.limits.shell.max_timeout_seconds = 2
+        with pytest.raises(ToolInvocationError, match="exceeds"):
+            _shell(_executor(ShellTool(root)), "echo hi", timeout=5)
+
+    def test_a_timeout_returns_partial_output_and_leaves_nothing(self, root):
+        marker = _marker()
+        command = f"echo partial-out; echo partial-err 1>&2; {_sleeper(marker)}"
+        started = time.monotonic()
+        text = _shell(_executor(ShellTool(root)), command, timeout=1)
+        elapsed = time.monotonic() - started
+        assert "(timed out)" in text
+        assert "partial-out" in text
+        assert "partial-err" in text
+        assert elapsed < PATIENCE_SECONDS
+        assert _survivors(marker) == []
+
+    def test_a_command_that_ignores_sigterm_ends_after_the_grace(self, root):
+        marker = _marker()
+        command = f"trap '' TERM; echo partial-out; {_sleeper(marker)}"
+        started = time.monotonic()
+        text = _shell(_executor(ShellTool(root)), command, timeout=1)
+        elapsed = time.monotonic() - started
+        assert "(timed out)" in text
+        assert "partial-out" in text
+        assert elapsed >= 1.9
+        assert elapsed < PATIENCE_SECONDS
+        assert _survivors(marker) == []
+
+    def test_a_background_process_ends_when_the_call_returns(self, root):
+        marker = _marker()
+        started = time.monotonic()
+        text = _shell(_executor(ShellTool(root)), f"{_sleeper(marker)} & echo started")
+        elapsed = time.monotonic() - started
+        assert "(exit 0)" in text
+        assert "started" in text
+        assert elapsed < 30
+        assert _survivors(marker) == []
+
+    def test_a_shorter_compute_wall_ends_the_call_first(self, root, compute):
+        compute(wall_seconds=2.0)
+        marker = _marker()
+        with pytest.raises(ResourceExhaustedError):
+            _shell(_executor(ShellTool(root)), _sleeper(marker), timeout=30)
+        assert _survivors(marker) == []
+
+    def test_kill_zero_ends_the_tool_as_a_worker_failure(self, root):
+        with pytest.raises(ToolInvocationError) as caught:
+            _shell(_executor(ShellTool(root)), "echo before; kill 0")
+        assert isinstance(caught.value.__cause__, SandboxWorkerError)
+
+    def test_output_is_capped_below_the_reply_ceiling(self, root):
+        command = "python3 -c \"import sys; sys.stdout.write('x' * (3 * 1024 * 1024))\""
+        text = _shell(_executor(ShellTool(root)), command)
+        assert "(exit 0)" in text
+        assert "output truncated" in text
+        assert len(text) < 2 * 1024 * 1024
+
+    def test_an_undeclared_program_is_refused(self, root):
+        text = _shell(_executor(ShellTool(root, executables=("ls",))), "cat hello.txt")
+        assert "(exit 0)" not in text
+        assert "file contents here" not in text
+
+    def test_an_added_program_runs(self, root):
+        from fairlib.modules.security.bounded_runner import missing_executables
+
+        if missing_executables(("git",)):
+            pytest.skip("git is not installed on this host")
+        tool = ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES, "git"))
+        text = _shell(_executor(tool), "git --version")
+        assert "(exit 0)" in text
+        assert "git version" in text

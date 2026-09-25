@@ -30,14 +30,23 @@ _BINARY_SNIFF_BYTES = 8192
 def normalize_root(root: "str | Path | None") -> Path:
     """Resolve and validate the confinement root at construction time.
 
-    A missing or non-directory root is a setup error, so it raises
-    ConfigurationError here rather than failing on the first dispatch.
+    A missing or non-directory root, or a ~name whose home directory cannot
+    be determined, is a setup error, so it raises ConfigurationError here
+    rather than failing on the first dispatch.
     """
     if root is None:
         raise ConfigurationError(
             "A standard file tool requires an explicit root directory; none was given."
         )
-    resolved = Path(root).expanduser().resolve()
+    try:
+        expanded = Path(root).expanduser()
+    except RuntimeError as exc:
+        # A leading ~name whose user has no home directory.
+        raise ConfigurationError(
+            f"Standard file tool root '{root}' names a home directory that "
+            "cannot be determined."
+        ) from exc
+    resolved = expanded.resolve()
     if not resolved.is_dir():
         raise ConfigurationError(
             f"Standard file tool root '{resolved}' is not an existing directory."
