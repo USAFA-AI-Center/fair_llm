@@ -1305,7 +1305,7 @@ class _Worker:
             if module.signal_scope_needed(support.landlock_abi)
             else None
         )
-        program = module.build_seccomp_program(table, scope)
+        program = module.build_seccomp_program(table, scope, os.getpid())
         refusal = single_threaded()
         if refusal is not None:
             return refusal

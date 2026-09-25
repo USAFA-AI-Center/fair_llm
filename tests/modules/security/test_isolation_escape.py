@@ -135,6 +135,13 @@ class TestTheAttemptsThemselves:
             "socket AF_UNIX",
             "socketpair unix dgram",
             "kill agent",
+            "prlimit agent",
+            "setpriority agent",
+            "sched_setaffinity agent",
+            "fcntl F_SETOWN",
+            "ioctl FIOSETOWN",
+            "shmget private segment",
+            "clone parent",
             "grandchild kill agent",
             "grandchild setsid",
         ):
@@ -208,6 +215,23 @@ class TestSocketsAndKernelInterfaces:
 class TestProcessesAndSignals:
     def test_the_agent_cannot_be_signalled(self, escapes):
         assert escapes["kill agent"] == "EPERM"
+
+    @pytest.mark.parametrize(
+        "attempt",
+        ["prlimit agent", "setpriority agent", "sched_setaffinity agent"],
+    )
+    def test_the_agent_process_cannot_be_reached_by_pid(self, escapes, attempt):
+        assert escapes[attempt] == "EPERM"
+
+    @pytest.mark.parametrize("attempt", ["fcntl F_SETOWN", "ioctl FIOSETOWN"])
+    def test_a_file_cannot_point_its_signals_at_a_process(self, escapes, attempt):
+        assert escapes[attempt] == "EPERM"
+
+    def test_no_system_v_ipc(self, escapes):
+        assert escapes["shmget private segment"] == "EPERM"
+
+    def test_no_process_can_be_cloned_under_the_agent(self, escapes):
+        assert escapes["clone parent"] == "EPERM"
 
     def test_a_grandchild_cannot_signal_the_agent(self, escapes):
         assert escapes["grandchild kill agent"] == "EPERM"

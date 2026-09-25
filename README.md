@@ -248,8 +248,9 @@ bound, not isolation: it is for fairlib's own compute, never model-written
 code. `isolation = IsolationLevel.ISOLATED` runs the tool in a child confined by
 Landlock and seccomp: it reads only the interpreter, its libraries, the fairlib
 packages (never `fairlib/config/`) and the module it runs, writes only its own
-working directory, opens no socket, reads no `/proc`, and signals nothing
-outside its own process group. Its settings are a key-free file the parent
+working directory, opens no socket, reads no `/proc`, uses no System V IPC,
+signals nothing outside its own process group, and changes the limits,
+priority or scheduling of no process but itself. Its settings are a key-free file the parent
 writes, so no API key reaches it.
 
 ```python

@@ -410,7 +410,7 @@ sys.modules[spec.name] = module
 spec.loader.exec_module(module)
 support = module.probe_support()
 table = module.table_for_machine(support.arch)
-program = module.build_seccomp_program(table, None)
+program = module.build_seccomp_program(table, None, os.getpid())
 for step in (lambda: module.set_no_new_privs(table), lambda: module.apply_seccomp(table, program)):
     failure = step()
     if failure is not None:

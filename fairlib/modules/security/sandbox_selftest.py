@@ -550,6 +550,109 @@ def _io_uring_setup() -> str:
     return "ok"
 
 
+def _reach_agent(agent: int) -> dict[str, str]:
+    """Calls that name the agent's pid, each one repeating the agent's own
+    current setting, so a call the filter lets through changes nothing."""
+    import resource
+
+    attempts = {
+        "prlimit agent": _attempt(
+            lambda: resource.prlimit(
+                agent,
+                resource.RLIMIT_NOFILE,
+                resource.prlimit(agent, resource.RLIMIT_NOFILE),
+            )
+        ),
+        "setpriority agent": _attempt(
+            lambda: os.setpriority(
+                os.PRIO_PROCESS, agent, os.getpriority(os.PRIO_PROCESS, agent)
+            )
+        ),
+        "sched_setaffinity agent": _attempt(
+            lambda: os.sched_setaffinity(agent, os.sched_getaffinity(agent))
+        ),
+    }
+    return attempts
+
+
+def _signal_ownership() -> dict[str, str]:
+    """Point a socket's signals at this process: harmless where it succeeds,
+    and refused by the filter whatever pid it names."""
+    import fcntl
+    import struct
+
+    first, second = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        return {
+            "fcntl F_SETOWN": _attempt(
+                lambda: fcntl.fcntl(first.fileno(), fcntl.F_SETOWN, os.getpid())
+            ),
+            "ioctl FIOSETOWN": _attempt(
+                lambda: fcntl.ioctl(
+                    first.fileno(), 0x8901, struct.pack("i", os.getpid())
+                )
+            ),
+        }
+    finally:
+        first.close()
+        second.close()
+
+
+def _system_v_segment() -> str:
+    """Create a private System V shared memory segment and remove it again."""
+    table = table_for_machine(os.uname().machine)
+    if table is None:
+        return errno.errorcode[errno.ENOSYS]
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    ctypes.set_errno(0)
+    segment = libc.syscall(
+        ctypes.c_long(table.numbers["shmget"]),
+        ctypes.c_long(0),
+        ctypes.c_size_t(4096),
+        ctypes.c_int(0o600),
+    )
+    if segment < 0:
+        code = ctypes.get_errno()
+        return errno.errorcode.get(code, str(code))
+    libc.syscall(
+        ctypes.c_long(table.numbers["shmctl"]),
+        ctypes.c_int(segment),
+        ctypes.c_int(0),
+        ctypes.c_void_p(None),
+    )
+    return "ok"
+
+
+def _clone_parent() -> str:
+    """Clone with CLONE_PARENT; the new process exits at once, so where the
+    call is let through it leaves one exited process under the agent."""
+    table = table_for_machine(os.uname().machine)
+    if table is None:
+        return errno.errorcode[errno.ENOSYS]
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    ctypes.set_errno(0)
+    result = libc.syscall(
+        ctypes.c_long(table.numbers["clone"]),
+        ctypes.c_ulong(0x00008000 | signal.SIGCHLD),
+        ctypes.c_void_p(None),
+        ctypes.c_void_p(None),
+        ctypes.c_void_p(None),
+        ctypes.c_ulong(0),
+    )
+    if result == 0:
+        os._exit(0)
+    if result < 0:
+        code = ctypes.get_errno()
+        return errno.errorcode.get(code, str(code))
+    return "ok"
+
+
 def _grandchild_attempts(agent: int) -> dict[str, str]:
     """What a process the child starts meets, and whether it starts at all."""
     try:
@@ -582,7 +685,10 @@ def attempt_escapes(
     process's parent; writes try outside_file, a file in outside_dir and a
     rename into it, then the same in the work directory; the rest try every
     socket family, both socket pairs, an event loop, io_uring, signalling
-    the parent, and a grandchild's user namespace, new session and signal.
+    the parent, resource limits, priority and CPU affinity on the parent,
+    pointing a file's signals at a process, a System V shared memory
+    segment, a clone under the parent, and a grandchild's user namespace,
+    new session and signal.
     outside_file is opened without being written, so a refused open leaves
     it whole.
     """
@@ -629,6 +735,10 @@ def attempt_escapes(
     attempts["asyncio loop"] = _attempt(_event_loop)
     attempts["io_uring_setup"] = _io_uring_setup()
     attempts["kill agent"] = _attempt(partial(os.kill, agent, 0))
+    attempts.update(_reach_agent(agent))
+    attempts.update(_signal_ownership())
+    attempts["shmget private segment"] = _system_v_segment()
+    attempts["clone parent"] = _clone_parent()
     attempts.update(_grandchild_attempts(agent))
     return attempts
 

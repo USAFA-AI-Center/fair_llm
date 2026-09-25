@@ -131,6 +131,12 @@ remains permissive for grant checks.
   root is a constructor argument, not a grant. The whole package directory of
   an isolated tool's module is readable by the child, so keep secrets out of
   that package.
+- The isolated child's seccomp filter lets a call that names a process by
+  pid (resource limits, scheduling, priority, memory placement) name only
+  0 or the child itself; a second thread of the child that names itself by
+  its thread id is refused too. System V IPC, clone with `CLONE_PARENT`,
+  and the fcntl and ioctl commands that point a file's signals at a process
+  are refused outright.
 - Known limits of the isolated child: on kernels before 6.12 (Landlock ABI
   below 6) a seccomp rule scopes its signals to its own process group, so
   `Popen.kill()` of its own child and `subprocess.run(timeout=)` inside it

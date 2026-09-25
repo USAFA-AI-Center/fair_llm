@@ -129,6 +129,30 @@ X86_64_NUMBERS = {
     "landlock_create_ruleset": 444,
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
+    "prlimit64": 302,
+    "setpriority": 141,
+    "sched_setparam": 142,
+    "sched_setscheduler": 144,
+    "sched_setaffinity": 203,
+    "sched_setattr": 314,
+    "ioprio_set": 251,
+    "migrate_pages": 256,
+    "move_pages": 279,
+    "get_robust_list": 274,
+    "fcntl": 72,
+    "ioctl": 16,
+    "shmget": 29,
+    "shmat": 30,
+    "shmctl": 31,
+    "shmdt": 67,
+    "semget": 64,
+    "semop": 65,
+    "semctl": 66,
+    "semtimedop": 220,
+    "msgget": 68,
+    "msgsnd": 69,
+    "msgrcv": 70,
+    "msgctl": 71,
 }
 AARCH64_NUMBERS = {
     "socket": 198,
@@ -183,6 +207,30 @@ AARCH64_NUMBERS = {
     "landlock_create_ruleset": 444,
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
+    "prlimit64": 261,
+    "setpriority": 140,
+    "sched_setparam": 118,
+    "sched_setscheduler": 119,
+    "sched_setaffinity": 122,
+    "sched_setattr": 274,
+    "ioprio_set": 30,
+    "migrate_pages": 238,
+    "move_pages": 239,
+    "get_robust_list": 100,
+    "fcntl": 25,
+    "ioctl": 29,
+    "shmget": 194,
+    "shmat": 196,
+    "shmctl": 195,
+    "shmdt": 197,
+    "semget": 190,
+    "semop": 193,
+    "semctl": 191,
+    "semtimedop": 192,
+    "msgget": 186,
+    "msgsnd": 189,
+    "msgrcv": 188,
+    "msgctl": 187,
 }
 
 # Every call the program refuses by name alone, whatever its arguments.
@@ -224,7 +272,33 @@ REFUSED_BY_NAME = (
     "quotactl",
     "syslog",
     "truncate",
+    "shmget",
+    "shmat",
+    "shmctl",
+    "shmdt",
+    "semget",
+    "semop",
+    "semctl",
+    "semtimedop",
+    "msgget",
+    "msgsnd",
+    "msgrcv",
+    "msgctl",
 )
+# Calls whose first argument names a process: 0 or the child only.
+OWN_PID_CALLS = (
+    "prlimit64",
+    "sched_setparam",
+    "sched_setscheduler",
+    "sched_setaffinity",
+    "sched_setattr",
+    "migrate_pages",
+    "move_pages",
+    "get_robust_list",
+)
+CLONE_PARENT = 0x00008000
+F_SETOWN, F_GETOWN, F_SETSIG, F_SETOWN_EX, F_GETFL = 8, 9, 10, 15, 3
+FIOSETOWN, SIOCSPGRP, FIONREAD = 0x8901, 0x8902, 0x541B
 SIGNAL_REFUSED = ("tkill", "pidfd_send_signal", "rt_sigqueueinfo", "rt_tgsigqueueinfo")
 
 
@@ -277,9 +351,9 @@ def seccomp_data(nr: int, arch: int = AUDIT_ARCH_X86_64, *args: int) -> bytes:
 
 X86 = SYSCALL_TABLES[AUDIT_ARCH_X86_64]
 ARM = SYSCALL_TABLES[AUDIT_ARCH_AARCH64]
-SCOPED = build_seccomp_program(X86, SignalScope(pid=PID, pgid=PGID))
-UNSCOPED = build_seccomp_program(X86, None)
-ARM_SCOPED = build_seccomp_program(ARM, SignalScope(pid=PID, pgid=PGID))
+SCOPED = build_seccomp_program(X86, SignalScope(pid=PID, pgid=PGID), PID)
+UNSCOPED = build_seccomp_program(X86, None, PID)
+ARM_SCOPED = build_seccomp_program(ARM, SignalScope(pid=PID, pgid=PGID), PID)
 
 
 def verdict(name: str, *args: int, program: bytes = SCOPED) -> int:
@@ -326,7 +400,7 @@ class TestSeccompProgram:
     @pytest.mark.parametrize("program", [SCOPED, UNSCOPED, ARM_SCOPED])
     def test_program_fits_the_kernel_limit(self, program: bytes) -> None:
         assert len(program) % 8 == 0
-        assert 0 < len(program) // 8 < BPF_MAXINSNS
+        assert 0 < len(program) // 8 <= BPF_MAXINSNS
 
     @pytest.mark.parametrize(
         "arch", [AUDIT_ARCH_AARCH64, AUDIT_ARCH_I386, AUDIT_ARCH_ARM, 0]
@@ -418,6 +492,57 @@ class TestSeccompProgram:
         assert verdict("kill", PARENT_PID, 0, program=UNSCOPED) == ALLOW
         assert verdict("tkill", PARENT_PID, 9, program=UNSCOPED) == ALLOW
         assert verdict("tgkill", PARENT_PID, PARENT_PID, 9, program=UNSCOPED) == ALLOW
+
+    @pytest.mark.parametrize("program", [SCOPED, UNSCOPED])
+    def test_clone_parent_is_refused(self, program: bytes) -> None:
+        assert verdict("clone", CLONE_PARENT | SIGCHLD, program=program) == EPERM
+
+    @pytest.mark.parametrize("program", [SCOPED, UNSCOPED])
+    @pytest.mark.parametrize("name", OWN_PID_CALLS)
+    def test_process_calls_reach_only_zero_or_the_child(
+        self, name: str, program: bytes
+    ) -> None:
+        assert verdict(name, 0, 7, program=program) == ALLOW
+        assert verdict(name, PID, 7, program=program) == ALLOW
+        assert verdict(name, PARENT_PID, 7, program=program) == EPERM
+        assert verdict(name, 1, 7, program=program) == EPERM
+
+    @pytest.mark.parametrize(
+        ("name", "single"), [("setpriority", 0), ("ioprio_set", 1)]
+    )
+    def test_priority_calls_reach_only_the_child_process(
+        self, name: str, single: int
+    ) -> None:
+        for program in (SCOPED, UNSCOPED):
+            assert verdict(name, single, 0, 5, program=program) == ALLOW
+            assert verdict(name, single, PID, 5, program=program) == ALLOW
+            assert verdict(name, single, PARENT_PID, 5, program=program) == EPERM
+            assert verdict(name, single + 1, 0, 5, program=program) == EPERM
+            assert verdict(name, single + 2, 0, 5, program=program) == EPERM
+
+    @pytest.mark.parametrize("program", [SCOPED, UNSCOPED])
+    def test_fcntl_signal_ownership_is_refused(self, program: bytes) -> None:
+        for command in (F_SETOWN, F_SETSIG, F_SETOWN_EX):
+            assert verdict("fcntl", 3, command, PID, program=program) == EPERM
+        for command in (F_GETFL, F_GETOWN):
+            assert verdict("fcntl", 3, command, 0, program=program) == ALLOW
+
+    @pytest.mark.parametrize("program", [SCOPED, UNSCOPED])
+    def test_ioctl_signal_ownership_is_refused(self, program: bytes) -> None:
+        for command in (FIOSETOWN, SIOCSPGRP):
+            assert verdict("ioctl", 3, command, 0, program=program) == EPERM
+        assert verdict("ioctl", 3, FIONREAD, 0, program=program) == ALLOW
+
+    def test_aarch64_program_scopes_process_calls_too(self) -> None:
+        def arm(name: str, *args: int) -> int:
+            return run_bpf(
+                ARM_SCOPED, seccomp_data(ARM.numbers[name], AUDIT_ARCH_AARCH64, *args)
+            )
+
+        assert arm("prlimit64", PARENT_PID, 7) == EPERM
+        assert arm("prlimit64", 0, 7) == ALLOW
+        assert arm("shmget", 0, 4096, 0) == EPERM
+        assert arm("clone", CLONE_PARENT | SIGCHLD) == EPERM
 
     @pytest.mark.parametrize(
         "name",
@@ -801,7 +926,7 @@ spec.loader.exec_module(module)
 support = module.probe_support()
 table = module.table_for_machine(support.arch)
 if table is not None:
-    module.build_seccomp_program(table, module.SignalScope(pid=1, pgid=1))
+    module.build_seccomp_program(table, module.SignalScope(pid=1, pgid=1), 1)
 module.build_rule_set({str(tmp_path)!r}, module.InterpreterLayout.current())
 after = state()
 print(json.dumps({{

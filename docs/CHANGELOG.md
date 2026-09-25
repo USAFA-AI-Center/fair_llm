@@ -258,7 +258,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the module it runs, and it writes only its working directory and the
   null device. It cannot create a socket of any family, start io_uring,
   leave its process group, trace a process, signal a process outside its
-  own group, mount anything, make a namespace or read `/proc`, and every
+  own group, mount anything, make a namespace, read `/proc`, use System V
+  IPC, start a process under the agent, point a file's signals at a
+  process, or change the resource limits, priority, scheduling or memory
+  placement of any process but itself, and every
   process it starts inherits all of that. A plain top-level module is
   granted its own file, so a `.env` beside it stays unreadable; a module
   inside a package is granted that package's whole directory, so keep

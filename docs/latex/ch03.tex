@@ -410,8 +410,9 @@ component of the agent's design.
   confines with Landlock and a seccomp filter: it reads only the
   interpreter, its libraries, the fairlib packages (never the package's
   config directory) and the module it runs, writes only its own working
-  directory, opens no socket, reads no /proc, and signals nothing outside
-  its own process group. Its settings come from a key-free file the parent
+  directory, opens no socket, reads no /proc, uses no System V IPC,
+  signals nothing outside its own process group, and changes the limits,
+  priority or scheduling of no process but itself. Its settings come from a key-free file the parent
   writes, so no API key reaches it.
 \item
   \textbf{Model-written code:} The security manager's

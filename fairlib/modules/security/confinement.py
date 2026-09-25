@@ -17,9 +17,13 @@ x86_64. It refuses with EPERM every socket, every socket pair except a Unix
 stream pair (the asyncio self-pipe), io_uring, new sessions and process
 groups, tracing and cross-process memory, the whole mount family, chroot,
 namespaces, the key store, BPF, perf, userfaultfd, handle-based opens,
-fanotify, quotas, the kernel log and path truncation. It lets personality
-only query, answers clone3 with ENOSYS so the C library falls back to clone,
-whose flags it can read, and refuses clone with any new-namespace flag.
+fanotify, quotas, the kernel log, path truncation and System V IPC. It lets
+personality only query, answers clone3 with ENOSYS so the C library falls
+back to clone, whose flags it can read, and refuses clone with any
+new-namespace flag or CLONE_PARENT. The calls that name another process by
+pid (resource limits, scheduling, priority, memory placement, the robust
+futex list) may name only 0 or the child itself, and the fcntl and ioctl
+commands that point a file's signals at a process are refused.
 Under a signal scope, kill reaches only the child itself, its own process
 group and 0, tgkill only the child's own thread group, and every other
 signal call is refused; a pid argument is compared on its low 32 bits,
@@ -121,6 +125,30 @@ _X86_64_NUMBERS = {
     "landlock_create_ruleset": 444,
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
+    "prlimit64": 302,
+    "setpriority": 141,
+    "sched_setparam": 142,
+    "sched_setscheduler": 144,
+    "sched_setaffinity": 203,
+    "sched_setattr": 314,
+    "ioprio_set": 251,
+    "migrate_pages": 256,
+    "move_pages": 279,
+    "get_robust_list": 274,
+    "fcntl": 72,
+    "ioctl": 16,
+    "shmget": 29,
+    "shmat": 30,
+    "shmctl": 31,
+    "shmdt": 67,
+    "semget": 64,
+    "semop": 65,
+    "semctl": 66,
+    "semtimedop": 220,
+    "msgget": 68,
+    "msgsnd": 69,
+    "msgrcv": 70,
+    "msgctl": 71,
 }
 
 # The generic table arm64 uses. Not yet run on an arm64 host.
@@ -177,6 +205,30 @@ _AARCH64_NUMBERS = {
     "landlock_create_ruleset": 444,
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
+    "prlimit64": 261,
+    "setpriority": 140,
+    "sched_setparam": 118,
+    "sched_setscheduler": 119,
+    "sched_setaffinity": 122,
+    "sched_setattr": 274,
+    "ioprio_set": 30,
+    "migrate_pages": 238,
+    "move_pages": 239,
+    "get_robust_list": 100,
+    "fcntl": 25,
+    "ioctl": 29,
+    "shmget": 194,
+    "shmat": 196,
+    "shmctl": 195,
+    "shmdt": 197,
+    "semget": 190,
+    "semop": 193,
+    "semctl": 191,
+    "semtimedop": 192,
+    "msgget": 186,
+    "msgsnd": 189,
+    "msgrcv": 188,
+    "msgctl": 187,
 }
 
 SYSCALL_TABLES: Mapping[int, SyscallTable] = MappingProxyType(
@@ -247,8 +299,59 @@ REFUSED_SYSCALLS: tuple[str, ...] = (
     "quotactl",
     "syslog",
     "truncate",
+    "shmget",
+    "shmat",
+    "shmctl",
+    "shmdt",
+    "semget",
+    "semop",
+    "semctl",
+    "semtimedop",
+    "msgget",
+    "msgsnd",
+    "msgrcv",
+    "msgctl",
 )
-"""Calls refused with EPERM whatever their arguments."""
+"""Calls refused with EPERM whatever their arguments. The System V IPC calls
+are here because their objects are shared by every process of the same user,
+outside any filesystem rule."""
+
+OWN_PID_SYSCALLS: tuple[str, ...] = (
+    "prlimit64",
+    "sched_setparam",
+    "sched_setscheduler",
+    "sched_setaffinity",
+    "sched_setattr",
+    "migrate_pages",
+    "move_pages",
+    "get_robust_list",
+)
+"""Calls whose first argument names a process: allowed only for 0 or the
+child's own pid, refused with EPERM for any other process. A thread of the
+child other than its first names itself by its thread id, which the filter
+cannot know in advance, so such a call from that thread is refused too."""
+
+WHO_PID_SYSCALLS: Mapping[str, int] = MappingProxyType(
+    {"setpriority": 0, "ioprio_set": 1}
+)
+"""Calls that name their target as a (which, who) pair: allowed only when
+which is the single-process selector given here and who is 0 or the child's
+own pid. A process group or user target is refused with EPERM."""
+
+FCNTL_REFUSED_COMMANDS: tuple[int, ...] = (
+    8,  # F_SETOWN
+    10,  # F_SETSIG
+    15,  # F_SETOWN_EX
+)
+"""fcntl commands refused with EPERM: each points a file's signals at a
+process of the caller's choosing, which would deliver a signal around the
+signal scope."""
+
+IOCTL_REFUSED_COMMANDS: tuple[int, ...] = (
+    0x8901,  # FIOSETOWN
+    0x8902,  # SIOCSPGRP
+)
+"""ioctl commands refused with EPERM for the same reason as the fcntl ones."""
 
 SIGNAL_REFUSED_SYSCALLS: tuple[str, ...] = (
     "tkill",
@@ -274,6 +377,11 @@ CLONE_NAMESPACE_FLAGS = (
     | 0x20000000  # pid
     | 0x40000000  # network
 )
+CLONE_PARENT = 0x00008000
+CLONE_REFUSED_FLAGS = CLONE_NAMESPACE_FLAGS | CLONE_PARENT
+"""Clone flags refused with EPERM: every new namespace, and CLONE_PARENT,
+which would make the new process a child of the agent rather than of the
+isolated child, outside its process group and its kill."""
 PERSONALITY_QUERY = 0xFFFFFFFF
 
 _AF_UNIX = 1
@@ -350,16 +458,45 @@ def _allow_values(
     return block
 
 
+def _refuse_values(
+    offset: int, values: Sequence[int]
+) -> list[tuple[int, int, int, int]]:
+    """Refuse the call with EPERM when the argument word equals one of values,
+    else reload the call number and fall through."""
+    block = [_op(_BPF_LD_W_ABS, offset)]
+    for value in values:
+        block.append(_op(_BPF_JEQ_K, value, 0, 1))
+        block.append(_op(_BPF_RET_K, _errno(errno.EPERM)))
+    block.append(_op(_BPF_LD_W_ABS, _DATA_NR))
+    return block
+
+
+def _allow_selector_and_values(
+    selector: int, values: Sequence[int]
+) -> list[tuple[int, int, int, int]]:
+    """Allow the call when the first argument word is selector and the second
+    equals one of values, else EPERM."""
+    tail = _allow_values(_DATA_ARG1, values)
+    return [
+        _op(_BPF_LD_W_ABS, _DATA_ARG0),
+        _op(_BPF_JEQ_K, selector, 0, len(tail) - 1),
+        *tail,
+    ]
+
+
 def build_seccomp_program(
-    table: SyscallTable, signal_scope: Optional[SignalScope]
+    table: SyscallTable, signal_scope: Optional[SignalScope], own_pid: int
 ) -> bytes:
     """Build the filter for one architecture as the bytes of a sock_filter array.
 
-    Each block starts with the call number in the accumulator and either
-    returns or reloads the number before the next block runs.
+    own_pid is the pid of the child that installs the filter: the calls that
+    name a process may name only it or 0. Each block starts with the call
+    number in the accumulator and either returns or reloads the number before
+    the next block runs.
     """
     numbers = table.numbers
     eperm = _errno(errno.EPERM)
+    own = own_pid & 0xFFFFFFFF
     program = [
         _op(_BPF_LD_W_ABS, _DATA_ARCH),
         _op(_BPF_JEQ_K, table.audit_arch, 1, 0),
@@ -386,7 +523,7 @@ def build_seccomp_program(
         numbers["clone"],
         [
             _op(_BPF_LD_W_ABS, _DATA_ARG0),
-            _op(_BPF_JSET_K, CLONE_NAMESPACE_FLAGS, 0, 1),
+            _op(_BPF_JSET_K, CLONE_REFUSED_FLAGS, 0, 1),
             _op(_BPF_RET_K, eperm),
             _op(_BPF_LD_W_ABS, _DATA_NR),
         ],
@@ -394,11 +531,25 @@ def build_seccomp_program(
     program += _guarded(
         numbers["personality"], _allow_values(_DATA_ARG0, [PERSONALITY_QUERY])
     )
+    for name in OWN_PID_SYSCALLS:
+        program += _guarded(numbers[name], _allow_values(_DATA_ARG0, [0, own]))
+    for name, selector in WHO_PID_SYSCALLS.items():
+        program += _guarded(
+            numbers[name], _allow_selector_and_values(selector, [0, own])
+        )
+    program += _guarded(
+        numbers["fcntl"], _refuse_values(_DATA_ARG1, FCNTL_REFUSED_COMMANDS)
+    )
+    program += _guarded(
+        numbers["ioctl"], _refuse_values(_DATA_ARG1, IOCTL_REFUSED_COMMANDS)
+    )
     if signal_scope is not None:
-        own = signal_scope.pid & 0xFFFFFFFF
+        scoped = signal_scope.pid & 0xFFFFFFFF
         group = -signal_scope.pgid & 0xFFFFFFFF
-        program += _guarded(numbers["kill"], _allow_values(_DATA_ARG0, [own, 0, group]))
-        program += _guarded(numbers["tgkill"], _allow_values(_DATA_ARG0, [own]))
+        program += _guarded(
+            numbers["kill"], _allow_values(_DATA_ARG0, [scoped, 0, group])
+        )
+        program += _guarded(numbers["tgkill"], _allow_values(_DATA_ARG0, [scoped]))
         for name in SIGNAL_REFUSED_SYSCALLS:
             program += _guarded(numbers[name], [_op(_BPF_RET_K, eperm)])
     for name in REFUSED_SYSCALLS:
@@ -935,7 +1086,7 @@ def apply_seccomp(table: SyscallTable, program: bytes) -> Optional[str]:
     the whole install, and the kernel names that thread.
     """
     count, remainder = divmod(len(program), ctypes.sizeof(_Instruction))
-    if remainder or not 0 < count < BPF_MAXINSNS:
+    if remainder or not 0 < count <= BPF_MAXINSNS:
         return f"The seccomp program is malformed: {len(program)} bytes."
     buffer = ctypes.create_string_buffer(program, len(program))
     fprog = _SockFprog(len=count, filter=ctypes.addressof(buffer))
