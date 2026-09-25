@@ -267,6 +267,90 @@ class _TaskScope:
         return command + ["--"] + child
 
 
+_DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _entries(dir_fd: int) -> list[tuple[str, bool]]:
+    """The names in the open directory dir_fd, each with whether it is a directory.
+
+    A symbolic link is never a directory here, so nothing is followed.
+    """
+    with os.scandir(dir_fd) as listing:
+        return [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in listing]
+
+
+def _open_directory(parent_fd: int, name: str) -> int:
+    """Make the directory name under parent_fd the owner's to empty, then open it."""
+    os.chmod(name, _OWNER_ONLY, dir_fd=parent_fd, follow_symlinks=False)
+    return os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
+
+
+def _hoist(from_fd: int, name: str, top_fd: int, serial: int) -> int:
+    """Move the directory name from from_fd to the top directory under a fresh name.
+
+    Returns the next serial to try. A name the top directory already holds
+    is skipped, never replaced.
+    """
+    while True:
+        target = f".fairlib-remove-{serial}"
+        serial += 1
+        try:
+            os.stat(target, dir_fd=top_fd, follow_symlinks=False)
+            continue
+        except FileNotFoundError:
+            pass
+        os.rename(name, target, src_dir_fd=from_fd, dst_dir_fd=top_fd)
+        return serial
+
+
+def _remove_tree(path: str) -> None:
+    """Remove the directory tree at path, however deep, however its modes are set.
+
+    The tree is taken apart by descriptor, never by joined path, so no path
+    grows past PATH_MAX, and without recursion: each directory directly
+    under the top has its files unlinked and its own directories moved up
+    into the top, and is then removed, until the top is empty. At most
+    three descriptors are open at a time. Every directory is made the
+    owner's before it is opened, and a symbolic link is unlinked, never
+    followed. Raises OSError when something cannot be removed.
+    """
+    parent, top_name = os.path.split(os.path.abspath(path))
+    parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        top_fd = _open_directory(parent_fd, top_name)
+        try:
+            serial = 0
+            while True:
+                entries = _entries(top_fd)
+                if not entries:
+                    break
+                for name, is_directory in entries:
+                    if not is_directory:
+                        os.unlink(name, dir_fd=top_fd)
+                        continue
+                    inner_fd = _open_directory(top_fd, name)
+                    try:
+                        for inner, inner_is_directory in _entries(inner_fd):
+                            if inner_is_directory:
+                                os.chmod(
+                                    inner,
+                                    _OWNER_ONLY,
+                                    dir_fd=inner_fd,
+                                    follow_symlinks=False,
+                                )
+                                serial = _hoist(inner_fd, inner, top_fd, serial)
+                            else:
+                                os.unlink(inner, dir_fd=inner_fd)
+                    finally:
+                        os.close(inner_fd)
+                    os.rmdir(name, dir_fd=top_fd)
+        finally:
+            os.close(top_fd)
+        os.rmdir(top_name, dir_fd=parent_fd)
+    finally:
+        os.close(parent_fd)
+
+
 def _task_scope() -> "Union[_TaskScope, str]":
     """How this host starts a task scope, or why it cannot.
 
@@ -1054,14 +1138,8 @@ class _Run:
             return
         self._work_dir = None
         try:
-            os.chmod(work_dir, _OWNER_ONLY)
-            for root, names, _ in os.walk(work_dir):
-                for name in names:
-                    path = os.path.join(root, name)
-                    if not os.path.islink(path):
-                        os.chmod(path, _OWNER_ONLY)
-            shutil.rmtree(work_dir)
-        except OSError as exc:
+            _remove_tree(work_dir)
+        except Exception as exc:
             self._problems.append(
                 f"its work directory could not be removed "
                 f"({exception_type_name(exc)}: {exception_text(exc)})"

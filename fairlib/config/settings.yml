@@ -249,7 +249,7 @@ limits:
     # a login session has (a service account needs lingering enabled);
     # without one a run with max_tasks set is refused with
     # SandboxUnavailableError before any child starts.
-    cpu_seconds: 0              # CPU seconds for the child's leader process; whole seconds, per process; a child blocked on I/O uses none, so a hang guarantee needs wall_seconds
+    cpu_seconds: 0               # CPU seconds for the child's leader process; whole seconds, per process; a child blocked on I/O uses none, so a hang guarantee needs wall_seconds
     memory_bytes: 0              # address space the child may map; requires wall_seconds
     wall_seconds: 0              # spawn to the kill of the whole process group
     output_bytes: 0              # kept from each of the child's output streams

@@ -67,7 +67,12 @@ class AbstractSecurityManager(abc.ABC):
     interpreter, its libraries and the code it runs, writes only its own
     working directory, opens no network or listening socket (only a connected
     Unix stream pair) and signals nothing outside its own process group. A host
-    or a manager that cannot give that level refuses the run. Alongside both,
+    or a manager that cannot give that level refuses the run. The concrete
+    sandbox_code_execution runs fairlib's code-run entry point, which verifies
+    Landlock and seccomp confinement in its own process, so a manager that
+    reaches the isolated level by another mechanism, such as a container or a
+    microVM, overrides sandbox_code_execution and asandbox_code_execution.
+    Alongside both,
     input validation inspects data from external sources (users, tools) so it
     is safe and conforms to the expected format.
 
@@ -103,12 +108,14 @@ class AbstractSecurityManager(abc.ABC):
     ) -> BoundedResult:
         """Run model-written code in an isolated child and return what it produced.
 
-        Implemented once, here, over run_bounded: the code runs through the
-        shipped code-run entry point at IsolationLevel.ISOLATED, a level no
-        caller can lower, so a manager that runs children gets this method
-        for free and one that runs nothing bounded refuses it. Before the
-        code runs, the child proves from the kernel that it is confined,
-        and refuses otherwise.
+        Implemented here over run_bounded: the code runs through fairlib's
+        code-run entry point at IsolationLevel.ISOLATED, a level no caller
+        can lower, and a manager that runs nothing bounded refuses it.
+        Before the code runs, that entry point verifies from the kernel that
+        its own process is under Landlock and seccomp confinement, and
+        refuses otherwise. A manager that reaches the isolated level by
+        another mechanism, such as a container or a microVM, overrides this
+        method and asandbox_code_execution.
 
         The code runs as a module body whose globals are the bindings. The
         result's value is the JSON value the code leaves in a global named
@@ -274,8 +281,10 @@ class AbstractSecurityManager(abc.ABC):
         """Run a registered entry point in a child process under resource bounds.
 
         The direct path for compute that is not a tool, and the primitive
-        arun_tool_bounded is built on; a tool never calls it, because the
-        executor runs a tool bounded from its isolation declaration. The
+        arun_tool_bounded is built on. A tool does not call it to run itself
+        bounded, because the executor does that from the tool's isolation
+        declaration; a tool may call it for compute of its own, as
+        GraphingTool does for a template plot. The
         call blocks until the child has ended and returns what its entry
         point produced: a BoundedResult carrying the returned JSON value,
         or the exception the entry point raised inside the child. A refusal
@@ -755,7 +764,7 @@ def _bag_denies(bag: "CapabilityBag", denied: DeniedGrant) -> bool:
     if denied.grant_kind is GrantKind.MODEL:
         return not bag.allows_model(resource)
     host, separator, port = resource.rpartition(":")
-    if not separator or not host or not port.isdigit():
+    if not separator or not host or not (port.isascii() and port.isdigit()):
         return False
     return not bag.allows_host(host.strip("[]"), int(port))
 

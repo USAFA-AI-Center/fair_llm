@@ -1251,7 +1251,7 @@ class TestEveryOsFailureIsTyped:
             raise _os_error(errno.EBUSY)
 
         work_root.expect_leak = True
-        monkeypatch.setattr(shutil, "rmtree", refuse)
+        monkeypatch.setattr(bounded_runner, "_remove_tree", refuse)
         with pytest.raises(SandboxWorkerError, match="could not be removed"):
             _run("echo", {"value": 1})
         monkeypatch.undo()
@@ -1264,7 +1264,7 @@ class TestEveryOsFailureIsTyped:
 
         work_root.expect_leak = True
         caplog.set_level(logging.WARNING, logger=bounded_runner.__name__)
-        monkeypatch.setattr(shutil, "rmtree", refuse)
+        monkeypatch.setattr(bounded_runner, "_remove_tree", refuse)
         with pytest.raises(ResourceBoundExceededError):
             _run(
                 "sleep",
@@ -2429,3 +2429,135 @@ class TestTheNodeCeilingOfAReply:
 
     def test_the_ceiling_leaves_room_for_every_shipped_reply(self):
         assert bounded_io.MAX_REPLY_NODES >= 1 << 20
+
+
+def _deep_tree(root: Path, depth: int, name: str = "d") -> None:
+    """Nest depth directories under root, each opened by descriptor, never by path."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for level in range(depth):
+            os.mkdir(name, dir_fd=fd)
+            if level % 100 == 0:
+                os.close(os.open("file", os.O_WRONLY | os.O_CREAT, dir_fd=fd))
+            inner = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = inner
+        os.symlink(str(root.parent), "up", dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def _scrub(path: Path) -> None:
+    """Remove a tree of any depth without the remover under test and without recursion.
+
+    It walks down by relative chdir, one short name at a time, keeping the
+    names it took on a list, so pytest never meets a tree its own recursive
+    removal cannot take apart.
+    """
+    if not os.path.lexists(path):
+        return
+    saved = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+    names: list[str] = []
+    try:
+        os.chmod(path, 0o700)
+        os.chdir(path)
+        while True:
+            with os.scandir(".") as listing:
+                entries = [(e.name, e.is_dir(follow_symlinks=False)) for e in listing]
+            for name, is_directory in entries:
+                if not is_directory:
+                    os.unlink(name)
+            directories = [name for name, is_directory in entries if is_directory]
+            if directories:
+                os.chmod(directories[0], 0o700)
+                os.chdir(directories[0])
+                names.append(directories[0])
+                continue
+            if not names:
+                break
+            os.chdir("..")
+            os.rmdir(names.pop())
+    finally:
+        os.fchdir(saved)
+        os.close(saved)
+    os.rmdir(path)
+
+
+@pytest.fixture
+def scrubbed() -> Any:
+    """Paths the test registers are scrubbed at teardown, whatever the test did."""
+    paths: list[Path] = []
+    yield paths
+    for path in paths:
+        if path.is_dir() and not path.is_symlink():
+            for item in list(path.iterdir()) if path.name == "work" else [path]:
+                _scrub(item)
+
+
+@linux_only
+class TestADeepWorkTreeIsRemoved:
+    def test_a_tree_deeper_than_the_recursion_limit_is_removed(
+        self, tmp_path, scrubbed
+    ):
+        top = tmp_path / "top"
+        top.mkdir()
+        scrubbed.append(top)
+        _deep_tree(top, sys.getrecursionlimit() + 200)
+        bounded_runner._remove_tree(str(top))
+        assert not top.exists()
+        assert tmp_path.exists()
+
+    def test_a_tree_deeper_than_path_max_is_removed(self, tmp_path, scrubbed):
+        top = tmp_path / "top"
+        top.mkdir()
+        scrubbed.append(top)
+        _deep_tree(top, 2200, name="ab")
+        bounded_runner._remove_tree(str(top))
+        assert not top.exists()
+
+    def test_locked_directories_are_opened_and_symlinks_never_followed(
+        self, tmp_path, scrubbed
+    ):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "kept").write_text("x")
+        os.chmod(outside, 0o500)
+        top = tmp_path / "top"
+        scrubbed.append(top)
+        (top / "a" / "b").mkdir(parents=True)
+        (top / "a" / "b" / "file").write_text("x")
+        os.symlink(str(outside), top / "a" / "link")
+        os.chmod(top / "a" / "b", 0)
+        os.chmod(top / "a", 0)
+        try:
+            bounded_runner._remove_tree(str(top))
+            assert not top.exists()
+            assert (outside / "kept").exists()
+            assert os.stat(outside).st_mode & 0o777 == 0o500
+        finally:
+            os.chmod(outside, 0o700)
+
+    def test_a_child_that_nests_past_the_recursion_limit_leaves_no_work_dir(
+        self, tmp_path, work_root, scrubbed
+    ):
+        scrubbed.append(work_root.path)
+        body = (
+            f"for _ in range({sys.getrecursionlimit() + 200}):\n"
+            "    os.mkdir('a')\n"
+            "    os.chdir('a')\n"
+            "send(fd, handshake() + result(value=1))\n"
+        )
+        assert _run_fake(tmp_path, body).value == 1
+        assert list(work_root.path.iterdir()) == []
+
+    def test_a_removal_that_raises_anything_is_a_problem_not_an_escape(
+        self, monkeypatch, work_root
+    ):
+        def overflow(path: str) -> None:
+            raise RecursionError("maximum recursion depth exceeded")
+
+        work_root.expect_leak = True
+        monkeypatch.setattr(bounded_runner, "_remove_tree", overflow)
+        with pytest.raises(SandboxWorkerError, match="could not be removed"):
+            _run("echo", {"value": 1})
+        monkeypatch.undo()

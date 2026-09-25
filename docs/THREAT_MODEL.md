@@ -136,15 +136,33 @@ remains permissive for grant checks.
 - The isolated child's seccomp filter lets a call that names a process by
   pid (resource limits, scheduling, priority, memory placement) name only
   0 or the child itself; a second thread of the child that names itself by
-  its thread id is refused too. System V IPC, clone with `CLONE_PARENT`,
-  and the fcntl and ioctl commands that point a file's signals at a process
-  are refused outright.
+  its thread id is refused too. System V IPC and POSIX message queues,
+  clone with `CLONE_PARENT`, the fcntl and ioctl commands that point a
+  file's signals at a process, every change of a file's mode, owner,
+  extended attributes or times (by path or by descriptor), inotify, the
+  mount listing, the socket address calls (so the child's Unix stream pair
+  takes no abstract name) and the calls that change the host itself are
+  refused outright. The filter classifies every call number through the
+  last one Linux 6.8 defines and answers any higher number with ENOSYS, so
+  a call a later kernel adds stays closed until it is reviewed.
 - Known limits of the isolated child: on kernels before 6.12 (Landlock ABI
   below 6) a seccomp rule scopes its signals to its own process group, so
   `Popen.kill()` of its own child and `subprocess.run(timeout=)` inside it
   fail with EPERM; `multiprocessing` fails, because `/dev/shm` is not
   granted; a MEMORY bound trip reported by an isolated child is the child's
-  own report, so treat the attribution as advisory.
+  own report, so treat the attribution as advisory. Landlock does not govern
+  reading file metadata, so the child can stat, access and readlink any
+  path, read extended attributes and filesystem statistics, and learn from
+  `/proc/<pid>` which processes exist and whose they are, though it can
+  read no file there. The child runs with the agent's user and privileges,
+  so run the agent unprivileged.
+- If the agent process dies, the in-process watchdog thread and the
+  child's own interval timer are what end an isolated child, and model code
+  that shares that process can disable both: it then keeps running, with
+  its process group, until something outside ends it, and its working
+  directory stays. Only `limits.compute.max_tasks`, whose systemd scope
+  carries the wall clock as its runtime limit when `wall_seconds` is set,
+  ends such a child without the agent.
 - `limits.compute.file_bytes` bounds each file a child writes, not the total;
   a child can write many files, each under the bound, until the wall clock
   ends it. `limits.compute.max_tasks` bounds the processes and threads of the

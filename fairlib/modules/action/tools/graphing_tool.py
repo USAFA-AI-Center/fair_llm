@@ -46,6 +46,7 @@ from fairlib.core.limits import bounded, exception_text, limit
 from fairlib.core.log import get_logger
 from fairlib.core.sandbox import BoundedResult, IsolationLevel, JsonValue
 from fairlib.core.security_context import current_security_manager
+from fairlib.modules.action.tools.graphing_render import DPI, PLOT_FILE
 
 logger = get_logger(__name__)
 
@@ -59,7 +60,6 @@ _PLOT_LOCK = threading.Lock()
 _RENDER_ENTRY_POINT = "fairlib.modules.action.tools.graphing_render:render_template"
 """The shipped data-only entry point that draws a template plot."""
 
-_PLOT_FILE = "plot.png"
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _FAILURE_TEXT_CHARS = 400
 
@@ -68,19 +68,20 @@ _MAX_PLOT_PIXELS = 25_000_000
 
 The PNG is decoded in this process for its preview, and a small, highly
 compressed file can claim a huge image, so a plot over this is refused
-before any of it is decoded. A 36 by 24 inch figure at the 150 dpi the
-plot is saved at fits beneath it."""
+before any of it is decoded. A 36 by 24 inch figure at the DPI the plot
+is saved at fits beneath it."""
 
 _MODEL_CODE_HEADER = 'import matplotlib\nmatplotlib.use("Agg")\n'
 """Placed before the model's plot code: no display exists in the child."""
 
-_MODEL_CODE_TRAILER = """
+_MODEL_CODE_TRAILER = f"""
 import matplotlib.pyplot as _fairlib_plt
 if _fairlib_plt.get_fignums():
-    _fairlib_plt.savefig("plot.png", dpi=150, bbox_inches="tight")
+    _fairlib_plt.savefig({PLOT_FILE!r}, dpi={DPI}, bbox_inches="tight")
     _fairlib_plt.close("all")
 """
-"""Placed after the model's plot code: saves the figure it drew as plot.png."""
+"""Placed after the model's plot code: saves the figure it drew as PLOT_FILE,
+at the DPI a template plot is saved at."""
 
 # Errors of the render seam a dispatch boundary routes by type: they pass
 # through unwrapped, so the executor audits a denial and classifies a bound.
@@ -631,18 +632,18 @@ Generate only the Python code, no explanations:
                 tool_name=self.name,
                 raw_output=code,
             )
-        png = result.artifacts.get(_PLOT_FILE)
+        png = result.artifacts.get(PLOT_FILE)
         if png is None:
             raise ToolInvocationError(
                 "Plot code execution failed: the plot code ran and saved no "
-                f"{_PLOT_FILE}. Its output ends: "
+                f"{PLOT_FILE}. Its output ends: "
                 f"{bounded(result.stderr[-_FAILURE_TEXT_CHARS:], _FAILURE_TEXT_CHARS)}",
                 tool_name=self.name,
                 raw_output=code,
             )
         if not png.startswith(_PNG_MAGIC):
             raise ToolInvocationError(
-                f"Plot code execution failed: the {_PLOT_FILE} it saved is not a PNG.",
+                f"Plot code execution failed: the {PLOT_FILE} it saved is not a PNG.",
                 tool_name=self.name,
                 raw_output=code,
             )
@@ -660,7 +661,7 @@ Generate only the Python code, no explanations:
                 width, height = img.size
                 if width * height > _MAX_PLOT_PIXELS:
                     raise ToolInvocationError(
-                        f"Plot code execution failed: the {_PLOT_FILE} it saved is "
+                        f"Plot code execution failed: the {PLOT_FILE} it saved is "
                         f"{width} by {height}, more than the {_MAX_PLOT_PIXELS} "
                         "pixels a plot may hold.",
                         tool_name=self.name,
@@ -671,7 +672,7 @@ Generate only the Python code, no explanations:
             raise
         except Exception as exc:
             raise ToolInvocationError(
-                f"Plot code execution failed: the {_PLOT_FILE} it saved is not a "
+                f"Plot code execution failed: the {PLOT_FILE} it saved is not a "
                 f"PNG that can be read: {exception_text(exc)}",
                 tool_name=self.name,
                 raw_output=code,

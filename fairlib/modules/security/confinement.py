@@ -13,11 +13,17 @@ that into a typed refusal. None means the step took effect.
 
 Seccomp program. The program first checks the audit architecture it was
 built for and kills the process on any other, then kills every x32 call on
-x86_64. It refuses with EPERM every socket, every socket pair except a Unix
-stream pair (the asyncio self-pipe), io_uring, new sessions and process
-groups, tracing and cross-process memory, the whole mount family, chroot,
-namespaces, the key store, BPF, perf, userfaultfd, handle-based opens,
-fanotify, quotas, the kernel log, path truncation and System V IPC. It lets
+x86_64, then answers with ENOSYS every call number above the highest one it
+classifies, so a call a later kernel adds is closed until it is reviewed.
+It refuses with EPERM every socket, every socket pair except a Unix
+stream pair (the asyncio self-pipe), the socket address calls, io_uring,
+new sessions and process groups, tracing and cross-process memory, the
+whole mount family and the mount listing, chroot, namespaces, the key
+store, BPF, perf, userfaultfd, handle-based opens, fanotify and inotify,
+quotas, the kernel log, path truncation, System V IPC and POSIX message
+queues, every change of a file's mode, owner, extended attributes or
+times (Landlock does not govern those), and the calls that change the
+host itself (reboot, modules, swap, clocks, host names, accounting). It lets
 personality only query, answers clone3 with ENOSYS so the C library falls
 back to clone, whose flags it can read, and refuses clone with any
 new-namespace flag or CLONE_PARENT. The calls that name another process by
@@ -63,13 +69,16 @@ _KNOWN_LANDLOCK_ABI = 9
 class SyscallTable:
     """The call numbers of one architecture, keyed by the audit value the
     kernel reports for it. An unverified table is shipped but never used to
-    confine: the support probe refuses its architecture."""
+    confine: the support probe refuses its architecture. reviewed_through is
+    the highest call number the filter classifies; every higher one is
+    answered with ENOSYS."""
 
     machine: str
     audit_arch: int
     x32_bit: bool
     verified: bool
     numbers: Mapping[str, int]
+    reviewed_through: int
 
 
 _X86_64_NUMBERS = {
@@ -149,6 +158,64 @@ _X86_64_NUMBERS = {
     "msgsnd": 69,
     "msgrcv": 70,
     "msgctl": 71,
+    "chmod": 90,
+    "fchmod": 91,
+    "fchmodat": 268,
+    "fchmodat2": 452,
+    "chown": 92,
+    "fchown": 93,
+    "lchown": 94,
+    "fchownat": 260,
+    "setxattr": 188,
+    "lsetxattr": 189,
+    "fsetxattr": 190,
+    "removexattr": 197,
+    "lremovexattr": 198,
+    "fremovexattr": 199,
+    "utime": 132,
+    "utimes": 235,
+    "futimesat": 261,
+    "utimensat": 280,
+    "inotify_init": 253,
+    "inotify_init1": 294,
+    "inotify_add_watch": 254,
+    "inotify_rm_watch": 255,
+    "bind": 49,
+    "listen": 50,
+    "connect": 42,
+    "accept": 43,
+    "accept4": 288,
+    "mq_open": 240,
+    "mq_unlink": 241,
+    "mq_timedsend": 242,
+    "mq_timedreceive": 243,
+    "mq_notify": 244,
+    "mq_getsetattr": 245,
+    "statmount": 457,
+    "listmount": 458,
+    "process_mrelease": 448,
+    "reboot": 169,
+    "kexec_load": 246,
+    "kexec_file_load": 320,
+    "init_module": 175,
+    "finit_module": 313,
+    "delete_module": 176,
+    "swapon": 167,
+    "swapoff": 168,
+    "sethostname": 170,
+    "setdomainname": 171,
+    "settimeofday": 164,
+    "clock_settime": 227,
+    "clock_adjtime": 305,
+    "adjtimex": 159,
+    "acct": 163,
+    "vhangup": 153,
+    "quotactl_fd": 443,
+    "lookup_dcookie": 212,
+    "iopl": 172,
+    "ioperm": 173,
+    "modify_ldt": 154,
+    "uselib": 134,
 }
 
 # The generic table arm64 uses. Unverified: never run on an arm64 host,
@@ -230,7 +297,60 @@ _AARCH64_NUMBERS = {
     "msgsnd": 189,
     "msgrcv": 188,
     "msgctl": 187,
+    "fchmod": 52,
+    "fchmodat": 53,
+    "fchmodat2": 452,
+    "fchown": 55,
+    "fchownat": 54,
+    "setxattr": 5,
+    "lsetxattr": 6,
+    "fsetxattr": 7,
+    "removexattr": 14,
+    "lremovexattr": 15,
+    "fremovexattr": 16,
+    "utimensat": 88,
+    "inotify_init1": 26,
+    "inotify_add_watch": 27,
+    "inotify_rm_watch": 28,
+    "bind": 200,
+    "listen": 201,
+    "connect": 203,
+    "accept": 202,
+    "accept4": 242,
+    "mq_open": 180,
+    "mq_unlink": 181,
+    "mq_timedsend": 182,
+    "mq_timedreceive": 183,
+    "mq_notify": 184,
+    "mq_getsetattr": 185,
+    "statmount": 457,
+    "listmount": 458,
+    "process_mrelease": 448,
+    "reboot": 142,
+    "kexec_load": 104,
+    "kexec_file_load": 294,
+    "init_module": 105,
+    "finit_module": 273,
+    "delete_module": 106,
+    "swapon": 224,
+    "swapoff": 225,
+    "sethostname": 161,
+    "setdomainname": 162,
+    "settimeofday": 170,
+    "clock_settime": 112,
+    "clock_adjtime": 266,
+    "adjtimex": 171,
+    "acct": 89,
+    "vhangup": 58,
+    "quotactl_fd": 443,
+    "lookup_dcookie": 18,
 }
+
+_REVIEWED_THROUGH = 461
+"""The highest call number whose every call was classified for this filter:
+the last one Linux 6.8 defines, on both architectures. The filter answers
+any higher number with ENOSYS, so a call a later kernel adds stays closed
+until it is classified here."""
 
 SYSCALL_TABLES: Mapping[int, SyscallTable] = MappingProxyType(
     {
@@ -240,6 +360,7 @@ SYSCALL_TABLES: Mapping[int, SyscallTable] = MappingProxyType(
             x32_bit=True,
             verified=True,
             numbers=MappingProxyType(_X86_64_NUMBERS),
+            reviewed_through=_REVIEWED_THROUGH,
         ),
         AUDIT_ARCH_AARCH64: SyscallTable(
             machine="aarch64",
@@ -247,6 +368,7 @@ SYSCALL_TABLES: Mapping[int, SyscallTable] = MappingProxyType(
             x32_bit=False,
             verified=False,
             numbers=MappingProxyType(_AARCH64_NUMBERS),
+            reviewed_through=_REVIEWED_THROUGH,
         ),
     }
 )
@@ -312,10 +434,83 @@ REFUSED_SYSCALLS: tuple[str, ...] = (
     "msgsnd",
     "msgrcv",
     "msgctl",
+    "mq_open",
+    "mq_unlink",
+    "mq_timedsend",
+    "mq_timedreceive",
+    "mq_notify",
+    "mq_getsetattr",
+    "chmod",
+    "fchmod",
+    "fchmodat",
+    "fchmodat2",
+    "chown",
+    "fchown",
+    "lchown",
+    "fchownat",
+    "setxattr",
+    "lsetxattr",
+    "fsetxattr",
+    "removexattr",
+    "lremovexattr",
+    "fremovexattr",
+    "utime",
+    "utimes",
+    "futimesat",
+    "utimensat",
+    "inotify_init",
+    "inotify_init1",
+    "inotify_add_watch",
+    "inotify_rm_watch",
+    "bind",
+    "listen",
+    "connect",
+    "accept",
+    "accept4",
+    "statmount",
+    "listmount",
+    "process_mrelease",
+    "reboot",
+    "kexec_load",
+    "kexec_file_load",
+    "init_module",
+    "finit_module",
+    "delete_module",
+    "swapon",
+    "swapoff",
+    "sethostname",
+    "setdomainname",
+    "settimeofday",
+    "clock_settime",
+    "clock_adjtime",
+    "adjtimex",
+    "acct",
+    "vhangup",
+    "quotactl_fd",
+    "lookup_dcookie",
+    "iopl",
+    "ioperm",
+    "modify_ldt",
+    "uselib",
 )
-"""Calls refused with EPERM whatever their arguments. The System V IPC calls
-are here because their objects are shared by every process of the same user,
-outside any filesystem rule."""
+"""Calls refused with EPERM whatever their arguments. A name an
+architecture does not have (the path forms of chmod, chown and utime, the
+first inotify_init, the x86 port and descriptor-table calls, uselib) is
+absent from its table and needs no rule there.
+
+The System V and POSIX message queue calls are here because their objects
+are shared by every process of the same user, outside any filesystem rule.
+The metadata calls (mode, owner, extended attributes, times) are here
+because Landlock does not govern them: without these rules a child could
+change any file its user owns, wherever it lies, and the descriptor forms
+reach a file opened under a read rule. inotify would let a child watch any
+path's activity, and statmount and listmount would list the host's mounts.
+A Unix stream pair is the only socket a child holds, and it is connected
+at birth, so the address calls are refused: bind would take a name in the
+host's abstract namespace. The rest change the host itself (reboot,
+modules, swap, clocks, host names, accounting, port access) and a child
+without privilege is refused them anyway; the rules keep that true for a
+child started by a privileged agent."""
 
 OWN_PID_SYSCALLS: tuple[str, ...] = (
     "prlimit64",
@@ -507,6 +702,8 @@ def build_seccomp_program(
     if table.x32_bit:
         program.append(_op(_BPF_JGE_K, X32_SYSCALL_BIT, 0, 1))
         program.append(_op(_BPF_RET_K, SECCOMP_RET_KILL_PROCESS))
+    program.append(_op(_BPF_JGE_K, table.reviewed_through + 1, 0, 1))
+    program.append(_op(_BPF_RET_K, _errno(errno.ENOSYS)))
     program += _guarded(
         numbers["socketpair"],
         [
@@ -554,7 +751,9 @@ def build_seccomp_program(
         for name in SIGNAL_REFUSED_SYSCALLS:
             program += _guarded(numbers[name], [_op(_BPF_RET_K, eperm)])
     for name in REFUSED_SYSCALLS:
-        program += _guarded(numbers[name], [_op(_BPF_RET_K, eperm)])
+        number = numbers.get(name)
+        if number is not None:
+            program += _guarded(number, [_op(_BPF_RET_K, eperm)])
     program.append(_op(_BPF_RET_K, SECCOMP_RET_ALLOW))
     array = (_Instruction * len(program))(*(_Instruction(*op) for op in program))
     return bytes(array)
@@ -918,6 +1117,20 @@ def prctl(option: int, value: int = 0) -> tuple[int, int]:
     except (OSError, AttributeError):
         return -1, errno.ENOSYS
     return result, ctypes.get_errno() if result < 0 else 0
+
+
+def syscall(number: int, *arguments: object) -> tuple[int, int]:
+    """Make one syscall(2) call; return its result and the errno it left.
+
+    The arguments are ctypes values. The answer is -1 with ENOSYS off Linux
+    or when the C library cannot be reached, so a caller never sees a raise.
+    """
+    if not sys.platform.startswith("linux"):
+        return -1, errno.ENOSYS
+    try:
+        return _syscall(number, *arguments)
+    except (OSError, AttributeError):
+        return -1, errno.ENOSYS
 
 
 def _failure(step: str, code: int) -> str:

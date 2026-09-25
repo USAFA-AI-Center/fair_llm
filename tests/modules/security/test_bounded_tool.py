@@ -937,6 +937,19 @@ class TestTheDenialAtTheParent:
         assert info.value.kind is ToolInvocationError.Kind.UNKNOWN
 
     @pytest.mark.parametrize(
+        "resource", ["evil.com:\u00b2", "evil.com:\u0663", "evil.com:", ":443"]
+    )
+    def test_a_host_denial_without_an_ascii_port_is_a_plain_failure(
+        self, resource: str
+    ) -> None:
+        bag = _bag(hosts=["example.org:443"])
+        with pytest.raises(ToolInvocationError) as info:
+            bounded_tool_output(
+                _Echo(), _denied_result("host", resource), capability_bag=bag
+            )
+        assert info.value.kind is ToolInvocationError.Kind.UNKNOWN
+
+    @pytest.mark.parametrize(
         ("grant_kind", "resource", "granted"),
         [
             ("host", "example.org:443", {"hosts": ["example.org:443"]}),

@@ -78,12 +78,15 @@ class IsolationLevel(Enum):
     same user and can read that user's files, open sockets and signal other
     processes. ISOLATED adds confinement on top of the resource bound: the
     child reads only the interpreter, its libraries and the code it runs,
-    writes only its own working directory, opens no network or listening
-    socket (only a connected Unix stream pair), reads no /proc, signals
-    nothing outside its own process group, and reaches a host path beyond
-    those only through a capability bag grant. It runs on Linux x86_64
-    with Landlock ABI 4 or later and seccomp; elsewhere a run that
-    requires it is refused, never run at a weaker level.
+    writes only its own working directory, changes no file's mode, owner,
+    times or extended attributes, opens no network or listening socket
+    (only a connected Unix stream pair, which takes no name), reads no
+    /proc, signals nothing outside its own process group, and reaches a
+    host path beyond those only through a capability bag grant. It may
+    still read file metadata, such as whether a path exists and its mode
+    and size. A manager that cannot give a run this guarantee refuses a
+    run that requires it, never running it at a weaker level; which hosts
+    it can confine on is the manager's to document.
 
     The members are deliberately unordered. Compare levels with
     isolation_satisfies, so a level added later is a new row in one table

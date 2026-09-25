@@ -167,6 +167,8 @@ class BasicSecurityManager(AbstractSecurityManager):
     allowlist, and runs bounded and isolated children through its runner.
     Model-written code runs through the sandbox_code_execution the base
     class implements, in an isolated child; nothing runs in this process.
+    It confines a child at the isolated level on Linux x86_64 with Landlock
+    ABI 4 or later and seccomp, and refuses such a run anywhere else.
 
     Capability enforcement is opt-in by design for 1.0. With capability_bag=None,
     grants are not enforced. Supplying any bag enables default-deny checks;

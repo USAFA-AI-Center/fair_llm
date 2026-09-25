@@ -86,7 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `data`, `columns` and `title`. The PNG returns from the child as an
   artifact, and the tool checks its PNG signature, calls
   `check_path_capability` on the output path and writes it under
-  `output_dir`. The report names the renderer (`template` or `model_code`);
+  `output_dir`. Plots are saved at 150 dpi. The report names the renderer
+  (`template` or `model_code`);
   a template report carries the title, the axis labels, the tick labels and
   the legend entries read back from the drawn figure, and a model-code
   report carries the model's code.
@@ -271,10 +272,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot create a network or listening socket (only a connected Unix stream
   pair), start io_uring, leave its process group, trace a process, signal a
   process outside its own group, mount anything, make a namespace, read
-  `/proc`, use System V IPC, start a process under the agent, point a file's
-  signals at a process, or change the resource limits, priority, scheduling or
-  memory placement of any process but itself, and every process it starts
-  inherits all of that. A plain top-level module is granted its own file, so a
+  `/proc`, use System V IPC or POSIX message queues, start a process under the
+  agent, point a file's signals at a process, change the resource limits,
+  priority, scheduling or memory placement of any process but itself, change
+  any file's mode, owner, times or extended attributes (by path or by
+  descriptor), watch a path with inotify, list the host's mounts, bind or
+  connect its Unix stream pair to a name, or change the host itself (reboot,
+  modules, swap, clocks, host names, accounting), and every process it starts
+  inherits all of that. The seccomp filter classifies every call number
+  through the last one Linux 6.8 defines and answers any higher number with
+  `ENOSYS`, so a call a later kernel adds stays closed until it is reviewed.
+  The child may still read file metadata (stat, access, readlink, extended
+  attribute reads), which Landlock does not govern. A plain top-level module is granted its own file, so a
   `.env` beside it stays unreadable; a module inside a package is granted that
   package's whole directory, so keep secrets out of that package. Its settings
   come from a file the parent writes into the working directory with the
@@ -288,7 +297,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`ResourceBoundExceededError`), never a host that cannot isolate. Known
   limits: below Landlock ABI 6 the child may signal only its own process
   group, so `Popen.kill()` and `subprocess.run(timeout=)` inside it fail with
-  EPERM; `multiprocessing` fails (no `/dev/shm`).
+  EPERM; `multiprocessing` fails (no `/dev/shm`). If the agent process dies,
+  isolated code that disables its own watchdog thread and interval timer runs
+  on until something outside ends it; only `limits.compute.max_tasks` (the
+  systemd scope, whose runtime limit is the wall clock) ends it without the
+  agent.
 
 - `AbstractSecurityManager.available_levels()` returns the frozenset of
   `IsolationLevel` members a run of the manager reaches on this host; the
@@ -387,7 +400,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays there and never fails the dispatch. The child's `HOME`, `TMPDIR` and
   `MPLCONFIGDIR` are a `.cache` subdirectory of its working directory, so a
   library's caches and temporary files are never artifacts. The parent never
-  reads the child's working directory. A test scans fairlib for `exec`,
+  reads the child's working directory; it removes it after the run by
+  descriptor and without recursion, whatever depth of tree the child left,
+  and a directory it cannot remove is a `SandboxWorkerError`. A test scans fairlib for `exec`,
   `eval` and `compile` calls, and the shipped code-run entry point is the
   only one. `BasicSecurityManager` refuses a run of that entry point at any
   level but `IsolationLevel.ISOLATED` with `ConfigurationError` before any

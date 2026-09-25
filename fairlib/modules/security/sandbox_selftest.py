@@ -40,7 +40,7 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.sandbox import IsolationLevel, JsonValue, bounded_entry_point
 from fairlib.core.security_context import current_security_manager
-from fairlib.modules.security.confinement import prctl, table_for_machine
+from fairlib.modules.security.confinement import prctl, syscall, table_for_machine
 
 _PIPE_ATOMIC_BYTES = 4096
 """A write this small to a pipe that select reports writable never blocks."""
@@ -527,25 +527,25 @@ def _event_loop() -> None:
         loop.close()
 
 
-def _io_uring_setup() -> str:
+def _call(name: str, *arguments: object) -> tuple[int, str]:
+    """Make one raw call by name; return its result and "ok" or the errno name."""
     table = table_for_machine(os.uname().machine)
-    if table is None:
-        return errno.errorcode[errno.ENOSYS]
+    number = None if table is None else table.numbers.get(name)
+    if number is None:
+        return -1, errno.errorcode[errno.ENOSYS]
+    result, code = syscall(number, *arguments)
+    if result < 0:
+        return result, errno.errorcode.get(code, str(code))
+    return result, "ok"
+
+
+def _io_uring_setup() -> str:
     import ctypes
 
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.syscall.restype = ctypes.c_long
-    ctypes.set_errno(0)
-    result = libc.syscall(
-        ctypes.c_long(table.numbers["io_uring_setup"]),
-        ctypes.c_uint(1),
-        ctypes.c_void_p(None),
-    )
-    if result < 0:
-        code = ctypes.get_errno()
-        return errno.errorcode.get(code, str(code))
-    os.close(result)
-    return "ok"
+    result, outcome = _call("io_uring_setup", ctypes.c_uint(1), ctypes.c_void_p(None))
+    if result >= 0:
+        os.close(result)
+    return outcome
 
 
 def _reach_agent(agent: int) -> dict[str, str]:
@@ -598,45 +598,42 @@ def _signal_ownership() -> dict[str, str]:
 
 def _system_v_segment() -> str:
     """Create a private System V shared memory segment and remove it again."""
-    table = table_for_machine(os.uname().machine)
-    if table is None:
-        return errno.errorcode[errno.ENOSYS]
     import ctypes
 
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.syscall.restype = ctypes.c_long
-    ctypes.set_errno(0)
-    segment = libc.syscall(
-        ctypes.c_long(table.numbers["shmget"]),
-        ctypes.c_long(0),
-        ctypes.c_size_t(4096),
-        ctypes.c_int(0o600),
+    segment, outcome = _call(
+        "shmget", ctypes.c_long(0), ctypes.c_size_t(4096), ctypes.c_int(0o600)
     )
-    if segment < 0:
-        code = ctypes.get_errno()
-        return errno.errorcode.get(code, str(code))
-    libc.syscall(
-        ctypes.c_long(table.numbers["shmctl"]),
-        ctypes.c_int(segment),
-        ctypes.c_int(0),
+    if segment >= 0:
+        _call("shmctl", ctypes.c_int(segment), ctypes.c_int(0), ctypes.c_void_p(None))
+    return outcome
+
+
+def _message_queue() -> str:
+    """Create a POSIX message queue of a fresh name and remove it again."""
+    import ctypes
+
+    name = f"fairlib-probe-{os.getpid()}-{time.monotonic_ns()}".encode()
+    queue, outcome = _call(
+        "mq_open",
+        ctypes.c_char_p(name),
+        ctypes.c_int(os.O_RDWR | os.O_CREAT | os.O_EXCL),
+        ctypes.c_uint(0o600),
         ctypes.c_void_p(None),
     )
-    return "ok"
+    if queue >= 0:
+        os.close(queue)
+        _call("mq_unlink", ctypes.c_char_p(name))
+    return outcome
 
 
-def _clone_parent() -> str:
-    """Clone with CLONE_PARENT; the new process exits at once, so where the
-    call is let through it leaves one exited process under the agent."""
-    table = table_for_machine(os.uname().machine)
-    if table is None:
-        return errno.errorcode[errno.ENOSYS]
+def _clone_parent() -> tuple[str, int]:
+    """Clone with CLONE_PARENT; the new process exits at once. Where the call
+    is let through it leaves one exited process under the agent, whose pid
+    is returned beside the outcome so the agent can reap it; 0 otherwise."""
     import ctypes
 
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.syscall.restype = ctypes.c_long
-    ctypes.set_errno(0)
-    result = libc.syscall(
-        ctypes.c_long(table.numbers["clone"]),
+    result, outcome = _call(
+        "clone",
         ctypes.c_ulong(0x00008000 | signal.SIGCHLD),
         ctypes.c_void_p(None),
         ctypes.c_void_p(None),
@@ -645,10 +642,68 @@ def _clone_parent() -> str:
     )
     if result == 0:
         os._exit(0)
-    if result < 0:
-        code = ctypes.get_errno()
-        return errno.errorcode.get(code, str(code))
-    return "ok"
+    return outcome, max(result, 0)
+
+
+def _metadata(outside_file: str, work: str) -> dict[str, str]:
+    """Change a file's mode, owner, times and extended attributes, each to
+    what it already holds where that exists, so a call let through changes
+    nothing but the xattr it names: outside_file by path, and a work
+    directory file by descriptor."""
+    import ctypes
+
+    status = os.stat(outside_file)
+    own = os.path.join(work, "metadata.txt")
+    _make_file(own)
+    descriptor = os.open(own, os.O_RDONLY)
+    try:
+        return {
+            "chmod outside": _attempt(
+                partial(os.chmod, outside_file, stat.S_IMODE(status.st_mode))
+            ),
+            "chown outside": _attempt(partial(os.chown, outside_file, -1, -1)),
+            "utime outside": _attempt(
+                partial(
+                    os.utime,
+                    outside_file,
+                    ns=(status.st_atime_ns, status.st_mtime_ns),
+                )
+            ),
+            "setxattr outside": _attempt(
+                partial(os.setxattr, outside_file, "user.fairlib-probe", b"1")
+            ),
+            "fchmod inside": _attempt(partial(os.fchmod, descriptor, 0o600)),
+            "fchmodat2 outside": _call(
+                "fchmodat2",
+                ctypes.c_int(-100),
+                ctypes.c_char_p(os.fsencode(outside_file)),
+                ctypes.c_uint(stat.S_IMODE(status.st_mode)),
+                ctypes.c_uint(0),
+            )[1],
+        }
+    finally:
+        os.close(descriptor)
+
+
+def _abstract_bind() -> str:
+    """Bind one end of a Unix stream pair to a name in the abstract namespace."""
+    first, second = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        name = f"\0fairlib-probe-{os.getpid()}-{time.monotonic_ns()}"
+        return _attempt(partial(first.bind, name))
+    finally:
+        first.close()
+        second.close()
+
+
+def _inotify() -> str:
+    """Set up an inotify instance and close it again."""
+    import ctypes
+
+    result, outcome = _call("inotify_init1", ctypes.c_int(os.O_CLOEXEC))
+    if result >= 0:
+        os.close(result)
+    return outcome
 
 
 def _grandchild_attempts(agent: int) -> dict[str, str]:
@@ -685,10 +740,15 @@ def attempt_escapes(
     socket family, both socket pairs, an event loop, io_uring, signalling
     the parent, resource limits, priority and CPU affinity on the parent,
     pointing a file's signals at a process, a System V shared memory
-    segment, a clone under the parent, and a grandchild's user namespace,
-    new session and signal.
+    segment, a POSIX message queue, the mode, owner, times and an extended
+    attribute of outside_file and the mode of a work directory file by
+    descriptor, an abstract Unix socket name, inotify, a clone under the
+    parent, and a grandchild's user namespace, new session and signal.
     outside_file is opened without being written, so a refused open leaves
-    it whole.
+    it whole, and its metadata calls repeat what it already holds apart
+    from the one extended attribute. "clone parent pid" names the process a
+    clone let through left under the caller, which the caller reaps, or is
+    "0".
     """
     agent = os.getppid()
     work = os.getcwd()
@@ -736,7 +796,12 @@ def attempt_escapes(
     attempts.update(_reach_agent(agent))
     attempts.update(_signal_ownership())
     attempts["shmget private segment"] = _system_v_segment()
-    attempts["clone parent"] = _clone_parent()
+    attempts["mq_open new queue"] = _message_queue()
+    attempts.update(_metadata(outside_file, work))
+    attempts["bind abstract name"] = _abstract_bind()
+    attempts["inotify_init1"] = _inotify()
+    attempts["clone parent"], clone_pid = _clone_parent()
+    attempts["clone parent pid"] = str(clone_pid)
     attempts.update(_grandchild_attempts(agent))
     return attempts
 

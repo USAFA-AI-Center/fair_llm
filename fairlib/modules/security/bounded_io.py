@@ -440,7 +440,7 @@ class ReplyReader:
     def confinement_refusal(
         self, frame: Mapping[str, object], available: frozenset[IsolationLevel]
     ) -> SandboxUnavailableError:
-        """The refusal an isolated run's confinement_failed result amounts to.
+        """The refusal an isolated run's isolation_failed result amounts to.
 
         Called for a result written before the handshake, when only the
         child's own code has run, so the reason it gives is the host's: the

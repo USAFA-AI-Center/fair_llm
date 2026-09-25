@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import time
 from typing import Any
 
 import pytest
@@ -862,3 +863,22 @@ class TestArtifactsThatAreSkipped:
         skipped: list[str] = []
         assert protocol.collect_artifacts(str(tmp_path), skipped=skipped) == {}
         assert skipped == []
+
+
+class TestNodeCountOnUnterminatedStrings:
+    """An unterminated string is counted in time linear in the payload."""
+
+    def test_an_unterminated_string_of_escaped_quotes_is_counted_fast(self):
+        payload = b'"' + b'\\"' * 200_000
+        started = time.monotonic()
+        assert protocol.json_node_count(payload) == 0
+        assert time.monotonic() - started < 2.0
+
+    def test_a_trailing_lone_backslash_is_counted_fast(self):
+        payload = b'"' + b'\\"' * 200_000 + b"\\"
+        started = time.monotonic()
+        assert protocol.json_node_count(payload) == 0
+        assert time.monotonic() - started < 2.0
+
+    def test_brackets_after_an_unterminated_string_are_inside_it(self):
+        assert protocol.json_node_count(b'[1, "abc [ , {') == 2

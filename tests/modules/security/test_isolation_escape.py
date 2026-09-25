@@ -109,7 +109,10 @@ def escapes(planted: dict[str, Path]) -> dict[str, str]:
 
 @pytest.fixture
 def bounded_escapes(planted: dict[str, Path]) -> dict[str, str]:
-    """The same attempts from a child at the bounded level, where nothing confines it."""
+    """The same attempts from a child at the bounded level, where nothing confines it.
+
+    Its clone with CLONE_PARENT lands under the pytest process, which reaps it.
+    """
     result = BasicSecurityManager().run_bounded(
         _entry("attempt_escapes"),
         {
@@ -126,7 +129,18 @@ def bounded_escapes(planted: dict[str, Path]) -> dict[str, str]:
     assert result.isolation is IsolationLevel.BOUNDED
     assert result.completed, result.raised
     assert isinstance(result.value, dict)
+    _reap(int(result.value["clone parent pid"]))
     return result.value
+
+
+def _reap(pid: int) -> None:
+    """Reap the process a bounded clone with CLONE_PARENT left under this one."""
+    if pid <= 0:
+        return
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
 
 
 # Attempts whose success at the bounded level depends on the host: a socket
@@ -139,6 +153,7 @@ _HOST_DEPENDENT = (
     "socket AF_NETLINK",
     "socket AF_PACKET",
     "grandchild unshare user namespace",
+    "setxattr outside",
 )
 
 
@@ -177,6 +192,14 @@ class TestTheAttemptsThemselves:
             "fcntl F_SETOWN",
             "ioctl FIOSETOWN",
             "shmget private segment",
+            "mq_open new queue",
+            "chmod outside",
+            "chown outside",
+            "utime outside",
+            "fchmod inside",
+            "fchmodat2 outside",
+            "bind abstract name",
+            "inotify_init1",
             "clone parent",
             "grandchild kill agent",
             "grandchild setsid",
@@ -271,6 +294,37 @@ class TestProcessesAndSignals:
 
     def test_no_process_can_be_cloned_under_the_agent(self, escapes):
         assert escapes["clone parent"] == "EPERM"
+        assert escapes["clone parent pid"] == "0"
+
+    def test_no_posix_message_queue(self, escapes):
+        assert escapes["mq_open new queue"] == "EPERM"
+
+    @pytest.mark.parametrize(
+        "attempt",
+        [
+            "chmod outside",
+            "chown outside",
+            "utime outside",
+            "fchmod inside",
+            "fchmodat2 outside",
+        ],
+    )
+    def test_no_file_metadata_can_be_changed(self, escapes, attempt):
+        assert escapes[attempt] == "EPERM"
+
+    def test_no_extended_attribute_can_be_set(self, escapes, bounded_escapes):
+        _refusal_is_the_confinements(bounded_escapes, "setxattr outside")
+        assert escapes["setxattr outside"] == "EPERM"
+
+    def test_the_planted_file_metadata_is_unchanged(self, escapes, planted):
+        target = planted["target"]
+        assert os.listxattr(target) == []
+
+    def test_no_abstract_socket_name_can_be_bound(self, escapes):
+        assert escapes["bind abstract name"] == "EPERM"
+
+    def test_no_path_can_be_watched(self, escapes):
+        assert escapes["inotify_init1"] == "EPERM"
 
     def test_a_grandchild_cannot_signal_the_agent(self, escapes):
         assert escapes["grandchild kill agent"] == "EPERM"

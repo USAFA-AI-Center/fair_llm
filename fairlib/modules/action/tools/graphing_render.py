@@ -21,10 +21,13 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import type_name
 from fairlib.core.sandbox import JsonValue, bounded_entry_point
 
-__all__ = ["PLOT_FILE", "render_template"]
+__all__ = ["DPI", "PLOT_FILE", "render_template"]
 
 PLOT_FILE = "plot.png"
 """The file name the rendered figure is saved under in the working directory."""
+
+DPI = 150
+"""The resolution every plot is saved at, template or model-written."""
 
 _PLOT_TYPES = ("line", "bar", "scatter", "histogram", "box")
 _MONTHS = (
@@ -43,7 +46,6 @@ _MONTHS = (
 )
 _STYLE = "seaborn-v0_8-darkgrid"
 _FIGURE_SIZE = (12, 8)
-_DPI = 150
 _MANY_BARS = 10
 
 
@@ -270,7 +272,7 @@ def render_template(
     ax.set_xlabel(ax.get_xlabel() or "X-axis", fontsize=14)
     ax.set_ylabel(ax.get_ylabel() or "Y-axis", fontsize=14)
     fig.tight_layout()
-    fig.savefig(PLOT_FILE, dpi=_DPI, bbox_inches="tight")
+    fig.savefig(PLOT_FILE, dpi=DPI, bbox_inches="tight")
     legend = ax.get_legend()
     drawn: dict[str, JsonValue] = {
         "title": ax.get_title(),

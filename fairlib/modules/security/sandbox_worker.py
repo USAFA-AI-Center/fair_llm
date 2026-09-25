@@ -45,7 +45,12 @@ effort against the entry point itself: with the parent gone, processes a
 delayed leader started survive until the watchdog runs; an entry point
 that arms SIGALRM or the real-time interval timer for its own use
 displaces the backstop; and an entry point can disable either, because
-it shares this process. Before it imports the entry point the
+it shares this process. So if the agent process dies, isolated code that
+disables its own watchdog thread and interval timer keeps running, with
+its process group, until something outside ends it. Only
+limits.compute.max_tasks ends it without the parent: the child then runs
+in a systemd scope, whose runtime limit is set when wall_seconds is.
+Before it imports the entry point the
 child moves the liveness channel to a private close-on-exec descriptor and
 points descriptor 0 at the null device, so the entry point and its
 children read an empty standard input. Descriptors 1 and 2 are the entry
@@ -334,8 +339,10 @@ FRAME_ERROR_NOT_OBJECT = "not_object"
 FRAME_ERROR_TOO_DEEP = "too_deep"
 FRAME_ERROR_TOO_COMPLEX = "too_complex"
 
-_JSON_STRING = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"')
-"""A JSON string, escapes included, as it stands in an encoded payload."""
+_JSON_STRING = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z)', re.DOTALL)
+"""A JSON string, escapes included, as it stands in an encoded payload. A
+string left open runs to the end of the payload, so every match start
+succeeds and the scan stays linear in the payload's length."""
 
 
 def json_node_count(payload: bytes) -> int:

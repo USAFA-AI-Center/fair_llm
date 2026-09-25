@@ -243,8 +243,10 @@ worker executors).
 A tool declares where it runs; the executor's security manager runs it there.
 `isolation = IsolationLevel.BOUNDED` runs the tool in a child process held to
 the `limits.compute` bounds (CPU, address space, wall clock, output, per-file
-size, and the task count). That child runs as the same user and is a resource
-bound, not isolation: it is for fairlib's own compute, never model-written code.
+size, and the task count) once some `limits.compute` bound is set; with every
+bound 0, the default, it runs in-process. That child runs as the same user and
+is a resource bound, not isolation: it is for fairlib's own compute, never
+model-written code.
 `isolation = IsolationLevel.ISOLATED` runs the tool in a child confined by
 Landlock and seccomp: it reads only the interpreter, its libraries, the fairlib
 packages (never `fairlib/config/`) and the module it runs, writes only its own

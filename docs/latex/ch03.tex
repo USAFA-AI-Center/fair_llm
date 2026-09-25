@@ -402,8 +402,9 @@ component of the agent's design.
   runs it there. A tool with \texttt{isolation = IsolationLevel.BOUNDED}
   runs in a child process held to the \texttt{limits.compute} bounds in
   settings.yml (CPU seconds, address space, wall clock, output bytes, the
-  size of each file it writes, and the number of processes and threads).
-  A bounded child is a resource bound and nothing more: it runs as the
+  size of each file it writes, and the number of processes and threads)
+  once some \texttt{limits.compute} bound is set; with every bound 0,
+  the default, it runs in-process. A bounded child is a resource bound and nothing more: it runs as the
   same user and can read that user's files, so it is for fairlib's own
   compute, never for code a model wrote. A tool with \texttt{isolation =
   IsolationLevel.ISOLATED} runs in a child the kernel confines with
