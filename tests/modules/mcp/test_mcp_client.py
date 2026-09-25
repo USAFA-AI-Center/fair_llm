@@ -11,6 +11,7 @@ These tests verify:
 """
 
 import asyncio
+from importlib.metadata import PackageNotFoundError, distribution
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -74,11 +75,33 @@ class TestMCPServerConfig:
 class TestMCPClientInitialization:
     """Tests for MCPClient initialization."""
 
+    def test_installed_mcp_sdk_is_importable(self):
+        """An installed SDK must not be hidden by pytest's test packages (#100)."""
+        try:
+            distribution("mcp")
+        except PackageNotFoundError:
+            pytest.skip("MCP SDK distribution is not installed")
+
+        # Check installation independently of imports: MCP_INSTALLED and
+        # importorskip would silently skip when a test package shadows the SDK.
+        from mcp import ClientSession, StdioServerParameters
+
+        from fairlib.modules.mcp.client import mcp_client
+
+        assert mcp_client.MCP_INSTALLED
+        assert mcp_client.ClientSession is ClientSession
+        assert mcp_client.StdioServerParameters is StdioServerParameters
+
     def test_client_raises_without_mcp_library(self):
         """Client should raise ImportError if mcp library not installed."""
-        with patch.dict("sys.modules", {"mcp": None}):
-            # This tests the import guard behavior
-            pass  # The actual import guard is tested via integration
+        from fairlib.modules.mcp.client.mcp_client import MCPClient
+
+        config = MCPServerConfig(
+            name="test-server", transport="stdio", command="python"
+        )
+        with patch("fairlib.modules.mcp.client.mcp_client.MCP_INSTALLED", False):
+            with pytest.raises(ImportError, match="pip install mcp"):
+                MCPClient(config)
 
     def test_client_stores_config(self):
         """Client should store the provided configuration."""
