@@ -24,12 +24,21 @@ read by a static check, that blocks the thread without ever yielding
 preempted from inside the loop; that hang is a property of running the
 tool at all, and the loop check reports the shape when it can see it.
 
-The executor the backstop check builds carries the security manager bound
-where the suite runs (security_manager_scope), and none when none is bound,
-so network egress is checked as a declaration only; enforcement is the
-executor's job under a configured manager. A tool that renders through its
-dispatch's manager, as GraphingTool does, is checked with one bound around
-the suite, so its direct calls and its executor calls meet the same manager.
+The executor the backstop check builds carries the case's security
+manager, or the one bound where the suite runs (security_manager_scope)
+when the case has none, and none when neither is set, so network egress is
+checked as a declaration only; enforcement is the executor's job under a
+configured manager. A tool that renders through its dispatch's manager, as
+GraphingTool does, is checked with one bound around the suite, so its
+direct calls and its executor calls meet the same manager.
+
+A tool that runs in a child (one that declares an isolation level, or one
+the manager's compute_bounds_for sends to a child) is never called
+in-process: every behavioral check dispatches it through a ToolExecutor
+built with the case's security manager, the way an agent does, and reads
+the rendered observation. Where that manager does not reach the level the
+dispatch requires on this host, or the case has no manager, those checks
+are skipped with the reason, since the tool cannot run here at all.
 """
 
 from __future__ import annotations
@@ -40,7 +49,7 @@ import inspect
 import os
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import (
@@ -52,6 +61,7 @@ from typing import (
     Optional,
     Set,
     Tuple,
+    Type,
     TypeVar,
 )
 
@@ -61,6 +71,11 @@ from fairlib.core.errors import (
     ConfigurationError,
     FairlibError,
     ToolInvocationError,
+)
+from fairlib.core.interfaces.security import (
+    AbstractSecurityManager,
+    bounded_tool_request,
+    dispatch_bounds,
 )
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -79,8 +94,11 @@ from fairlib.core.limits import (
 )
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.prompts.builders import PromptBuilder
-from fairlib.core.sandbox import IsolationLevel, is_json_value
-from fairlib.core.security_context import current_security_manager
+from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, is_json_value
+from fairlib.core.security_context import (
+    current_security_manager,
+    security_manager_scope,
+)
 from fairlib.core.text_hygiene import log_safe
 from fairlib.modules.action.executor import (
     OBSERVATION_TRUNCATION_MARKER,
@@ -186,6 +204,14 @@ class ToolConformanceCase:
             made directly or through the executor; a call that overruns it is
             a failed finding. 0 means unbounded.
         label: A name for the report; the tool's name when None.
+        security_manager: The manager the tool's dispatch meets. A tool that
+            runs in a child is dispatched through a ToolExecutor built with
+            it, and its behavioral checks are skipped when it is None or
+            does not reach the level the dispatch requires on this host. An
+            in-process tool's acall runs with it bound, and the backstop
+            check's executors carry it. None leaves an in-process tool as
+            it is and builds those executors with the manager bound where
+            the suite runs.
     """
 
     tool: AbstractTool
@@ -196,6 +222,9 @@ class ToolConformanceCase:
     reset: Optional[Callable[[], None]] = None
     timeout_seconds: float = 0
     label: Optional[str] = None
+    security_manager: Optional[AbstractSecurityManager] = field(
+        default=None, kw_only=True
+    )
 
     @property
     def report_name(self) -> str:
@@ -226,9 +255,53 @@ class ToolConformanceCase:
         return await bounded_await(awaitable, self.timeout_seconds)
 
     async def call(self, tool_input: BaseModel) -> ToolOutput:
-        """Run the reset hook, then the tool on tool_input within the timeout."""
+        """Run the reset hook, then the tool's acall on tool_input within the timeout.
+
+        The case's security manager, when it has one, is bound around the
+        call, as the executor binds its own around a dispatch.
+        """
         self.prepare()
-        return await self.bounded(self.tool.acall(tool_input))
+        if self.security_manager is None:
+            return await self.bounded(self.tool.acall(tool_input))
+        with security_manager_scope(self.security_manager):
+            return await self.bounded(self.tool.acall(tool_input))
+
+    def executor_manager(self) -> Optional[AbstractSecurityManager]:
+        """The manager an executor the suite builds carries.
+
+        The case's own, or the one bound where the suite runs when the case
+        has none.
+        """
+        if self.security_manager is not None:
+            return self.security_manager
+        return current_security_manager()
+
+    async def dispatch(
+        self,
+        tool_input: BaseModel,
+        max_observation_chars: int = 0,
+        *,
+        reset: bool = True,
+    ) -> str:
+        """Run the reset hook, then dispatch tool_input through a ToolExecutor.
+
+        The executor is built over a registry holding only the tool, with
+        executor_manager(), and returns the rendered observation within the
+        timeout; max_observation_chars 0 leaves it uncapped. reset False
+        skips the hook for a caller that ran it already.
+        """
+        registry = ToolRegistry()
+        registry.register_tool(self.tool)
+        executor = ToolExecutor(
+            registry,
+            self.executor_manager(),
+            max_observation_chars=max_observation_chars,
+        )
+        if reset:
+            self.prepare()
+        return exact_str(
+            await self.bounded(executor.aexecute(self.tool.name, tool_input))
+        )
 
 
 class ResetHookError(ConfigurationError):
@@ -257,6 +330,139 @@ async def bounded_await(awaitable: Awaitable[_R], timeout_seconds: float) -> _R:
             f"over timeout_seconds={timeout_seconds}"
         )
     return result
+
+
+@dataclass(frozen=True)
+class _Route:
+    """How the behavioral checks reach the tool.
+
+    through_executor is True for a tool that runs in a child, which is
+    dispatched through a ToolExecutor rather than called in-process;
+    in_child is True when the manager's policy answered a child dispatch;
+    unreachable is the skip reason when the dispatch cannot run here.
+    """
+
+    through_executor: bool
+    in_child: bool = False
+    unreachable: str = ""
+
+
+def _declared_level(tool: AbstractTool) -> Optional[IsolationLevel]:
+    """The isolation level the tool or its class declares, or None."""
+    for source in (tool, type(tool)):
+        level = getattr(source, "isolation", None)
+        if exact_isinstance(level, IsolationLevel):
+            return level
+    return None
+
+
+def _route(case: ToolConformanceCase) -> _Route:
+    """Decide how the behavioral checks reach the tool, from the manager's own answers.
+
+    The decision is the policy the executor applies: the case manager's
+    compute_bounds_for, or dispatch_bounds when the case has no manager. A
+    policy that raises is left to the executor, whose dispatch reports it.
+    """
+    tool = case.tool
+    manager = case.security_manager
+    name = case.report_name
+    if manager is None:
+        try:
+            decided = dispatch_bounds(tool)
+        except Exception:
+            return _Route(through_executor=False)
+        if decided is None:
+            return _Route(through_executor=False)
+        return _Route(
+            through_executor=True,
+            in_child=True,
+            unreachable=(
+                f"the dispatch of {name} runs in a child at the "
+                f"{decided.required.value} level and the case has no security "
+                "manager to run it; pass security_manager= a manager that "
+                "reaches that level"
+            ),
+        )
+    declared = _declared_level(tool) is not None
+    try:
+        decided = manager.compute_bounds_for(tool)
+    except Exception:
+        return _Route(through_executor=True)
+    if exact_isinstance(decided, BoundedDispatch):
+        return _Route(
+            through_executor=True,
+            in_child=True,
+            unreachable=_unreached(manager, decided.required, name),
+        )
+    return _Route(through_executor=declared or decided is not None)
+
+
+def _unreached(
+    manager: AbstractSecurityManager, required: IsolationLevel, name: str
+) -> str:
+    """The skip reason when manager does not reach required on this host, else empty.
+
+    An answer that is not a frozenset of levels is not a reason to skip:
+    the dispatch then meets the manager's own refusal, which is reported.
+    """
+    try:
+        levels = manager.available_levels()
+    except Exception:
+        return ""
+    if type(levels) is not frozenset or not all(
+        exact_isinstance(level, IsolationLevel) for level in levels
+    ):
+        return ""
+    if required in levels:
+        return ""
+    reached = ", ".join(sorted(level.value for level in levels)) or "no level"
+    return (
+        f"the dispatch of {name} runs in a child at the {required.value} level, "
+        f"which {type(manager).__name__} does not reach on this host "
+        f"(it reaches {reached})"
+    )
+
+
+def _typed_error_names() -> FrozenSet[str]:
+    """The names of ToolInvocationError and every subclass loaded here.
+
+    A failure raised in a child crosses back as its type's name, so the
+    typed-failure check reads the name against these.
+    """
+    names: Set[str] = set()
+    pending: List[Type[BaseException]] = [ToolInvocationError]
+    while pending:
+        cls = pending.pop()
+        if cls.__name__ in names:
+            continue
+        names.add(cls.__name__)
+        pending.extend(cls.__subclasses__())
+    return frozenset(names)
+
+
+async def _observe(
+    case: ToolConformanceCase, route: _Route
+) -> Tuple[Optional[str], str]:
+    """The rendered observation of the sample, by the route, or None with the reason."""
+    sample = case.sample_input
+    if sample is None:
+        return None, "no sample_input"
+    if route.through_executor:
+        return await case.dispatch(sample), ""
+    return _rendered(await case.call(sample))
+
+
+def _caller(route: _Route) -> str:
+    """How a check names the call that failed."""
+    return "the dispatch" if route.through_executor else "acall"
+
+
+class _NoInput(BaseModel):
+    """The empty input the construction check hands bounded_tool_request.
+
+    The request only carries the input across; the check is about the
+    tool's class and construction, so no sample is needed.
+    """
 
 
 _Check = Callable[[ToolConformanceCase], Awaitable[ConformanceFinding]]
@@ -536,6 +742,29 @@ async def _check_executables(case: ToolConformanceCase) -> ConformanceFinding:
     return _passed(check, f"{len(declared)} program(s) resolve on this host")
 
 
+async def _check_child_construction(case: ToolConformanceCase) -> ConformanceFinding:
+    """A tool that runs in a child can be rebuilt there before any child starts.
+
+    The check is the dispatch's own pre-spawn refusal, bounded_tool_request:
+    an importable module-level class, and bounded_construction() supplying
+    every constructor parameter that has no default. A tool that declares
+    no isolation level, on itself or its class, is never rebuilt and
+    passes as in-process.
+    """
+    check = "child_construction"
+    if _declared_level(case.tool) is None:
+        return _passed(check, "in-process: not rebuilt in a child")
+    try:
+        request = bounded_tool_request(case.tool, _NoInput())
+    except ConfigurationError as exc:
+        return _failed(check, exception_text(exc))
+    except Exception as exc:
+        return _failed(check, f"bounded_tool_request raised {_failure_text(exc)}")
+    construction = request.get("construction")
+    count = len(construction) if isinstance(construction, Mapping) else 0
+    return _passed(check, f"rebuilt in its child from {count} construction argument(s)")
+
+
 async def _check_catalog_from_schema(case: ToolConformanceCase) -> ConformanceFinding:
     check = "catalog_from_schema"
     registry = ToolRegistry()
@@ -576,6 +805,11 @@ async def _check_returns_output_schema(case: ToolConformanceCase) -> Conformance
     case_error = _case_input_error(case, case.sample_input, "sample_input")
     if case_error:
         return _failed(check, case_error)
+    route = _route(case)
+    if route.unreachable:
+        return _skipped(check, route.unreachable)
+    if route.through_executor:
+        return await _dispatched_output(case, case.sample_input, check)
     try:
         result = await case.call(case.sample_input)
     except ResetHookError as exc:
@@ -603,6 +837,29 @@ async def _check_returns_output_schema(case: ToolConformanceCase) -> Conformance
     return _passed(check, f"{type(result).__name__}, {len(rendered)} chars rendered")
 
 
+async def _dispatched_output(
+    case: ToolConformanceCase, sample: BaseModel, check: str
+) -> ConformanceFinding:
+    """The returns_output_schema verdict for a tool dispatched through the executor.
+
+    The executor refuses a result that is not a ToolOutput, and a child's
+    result is validated through the tool's own output_schema before it is
+    rendered, so a rendered observation is the evidence; the typed value
+    itself stays behind the dispatch.
+    """
+    try:
+        rendered = await case.dispatch(sample)
+    except ResetHookError as exc:
+        return _failed(check, _failure_text(exc))
+    except Exception as exc:
+        return _failed(check, f"the dispatch raised {_failure_text(exc)}")
+    if case.expected_fragment is not None and case.expected_fragment not in rendered:
+        return _failed(check, f"observation lacks {case.expected_fragment!r}")
+    return _passed(
+        check, f"{len(rendered)} chars rendered through the executor's dispatch"
+    )
+
+
 async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
     check = "typed_failure"
     if case.failing_input is None:
@@ -610,11 +867,21 @@ async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
     case_error = _case_input_error(case, case.failing_input, "failing_input")
     if case_error:
         return _failed(check, case_error)
-    # acall, not invoke: the executor would wrap a raw exception at the
-    # boundary, but the contract asks the tool itself to raise the typed
-    # error so the failure carries its kind and retry policy.
+    route = _route(case)
+    if route.unreachable:
+        return _skipped(check, route.unreachable)
+    # acall, not invoke, for an in-process tool: the executor would wrap a
+    # raw exception at the boundary, but the contract asks the tool itself
+    # to raise the typed error so the failure carries its kind and retry
+    # policy. A tool that runs in a child is reached through the executor,
+    # and what it raised there crosses back under its type's name.
+    observed: Optional[str] = None
+    result: Optional[ToolOutput] = None
     try:
-        result = await case.call(case.failing_input)
+        if route.through_executor:
+            observed = await case.dispatch(case.failing_input)
+        else:
+            result = await case.call(case.failing_input)
     except ResetHookError as exc:
         return _failed(check, _failure_text(exc))
     except ToolInvocationError as exc:
@@ -622,6 +889,8 @@ async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
             return _failed(
                 check, f"ToolInvocationError names {exc.tool_name!r}, not the tool"
             )
+        if route.through_executor:
+            return _dispatched_failure(check, exc, route)
         return _passed(check, f"ToolInvocationError kind={exc.kind.value}")
     except Exception as exc:
         return _failed(
@@ -630,7 +899,7 @@ async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
             "raise the typed error so the failure carries its kind and retry policy",
         )
     try:
-        text, _ = _rendered(result)
+        text = observed if result is None else _rendered(result)[0]
         snippet = (
             bounded(text, _SNIPPET_CHARS) if text is not None else type(result).__name__
         )
@@ -641,6 +910,42 @@ async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
         "the failing input produced an observation instead of a "
         f"ToolInvocationError: {snippet!r}",
     )
+
+
+def _dispatched_failure(
+    check: str, exc: ToolInvocationError, route: _Route
+) -> ConformanceFinding:
+    """The typed-failure verdict for a failure that came back through the executor.
+
+    A failure the executor wrapped carries its cause: something other than
+    the tool's own typed error ended the dispatch. A failure raised in a
+    child crosses back with the name of the type the tool raised, which
+    must name ToolInvocationError or a subclass.
+    """
+    cause = exc.__cause__
+    if cause is not None and not exact_isinstance(cause, ToolInvocationError):
+        return _failed(
+            check,
+            f"the dispatch raised {_failure_text(cause)} instead of the tool's "
+            "ToolInvocationError",
+        )
+    if route.in_child:
+        raised = exc.raw_output
+        if not exact_isinstance(raised, str) or exact_str(raised) not in (
+            _typed_error_names()
+        ):
+            shown = exact_str(raised) if exact_isinstance(raised, str) else "unknown"
+            return _failed(
+                check,
+                f"the tool raised {bounded(shown, _SNIPPET_CHARS)} in its child "
+                "instead of ToolInvocationError; raise the typed error so the "
+                "failure carries its kind and retry policy",
+            )
+        return _passed(
+            check,
+            f"{exact_str(raised)} kind={exc.kind.value}, raised in the tool's child",
+        )
+    return _passed(check, f"ToolInvocationError kind={exc.kind.value}, dispatched")
 
 
 def _fingerprint(root: Path) -> FrozenSet[Tuple[str, int, int]]:
@@ -676,15 +981,18 @@ async def _check_side_effect_behaviour(case: ToolConformanceCase) -> Conformance
         return _skipped(check, "no sample_input")
     if side_effect in (SideEffect.MUTATING, SideEffect.EXTERNAL):
         return _skipped(check, f"{side_effect.value}: idempotence is not required")
+    route = _route(case)
+    if route.unreachable:
+        return _skipped(check, route.unreachable)
     watched_root = case.watched_root
     before = _fingerprint(watched_root) if watched_root is not None else None
     try:
-        first, first_error = _rendered(await case.call(case.sample_input))
-        second, second_error = _rendered(await case.call(case.sample_input))
+        first, first_error = await _observe(case, route)
+        second, second_error = await _observe(case, route)
     except ResetHookError as exc:
         return _failed(check, _failure_text(exc))
     except Exception as exc:
-        return _failed(check, f"acall raised {_failure_text(exc)}")
+        return _failed(check, f"{_caller(route)} raised {_failure_text(exc)}")
     if first is None or second is None:
         return _failed(check, first_error or second_error)
     if first != second:
@@ -706,6 +1014,9 @@ async def _check_cooperates_with_loop(case: ToolConformanceCase) -> ConformanceF
     check = "acall_cooperates_with_the_loop"
     if case.sample_input is None:
         return _skipped(check, "no sample_input")
+    route = _route(case)
+    if route.unreachable:
+        return _skipped(check, route.unreachable)
     ticks = 0
 
     async def ticker() -> None:
@@ -721,9 +1032,15 @@ async def _check_cooperates_with_loop(case: ToolConformanceCase) -> ConformanceF
     task = asyncio.create_task(ticker())
     started = time.perf_counter()
     try:
-        await case.bounded(case.tool.acall(case.sample_input))
+        if route.through_executor:
+            await case.dispatch(case.sample_input, reset=False)
+        elif case.security_manager is None:
+            await case.bounded(case.tool.acall(case.sample_input))
+        else:
+            with security_manager_scope(case.security_manager):
+                await case.bounded(case.tool.acall(case.sample_input))
     except Exception as exc:
-        return _failed(check, f"acall raised {_failure_text(exc)}")
+        return _failed(check, f"{_caller(route)} raised {_failure_text(exc)}")
     finally:
         elapsed = time.perf_counter() - started
         task.cancel()
@@ -749,12 +1066,15 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
     check = "observation_backstop"
     if case.sample_input is None:
         return _skipped(check, "no sample_input")
+    route = _route(case)
+    if route.unreachable:
+        return _skipped(check, route.unreachable)
     try:
-        full, render_error = _rendered(await case.call(case.sample_input))
+        full, render_error = await _observe(case, route)
     except ResetHookError as exc:
         return _failed(check, _failure_text(exc))
     except Exception as exc:
-        return _failed(check, f"acall raised {_failure_text(exc)}")
+        return _failed(check, f"{_caller(route)} raised {_failure_text(exc)}")
     if full is None:
         return _failed(check, render_error)
     # The executor writes the marker only when the cap leaves room for it, so
@@ -779,7 +1099,7 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
         direct = exact_str(
             await case.bounded(
                 ToolExecutor(
-                    local, current_security_manager(), max_observation_chars=cap
+                    local, case.executor_manager(), max_observation_chars=cap
                 ).aexecute(case.tool.name, payload)
             )
         )
@@ -787,7 +1107,7 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
         through_composite = exact_str(
             await case.bounded(
                 ToolExecutor(
-                    composite, current_security_manager(), max_observation_chars=cap
+                    composite, case.executor_manager(), max_observation_chars=cap
                 ).aexecute(case.tool.name, payload)
             )
         )
@@ -815,7 +1135,7 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
             composite_full = exact_str(
                 await case.bounded(
                     ToolExecutor(
-                        composite, current_security_manager(), max_observation_chars=0
+                        composite, case.executor_manager(), max_observation_chars=0
                     ).aexecute(case.tool.name, payload)
                 )
             )
@@ -844,6 +1164,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("network_declaration", _check_network_declaration),
     ("isolation_declaration", _check_isolation_declaration),
     ("executables", _check_executables),
+    ("child_construction", _check_child_construction),
     ("catalog_from_schema", _check_catalog_from_schema),
     ("returns_output_schema", _check_returns_output_schema),
     ("typed_failure", _check_typed_failure),

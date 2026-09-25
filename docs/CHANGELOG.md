@@ -138,6 +138,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after it. It is read-only, so a tool that must never run unconfined refuses
   unless it reads the level it needs.
 
+- `ToolConformanceCase` takes a keyword-only `security_manager` (issue 48).
+  A tool that runs in a child (it declares an isolation level on itself or
+  its class, or the manager's `compute_bounds_for` sends it to one) is
+  checked through a `ToolExecutor` built with that manager, the way an agent
+  dispatches it, never by an in-process `acall`; a failure raised in the child
+  passes the typed-failure check when its type is `ToolInvocationError` or a
+  subclass. Where the manager's `available_levels()` lacks the level the
+  dispatch requires, or the case has no manager, the behavioral checks are
+  skipped with the reason. An in-process tool's `acall` runs with the case's
+  manager bound, and the backstop check's executors carry it; with no manager
+  an in-process tool is checked as it is. A new `child_construction` check
+  runs the dispatch's own pre-spawn refusal (`bounded_tool_request`) on a tool
+  that declares an isolation level, so a constructor parameter without a
+  default that `bounded_construction()` does not supply fails the report
+  naming the parameter. `TOOL_CHECKS` lists 16 checks.
+
 - Capability-enforcement design record for 1.0 (issue 224): enforcement is
   opt-in by design, and changing the default requires a major version.
   Security and threat-model guides share a copyable default-deny agent

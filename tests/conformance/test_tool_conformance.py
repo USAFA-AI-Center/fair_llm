@@ -1123,3 +1123,224 @@ def test_executables_fail_on_a_declaration_of_the_wrong_shape(declared):
     tool.executables = declared
     report = check_tool_conformance(_case(tool))
     assert _status(report, "executables") is CheckStatus.FAILED
+
+
+# A tool that runs in a child is checked through a ToolExecutor built with the
+# case's security manager, the way an agent dispatches it, never by an
+# in-process acall.
+
+from fairlib.core.security_context import current_security_manager
+from fairlib.modules.security import confinement
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.sandbox_selftest import SelftestTool
+
+_BEHAVIOURAL_CHECKS = {
+    "returns_output_schema",
+    "typed_failure",
+    "side_effect_matches_behaviour",
+    "acall_cooperates_with_the_loop",
+    "observation_backstop",
+}
+
+_HOST_SUPPORT = confinement.probe_support()
+
+_isolating_host_only = pytest.mark.skipif(
+    not _HOST_SUPPORT.verified,
+    reason="the isolated level needs a verified architecture, Landlock ABI 4 or "
+    "later and the seccomp filter mode: " + _HOST_SUPPORT.reason,
+)
+
+_ECHOED = "conformance suite output from the isolated child"
+
+
+def _isolated_selftest() -> SelftestTool:
+    tool = SelftestTool()
+    tool.isolation = IsolationLevel.ISOLATED
+    return tool
+
+
+def _isolated_case(manager, **overrides) -> ToolConformanceCase:
+    fields = dict(
+        tool=_isolated_selftest(),
+        sample_input=StringInput(input=f"echo:{_ECHOED}"),
+        expected_fragment=_ECHOED,
+        failing_input=StringInput(input="raise_tool:asked to fail"),
+        timeout_seconds=120.0,
+        security_manager=manager,
+    )
+    fields.update(overrides)
+    return ToolConformanceCase(**fields)
+
+
+class _BoundedOnlyManager(BasicSecurityManager):
+    """A manager on a host whose kernel cannot confine: it reaches BOUNDED only."""
+
+    def available_levels(self) -> frozenset[IsolationLevel]:
+        return frozenset({IsolationLevel.BOUNDED})
+
+
+@_isolating_host_only
+def test_an_isolated_tool_conforms_through_its_child():
+    report = _report_within(_isolated_case(BasicSecurityManager()), 600)
+    assert report.ok, report.render()
+    assert not {f.check for f in report.skipped} & _BEHAVIOURAL_CHECKS, report.render()
+    assert "executor" in _detail(report, "returns_output_schema")
+
+
+@_isolating_host_only
+def test_an_isolated_tool_is_observed_running_at_its_level():
+    case = _isolated_case(
+        BasicSecurityManager(),
+        sample_input=StringInput(input="isolation"),
+        expected_fragment="isolation: isolated",
+    )
+    report = _report_within(case, 600)
+    assert _status(report, "returns_output_schema") is CheckStatus.PASSED, (
+        report.render()
+    )
+
+
+@_isolating_host_only
+def test_an_untyped_failure_in_the_child_fails_the_typed_failure_check():
+    case = _isolated_case(
+        BasicSecurityManager(), failing_input=StringInput(input="raise:asked to fail")
+    )
+    report = _report_within(case, 600)
+    assert _status(report, "typed_failure") is CheckStatus.FAILED
+    assert "ConfigurationError" in _detail(report, "typed_failure")
+
+
+def test_an_isolated_tool_skips_under_a_manager_that_lacks_the_level():
+    report = _report_within(_isolated_case(_BoundedOnlyManager()), 60)
+    assert report.ok, report.render()
+    skipped = {f.check for f in report.skipped}
+    assert _BEHAVIOURAL_CHECKS <= skipped, report.render()
+    for check in _BEHAVIOURAL_CHECKS:
+        detail = _detail(report, check)
+        assert "isolated" in detail and "_BoundedOnlyManager" in detail, detail
+
+
+def test_an_isolated_tool_with_no_manager_skips_naming_the_fix():
+    report = _report_within(_isolated_case(None), 60)
+    assert report.ok, report.render()
+    assert _BEHAVIOURAL_CHECKS <= {f.check for f in report.skipped}, report.render()
+    assert "security_manager" in _detail(report, "returns_output_schema")
+
+
+def _plainly_can_confine() -> bool:
+    from tests.modules.security.test_isolation_escape import (
+        _landlock_listed,
+        _measured_landlock_abi,
+        _seccomp_filter_mode_built,
+    )
+
+    return (
+        sys.platform.startswith("linux")
+        and _landlock_listed()
+        and os.uname().machine == "x86_64"
+        and _measured_landlock_abi() >= 4
+        and _seccomp_filter_mode_built()
+    )
+
+
+def test_a_host_that_can_confine_never_skips_an_isolated_case():
+    """Fails when the kernel plainly offers the isolated level but the suite would skip."""
+    if not _plainly_can_confine():
+        return
+    levels = BasicSecurityManager().available_levels()
+    assert IsolationLevel.ISOLATED in levels, (
+        "this host plainly confines, yet the conformance suite would skip an "
+        f"isolated tool: {_HOST_SUPPORT.reason}"
+    )
+
+
+def test_a_bounded_tool_with_a_manager_is_checked_through_the_executor():
+    report = check_tool_conformance(
+        _case(_BoundedEchoTool(), security_manager=BasicSecurityManager())
+    )
+    assert report.ok, report.render()
+    assert not {f.check for f in report.skipped} & _BEHAVIOURAL_CHECKS, report.render()
+    assert "executor" in _detail(report, "returns_output_schema")
+
+
+class _ManagerReportingTool(EchoTool):
+    """Reports the security manager bound where its acall runs."""
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        if tool_input.input == "fail":
+            raise ToolInvocationError("asked to fail", tool_name=self.name)
+        manager = current_security_manager()
+        shown = "none" if manager is None else type(manager).__name__
+        await asyncio.sleep(0.06)
+        return TextResult(result=f"bound manager: {shown} " * 4)
+
+
+def test_an_in_process_tool_meets_the_case_manager_in_its_acall():
+    case = _case(
+        _ManagerReportingTool(),
+        expected_fragment="bound manager: BasicSecurityManager",
+        security_manager=BasicSecurityManager(),
+    )
+    report = check_tool_conformance(case)
+    assert report.ok, report.render()
+    assert "executor" not in _detail(report, "returns_output_schema")
+
+
+def test_an_in_process_tool_without_a_manager_is_called_as_before():
+    report = check_tool_conformance(
+        _case(_ManagerReportingTool(), expected_fragment=None)
+    )
+    assert report.ok, report.render()
+    assert "executor" not in _detail(report, "returns_output_schema")
+
+
+# The constructor coverage of a tool that runs in a child.
+
+
+class _RootedIsolatedTool(_IsolatedEchoTool):
+    def __init__(self, root: str) -> None:
+        self.root = root
+
+
+class _CoveredRootedIsolatedTool(_RootedIsolatedTool):
+    def bounded_construction(self):
+        return {"root": self.root}
+
+
+def test_child_construction_passes_an_in_process_tool():
+    report = check_tool_conformance(_case(EchoTool()))
+    assert _status(report, "child_construction") is CheckStatus.PASSED
+    assert "in-process" in _detail(report, "child_construction")
+
+
+def test_child_construction_passes_a_covered_constructor():
+    report = check_tool_conformance(_case(_CoveredRootedIsolatedTool("/srv")))
+    assert _status(report, "child_construction") is CheckStatus.PASSED, report.render()
+
+
+def test_child_construction_fails_naming_the_uncovered_parameter():
+    report = check_tool_conformance(_case(_RootedIsolatedTool("/srv")))
+    assert _status(report, "child_construction") is CheckStatus.FAILED
+    assert "'root'" in _detail(report, "child_construction")
+
+
+class _RootedEchoTool(EchoTool):
+    def __init__(self, root: str) -> None:
+        self.root = root
+
+
+def test_child_construction_covers_an_instance_declaration():
+    tool = _RootedEchoTool("/srv")
+    tool.isolation = IsolationLevel.ISOLATED
+    report = check_tool_conformance(_case(tool))
+    assert _status(report, "child_construction") is CheckStatus.FAILED
+    assert "'root'" in _detail(report, "child_construction")
+
+
+def test_child_construction_fails_a_class_the_child_cannot_import():
+    class _Nested(_IsolatedEchoTool):
+        pass
+
+    report = check_tool_conformance(_case(_Nested()))
+    assert _status(report, "child_construction") is CheckStatus.FAILED
+    assert "inside another definition" in _detail(report, "child_construction")
