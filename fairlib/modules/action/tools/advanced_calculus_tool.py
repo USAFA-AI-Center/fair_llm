@@ -22,7 +22,7 @@ from fairlib.core.sandbox import IsolationLevel
 _LOG10_2 = math.log10(2)
 
 # The one serialization point for SymPy's process-wide caches when the tool
-# evaluates on a worker thread; the GraphingTool's plot lock is the precedent.
+# evaluates on a worker thread.
 _COMPUTE_LOCK = threading.Lock()
 
 

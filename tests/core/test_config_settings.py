@@ -165,7 +165,6 @@ def test_limits_sections_default_when_absent(tmp_path: Path) -> None:
     loaded = load_settings(settings_file)
     assert loaded.limits.observation.max_result_chars == 0
     assert loaded.limits.shell.default_timeout_seconds == 0
-    assert loaded.limits.graphing.render_wait_seconds == 0
     assert loaded.logging.safe_logs is False
     assert loaded.text_hygiene.strip_invisible is False
 
@@ -204,14 +203,28 @@ def test_the_shipped_settings_file_sets_every_compute_value_to_zero() -> None:
     block = yaml.safe_load(shipped.read_text(encoding="utf-8"))["limits"]["compute"]
     assert block == {**{name: 0 for name in _COMPUTE_FIELDS}, "tools": {}}
     groups = list(yaml.safe_load(shipped.read_text(encoding="utf-8"))["limits"])
-    assert groups[groups.index("graphing") + 1] == "compute"
+    assert groups[groups.index("shell") + 1] == "compute"
+    assert "graphing" not in groups
 
 
-def test_compute_limits_come_after_graphing_on_the_limits_model() -> None:
+def test_compute_limits_come_after_shell_on_the_limits_model() -> None:
     from fairlib.core.config_schemas import LimitsSettings
 
     groups = list(LimitsSettings.model_fields)
-    assert groups[groups.index("graphing") + 1] == "compute"
+    assert groups[groups.index("shell") + 1] == "compute"
+    assert "graphing" not in groups
+
+
+def test_an_old_graphing_render_wait_key_loads_and_is_ignored(tmp_path: Path) -> None:
+    """A settings file that still carries limits.graphing loads; the key is dropped."""
+    settings_file = tmp_path / "old_graphing.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS + "limits:\n  graphing:\n    render_wait_seconds: 5\n",
+        encoding="utf-8",
+    )
+    loaded = load_settings(settings_file)
+    assert not hasattr(loaded.limits, "graphing")
+    assert "graphing" not in loaded.limits.model_dump()
 
 
 def test_compute_limits_load_from_yaml(tmp_path: Path) -> None:
@@ -276,7 +289,7 @@ def test_an_unknown_compute_key_is_treated_like_a_sibling_group(tmp_path: Path) 
             return "refused"
         return "loaded"
 
-    assert outcome("compute") == outcome("graphing")
+    assert outcome("compute") == outcome("shell")
 
 
 def test_the_compute_docstrings_state_the_zero_rule_and_the_grace_polarity() -> None:

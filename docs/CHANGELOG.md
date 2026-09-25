@@ -203,6 +203,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BasicSecurityManager` built from the settings with a bag granting
   `code_execution` and the model, and a 60 s wall.
 
+- **Breaking (config):** `limits.graphing.render_wait_seconds` (the
+  `GraphingLimits` group) and `GraphingTool`'s process-wide plot lock are
+  removed (issue 48). Each render draws in a child of its own, so renders
+  share no plotting state; the security manager bounds how many run at once
+  (for `BasicSecurityManager`, the size of its pool of child runs, not 1).
+  **Migration:** delete `limits.graphing` from a settings file; a file that
+  still carries it loads and the key is ignored.
+
 ### Added
 
 - `AbstractTool.executables` (issue 48): a read+execute grant of named host

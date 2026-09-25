@@ -427,8 +427,9 @@ def test_raw_render_exception_is_wrapped_typed(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_concurrent_renders_never_overlap_in_the_sandbox(tmp_path):
-    # pyplot is process-global, so the sandbox section runs one render at a time.
+async def test_concurrent_renders_run_side_by_side_in_their_children(tmp_path):
+    # Each render draws in its own child, so the tool holds no process-wide
+    # point between them; the manager decides how many run at once.
     class OverlapCountingSecurityManager(FakeSecurityManager):
         active = 0
         peak = 0
@@ -448,57 +449,15 @@ async def test_concurrent_renders_never_overlap_in_the_sandbox(tmp_path):
     tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
     manager = OverlapCountingSecurityManager()
     payload = json.dumps({"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}})
-    results = await asyncio.gather(*(_acall(tool, payload, manager) for _ in range(4)))
+    results = await asyncio.gather(*(_acall(tool, payload, manager) for _ in range(3)))
     assert all(json.loads(r.render())["status"] == "success" for r in results)
-    assert OverlapCountingSecurityManager.peak == 1
+    assert OverlapCountingSecurityManager.peak == 3
 
 
-@pytest.mark.asyncio
-async def test_a_wedged_render_costs_later_renders_a_typed_timeout_not_a_wait(
-    tmp_path, restore_settings_singleton
-):
-    import time as _time
-
-    import fairlib.core.config as config_mod
-
-    config_mod.settings.limits.graphing.render_wait_seconds = 1
-    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
-    payload = json.dumps({"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}})
-    # The test stands in for a render that never returns: it holds the point.
-    assert gt_mod._PLOT_LOCK.acquire(timeout=1)
-    try:
-        started = _time.perf_counter()
-        # Bounded by the test as well, so a wait that stopped being bounded
-        # fails here instead of hanging the run.
-        with pytest.raises(ToolInvocationError) as info:
-            await asyncio.wait_for(_acall(tool, payload, FakeSecurityManager()), 5)
-        assert info.value.kind is ToolInvocationError.Kind.TIMEOUT
-        assert info.value.tool_name == tool.name
-        assert "render_wait_seconds" in str(info.value)
-        assert 0.9 < _time.perf_counter() - started < 5
-        assert gt_mod._PLOT_LOCK.locked()
-    finally:
-        gt_mod._PLOT_LOCK.release()
-    # Once the point is free again a render goes through: nothing was damaged.
-    result = await _acall(tool, payload, FakeSecurityManager())
-    assert json.loads(result.render())["status"] == "success"
-    assert not gt_mod._PLOT_LOCK.locked()
-
-
-@pytest.mark.asyncio
-async def test_the_default_render_wait_is_as_long_as_it_takes(tmp_path):
-    import threading
-
-    tool = gt_mod.GraphingTool(output_dir=str(tmp_path))
-    payload = json.dumps({"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3]]}})
-    assert gt_mod._PLOT_LOCK.acquire(timeout=1)
-    threading.Timer(0.3, gt_mod._PLOT_LOCK.release).start()
-    try:
-        result = await _acall(tool, payload, FakeSecurityManager())
-    finally:
-        if gt_mod._PLOT_LOCK.locked():
-            gt_mod._PLOT_LOCK.release()
-    assert json.loads(result.render())["status"] == "success"
+def test_the_module_holds_no_plot_lock():
+    assert not hasattr(gt_mod, "_PLOT_LOCK")
+    assert not hasattr(gt_mod, "_release_if_taken")
+    assert not hasattr(gt_mod.GraphingTool, "_serialized")
 
 
 @pytest.mark.parametrize("raw", ["42", "null", '"my data"'])
@@ -761,6 +720,37 @@ class TestRealChildRender:
         assert report["rendered"]["title"] == "T"
         with Image.open(report["plot_metadata"]["file_path"]) as image:
             assert image.format == "PNG"
+
+    def test_concurrent_template_renders_all_complete(self, tmp_path):
+        manager, seen = _real_manager()
+        tool = gt_mod.GraphingTool(output_dir=str(tmp_path / "plots"))
+        payloads = [
+            json.dumps(
+                {
+                    "data": {"columns": ["x", "y"], "rows": [[1, n], [2, n + 1]]},
+                    "title": f"plot {n}",
+                }
+            )
+            for n in range(3)
+        ]
+
+        async def render_all():
+            return await asyncio.gather(
+                *(_acall(tool, payload, manager) for payload in payloads)
+            )
+
+        reports = [json.loads(r.render()) for r in asyncio.run(render_all())]
+        assert sorted(r["rendered"]["title"] for r in reports) == [
+            "plot 0",
+            "plot 1",
+            "plot 2",
+        ]
+        paths = {r["plot_metadata"]["file_path"] for r in reports}
+        assert len(paths) == 3
+        for path in paths:
+            assert Path(path).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        assert len(seen) == 3
+        assert all(event.outcome.value == "completed" for event in seen)
 
     @supported_host_only
     def test_model_plot_code_runs_in_an_isolated_child(self, tmp_path):

@@ -11,17 +11,21 @@ the column names and the title bound as globals. Either way the PNG comes
 back from the child as an artifact, and this process checks its header, its
 size in pixels and its chunks without decoding it, asks the manager for the
 path grant, and writes it under output_dir.
+
+Each render draws in a child of its own, so renders share no plotting state
+and the tool holds nothing between them; the security manager bounds how
+many run at once (BasicSecurityManager by the size of its pool of child
+runs).
 """
 
 import asyncio
 import base64
 import io
 import json
-import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 from PIL import Image
@@ -42,20 +46,13 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.limits import bounded, exception_text, limit
+from fairlib.core.limits import bounded, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.sandbox import BoundedResult, IsolationLevel, JsonValue
 from fairlib.core.security_context import current_security_manager
 from fairlib.modules.action.tools.graphing_render import DPI, PLOT_FILE
 
 logger = get_logger(__name__)
-
-# Renders take one process-wide serialization point, one child render at a
-# time; limits.graphing.render_wait_seconds bounds the wait. With the shipped
-# values (no wait bound and no wall-clock bound) a render that never ends
-# holds every later render in this process, so set a wall clock where a
-# model's plot code can loop.
-_PLOT_LOCK = threading.Lock()
 
 _RENDER_ENTRY_POINT = "fairlib.modules.action.tools.graphing_render:render_template"
 """The shipped data-only entry point that draws a template plot."""
@@ -107,6 +104,8 @@ class GraphingTool(AbstractTool):
     SandboxUnavailableError on macOS and Windows; a styled plot also needs
     the isolated level, which runs on Linux x86_64 with Landlock ABI 4 or
     later and seccomp, and raises SandboxUnavailableError elsewhere.
+    Concurrent calls render side by side, each in its own child, as many
+    at once as the security manager runs.
 
     The errors of the child run pass through as the manager raised them:
     ResourceBoundExceededError when a bound stopped the render,
@@ -232,23 +231,18 @@ class GraphingTool(AbstractTool):
             code = await asyncio.to_thread(
                 self._plot_code_from_llm, data, data_analysis, instructions, title
             )
-            model_code = code
-            result = await self._serialized(
-                lambda: manager.asandbox_code_execution(
-                    _MODEL_CODE_HEADER + model_code + _MODEL_CODE_TRAILER,
-                    bindings={
-                        "data": {"columns": data["columns"], "rows": data["rows"]},
-                        "columns": data["columns"],
-                        "title": title,
-                    },
-                )
+            result = await manager.asandbox_code_execution(
+                _MODEL_CODE_HEADER + code + _MODEL_CODE_TRAILER,
+                bindings={
+                    "data": {"columns": data["columns"], "rows": data["rows"]},
+                    "columns": data["columns"],
+                    "title": title,
+                },
             )
         else:
             arguments = self._template_arguments(data, data_analysis, title)
-            result = await self._serialized(
-                lambda: manager.arun_bounded(
-                    _RENDER_ENTRY_POINT, arguments, required=IsolationLevel.BOUNDED
-                )
+            result = await manager.arun_bounded(
+                _RENDER_ENTRY_POINT, arguments, required=IsolationLevel.BOUNDED
             )
 
         png = self._plot_bytes(result, code)
@@ -589,40 +583,6 @@ Generate only the Python code, no explanations:
             code = code[:-3]
         return code
 
-    async def _serialized(
-        self, run: Callable[[], Awaitable[BoundedResult]]
-    ) -> BoundedResult:
-        """Run one child render under the process-wide plot serialization point.
-
-        limits.graphing.render_wait_seconds bounds how long a render waits
-        for the point before it fails with a typed timeout (0 waits as long
-        as it takes). The wait happens on a thread, so the loop stays free;
-        a cancelled wait releases the point once the thread takes it.
-
-        Raises:
-            ToolInvocationError: kind TIMEOUT when the wait expires.
-        """
-        wait = limit("limits", "graphing", "render_wait_seconds")
-        acquiring = asyncio.ensure_future(
-            asyncio.to_thread(_PLOT_LOCK.acquire, True, wait if wait > 0 else -1)
-        )
-        try:
-            acquired = await asyncio.shield(acquiring)
-        except asyncio.CancelledError:
-            acquiring.add_done_callback(_release_if_taken)
-            raise
-        if not acquired:
-            raise ToolInvocationError(
-                "another render has held the plot serialization point for over "
-                f"{wait} seconds (limits.graphing.render_wait_seconds)",
-                tool_name=self.name,
-                kind=ToolInvocationError.Kind.TIMEOUT,
-            )
-        try:
-            return await run()
-        finally:
-            _PLOT_LOCK.release()
-
     def _plot_bytes(self, result: BoundedResult, code: Optional[str]) -> bytes:
         """The PNG the child produced, or the typed failure that says why there is none."""
         if not result.completed and result.raised is not None:
@@ -733,11 +693,3 @@ Generate only the Python code, no explanations:
         except Exception as e:
             logger.error(f"Failed to generate preview: {exception_text(e)}")
             return ""
-
-
-def _release_if_taken(acquiring: "asyncio.Future[bool]") -> None:
-    """Release the plot point a cancelled wait took after its caller left."""
-    if acquiring.cancelled() or acquiring.exception() is not None:
-        return
-    if acquiring.result():
-        _PLOT_LOCK.release()

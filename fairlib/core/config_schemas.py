@@ -460,14 +460,6 @@ class ShellLimits(BaseModel):
     """Largest timeout a call may request."""
 
 
-class GraphingLimits(BaseModel):
-    """Bounds on the built-in graphing tool. 0 = unbounded."""
-
-    render_wait_seconds: int = Field(default=0, ge=0)
-    """Seconds a render waits for the process-wide plot serialization point
-    before it fails with a typed timeout; 0 waits as long as it takes."""
-
-
 def _task_bound(value: int) -> int:
     """Refuse a task bound of 1: a child's leader and its watchdog thread are two."""
     if value == 1:
@@ -644,7 +636,6 @@ class LimitsSettings(BaseModel):
     autograder: AutograderLimits = Field(default_factory=AutograderLimits)
     files: FileLimits = Field(default_factory=FileLimits)
     shell: ShellLimits = Field(default_factory=ShellLimits)
-    graphing: GraphingLimits = Field(default_factory=GraphingLimits)
     compute: ComputeLimits = Field(default_factory=ComputeLimits)
     events: EventLimits = Field(default_factory=EventLimits)
     budget: BudgetLimits = Field(default_factory=BudgetLimits)
