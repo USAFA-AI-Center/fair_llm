@@ -78,6 +78,7 @@ class TestEnums:
             "MEMORY": "memory",
             "WALL": "wall",
             "OUTPUT": "output",
+            "FILE_SIZE": "file_size",
         }
 
     def test_isolation_level_members_and_wire_values(self) -> None:
@@ -121,6 +122,7 @@ class TestComputeBoundsConstruction:
         assert bounds.memory_bytes == 0
         assert bounds.wall_seconds == 0
         assert bounds.output_bytes == 0
+        assert bounds.file_bytes == 0
         assert bounds.is_unbounded() is True
 
     def test_is_frozen(self) -> None:
@@ -135,6 +137,7 @@ class TestComputeBoundsConstruction:
             {"memory_bytes": 1},
             {"wall_seconds": 0.5},
             {"output_bytes": 1},
+            {"file_bytes": 1},
         ],
     )
     def test_any_set_field_is_a_bound(self, kwargs: dict[str, Any]) -> None:
@@ -153,7 +156,8 @@ class TestComputeBoundsConstruction:
         assert bounds == ComputeBounds(cpu_seconds=8.0, wall_seconds=10.0)
 
     @pytest.mark.parametrize(
-        "field", ["cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes"]
+        "field",
+        ["cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes", "file_bytes"],
     )
     def test_negative_is_refused(self, field: str) -> None:
         with pytest.raises(ConfigurationError, match=field):
@@ -166,14 +170,15 @@ class TestComputeBoundsConstruction:
             ComputeBounds(**{field: value})
 
     @pytest.mark.parametrize(
-        "field", ["cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes"]
+        "field",
+        ["cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes", "file_bytes"],
     )
     @pytest.mark.parametrize("value", [True, False, "5", None, [5], 5j])
     def test_a_value_that_is_no_number_is_refused(self, field: str, value: Any) -> None:
         with pytest.raises(ConfigurationError, match=field):
             ComputeBounds(**{field: value})
 
-    @pytest.mark.parametrize("field", ["memory_bytes", "output_bytes"])
+    @pytest.mark.parametrize("field", ["memory_bytes", "output_bytes", "file_bytes"])
     @pytest.mark.parametrize("value", [1.5, 1024.0, math.inf, 2**80])
     def test_a_byte_count_is_a_machine_word_int(self, field: str, value: Any) -> None:
         with pytest.raises(ConfigurationError, match=field):
@@ -198,7 +203,8 @@ _TABLE = [
 class TestClampedTo:
     @pytest.mark.parametrize(("mine", "ceiling", "expected"), _TABLE)
     @pytest.mark.parametrize(
-        "field", ["cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes"]
+        "field",
+        ["cpu_seconds", "memory_bytes", "wall_seconds", "output_bytes", "file_bytes"],
     )
     def test_field_wise_minimum_with_zero_as_no_bound(
         self, field: str, mine: int, ceiling: int, expected: int
@@ -939,3 +945,44 @@ class TestDeniedGrant:
 
         assert "DeniedGrant" in fairlib.__all__
         assert fairlib.DeniedGrant is sandbox_mod.DeniedGrant
+
+
+class TestFileBytes:
+    """The per-file size bound: a byte count, 0 unlimited, read from limits.compute."""
+
+    def test_it_is_a_byte_count_stored_as_an_exact_int(self) -> None:
+        bounds = ComputeBounds(file_bytes=4096)
+        assert bounds.file_bytes == 4096
+        assert type(bounds.file_bytes) is int
+        assert bounds.is_unbounded() is False
+
+    def test_it_needs_no_wall_clock_to_be_enforced(self) -> None:
+        ComputeBounds(file_bytes=4096).require_enforceable()
+
+    def test_it_is_read_from_limits_compute(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(
+            tmp_path, _BASE_SETTINGS + "limits:\n  compute:\n    file_bytes: 1048576\n"
+        )
+        assert ComputeBounds.from_settings() == ComputeBounds(file_bytes=1048576)
+
+    def test_a_per_tool_entry_carries_it_beneath_the_ceiling(
+        self, tmp_path: Path, restore_settings: None
+    ) -> None:
+        _configure(
+            tmp_path,
+            _BASE_SETTINGS
+            + "limits:\n  compute:\n    file_bytes: 8192\n"
+            + "    tools:\n      writer: {file_bytes: 100000}\n",
+        )
+        assert ComputeBounds.named_in_settings("writer") == ComputeBounds(
+            file_bytes=100000
+        )
+        dispatch = ComputeBounds.for_tool("writer", None)
+        assert dispatch is not None
+        assert dispatch.bounds == ComputeBounds(file_bytes=8192)
+        assert dispatch.required is IsolationLevel.BOUNDED
+
+    def test_the_bound_it_trips_is_file_size(self) -> None:
+        assert Bound("file_size") is Bound.FILE_SIZE

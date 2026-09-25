@@ -20,9 +20,11 @@ parent until that call returns unless a wall clock ends it first, and the
 processes it started outlive it as long; the child's own wall-clock timer
 is displaced by an entry point that uses SIGALRM or the real-time interval
 timer itself, and an entry point can disable the watchdog or the timer,
-because it shares the process. Disk is not bounded, so the removal of the
-work directory after the kill takes as long as the tree the child left
-takes to remove. It is for fairlib's own compute, never for code a model
+because it shares the process. Disk is bounded only per file, by the
+file size bound when one is set: a write past it kills the leader and the
+run trips that bound, but a child that writes many files uses the cap once
+per file, so the removal of the work directory after the kill takes as long
+as the tree the child left takes to remove. It is for fairlib's own compute, never for code a model
 wrote.
 
 The isolated level adds kernel confinement where the confinement probe
@@ -552,6 +554,7 @@ class _Run:
                 memory_bytes=self._bounds.memory_bytes,
                 wall_seconds=self._bounds.wall_seconds,
                 output_bytes=self._bounds.output_bytes,
+                file_bytes=self._bounds.file_bytes,
                 kill_grace_seconds=self._knobs.grace_seconds,
                 int_max_str_digits=sys.get_int_max_str_digits(),
                 text_chars=self._knobs.text_chars,
@@ -923,6 +926,8 @@ class _Run:
             raise self._tripped(Bound.OUTPUT, bounds.output_bytes, "bytes")
         if bounds.cpu_seconds != 0 and status == -signal.SIGXCPU:
             raise self._tripped(Bound.CPU, bounds.cpu_seconds, "seconds")
+        if bounds.file_bytes != 0 and status == -signal.SIGXFSZ:
+            raise self._tripped(Bound.FILE_SIZE, bounds.file_bytes, "bytes")
         if self._stop == _Stop.CANCEL:
             raise SandboxWorkerError(
                 f"The bounded run of {self._subject} was cancelled and its "
@@ -1193,7 +1198,8 @@ class BoundedRunner:
             return type_name(bounds)
         return (
             f"cpu={bounds.cpu_seconds} memory={bounds.memory_bytes} "
-            f"wall={bounds.wall_seconds} output={bounds.output_bytes}"
+            f"wall={bounds.wall_seconds} output={bounds.output_bytes} "
+            f"file={bounds.file_bytes}"
         )
 
     def _run(

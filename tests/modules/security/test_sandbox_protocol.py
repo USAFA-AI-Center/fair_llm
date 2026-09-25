@@ -32,6 +32,7 @@ def _request(**overrides: object) -> dict[str, object]:
         "memory_bytes": 0,
         "wall_seconds": 0.0,
         "output_bytes": 0,
+        "file_bytes": 0,
         "kill_grace_seconds": 0.0,
         "int_max_str_digits": 4300,
         "text_chars": 0,
@@ -202,6 +203,7 @@ class TestRequest:
                 memory_bytes=1 << 30,
                 wall_seconds=9.5,
                 output_bytes=4096,
+                file_bytes=8192,
                 kill_grace_seconds=0.25,
                 int_max_str_digits=0,
                 text_chars=200,
@@ -229,6 +231,7 @@ class TestRequest:
             memory_bytes=1 << 30,
             wall_seconds=9.5,
             output_bytes=4096,
+            file_bytes=8192,
             kill_grace_seconds=0.25,
             int_max_str_digits=0,
             text_chars=200,
@@ -425,6 +428,9 @@ class TestRequest:
             ("memory_bytes", True),
             ("memory_bytes", 1 << 64),
             ("output_bytes", None),
+            ("file_bytes", -1),
+            ("file_bytes", 1.5),
+            ("file_bytes", True),
         ],
     )
     def test_a_bad_bound_is_refused(self, name, value):
@@ -678,8 +684,8 @@ class TestTheRequiredLevel:
         assert isinstance(outcome, str)
         assert "required" in outcome
 
-    def test_the_protocol_version_counts_the_origins_and_grants_fields(
+    def test_the_protocol_version_counts_the_grants_and_file_bytes_fields(
         self,
     ) -> None:
-        assert protocol.PROTOCOL_VERSION == 4
-        assert _request()["protocol"] == 4
+        assert protocol.PROTOCOL_VERSION == 5
+        assert _request()["protocol"] == 5

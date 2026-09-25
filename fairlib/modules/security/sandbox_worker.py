@@ -14,7 +14,10 @@ its seccomp filter on every thread. Only then does the watchdog thread
 start and the wall-clock backstop arm, so no thread ever runs unconfined.
 Any step of the isolated level that does not take refuses the run with the
 confinement_failed status, the reason written to the result frame and to
-descriptor 2.
+descriptor 2. After the handshake the child imports the entry point, and
+only then sets its CPU limit and gives SIGXFSZ its default action, so the
+import is not charged to the entry point and a bytecode file the import
+could not write past the file size limit does not end the run.
 
 The protocol lives in this file because the child must be one file that
 imports the standard library only: an isolated interpreter does not put the
@@ -59,7 +62,7 @@ Request, one frame, every field required and no other field accepted (both
 ends ship in one package, so an unknown field is a defect, not a newer
 peer): protocol, entry_point (package.module:function), arguments (an
 object), bounds (an object of cpu_seconds, memory_bytes, wall_seconds,
-output_bytes, 0 meaning unlimited), kill_grace_seconds, int_max_str_digits,
+output_bytes, file_bytes, 0 meaning unlimited), kill_grace_seconds, int_max_str_digits,
 text_chars (the cap on a status text and on a raised message, 0 meaning
 unlimited), origins (an object of three lists of absolute paths the
 parent resolved from the entry point's module and, for a tool, the tool's
@@ -81,8 +84,8 @@ Reply. A run that reaches the entry point's import writes exactly two
 frames. The first is the handshake, written by this file alone before any
 code of the entry point's module runs: frame, protocol, isolation (the
 level applied, which is the level the request requires), pid,
-group_leader, address_space_bytes and core_bytes (the limits read back from
-the kernel, null meaning none), dumpable (the flag read back, null when it
+group_leader, address_space_bytes, file_size_bytes and core_bytes (the
+limits read back from the kernel, null meaning none), dumpable (the flag read back, null when it
 could not be cleared), threads_pinned, wall_backstop_seconds and
 int_max_str_digits. The second is the result: frame, status, and value when
 the status is ok, raised (type_name and text, with kind when the entry
@@ -140,7 +143,7 @@ __all__ = [
     "result_fd_of",
 ]
 
-PROTOCOL_VERSION = 4
+PROTOCOL_VERSION = 5
 
 PREFIX_DIGITS = 8
 """Hexadecimal digits in a frame's length prefix."""
@@ -211,6 +214,7 @@ FIELD_CPU_SECONDS = "cpu_seconds"
 FIELD_MEMORY_BYTES = "memory_bytes"
 FIELD_WALL_SECONDS = "wall_seconds"
 FIELD_OUTPUT_BYTES = "output_bytes"
+FIELD_FILE_BYTES = "file_bytes"
 FIELD_KILL_GRACE_SECONDS = "kill_grace_seconds"
 FIELD_INT_MAX_STR_DIGITS = "int_max_str_digits"
 FIELD_TEXT_CHARS = "text_chars"
@@ -227,6 +231,7 @@ FIELD_ISOLATION = "isolation"
 FIELD_PID = "pid"
 FIELD_GROUP_LEADER = "group_leader"
 FIELD_ADDRESS_SPACE_BYTES = "address_space_bytes"
+FIELD_FILE_SIZE_BYTES = "file_size_bytes"
 FIELD_CORE_BYTES = "core_bytes"
 FIELD_DUMPABLE = "dumpable"
 FIELD_THREADS_PINNED = "threads_pinned"
@@ -269,7 +274,13 @@ GRANT_FIELDS: tuple[str, ...] = (
 """The lists a grants object holds, every one required."""
 
 _BOUND_FIELDS: frozenset[str] = frozenset(
-    {FIELD_CPU_SECONDS, FIELD_MEMORY_BYTES, FIELD_WALL_SECONDS, FIELD_OUTPUT_BYTES}
+    {
+        FIELD_CPU_SECONDS,
+        FIELD_MEMORY_BYTES,
+        FIELD_WALL_SECONDS,
+        FIELD_OUTPUT_BYTES,
+        FIELD_FILE_BYTES,
+    }
 )
 
 FRAME_ERROR_BAD_PREFIX = "bad_prefix"
@@ -489,6 +500,7 @@ class WorkerRequest:
     memory_bytes: int
     wall_seconds: float
     output_bytes: int
+    file_bytes: int
     kill_grace_seconds: float
     int_max_str_digits: int
     text_chars: int
@@ -511,6 +523,7 @@ def build_request(
     memory_bytes: int,
     wall_seconds: float,
     output_bytes: int,
+    file_bytes: int,
     kill_grace_seconds: float,
     int_max_str_digits: int,
     text_chars: int,
@@ -533,6 +546,7 @@ def build_request(
             FIELD_MEMORY_BYTES: memory_bytes,
             FIELD_WALL_SECONDS: wall_seconds,
             FIELD_OUTPUT_BYTES: output_bytes,
+            FIELD_FILE_BYTES: file_bytes,
         },
         FIELD_KILL_GRACE_SECONDS: kill_grace_seconds,
         FIELD_INT_MAX_STR_DIGITS: int_max_str_digits,
@@ -650,7 +664,7 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
                 f"The request's {name} bound is not a finite number that is 0 or more."
             )
         seconds[name] = value
-    for name in (FIELD_MEMORY_BYTES, FIELD_OUTPUT_BYTES):
+    for name in (FIELD_MEMORY_BYTES, FIELD_OUTPUT_BYTES, FIELD_FILE_BYTES):
         count = _count(bounds.get(name))
         if count is None:
             return (
@@ -690,6 +704,7 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
         memory_bytes=counts[FIELD_MEMORY_BYTES],
         wall_seconds=seconds[FIELD_WALL_SECONDS],
         output_bytes=counts[FIELD_OUTPUT_BYTES],
+        file_bytes=counts[FIELD_FILE_BYTES],
         kill_grace_seconds=grace,
         int_max_str_digits=digits,
         text_chars=text_chars,
@@ -1046,7 +1061,7 @@ class _Worker:
         dumpable = self._clear_dumpable()
         for name in PINNED_THREAD_VARIABLES:
             os.environ[name] = "1"
-        limits = self._apply_limits(request.memory_bytes)
+        limits = self._apply_limits(request.memory_bytes, request.file_bytes)
         if isinstance(limits, Reply):
             return limits
         sys.set_int_max_str_digits(request.int_max_str_digits)
@@ -1084,6 +1099,7 @@ class _Worker:
             FIELD_PID: os.getpid(),
             FIELD_GROUP_LEADER: self._owns_group,
             FIELD_ADDRESS_SPACE_BYTES: limits[0],
+            FIELD_FILE_SIZE_BYTES: limits[2],
             FIELD_CORE_BYTES: limits[1],
             FIELD_DUMPABLE: dumpable,
             FIELD_THREADS_PINNED: list(PINNED_THREAD_VARIABLES),
@@ -1167,35 +1183,49 @@ class _Worker:
         return flag if type(flag) is int and flag >= 0 else None
 
     def _apply_limits(
-        self, memory_bytes: int
-    ) -> "Union[tuple[Optional[int], Optional[int]], Reply]":
-        """Set the core and address-space limits; return both as read back."""
+        self, memory_bytes: int, file_bytes: int
+    ) -> "Union[tuple[Optional[int], Optional[int], Optional[int]], Reply]":
+        """Set the core, address-space and file-size limits; return them as read back.
+
+        The three values are the address-space, core and file-size limits,
+        in that order.
+        """
         try:
             import resource
         except ImportError:
-            if memory_bytes != 0:
-                return Reply(
-                    STATUS_CONFINEMENT_FAILED,
-                    "This platform has no resource module, so the memory bound "
-                    "cannot be applied.",
-                )
-            return None, None
+            for bound, value in (("memory", memory_bytes), ("file size", file_bytes)):
+                if value != 0:
+                    return Reply(
+                        STATUS_CONFINEMENT_FAILED,
+                        f"This platform has no resource module, so the {bound} "
+                        "bound cannot be applied.",
+                    )
+            return None, None, None
         infinity = resource.RLIM_INFINITY
         try:
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-            if memory_bytes != 0:
-                hard = resource.getrlimit(resource.RLIMIT_AS)[1]
-                granted = memory_bytes if hard == infinity else min(memory_bytes, hard)
-                resource.setrlimit(resource.RLIMIT_AS, (granted, granted))
+            for number, wanted in (
+                (resource.RLIMIT_AS, memory_bytes),
+                (resource.RLIMIT_FSIZE, file_bytes),
+            ):
+                if wanted != 0:
+                    hard = resource.getrlimit(number)[1]
+                    granted = wanted if hard == infinity else min(wanted, hard)
+                    resource.setrlimit(number, (granted, granted))
             address_space = resource.getrlimit(resource.RLIMIT_AS)[0]
             core = resource.getrlimit(resource.RLIMIT_CORE)[0]
+            file_size = resource.getrlimit(resource.RLIMIT_FSIZE)[0]
         except (OSError, ValueError) as exc:
             name, text = describe_exception(exc, 200)
             return Reply(
                 STATUS_CONFINEMENT_FAILED,
                 f"A resource limit could not be set: {name}: {text}",
             )
-        return _limit_value(address_space, infinity), _limit_value(core, infinity)
+        return (
+            _limit_value(address_space, infinity),
+            _limit_value(core, infinity),
+            _limit_value(file_size, infinity),
+        )
 
     def _hide_request_pipe(self) -> Union[int, Reply]:
         """Move the request pipe to a private descriptor; return it.
@@ -1289,6 +1319,30 @@ class _Worker:
             )
         return None
 
+    def _arm_file_size_signal(self, file_bytes: int) -> Optional[Reply]:
+        """Give SIGXFSZ its default action, so a write past the file size kills.
+
+        The interpreter ignores the signal from its start, and a write past
+        the limit would then only fail inside the entry point, where a
+        caught error could hide the bound. With the default action the
+        kernel ends this process and the parent attributes the file size
+        bound from the signal. It is armed after the entry point is
+        imported, so a cached bytecode file the import could not write
+        never ends the run.
+        """
+        if file_bytes == 0:
+            return None
+        try:
+            signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGXFSZ})
+        except (OSError, ValueError, AttributeError) as exc:
+            name, text = describe_exception(exc, 200)
+            return Reply(
+                STATUS_CONFINEMENT_FAILED,
+                f"The file size bound could not be applied: {name}: {text}",
+            )
+        return None
+
     def _serve(self, request: WorkerRequest) -> Reply:
         """Import the entry point, bound its CPU, call it, and describe the outcome."""
         memory_bound = request.memory_bytes != 0
@@ -1302,6 +1356,8 @@ class _Worker:
         if isinstance(target, Reply):
             return target
         refusal = self._limit_cpu(request.cpu_seconds)
+        if refusal is None:
+            refusal = self._arm_file_size_signal(request.file_bytes)
         if refusal is not None:
             return refusal
         try:

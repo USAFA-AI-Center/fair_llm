@@ -352,6 +352,57 @@ class TestResourceBounds:
             )
         assert caught.value.bound is Bound.WALL
 
+    def test_a_file_written_past_the_file_size_bound_is_the_file_size_bound(self):
+        started = time.monotonic()
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "write_file",
+                {"size": 1 << 20},
+                ComputeBounds(file_bytes=1 << 16, wall_seconds=PATIENCE_SECONDS),
+            )
+        assert caught.value.bound is Bound.FILE_SIZE
+        assert caught.value.limit == 1 << 16
+        assert "file_size bound of 65536 bytes" in str(caught.value)
+        assert time.monotonic() - started < PATIENCE_SECONDS
+
+    def test_a_file_within_the_file_size_bound_completes(self):
+        result = _run(
+            "write_file",
+            {"size": 1 << 12},
+            ComputeBounds(file_bytes=1 << 16, wall_seconds=PATIENCE_SECONDS),
+        )
+        assert result.completed and result.value == 1 << 12
+
+    def test_the_file_size_bound_holds_each_file_not_the_total(self):
+        result = _run(
+            "write_file",
+            {"size": 1 << 12, "count": 4},
+            ComputeBounds(file_bytes=1 << 13, wall_seconds=PATIENCE_SECONDS),
+        )
+        assert result.completed and result.value == 1 << 14
+
+    def test_a_target_that_catches_the_limit_itself_is_its_own_raise(self):
+        result = _run(
+            "write_file",
+            {"size": 1 << 20, "ignore_limit_signal": True},
+            ComputeBounds(file_bytes=1 << 16, wall_seconds=PATIENCE_SECONDS),
+        )
+        assert not result.completed
+        assert result.raised is not None
+        assert result.raised.type_name == "OSError"
+        assert "EFBIG" in result.raised.text or "too large" in result.raised.text
+
+    @supported_host_only
+    def test_the_file_size_bound_holds_at_the_isolated_level(self):
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "write_file",
+                {"size": 1 << 20},
+                ComputeBounds(file_bytes=1 << 16, wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert caught.value.bound is Bound.FILE_SIZE
+
     @pytest.mark.parametrize("number", [signal.SIGALRM, signal.SIGXCPU])
     def test_a_bound_signal_with_no_such_bound_set_is_a_worker_error(self, number):
         with pytest.raises(SandboxWorkerError, match=number.name):
@@ -1051,6 +1102,28 @@ class TestHostileReplies:
         bounds = ComputeBounds(memory_bytes=1 << 30, wall_seconds=PATIENCE_SECONDS)
         with pytest.raises(SandboxWorkerError, match="address"):
             _run_fake(tmp_path, body, bounds)
+
+    def test_a_file_size_signal_with_no_file_size_bound_is_a_worker_error(
+        self, tmp_path
+    ):
+        body = (
+            "send(fd, handshake())\n"
+            "signal.signal(signal.SIGXFSZ, signal.SIG_DFL)\n"
+            "os.kill(os.getpid(), signal.SIGXFSZ)\n"
+            "time.sleep(5)\n"
+        )
+        with pytest.raises(SandboxWorkerError, match="SIGXFSZ"):
+            _run_fake(tmp_path, body)
+
+    def test_a_file_size_bound_the_handshake_does_not_attest(self, tmp_path):
+        body = "send(fd, handshake() + result(value=1))\n"
+        with pytest.raises(SandboxWorkerError, match="file-size"):
+            _run_fake(tmp_path, body, ComputeBounds(file_bytes=4096))
+
+    def test_a_file_size_limit_wider_than_the_bound_is_refused(self, tmp_path):
+        body = "send(fd, handshake(file_size_bytes=8192) + result(value=1))\n"
+        with pytest.raises(SandboxWorkerError, match="file-size"):
+            _run_fake(tmp_path, body, ComputeBounds(file_bytes=4096))
 
     def test_a_child_that_never_reads_its_request_is_the_wall_bound(self, tmp_path):
         started = time.monotonic()
@@ -1781,6 +1854,9 @@ class TestTheBagsPathGrantsAtTheIsolatedLevel:
         }
 
     def test_a_mutating_tool_gets_write_rules_on_its_grants(self, tmp_path, grant_tree):
+        # The runner reads the side effect from the class the parent already
+        # imported to dispatch it, so this test imports it the same way.
+        importlib.import_module(_WRITER.partition(":")[0])
         seen = _report(
             tmp_path,
             BOUNDED_TOOL_ENTRY_POINT,

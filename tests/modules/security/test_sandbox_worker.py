@@ -45,6 +45,7 @@ def _request(function: str, arguments: Optional[dict[str, Any]] = None, **fields
         "memory_bytes": 0,
         "wall_seconds": 0.0,
         "output_bytes": 0,
+        "file_bytes": 0,
         "kill_grace_seconds": 0.0,
         "int_max_str_digits": 4300,
         "text_chars": 0,
@@ -375,6 +376,21 @@ class TestHandshakeAndResult:
         assert seen["rlimits"]["as"] == [1 << 31, 1 << 31]
         assert 0 < seen["itimer_remaining"] <= PATIENCE_SECONDS + 2.5
         assert seen["sigalrm_default"] is True
+
+    def test_the_file_size_limit_is_attested_and_its_signal_kills(self, spawn):
+        child, code = _run(spawn, _request("report_environment", file_bytes=4096))
+        assert code == 0, child.stderr
+        handshake, result = child.frames
+        assert handshake["file_size_bytes"] == 4096
+        seen = result["value"]
+        assert seen["rlimits"]["fsize"] == [4096, 4096]
+        assert seen["sigxfsz_default"] is True
+
+    def test_no_file_size_bound_attests_no_limit(self, spawn):
+        child, code = _run(spawn, _request("report_environment"))
+        assert code == 0, child.stderr
+        handshake, _ = child.frames
+        assert handshake["file_size_bytes"] is None
 
 
 @linux_only
@@ -809,7 +825,7 @@ class TestTheWorkerObjectInProcess:
             raise ValueError("not permitted here")
 
         monkeypatch.setattr(resource, "setrlimit", refuse)
-        reply = protocol._Worker()._apply_limits(1 << 30)
+        reply = protocol._Worker()._apply_limits(1 << 30, 1 << 20)
         assert isinstance(reply, protocol.Reply)
         assert reply.status == protocol.STATUS_CONFINEMENT_FAILED
         assert "A resource limit could not be set" in reply.text

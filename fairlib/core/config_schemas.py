@@ -489,6 +489,10 @@ class ComputeToolLimits(BaseModel):
     output_bytes: int = Field(default=0, ge=0)
     """Output bytes kept for this tool's child; 0 inherits limits.compute."""
 
+    file_bytes: int = Field(default=0, ge=0)
+    """Size each file this tool's child writes may reach; 0 inherits
+    limits.compute."""
+
 
 class ComputeLimits(BaseModel):
     """Ceilings on a bounded child process. 0 = unlimited on every cap.
@@ -515,6 +519,12 @@ class ComputeLimits(BaseModel):
     output_bytes: int = Field(default=0, ge=0)
     """Bytes kept from each of the child's output streams before the run is
     stopped; 0 = unlimited."""
+
+    file_bytes: int = Field(default=0, ge=0)
+    """Size each file the child writes may reach; 0 = unlimited. The kernel
+    holds every file to it, not the total, so a child that writes many files
+    uses the cap once per file until another bound ends it. A write past it
+    kills the child and trips the file_size bound."""
 
     reply_bytes: int = Field(default=0, ge=0)
     """Bytes of the child's reply the parent reads; 0 = up to the protocol's

@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The public types of the bounded subprocess seam (issue 48), in
   `fairlib.core.sandbox` and exported from `fairlib`. `ComputeBounds` is a
   frozen value (cpu seconds, address-space bytes, wall-clock seconds, output
-  bytes; 0 = unlimited on each) that refuses a negative, NaN, infinite, bool
+  bytes, file bytes; 0 = unlimited on each) that refuses a negative, NaN, infinite, bool
   or non-numeric field with `ConfigurationError`. `ComputeBounds.effective`
   clamps a per-call value to the `limits.compute` ceiling field by field, so
   a per-call value tightens and never widens, the all-zero value included,
@@ -44,11 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a JSON `value` or a `RaisedInChild`, never both, with the bounded output
   streams, the `IsolationLevel` the child ran under, its exit status and its
   duration. `IsolationLevel` (`BOUNDED`, `ISOLATED`) is unordered and compared
-  through `isolation_satisfies`; `Bound` names the cpu, memory, wall and output
-  bounds; `JsonValue` is the recursive JSON alias; `@bounded_entry_point`
+  through `isolation_satisfies`; `Bound` names the cpu, memory, wall, output
+  and file size bounds; `JsonValue` is the recursive JSON alias; `@bounded_entry_point`
   registers a plain function by identity and returns it unchanged. The
   `limits.compute` settings group (`cpu_seconds`, `memory_bytes`,
-  `wall_seconds`, `output_bytes`, `reply_bytes`, `request_bytes`,
+  `wall_seconds`, `output_bytes`, `file_bytes`, `reply_bytes`, `request_bytes`,
   `kill_grace_seconds`) ships with every value 0 = unlimited;
   `kill_grace_seconds` is the one inverted field, where 0 means SIGKILL at
   once, the strictest value. Errors: the manager-side
@@ -103,8 +103,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry clamped to the ceiling, where a per-tool value tightens and never
   widens, and an all-zero result means in-process for a tool that does not
   declare `IsolationLevel.ISOLATED`. `limits.compute.tools`
-  maps a tool name to its own `cpu_seconds`, `memory_bytes`, `wall_seconds`
-  and `output_bytes` (0 inherits the ceiling) and ships empty;
+  maps a tool name to its own `cpu_seconds`, `memory_bytes`, `wall_seconds`,
+  `output_bytes` and `file_bytes` (0 inherits the ceiling) and ships empty;
   `BasicSecurityManager(compute_bounds=, bounded_tools=)` is the
   programmatic form of `limits.compute` and that map.
   `AbstractTool.bounded_construction()` returns the keyword arguments that
@@ -246,6 +246,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the input scan and egress stay in the parent. The whole package directory
   of an isolated tool's module is readable by the child; keep secrets out of
   that package.
+
+- `ComputeBounds.file_bytes` and `limits.compute.file_bytes` (also a field of
+  a `limits.compute.tools` entry) bound the size each file a bounded or
+  isolated child writes may reach; 0 = unlimited, the shipped value. The
+  kernel holds each file to it (`RLIMIT_FSIZE`), not the total the child
+  writes, so a child that writes many files uses the cap once per file until
+  another bound ends it. A write past it ends the child's leader with
+  SIGXFSZ, and the run raises `ResourceBoundExceededError` with
+  `bound=Bound.FILE_SIZE` (a `BOUND_TRIPPED` `BoundedRunEvent`), reported at a
+  tool boundary as `ResourceExhaustedError`; an entry point that ignores
+  SIGXFSZ sees the write fail with EFBIG, and that failure is its own raise.
+  The child states the limit it applied in its handshake, and a handshake that
+  states none within the bound is refused as a `SandboxWorkerError`.
 
 ## [0.6.4] - 2026-09-23
 

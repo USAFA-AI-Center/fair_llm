@@ -238,6 +238,27 @@ def flood(megabytes: int, stream: str, seconds: float = 60.0) -> int:
 
 
 @bounded_entry_point
+def write_file(size: int, count: int = 1, ignore_limit_signal: bool = False) -> int:
+    """Write count files of size bytes each in the working directory; return the total.
+
+    With ignore_limit_signal the process ignores SIGXFSZ first, so a write
+    past the file size limit fails with EFBIG and raises here instead of
+    ending the process.
+    """
+    if ignore_limit_signal:
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    chunk = b"x" * min(size, 1 << 16)
+    written = 0
+    for index in range(count):
+        with open(f"written_{index}.bin", "wb", buffering=0) as handle:
+            left = size
+            while left > 0:
+                left -= handle.write(chunk[:left])
+        written += size
+    return written
+
+
+@bounded_entry_point
 def print_then_return(text: str) -> str:
     """Write text to standard output, then return it."""
     sys.stdout.write(text + "\n")
@@ -379,6 +400,7 @@ def report_environment() -> dict[str, object]:
             ("as", resource.RLIMIT_AS),
             ("core", resource.RLIMIT_CORE),
             ("cpu", resource.RLIMIT_CPU),
+            ("fsize", resource.RLIMIT_FSIZE),
         ):
             limits[key] = list(resource.getrlimit(number))
     except ImportError:
@@ -399,6 +421,7 @@ def report_environment() -> dict[str, object]:
         "process_time": time.process_time(),
         "itimer_remaining": signal.getitimer(signal.ITIMER_REAL)[0],
         "sigalrm_default": signal.getsignal(signal.SIGALRM) == signal.SIG_DFL,
+        "sigxfsz_default": signal.getsignal(signal.SIGXFSZ) == signal.SIG_DFL,
         "pid": os.getpid(),
         "pgid": os.getpgid(0),
         "sid": os.getsid(0),
@@ -672,7 +695,8 @@ class SelftestTool(AbstractTool):
 
     The input is a command, optionally followed by a colon and an argument:
     echo:text returns the text; spin:seconds burns CPU for that long;
-    sleep:seconds blocks for that long; raise:text raises ConfigurationError;
+    sleep:seconds blocks for that long; write:bytes writes a file of that
+    size in the working directory; raise:text raises ConfigurationError;
     raise_tool:text raises ToolInputValidationError, which carries a kind;
     wrong_type returns something that is not a ToolOutput; manager reports
     whether a security manager is bound inside the child; bag reports, as
@@ -714,6 +738,13 @@ class SelftestTool(AbstractTool):
         if command == "sleep":
             sleep(self._seconds(command, argument))
             return TextResult(result=f"slept {argument}")
+        if command == "write":
+            if not (argument.isascii() and argument.isdigit()):
+                raise ToolInputValidationError(
+                    f"selftest command 'write' needs a byte count, got {argument!r}",
+                    tool_name=self.name,
+                )
+            return TextResult(result=f"wrote {write_file(int(argument))}")
         if command == "raise":
             raise ConfigurationError(argument)
         if command == "raise_tool":

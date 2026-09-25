@@ -598,7 +598,8 @@ class ResourceBoundExceededError(FairlibError):
     Attributes:
         bound: Which bound stopped the run (a Bound member).
         limit: The configured value of that bound: seconds for the CPU and
-            wall-clock bounds, bytes for the memory and output bounds.
+            wall-clock bounds, bytes for the memory, output and file size
+            bounds.
     """
 
     def __init__(self, message: str, *, bound: "Bound", limit: float) -> None:

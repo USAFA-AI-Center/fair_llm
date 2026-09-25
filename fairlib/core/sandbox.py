@@ -67,6 +67,7 @@ class Bound(Enum):
     MEMORY = "memory"
     WALL = "wall"
     OUTPUT = "output"
+    FILE_SIZE = "file_size"
 
 
 class IsolationLevel(Enum):
@@ -189,6 +190,7 @@ _BOUND_FIELD_KINDS: Mapping[str, str] = {
     "memory_bytes": _BYTES,
     "wall_seconds": _SECONDS,
     "output_bytes": _BYTES,
+    "file_bytes": _BYTES,
 }
 """The kind of every ComputeBounds field, which says how it is read and checked.
 
@@ -251,6 +253,13 @@ class ComputeBounds:
             group is killed.
         output_bytes: Bytes kept from each of the child's output streams
             before the run is stopped.
+        file_bytes: The size a file the child writes may reach. The kernel
+            holds each file to it, not the total the child writes, so a
+            child that writes many files can use the cap once per file
+            until another bound ends it. A write past it kills the child
+            and trips Bound.FILE_SIZE; an entry point that ignores the
+            signal sees the write fail instead, and that failure is its
+            own raise.
 
     A seconds field takes an int or a float and is stored as an exact
     float; a byte count takes an int no wider than a machine word and is
@@ -268,6 +277,7 @@ class ComputeBounds:
     memory_bytes: int = 0
     wall_seconds: float = 0.0
     output_bytes: int = 0
+    file_bytes: int = 0
 
     def __post_init__(self) -> None:
         for item in fields(self):
