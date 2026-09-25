@@ -130,6 +130,7 @@ X86_64_NUMBERS = {
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
     "prlimit64": 302,
+    "setrlimit": 160,
     "setpriority": 141,
     "sched_setparam": 142,
     "sched_setscheduler": 144,
@@ -266,6 +267,7 @@ AARCH64_NUMBERS = {
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
     "prlimit64": 261,
+    "setrlimit": 164,
     "setpriority": 140,
     "sched_setparam": 118,
     "sched_setscheduler": 119,
@@ -542,7 +544,7 @@ setgroups setresuid getresuid setresgid getresgid getpgid setfsuid setfsgid gets
 capget capset rt_sigpending rt_sigtimedwait rt_sigsuspend sigaltstack mknod ustat
 statfs fstatfs sysfs getpriority sched_getparam sched_getscheduler
 sched_get_priority_max sched_get_priority_min sched_rr_get_interval mlock munlock
-mlockall munlockall _sysctl arch_prctl setrlimit sync create_module get_kernel_syms
+mlockall munlockall _sysctl arch_prctl sync create_module get_kernel_syms
 query_module nfsservctl getpmsg putpmsg afs_syscall tuxcall security gettid
 readahead getxattr lgetxattr fgetxattr listxattr llistxattr flistxattr time futex
 sched_getaffinity set_thread_area io_setup io_destroy io_getevents io_submit
@@ -607,6 +609,7 @@ IOCTL_REFUSED_EXAMPLES = {
     "FIOASYNC": 0x5452,
 }
 PR_GET_DUMPABLE, PR_SET_DUMPABLE, PR_GET_SECCOMP = 3, 4, 21
+RLIMIT_CORE, RLIMIT_NOFILE = 4, 7
 SIGNAL_REFUSED = ("tkill", "pidfd_send_signal", "rt_sigqueueinfo", "rt_tgsigqueueinfo")
 
 
@@ -886,6 +889,23 @@ class TestSeccompProgram:
     def test_every_other_ioctl_command_reports_enotty(self, command: int) -> None:
         assert verdict("ioctl", 3, command, 0) == ENOTTY
         assert verdict("ioctl", 3, command, 0, program=UNSCOPED) == ENOTTY
+
+    @pytest.mark.parametrize("program", [SCOPED, UNSCOPED])
+    def test_the_core_limit_can_be_read_and_never_changed(self, program) -> None:
+        pointer = 0x7FFF_0000_1000
+        for pid in (0, PID):
+            read = verdict("prlimit64", pid, RLIMIT_CORE, 0, pointer, program=program)
+            assert read == ALLOW
+            for new in (pointer, 1 << 32, pointer & 0xFFFF_FFFF):
+                change = verdict("prlimit64", pid, RLIMIT_CORE, new, 0, program=program)
+                assert change == EPERM
+            other = verdict(
+                "prlimit64", pid, RLIMIT_NOFILE, pointer, 0, program=program
+            )
+            assert other == ALLOW
+        assert verdict("prlimit64", PARENT_PID, RLIMIT_CORE, 0, pointer) == EPERM
+        assert verdict("setrlimit", RLIMIT_CORE, pointer, program=program) == EPERM
+        assert verdict("setrlimit", RLIMIT_NOFILE, pointer, program=program) == ALLOW
 
     def test_the_child_cannot_become_dumpable_again(self) -> None:
         assert verdict("prctl", PR_SET_DUMPABLE, 1) == EPERM

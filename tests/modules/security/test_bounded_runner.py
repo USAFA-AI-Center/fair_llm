@@ -2580,3 +2580,45 @@ class TestADeepWorkTreeIsRemoved:
         with pytest.raises(SandboxWorkerError, match="could not be removed"):
             _run("echo", {"value": 1})
         monkeypatch.undo()
+
+
+_HARD_CORE_ZERO_SOURCE = """
+import json, resource, sys
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+from fairlib.core.sandbox import ComputeBounds, IsolationLevel
+from fairlib.modules.security.bounded_runner import BoundedRunner
+level = IsolationLevel(sys.argv[1])
+result = BoundedRunner().run(
+    "fairlib.modules.security.sandbox_selftest:report_environment",
+    {},
+    ComputeBounds(wall_seconds=30.0),
+    required=level,
+)
+print(json.dumps({"isolation": result.isolation.value, "completed": result.completed,
+                  "core": result.value["rlimits"]["core"]}))
+"""
+
+
+@linux_only
+class TestAHostWithAHardCoreLimitOfZero:
+    """A host that forbids core dumps outright still runs bounded children."""
+
+    def _run_under_hard_zero(self, level: IsolationLevel) -> dict[str, Any]:
+        completed = subprocess.run(
+            [sys.executable, "-c", _HARD_CORE_ZERO_SOURCE, level.value],
+            capture_output=True,
+            text=True,
+            timeout=PATIENCE_SECONDS * 2,
+            check=False,
+        )
+        assert completed.returncode == 0, completed.stderr[-2000:]
+        return json.loads(completed.stdout.strip().splitlines()[-1])
+
+    def test_a_bounded_run_keeps_the_hosts_zero(self):
+        seen = self._run_under_hard_zero(IsolationLevel.BOUNDED)
+        assert seen == {"isolation": "bounded", "completed": True, "core": [0, 0]}
+
+    @supported_host_only
+    def test_an_isolated_run_keeps_the_hosts_zero(self):
+        seen = self._run_under_hard_zero(IsolationLevel.ISOLATED)
+        assert seen == {"isolation": "isolated", "completed": True, "core": [0, 0]}

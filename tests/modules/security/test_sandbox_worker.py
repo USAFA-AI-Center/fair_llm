@@ -31,7 +31,12 @@ from fairlib.modules.security.sandbox_worker import (
     build_request,
     encode_frame,
 )
-from tests.modules.conftest import PATIENCE_SECONDS, _pid_alive, linux_only
+from tests.modules.conftest import (
+    PATIENCE_SECONDS,
+    _pid_alive,
+    expected_core_limit,
+    linux_only,
+)
 
 WORKER_PATH = Path(protocol.__file__).resolve()
 SELFTEST = "fairlib.modules.security.sandbox_selftest"
@@ -319,7 +324,7 @@ class TestHandshakeAndResult:
         assert handshake["isolation"] == protocol.ISOLATION_BOUNDED
         assert handshake["pid"] == child.proc.pid
         assert handshake["group_leader"] is True
-        assert handshake["core_bytes"] == 1
+        assert handshake["core_bytes"] == expected_core_limit()
         assert handshake["dumpable"] == 0
         assert handshake["address_space_bytes"] is None
         assert handshake["wall_backstop_seconds"] == 0
@@ -881,7 +886,7 @@ class TestWhatTheTargetSees:
         )
         assert code == 0, child.stderr
         seen = child.frames[1]["value"]
-        assert seen["rlimits"]["core"] == [1, 1]
+        assert seen["rlimits"]["core"] == [expected_core_limit()] * 2
         assert seen["dumpable"] == 0
         assert seen["int_max_str_digits"] == 1234
         assert seen["stdin_at_eof"] is True

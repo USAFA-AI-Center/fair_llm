@@ -34,8 +34,9 @@ point a file's signals at a process are refused, ioctl is limited to a
 short list of descriptor queries and close-on-exec (every other command is
 answered with ENOTTY), and prctl may not set the dumpable flag. A program
 the child executes starts dumpable, because exec sets the flag again; the
-child's core size limit of 1, which exec keeps, is what stops its crash
-reaching the host's crash handler.
+child's core size limit of 1, which exec keeps and which no process under
+the filter may change, lower included, is what stops its crash reaching
+the host's crash handler.
 Under a signal scope, kill reaches only the child itself, its own process
 group and 0, tgkill only the child's own thread group, and every other
 signal call is refused; a pid argument is compared on its low 32 bits,
@@ -144,6 +145,7 @@ _X86_64_NUMBERS = {
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
     "prlimit64": 302,
+    "setrlimit": 160,
     "setpriority": 141,
     "sched_setparam": 142,
     "sched_setscheduler": 144,
@@ -283,6 +285,7 @@ _AARCH64_NUMBERS = {
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
     "prlimit64": 261,
+    "setrlimit": 164,
     "setpriority": 140,
     "sched_setparam": 118,
     "sched_setscheduler": 119,
@@ -538,6 +541,15 @@ child's own pid, refused with EPERM for any other process. A thread of the
 child other than its first names itself by its thread id, which the filter
 cannot know in advance, so such a call from that thread is refused too."""
 
+FIXED_LIMITS: tuple[int, ...] = (4,)  # RLIMIT_CORE
+"""Resource limits the child may read and never change, lower included.
+The core size limit is set before the filter is installed, to 1 where the
+host's hard limit allows it: the kernel hands no dump to a core_pattern
+pipe helper at exactly 1, and a program the child executes starts
+dumpable, so a lowered limit would let its crash reach the host's crash
+handler. setrlimit naming one is refused with EPERM, and so is prlimit64
+naming one with a new value; prlimit64 that only reads it passes."""
+
 WHO_PID_SYSCALLS: Mapping[str, int] = MappingProxyType(
     {"setpriority": 0, "ioprio_set": 1}
 )
@@ -577,9 +589,8 @@ PRCTL_REFUSED_OPTIONS: tuple[int, ...] = (4,)  # PR_SET_DUMPABLE
 before the filter is installed, and no process under the filter can set it:
 a dumpable process that crashes feeds the host's core-dump helper, which
 runs outside the confinement. exec makes a program dumpable again, so a
-program the child executes is dumpable; the core size limit of 1 the child
-sets, which exec keeps, is what keeps that program's crash from the
-helper."""
+program the child executes is dumpable; the fixed core size limit (see
+FIXED_LIMITS) keeps that program's crash from the helper."""
 
 SIGNAL_REFUSED_SYSCALLS: tuple[str, ...] = (
     "tkill",
@@ -629,6 +640,8 @@ _DATA_NR = 0
 _DATA_ARCH = 4
 _DATA_ARG0 = 16
 _DATA_ARG1 = 24
+_DATA_ARG2 = 32
+_DATA_ARG2_HIGH = 36
 
 
 class _Instruction(ctypes.Structure):
@@ -713,6 +726,33 @@ def _allow_selector_and_values(
     ]
 
 
+def _prlimit_block(own: int) -> list[tuple[int, int, int, int]]:
+    """Allow prlimit64 for 0 or own, except a new value for a fixed limit."""
+    allow = _op(_BPF_RET_K, SECCOMP_RET_ALLOW)
+    eperm = _op(_BPF_RET_K, _errno(errno.EPERM))
+    fixed = len(FIXED_LIMITS)
+    block = [
+        _op(_BPF_LD_W_ABS, _DATA_ARG0),
+        _op(_BPF_JEQ_K, 0, 1, 0),
+        # Any other pid jumps past the resource checks to the final EPERM.
+        _op(_BPF_JEQ_K, own, 0, fixed + 7),
+        _op(_BPF_LD_W_ABS, _DATA_ARG1),
+    ]
+    for index, resource in enumerate(FIXED_LIMITS):
+        # A match jumps to the new-value check; the last miss allows.
+        block.append(_op(_BPF_JEQ_K, resource, fixed - index, 0))
+    block += [
+        allow,
+        _op(_BPF_LD_W_ABS, _DATA_ARG2),
+        _op(_BPF_JEQ_K, 0, 0, 3),
+        _op(_BPF_LD_W_ABS, _DATA_ARG2_HIGH),
+        _op(_BPF_JEQ_K, 0, 0, 1),
+        allow,
+        eperm,
+    ]
+    return block
+
+
 def build_seccomp_program(
     table: SyscallTable, signal_scope: Optional[SignalScope], own_pid: int
 ) -> bytes:
@@ -766,8 +806,11 @@ def build_seccomp_program(
     program += _guarded(
         numbers["personality"], _allow_values(_DATA_ARG0, [PERSONALITY_QUERY])
     )
+    program += _guarded(numbers["prlimit64"], _prlimit_block(own))
+    program += _guarded(numbers["setrlimit"], _refuse_values(_DATA_ARG0, FIXED_LIMITS))
     for name in OWN_PID_SYSCALLS:
-        program += _guarded(numbers[name], _allow_values(_DATA_ARG0, [0, own]))
+        if name != "prlimit64":
+            program += _guarded(numbers[name], _allow_values(_DATA_ARG0, [0, own]))
     for name, selector in WHO_PID_SYSCALLS.items():
         program += _guarded(
             numbers[name], _allow_selector_and_values(selector, [0, own])

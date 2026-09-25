@@ -282,31 +282,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inherits all of that. Its ioctl calls are limited to a few descriptor
   queries and close-on-exec (every other command is answered with `ENOTTY`),
   and it cannot set its dumpable flag; it and every program it executes hold a
-  core size limit of 1, at which the kernel writes no core file and hands no
-  dump to a crash-handler pipe. The seccomp filter classifies every call
-  number through the last one Linux 6.8 defines and answers with `ENOSYS` any
-  higher number and any lower number 6.8 leaves unassigned, so a call a later
-  kernel adds stays closed until it is reviewed. The child may still read file
-  metadata (stat, access, readlink, extended attribute reads), which Landlock
-  does not govern. A plain top-level module is granted its own file, so a
-  `.env` beside it stays unreadable; a module inside a package is granted that
-  package's whole directory, so keep secrets out of that package. Its settings
-  come from a file the parent writes into the working directory with the
-  `limits` section and empty `api_keys` and `models`, so no key reaches it.
-  For a tool dispatch the tool's class module is granted beside the entry
-  point's. A child that cannot confine itself refuses the run with
-  `SandboxUnavailableError` carrying its reason, a `REFUSED` run; only a step
-  of the confinement says so. A bound the child cannot apply, its watchdog
-  thread included, is a `SandboxWorkerError`, and a `MemoryError` under a
-  memory bound before the entry point is imported is the memory bound
-  (`ResourceBoundExceededError`), never a host that cannot isolate. Known
-  limits: below Landlock ABI 6 the child may signal only its own process
-  group, so `Popen.kill()` and `subprocess.run(timeout=)` inside it fail with
-  EPERM; `multiprocessing` fails (no `/dev/shm`). If the agent process dies,
-  isolated code that disables its own watchdog thread and interval timer runs
-  on until something outside ends it; only `limits.compute.max_tasks` (the
-  systemd scope, whose runtime limit is the wall clock) ends it without the
-  agent.
+  core size limit of 1, which none of them may change, at which the kernel
+  writes no core file and hands no dump to a crash-handler pipe (a host whose
+  hard core limit is 0 keeps 0, and its own core policy governs). The seccomp
+  filter classifies every call number through the last one Linux 6.8 defines
+  and answers with `ENOSYS` any higher number and any lower number 6.8 leaves
+  unassigned, so a call a later kernel adds stays closed until it is reviewed.
+  The child may still read file metadata (stat, access, readlink, extended
+  attribute reads), which Landlock does not govern. A plain top-level module
+  is granted its own file, so a `.env` beside it stays unreadable; a module
+  inside a package is granted that package's whole directory, so keep secrets
+  out of that package. Its settings come from a file the parent writes into
+  the working directory with the `limits` section and empty `api_keys` and
+  `models`, so no key reaches it. For a tool dispatch the tool's class module
+  is granted beside the entry point's. A child that cannot confine itself
+  refuses the run with `SandboxUnavailableError` carrying its reason, a
+  `REFUSED` run; only a step of the confinement says so. A bound the child
+  cannot apply, its watchdog thread included, is a `SandboxWorkerError`, and a
+  `MemoryError` under a memory bound before the entry point is imported is the
+  memory bound (`ResourceBoundExceededError`), never a host that cannot
+  isolate. Known limits: below Landlock ABI 6 the child may signal only its
+  own process group, so `Popen.kill()` and `subprocess.run(timeout=)` inside
+  it fail with EPERM; `multiprocessing` fails (no `/dev/shm`). If the agent
+  process dies, isolated code that disables its own watchdog thread and
+  interval timer runs on until something outside ends it; only
+  `limits.compute.max_tasks` (the systemd scope, whose runtime limit is the
+  wall clock) ends it without the agent.
 
 - `AbstractSecurityManager.available_levels()` returns the frozenset of
   `IsolationLevel` members a run of the manager reaches on this host; the

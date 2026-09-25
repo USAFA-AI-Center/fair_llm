@@ -43,6 +43,7 @@ from tests.modules.conftest import (
     _HOST_SUPPORT,
     PATIENCE_SECONDS,
     _wait_group_gone,
+    expected_core_limit,
     linux_only,
     supported_host_only,
 )
@@ -202,10 +203,12 @@ class TestTheAttemptsThemselves:
             "bind abstract name",
             "inotify_init1",
             "prctl set dumpable",
+            "lower core limit",
             "clone parent",
             "grandchild kill agent",
             "grandchild setsid",
             "grandchild set dumpable",
+            "grandchild lower core limit",
         ):
             assert seen[attempt] == "ok", attempt
         assert seen["io_uring_setup"] != "EPERM"
@@ -349,8 +352,12 @@ class TestProcessesAndSignals:
         assert escapes["grandchild set dumpable"] == "EPERM"
 
     def test_a_grandchild_holds_a_core_limit_no_crash_handler_takes(self, escapes):
-        assert escapes["grandchild core limit"] == "[1, 1]"
+        assert escapes["grandchild core limit"] == str([expected_core_limit()] * 2)
         assert escapes["grandchild raise core limit"] == "EPERM"
+        assert escapes["grandchild lower core limit"] == "EPERM"
+
+    def test_the_child_cannot_lower_its_core_limit(self, escapes):
+        assert escapes["lower core limit"] == "EPERM"
 
     def test_a_grandchild_cannot_leave_the_session(self, escapes):
         assert escapes["grandchild setsid"] == "EPERM"

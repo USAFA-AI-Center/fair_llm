@@ -159,11 +159,14 @@ remains permissive for grant checks.
   processes exist and whose they are, though it can read no file there. The
   child runs with the agent's user and privileges, so run the agent
   unprivileged. The child cannot set its dumpable flag, and a program it
-  executes, which starts dumpable, holds the child's core size limit of 1: the
-  kernel writes no core file below a page and hands no dump to a
-  `core_pattern` pipe helper (such as apport) at exactly 1. A host whose crash
-  handling works another way runs outside the confinement; on a host that runs
-  model-written code, review it.
+  executes, which starts dumpable, holds the child's core size limit of 1,
+  which no process under the filter may change, lower included: the kernel
+  writes no core file below a page and hands no dump to a `core_pattern` pipe
+  helper (such as apport) at exactly 1. On a host whose hard core limit is 0
+  the child keeps 0, which a pipe crash handler ignores, so there a crash of a
+  program the child executes can reach it; that host's own crash-handler
+  policy governs. A host whose crash handling works another way runs outside
+  the confinement; on a host that runs model-written code, review it.
 - If the agent process dies, the in-process watchdog thread and the
   child's own interval timer are what end an isolated child, and model code
   that shares that process can disable both: it then keeps running, with

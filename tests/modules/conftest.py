@@ -260,3 +260,11 @@ def bounded_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[int], No
                 f"bounded pool thread {thread.name} was still running "
                 f"{PATIENCE_SECONDS} seconds after the test ended"
             )
+
+
+def expected_core_limit() -> int:
+    """The core size limit a bounded child sets: 1, or 0 where the host's hard
+    limit is 0 and the child cannot raise it."""
+    import resource
+
+    return 0 if resource.getrlimit(resource.RLIMIT_CORE)[1] == 0 else 1

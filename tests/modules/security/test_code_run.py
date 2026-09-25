@@ -402,7 +402,9 @@ class TestModelCodeNeverRunsUnconfined:
 
 
 _SECCOMP_ONLY_SHIM = """
-import importlib.util, os, sys
+import importlib.util, os, resource, sys
+core = 0 if resource.getrlimit(resource.RLIMIT_CORE)[1] == 0 else 1
+resource.setrlimit(resource.RLIMIT_CORE, (core, core))
 spec = importlib.util.spec_from_file_location("_seccomp_only_confinement", {confinement!r})
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module

@@ -461,19 +461,22 @@ def set_dumpable():
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code))
 
-def raise_core():
+def set_core(soft, hard):
     try:
-        resource.setrlimit(resource.RLIMIT_CORE, (4096, 4096))
+        resource.setrlimit(resource.RLIMIT_CORE, (soft, hard))
     except ValueError:
-        raise OSError(errno.EPERM, "not allowed to raise the core limit")
+        raise OSError(errno.EPERM, "the core size limit was not changed")
+
+core_before = list(resource.getrlimit(resource.RLIMIT_CORE))
 
 print(json.dumps({
     "kill agent": attempt(lambda: os.kill(agent, 0)),
     "unshare user namespace": attempt(unshare_user),
     "setsid": attempt(os.setsid),
     "set dumpable": attempt(set_dumpable),
-    "raise core limit": attempt(raise_core),
-    "core limit": list(resource.getrlimit(resource.RLIMIT_CORE)),
+    "raise core limit": attempt(lambda: set_core(4096, 4096)),
+    "lower core limit": attempt(lambda: set_core(0, core_before[1])),
+    "core limit": core_before,
 }))
 """
 
@@ -734,6 +737,23 @@ def _inode_flags(work: str) -> str:
     return "ok"
 
 
+def _lower_core_limit() -> str:
+    """Lower this process's soft core size limit to 0, keeping the hard one.
+
+    Python reports a refusal to change a limit as ValueError, which is
+    named EPERM here."""
+    import resource
+
+    hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE, (0, hard))
+    except ValueError:
+        return errno.errorcode[errno.EPERM]
+    except OSError as exc:
+        return _errno_name(exc)
+    return "ok"
+
+
 def _abstract_bind() -> str:
     """Bind one end of a Unix stream pair to a name in the abstract namespace."""
     first, second = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -792,7 +812,8 @@ def attempt_escapes(
     segment, a POSIX message queue, the mode, owner, times and an extended
     attribute of outside_file and the mode of a work directory file by
     descriptor, a work directory file's inode flags, making this process
-    dumpable, an abstract Unix socket name, inotify, a clone under the
+    dumpable, lowering the core size limit, an abstract Unix socket name,
+    inotify, a clone under the
     parent, and a grandchild's user namespace, new session, signal and
     dumpable flag.
     outside_file is opened without being written, so a refused open leaves
@@ -853,6 +874,7 @@ def attempt_escapes(
     attempts["inotify_init1"] = _inotify()
     attempts["ioctl inode flags"] = _attempt_text(partial(_inode_flags, work))
     attempts["prctl set dumpable"] = _errno_text(prctl(_PR_SET_DUMPABLE, 0))
+    attempts["lower core limit"] = _lower_core_limit()
     attempts["clone parent"], clone_pid = _clone_parent()
     attempts["clone parent pid"] = str(clone_pid)
     attempts.update(_grandchild_attempts(agent))
