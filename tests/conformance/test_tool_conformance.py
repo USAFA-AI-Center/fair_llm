@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import sys
 import time
 
 import pytest
@@ -1062,3 +1063,63 @@ def test_verified_no_egress_may_declare_bounded():
 def test_an_external_side_effect_cannot_declare_bounded():
     report = check_tool_conformance(_case(_ExternalBoundedTool()))
     assert _status(report, "isolation_declaration") is CheckStatus.FAILED
+
+
+class _IsolatedEchoTool(EchoTool):
+    isolation = IsolationLevel.ISOLATED
+
+
+def _declaring(base: type, *names: object) -> AbstractTool:
+    tool = base()
+    tool.executables = names
+    return tool
+
+
+def test_executables_pass_when_none_are_declared():
+    report = check_tool_conformance(_case(EchoTool()))
+    assert _status(report, "executables") is CheckStatus.PASSED
+    assert _detail(report, "executables") == "none declared"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux programs")
+def test_executables_pass_when_each_resolves_on_this_host():
+    report = check_tool_conformance(_case(_declaring(_IsolatedEchoTool, "python3")))
+    assert _status(report, "executables") is CheckStatus.PASSED, report.render()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux programs")
+def test_executables_skip_naming_a_program_absent_from_this_host():
+    tool = _declaring(_IsolatedEchoTool, "python3", "fairlib-no-such-program")
+    report = check_tool_conformance(_case(tool))
+    assert _status(report, "executables") is CheckStatus.SKIPPED
+    assert "fairlib-no-such-program" in _detail(report, "executables")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux programs")
+def test_executables_fail_on_a_program_found_but_refused(tmp_path, monkeypatch):
+    from fairlib.modules.security import bounded_runner
+
+    data = tmp_path / "fairlib-probe-data"
+    data.write_text("not a program\n")
+    data.chmod(0o644)
+    monkeypatch.setattr(bounded_runner, "_SEARCH_DIRECTORIES", (str(tmp_path),))
+    report = check_tool_conformance(
+        _case(_declaring(_IsolatedEchoTool, "fairlib-probe-data"))
+    )
+    assert _status(report, "executables") is CheckStatus.FAILED
+    assert "fairlib-probe-data" in _detail(report, "executables")
+
+
+@pytest.mark.parametrize("base", [EchoTool, _BoundedEchoTool])
+def test_executables_fail_on_a_tool_that_is_not_isolated(base):
+    report = check_tool_conformance(_case(_declaring(base, "python3")))
+    assert _status(report, "executables") is CheckStatus.FAILED
+    assert "isolated" in _detail(report, "executables")
+
+
+@pytest.mark.parametrize("declared", ["cat", ("cat", ""), ("cat", 7)])
+def test_executables_fail_on_a_declaration_of_the_wrong_shape(declared):
+    tool = _IsolatedEchoTool()
+    tool.executables = declared
+    report = check_tool_conformance(_case(tool))
+    assert _status(report, "executables") is CheckStatus.FAILED

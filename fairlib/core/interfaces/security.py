@@ -44,6 +44,10 @@ if TYPE_CHECKING:
     from fairlib.core.capability_bag import CapabilityBag
 
 
+_DECLARED_TEXT_CHARS = 200
+"""Characters of a tool's own declaration quoted in a refusal of it."""
+
+
 class AbstractSecurityManager(abc.ABC):
     """
     An abstract interface for a class that handles security-sensitive operations.
@@ -742,6 +746,7 @@ def bounded_tool_request(
                     f"Tool {tool_name!r}: bounded_construction() supplies {key!r}, "
                     "which its constructor does not take."
                 )
+    programs = _declared_executables(tool, tool_name)
     request: dict[str, JsonValue] = {
         "tool": f"{module}:{qualname}",
         "construction": arguments,
@@ -749,7 +754,32 @@ def bounded_tool_request(
     }
     if capability_bag is not None:
         request["capability_bag"] = bag_to_wire(capability_bag)
+    if programs:
+        request["executables"] = programs
     return request
+
+
+def _declared_executables(tool: "AbstractTool", tool_name: str) -> list[JsonValue]:
+    """The host programs the tool declares, as the list the request carries.
+
+    The backend resolves them, and only for an isolated dispatch; here the
+    declaration is held to its shape, a tuple or list of program names.
+    """
+    try:
+        declared = getattr(tool, "executables", ())
+    except Exception as exc:  # an attribute that raises is the tool author's defect
+        raise ConfigurationError(
+            f"Tool {tool_name!r}: reading its executables raised "
+            f"{exception_type_name(exc)}: {exception_text(exc)}"
+        ) from exc
+    if type(declared) not in (tuple, list) or not all(
+        type(name) is str and name != "" for name in declared
+    ):
+        raise ConfigurationError(
+            f"Tool {tool_name!r}: executables must be a tuple of non-empty program "
+            f"names, not {bounded(repr(declared), _DECLARED_TEXT_CHARS)}."
+        )
+    return list(declared)
 
 
 def _bag_denies(bag: "CapabilityBag", denied: DeniedGrant) -> bool:

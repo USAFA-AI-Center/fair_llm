@@ -1019,7 +1019,8 @@ def _within(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
 
-def _library_roots(layout: InterpreterLayout) -> list[str]:
+def library_roots(layout: InterpreterLayout) -> list[str]:
+    """The interpreter's library directories, resolved, that every isolated child reads."""
     roots = [
         layout.stdlib,
         layout.platstdlib,
@@ -1075,6 +1076,27 @@ def _refusal(path: str, kind: str, exact: Sequence[str], config: str) -> Optiona
     return None
 
 
+def _never_granted(
+    layout: InterpreterLayout, fairlib_root: str
+) -> tuple[tuple[str, ...], str]:
+    """The paths no rule may be, and fairlib's configuration directory, which none may reach."""
+    config = os.path.join(_real(fairlib_root), _FAIRLIB_CONFIG)
+    return (*_WHOLE_SYSTEM_ROOTS, _real(layout.base_prefix)), config
+
+
+def file_grant_refusal(
+    path: str, layout: InterpreterLayout, *, fairlib_root: str = FAIRLIB_ROOT
+) -> Optional[str]:
+    """Why a single-file rule on path would be refused, or None when it would not.
+
+    The check is the one build_rule_set applies to every file rule, so a
+    caller that turns a path into a rule can refuse it before any child
+    starts. path is resolved first.
+    """
+    exact, config = _never_granted(layout, fairlib_root)
+    return _refusal(_real(path), "file", exact, config)
+
+
 def build_rule_set(
     work_dir: str,
     layout: InterpreterLayout,
@@ -1100,8 +1122,7 @@ def build_rule_set(
     the caller's own rules; they are checked like the rest.
     """
     package = _real(fairlib_root)
-    config = os.path.join(package, _FAIRLIB_CONFIG)
-    exact = (*_WHOLE_SYSTEM_ROOTS, _real(layout.base_prefix))
+    exact, config = _never_granted(layout, fairlib_root)
     reads: list[str] = []
     lists: list[str] = [package, *(_real(path) for path in list_dirs)]
     files: list[str] = [_real(layout.executable), *(_real(path) for path in read_files)]
@@ -1110,7 +1131,7 @@ def build_rule_set(
         venv_config
     ):
         files.append(_real(venv_config))
-    for root in (*_library_roots(layout), *(_real(path) for path in read_dirs)):
+    for root in (*library_roots(layout), *(_real(path) for path in read_dirs)):
         if root in exact or not (_within(package, root) and root != package):
             reads.append(root)
             continue

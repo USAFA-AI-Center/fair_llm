@@ -64,3 +64,16 @@ def test_every_isolation_level_is_a_legal_declaration(level: IsolationLevel) -> 
         isolation = level
 
     assert _Declared().isolation is level
+
+
+def test_executables_default_to_none_beyond_the_interpreter() -> None:
+    assert AbstractTool.executables == ()
+    assert _PlainTool().executables == ()
+
+
+def test_a_tool_declares_its_host_programs_with_one_attribute() -> None:
+    class _Counting(_PlainTool):
+        isolation = IsolationLevel.ISOLATED
+        executables = ("wc",)
+
+    assert _Counting().executables == ("wc",)

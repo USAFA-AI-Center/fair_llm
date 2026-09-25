@@ -105,6 +105,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `AbstractTool.executables` (issue 48): a read+execute grant of named host
+  programs for the tool's isolated child, not a bound on what it executes; the
+  confinement is the boundary, and a program the child runs, or writes and
+  runs, is confined like the child. Honored and resolved at
+  `IsolationLevel.ISOLATED` only: each name is looked up on a fixed search path
+  (the interpreter's directory, `/usr/local/bin`, `/usr/bin`, `/bin`), never the
+  agent's `PATH`, `python3` and `python` name the running interpreter, and a
+  name that does not resolve to a regular executable file the child may be
+  granted refuses the run before it starts, naming it (a script's first
+  interpreter must be declared too). The child's `PATH` holds the interpreter's
+  directory first, then the directories the names were found in. A declared
+  program's time bound is the dispatch wall. The tool conformance suite gains
+  an `executables` check.
+
 - Capability-enforcement design record for 1.0 (issue 224): enforcement is
   opt-in by design, and changing the default requires a major version.
   Security and threat-model guides share a copyable default-deny agent

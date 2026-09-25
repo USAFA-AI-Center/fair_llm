@@ -38,6 +38,7 @@ import asyncio
 import contextlib
 import inspect
 import os
+import sys
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -500,6 +501,41 @@ async def _check_isolation_declaration(case: ToolConformanceCase) -> Conformance
     )
 
 
+async def _check_executables(case: ToolConformanceCase) -> ConformanceFinding:
+    """The host programs a tool declares resolve here, and only an isolated tool declares any.
+
+    A program this host lacks is a skip naming it, since another host may
+    have it; one that is found and refused is a failure. The resolution is
+    fairlib's own backend's, on this host.
+    """
+    check = "executables"
+    declared = getattr(case.tool, "executables", ())
+    if type(declared) not in (tuple, list) or not all(
+        exact_isinstance(name, str) and name != "" for name in declared
+    ):
+        return _failed(check, "executables must be a tuple of non-empty program names")
+    if not declared:
+        return _passed(check, "none declared")
+    if getattr(case.tool, "isolation", None) is not IsolationLevel.ISOLATED:
+        return _failed(
+            check,
+            "executables are honored at the isolated level only; declare isolation "
+            "= IsolationLevel.ISOLATED or remove them",
+        )
+    if not sys.platform.startswith("linux"):
+        return _skipped(check, "declared programs resolve on Linux only")
+    from fairlib.modules.security import bounded_runner
+
+    missing = bounded_runner.missing_executables(tuple(declared))
+    if missing:
+        return _skipped(check, f"not installed on this host: {', '.join(missing)}")
+    try:
+        bounded_runner.resolve_executables(list(declared), f"tool {case.tool.name!r}")
+    except ConfigurationError as exc:
+        return _failed(check, exception_text(exc))
+    return _passed(check, f"{len(declared)} program(s) resolve on this host")
+
+
 async def _check_catalog_from_schema(case: ToolConformanceCase) -> ConformanceFinding:
     check = "catalog_from_schema"
     registry = ToolRegistry()
@@ -807,6 +843,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("required_capability", _check_capability),
     ("network_declaration", _check_network_declaration),
     ("isolation_declaration", _check_isolation_declaration),
+    ("executables", _check_executables),
     ("catalog_from_schema", _check_catalog_from_schema),
     ("returns_output_schema", _check_returns_output_schema),
     ("typed_failure", _check_typed_failure),

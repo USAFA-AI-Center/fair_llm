@@ -2622,3 +2622,338 @@ class TestAHostWithAHardCoreLimitOfZero:
     def test_an_isolated_run_keeps_the_hosts_zero(self):
         seen = self._run_under_hard_zero(IsolationLevel.ISOLATED)
         assert seen == {"isolation": "isolated", "completed": True, "core": [0, 0]}
+
+
+# The host programs an isolated tool declares: looked up on a fixed search
+# path, checked in this process, granted read and execute in the child.
+
+_REPORT_ARGUMENTS_AND_PATH = """
+request = read_request()
+send(request["result_fd"], handshake(isolation=request["required"]) + result(value={
+    "arguments": sorted(request["arguments"]),
+    "grants": request["grants"],
+    "path": os.environ.get("PATH"),
+}))
+"""
+
+
+def _report_programs(
+    tmp_path: Path,
+    arguments: dict[str, Any],
+    required: IsolationLevel,
+    entry_point: str = BOUNDED_TOOL_ENTRY_POINT,
+) -> dict[str, Any]:
+    script = tmp_path / "program_reporting_worker.py"
+    script.write_text(
+        f"PROTOCOL = {protocol.PROTOCOL_VERSION}\n"
+        + _FAKE_PRELUDE
+        + _REPORT_ARGUMENTS_AND_PATH,
+        encoding="ascii",
+    )
+    runner = BoundedRunner(str(script), isolation_probe=_supported)
+    result = runner.run(
+        entry_point,
+        arguments,
+        ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+        required=required,
+    )
+    assert isinstance(result.value, dict)
+    return result.value
+
+
+def _declaring(*names: Any) -> dict[str, Any]:
+    return {
+        "tool": _READER,
+        "construction": {},
+        "tool_input": {},
+        "executables": list(names),
+    }
+
+
+_INTERPRETER = os.path.realpath(sys.executable)
+_INTERPRETER_DIR = os.path.dirname(sys.executable)
+
+
+def _script(path: Path, interpreter: str, mode: int = 0o755) -> Path:
+    path.write_text(f"#!{interpreter}\nprint('hi')\n", encoding="ascii")
+    path.chmod(mode)
+    return path
+
+
+def _elf(path: Path, loader: Optional[str], mode: int = 0o755) -> Path:
+    """A minimal 64-bit little-endian ELF image, with a PT_INTERP naming loader or none."""
+    import struct
+
+    header_size, entry_size = 64, 56
+    loader_bytes = b"" if loader is None else loader.encode() + b"\0"
+    count = 0 if loader is None else 1
+    ident = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9)
+    header = ident + struct.pack(
+        "<HHIQQQIHHHHHH",
+        2,
+        62,
+        1,
+        0,
+        header_size,
+        0,
+        0,
+        header_size,
+        entry_size,
+        count,
+        0,
+        0,
+        0,
+    )
+    body = b""
+    if loader is not None:
+        offset = header_size + entry_size
+        body = struct.pack(
+            "<IIQQQQQQ", 3, 4, offset, 0, 0, len(loader_bytes), len(loader_bytes), 1
+        )
+        body += loader_bytes
+    path.write_bytes(header + body)
+    path.chmod(mode)
+    return path
+
+
+@pytest.fixture
+def search_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A search directory standing in for the fixed system ones."""
+    found = (tmp_path / "search").resolve()
+    found.mkdir()
+    monkeypatch.setattr(bounded_runner, "_SEARCH_DIRECTORIES", (str(found),))
+    return found
+
+
+def _loader() -> str:
+    """The loader this host's own programs name, which the library roots cover."""
+    head = Path(_INTERPRETER).read_bytes()[:4096]
+    start = head.find(b"/lib")
+    if start < 0:
+        pytest.skip("the interpreter names no loader this test can read")
+    return head[start : head.index(b"\0", start)].decode()
+
+
+class TestTheProgramsAToolDeclares:
+    def test_a_name_is_looked_up_on_the_fixed_path_never_the_agents(
+        self, tmp_path, search_dir, monkeypatch
+    ):
+        granted = _script(search_dir / "fairlib-probe-tool", _INTERPRETER)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        _script(elsewhere / "fairlib-probe-tool", _INTERPRETER)
+        monkeypatch.setenv("PATH", str(elsewhere))
+        programs = bounded_runner.resolve_executables(["fairlib-probe-tool"], "test")
+        assert str(granted) in programs.files
+        assert str(elsewhere / "fairlib-probe-tool") not in programs.files
+
+    def test_the_fixed_path_is_the_interpreters_directory_then_the_system_ones(self):
+        assert bounded_runner._search_path() == (
+            _INTERPRETER_DIR,
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+        )
+
+    @pytest.mark.parametrize("name", ["python3", "python"])
+    def test_the_interpreter_names_mean_the_running_interpreter(self, name, search_dir):
+        programs = bounded_runner.resolve_executables([name], "test")
+        assert programs.files == (_INTERPRETER,)
+        assert programs.search_path == _INTERPRETER_DIR
+
+    def test_the_childs_path_holds_the_interpreters_directory_first_then_each_found(
+        self, tmp_path, search_dir, monkeypatch
+    ):
+        second = (tmp_path / "second").resolve()
+        second.mkdir()
+        monkeypatch.setattr(
+            bounded_runner, "_SEARCH_DIRECTORIES", (str(search_dir), str(second))
+        )
+        _script(second / "fairlib-probe-b", _INTERPRETER)
+        _script(search_dir / "fairlib-probe-a", _INTERPRETER)
+        programs = bounded_runner.resolve_executables(
+            ["fairlib-probe-b", "fairlib-probe-a", "python3", "fairlib-probe-b"],
+            "test",
+        )
+        assert programs.search_path == os.pathsep.join(
+            [_INTERPRETER_DIR, str(second), str(search_dir)]
+        )
+
+    def test_a_program_that_is_not_found_is_refused_naming_it(self, search_dir):
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(["fairlib-no-such-program"], "test")
+        assert "fairlib-no-such-program" in str(info.value)
+        assert str(search_dir) in str(info.value)
+
+    def test_a_directory_is_refused_naming_it(self, search_dir):
+        (search_dir / "fairlib-probe-dir").mkdir()
+        with pytest.raises(ConfigurationError, match="fairlib-probe-dir.*regular"):
+            bounded_runner.resolve_executables(["fairlib-probe-dir"], "test")
+
+    def test_a_dangling_link_is_refused_naming_it(self, tmp_path, search_dir):
+        (search_dir / "fairlib-probe-link").symlink_to(tmp_path / "gone")
+        with pytest.raises(ConfigurationError, match="fairlib-probe-link"):
+            bounded_runner.resolve_executables(["fairlib-probe-link"], "test")
+
+    def test_a_file_without_an_execute_bit_is_refused_naming_it(self, search_dir):
+        _script(search_dir / "fairlib-probe-data", _INTERPRETER, mode=0o644)
+        with pytest.raises(ConfigurationError, match="fairlib-probe-data.*execut"):
+            bounded_runner.resolve_executables(["fairlib-probe-data"], "test")
+
+    def test_a_link_into_a_tree_never_granted_is_refused_naming_it(self, search_dir):
+        settings = Path(confinement.FAIRLIB_ROOT) / "config" / "settings.yml"
+        (search_dir / "fairlib-probe-leak").symlink_to(settings)
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(["fairlib-probe-leak"], "test")
+        assert "fairlib-probe-leak" in str(info.value)
+        assert "never granted" in str(info.value)
+
+    @pytest.mark.parametrize("name", ["", ".", "..", "bin/cat", "/usr/bin/cat"])
+    def test_a_name_that_is_not_a_bare_program_name_is_refused(self, name):
+        with pytest.raises(ConfigurationError, match="program name"):
+            bounded_runner.resolve_executables([name], "test")
+
+    @pytest.mark.parametrize("carried", ["cat", [7], {"cat": 1}, None])
+    def test_a_carried_list_of_the_wrong_shape_is_refused(self, carried):
+        with pytest.raises(ConfigurationError, match="executables"):
+            bounded_runner.resolve_executables(carried, "test")
+
+    def test_a_script_whose_interpreter_is_not_declared_is_refused_naming_both(
+        self, tmp_path, search_dir
+    ):
+        other = tmp_path / "other-interpreter"
+        _elf(other, None)
+        _script(search_dir / "fairlib-probe-script", str(other))
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(["fairlib-probe-script"], "test")
+        assert "fairlib-probe-script" in str(info.value)
+        assert str(other) in str(info.value)
+
+    def test_a_script_whose_interpreter_is_declared_is_accepted(self, search_dir):
+        interpreter = _elf(search_dir / "fairlib-probe-interp", None)
+        script = _script(search_dir / "fairlib-probe-script", str(interpreter))
+        programs = bounded_runner.resolve_executables(
+            ["fairlib-probe-script", "fairlib-probe-interp"], "test"
+        )
+        assert set(programs.files) == {str(script), str(interpreter)}
+
+    def test_a_script_run_by_the_interpreter_needs_no_other_declaration(
+        self, search_dir
+    ):
+        script = _script(search_dir / "fairlib-probe-py", sys.executable)
+        programs = bounded_runner.resolve_executables(["fairlib-probe-py"], "test")
+        assert programs.files == (str(script),)
+
+    def test_only_the_first_interpreter_is_checked(self, search_dir):
+        env = _elf(search_dir / "fairlib-probe-env", None)
+        script = search_dir / "fairlib-probe-via-env"
+        script.write_text(f"#!{env} fairlib-undeclared-interpreter\n")
+        script.chmod(0o755)
+        programs = bounded_runner.resolve_executables(
+            ["fairlib-probe-via-env", "fairlib-probe-env"], "test"
+        )
+        assert str(script) in programs.files
+
+    def test_a_program_whose_loader_lies_outside_the_granted_roots_is_refused(
+        self, tmp_path, search_dir
+    ):
+        loader = tmp_path / "private-loader.so"
+        loader.write_bytes(b"\0")
+        _elf(search_dir / "fairlib-probe-elf", str(loader))
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
+        assert "fairlib-probe-elf" in str(info.value)
+        assert str(loader) in str(info.value)
+
+    def test_a_program_whose_loader_is_the_systems_is_accepted(self, search_dir):
+        program = _elf(search_dir / "fairlib-probe-elf", _loader())
+        programs = bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
+        assert programs.files == (str(program),)
+
+    def test_a_static_program_is_accepted(self, search_dir):
+        program = _elf(search_dir / "fairlib-probe-static", None)
+        programs = bounded_runner.resolve_executables(["fairlib-probe-static"], "test")
+        assert programs.files == (str(program),)
+
+    def test_a_file_that_is_neither_a_program_nor_a_script_is_refused(self, search_dir):
+        text = search_dir / "fairlib-probe-text"
+        text.write_text("echo hi\n")
+        text.chmod(0o755)
+        with pytest.raises(ConfigurationError, match="fairlib-probe-text"):
+            bounded_runner.resolve_executables(["fairlib-probe-text"], "test")
+
+    def test_missing_names_the_programs_absent_from_the_fixed_path(self, search_dir):
+        _script(search_dir / "fairlib-probe-here", _INTERPRETER)
+        assert bounded_runner.missing_executables(
+            ("fairlib-probe-here", "python3", "fairlib-probe-absent")
+        ) == ("fairlib-probe-absent",)
+
+
+@linux_only
+class TestTheProgramsInTheRequest:
+    def test_an_isolated_dispatch_grants_each_program_and_sets_the_path(
+        self, tmp_path, search_dir
+    ):
+        program = _script(search_dir / "fairlib-probe-tool", _INTERPRETER)
+        seen = _report_programs(
+            tmp_path, _declaring("fairlib-probe-tool"), IsolationLevel.ISOLATED
+        )
+        assert str(program) in seen["grants"]["read_files"]
+        assert seen["path"] == os.pathsep.join([_INTERPRETER_DIR, str(search_dir)])
+
+    def test_the_entry_point_never_receives_the_field(self, tmp_path, search_dir):
+        _script(search_dir / "fairlib-probe-tool", _INTERPRETER)
+        for level in (IsolationLevel.ISOLATED, IsolationLevel.BOUNDED):
+            seen = _report_programs(tmp_path, _declaring("fairlib-probe-tool"), level)
+            assert seen["arguments"] == ["construction", "tool", "tool_input"]
+
+    def test_a_bounded_dispatch_grants_nothing_and_resolves_nothing(self, tmp_path):
+        seen = _report_programs(
+            tmp_path, _declaring("fairlib-no-such-program"), IsolationLevel.BOUNDED
+        )
+        assert seen["grants"]["read_files"] == []
+        assert seen["path"] is None
+
+    def test_an_isolated_dispatch_declaring_nothing_has_no_path(self, tmp_path):
+        arguments = {"tool": _READER, "construction": {}, "tool_input": {}}
+        seen = _report_programs(tmp_path, arguments, IsolationLevel.ISOLATED)
+        assert seen["path"] is None
+        assert seen["grants"]["read_files"] == []
+
+    def test_a_mutating_tool_still_gets_its_programs_as_read_rules(
+        self, tmp_path, search_dir
+    ):
+        importlib.import_module(_WRITER.partition(":")[0])
+        program = _script(search_dir / "fairlib-probe-tool", _INTERPRETER)
+        arguments = _declaring("fairlib-probe-tool")
+        arguments["tool"] = _WRITER
+        seen = _report_programs(tmp_path, arguments, IsolationLevel.ISOLATED)
+        assert seen["grants"]["read_files"] == [str(program)]
+        assert seen["grants"]["write_files"] == []
+
+    def test_a_program_that_does_not_resolve_is_refused_before_any_spawn(
+        self, spawned, search_dir, work_root
+    ):
+        runner = BoundedRunner(isolation_probe=_supported)
+        with pytest.raises(ConfigurationError) as info:
+            runner.run(
+                BOUNDED_TOOL_ENTRY_POINT,
+                _declaring("fairlib-no-such-program"),
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert "fairlib-no-such-program" in str(info.value)
+        assert not isinstance(info.value, SandboxUnavailableError)
+        assert spawned == []
+        assert list(work_root.path.iterdir()) == []
+
+    def test_another_entry_point_keeps_an_argument_of_that_name(self, tmp_path):
+        seen = _report_programs(
+            tmp_path,
+            {"executables": ["fairlib-no-such-program"]},
+            IsolationLevel.ISOLATED,
+            entry_point=_entry("echo"),
+        )
+        assert seen["arguments"] == ["executables"]
+        assert seen["grants"]["read_files"] == []
+        assert seen["path"] is None

@@ -36,7 +36,12 @@ socket, leave its process group or signal a process outside it, and
 anything it starts inherits all of that. For that module the parent
 resolves what the child may read: a plain top-level module is one file
 and its directory's names; a module inside a package is that package's
-directory, with each enclosing package's __init__ file and names. The
+directory, with each enclosing package's __init__ file and names. A tool
+dispatch also reaches the paths its capability bag grants, and may
+execute the host programs its tool declares in executables: the parent
+resolves each on a fixed search path, refuses one the child could not be
+granted or could not start, and sets the child's PATH to where they were
+found; the dispatch's arguments reach the entry point without them. The
 child's settings come from a file the parent writes into the work
 directory with the limits section and no key. A child that cannot confine
 itself refuses the run before its entry point is imported, and that
@@ -86,6 +91,7 @@ import selectors
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -635,6 +641,279 @@ def _path_grants(
     }
 
 
+_CARRIED_EXECUTABLES = "executables"
+"""The argument of a tool dispatch that names the host programs its tool
+declares. The runner takes it out of the arguments, so the entry point never
+receives it."""
+
+_SEARCH_DIRECTORIES: tuple[str, ...] = ("/usr/local/bin", "/usr/bin", "/bin")
+"""Where a declared program's name is looked up, after the interpreter's own
+directory. The path is fixed, never the agent's PATH, so what a name grants
+does not depend on how the agent was started."""
+
+_INTERPRETER_NAMES = frozenset({"python3", "python"})
+"""Names that mean the running interpreter, whatever the search path holds."""
+
+_PATH_VARIABLE = "PATH"
+
+_SCRIPT_MAGIC = b"#!"
+_ELF_MAGIC = b"\x7fELF"
+_HEAD_BYTES = 256
+"""The bytes of a program's head its format is read from; the kernel reads a
+script's interpreter line from no more than this."""
+
+_ELF_CLASS_64 = 2
+_ELF_BIG_ENDIAN = 2
+_PT_INTERP = 3
+_MAX_LOADER_BYTES = 4096
+_MAX_PROGRAM_HEADERS = 0xFFFF
+
+
+@dataclass(frozen=True)
+class _Programs:
+    """The declared programs of one dispatch, resolved.
+
+    files are the resolved program files, each granted read and execute;
+    search_path is the PATH the child runs with.
+    """
+
+    files: tuple[str, ...]
+    search_path: str
+
+
+def _interpreter_directory() -> Optional[str]:
+    """The directory of the running interpreter as started, unresolved; None if unknown."""
+    directory = os.path.dirname(sys.executable or "")
+    return directory if os.path.isabs(directory) else None
+
+
+def _search_path() -> tuple[str, ...]:
+    """The fixed search path: the interpreter's directory, then the system ones."""
+    first = _interpreter_directory()
+    return _SEARCH_DIRECTORIES if first is None else (first, *_SEARCH_DIRECTORIES)
+
+
+def _is_program_name(name: object) -> bool:
+    return (
+        type(name) is str
+        and name not in ("", ".", "..")
+        and "/" not in name
+        and "\0" not in name
+    )
+
+
+def _find_program(name: str) -> Optional[str]:
+    """Where name is found on the fixed search path, unresolved; None when nowhere.
+
+    The first entry of that name wins, whatever it is, as it does for the
+    child's own lookup on its PATH; the checks after it decide whether it
+    may be granted.
+    """
+    if name in _INTERPRETER_NAMES:
+        return sys.executable or None
+    for directory in _search_path():
+        candidate = os.path.join(directory, name)
+        if os.path.lexists(candidate):
+            return candidate
+    return None
+
+
+def missing_executables(names: Sequence[str]) -> tuple[str, ...]:
+    """The program names that are not on this host's fixed search path at all."""
+    return tuple(
+        name for name in names if _is_program_name(name) and _find_program(name) is None
+    )
+
+
+def _read_head(path: str) -> bytes:
+    with open(path, "rb") as handle:
+        return handle.read(_HEAD_BYTES)
+
+
+def _elf_loader(path: str) -> tuple[bool, Optional[str]]:
+    """Whether an ELF program's headers could be read, and the loader they name.
+
+    The loader is None for a static program. A header table of an
+    impossible shape reads as unreadable; a short read raises struct.error
+    and a failed read OSError, which the caller takes the same way.
+    """
+    with open(path, "rb") as handle:
+        ident = handle.read(16)
+        if len(ident) < 16:
+            return False, None
+        wide = ident[4] == _ELF_CLASS_64
+        order = ">" if ident[5] == _ELF_BIG_ENDIAN else "<"
+        if wide:
+            handle.seek(0x20)
+            (table,) = struct.unpack(order + "Q", handle.read(8))
+            handle.seek(0x36)
+        else:
+            handle.seek(0x1C)
+            (table,) = struct.unpack(order + "I", handle.read(4))
+            handle.seek(0x2A)
+        entry_size, count = struct.unpack(order + "HH", handle.read(4))
+        smallest = 56 if wide else 32
+        if count > _MAX_PROGRAM_HEADERS or (count and entry_size < smallest):
+            return False, None
+        for index in range(count):
+            handle.seek(table + index * entry_size)
+            entry = handle.read(entry_size)
+            if len(entry) < smallest:
+                return False, None
+            (kind,) = struct.unpack_from(order + "I", entry, 0)
+            if kind != _PT_INTERP:
+                continue
+            if wide:
+                (offset,) = struct.unpack_from(order + "Q", entry, 8)
+                (size,) = struct.unpack_from(order + "Q", entry, 32)
+            else:
+                (offset,) = struct.unpack_from(order + "I", entry, 4)
+                (size,) = struct.unpack_from(order + "I", entry, 16)
+            if size == 0 or size > _MAX_LOADER_BYTES:
+                return False, None
+            handle.seek(offset)
+            loader = handle.read(size).split(b"\0", 1)[0]
+            return True, loader.decode("utf-8", "replace")
+    return True, None
+
+
+def _script_interpreter(head: bytes) -> str:
+    """The first interpreter a script's first line names; empty when it names none."""
+    line = head[len(_SCRIPT_MAGIC) :].split(b"\n", 1)[0]
+    words = line.replace(b"\t", b" ").split()
+    return words[0].decode("utf-8", "replace") if words else ""
+
+
+def _format_refusal(
+    real: str,
+    granted: frozenset[str],
+    roots: Sequence[str],
+    subject: str,
+) -> Optional[str]:
+    """Why the program at real cannot run in the child with what it is granted."""
+    try:
+        head = _read_head(real)
+    except OSError as exc:
+        return f"its file {real} could not be read: {os.strerror(exc.errno or 0)}"
+    if head.startswith(_SCRIPT_MAGIC):
+        interpreter = _script_interpreter(head)
+        if not os.path.isabs(interpreter):
+            return (
+                "it is a script whose first line names no absolute interpreter "
+                f"({interpreter!r})"
+            )
+        if os.path.realpath(interpreter) not in granted:
+            return (
+                f"it is a script run by {interpreter}, which {subject} does not "
+                "declare; declare that program as well"
+            )
+        return None
+    if not head.startswith(_ELF_MAGIC):
+        return (
+            f"{real} is neither an ELF program nor a script that names its interpreter"
+        )
+    try:
+        readable, loader = _elf_loader(real)
+    except (OSError, struct.error):
+        readable, loader = False, None
+    if not readable:
+        return f"the program headers of {real} could not be read"
+    if loader is None:
+        return None
+    resolved = os.path.realpath(loader)
+    if not any(
+        resolved == root or resolved.startswith(root.rstrip("/") + "/")
+        for root in roots
+    ):
+        return (
+            f"it is loaded by {loader}, which lies outside the library directories "
+            "an isolated child reads"
+        )
+    return None
+
+
+def resolve_executables(carried: object, subject: str) -> _Programs:
+    """Resolve the host programs a tool declares into file rules and the child's PATH.
+
+    Each name is looked up on the fixed search path, never the agent's
+    PATH; python3 and python mean the running interpreter. The file it
+    resolves to must lie outside every tree never granted, be a regular file
+    with an execute bit, and be a program the child can start with what it
+    holds: a script's first interpreter is the interpreter or a declared
+    program, and an ELF program's loader lies under the library directories
+    every isolated child reads; a static program needs neither. Anything
+    else refuses the whole dispatch, naming the program, before any child
+    starts. The child's PATH is the interpreter's directory first, then each
+    directory a name was found in, in declared order.
+
+    Raises:
+        ConfigurationError: carried is not a list of program names, or a
+            name does not resolve to a program the child may be granted.
+    """
+    if type(carried) is not list or not all(_is_program_name(n) for n in carried):
+        raise ConfigurationError(
+            f"The executables of {subject} must be a list of bare program names; "
+            f"got {bounded(repr(carried), _LOG_TEXT_CHARS)}. A program name "
+            "holds no slash and is not empty, '.' or '..'."
+        )
+    layout = confinement.InterpreterLayout.current()
+    search = _search_path()
+    found: list[tuple[str, str, str]] = []
+    for name in carried:
+        where = _find_program(name)
+        if where is None:
+            raise ConfigurationError(
+                f"{subject} declares the program {name!r}, which is not in "
+                f"{os.pathsep.join(search)}. Install it, or remove it from executables."
+            )
+        real = os.path.realpath(where)
+        refusal = confinement.file_grant_refusal(real, layout)
+        if refusal is not None:
+            raise ConfigurationError(
+                f"{subject} declares the program {name!r}, found at {where}: {refusal}"
+            )
+        try:
+            mode = os.stat(real).st_mode
+        except OSError as exc:
+            raise ConfigurationError(
+                f"{subject} declares the program {name!r}, found at {where}, which "
+                f"could not be read: {os.strerror(exc.errno or 0)}."
+            ) from exc
+        if not stat.S_ISREG(mode):
+            raise ConfigurationError(
+                f"{subject} declares the program {name!r}, found at {where}, which is "
+                "not a regular file."
+            )
+        if not mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH):
+            raise ConfigurationError(
+                f"{subject} declares the program {name!r}, found at {where}, which "
+                "has no execute bit."
+            )
+        found.append((name, where, real))
+    interpreter = os.path.realpath(sys.executable) if sys.executable else ""
+    granted = frozenset({interpreter, *(real for _, _, real in found)} - {""})
+    roots = confinement.library_roots(layout)
+    for name, where, real in found:
+        if name in _INTERPRETER_NAMES:
+            continue
+        refusal = _format_refusal(real, granted, roots, subject)
+        if refusal is not None:
+            raise ConfigurationError(
+                f"{subject} declares the program {name!r}, found at {where}, which "
+                f"it cannot run: {refusal}."
+            )
+    first = _interpreter_directory()
+    directories: list[str] = [] if first is None else [first]
+    for _, where, _ in found:
+        directory = os.path.dirname(where)
+        if directory not in directories:
+            directories.append(directory)
+    return _Programs(
+        files=tuple(sorted({real for _, _, real in found})),
+        search_path=os.pathsep.join(directories),
+    )
+
+
 def _collects_artifacts(entry_point: str) -> bool:
     """Whether a run of entry_point returns the files it leaves.
 
@@ -724,9 +1003,11 @@ class _Run:
         audit: _Audit,
         label: Optional[str] = None,
         scope: Optional[_TaskScope] = None,
+        search_path: Optional[str] = None,
     ) -> None:
         self._worker_path = worker_path
         self._scope = scope
+        self._search_path = search_path
         self._entry_point = entry_point
         self._subject = _subject_of(entry_point, label)
         self._arguments = arguments
@@ -913,6 +1194,8 @@ class _Run:
             environment[_SETTINGS_VARIABLE] = self._settings_path
         if self._scope is not None:
             environment[_RUNTIME_VARIABLE] = self._scope.runtime_dir
+        if self._search_path is not None:
+            environment[_PATH_VARIABLE] = self._search_path
         return environment
 
     def _watch(self, frame: bytes) -> None:
@@ -1481,8 +1764,9 @@ class BoundedRunner:
                 entry point was imported.
             ConfigurationError: required, bounds or label is not of its
                 type, or an isolated tool dispatch carries a capability bag
-                that grants a path that does not exist; refused before any
-                child starts.
+                that grants a path that does not exist or declares a program
+                that does not resolve to one its child may be granted;
+                refused before any child starts.
             ResourceBoundExceededError: A bound stopped the run; bound says
                 which.
             SandboxWorkerError: Anything else: a refusal before the spawn,
@@ -1554,8 +1838,21 @@ class BoundedRunner:
                 "was cancelled before it started; no process was started."
             )
         module = _module_of(entry_point)
+        carries_programs = (
+            entry_point == BOUNDED_TOOL_ENTRY_POINT
+            and _CARRIED_EXECUTABLES in arguments
+        )
+        declared: Optional[JsonValue] = None
+        if carries_programs:
+            declared = arguments[_CARRIED_EXECUTABLES]
+            arguments = {
+                name: value
+                for name, value in arguments.items()
+                if name != _CARRIED_EXECUTABLES
+            }
         origins = _NO_ORIGINS
         grants = _NO_GRANTS
+        search_path: Optional[str] = None
         if required is IsolationLevel.ISOLATED:
             subject = _subject_of(entry_point, label)
             origins = _origin_rules(
@@ -1563,6 +1860,17 @@ class BoundedRunner:
             )
             if entry_point == BOUNDED_TOOL_ENTRY_POINT:
                 grants = _path_grants(arguments, subject)
+            if carries_programs:
+                programs = resolve_executables(declared, subject)
+                if programs.files:
+                    grants = {
+                        **grants,
+                        protocol.FIELD_READ_FILES: (
+                            *grants[protocol.FIELD_READ_FILES],
+                            *programs.files,
+                        ),
+                    }
+                    search_path = programs.search_path
         if not os.path.isfile(self._worker_path):
             raise SandboxWorkerError(
                 f"The bounded child's script is not a file: {self._worker_path}"
@@ -1581,6 +1889,7 @@ class BoundedRunner:
             audit,
             label,
             scope,
+            search_path,
         )
         try:
             run.execute()

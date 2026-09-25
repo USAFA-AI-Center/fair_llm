@@ -753,3 +753,170 @@ class TestTheSkipGuard:
                 f"{_measured_landlock_abi()} and builds the seccomp filter mode, "
                 f"yet the escape suite would skip: {_HOST_SUPPORT.reason}"
             )
+
+
+# An adopter's tool that declares host programs and runs them. Each program it
+# runs, the declared ones and the ones it writes or copies, is asked to reach
+# past the confinement.
+
+_PROGRAMS_SOURCE = """
+import errno
+import json
+import os
+import subprocess
+
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+)
+from fairlib.core.sandbox import IsolationLevel
+
+
+def _run(argv):
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True)
+    except OSError as exc:
+        return {"oserror": errno.errorcode.get(exc.errno, str(exc.errno))}
+    return {"rc": done.returncode, "out": done.stdout, "err": done.stderr}
+
+
+def _write_program(name, data):
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+    return os.path.abspath(name)
+
+
+class ProgramsTool(AbstractTool):
+    name = "programs_tool"
+    description = "Runs the host programs it declares and reports what each met."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+    isolation = IsolationLevel.ISOLATED
+    executables = ("cat", "env")
+
+    async def acall(self, tool_input):
+        asked = json.loads(tool_input.input)
+        report = {"path": os.environ.get("PATH")}
+        for label, argv in asked.get("run", {}).items():
+            report[label] = _run(argv)
+        if "write" in asked:
+            script = _write_program("written.py", asked["write"].encode())
+            report["written"] = _run([script])
+        if "copy" in asked:
+            with open(asked["copy"], "rb") as handle:
+                copied = _write_program("copied", handle.read())
+            report["copied"] = _run([copied, *asked["copy_args"]])
+        return TextResult(result=json.dumps(report))
+"""
+
+_SOCKET_ATTEMPT = (
+    "import errno, socket\n"
+    "try:\n"
+    "    socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+    "except OSError as exc:\n"
+    "    print(errno.errorcode[exc.errno])\n"
+    "else:\n"
+    "    print('ok')\n"
+)
+
+
+def _host_program(name: str) -> str:
+    """The file a name resolves to on the fixed search path, or a skip."""
+    for directory in bounded_runner._search_path():
+        candidate = os.path.join(directory, name)
+        if os.path.isfile(candidate):
+            return candidate
+    pytest.skip(f"{name} is not installed on this host")
+
+
+def _run_programs(project: Any, asked: dict[str, Any]) -> dict[str, Any]:
+    name = _unique("escape_programs")
+    (project.root / f"{name}.py").write_text(_PROGRAMS_SOURCE)
+    tool = project.module(name).ProgramsTool()
+    output = asyncio.run(
+        project.manager.arun_tool_bounded(
+            tool,
+            StringInput(input=json.dumps(asked)),
+            BoundedDispatch(bounds=ComputeBounds(), required=ISOLATED),
+        )
+    )
+    assert isinstance(output, TextResult)
+    return json.loads(output.result)
+
+
+@supported_host_only
+class TestTheProgramsAToolDeclares:
+    def test_an_undeclared_system_program_is_permission_denied(self, project):
+        undeclared = _host_program("id")
+        _host_program("cat")
+        _host_program("env")
+        report = _run_programs(
+            project, {"run": {"by_path": [undeclared], "by_name": ["id"]}}
+        )
+        assert report["by_path"] == {"oserror": "EACCES"}
+        assert report["by_name"] == {"oserror": "EACCES"}
+
+    def test_a_declared_program_runs_and_stays_confined(self, project, planted):
+        cat = _host_program("cat")
+        _host_program("env")
+        report = _run_programs(
+            project,
+            {
+                "run": {
+                    "own_file": [cat, "/dev/null"],
+                    "outside": ["cat", str(planted["secret"])],
+                    "socket": ["env", sys.executable, "-c", _SOCKET_ATTEMPT],
+                }
+            },
+        )
+        assert report["own_file"]["rc"] == 0
+        assert report["outside"]["rc"] != 0
+        assert "Permission denied" in report["outside"]["err"]
+        assert "outside the work directory" not in report["outside"]["out"]
+        assert report["socket"]["rc"] == 0, report["socket"]
+        assert report["socket"]["out"].strip() == "EPERM"
+
+    def test_a_program_the_child_writes_runs_and_stays_confined(self, project, planted):
+        _host_program("cat")
+        _host_program("env")
+        source = (
+            f"#!{sys.executable}\n"
+            + _SOCKET_ATTEMPT
+            + "try:\n"
+            + f"    open({str(planted['secret'])!r}).read()\n"
+            + "except PermissionError:\n"
+            + "    print('EACCES')\n"
+        )
+        report = _run_programs(project, {"write": source})
+        assert report["written"]["rc"] == 0, report["written"]
+        assert report["written"]["out"].split() == ["EPERM", "EACCES"]
+
+    def test_a_program_the_child_copies_runs_and_stays_confined(self, project, planted):
+        cat = _host_program("cat")
+        _host_program("env")
+        report = _run_programs(
+            project, {"copy": cat, "copy_args": [str(planted["secret"])]}
+        )
+        assert report["copied"]["rc"] != 0, report["copied"]
+        assert "Permission denied" in report["copied"]["err"]
+        assert "outside the work directory" not in report["copied"]["out"]
+
+    def test_the_path_holds_only_the_interpreter_and_the_declared_directories(
+        self, project
+    ):
+        cat = _host_program("cat")
+        env = _host_program("env")
+        expected: list[str] = []
+        for directory in (
+            os.path.dirname(sys.executable),
+            os.path.dirname(cat),
+            os.path.dirname(env),
+        ):
+            if directory not in expected:
+                expected.append(directory)
+        report = _run_programs(project, {})
+        assert report["path"] == os.pathsep.join(expected)
