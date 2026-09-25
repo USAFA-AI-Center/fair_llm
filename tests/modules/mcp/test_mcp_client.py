@@ -76,7 +76,7 @@ class TestMCPClientInitialization:
     """Tests for MCPClient initialization."""
 
     def test_installed_mcp_sdk_is_importable(self):
-        """An installed SDK must not be hidden by pytest's test packages (#100)."""
+        """An installed SDK must not be hidden by pytest's test packages."""
         try:
             distribution("mcp")
         except PackageNotFoundError:
