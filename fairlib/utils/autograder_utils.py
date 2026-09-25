@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from fairlib import (
     AgentEventBus,
     ChromaDBVectorStore,
+    CodeExecutionTool,
     LongTermMemory,
     ReActPlanner,
     SentenceTransformerEmbedder,
@@ -24,6 +25,7 @@ from fairlib import (
     WorkingMemory,
 )
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.limits import bounded, limit
 from fairlib.core.log import get_logger
 from fairlib.core.text_hygiene import (
@@ -109,6 +111,9 @@ def create_agent(
     tools: Optional[List] = None,
     stateless: bool = False,
     events: Optional[AgentEventBus] = None,
+    *,
+    security_manager: Optional[AbstractSecurityManager] = None,
+    grading_wall_seconds: Optional[float] = None,
 ) -> SimpleAgent:
     """Build a SimpleAgent with a ReActPlanner, ToolExecutor, and WorkingMemory.
 
@@ -116,14 +121,27 @@ def create_agent(
     Stateless suits committee workers that plan every delegation fresh.
     Passing events shares one bus between the agent and its executor so
     tool events reach the caller's subscribers.
+
+    Args:
+        security_manager: The manager the agent's executor binds for every
+            dispatch. A tool that runs code, such as CodeExecutionTool,
+            needs one that reaches IsolationLevel.ISOLATED.
+        grading_wall_seconds: When set, the agent also gets a
+            CodeExecutionTool whose runs are bounded by this many seconds
+            (0 leaves the bound to limits.compute, whose 0 is unlimited).
+            None adds no code execution tool.
     """
     tool_registry = ToolRegistry()
     for tool in tools or []:
         tool_registry.register_tool(tool)
+    if grading_wall_seconds is not None:
+        tool_registry.register_tool(
+            CodeExecutionTool(wall_seconds=grading_wall_seconds)
+        )
     return SimpleAgent(
         llm,
         ReActPlanner(llm, tool_registry),
-        ToolExecutor(tool_registry, events=events),
+        ToolExecutor(tool_registry, security_manager, events=events),
         WorkingMemory(),
         stateless=stateless,
         role_description=role_description,

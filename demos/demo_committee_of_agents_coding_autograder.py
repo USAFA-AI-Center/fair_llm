@@ -15,20 +15,18 @@ grade programming assignments and want an AI-assisted workflow to handle the
 repetitive aspects of code review, such as running tests and checking for
 style, while also getting a high-level analysis of the student's approach.
 
-CRITICAL SECURITY WARNING: CODE EXECUTION
-This tool includes a code_runner agent that executes student-submitted code
-to run unit tests. Executing untrusted code from any source is EXTREMELY
-DANGEROUS and poses a significant security risk.
-
-The code execution path in this demo is a NON-SECURE PLACEHOLDER. It uses a
-simple Python subprocess, which DOES NOT provide adequate isolation. For any
-real-world application, it MUST be replaced with a robust, secure sandboxing
-technology like:
-  - Docker Containers: Running each submission in an isolated container.
-  - gVisor or Firecracker: Providing a secure kernel-level sandbox.
-  - A dedicated, secure third-party code execution service.
-
-DO NOT RUN THIS SCRIPT IN A PRODUCTION ENVIRONMENT WITHOUT A PROPER SANDBOX.
+Running student code:
+The code_runner seat runs each submission against the unit tests with
+CodeExecutionTool, which hands the work to the security manager's
+asandbox_code_execution: pytest runs in a child confined at the isolated
+level (Landlock and seccomp), which reads only the interpreter, its
+libraries and fairlib's code, writes only its own scratch directory, and
+opens no network socket. That level runs on Linux x86_64 with Landlock ABI 4
+or later; elsewhere the code_runner's calls are refused, typed, and the run
+continues without test results. Each grade is bounded by a
+GRADING_WALL_SECONDS wall clock, so a submission that loops forever is
+reported as timed out. The grade is what the confined run reports, not a
+tamper-proof one: the submission runs in the same interpreter as pytest.
 
 How It Works: A Code Review Committee of AI Agents
 
@@ -49,10 +47,11 @@ The seats:
      manager includes the student code in the subtask text.
 
 2. code_runner (The QA Engineer) - OPTIONAL:
-   - If enabled, this agent runs the student's code against unit tests.
-   - It executes untrusted code (subprocess, temp files), so its wrapper
-     keeps the conservative EXTERNAL default: it runs alone, as a
-     sequential barrier, never overlapped with other delegations.
+   - If enabled, this agent runs the student's code against unit tests in
+     an isolated child. Its wrapper keeps the conservative EXTERNAL
+     default: it runs alone, as a sequential barrier, never overlapped
+     with other delegations. The BoundedRunEvent printout shows the level
+     each grading run reached.
 
 3. static_analyzer (The Linter and Style Cop):
    - Reviews the code without running it: style (e.g. PEP 8), complexity,
@@ -79,6 +78,9 @@ What it shows:
     decision visible.
   - The code_runner keeps the conservative EXTERNAL default because it
     mutates state, so the scheduler serializes it.
+  - The code_runner's executor holds a BasicSecurityManager built from the
+    settings, with a capability bag granting the code_execution tool and the
+    model, so the student code runs only in an isolated child.
 
 A real model drives every decision, so the delegation flow is best-effort:
 the model may delegate one review per turn instead of batching, and grading
@@ -118,7 +120,9 @@ from typing import List, Optional
 
 from fairlib import (
     AgentEventBus,
-    CodeExecutionTool,
+    BasicSecurityManager,
+    BoundedRunEvent,
+    CapabilityBag,
     Example,
     GradeCodeFromRubricTool,
     HuggingFaceAdapter,
@@ -127,6 +131,7 @@ from fairlib import (
     SimpleAgent,
     WorkerAgentTool,
     build_worker_manager,
+    settings,
 )
 from fairlib.core.events import ToolBatchScheduledEvent, ToolCallPostEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -135,6 +140,10 @@ from fairlib.utils.autograder_utils import create_agent, format_report
 from fairlib.utils.document_processor import DocumentProcessor
 
 logger = logging.getLogger(__name__)
+
+# The wall clock each grading run may take, the child's start-up included.
+# A submission that loops forever is reported as timed out at this bound.
+GRADING_WALL_SECONDS = 60
 
 
 # Each committee member is an ordinary stateless SimpleAgent from the shared
@@ -147,9 +156,29 @@ def create_grader(
     role_description: str,
     tools: Optional[List[AbstractTool]] = None,
     events: Optional[AgentEventBus] = None,
+    security_manager: Optional[BasicSecurityManager] = None,
+    grading_wall_seconds: Optional[float] = None,
 ) -> SimpleAgent:
     """Build one stateless committee grader via the shared agent factory."""
-    return create_agent(llm, role_description, tools, stateless=True, events=events)
+    return create_agent(
+        llm,
+        role_description,
+        tools,
+        stateless=True,
+        events=events,
+        security_manager=security_manager,
+        grading_wall_seconds=grading_wall_seconds,
+    )
+
+
+def _on_bounded_run(event: BoundedRunEvent) -> None:
+    """Show one grading run: the level its child reached and how it ended."""
+    achieved = event.achieved.value if event.achieved is not None else "none"
+    print(
+        f"[BoundedRunEvent] {event.entry_point} required={event.required.value} "
+        f"achieved={achieved} outcome={event.outcome.value} "
+        f"duration={event.duration_seconds:.2f}s"
+    )
 
 
 def _on_schedule(event: ToolBatchScheduledEvent) -> None:
@@ -258,16 +287,25 @@ async def grade_single_submission(submission_doc, test_code, rubric, run_tests: 
         ),
     ]
 
-    # Conditionally add the code_runner seat. It executes untrusted student
-    # code (subprocess, temp files on disk), so it keeps WorkerAgentTool's
-    # conservative EXTERNAL default: the scheduler runs it alone as a
-    # sequential barrier instead of overlapping it with other delegations.
+    # Conditionally add the code_runner seat. It runs untrusted student code,
+    # so its executor holds a security manager that runs the tests in an
+    # isolated child, with a capability bag granting the code execution tool
+    # and the model, and every grade is bounded by GRADING_WALL_SECONDS. The
+    # seat keeps WorkerAgentTool's conservative EXTERNAL default: the
+    # scheduler runs it alone as a sequential barrier.
     if run_tests:
+        bag = CapabilityBag.from_grants(
+            tools=["code_execution"],
+            models=[llm.describe_config().model_name],
+        )
+        security = BasicSecurityManager.from_settings(settings)
         code_runner = create_grader(
             llm,
             "A QA Engineer. Use the 'run_code_with_tests' tool.",
-            [CodeExecutionTool()],
+            security_manager=security.with_capability_bag(bag),
+            grading_wall_seconds=GRADING_WALL_SECONDS,
         )
+        code_runner.events.subscribe(BoundedRunEvent, _on_bounded_run)
         worker_tools.append(
             WorkerAgentTool(
                 code_runner,

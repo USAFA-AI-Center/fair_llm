@@ -340,6 +340,7 @@ CASES: Dict[str, Callable] = {
             test_code="from student_code import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n",
         ),
         "passed",
+        security_manager=BasicSecurityManager(),
     ),
     "grade_essay": lambda tmp: ToolConformanceCase(
         GradeEssayFromRubricTool(FakeLLM(_GRADE_JSON)),
@@ -427,17 +428,26 @@ STATIC_ONLY = {"web_searcher", "web_data_extractor"}
 
 # Tools with no input that refuses on the typed channel: the calculus tool
 # reports a bad command as observation text by its documented contract, the
-# weather tool has no failure path at all, and the code runner reports a
-# failed or timed-out run as text (a pre-existing contract gap, held here so
-# the exemption stays visible).
+# weather tool has no failure path at all, and the code runner grades every
+# run of the tests (a failing, crashing or timed-out run is a CodeTestReport
+# with passed false) while the failures that are not a grade, a dead child
+# or a refused level, pass through as the seam's own typed errors, as the
+# graphing tool's do, for the executor to classify.
 NO_FAILING_INPUT = {"advanced_calculus", "weather", "code_execution"}
 
 # Tools whose every dispatch runs in an isolated child.
 ISOLATED_CASES = {"shell"}
 
+# Tools that run in the parent and hand model text to an isolated child
+# through the manager: on a host that cannot confine a child they refuse,
+# typed, and their case has nothing to check.
+ISOLATED_CHILD_CALLERS = {"code_execution"}
+
 
 @pytest.mark.parametrize("key", sorted(CASES))
 def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
+    if key in ISOLATED_CHILD_CALLERS and not _HOST_SUPPORT.verified:
+        pytest.skip("the isolated level is not available: " + _HOST_SUPPORT.reason)
     monkeypatch.chdir(tmp_path)
     case = CASES[key](tmp_path)
     if key in ("worker_agent", "mcp_adapter"):

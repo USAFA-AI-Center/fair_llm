@@ -68,6 +68,56 @@ class TestCreateAgent:
         assert agent.events is bus
         assert agent.tool_executor.event_bus is bus
 
+    @staticmethod
+    def _llm():
+        from unittest.mock import MagicMock
+
+        from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+
+        llm = MagicMock(spec=AbstractChatModel)
+        llm.describe_config.return_value = ModelDescription(
+            adapter="Mock",
+            model_name="mock",
+            provider="mal",
+            adapter_kwargs={},
+        )
+        return llm
+
+    def test_the_manager_reaches_the_executor(self):
+        from fairlib.modules.security.basic_security_manager import (
+            BasicSecurityManager,
+        )
+
+        manager = BasicSecurityManager()
+        agent = create_agent(self._llm(), "a QA engineer", security_manager=manager)
+
+        assert agent.tool_executor.security_manager is manager
+
+    def test_a_grading_wall_adds_the_code_execution_tool(self):
+        from fairlib.modules.action.tools.code_execution_tool import (
+            CodeExecutionTool,
+        )
+        from fairlib.modules.security.basic_security_manager import (
+            BasicSecurityManager,
+        )
+
+        agent = create_agent(
+            self._llm(),
+            "a QA engineer",
+            security_manager=BasicSecurityManager(),
+            grading_wall_seconds=45,
+        )
+
+        tool = agent.tool_executor.tool_registry.get_by_name("run_code_with_tests")
+        assert isinstance(tool, CodeExecutionTool)
+        assert tool.wall_seconds == 45
+
+    def test_no_grading_wall_adds_no_tool(self):
+        agent = create_agent(self._llm(), "a poet")
+
+        assert agent.tool_executor.security_manager is None
+        assert list(agent.tool_executor.tool_registry.get_all_tools()) == []
+
 
 class TestGradingModels:
     """Test cases for Pydantic grading models."""

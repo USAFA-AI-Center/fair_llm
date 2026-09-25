@@ -7,6 +7,13 @@ on builtins - is in modules/security/code_run.py, whose entry point refuses to r
 process is confined. runpy and code are never imported in fairlib/, and
 pickle and marshal never in the security package or core/sandbox.py, the
 code that reads what a child sends back.
+
+Starting a process is held to a fixed set of files: the bounded runner that
+spawns every child, the selftest tool that proves a child's confinement,
+and the shell tool, which starts its command only inside its own isolated
+child. The shipped tools that run model-written text reach it only through
+a child; the code execution tool hands it to the manager's
+asandbox_code_execution and starts nothing itself.
 """
 
 from __future__ import annotations
@@ -25,6 +32,46 @@ BUILTINS_NAMES = frozenset({"builtins", "__builtins__"})
 ALLOWED_EXEC_FILES = frozenset({Path("modules/security/code_run.py")})
 BANNED_EVERYWHERE = frozenset({"runpy", "code"})
 BANNED_IN_SANDBOX_CODE = frozenset({"pickle", "marshal"})
+
+PROCESS_MODULES = frozenset({"subprocess", "multiprocessing", "pty"})
+PROCESS_CALLS = frozenset(
+    {
+        "fork",
+        "forkpty",
+        "system",
+        "popen",
+        "posix_spawn",
+        "posix_spawnp",
+        "execl",
+        "execle",
+        "execlp",
+        "execlpe",
+        "execv",
+        "execve",
+        "execvp",
+        "execvpe",
+        "spawnl",
+        "spawnle",
+        "spawnlp",
+        "spawnlpe",
+        "spawnv",
+        "spawnve",
+        "spawnvp",
+        "spawnvpe",
+        "create_subprocess_exec",
+        "create_subprocess_shell",
+        "subprocess_exec",
+        "subprocess_shell",
+        "ProcessPoolExecutor",
+    }
+)
+ALLOWED_PROCESS_FILES = frozenset(
+    {
+        Path("modules/security/bounded_runner.py"),
+        Path("modules/security/sandbox_selftest.py"),
+        Path("modules/action/tools/builtin_tools/shell_tool.py"),
+    }
+)
 
 
 def _sources() -> list[Path]:
@@ -162,3 +209,64 @@ def test_pickle_and_marshal_stay_out_of_the_sandbox_code() -> None:
         if root in BANNED_IN_SANDBOX_CODE
     ]
     assert offenders == []
+
+
+def _process_sites(tree: ast.AST) -> list[tuple[int, str]]:
+    """Every import of a process module and every reference that starts a process."""
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.extend(
+                (node.lineno, f"import {alias.name}")
+                for alias in node.names
+                if alias.name.split(".")[0] in PROCESS_MODULES
+            )
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            if node.module.split(".")[0] in PROCESS_MODULES:
+                found.append((node.lineno, f"from {node.module}"))
+            found.extend(
+                (node.lineno, f"from {node.module} import {alias.name}")
+                for alias in node.names
+                if alias.name in PROCESS_CALLS
+            )
+        elif isinstance(node, ast.Attribute) and node.attr in PROCESS_CALLS:
+            found.append((node.lineno, f".{node.attr}"))
+    return found
+
+
+def test_only_the_known_files_start_processes() -> None:
+    starting = {
+        path.relative_to(FAIRLIB)
+        for path in _sources()
+        if _process_sites(ast.parse(path.read_text(), str(path)))
+    }
+    assert starting == ALLOWED_PROCESS_FILES
+
+
+def test_the_code_execution_tool_starts_nothing_itself() -> None:
+    path = FAIRLIB / "modules/action/tools/code_execution_tool.py"
+    assert _process_sites(ast.parse(path.read_text())) == []
+
+
+@pytest.mark.parametrize(
+    "source, spelling",
+    [
+        ("import subprocess", "import subprocess"),
+        ("import multiprocessing.pool", "import multiprocessing.pool"),
+        ("from subprocess import run", "from subprocess"),
+        ("import pty", "import pty"),
+        ("os.fork()", ".fork"),
+        ("os.system('x')", ".system"),
+        ("os.posix_spawn('x', [], {})", ".posix_spawn"),
+        ("os.execv('x', [])", ".execv"),
+        ("from os import spawnv", "from os import spawnv"),
+        ("asyncio.create_subprocess_exec('x')", ".create_subprocess_exec"),
+        ("loop.subprocess_exec(factory, 'x')", ".subprocess_exec"),
+        (
+            "from concurrent.futures import ProcessPoolExecutor",
+            "from concurrent.futures import ProcessPoolExecutor",
+        ),
+    ],
+)
+def test_the_process_scan_catches_every_spelling(source: str, spelling: str) -> None:
+    assert [name for _, name in _process_sites(ast.parse(source))] == [spelling]

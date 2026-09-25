@@ -159,6 +159,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   program with `ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES,
   "git"))`.
 
+- **Breaking:** `CodeExecutionTool(wall_seconds=0)` runs the tests with pytest
+  in an isolated child through the security manager's
+  `asandbox_code_execution` and returns a `CodeTestReport` (`exit_code`,
+  `passed`, `stdout`, `stderr`, `timed_out`; in `code_execution_tool`, not
+  exported from `fairlib`) instead of text (issue 48). The tool itself runs in
+  the agent's process and declares no isolation level; the student code and
+  the tests reach fairlib's fixed pytest driver as bindings, never as source
+  text. The driver runs pytest in-process in a subdirectory of the child's
+  working directory with the cache plugin off, plugin autoloading off (so
+  pytest-asyncio and anyio are not loaded) and its ini file, rootdir and
+  conftest cutoff pinned there; each of stdout and stderr keeps its last 64 KiB
+  of text, with a truncation note. `wall_seconds` bounds each run, the child's
+  start-up included (0 = `limits.compute`), clamped to `limits.compute`; a
+  negative or non-finite value is a `ConfigurationError`. The fixed 30 s
+  timeout is gone: with no bound a hung grade never returns (the agent's run
+  waits on it until a cancel or the process ends). Exactly three outcomes are
+  a grade: the driver's report (`passed` only when pytest exited 0), a raise in
+  the child (`passed` false, `exit_code` -1, the raised text in `stderr`) and a
+  run the wall bound ended (`timed_out` true, `exit_code` -1). A result of any
+  other shape is never a pass. A worker failure (`os._exit` in the submission
+  included) propagates as `SandboxWorkerError` and is never a grade, and so do
+  `SandboxUnavailableError` and every other bound's
+  `ResourceBoundExceededError`. With no security manager bound a call raises
+  `SandboxUnavailableError`, and without pytest installed in the agent's
+  environment a `ConfigurationError` naming the install. Do not name the tool
+  (or `GraphingTool`) under `limits.compute.tools`: that dispatches it into a
+  bounded child, where its own run would need a nested bounded run, which is
+  refused. The module function `code_execution_tool.sandbox_code_execution(code,
+  tests)` is removed. The grade is not tamper-proof: the student code shares
+  the driver's interpreter. Anything that uses multiprocessing fails in the
+  child.
+  **Migration:** run the tool through a `ToolExecutor` whose manager reaches
+  `IsolationLevel.ISOLATED` (`BasicSecurityManager.from_settings(settings)`),
+  with a bag granting `code_execution` and the agent's model when a bag is
+  used; set `wall_seconds`; read `report.passed` and the other fields instead
+  of the text.
+
+- `fairlib.utils.autograder_utils.create_agent` takes keyword-only
+  `security_manager` (bound by the agent's executor) and `grading_wall_seconds`
+  (when set, the agent also gets `CodeExecutionTool(wall_seconds=...)`; None
+  adds none) (issue 48). The coding autograder demo passes a
+  `BasicSecurityManager` built from the settings with a bag granting
+  `code_execution` and the model, and a 60 s wall.
+
 ### Added
 
 - `AbstractTool.executables` (issue 48): a read+execute grant of named host
