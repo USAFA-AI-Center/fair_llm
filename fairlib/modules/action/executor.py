@@ -96,6 +96,39 @@ def _hold_to_declaration(
     )
 
 
+def _hold_to_class(
+    tool: AbstractTool,
+    tool_name: str,
+    manager: Optional[AbstractSecurityManager],
+) -> None:
+    """Refuse an instance whose isolation does not satisfy its class declaration.
+
+    A class that declares a level promises that guarantee for every
+    instance, so an instance may raise it but never lower it: an instance
+    value of None, or a level that does not satisfy the class level, raises
+    SandboxUnavailableError before any policy is asked, with a manager
+    bound or none. A class that declares no level, or a value that is not
+    an IsolationLevel on either side, is left to the checks that follow.
+    """
+    declared = getattr(type(tool), "isolation", None)
+    if type(declared) is not IsolationLevel:
+        return
+    held = getattr(tool, "isolation", None)
+    if held is not None and type(held) is not IsolationLevel:
+        return
+    if held is not None and isolation_satisfies(held, declared):
+        return
+    shown = "None" if held is None else held.value
+    raise SandboxUnavailableError(
+        f"Tool '{tool_name}' is a {type(tool).__name__}, whose class declares "
+        f"the {declared.value} level, and this instance's isolation is {shown}, "
+        "which does not satisfy it. An instance may raise its class's level but "
+        "never lower it, so the dispatch is refused rather than run without it.",
+        required=declared,
+        available=_levels_of(manager) if manager is not None else (),
+    )
+
+
 def _levels_of(manager: AbstractSecurityManager) -> frozenset[IsolationLevel]:
     """Return what manager says it reaches, refusing an answer that is not levels."""
     ask = getattr(manager, "available_levels", None)
@@ -477,8 +510,13 @@ class ToolExecutor(AbstractToolExecutor):
         IsolationLevel.ISOLATED answered None, or any declared tool
         answered a required level that does not satisfy its declaration, is
         a SandboxUnavailableError, never an in-process or weaker run.
+
+        Before either, an instance whose isolation does not satisfy its
+        class declaration is refused with SandboxUnavailableError, with a
+        manager bound or none.
         """
         manager = self.security_manager
+        _hold_to_class(tool, tool_name, manager)
         if manager is not None and callable(
             getattr(manager, "compute_bounds_for", None)
         ):

@@ -10,6 +10,10 @@ This seam does not defend against the confined tool code itself: a tool is
 already arbitrary Python, and the allowlist is the boundary. A tool that
 clears the binding affects only its own context; the executor resets after
 dispatch.
+
+It also answers which isolation level the running code is confined under:
+a bounded child's worker binds the level the child achieved before its
+entry point runs, and nothing else in fairlib binds it.
 """
 
 from __future__ import annotations
@@ -21,9 +25,14 @@ from typing import TYPE_CHECKING, Iterator, Optional
 if TYPE_CHECKING:
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.security import AbstractSecurityManager
+    from fairlib.core.sandbox import IsolationLevel
 
 _CURRENT_SECURITY: ContextVar[Optional["AbstractSecurityManager"]] = ContextVar(
     "fairlib_current_security", default=None
+)
+
+_CURRENT_ISOLATION: ContextVar[Optional["IsolationLevel"]] = ContextVar(
+    "fairlib_current_isolation", default=None
 )
 
 
@@ -54,6 +63,39 @@ def security_manager_scope(
         yield
     finally:
         reset_security_manager(token)
+
+
+def current_isolation() -> Optional["IsolationLevel"]:
+    """Return the isolation level the running code is confined under, or None.
+
+    Inside a bounded child this is the level the child achieved before its
+    entry point ran: IsolationLevel.ISOLATED once the kernel confinement
+    took, IsolationLevel.BOUNDED for a run under resource bounds alone. It
+    is None in-process and in the parent, during a dispatch and after it,
+    so a tool that must never run unconfined refuses unless it reads the
+    level it needs. It is read-only; fairlib binds it in the child's
+    worker alone, once the child's own confinement at that level took.
+    """
+    return _CURRENT_ISOLATION.get()
+
+
+def _bind_isolation(level: "IsolationLevel") -> Token:
+    """Bind the level the bounded child achieved; the child's worker alone calls this.
+
+    It is bound once, after the confinement took and before the entry point
+    runs, and never in the parent. Anything but an IsolationLevel is
+    refused with ConfigurationError.
+    """
+    from fairlib.core.sandbox import IsolationLevel
+
+    if type(level) is not IsolationLevel:
+        from fairlib.core.errors import ConfigurationError
+
+        raise ConfigurationError(
+            f"The isolation binding takes an IsolationLevel, not a "
+            f"{type(level).__name__}."
+        )
+    return _CURRENT_ISOLATION.set(level)
 
 
 def enforce_model_capability_for_llm(llm: "AbstractChatModel") -> None:
@@ -95,6 +137,7 @@ def enforce_model_capability_for_llm(llm: "AbstractChatModel") -> None:
 
 
 __all__ = [
+    "current_isolation",
     "current_security_manager",
     "enforce_model_capability_for_llm",
     "reset_security_manager",

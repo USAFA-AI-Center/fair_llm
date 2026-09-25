@@ -103,6 +103,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through its dispatch's manager is checked by binding one around
   `check_tool_conformance`.
 
+- The executor refuses a tool instance whose isolation does not satisfy its
+  class declaration (issue 48). At the start of every dispatch, with a
+  security manager bound or none, an instance whose `isolation` is `None` or a
+  level that does not satisfy the level its class declares raises
+  `SandboxUnavailableError` naming the tool, the class level and the
+  instance's value (the cause of the call's `ToolInvocationError`); the tool
+  never runs. An instance may raise its class's
+  level. A value that is not an `IsolationLevel` keeps its
+  `ConfigurationError`. **Migration:** declare the weaker level on a subclass
+  instead of lowering it on an instance.
+
 ### Added
 
 - `AbstractTool.executables` (issue 48): a read+execute grant of named host
@@ -118,6 +129,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory first, then the directories the names were found in. A declared
   program's time bound is the dispatch wall. The tool conformance suite gains
   an `executables` check.
+
+- `current_isolation()` in `fairlib.core.security_context` (issue 48): the
+  `IsolationLevel` the running code is confined under. Inside a bounded child
+  it is the level the child achieved, bound by the child's worker after the
+  confinement took and before the entry point runs, for tool and code runs
+  alike; it is `None` in-process and in the parent, during a dispatch and
+  after it. It is read-only, so a tool that must never run unconfined refuses
+  unless it reads the level it needs.
 
 - Capability-enforcement design record for 1.0 (issue 224): enforcement is
   opt-in by design, and changing the default requires a major version.

@@ -489,6 +489,8 @@ def _request_fields() -> dict[str, Any]:
             )
         elif name == "arguments":
             values[name] = {}
+        elif name == "required":
+            values[name] = protocol.ISOLATION_BOUNDED
         elif name.endswith("_seconds"):
             values[name] = 0.0
         else:
@@ -1327,3 +1329,30 @@ class TestAProgramThatDoesNotResolve:
         tool = SelftestTool()
         tool.executables = ("fairlib-no-such-program",)
         assert _run(tool, "echo:hello").render() == "hello"
+
+
+@linux_only
+class TestTheLevelTheToolRunsUnder:
+    def test_a_bounded_run_reads_bounded_and_the_parent_reads_none(
+        self, work_root
+    ) -> None:
+        from fairlib.core.security_context import current_isolation
+
+        assert _run(SelftestTool(), "isolation").render() == "isolation: bounded"
+        assert current_isolation() is None
+
+    @supported_host_only
+    def test_an_isolated_run_reads_isolated_and_the_parent_reads_none(
+        self, work_root
+    ) -> None:
+        from fairlib.core.security_context import current_isolation
+
+        tool = SelftestTool()
+        tool.isolation = IsolationLevel.ISOLATED
+        manager = BasicSecurityManager()
+        assert _through_executor(tool, manager, "isolation") == "isolation: isolated"
+        assert current_isolation() is None
+
+    def test_the_tool_reads_none_in_process(self) -> None:
+        output = asyncio.run(SelftestTool().acall(StringInput(input="isolation")))
+        assert output.render() == "isolation: None"

@@ -125,6 +125,7 @@ the exit code that goes with each.
 
 import base64
 import binascii
+import contextvars
 import errno
 import importlib
 import importlib.util
@@ -1606,8 +1607,44 @@ class _Worker:
             )
         return None
 
+    def _bind_isolation(self, required: str, memory_bound: bool) -> Optional[Reply]:
+        """Bind the level this child runs under, so current_isolation reads it.
+
+        It is reached only after the confinement took, so the level the
+        request required is the level achieved. It is bound in this process
+        alone, never in the parent, and for every entry point, code runs
+        included. A fairlib that cannot bind it is a failure of the install,
+        reported as the internal status; a MemoryError under a memory bound
+        is the memory status.
+        """
+        try:
+            from fairlib.core.sandbox import IsolationLevel
+            from fairlib.core.security_context import _bind_isolation
+
+            _bind_isolation(IsolationLevel(required))
+        except MemoryError:
+            if memory_bound:
+                return Reply(STATUS_MEMORY, _MEMORY_TEXT)
+            return Reply(
+                STATUS_INTERNAL,
+                "The isolation level could not be bound in the child: it ran out "
+                "of memory.",
+            )
+        except Exception as exc:  # a broken install still owes the parent a status
+            name, _ = describe_exception(exc, 80)
+            return Reply(
+                STATUS_INTERNAL,
+                f"The isolation level could not be bound in the child: {name}.",
+            )
+        return None
+
     def _serve(self, request: WorkerRequest) -> Reply:
-        """Import the entry point, bound its CPU, call it, and describe the outcome."""
+        """Import the entry point, bound it, bind its level, call it, describe the outcome.
+
+        The level current_isolation reads is bound after every bound took,
+        in a copy of this process's context that the entry point is then
+        called in, so the binding reaches the entry point and nothing else.
+        """
         memory_bound = request.memory_bytes != 0
         target = resolve_entry_point(
             request.module,
@@ -1621,11 +1658,14 @@ class _Worker:
         refusal = self._limit_cpu(request.cpu_seconds)
         if refusal is None:
             refusal = self._arm_file_size_signal(request.file_bytes)
+        context = contextvars.copy_context()
+        if refusal is None:
+            refusal = context.run(self._bind_isolation, request.required, memory_bound)
         if refusal is not None:
             return refusal
         collect = request.collect_artifacts
         try:
-            value = target(**request.arguments)
+            value = context.run(target, **request.arguments)
         except BaseException as exc:  # whatever the entry point raised is the outcome
             if memory_bound and type(exc) is MemoryError:
                 return Reply(STATUS_MEMORY, _MEMORY_TEXT)

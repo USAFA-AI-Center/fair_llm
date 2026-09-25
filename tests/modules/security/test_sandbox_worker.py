@@ -1610,3 +1610,58 @@ class TestABrokenInstallWhileDescribingARaise:
             protocol.describe_tool_failure(ValueError("x"))
         with pytest.raises(type(error)):
             protocol.describe_denial(ValueError("x"), 100)
+
+
+class TestTheLevelIsBoundForTheEntryPoint:
+    @pytest.mark.parametrize("required", ["bounded", "isolated"])
+    def test_the_entry_point_reads_the_level_and_this_process_does_not(
+        self, tmp_path, monkeypatch, required
+    ):
+        from fairlib.core.security_context import current_isolation
+
+        def read_level(**arguments: Any) -> object:
+            level = current_isolation()
+            return None if level is None else level.value
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(protocol, "resolve_entry_point", lambda *args: read_level)
+        worker = protocol._Worker()
+        reply = worker._serve(
+            _parsed("echo", required=required, collect_artifacts=False)
+        )
+        assert reply.status == protocol.STATUS_OK
+        assert reply.value == required
+        assert current_isolation() is None
+
+    @pytest.mark.parametrize(
+        ("error", "memory_bytes", "status"),
+        [
+            (RuntimeError("broken"), 0, protocol.STATUS_INTERNAL),
+            (MemoryError(), 0, protocol.STATUS_INTERNAL),
+            (MemoryError(), 1 << 30, protocol.STATUS_MEMORY),
+        ],
+    )
+    def test_a_binding_that_fails_is_reported_and_the_entry_point_never_runs(
+        self, tmp_path, monkeypatch, error, memory_bytes, status
+    ):
+        from fairlib.core import security_context
+
+        called: list[bool] = []
+
+        def refuse(level: object) -> None:
+            raise error
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(security_context, "_bind_isolation", refuse)
+        monkeypatch.setattr(
+            protocol,
+            "resolve_entry_point",
+            lambda *args: lambda **arguments: called.append(True),
+        )
+        worker = protocol._Worker()
+        monkeypatch.setattr(worker, "_limit_cpu", lambda seconds: None)
+        reply = worker._serve(
+            _parsed("echo", memory_bytes=memory_bytes, collect_artifacts=False)
+        )
+        assert reply.status == status
+        assert called == []

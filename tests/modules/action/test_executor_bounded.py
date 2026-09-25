@@ -696,3 +696,98 @@ def test_an_isolated_tool_runs_isolated_with_nothing_configured(work_root) -> No
     assert [(e.required, e.achieved) for e in seen] == [
         (IsolationLevel.ISOLATED, IsolationLevel.ISOLATED)
     ]
+
+
+class TestAnInstanceWeakerThanItsClass:
+    """An instance whose isolation does not satisfy its class declaration is refused."""
+
+    def test_none_on_a_bounded_class_is_refused_under_a_manager(self) -> None:
+        tool = _Declared()
+        tool.isolation = None
+        manager = _ReachesBounded(_result())
+        with pytest.raises(ToolInvocationError) as info:
+            _run(_executor(tool, manager), "declared_tool", "x")
+        cause = info.value.__cause__
+        assert type(cause) is SandboxUnavailableError
+        assert cause.required is IsolationLevel.BOUNDED
+        assert cause.available == frozenset({IsolationLevel.BOUNDED})
+        text = str(cause)
+        assert "declared_tool" in text
+        assert "bounded" in text and "None" in text
+        assert tool.calls == []
+        assert manager.requests == []
+
+    def test_a_weaker_level_is_refused_where_the_answer_would_satisfy_it(
+        self,
+    ) -> None:
+        tool = _IsolatedDeclared()
+        tool.isolation = IsolationLevel.BOUNDED
+        manager = _AnswersBounded(_result())
+        with pytest.raises(ToolInvocationError) as info:
+            _run(_executor(tool, manager), "isolated_tool", "x")
+        cause = info.value.__cause__
+        assert type(cause) is SandboxUnavailableError
+        assert cause.required is IsolationLevel.ISOLATED
+        assert "isolated_tool" in str(cause)
+        assert tool.calls == []
+        assert manager.requests == []
+
+    def test_none_is_refused_under_the_shared_policy(self) -> None:
+        tool = _IsolatedDeclared()
+        tool.isolation = None
+        manager = _RecordingManager(_result())
+        with pytest.raises(ToolInvocationError) as info:
+            _run(_executor(tool, manager), "isolated_tool", "x")
+        assert type(info.value.__cause__) is SandboxUnavailableError
+        assert tool.calls == []
+        assert manager.requests == []
+
+    def test_none_on_a_bounded_class_is_refused_with_no_manager(self) -> None:
+        tool = _Declared()
+        tool.isolation = None
+        with pytest.raises(ToolInvocationError) as info:
+            _run(_executor(tool, None), "declared_tool", "x")
+        cause = info.value.__cause__
+        assert type(cause) is SandboxUnavailableError
+        assert cause.required is IsolationLevel.BOUNDED
+        assert cause.available == frozenset()
+        assert "declared_tool" in str(cause)
+        assert tool.calls == []
+
+    def test_the_batch_path_refuses_the_same_way(self) -> None:
+        tool = _Declared()
+        tool.isolation = None
+        executor = _executor(tool, None)
+        results = asyncio.run(
+            executor.aexecute_batch([Action(tool_name="declared_tool", tool_input="x")])
+        )
+        assert len(results) == 1 and results[0].succeeded is False
+        assert type(results[0].error.__cause__) is SandboxUnavailableError
+        assert tool.calls == []
+
+    def test_a_stronger_instance_runs(self) -> None:
+        tool = _Declared()
+        tool.isolation = IsolationLevel.ISOLATED
+        manager = _AnswersIsolated(_result())
+        assert _run(_executor(tool, manager), "declared_tool", "x") == (
+            "from the child"
+        )
+        assert manager.required == [IsolationLevel.ISOLATED]
+
+    def test_an_instance_level_on_an_undeclared_class_runs_as_before(self) -> None:
+        tool = _Plain()
+        tool.isolation = IsolationLevel.BOUNDED
+        assert _run(_executor(tool, None), "plain_tool", "x") == "in-process x"
+        assert tool.calls == ["x"]
+
+    def test_a_value_that_is_not_a_level_keeps_its_message_with_no_manager(
+        self,
+    ) -> None:
+        tool = _Declared()
+        tool.isolation = "isolated"  # type: ignore[assignment]
+        with pytest.raises(ToolInvocationError) as info:
+            _run(_executor(tool, None), "declared_tool", "x")
+        cause = info.value.__cause__
+        assert type(cause) is not SandboxUnavailableError
+        assert "must be an IsolationLevel or None" in str(cause)
+        assert tool.calls == []
