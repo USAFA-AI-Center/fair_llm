@@ -4204,7 +4204,7 @@ def _granted_link_refusal(path: str, roots: list[str]) -> Optional[str]:
 
 
 @linux_only
-class TestTheGrantPathsAreDependencies:
+class TestALinkOutsideTheWritablePathsIsNoReason:
     def test_a_link_outside_every_write_grant_is_no_reason(self, linked_grants):
         base, root, outside = (
             linked_grants["base"],

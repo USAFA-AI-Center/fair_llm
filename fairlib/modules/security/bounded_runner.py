@@ -2532,11 +2532,11 @@ class BoundedRunner:
             ]
             walks = _walk_each(path for _, path in labelled)
             for what, path in labelled:
-                unfinished = walks[path].unfinished
-                if unfinished is not None:
-                    raise _grant_link_refusal(
-                        subject, f"{what} {path} cannot be checked: {unfinished}"
-                    )
+                # Walked against no roots, so only a walk that cannot finish
+                # has a reason here.
+                reason = _walk_refusal(what, walks[path])
+                if reason is not None:
+                    raise _grant_link_refusal(subject, reason)
             origins = _reached(origins, walks)
             grants = _reached(grants, walks)
             bag_reached = _reached({"bag": bag_paths}, walks)["bag"]
