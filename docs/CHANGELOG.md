@@ -133,8 +133,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `python`, `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `sort`, `uniq`, `sed`,
   `find`, `mkdir`, `cp`, `mv`, `rm`, `ln`, `echo`, `env`, `date` and `diff`;
   `python3` and `python` start the running interpreter as it was started,
-  from the child's work directory, whatever the interpreter's directory
-  holds; `executables=` replaces it, `sh` and `python3` are always added, and a host
+  whatever the interpreter's directory holds: from that directory when its
+  entry of the name resolves to the running interpreter, otherwise through a
+  script in the child's work directory; `executables=` replaces it, `sh` and `python3` are always added, and a host
   lacking a declared program refuses every call, naming it. Each declared name
   is a bare program name, never a path (`"/bin/ls"`, `"."` and `".."` are a
   `ConfigurationError`). The tool's description says the command can run
@@ -150,11 +151,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   screens the command in its JSON form, so a pattern anchored to the start of
   a command or spanning a newline, tab, quote or backslash does not match it
   the way it matches the raw text, and a policy that parses the command must
-  read the `command` field. A timeout (the call's `timeout`, from 1 to
-  `MAX_TIMEOUT_SECONDS`, 86400, the schema refusing any other value before
-  anything runs, or
-  `limits.shell.default_timeout_seconds`, 0 = none; `max_timeout_seconds`
-  still refuses a call over it or without one) gives the command its full
+  read the `command` field. A timeout (the call's `timeout`, at least 1, or
+  `limits.shell.default_timeout_seconds`, 0 = none; `max_timeout_seconds`,
+  0 = no ceiling, refuses a call over it or without one, and is the only
+  ceiling; a value no finite float holds, which no wait can be set to, is
+  refused by the schema and by the settings before anything runs) gives the command its full
   time, then ends its process tree and returns `ShellResult(timed_out=True,
   exit_code=-1)` with the partial output about a second later, even for a
   command that ignores SIGTERM; background processes end when a call returns;
@@ -277,12 +278,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (the bag's paths of a mutating tool) hold, or lie inside, anything the next
   child's start or a declared program's resolution reads (the interpreter and
   every link and directory on its path, its `pyvenv.cfg`, its library
-  directories, fairlib's package and the worker, each declared program and
-  every link and directory on its way) is refused before the child starts,
+  directories, fairlib's package and the worker, the task scope launcher,
+  each declared program and every link and directory on its way) is refused before the child starts,
   naming it and the grant, so one call of that dispatch cannot plant or
   replace what its next call starts or is granted; the refusal says to grant
   a scratch copy. The refusal sees only the write grants of the dispatch
   being resolved: a path another manager's bag grants is outside it.
+  A grant binds to the object at its real path when the child starts: the
+  parent resolves each granted path, the bag's and the origin rules' alike,
+  once and sends its real path; a link on a granted path's way that one of
+  the bag's paths or a write grant of the dispatch holds, for a reading
+  dispatch too (a bag holding `/w` and `/w/out` where
+  `/w/out` is, or has become, a link) is a `ConfigurationError` before the
+  child starts, naming the link and the grant, while a host link no path
+  of the bag holds is followed there. The child adds each Landlock rule from a
+  descriptor it opens without following a link at any component (`openat2`
+  with `RESOLVE_NO_SYMLINKS`, or a component-by-component `O_NOFOLLOW` walk
+  on a kernel without it), so a link put on a granted path after the
+  parent's checks refuses the child with `SandboxUnavailableError`, naming
+  the path, instead of moving the grant. The work directory is made in the
+  temp directory and named in the request by its real path; a write grant
+  that is, or holds, that temp directory is a `ConfigurationError` before
+  the child starts, saying to grant a directory inside it, and the child
+  confines itself only when it runs in the object at the work directory's
+  path. The bounded protocol is version 9: a request carries `work_dir`.
   An ELF program's loader lies under the interpreter's own library
   directories, or in a system library directory (`/lib*`, `/usr/lib*`), whose
   directory and its `/usr` twin are then granted read and execute, so an
@@ -290,10 +309,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs its declared programs; otherwise the refusal names the cause. A
   malformed ELF header (unknown class or byte order, an extended header count,
   a table or loader name beyond the file) is a `ConfigurationError` naming the
-  program. The child's `PATH` holds a directory of the run's own that starts
-  `python3` and `python` first, then each directory a declared name was found
-  in, in the order of the search, so the child finds the granted file first. A declared
-  program's time bound is the dispatch wall. The tool conformance suite gains
+  program. `python3` and `python` run from the interpreter's directory when
+  its entry of the name resolves to the running interpreter (a virtual
+  environment's `bin`), and that entry's chain is a dependency like a
+  declared program's; any other interpreter name starts the interpreter
+  through a script the parent writes into a directory of the run's own, run
+  by `sh`, which such a name also grants, and a work directory on a `noexec`
+  mount refuses the dispatch with `ConfigurationError` before the child
+  starts, saying to point `TMPDIR` at a mount that allows execution. The
+  child's `PATH` holds that script directory first, when there is one, then
+  each directory a declared name was found in, the interpreter's for a name
+  run from there, in the order of the search, so the child finds the granted
+  file first. A declared program's time bound is the dispatch wall. The tool conformance suite gains
   an `executables` check.
 
 - `current_isolation()` in `fairlib.core.security_context` (issue 48): the
@@ -324,7 +351,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its behavioral checks meet the executor's refusal, never an in-process
   `acall`; a dispatch policy that raises is likewise reported through the
   executor. The suite routes the behavioral checks by asking the
-  `ToolExecutor` it dispatches through, so the route is the executor's own.
+  `ToolExecutor` it dispatches through, under the name the tool is
+  registered by (a case's `label` only names its report), so the route is
+  the executor's own.
   A new `child_construction` check runs the dispatch's own
   pre-spawn refusal (`bounded_tool_request`) on a tool that declares an
   isolation level or that the dispatch policy sends to a child, so a
@@ -604,7 +633,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   isolated child's whole tree holds at once, the child's watchdog thread and
   any thread a library starts included; 0 = unlimited, the shipped value. A
   run with it set starts its child through `systemd-run --user --scope`
-  (looked up on the agent's PATH and started by its absolute path) with
+  (looked up in `/usr/bin` and `/bin` only, never the agent's `PATH`, and
+  started by its resolved path; an isolated dispatch whose write grants hold
+  it or a link on its way is refused before the child starts) with
   `TasksMax` at the bound, so the tree stays held whatever session or process
   group it moves to; a fork or a thread past it fails inside the child, which
   is the entry point's own raise, and no bound trips. With a wall clock set,

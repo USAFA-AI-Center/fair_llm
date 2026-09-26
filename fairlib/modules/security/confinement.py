@@ -1143,19 +1143,23 @@ def build_rule_set(
     environment its pyvenv.cfg is readable, which an interpreter the child
     starts reads before anything else. The work directory and the null
     device are writable. The extra arguments add
-    the caller's own rules; they are checked like the rest.
+    the caller's own rules; they are checked like the rest. The work
+    directory and the caller's paths are taken as given, never resolved
+    again: the parent sends each as its real path, and each rule is later
+    opened without following a link, so a link put on one after the
+    parent checked it refuses the run instead of moving the grant.
     """
     package = _real(fairlib_root)
     exact, config = _never_granted(layout, fairlib_root)
     reads: list[str] = []
-    lists: list[str] = [package, *(_real(path) for path in list_dirs)]
-    files: list[str] = [_real(layout.executable), *(_real(path) for path in read_files)]
+    lists: list[str] = [package, *list_dirs]
+    files: list[str] = [_real(layout.executable), *read_files]
     venv_config = os.path.join(layout.prefix, _VENV_CONFIG)
     if _real(layout.prefix) != _real(layout.base_prefix) and os.path.isfile(
         venv_config
     ):
         files.append(_real(venv_config))
-    for root in (*library_roots(layout), *(_real(path) for path in read_dirs)):
+    for root in (*library_roots(layout), *read_dirs):
         if root in exact or not (_within(package, root) and root != package):
             reads.append(root)
             continue
@@ -1180,8 +1184,8 @@ def build_rule_set(
         resolved = _real(entry_path)
         if not any(_within(resolved, root) for root in reads):
             lists.append(resolved)
-    writes = [_real(work_dir), *(_real(path) for path in write_dirs)]
-    written = [_real(path) for path in write_files]
+    writes = [work_dir, *write_dirs]
+    written = list(write_files)
     checks = (
         (reads, "read root"),
         (writes, "write root"),
@@ -1387,13 +1391,151 @@ def set_no_new_privs(table: SyscallTable) -> Optional[str]:
     return None if result == 0 else _failure("Setting no_new_privs", code)
 
 
+_OPENAT2 = 437
+"""The openat2 call number, the same on every architecture the tables name."""
+
+_AT_FDCWD = -100
+_RESOLVE_NO_MAGICLINKS = 0x02
+_RESOLVE_NO_SYMLINKS = 0x04
+
+
+class _OpenHow(ctypes.Structure):
+    """The open_how argument of openat2."""
+
+    _fields_ = [
+        ("flags", ctypes.c_uint64),
+        ("mode", ctypes.c_uint64),
+        ("resolve", ctypes.c_uint64),
+    ]
+
+
+def _openat2(path: str) -> tuple[int, int]:
+    """Open path as an O_PATH descriptor following no link on the way; (fd or -1, errno).
+
+    A kernel or C library that cannot make the call answers ENOSYS.
+    """
+    how = _OpenHow(
+        flags=os.O_PATH | os.O_CLOEXEC,
+        mode=0,
+        resolve=_RESOLVE_NO_SYMLINKS | _RESOLVE_NO_MAGICLINKS,
+    )
+    try:
+        ctypes.set_errno(0)
+        result = int(
+            _libc().syscall(
+                ctypes.c_long(_OPENAT2),
+                ctypes.c_int(_AT_FDCWD),
+                ctypes.c_char_p(os.fsencode(path)),
+                ctypes.byref(how),
+                ctypes.c_size_t(ctypes.sizeof(how)),
+            )
+        )
+    except (OSError, AttributeError):
+        return -1, errno.ENOSYS
+    return result, ctypes.get_errno() if result < 0 else 0
+
+
+def _link_refusal(path: str, link: Optional[str]) -> str:
+    """The refusal of a rule path with a link on it; link names it when known."""
+    if link is None:
+        where = "is, or passes through, a link"
+    elif link == path.rstrip("/"):
+        where = "is a link"
+    else:
+        where = f"passes through the link {link}"
+    return (
+        f"The rule path {path} {where}. A rule is added only on the object "
+        "at the path the parent checked, never through a link, so the run "
+        "is refused."
+    )
+
+
+def _walk_open(path: str) -> Union[int, str]:
+    """open_rule_path one component at a time, for a kernel without openat2."""
+    try:
+        fd = os.open("/", os.O_PATH | os.O_CLOEXEC | os.O_DIRECTORY)
+    except OSError as exc:
+        return _failure(f"Opening {path} for a Landlock rule", exc.errno or 0)
+    walked = "/"
+    try:
+        for part in (part for part in path.split("/") if part):
+            walked = os.path.join(walked, part)
+            try:
+                opened = os.open(
+                    part, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd
+                )
+            except OSError as exc:
+                return _failure(f"Opening {path} for a Landlock rule", exc.errno or 0)
+            os.close(fd)
+            fd = opened
+            if stat.S_ISLNK(os.fstat(fd).st_mode):
+                return _link_refusal(path, walked)
+        found, fd = fd, -1
+        return found
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def open_rule_path(path: str) -> Union[int, str]:
+    """An O_PATH descriptor of the object at path, following no link; or why not.
+
+    path must be absolute, with no . or .. part. No link is followed at any
+    component, the last one and one written with a trailing slash included:
+    a link met on the way is a refusal that names it. openat2 resolves the
+    path in one call; a kernel without it is walked one component at a
+    time, each opened beneath the last without following a link.
+    """
+    if (
+        "\0" in path
+        or not path.startswith("/")
+        or any(part in (".", "..") for part in path.split("/"))
+    ):
+        return f"The rule path {path!r} is not an absolute path free of . and .. parts."
+    fd, code = _openat2(path)
+    if fd >= 0:
+        return fd
+    if code == errno.ELOOP:
+        return _link_refusal(path, None)
+    if code != errno.ENOSYS:
+        return _failure(f"Opening {path} for a Landlock rule", code)
+    return _walk_open(path)
+
+
+def work_root_refusal(work_dir: str) -> Optional[str]:
+    """Why work_dir is not the directory this process runs in; None when it is.
+
+    work_dir is opened as a rule path is, following no link, and must be
+    the same object as the working directory: the rule the child grants on
+    it is then a rule on the directory it runs in, whatever was renamed
+    after the parent made it.
+    """
+    opened = open_rule_path(work_dir)
+    if isinstance(opened, str):
+        return opened
+    try:
+        held = os.fstat(opened)
+        here = os.stat(".")
+    except OSError as exc:
+        return _failure(
+            f"Comparing {work_dir} with the working directory", exc.errno or 0
+        )
+    finally:
+        os.close(opened)
+    if (held.st_dev, held.st_ino) != (here.st_dev, here.st_ino):
+        return (
+            f"The work directory {work_dir} the request names is not the "
+            "working directory this child runs in."
+        )
+    return None
+
+
 def _add_rule(
     table: SyscallTable, ruleset_fd: int, path: str, access: int, directory: bool
 ) -> Optional[str]:
-    try:
-        fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
-    except OSError as exc:
-        return _failure(f"Opening {path} for a Landlock rule", exc.errno or 0)
+    fd = open_rule_path(path)
+    if isinstance(fd, str):
+        return fd
     try:
         if stat.S_ISDIR(os.fstat(fd).st_mode) != directory:
             kind = "directory" if directory else "file"

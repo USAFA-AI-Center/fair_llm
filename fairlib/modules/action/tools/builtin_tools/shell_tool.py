@@ -28,7 +28,7 @@ import signal
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import (
@@ -38,7 +38,13 @@ from fairlib.core.errors import (
 )
 from fairlib.core.interfaces.security import _is_program_name
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
-from fairlib.core.limits import bounded, exception_text, exception_type_name, limit
+from fairlib.core.limits import (
+    bounded,
+    exception_text,
+    exception_type_name,
+    limit,
+    optional_float,
+)
 from fairlib.core.sandbox import IsolationLevel, JsonValue
 from fairlib.core.security_context import current_isolation
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import _RootedTool
@@ -92,11 +98,6 @@ _COLLECTION_GRACE_SECONDS = 1.0
 
 _REPR_CHARS = 200
 
-MAX_TIMEOUT_SECONDS = 86400
-"""The largest timeout a call may request: one day. The schema refuses a
-larger value before anything runs; limits.shell.max_timeout_seconds may set
-a lower ceiling."""
-
 
 def _to_text(value: "str | bytes | None") -> str:
     """Decode captured output to text; invalid UTF-8 is replaced, never raised."""
@@ -147,13 +148,27 @@ class ShellInput(BaseModel):
     timeout: Optional[int] = Field(
         default=None,
         ge=1,
-        le=MAX_TIMEOUT_SECONDS,
         description=(
             "Seconds before the command and everything it started are ended; "
-            "the partial output returns marked timed out. At least 1 and at "
-            f"most {MAX_TIMEOUT_SECONDS}. Omit it to use the configured default."
+            "the partial output returns marked timed out. At least 1. Omit it "
+            "to use the configured default."
         ),
     )
+
+    @field_validator("timeout")
+    @classmethod
+    def _a_number_a_wait_can_hold(cls, value: Optional[int]) -> Optional[int]:
+        """Refuse a timeout no finite float holds, which no wait can be set to.
+
+        This bounds the value's domain, not the policy: the ceiling is
+        limits.shell.max_timeout_seconds alone.
+        """
+        if value is not None and optional_float(value) is None:
+            raise PydanticCustomError(
+                "timeout_not_representable",
+                "timeout must be a number of seconds a float can hold",
+            )
+        return value
 
 
 class ShellResult(ToolOutput):

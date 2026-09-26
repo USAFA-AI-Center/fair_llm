@@ -101,21 +101,41 @@ remains permissive for grant checks.
   holds. The fixed search path starts with the interpreter's directory, so in
   a virtual environment a script there named like a declared program (a
   `sort` or `find` installed by a package) shadows the system one. `python3`
-  and `python` are never looked up there: each starts the running
-  interpreter, as it was started, through a script the parent writes into
-  the child's work directory, first on the child's `PATH`, run by `sh`,
-  which declaring either name also grants. The child can edit those
-  scripts, as it can set its own `PATH`; an edited script reaches only
-  programs the child may already run, and the work directory is new for
-  each run. An isolated dispatch whose write grants (the bag's paths of a
+  and `python` are never looked up on the search path: each starts the
+  running interpreter, as it was started. When the interpreter's directory
+  holds an entry of that name that resolves to the running interpreter (a
+  virtual environment's `bin`), the child runs it from there and that
+  entry's chain is checked like a declared program's. Otherwise the parent
+  writes a script into the child's work directory, first on the child's
+  `PATH`, run by `sh`, which such a name also grants; a work directory on a
+  `noexec` mount refuses the dispatch before the child starts. The child
+  can edit those scripts, as it can set its own `PATH`; an edited script
+  reaches only programs the child may already run, and the work directory
+  is new for each run. An isolated dispatch whose write grants (the bag's paths of a
   `SideEffect.MUTATING` tool such as `ShellTool`) hold, or lie inside,
   anything the next child's start or a declared program's resolution reads
   is refused before the child starts, naming it and the grant: the
   interpreter and every link and directory on its path, its `pyvenv.cfg`,
-  its library directories, fairlib's package and the worker, each declared
-  program and every link and directory on its way, a script's interpreter
-  and a loader's directory. One call of that dispatch therefore cannot plant
-  or replace what its next call starts or grants. A project granted whole
+  its library directories, fairlib's package and the worker, the
+  `systemd-run` launcher when a task bound is set (looked up in `/usr/bin`
+  and `/bin` only, never the agent's `PATH`), each declared program and
+  every link and directory on its way, a script's interpreter and a
+  loader's directory. A grant binds to the object at its real path when
+  the child starts. The parent resolves each granted path once, the bag's
+  and the origin rules' alike, and sends its real path; a link on a granted
+  path's way that one of the bag's paths or a write grant of the dispatch
+  holds, whether this dispatch writes or only reads (a bag holding
+  `/w` and `/w/out` where `/w/out` is, or has become, a link) is refused
+  before the child starts, naming it, while a host link no path of the bag
+  holds (`/home` pointing elsewhere) is followed there. The child adds each
+  rule without following a link at any component, so a link put on a
+  granted path after the parent's checks refuses the child instead of
+  moving the grant. The work directory is made in the temp directory, a
+  write grant that is or holds that directory is refused before the child
+  starts (grant a directory inside it), and the child confines itself only
+  when it runs in the object at the work directory's path. One call of that
+  dispatch therefore cannot plant or replace what its next call starts,
+  nor move what it is granted. A project granted whole
   with its in-tree virtual environment is refused; grant a scratch copy. The
   rest of the import path is not checked and stays the caller's to keep
   apart. The refusal sees only the write grants of the dispatch being
@@ -183,7 +203,8 @@ remains permissive for grant checks.
 - A manager that holds a capability bag carries it into a bounded or isolated
   child, where a manager built from that bag alone checks the grants a tool
   checks in `acall`; that check is as cooperative as it is in-process. At
-  `ISOLATED` the granted path prefixes are also Landlock rules, so code in the
+  `ISOLATED` the granted path prefixes are also Landlock rules, each bound to
+  the object at the prefix's real path when the child starts, so code in the
   child reaches no host path beyond its own code, its working directory and
   those grants, even past the tool's own checks (the next item says what the
   child's code covers); at

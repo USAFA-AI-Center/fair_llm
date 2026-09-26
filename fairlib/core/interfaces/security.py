@@ -418,7 +418,12 @@ class AbstractSecurityManager(abc.ABC):
         executables declaration that is not a tuple of bare program names;
         and, for an isolated dispatch, a declared program name that does not
         resolve to a program the child may be granted (the runner resolves
-        and grants each declared program before the child starts).
+        and grants each declared program before the child starts), or a
+        write grant that holds, or lies inside, anything the child starts
+        from or a declared program's lookup reads (the interpreter and its
+        environment file, its library directories, fairlib's package, the
+        worker, the task scope launcher, each declared program and every
+        link on the way).
 
         In the child, current_isolation() reads the dispatch's level only
         under fairlib's bounded worker, which binds it once the child's own
@@ -441,8 +446,9 @@ class AbstractSecurityManager(abc.ABC):
             ConfigurationError: The tool cannot be rebuilt in a child, its
                 executables declaration is malformed, or an isolated
                 dispatch carries a bag that grants a path that does not
-                exist or a declared program that does not resolve to one
-                the child may be granted.
+                exist, declares a program that does not resolve to one the
+                child may be granted, or may write what a child starts from
+                or a declared program's lookup reads.
 
         tool_name is the name the registry dispatches the tool under; it
         names the run on its event and in its texts. None reads the tool's

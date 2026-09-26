@@ -209,8 +209,9 @@ _OWNER_READ_WRITE = 0o600
 
 _INTERPRETER_SCRIPTS = ".bin"
 """The subdirectory of the work directory holding the scripts that start the
-running interpreter under each interpreter name a tool declares; the child's
-PATH lists it first."""
+running interpreter under each declared interpreter name the interpreter's
+own directory does not hold as that interpreter; the child's PATH lists it
+first."""
 
 _SCRIPT_MODE = 0o755
 
@@ -220,6 +221,10 @@ _MAIN_MODULE = "__main__"
 
 _TASK_LAUNCHER = "systemd-run"
 """The program that starts a child with a task bound inside a transient scope."""
+
+_LAUNCHER_DIRECTORIES: tuple[str, ...] = ("/usr/bin", "/bin")
+"""Where the launcher is looked up. It runs before any confinement, so the
+path is fixed, never the agent's PATH."""
 
 _RUNTIME_VARIABLE = "XDG_RUNTIME_DIR"
 """The variable that names the directory holding the user's bus socket."""
@@ -392,19 +397,26 @@ def _remove_tree(path: str) -> None:
         os.close(parent_fd)
 
 
+def _task_launcher() -> Optional[str]:
+    """The launcher's resolved file on the fixed launcher path; None when it is not there."""
+    found = shutil.which(_TASK_LAUNCHER, path=os.pathsep.join(_LAUNCHER_DIRECTORIES))
+    return None if found is None else os.path.realpath(found)
+
+
 def _task_scope() -> "Union[_TaskScope, str]":
     """How this host starts a task scope, or why it cannot.
 
-    It needs systemd-run on this process's PATH, the user's bus socket in
-    the runtime directory, the cgroup v2 hierarchy, and the pids controller
-    delegated to the user's service manager. Nothing is started to find
-    out: only the environment and those files are read.
+    It needs systemd-run in /usr/bin or /bin, never looked up on this
+    process's PATH, the user's bus socket in the runtime directory, the
+    cgroup v2 hierarchy, and the pids controller delegated to the user's
+    service manager. Nothing is started to find out: only the environment
+    and those files are read.
     """
     if not sys.platform.startswith("linux"):
         return "a task scope is a feature of systemd on Linux"
-    launcher = shutil.which(_TASK_LAUNCHER)
+    launcher = _task_launcher()
     if launcher is None:
-        return f"{_TASK_LAUNCHER} is not on this process's PATH"
+        return f"{_TASK_LAUNCHER} is not in {os.pathsep.join(_LAUNCHER_DIRECTORIES)}"
     runtime_dir = os.environ.get(_RUNTIME_VARIABLE, "")
     if not os.path.isabs(runtime_dir):
         return (
@@ -438,7 +450,7 @@ def _task_scope() -> "Union[_TaskScope, str]":
             f"the {_PIDS_CONTROLLER} controller is not delegated to the user's "
             "service manager"
         )
-    return _TaskScope(os.path.abspath(launcher), runtime_dir)
+    return _TaskScope(launcher, runtime_dir)
 
 
 def _platform_supports_bounds() -> bool:
@@ -528,8 +540,16 @@ def _file_of(spec: ModuleSpec, subject: str) -> str:
     return os.path.abspath(spec.origin)
 
 
+def _canonical(rules: Mapping[str, Sequence[str]]) -> dict[str, tuple[str, ...]]:
+    """rules with each path replaced by its real path, the path a child's rule is opened at."""
+    return {
+        kind: tuple(os.path.realpath(path) for path in paths)
+        for kind, paths in rules.items()
+    }
+
+
 def _origin_rules(modules: Sequence[str], subject: str) -> dict[str, tuple[str, ...]]:
-    """What an isolated child may read of the modules it runs, by rule kind.
+    """What an isolated child may read of the modules it runs, by rule kind, as named.
 
     A plain top-level module is its own file, and its directory's names so
     the import can find it; a file beside it stays closed. A package, or a
@@ -614,13 +634,15 @@ def _tool_mutates(tool: str) -> bool:
 def _path_grants(
     arguments: Mapping[str, JsonValue], subject: str
 ) -> dict[str, tuple[str, ...]]:
-    """The kernel rules an isolated tool dispatch gets from its carried bag.
+    """The kernel rules an isolated tool dispatch gets from its carried bag, as named.
 
     Each path prefix of the bag becomes a rule on that path: read for a tool
     that does not mutate, read and write for one that does, a directory
     rule or a single-file rule by what the path is now. A rule needs an
     existing path, so a prefix that does not exist is refused here, before
-    any child starts; nothing is created for it.
+    any child starts; nothing is created for it. The paths are the bag's
+    own, so the links on the way to each can be checked; the child is sent
+    their real paths.
     """
     carried = arguments.get(_CARRIED_BAG)
     if carried is None:
@@ -642,7 +664,7 @@ def _path_grants(
                 f"kernel rule in the child of {subject}, and a rule needs an "
                 "existing path. Create it, or remove the grant."
             )
-        (dirs if os.path.isdir(prefix) else files).append(os.path.realpath(prefix))
+        (dirs if os.path.isdir(prefix) else files).append(prefix)
     tool = arguments.get("tool")
     if type(tool) is str and _tool_mutates(tool):
         return {
@@ -670,20 +692,18 @@ directory. The path is fixed, never the agent's PATH, so what a name grants
 does not depend on how the agent was started."""
 
 _INTERPRETER_NAMES = frozenset({"python3", "python"})
-"""Names that start the running interpreter, as it was started, through a
-script of the run's own; they are never looked up on the search path."""
+"""Names that start the running interpreter, as it was started. Each runs
+from the interpreter's own directory when that directory's entry of the
+name is the running interpreter, and otherwise through a script of the
+run's own; neither is looked up on the search path."""
 
 _SCRIPT_SHELL = "sh"
-"""The program that runs the scripts behind the interpreter names; declaring
-an interpreter name resolves and grants it too."""
+"""The program that runs the scripts behind the interpreter names; an
+interpreter name that needs a script resolves and grants it too."""
 
-_VENV_CONFIG = "pyvenv.cfg"
-"""The file an interpreter reads at its start, beside the path it was started
-by or one directory up, to learn which environment it runs in."""
-
-_CONFINEMENT_FILE = "confinement.py"
-"""The module the worker loads by its path, from its own directory, before
-the child confines itself."""
+_NOEXEC_MOUNT = getattr(os, "ST_NOEXEC", 0)
+"""The statvfs flag of a mount that executes nothing, where a script behind
+an interpreter name could not run."""
 
 _PATH_VARIABLE = "PATH"
 
@@ -725,11 +745,14 @@ class _Dependency:
     """A path a child's start or a declared program's lookup reads.
 
     label names it in a refusal; a tree counts everything beneath it too.
+    links_only counts only the links on the way to it: a granted path
+    may itself lie under a write grant, but no link on its way may.
     """
 
     label: str
     path: str
     tree: bool = False
+    links_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -740,16 +763,17 @@ class _Programs:
     library_dirs are the directories of their loaders that the interpreter's
     own library directories do not hold, each granted read and execute
     beneath; search_path lists the directories the declared names were
-    found in, in search order. interpreter_names are the declared names
-    that start the running interpreter, each through a script run by
-    script_shell, the resolved sh. dependencies are the paths the programs'
+    found in, in search order. script_names are the declared interpreter
+    names whose entry in the interpreter's directory is not the running
+    interpreter, each started through a script run by script_shell, the
+    resolved sh; the others run from that directory. dependencies are the paths the programs'
     lookups read, which no write grant of the dispatch may hold.
     """
 
     files: tuple[str, ...]
     search_path: str
     library_dirs: tuple[str, ...] = ()
-    interpreter_names: tuple[str, ...] = ()
+    script_names: tuple[str, ...] = ()
     script_shell: str = ""
     dependencies: tuple[_Dependency, ...] = ()
 
@@ -1029,7 +1053,8 @@ def _dependency_refusal(
     """Why a dispatch that may write write_grants could change a dependency; None if none.
 
     No entry a dependency's lookup reads may lie under a write grant, nor
-    the path it reaches be one; a tree must hold no write grant either.
+    the path it reaches be one; a tree must hold no write grant either. Of
+    a links_only dependency, only the links on the way count.
     """
     grants = [os.path.realpath(grant) for grant in write_grants]
     for dependency in dependencies:
@@ -1038,6 +1063,23 @@ def _dependency_refusal(
             return f"{dependency.label} {dependency.path} cannot be checked: {walked}"
         entries, reached = walked
         for entry in entries:
+            if dependency.links_only:
+                grant = (
+                    _written_grant(entry, False, grants)
+                    if os.path.islink(entry)
+                    else None
+                )
+                if grant is None:
+                    continue
+                if entry == dependency.path:
+                    return (
+                        f"{dependency.label} {entry} is a link, which lies under "
+                        f"the writable path {grant}"
+                    )
+                return (
+                    f"{dependency.label} {dependency.path} is reached through "
+                    f"the link {entry}, which lies under the writable path {grant}"
+                )
             grant = _written_grant(entry, entry == reached, grants)
             if grant is None:
                 continue
@@ -1074,11 +1116,11 @@ def _startup_dependencies(
             _Dependency("the interpreter", executable),
             _Dependency(
                 "the interpreter's environment file",
-                os.path.join(directory, _VENV_CONFIG),
+                os.path.join(directory, confinement._VENV_CONFIG),
             ),
             _Dependency(
                 "the interpreter's environment file",
-                os.path.join(os.path.dirname(directory), _VENV_CONFIG),
+                os.path.join(os.path.dirname(directory), confinement._VENV_CONFIG),
             ),
         ]
     found += [
@@ -1086,7 +1128,8 @@ def _startup_dependencies(
         _Dependency(
             "the confinement module",
             os.path.join(
-                os.path.dirname(os.path.realpath(worker_path)), _CONFINEMENT_FILE
+                os.path.dirname(os.path.realpath(worker_path)),
+                protocol._CONFINEMENT_FILE,
             ),
         ),
     ]
@@ -1098,6 +1141,41 @@ def _startup_dependencies(
         _Dependency("the fairlib package", confinement.FAIRLIB_ROOT, tree=True)
     )
     return found
+
+
+def _grant_dependencies(paths: Sequence[str]) -> list[_Dependency]:
+    """The granted paths of a dispatch, each checked for a link its bag or a write grant holds."""
+    return [_Dependency("the granted path", path, links_only=True) for path in paths]
+
+
+def _grant_link_refusal(subject: str, reason: str) -> ConfigurationError:
+    """The refusal of a dispatch granted a path through a link it may write."""
+    return ConfigurationError(
+        f"{subject} is granted a path through a link it may write: {reason}. "
+        "A call could point that link elsewhere and move the grant, so a "
+        "grant is taken only through links no path of its bag and no write "
+        "grant of the dispatch holds. Grant the real path, or keep links out "
+        "of the bag's paths."
+    )
+
+
+def _temp_directory_refusal(
+    subject: str, write_grants: Sequence[str]
+) -> Optional[ConfigurationError]:
+    """The refusal of a dispatch that may write the temp directory work directories are made in."""
+    temp = tempfile.gettempdir()
+    reason = _dependency_refusal(
+        (_Dependency("the temp directory", temp),), write_grants
+    )
+    if reason is None:
+        return None
+    return ConfigurationError(
+        f"{subject} may write the temp directory {os.path.realpath(temp)} its "
+        f"isolated child's work directory is made in: {reason}. A call could "
+        "rename a later child's work directory or put a link in its place. "
+        "Grant a directory inside it, not the temp directory itself or one "
+        "that holds it."
+    )
 
 
 def _write_refusal(subject: str, reason: str) -> ConfigurationError:
@@ -1157,9 +1235,7 @@ def _first_interpreter(real: str) -> Optional[str]:
     return interpreter if os.path.isabs(interpreter) else None
 
 
-def resolve_executables(
-    carried: object, subject: str, *, write_grants: Sequence[str] = ()
-) -> _Programs:
+def resolve_executables(carried: object, subject: str) -> _Programs:
     """Resolve the host programs a tool declares into file rules and the child's PATH.
 
     Each name is looked up on the fixed search path, never the agent's
@@ -1170,18 +1246,16 @@ def resolve_executables(
     under the library directories every isolated child reads, or in a
     system library directory, whose directory is then granted as well; a
     static program needs neither. python3 and python are never looked up:
-    each starts the running interpreter, as it was started, through a
-    script in the child's work directory run by sh, which is resolved and
-    granted with them; an interpreter that does not know its absolute path
-    refuses them. With write_grants, the paths the dispatch may write, a
-    program is refused when any entry its lookup reads lies under one of
-    them, and so are its script's interpreter and its loader directory: a
-    call could plant or replace them, and what they name would widen the
-    next call's grant. Only this dispatch's write grants are seen; a path
-    another manager or bag may write is outside this check. Anything
-    refused refuses the whole dispatch, naming the program, before any
-    child starts. The search path lists each directory a declared name was
-    found in, in the order of the search.
+    each starts the running interpreter as it was started, from the
+    interpreter's own directory when that directory's entry of the name
+    resolves to the running interpreter, and otherwise through a script in
+    the child's work directory run by sh, which is then resolved and
+    granted with it; an interpreter that does not know its absolute path
+    refuses them. Anything refused refuses the whole dispatch, naming the
+    program, before any child starts. The search path lists each directory
+    a declared name was found in, in the order of the search. The result's
+    dependencies are every path the programs' lookups read, which the
+    runner refuses a dispatch's write grants to hold.
 
     Raises:
         ConfigurationError: carried is not a list of program names, or a
@@ -1200,7 +1274,9 @@ def resolve_executables(
     )
     named: list[str] = [name for name in carried if name not in _INTERPRETER_NAMES]
     dependencies: list[_Dependency] = []
-    started = ""
+    direct: list[str] = []
+    script_names: list[str] = []
+    interpreter = os.path.realpath(sys.executable) if sys.executable else ""
     if interpreter_names:
         started = sys.executable or ""
         if not os.path.isabs(started):
@@ -1212,11 +1288,16 @@ def resolve_executables(
                 f"{interpreter_names[0]!r} from executables."
             )
         _checked_program(interpreter_names[0], started, layout, subject)
-        dependencies += [
-            _Dependency(f"the program {name!r}", started) for name in interpreter_names
-        ]
+        for name in interpreter_names:
+            entry = os.path.join(os.path.dirname(started), name)
+            if os.path.lexists(entry) and os.path.realpath(entry) == interpreter:
+                direct.append(entry)
+                dependencies.append(_Dependency(f"the program {name!r}", entry))
+            else:
+                script_names.append(name)
+                dependencies.append(_Dependency(f"the program {name!r}", started))
     lookups = [(name, True) for name in named]
-    if interpreter_names and _SCRIPT_SHELL not in named:
+    if script_names and _SCRIPT_SHELL not in named:
         lookups.append((_SCRIPT_SHELL, False))
     found: list[tuple[str, str, str, bool]] = []
     for name, declared in lookups:
@@ -1229,14 +1310,13 @@ def resolve_executables(
                     "executables."
                 )
             raise ConfigurationError(
-                f"{subject} declares the program {interpreter_names[0]!r}, which "
+                f"{subject} declares the program {script_names[0]!r}, which "
                 f"the child starts through a script run by {name}, and {name} is "
                 f"not in {os.pathsep.join(search)}. Install it, or remove "
-                f"{interpreter_names[0]!r} from executables."
+                f"{script_names[0]!r} from executables."
             )
         real = _checked_program(name, where, layout, subject)
         found.append((name, where, real, declared))
-    interpreter = os.path.realpath(sys.executable) if sys.executable else ""
     granted = frozenset({interpreter, *(real for _, _, real, _ in found)} - {""})
     roots = confinement.library_roots(layout)
     library_dirs: list[str] = []
@@ -1266,23 +1346,19 @@ def resolve_executables(
                 _Dependency(f"the interpreter of the program {name!r}", first)
             )
     script_shell = ""
-    if interpreter_names:
+    if script_names:
         script_shell = next(real for name, _, real, _ in found if name == _SCRIPT_SHELL)
         if any(character.isspace() for character in script_shell):
             raise ConfigurationError(
-                f"{subject} declares the program {interpreter_names[0]!r}, which "
+                f"{subject} declares the program {script_names[0]!r}, which "
                 f"the child starts through a script run by {script_shell}, a path "
                 "a script's first line cannot name: it holds a space."
             )
-    if write_grants:
-        reason = _dependency_refusal(dependencies, write_grants)
-        if reason is not None:
-            raise _write_refusal(subject, reason)
     order = {directory: index for index, directory in enumerate(search)}
+    located = [where for _, where, _, declared in found if declared] + direct
     directories: list[str] = []
-    for _, where, _, _ in sorted(
-        (item for item in found if item[3]),
-        key=lambda item: order.get(os.path.dirname(item[1]), len(order)),
+    for where in sorted(
+        located, key=lambda path: order.get(os.path.dirname(path), len(order))
     ):
         directory = os.path.dirname(where)
         if directory not in directories:
@@ -1294,7 +1370,7 @@ def resolve_executables(
         files=tuple(sorted(files)),
         search_path=os.pathsep.join(directories),
         library_dirs=tuple(library_dirs),
-        interpreter_names=interpreter_names,
+        script_names=tuple(script_names),
         script_shell=script_shell,
         dependencies=tuple(dependencies),
     )
@@ -1410,13 +1486,13 @@ class _Run:
         label: Optional[str] = None,
         scope: Optional[_TaskScope] = None,
         search_path: Optional[str] = None,
-        interpreter_names: tuple[str, ...] = (),
+        script_names: tuple[str, ...] = (),
         script_shell: str = "",
     ) -> None:
         self._worker_path = worker_path
         self._scope = scope
         self._search_path = search_path
-        self._interpreter_names = interpreter_names
+        self._script_names = script_names
         self._script_shell = script_shell
         self._entry_point = entry_point
         self._subject = _subject_of(entry_point, label)
@@ -1454,8 +1530,8 @@ class _Run:
     def execute(self) -> None:
         """Start the child and serve it until its leader exits or the run is stopped."""
         self._open_result_pipe()
-        frame = self._request_frame()
         self._make_work_dir()
+        frame = self._request_frame()
         self._spawn()
         self._watch(frame)
         self._serve(self._deadline(), watching=True)
@@ -1484,6 +1560,9 @@ class _Run:
                 f"The arguments of {self._subject} are not plain JSON data: "
                 "an argument name is not text."
             )
+        work_dir = self._work_dir
+        if work_dir is None:
+            raise SandboxWorkerError("The bounded child has no work directory.")
         frame = protocol.encode_frame(
             protocol.build_request(
                 entry_point=self._entry_point,
@@ -1502,6 +1581,7 @@ class _Run:
                 required=self._required.value,
                 collect_artifacts=_collects_artifacts(self._entry_point),
                 result_fd=self._result_write,
+                work_dir=work_dir,
             )
         )
         if frame is None:
@@ -1524,8 +1604,15 @@ class _Run:
         return frame
 
     def _make_work_dir(self) -> None:
+        """Make the work directory, named by its real path.
+
+        The request names that path and the child refuses to confine itself
+        unless it runs in the object there. No write grant of an isolated
+        dispatch holds the temp directory it is made in, so no call of one
+        can rename it or put a link in its place.
+        """
         try:
-            self._work_dir = tempfile.mkdtemp(prefix=_WORK_DIR_PREFIX)
+            self._work_dir = os.path.realpath(tempfile.mkdtemp(prefix=_WORK_DIR_PREFIX))
         except OSError as exc:
             raise self._os_failure("The work directory could not be made", exc) from exc
         try:
@@ -1534,23 +1621,41 @@ class _Run:
             raise self._os_failure(
                 "The scratch directory could not be made", exc
             ) from exc
-        if self._interpreter_names:
+        if self._script_names:
             self._write_interpreter_scripts(self._work_dir)
         if self._required is IsolationLevel.ISOLATED:
             self._write_settings(self._work_dir)
 
     def _write_interpreter_scripts(self, work_dir: str) -> None:
-        """Write the script each interpreter name starts the running interpreter through.
+        """Write the script each interpreter name that needs one starts the interpreter through.
 
         The directory is new with the work directory, and each file is
-        created, never opened where something already is.
+        created, never opened where something already is. A directory on a
+        mount that executes nothing is refused before the child starts: no
+        script there could run.
         """
         directory = os.path.join(work_dir, _INTERPRETER_SCRIPTS)
         text = os.fsencode(_interpreter_script(self._script_shell, sys.executable))
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         try:
             os.mkdir(directory, _OWNER_ONLY)
-            for name in self._interpreter_names:
+            mount = os.statvfs(directory)
+        except OSError as exc:
+            raise self._os_failure(
+                "The interpreter scripts could not be written", exc
+            ) from exc
+        if mount.f_flag & _NOEXEC_MOUNT:
+            names = ", ".join(repr(name) for name in self._script_names)
+            raise ConfigurationError(
+                f"{self._subject} declares {names}, which its isolated child "
+                "starts through a script in its work directory, and "
+                f"{os.path.dirname(work_dir)} is on a mount that executes "
+                "nothing (noexec), so no script there can run. Point TMPDIR at "
+                f"a directory on a mount that allows execution, or remove {names} "
+                "from executables."
+            )
+        try:
+            for name in self._script_names:
                 fd = os.open(os.path.join(directory, name), flags, _SCRIPT_MODE)
                 with os.fdopen(fd, "wb") as handle:
                     os.fchmod(handle.fileno(), _SCRIPT_MODE)
@@ -1629,7 +1734,7 @@ class _Run:
             environment[_RUNTIME_VARIABLE] = self._scope.runtime_dir
         if self._search_path is not None:
             directories = [self._search_path] if self._search_path else []
-            if self._interpreter_names:
+            if self._script_names:
                 directories.insert(0, os.path.join(work_dir, _INTERPRETER_SCRIPTS))
             environment[_PATH_VARIABLE] = os.pathsep.join(directories)
         return environment
@@ -2247,7 +2352,9 @@ class BoundedRunner:
                 that grants a path that does not exist, declares a program
                 that does not resolve to one its child may be granted, or
                 may write a path a child starts from or a declared program's
-                lookup reads; refused before any child starts.
+                lookup reads, or declares an interpreter name that needs a
+                script while the work directory's mount executes nothing;
+                refused before any child starts.
             ResourceBoundExceededError: A bound stopped the run; bound says
                 which.
             SandboxWorkerError: Anything else: a refusal before the spawn,
@@ -2335,7 +2442,7 @@ class BoundedRunner:
         origins = _NO_ORIGINS
         grants = _NO_GRANTS
         search_path: Optional[str] = None
-        interpreter_names: tuple[str, ...] = ()
+        script_names: tuple[str, ...] = ()
         script_shell = ""
         programs: Optional[_Programs] = None
         if required is IsolationLevel.ISOLATED:
@@ -2345,6 +2452,7 @@ class BoundedRunner:
             )
             if entry_point == BOUNDED_TOOL_ENTRY_POINT:
                 grants = _path_grants(arguments, subject)
+            bag_paths = tuple(path for paths in grants.values() for path in paths)
             if carries_programs:
                 programs = resolve_executables(declared, subject)
                 if programs.files:
@@ -2360,7 +2468,7 @@ class BoundedRunner:
                         ),
                     }
                     search_path = programs.search_path
-                    interpreter_names = programs.interpreter_names
+                    script_names = programs.script_names
                     script_shell = programs.script_shell
             write_grants = (
                 *grants[protocol.FIELD_WRITE_DIRS],
@@ -2372,12 +2480,41 @@ class BoundedRunner:
                         *_startup_dependencies(
                             self._worker_path, confinement.InterpreterLayout.current()
                         ),
+                        *(
+                            (_Dependency("the task scope launcher", scope.launcher),)
+                            if scope is not None
+                            else ()
+                        ),
                         *(programs.dependencies if programs is not None else ()),
                     ),
                     write_grants,
                 )
                 if reason is not None:
                     raise _write_refusal(subject, reason)
+            # A mutating tool dispatched under the same bag writes every one of
+            # its paths, so a link under any of them is movable even when this
+            # dispatch only reads.
+            writable = (*write_grants, *bag_paths)
+            if writable:
+                reason = _dependency_refusal(
+                    _grant_dependencies(
+                        [
+                            path
+                            for rules in (origins, grants)
+                            for paths in rules.values()
+                            for path in paths
+                        ]
+                    ),
+                    writable,
+                )
+                if reason is not None:
+                    raise _grant_link_refusal(subject, reason)
+            if write_grants:
+                refusal = _temp_directory_refusal(subject, write_grants)
+                if refusal is not None:
+                    raise refusal
+            origins = _canonical(origins)
+            grants = _canonical(grants)
         if not os.path.isfile(self._worker_path):
             raise SandboxWorkerError(
                 f"The bounded child's script is not a file: {self._worker_path}"
@@ -2397,7 +2534,7 @@ class BoundedRunner:
             label,
             scope,
             search_path,
-            interpreter_names,
+            script_names,
             script_shell,
         )
         try:

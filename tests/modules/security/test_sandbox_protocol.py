@@ -48,6 +48,7 @@ def _request(**overrides: object) -> dict[str, object]:
         "required": "bounded",
         "collect_artifacts": True,
         "result_fd": 5,
+        "work_dir": "/tmp/fairlib-bounded-work",
     }
     fields.update(overrides)
     return build_request(**fields)
@@ -251,6 +252,7 @@ class TestRequest:
             required="isolated",
             collect_artifacts=False,
             result_fd=9,
+            work_dir="/tmp/fairlib-bounded-work",
         )
         assert type(parsed.cpu_seconds) is float
 
@@ -702,8 +704,8 @@ class TestTheRequiredLevel:
     def test_the_protocol_version_counts_the_bound_fields_and_the_artifacts(
         self,
     ) -> None:
-        assert protocol.PROTOCOL_VERSION == 8
-        assert _request()["protocol"] == 8
+        assert protocol.PROTOCOL_VERSION == 9
+        assert _request()["protocol"] == 9
 
 
 class TestArtifacts:
@@ -882,3 +884,27 @@ class TestNodeCountOnUnterminatedStrings:
 
     def test_brackets_after_an_unterminated_string_are_inside_it(self):
         assert protocol.json_node_count(b'[1, "abc [ , {') == 2
+
+
+class TestTheWorkDirectoryField:
+    """The request names the work directory the parent made, as an absolute path."""
+
+    def test_the_parsed_request_carries_it(self) -> None:
+        parsed = parse_request(_request(work_dir="/tmp/fairlib-bounded-abc"))
+        assert not isinstance(parsed, str), parsed
+        assert parsed.work_dir == "/tmp/fairlib-bounded-abc"
+
+    def test_a_request_without_it_is_refused(self) -> None:
+        frame = _request()
+        del frame["work_dir"]
+        refused = parse_request(frame)
+        assert isinstance(refused, str)
+        assert "work_dir" in refused
+
+    @pytest.mark.parametrize("bad", ["", "relative/dir", 7, None, ["/tmp"]])
+    def test_a_work_dir_that_is_not_an_absolute_path_is_refused(
+        self, bad: object
+    ) -> None:
+        refused = parse_request(_request(work_dir=bad))
+        assert isinstance(refused, str)
+        assert "work_dir" in refused

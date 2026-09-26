@@ -263,10 +263,11 @@ class AbstractTool(ABC):
     script starting with #!/usr/bin/env X needs env and X declared; the check
     covers the first interpreter only. fairlib's own backend looks a bare
     name up on a fixed search path, never the agent's PATH; python3 and
-    python start the running interpreter as it was started, through scripts
-    in a directory the child's PATH holds first, then the directories the
-    other declared names were found in. The default, empty, grants nothing beyond the
-    interpreter. Inside the isolated child a tool may be unable to signal a
+    python start the running interpreter as it was started, from the
+    interpreter's directory when its entry of the name is that interpreter,
+    otherwise through a script in a directory the child's PATH holds first,
+    before the directories the other declared names were found in. The
+    default, empty, grants nothing beyond the interpreter. Inside the isolated child a tool may be unable to signal a
     program it starts, so subprocess.run with a timeout cannot end one below
     Landlock ABI 6; a declared program's time bound is the dispatch wall
     (limits.compute.tools.<name>.wall_seconds).

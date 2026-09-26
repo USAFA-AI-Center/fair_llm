@@ -22,10 +22,12 @@ import importlib
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -1145,3 +1147,147 @@ class TestAPlantedPathIsNeverStartedFrom:
         assert str(shim.resolve()) in text
         assert shim.read_bytes() == before
         assert spawned == []
+
+
+# A grant binds to the object at its real path when the child starts. A link
+# a call plants on a granted path refuses the next call before its child
+# starts, and a link swapped in after the parent's checks refuses the child,
+# which adds each rule without following a link. The work directory is made
+# where no write grant reaches, and the child runs only in the object the
+# request names.
+
+
+def _nested_executor(root: Path, nested: Path) -> ToolExecutor:
+    bag = CapabilityBag.from_grants(
+        tools=["shell.exec"], path_prefixes=[str(root), str(nested)]
+    )
+    registry = ToolRegistry()
+    registry.register_tool(ShellTool(root))
+    return ToolExecutor(registry, BasicSecurityManager().with_capability_bag(bag))
+
+
+def _raised_text(executor: ToolExecutor, command: str) -> tuple[BaseException, str]:
+    """The error a call ends with, and the text of every error on its chain."""
+    with pytest.raises(Exception) as info:
+        _shell(executor, command)
+    texts = []
+    error: Optional[BaseException] = info.value
+    while error is not None:
+        texts.append(str(error))
+        error = error.__cause__
+    return info.value, "\n".join(texts)
+
+
+def _swap_for_link(path: Path, target: Path) -> None:
+    os.rename(path, path.with_name(path.name + ".moved"))
+    os.symlink(target, path)
+
+
+@pytest.fixture
+def nested_grant(tmp_path: Path) -> dict[str, Path]:
+    base = tmp_path.resolve()
+    root = base / "w"
+    (root / "out").mkdir(parents=True)
+    outside = base / "outside"
+    outside.mkdir()
+    return {"root": root, "out": root / "out", "outside": outside}
+
+
+@supported_host_only
+class TestAGrantIsBoundToWhatWasChecked:
+    def test_a_link_one_call_plants_on_a_nested_grant_refuses_the_next(
+        self, nested_grant, spawned
+    ):
+        root, out, outside = (
+            nested_grant["root"],
+            nested_grant["out"],
+            nested_grant["outside"],
+        )
+        executor = _nested_executor(root, out)
+        planted = _shell(
+            executor,
+            f"python3 -c \"import os; os.rmdir('{out}'); "
+            f"os.symlink('{outside}', '{out}')\"",
+        )
+        assert "(exit 0)" in planted, planted
+        assert out.is_symlink()
+        started = len(spawned)
+        text = _shell_refusal(executor, f"echo x > {out}/pwned")
+        assert str(out) in text
+        assert len(spawned) == started
+        assert list(outside.iterdir()) == []
+
+    def test_a_link_swapped_in_after_the_parents_checks_refuses_the_child(
+        self, nested_grant, monkeypatch
+    ):
+        out, outside = nested_grant["out"], nested_grant["outside"]
+        original = bounded_runner._Run._spawn
+
+        def swap_then_spawn(run: Any) -> None:
+            if not out.is_symlink():
+                _swap_for_link(out, outside)
+            original(run)
+
+        monkeypatch.setattr(bounded_runner._Run, "_spawn", swap_then_spawn)
+        raised, text = _raised_text(
+            _nested_executor(nested_grant["root"], out), f"echo x > {out}/pwned"
+        )
+        assert isinstance(raised, ToolInvocationError)
+        assert isinstance(raised.__cause__, SandboxUnavailableError)
+        assert str(out) in text and "link" in text
+        assert list(outside.iterdir()) == []
+
+    def test_a_work_directory_swapped_for_a_link_refuses_the_child(
+        self, shell_root, tmp_path, monkeypatch
+    ):
+        target = tmp_path.resolve() / "work-target"
+        target.mkdir()
+        original = bounded_runner._Run._spawn
+        swapped: list[str] = []
+
+        def swap_then_spawn(run: Any) -> None:
+            work_dir = run._work_dir
+            for name in os.listdir(work_dir):
+                source = os.path.join(work_dir, name)
+                if os.path.isdir(source):
+                    shutil.copytree(source, target / name, symlinks=True)
+            _swap_for_link(Path(work_dir), target)
+            swapped.append(work_dir)
+            original(run)
+
+        cleanup = bounded_runner._Run._remove_work_dir
+
+        def unswap_then_remove(run: Any) -> None:
+            for work_dir in swapped:
+                if os.path.islink(work_dir):
+                    os.unlink(work_dir)
+                    os.rename(work_dir + ".moved", work_dir)
+            cleanup(run)
+
+        monkeypatch.setattr(bounded_runner._Run, "_spawn", swap_then_spawn)
+        monkeypatch.setattr(bounded_runner._Run, "_remove_work_dir", unswap_then_remove)
+        raised, text = _raised_text(
+            _shell_executor(shell_root), f"echo x > {target}/pwned"
+        )
+        assert swapped, "the hook never ran"
+        assert swapped[0] in text and "link" in text, text
+        assert not (target / "pwned").exists()
+        assert isinstance(raised, ToolInvocationError)
+        assert isinstance(raised.__cause__, SandboxUnavailableError)
+
+    def test_a_shell_granted_the_temp_directory_never_starts(self, work_root, spawned):
+        text = _shell_refusal(_shell_executor(work_root.path), "echo x > pwned")
+        assert os.path.realpath(work_root.path) in text
+        assert "inside it" in text
+        assert spawned == []
+
+    def test_a_shell_granted_a_directory_inside_the_temp_directory_runs(
+        self, tmp_path, monkeypatch
+    ):
+        temp = tmp_path.resolve() / "own-temp"
+        inside = temp / "project"
+        inside.mkdir(parents=True)
+        monkeypatch.setattr(tempfile, "tempdir", str(temp))
+        text = _shell(_shell_executor(inside), "echo made > made.txt; cat made.txt")
+        assert "(exit 0)" in text and "made" in text, text
+        assert (inside / "made.txt").read_text() == "made\n"

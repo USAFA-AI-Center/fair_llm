@@ -398,3 +398,14 @@ def test_a_task_bound_of_one_is_refused_by_the_schema(model_name: str) -> None:
         model(max_tasks=1)
     assert model(max_tasks=0).max_tasks == 0
     assert model(max_tasks=2).max_tasks == 2
+
+
+@pytest.mark.parametrize("field", ["default_timeout_seconds", "max_timeout_seconds"])
+def test_a_shell_timeout_a_float_cannot_hold_is_refused(field):
+    from pydantic import ValidationError
+
+    from fairlib.core.config_schemas import ShellLimits
+
+    with pytest.raises(ValidationError):
+        ShellLimits(**{field: 10**400})
+    assert getattr(ShellLimits(**{field: 172800}), field) == 172800

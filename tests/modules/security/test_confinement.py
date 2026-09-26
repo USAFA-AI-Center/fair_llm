@@ -1610,3 +1610,181 @@ class TestTheSharedPrctl:
         for name in ("code_run.py", "sandbox_worker.py"):
             source = (security / name).read_text(encoding="utf-8")
             assert "CDLL" not in source, name
+
+
+_LINUX_ONLY = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="O_PATH opens are Linux only"
+)
+
+
+def _no_openat2(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the kernel answer openat2 as a kernel that lacks it would."""
+    monkeypatch.setattr(confinement, "_openat2", lambda path: (-1, errno.ENOSYS))
+
+
+@pytest.fixture
+def linked_tree(tmp_path: Path) -> dict[str, Path]:
+    base = tmp_path.resolve()
+    real = base / "real"
+    (real / "inner").mkdir(parents=True)
+    (real / "file.txt").write_text("x")
+    link = base / "link"
+    link.symlink_to(real)
+    file_link = base / "file-link"
+    file_link.symlink_to(real / "file.txt")
+    return {"real": real, "link": link, "file_link": file_link}
+
+
+@_LINUX_ONLY
+@pytest.mark.parametrize("kernel", ["openat2", "walk"])
+class TestARulePathIsOpenedWithoutFollowingLinks:
+    """A rule binds to the object at its path, never to what a link names."""
+
+    @pytest.fixture(autouse=True)
+    def _kernel(self, kernel: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        if kernel == "walk":
+            _no_openat2(monkeypatch)
+
+    def test_a_canonical_directory_opens_as_itself(
+        self, linked_tree: dict[str, Path]
+    ) -> None:
+        opened = confinement.open_rule_path(str(linked_tree["real"]))
+        assert isinstance(opened, int), opened
+        try:
+            held = os.fstat(opened)
+            named = os.stat(linked_tree["real"])
+            assert (held.st_dev, held.st_ino) == (named.st_dev, named.st_ino)
+        finally:
+            os.close(opened)
+
+    def test_a_canonical_file_opens_as_itself(
+        self, linked_tree: dict[str, Path]
+    ) -> None:
+        opened = confinement.open_rule_path(str(linked_tree["real"] / "file.txt"))
+        assert isinstance(opened, int), opened
+        os.close(opened)
+
+    @pytest.mark.parametrize(
+        "which",
+        ["last", "trailing slash", "middle", "file"],
+    )
+    def test_a_link_anywhere_on_the_path_is_refused(
+        self, which: str, linked_tree: dict[str, Path]
+    ) -> None:
+        path = {
+            "last": str(linked_tree["link"]),
+            "trailing slash": str(linked_tree["link"]) + "/",
+            "middle": str(linked_tree["link"] / "inner"),
+            "file": str(linked_tree["file_link"]),
+        }[which]
+        refused = confinement.open_rule_path(path)
+        assert isinstance(refused, str), refused
+        assert "link" in refused
+        assert path.rstrip("/") in refused or str(linked_tree["link"]) in refused
+
+    def test_a_path_that_does_not_exist_is_named(self, tmp_path: Path) -> None:
+        missing = str(tmp_path.resolve() / "absent")
+        refused = confinement.open_rule_path(missing)
+        assert isinstance(refused, str)
+        assert missing in refused
+
+
+@_LINUX_ONLY
+class TestTheWalkNamesTheLinkItMet:
+    def test_the_component_that_is_a_link_is_named(
+        self, linked_tree: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _no_openat2(monkeypatch)
+        refused = confinement.open_rule_path(str(linked_tree["link"] / "inner"))
+        assert isinstance(refused, str)
+        assert str(linked_tree["link"]) in refused
+
+    def test_a_relative_or_dotted_path_is_refused(self) -> None:
+        for path in ("relative/dir", "/tmp/../tmp", "/tmp/./x"):
+            refused = confinement.open_rule_path(path)
+            assert isinstance(refused, str), path
+
+
+@_LINUX_ONLY
+class TestALandlockRuleOnALinkIsNeverAdded:
+    def _table(self) -> confinement.SyscallTable:
+        table = confinement.table_for_machine("x86_64")
+        assert table is not None
+        return table
+
+    @pytest.mark.parametrize("kind", ["read_dirs", "write_dirs", "read_files"])
+    def test_the_rule_is_refused_before_the_restriction(
+        self,
+        kind: str,
+        linked_tree: dict[str, Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        ruleset = os.open(os.devnull, os.O_RDONLY)
+        made = _fake_syscalls(monkeypatch, {"landlock_create_ruleset": (ruleset, 0)})
+        path = str(
+            linked_tree["file_link"] if kind == "read_files" else linked_tree["link"]
+        )
+        fields = {
+            "read_dirs": (),
+            "list_dirs": (),
+            "write_dirs": (),
+            "read_files": (),
+            "write_files": (),
+        }
+        fields[kind] = (path,)
+        failure = confinement.apply_landlock(self._table(), RuleSet(**fields), 4)
+        assert failure is not None
+        assert path in failure and "link" in failure
+        assert "landlock_add_rule" not in made
+        assert "landlock_restrict_self" not in made
+
+    def test_build_rule_set_keeps_a_grant_path_as_sent(
+        self, linked_tree: dict[str, Path], tmp_path: Path
+    ) -> None:
+        work = tmp_path.resolve() / "work"
+        work.mkdir()
+        rules = build_rule_set(
+            str(work),
+            _layout("/opt/py"),
+            write_dirs=[str(linked_tree["link"])],
+            read_files=[str(linked_tree["file_link"])],
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(linked_tree["link"]) in rules.write_dirs
+        assert str(linked_tree["real"]) not in rules.write_dirs
+        assert str(linked_tree["file_link"]) in rules.read_files
+
+
+@_LINUX_ONLY
+class TestTheWorkRootIsTheWorkingDirectory:
+    def test_the_directory_the_child_runs_in_is_accepted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        work = tmp_path.resolve() / "work"
+        work.mkdir()
+        monkeypatch.chdir(work)
+        assert confinement.work_root_refusal(str(work)) is None
+
+    def test_another_directory_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        work = tmp_path.resolve() / "work"
+        other = tmp_path.resolve() / "other"
+        work.mkdir()
+        other.mkdir()
+        monkeypatch.chdir(work)
+        refused = confinement.work_root_refusal(str(other))
+        assert refused is not None
+        assert str(other) in refused and "working directory" in refused
+
+    def test_a_link_to_the_working_directory_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        work = tmp_path.resolve() / "work"
+        work.mkdir()
+        link = tmp_path.resolve() / "work-link"
+        link.symlink_to(work)
+        monkeypatch.chdir(work)
+        refused = confinement.work_root_refusal(str(link))
+        assert refused is not None
+        assert "link" in refused

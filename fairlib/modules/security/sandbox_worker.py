@@ -174,7 +174,7 @@ __all__ = [
     "result_fd_of",
 ]
 
-PROTOCOL_VERSION = 8
+PROTOCOL_VERSION = 9
 
 PREFIX_DIGITS = 8
 """Hexadecimal digits in a frame's length prefix."""
@@ -270,6 +270,7 @@ FIELD_WRITE_FILES = "write_files"
 FIELD_REQUIRED = "required"
 FIELD_COLLECT_ARTIFACTS = "collect_artifacts"
 FIELD_RESULT_FD = "result_fd"
+FIELD_WORK_DIR = "work_dir"
 FIELD_ISOLATION = "isolation"
 FIELD_PID = "pid"
 FIELD_GROUP_LEADER = "group_leader"
@@ -305,6 +306,7 @@ _REQUEST_FIELDS: frozenset[str] = frozenset(
         FIELD_REQUIRED,
         FIELD_COLLECT_ARTIFACTS,
         FIELD_RESULT_FD,
+        FIELD_WORK_DIR,
     }
 )
 
@@ -644,6 +646,7 @@ class WorkerRequest:
     required: str
     collect_artifacts: bool
     result_fd: int
+    work_dir: str
 
 
 def build_request(
@@ -664,6 +667,7 @@ def build_request(
     required: str,
     collect_artifacts: bool,
     result_fd: int,
+    work_dir: str,
 ) -> dict[str, object]:
     """Return the request message for one run, ready for encode_frame.
 
@@ -690,6 +694,7 @@ def build_request(
         FIELD_REQUIRED: required,
         FIELD_COLLECT_ARTIFACTS: collect_artifacts,
         FIELD_RESULT_FD: result_fd,
+        FIELD_WORK_DIR: work_dir,
     }
 
 
@@ -837,6 +842,9 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
     result_fd = result_fd_of(frame)
     if result_fd is None:
         return "The request's result_fd is not a descriptor number of 3 or more."
+    work_dir = frame[FIELD_WORK_DIR]
+    if type(work_dir) is not str or not os.path.isabs(work_dir):
+        return "The request's work_dir is not an absolute path."
     module, _, function = entry_point.partition(":")
     return WorkerRequest(
         entry_point=entry_point,
@@ -862,6 +870,7 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
         required=required,
         collect_artifacts=collect,
         result_fd=result_fd,
+        work_dir=work_dir,
     )
 
 
@@ -1363,7 +1372,8 @@ class _Worker:
 
         The ruleset grants the interpreter, its libraries, the fairlib code
         packages, the origins and the path grants the request names and the
-        working directory. The child must lead its own process group, because the
+        work directory it names, which must be the directory this child runs
+        in. The child must lead its own process group, because the
         signal scope names that group. Every step is checked, and a step
         that does not take refuses the run: nothing runs half confined.
         """
@@ -1383,8 +1393,11 @@ class _Worker:
         table = module.table_for_machine(support.arch)
         if table is None:
             return f"The {support.arch} architecture has no syscall table."
+        refusal = module.work_root_refusal(request.work_dir)
+        if refusal is not None:
+            return refusal
         rules = module.build_rule_set(
-            os.getcwd(),
+            request.work_dir,
             module.InterpreterLayout.current(),
             read_dirs=(*request.origin_read_dirs, *request.grant_read_dirs),
             read_files=(*request.origin_read_files, *request.grant_read_files),

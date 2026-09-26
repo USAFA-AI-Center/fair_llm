@@ -3,6 +3,8 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic_core import PydanticCustomError
 
+from fairlib.core.limits import optional_float
+
 """Pydantic schemas for settings.yml; AppSettings is the validated root."""
 
 
@@ -464,6 +466,17 @@ class ShellLimits(BaseModel):
     max_timeout_seconds: int = Field(default=0, ge=0)
     """Largest timeout a call may request; when set, a call left with no
     timeout is refused too. 0 = no ceiling."""
+
+    @field_validator("default_timeout_seconds", "max_timeout_seconds")
+    @classmethod
+    def _a_number_a_wait_can_hold(cls, value: int) -> int:
+        """Refuse a value no finite float holds, which no wait can be set to."""
+        if optional_float(value) is None:
+            raise PydanticCustomError(
+                "timeout_not_representable",
+                "a shell timeout must be a number of seconds a float can hold",
+            )
+        return value
 
 
 def _task_bound(value: int) -> int:

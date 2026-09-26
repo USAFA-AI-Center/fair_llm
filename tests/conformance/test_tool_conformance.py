@@ -1452,3 +1452,36 @@ def test_the_route_follows_the_executor_answer_of_a_child(monkeypatch):
     skipped = {f.check for f in report.skipped}
     assert _BEHAVIOURAL_CHECKS <= skipped, report.render()
     assert "isolated" in _detail(report, "returns_output_schema")
+
+
+_NAME_BOUND_WALL_SECONDS = 60.0
+
+
+def _bounding_echo_by_name() -> BasicSecurityManager:
+    from fairlib.core.sandbox import ComputeBounds
+
+    return BasicSecurityManager(
+        bounded_tools={"echo": ComputeBounds(wall_seconds=_NAME_BOUND_WALL_SECONDS)}
+    )
+
+
+def test_a_labelled_case_routes_by_the_tool_s_registered_name():
+    """The label names the report; the policy is asked under the tool's name."""
+    from fairlib.conformance.tools import _route
+
+    case = _case(
+        EchoTool(), label="my echo case", security_manager=_bounding_echo_by_name()
+    )
+    route = _route(case)
+    assert route.through_executor and route.in_child, route
+
+
+def test_a_labelled_case_of_a_tool_its_child_cannot_rebuild_fails_child_construction():
+    case = _case(
+        _RootedEchoTool("/srv"),
+        label="my echo case",
+        security_manager=_bounding_echo_by_name(),
+    )
+    report = _report_within(case, 600)
+    assert _status(report, "child_construction") is CheckStatus.FAILED, report.render()
+    assert "'root'" in _detail(report, "child_construction")

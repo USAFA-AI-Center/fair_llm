@@ -860,15 +860,23 @@ class TestInTheIsolatedChild:
         assert "git version" in text
 
 
-def test_the_timeout_has_a_named_maximum():
-    assert shell_mod.MAX_TIMEOUT_SECONDS == 86400
-    ShellInput(command="echo", timeout=shell_mod.MAX_TIMEOUT_SECONDS)
+def test_the_timeout_has_no_ceiling_of_its_own():
+    """limits.shell.max_timeout_seconds is the only ceiling; 0 leaves none."""
+    assert not hasattr(shell_mod, "MAX_TIMEOUT_SECONDS")
+    assert ShellInput(command="echo", timeout=172800).timeout == 172800
     text = ShellInput.model_fields["timeout"].description or ""
-    assert "at most 86400" in text
+    assert "at most" not in text
 
 
-@pytest.mark.parametrize("timeout", [86401, 10**30])
-def test_a_timeout_past_the_maximum_is_refused_before_any_spawn(root, spawned, timeout):
+def test_a_long_timeout_runs_under_it_when_no_ceiling_is_set(monkeypatch):
+    monkeypatch.setattr(config_mod.settings.limits.shell, "max_timeout_seconds", 0)
+    assert shell_mod._effective_timeout(172800, "shell") == 172800
+
+
+@pytest.mark.parametrize("timeout", [10**400, 2**1024])
+def test_a_timeout_a_float_cannot_hold_is_refused_before_any_spawn(
+    root, spawned, timeout
+):
     from pydantic import ValidationError
 
     schema = ShellTool(root).input_schema
@@ -923,9 +931,10 @@ class TestTheInterpreterNamesInTheIsolatedChild:
             pytest.skip("id is not installed on this host")
         text = _shell(
             _executor(ShellTool(root)),
-            'p="$(command -v python3)"; { head -n 1 "$p"; '
-            f'echo "exec {ungranted}"; }} > rewritten; cat rewritten > "$p"; '
-            'python3 -c 1; echo "status=$?"',
+            'p="$(command -v python3)"; { echo "#!/bin/sh"; '
+            f'echo "exec {ungranted}"; }} > rewritten; '
+            'if cat rewritten > "$p" 2>/dev/null; then python3 -c 1; '
+            'else sh rewritten; fi; echo "status=$?"',
         )
         assert "status=126" in text, text
         assert "Permission denied" in text

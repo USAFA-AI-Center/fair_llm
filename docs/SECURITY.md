@@ -161,13 +161,26 @@ Each is a bare program name, never a path, and resolves on a fixed search
 path (the interpreter's directory, then `/usr/local/bin`, `/usr/bin`,
 `/bin`), never the agent's `PATH`, and a name that does not resolve refuses
 the run before any child starts. `python3` and `python` start the running
-interpreter as it was started, through a script in the child's work
-directory, whatever the interpreter's directory holds. An isolated dispatch
-whose write grants hold, or lie inside, what a child starts from or a
-declared program's lookup reads (the interpreter and its environment, its
-library directories, fairlib's package, the worker, each declared program
-and every link on the way) is refused before the child starts; grant a
-scratch copy.
+interpreter as it was started: from the interpreter's directory when its
+entry of that name resolves to the running interpreter (a virtual
+environment's `bin`), otherwise through a script in the child's work
+directory run by `sh`. A script needs the temporary directory on a mount
+that allows execution; on a `noexec` one the dispatch is refused before the
+child starts, naming the fix. The `systemd-run` that starts a child with a
+task bound is looked up in `/usr/bin` and `/bin` only, never the agent's
+`PATH`. An isolated dispatch whose write grants hold, or lie inside, what a
+child starts from or a declared program's lookup reads (the interpreter and
+its environment, its library directories, fairlib's package, the worker,
+the task scope launcher, each declared program and every link on the way)
+is refused before the child starts; grant a scratch copy. A grant binds to
+the object at its real path when the child starts: the parent sends each
+granted path's real path, a link on its way that one of the bag's paths or a
+write grant of the dispatch holds is refused, for a reading dispatch too,
+before the child starts, and the child adds each rule without following a
+link, so a link put on a granted path later
+refuses the child rather than moving the grant. A write grant that is, or
+holds, the temp directory the child's work directory is made in is refused
+before the child starts; grant a directory inside it.
 `current_isolation()` returns the level the running code is confined under
 (the achieved level inside a child, `None` in-process), and `ShellTool`
 refuses to run a command unless it reads `IsolationLevel.ISOLATED`. The

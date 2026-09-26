@@ -368,14 +368,15 @@ def _route(case: ToolConformanceCase) -> _Route:
 
     The executor the checks dispatch through (a registry holding only the
     tool, with the case's executor manager) answers its own routing
-    decision: a BoundedDispatch is a child run, skipped with the reason
-    when the manager does not reach its level; None is an in-process run,
-    checked through the executor when the tool declares a level. When no
-    manager is bound, a SandboxUnavailableError is the executor saying the
-    dispatch needs one, so the checks are skipped with its reason. The
-    class rule the executor applies first, a refusal with a manager bound,
-    and any other raise are left to the executor's dispatch, which reports
-    them.
+    decision, under the name the tool is registered by, as every check
+    dispatches it; the case's label only names the report. A
+    BoundedDispatch is a child run, skipped with the reason when the
+    manager does not reach its level; None is an in-process run, checked
+    through the executor when the tool declares a level. When no manager is
+    bound, a SandboxUnavailableError is the executor saying the dispatch
+    needs one, so the checks are skipped with its reason. The class rule
+    the executor applies first, a refusal with a manager bound, and any
+    other raise are left to the executor's dispatch, which reports them.
     """
     tool = case.tool
     name = case.report_name
@@ -387,7 +388,8 @@ def _route(case: ToolConformanceCase) -> _Route:
     try:
         registry = ToolRegistry()
         registry.register_tool(tool)
-        decided = ToolExecutor(registry, manager)._dispatch_for(tool, name)
+        (registered,) = registry.get_all_tools()
+        decided = ToolExecutor(registry, manager)._dispatch_for(tool, registered)
     except SandboxUnavailableError as exc:
         if manager is not None:
             return _Route(through_executor=True)
