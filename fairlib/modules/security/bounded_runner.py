@@ -1001,6 +1001,33 @@ def _written_grant(
     return None
 
 
+def _written_link_refusal(
+    dependency: _Dependency, grants: Sequence[str]
+) -> Optional[str]:
+    """Why a links_only dependency's lookup could be repointed; None if it cannot.
+
+    The walk and the test are confinement's link_walk, the one the child
+    applies to the paths it derives itself, so parent and child agree on
+    which link a write grant holds.
+    """
+    walk = confinement.link_walk(dependency.path, grants)
+    if walk.unfinished is not None:
+        return (
+            f"{dependency.label} {dependency.path} cannot be checked: {walk.unfinished}"
+        )
+    if walk.link is None:
+        return None
+    if walk.link == dependency.path:
+        return (
+            f"{dependency.label} {walk.link} is a link, which lies under "
+            f"the writable path {walk.root}"
+        )
+    return (
+        f"{dependency.label} {dependency.path} is reached through "
+        f"the link {walk.link}, which lies under the writable path {walk.root}"
+    )
+
+
 def _dependency_refusal(
     dependencies: Sequence[_Dependency], write_grants: Sequence[str]
 ) -> Optional[str]:
@@ -1012,28 +1039,16 @@ def _dependency_refusal(
     """
     grants = [os.path.realpath(grant) for grant in write_grants]
     for dependency in dependencies:
+        if dependency.links_only:
+            refusal = _written_link_refusal(dependency, grants)
+            if refusal is not None:
+                return refusal
+            continue
         walked = confinement.lookup_entries(dependency.path)
         if isinstance(walked, str):
             return f"{dependency.label} {dependency.path} cannot be checked: {walked}"
-        entries, reached = walked
+        entries, reached, _ = walked
         for entry in entries:
-            if dependency.links_only:
-                grant = (
-                    _written_grant(entry, False, grants)
-                    if os.path.islink(entry)
-                    else None
-                )
-                if grant is None:
-                    continue
-                if entry == dependency.path:
-                    return (
-                        f"{dependency.label} {entry} is a link, which lies under "
-                        f"the writable path {grant}"
-                    )
-                return (
-                    f"{dependency.label} {dependency.path} is reached through "
-                    f"the link {entry}, which lies under the writable path {grant}"
-                )
             grant = _written_grant(entry, entry == reached, grants)
             if grant is None:
                 continue

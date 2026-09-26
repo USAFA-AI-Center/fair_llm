@@ -139,11 +139,19 @@ remains permissive for grant checks.
   nor move what it is granted. A project granted whole
   with its in-tree virtual environment is refused; grant a scratch copy. The
   rest of the import path is not checked and stays the caller's to keep
-  apart. A `sys.path` directory the child reaches through a link under its
-  own write grants or work directory gets no list rule; one reached through a
-  link that only another dispatch may write (a reading tool under the same
-  bag as a mutating one) keeps its list rule, which shows names and no
-  contents. The refusal sees only the write grants of the dispatch being
+  apart. The paths the child derives itself are each resolved by one walk
+  that checks every link it follows against the child's write grants and
+  work directory, and each rule is on the path that walk reached, never on
+  a second lookup, so a link put on the way after the check leaves the rule
+  on a path the no-follow open refuses. Its interpreter, its `pyvenv.cfg`,
+  its library directories and fairlib's package refuse the child when a
+  link on the way lies under one of those or the walk cannot finish (more
+  than 40 links, a link that cannot be read). An entry beside fairlib's
+  package or a `sys.path` directory reached through a link beneath any path
+  the child is granted, or its work directory, gets no rule, and neither
+  does one whose walk cannot finish, so a link that another dispatch under
+  the same bag may write (a reading tool beside a mutating one) moves no
+  rule either. The refusal sees only the write grants of the dispatch being
   resolved: a path that another manager's bag grants is outside it, and a
   program planted there shadows a declared one as a package's script does.
   A declared program whose loader the interpreter's

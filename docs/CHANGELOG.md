@@ -299,12 +299,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `RESOLVE_NO_SYMLINKS`, or a component-by-component `O_NOFOLLOW` walk
   on a kernel without it), so a link put on a granted path after the
   parent's checks refuses the child with `SandboxUnavailableError`, naming
-  the path and the link, instead of moving the grant. The paths the child
-  derives itself (its interpreter, its `pyvenv.cfg`, its library
-  directories, fairlib's package and the entries beside it) refuse the child
-  the same way when a link on their way lies under one of its write grants
-  or its work directory, and a `sys.path` directory reached through such a
-  link gets no list rule. The work directory is made in the
+  the path and the link, instead of moving the grant. The child resolves
+  each path it derives itself with one walk that checks every link it
+  follows, and adds that path's rule on the path the same walk reached,
+  never on a second lookup of it. Its interpreter, its `pyvenv.cfg`, its
+  library directories and fairlib's package refuse the child when a link on
+  their way lies under one of its write grants or its work directory, or
+  when the walk cannot finish (more than 40 links, a link that cannot be
+  read). An entry beside fairlib's package or a `sys.path` directory reached
+  through a link beneath any path the child is granted, or its work
+  directory, gets no rule, and neither does one whose walk cannot finish.
+  The parent's check of the links on a granted path's
+  way is the same test. The work directory is made in the
   temp directory and named in the request by its real path; a write grant
   that is, or holds, that temp directory is a `ConfigurationError` before
   the child starts, saying to grant a directory inside it, and the child

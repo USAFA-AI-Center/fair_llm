@@ -3624,7 +3624,7 @@ class TestTheLookupWalk:
         base = tmp_path.resolve()
         target = _made(base / "a") / "b"
         target.write_text("x")
-        entries, real = confinement.lookup_entries(str(target))
+        entries, real, _ = confinement.lookup_entries(str(target))
         assert entries[-2:] == (str(base / "a"), str(target))
         assert real == str(target)
 
@@ -3633,7 +3633,7 @@ class TestTheLookupWalk:
         target = _made(base / "opt") / "tool"
         target.write_text("x")
         link = _planted_link(base / "bin", "tool", target)
-        entries, real = confinement.lookup_entries(str(link))
+        entries, real, _ = confinement.lookup_entries(str(link))
         assert str(link) in entries
         assert str(target) in entries
         assert real == str(target)
@@ -3644,7 +3644,7 @@ class TestTheLookupWalk:
         target.write_text("x")
         _made(base / "bin")
         (base / "bin" / "tool").symlink_to(Path("..") / "opt" / "tool")
-        entries, real = confinement.lookup_entries(str(base / "bin" / "tool"))
+        entries, real, _ = confinement.lookup_entries(str(base / "bin" / "tool"))
         assert str(base / "bin" / "tool") in entries
         assert real == str(target)
 
@@ -3653,7 +3653,9 @@ class TestTheLookupWalk:
         tool = _made(base / "opt" / "v1") / "tool"
         tool.write_text("x")
         _planted_link(base / "p", "current", base / "opt" / "v1")
-        entries, real = confinement.lookup_entries(str(base / "p" / "current" / "tool"))
+        entries, real, _ = confinement.lookup_entries(
+            str(base / "p" / "current" / "tool")
+        )
         assert str(base / "p" / "current") in entries
         assert str(tool) in entries
         assert str(base / "p" / "current" / "tool") not in entries
@@ -3664,7 +3666,7 @@ class TestTheLookupWalk:
         _made(base / "x" / "y")
         (base / "x" / "z").write_text("x")
         (base / "l").symlink_to(base / "x" / "y")
-        entries, real = confinement.lookup_entries(str(base / "l" / ".." / "z"))
+        entries, real, _ = confinement.lookup_entries(str(base / "l" / ".." / "z"))
         assert real == str(base / "x" / "z")
         assert str(base / "x" / "z") in entries
         assert str(base / "z") not in entries
@@ -3695,7 +3697,7 @@ class TestTheLookupWalk:
 
     def test_a_missing_tail_is_still_looked_up(self, tmp_path):
         base = tmp_path.resolve()
-        entries, real = confinement.lookup_entries(str(base / "nope" / "f"))
+        entries, real, _ = confinement.lookup_entries(str(base / "nope" / "f"))
         assert entries[-2:] == (str(base / "nope"), str(base / "nope" / "f"))
         assert real == str(base / "nope" / "f")
 
@@ -4421,3 +4423,62 @@ class TestAToolModuleThroughALinkIsNamedAsTheModule:
             bounded_runner._grant_dependencies([str(root / "out")]), [str(root)]
         )
         assert reason is not None and reason.startswith("the granted path")
+
+
+@linux_only
+class TestTheParentAndTheChildShareTheWrittenLinkTest:
+    """The links_only check of a granted path is confinement's link_beneath."""
+
+    @pytest.fixture
+    def spied(self, monkeypatch) -> list[tuple[str, ...]]:
+        real = confinement.link_beneath
+        seen: list[tuple[str, ...]] = []
+
+        def spy(entries, roots):
+            seen.append(tuple(entries))
+            return real(entries, roots)
+
+        monkeypatch.setattr(confinement, "link_beneath", spy)
+        return seen
+
+    def test_a_granted_link_keeps_its_wording(self, tmp_path, spied):
+        base = tmp_path.resolve()
+        root = _made(base / "w")
+        (root / "out").symlink_to(_made(base / "outside"))
+        reason = bounded_runner._dependency_refusal(
+            bounded_runner._grant_dependencies([str(root / "out")]), [str(root)]
+        )
+        assert reason == (
+            f"the granted path {root / 'out'} is a link, which lies under "
+            f"the writable path {root}"
+        )
+        assert spied
+
+    def test_a_path_reached_through_a_granted_link_keeps_its_wording(
+        self, tmp_path, spied
+    ):
+        base = tmp_path.resolve()
+        root = _made(base / "w")
+        _made(base / "outside" / "sub")
+        (root / "out").symlink_to(base / "outside")
+        granted = str(root / "out" / "sub")
+        reason = bounded_runner._dependency_refusal(
+            bounded_runner._grant_dependencies([granted]), [str(root)]
+        )
+        assert reason == (
+            f"the granted path {granted} is reached through the link "
+            f"{root / 'out'}, which lies under the writable path {root}"
+        )
+        assert spied
+
+    def test_a_granted_path_beneath_a_grant_with_no_link_is_no_reason(
+        self, tmp_path, spied
+    ):
+        base = tmp_path.resolve()
+        root = _made(base / "w")
+        _made(root / "out")
+        reason = bounded_runner._dependency_refusal(
+            bounded_runner._grant_dependencies([str(root / "out")]), [str(root)]
+        )
+        assert reason is None
+        assert spied

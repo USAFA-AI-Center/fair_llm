@@ -1952,24 +1952,32 @@ class TestALayoutPathThroughAWrittenLinkIsRefused:
         assert isinstance(refusal, str), refusal
         assert str(written_link["w"] / "src") in refusal
 
-    def test_a_sibling_beside_the_package(self, tmp_path: Path) -> None:
+    def test_a_sibling_beside_the_package_gets_no_rule_instead(
+        self, tmp_path: Path
+    ) -> None:
         base = tmp_path.resolve()
         site = base / "site-packages"
         package = site / "fairlib"
         (package / "core").mkdir(parents=True)
         elsewhere = base / "elsewhere"
         elsewhere.mkdir()
-        (site / "numpy").symlink_to(elsewhere)
+        root = base / "w"
+        root.mkdir()
+        (root / "numpy").symlink_to(elsewhere)
+        (site / "numpy").symlink_to(root / "numpy")
+        (site / "scipy").mkdir()
         work = base / "work"
         work.mkdir()
-        refusal = build_rule_set(
+        rules = build_rule_set(
             str(work),
             _layout("/opt/py", purelib=str(site), platlib=str(site), libdir=""),
             fairlib_root=str(package),
-            write_dirs=(str(site),),
+            write_dirs=(str(root),),
         )
-        assert isinstance(refusal, str), refusal
-        assert str(site / "numpy") in refusal
+        assert isinstance(rules, RuleSet), rules
+        assert str(elsewhere) not in _all_paths(rules)
+        assert str(site / "numpy") not in _all_paths(rules)
+        assert str(site / "scipy") in rules.read_dirs
 
     def test_a_host_link_on_a_library_root_is_followed(
         self, written_link: dict[str, Path]
@@ -2001,3 +2009,366 @@ class TestALinkLoopBesideThePackageIsNoRefusal:
         )
         assert isinstance(rules, RuleSet), rules
         assert str(site / "loop") not in _all_paths(rules)
+
+
+def _link_chain(directory: Path, count: int, end: Path) -> Path:
+    """count links in directory, each to the next and the last to end; the first."""
+    previous = end
+    for index in range(count, 0, -1):
+        link = directory / f"chain{index}"
+        link.symlink_to(previous)
+        previous = link
+    return previous
+
+
+@pytest.fixture
+def beside_package(tmp_path: Path) -> dict[str, Path]:
+    """A site directory holding fairlib's package, a write root w and a secret."""
+    base = tmp_path.resolve()
+    site = base / "site-packages"
+    package = site / "fairlib"
+    (package / "core").mkdir(parents=True)
+    root = base / "w"
+    root.mkdir()
+    secret = base / "secret"
+    secret.mkdir()
+    (secret / "key").write_text("k")
+    work = base / "work"
+    work.mkdir()
+    return {
+        "base": base,
+        "site": site,
+        "package": package,
+        "w": root,
+        "secret": secret,
+        "work": work,
+    }
+
+
+def _site_layout(site: Path, **overrides: object) -> InterpreterLayout:
+    values: dict[str, object] = {
+        "purelib": str(site),
+        "platlib": str(site),
+        "libdir": "",
+    }
+    values.update(overrides)
+    return _layout("/opt/py", **values)
+
+
+def _swapping_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+    swapped: Path,
+    target: Path,
+    looked_up: Path | None = None,
+) -> list[str]:
+    """Replace the directory swapped with a link to target right after a lookup.
+
+    The lookup is of looked_up, swapped itself when it is not given.
+    """
+    real_lookup = confinement.lookup_entries
+    done: list[str] = []
+    trigger = str(swapped if looked_up is None else looked_up)
+
+    def lookup_then_swap(path: str) -> object:
+        answer = real_lookup(path)
+        if path == trigger and not done:
+            swapped.rmdir()
+            swapped.symlink_to(target)
+            done.append(path)
+        return answer
+
+    monkeypatch.setattr(confinement, "lookup_entries", lookup_then_swap)
+    return done
+
+
+class TestTheLinkWalk:
+    """One lookup answers where a path leads and whether a written link is on the way."""
+
+    def test_a_link_free_path_reaches_itself(self, tmp_path: Path) -> None:
+        base = tmp_path.resolve()
+        (base / "d").mkdir()
+        walk = confinement.link_walk(str(base / "d"), ())
+        assert walk.rule_path == str(base / "d")
+        assert walk.link is None and walk.unfinished is None
+        assert walk.reason == ""
+
+    def test_a_host_link_reaches_its_target(self, tmp_path: Path) -> None:
+        base = tmp_path.resolve()
+        (base / "d").mkdir()
+        (base / "l").symlink_to(base / "d")
+        walk = confinement.link_walk(str(base / "l"), (str(base / "other"),))
+        assert walk.rule_path == str(base / "d")
+
+    def test_a_link_beneath_a_root_is_named_with_the_root(self, tmp_path: Path) -> None:
+        base = tmp_path.resolve()
+        (base / "w").mkdir()
+        (base / "d").mkdir()
+        (base / "w" / "l").symlink_to(base / "d")
+        walk = confinement.link_walk(str(base / "w" / "l" / "x"), (str(base / "w"),))
+        assert walk.rule_path is None
+        assert walk.link == str(base / "w" / "l")
+        assert walk.root == str(base / "w")
+        assert str(base / "w" / "l") in walk.reason
+        assert str(base / "w") in walk.reason
+
+    def test_a_link_that_is_the_root_is_not_beneath_it(self, tmp_path: Path) -> None:
+        base = tmp_path.resolve()
+        (base / "d").mkdir()
+        (base / "w").symlink_to(base / "d")
+        walk = confinement.link_walk(str(base / "w"), (str(base / "w"),))
+        assert walk.rule_path == str(base / "d")
+
+    def test_more_links_than_the_kernel_follows_is_unfinished(
+        self, tmp_path: Path
+    ) -> None:
+        base = tmp_path.resolve()
+        (base / "end").mkdir()
+        start = _link_chain(base, 41, base / "end")
+        assert os.path.realpath(start) == str(base / "end")
+        walk = confinement.link_walk(str(start), ())
+        assert walk.rule_path is None
+        assert walk.unfinished is not None
+        assert "more than 40 links" in walk.reason
+
+    def test_a_relative_path_is_unfinished(self) -> None:
+        walk = confinement.link_walk("lib/python3", ())
+        assert walk.rule_path is None and walk.unfinished is not None
+
+    def test_the_entry_predicate_answers_the_link_and_the_root(
+        self, tmp_path: Path
+    ) -> None:
+        base = tmp_path.resolve()
+        (base / "w").mkdir()
+        (base / "w" / "l").symlink_to(base)
+        entries = (str(base / "w"), str(base / "w" / "l"))
+        assert confinement.link_beneath(entries, (str(base / "w") + "/",)) == (
+            str(base / "w" / "l"),
+            str(base / "w") + "/",
+        )
+        assert confinement.link_beneath(entries, (str(base / "x"),)) is None
+
+
+class TestARulePathIsTheEndOfTheWalkThatCheckedIt:
+    """No rule path comes from a second lookup of a path a walk checked."""
+
+    def test_a_sibling_through_more_links_than_the_kernel_follows_gets_no_rule(
+        self, beside_package: dict[str, Path]
+    ) -> None:
+        paths = beside_package
+        start = _link_chain(paths["w"], 41, paths["secret"])
+        (paths["site"] / "latest").symlink_to(start)
+        rules = build_rule_set(
+            str(paths["work"]),
+            _site_layout(paths["site"]),
+            fairlib_root=str(paths["package"]),
+            write_dirs=(str(paths["w"]),),
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(paths["secret"]) not in _all_paths(rules)
+        assert str(paths["site"] / "latest") not in _all_paths(rules)
+
+    def test_a_sys_path_entry_through_more_links_than_the_kernel_follows_gets_no_rule(
+        self, beside_package: dict[str, Path]
+    ) -> None:
+        paths = beside_package
+        start = _link_chain(paths["w"], 41, paths["secret"])
+        rules = build_rule_set(
+            str(paths["work"]),
+            _layout("/opt/py", sys_path=(str(start),)),
+            write_dirs=(str(paths["w"]),),
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(paths["secret"]) not in _all_paths(rules)
+
+    def test_a_sys_path_entry_swapped_after_its_check_moves_no_rule(
+        self, beside_package: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        paths = beside_package
+        entry = paths["w"] / "src"
+        entry.mkdir()
+        done = _swapping_lookup(monkeypatch, entry, paths["secret"])
+        rules = build_rule_set(
+            str(paths["work"]),
+            _layout("/opt/py", sys_path=(str(entry),)),
+            write_dirs=(str(paths["w"]),),
+        )
+        assert done, "the swap never ran"
+        assert isinstance(rules, RuleSet), rules
+        assert str(paths["secret"]) not in _all_paths(rules)
+
+    def test_a_sibling_swapped_after_its_check_moves_no_rule(
+        self, beside_package: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        paths = beside_package
+        written = paths["w"] / "numpy"
+        written.mkdir()
+        sibling = paths["site"] / "numpy"
+        sibling.symlink_to(written)
+        done = _swapping_lookup(monkeypatch, written, paths["secret"], sibling)
+        rules = build_rule_set(
+            str(paths["work"]),
+            _site_layout(paths["site"]),
+            fairlib_root=str(paths["package"]),
+            write_dirs=(str(paths["w"]),),
+        )
+        assert done, "the swap never ran"
+        assert isinstance(rules, RuleSet), rules
+        assert str(paths["secret"]) not in _all_paths(rules)
+
+    def test_a_library_root_swapped_after_its_check_moves_no_rule(
+        self, beside_package: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        paths = beside_package
+        site = paths["w"] / "lib"
+        site.mkdir()
+        done = _swapping_lookup(monkeypatch, site, paths["secret"])
+        rules = build_rule_set(
+            str(paths["work"]),
+            _layout("/opt/py", purelib=str(site), libdir=""),
+            write_dirs=(str(paths["w"]),),
+        )
+        assert done, "the swap never ran"
+        assert isinstance(rules, RuleSet), rules
+        assert str(paths["secret"]) not in _all_paths(rules)
+
+    def test_a_library_root_whose_walk_cannot_finish_is_refused(
+        self, beside_package: dict[str, Path]
+    ) -> None:
+        paths = beside_package
+        start = _link_chain(paths["base"], 41, paths["secret"])
+        refusal = build_rule_set(
+            str(paths["work"]),
+            _layout("/opt/py", purelib=str(start), platlib=str(start), libdir=""),
+        )
+        assert isinstance(refusal, str), refusal
+        assert str(start) in refusal and "more than 40 links" in refusal
+
+    def test_an_interpreter_whose_walk_cannot_finish_is_refused(
+        self, beside_package: dict[str, Path]
+    ) -> None:
+        paths = beside_package
+        (paths["secret"] / "python3").write_text("")
+        start = _link_chain(paths["base"], 41, paths["secret"] / "python3")
+        refusal = build_rule_set(
+            str(paths["work"]), _layout("/opt/py", executable=str(start))
+        )
+        assert isinstance(refusal, str), refusal
+        assert "interpreter" in refusal and "more than 40 links" in refusal
+
+    def test_a_sys_path_entry_swapped_before_a_second_resolution_moves_no_rule(
+        self, beside_package: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        paths = beside_package
+        entry = paths["w"] / "src"
+        entry.mkdir()
+        real_resolve = confinement._real
+
+        def swap_then_resolve(path: str) -> str:
+            if path == str(entry) and not entry.is_symlink():
+                entry.rmdir()
+                entry.symlink_to(paths["secret"])
+            return real_resolve(path)
+
+        monkeypatch.setattr(confinement, "_real", swap_then_resolve)
+        rules = build_rule_set(
+            str(paths["work"]),
+            _layout("/opt/py", sys_path=(str(entry),)),
+            write_dirs=(str(paths["w"]),),
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(paths["secret"]) not in _all_paths(rules)
+
+    def test_a_link_the_walk_followed_counts_though_it_is_gone_after(
+        self, beside_package: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        paths = beside_package
+        link = paths["w"] / "src"
+        link.symlink_to(paths["secret"])
+        real_lookup = confinement.lookup_entries
+
+        def lookup_then_replace(path: str) -> object:
+            answer = real_lookup(path)
+            if path == str(link) and link.is_symlink():
+                link.unlink()
+                link.mkdir()
+            return answer
+
+        monkeypatch.setattr(confinement, "lookup_entries", lookup_then_replace)
+        walk = confinement.link_walk(str(link), (str(paths["w"]),))
+        assert walk.rule_path is None
+        assert walk.link == str(link)
+
+    def test_the_walk_names_the_links_it_followed(
+        self, beside_package: dict[str, Path]
+    ) -> None:
+        paths = beside_package
+        (paths["w"] / "src").symlink_to(paths["secret"])
+        walked = confinement.lookup_entries(str(paths["w"] / "src" / "key"))
+        assert not isinstance(walked, str)
+        entries, reached, links = walked
+        assert links == (str(paths["w"] / "src"),)
+        assert reached == str(paths["secret"] / "key")
+
+
+class TestAnOptionalRuleThroughALinkUnderAnyGrantedPath:
+    """A sibling or sys.path entry reached through a link beneath any sent path gets no rule."""
+
+    def test_a_sibling_through_a_link_under_a_read_grant_gets_no_rule(
+        self, beside_package: dict[str, Path]
+    ) -> None:
+        paths = beside_package
+        (paths["w"] / "current").symlink_to(paths["secret"])
+        (paths["site"] / "latest").symlink_to(paths["w"] / "current")
+        rules = build_rule_set(
+            str(paths["work"]),
+            _site_layout(paths["site"]),
+            fairlib_root=str(paths["package"]),
+            read_dirs=(str(paths["w"]),),
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(paths["secret"]) not in _all_paths(rules)
+
+    def test_a_sys_path_entry_through_a_link_under_a_read_grant_gets_no_rule(
+        self, beside_package: dict[str, Path]
+    ) -> None:
+        paths = beside_package
+        (paths["w"] / "src").symlink_to(paths["secret"])
+        rules = build_rule_set(
+            str(paths["work"]),
+            _layout("/opt/py", sys_path=(str(paths["w"] / "src"),)),
+            read_dirs=(str(paths["w"]),),
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(paths["secret"]) not in rules.list_dirs
+
+    def test_a_link_under_a_list_grant_counts_too(
+        self, beside_package: dict[str, Path]
+    ) -> None:
+        paths = beside_package
+        (paths["w"] / "current").symlink_to(paths["secret"])
+        (paths["site"] / "latest").symlink_to(paths["w"] / "current")
+        rules = build_rule_set(
+            str(paths["work"]),
+            _site_layout(paths["site"]),
+            fairlib_root=str(paths["package"]),
+            list_dirs=(str(paths["w"]),),
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(paths["secret"]) not in _all_paths(rules)
+
+    def test_a_sibling_through_a_host_link_under_no_sent_path_keeps_its_rule(
+        self, beside_package: dict[str, Path]
+    ) -> None:
+        paths = beside_package
+        (paths["w"] / "current").symlink_to(paths["secret"])
+        (paths["site"] / "latest").symlink_to(paths["w"] / "current")
+        other = paths["base"] / "other"
+        other.mkdir()
+        rules = build_rule_set(
+            str(paths["work"]),
+            _site_layout(paths["site"]),
+            fairlib_root=str(paths["package"]),
+            read_dirs=(str(other),),
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(paths["secret"]) in rules.read_dirs

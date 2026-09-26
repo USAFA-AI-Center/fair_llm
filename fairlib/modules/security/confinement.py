@@ -1027,23 +1027,27 @@ def _within(path: str, root: str) -> bool:
 _MAX_LINKS = 40
 
 
-def lookup_entries(path: str) -> Union[tuple[tuple[str, ...], str], str]:
-    """Every entry the kernel looks up resolving path, and the path it reaches; or why not.
+def lookup_entries(
+    path: str,
+) -> Union[tuple[tuple[str, ...], str, tuple[str, ...]], str]:
+    """Every entry the kernel looks up resolving path, the path it reaches and the links; or why not.
 
     Each entry is named as its real directory joined with its name, which
     is where a call would have to write to replace it. A link's target,
     absolute or relative, is walked in its place, a link on the way to a
     directory is an entry like any other, and .. leaves the real directory
     reached so far, never the link. An entry that does not exist is looked
-    up all the same, so a path a call could create is named too. More than
-    40 links, as the kernel refuses them, is a reason.
+    up all the same, so a path a call could create is named too. The links
+    are the entries this walk followed as links, in order, as they were
+    when it read them. More than 40 links, as the kernel refuses them, and
+    a link that cannot be read are reasons.
     """
     if not os.path.isabs(path):
         return f"{path} is not an absolute path"
     pending = [part for part in path.split("/") if part]
     current = "/"
     entries: list[str] = []
-    links = 0
+    links: list[str] = []
     while pending:
         name = pending.pop(0)
         if name == ".":
@@ -1056,43 +1060,91 @@ def lookup_entries(path: str) -> Union[tuple[tuple[str, ...], str], str]:
         if not os.path.islink(entry):
             current = entry
             continue
-        links += 1
-        if links > _MAX_LINKS:
+        if len(links) == _MAX_LINKS:
             return f"{path} passes through more than {_MAX_LINKS} links"
         try:
             target = os.readlink(entry)
         except OSError as exc:
             return f"the link {entry} could not be read: {os.strerror(exc.errno or 0)}"
+        links.append(entry)
         if os.path.isabs(target):
             current = "/"
         pending[:0] = [part for part in target.split("/") if part]
-    return tuple(entries), current
+    return tuple(entries), current, tuple(links)
 
 
-def written_link(path: str, write_roots: Sequence[str]) -> Optional[str]:
-    """Why resolving path depends on a link a write root holds; None when it does not.
+def link_beneath(
+    links: Sequence[str], roots: Sequence[str]
+) -> Optional[tuple[str, str]]:
+    """The first of links that lies strictly beneath one of roots, and that root; None for none.
 
-    path is looked up as lookup_entries looks it up. A link met on the way
-    whose entry lies beneath one of write_roots, each a real path, is
-    named: a call that may write there could point it elsewhere between one
-    child and the next. A path lookup_entries cannot follow, such as one
-    through more links than the kernel follows, is no reason: it reaches
-    no object, and a rule on the path its resolution stops at is refused
-    when that path is opened without following a link.
+    links are the links one walk followed, roots are real paths. A link
+    beneath a root can be replaced by whoever may write that root, so what
+    the walk reached through it may be elsewhere by the time it is used. A
+    link that is a root itself is not beneath it. This is the one test of
+    a written link, for the parent's checks and the child's alike.
+    """
+    for link in links:
+        for root in roots:
+            if link.startswith(root.rstrip("/") + "/"):
+                return link, root
+    return None
+
+
+@dataclass(frozen=True)
+class LinkWalk:
+    """One walk of a path: where it led, a written link on the way, or why it stopped.
+
+    reached is the real path the walk arrived at, None when it could not
+    finish; link and root name the first link on the way strictly beneath
+    one of the roots it was given; unfinished says why the walk stopped
+    (more than 40 links, a link that could not be read, a relative path).
+    """
+
+    path: str
+    reached: Optional[str] = None
+    link: Optional[str] = None
+    root: Optional[str] = None
+    unfinished: Optional[str] = None
+
+    @property
+    def rule_path(self) -> Optional[str]:
+        """The path a rule may be taken from: what the walk reached, when nothing on it is written."""
+        if self.link is not None or self.unfinished is not None:
+            return None
+        return self.reached
+
+    @property
+    def reason(self) -> str:
+        """Why no rule may be taken from this walk; empty when one may."""
+        if self.unfinished is not None:
+            return f"it cannot be checked: {self.unfinished}"
+        if self.link is not None:
+            return (
+                f"it is reached through the link {self.link}, which lies under "
+                f"the write root {self.root}"
+            )
+        return ""
+
+
+def link_walk(path: str, write_roots: Sequence[str]) -> LinkWalk:
+    """Walk path once, as lookup_entries does, and check the links it followed.
+
+    A caller that turns the path into a rule takes the rule path from the
+    walk's rule_path, never from a second resolution of path: a second
+    lookup could follow a link put there after this one was checked. A walk
+    that could not finish reaches no path to check, so it gives no rule
+    path either; its failure is never read as a clean walk. What happens
+    to the reached path after the walk is the no-follow open's to refuse.
     """
     walked = lookup_entries(path)
     if isinstance(walked, str):
-        return None
-    for entry in walked[0]:
-        if not os.path.islink(entry):
-            continue
-        for root in write_roots:
-            if entry.startswith(root.rstrip("/") + "/"):
-                return (
-                    f"it is reached through the link {entry}, which lies under "
-                    f"the write root {root}"
-                )
-    return None
+        return LinkWalk(path, unfinished=walked)
+    _, reached, links = walked
+    written = link_beneath(links, write_roots)
+    if written is not None:
+        return LinkWalk(path, reached, link=written[0], root=written[1])
+    return LinkWalk(path, reached)
 
 
 def library_paths(layout: InterpreterLayout) -> list[str]:
@@ -1116,25 +1168,21 @@ def library_roots(layout: InterpreterLayout) -> list[str]:
     return [_real(path) for path in library_paths(layout)]
 
 
-def _derived_path_refusal(
-    kind: str, path: str, write_roots: Sequence[str]
-) -> Optional[str]:
-    """The refusal of a path the child derives itself with a written link on its way."""
-    reason = written_link(path, write_roots)
-    if reason is None:
-        return None
-    return f"The {kind} {path} is not granted: {reason}."
-
-
 def _split_around(
-    root: str, kept_out: str, write_roots: Sequence[str]
+    root: str, kept_out: str, granted: Sequence[str]
 ) -> Union[tuple[list[str], list[str], list[str]], str]:
     """Grant everything under root except the path to kept_out.
 
     Returns the list-only directories on the way down, and the directories
-    and files beside that path, each resolved. An entry that resolves to
-    nothing, such as a dangling symlink, gets no rule; one resolved through
-    a link that one of write_roots holds is the refusal.
+    and files beside that path. Each entry beside it is walked once, and
+    its rule is on the path that walk reached. An entry that resolves to
+    nothing, such as a dangling symlink, gets no rule; nor does one whose
+    walk passes a link beneath one of granted, or cannot finish (a loop,
+    more than 40 links). granted is every path the child is granted and its
+    work directory: another dispatch under the same bag may write a path
+    this one only reads. Such an entry is left out rather than refusing the
+    run: it is another package beside fairlib's, which the child does not
+    need in order to start.
     """
     lists: list[str] = []
     dirs: list[str] = []
@@ -1149,13 +1197,8 @@ def _split_around(
         for entry in entries:
             if entry.name == part:
                 continue
-            refusal = _derived_path_refusal(
-                "entry beside fairlib", entry.path, write_roots
-            )
-            if refusal is not None:
-                return refusal
-            resolved = _real(entry.path)
-            if not os.path.exists(resolved):
+            resolved = link_walk(entry.path, granted).rule_path
+            if resolved is None or not os.path.exists(resolved):
                 continue
             (dirs if os.path.isdir(resolved) else files).append(resolved)
         current = os.path.join(current, part)
@@ -1246,40 +1289,52 @@ def build_rule_set(
     opened without following a link, so a link put on one after the
     parent checked it refuses the run instead of moving the grant.
 
-    The paths the child derives itself (the interpreter, its environment
-    file, its library directories, the fairlib package and the entries
-    beside it) are resolved here, so each is first looked up for a link
-    that a write root, the work directory included, holds: such a link
-    refuses the run. A sys.path directory reached through one gets no rule
-    instead, since listing it is only a convenience.
+    The paths the child derives itself are resolved here, each by one
+    walk (link_walk) that also checks the links it follows against the
+    write roots, the work directory included, and each rule is on the path
+    that same walk reached. The interpreter, its environment file, its
+    library directories and the fairlib package refuse the run when a link
+    a write root holds is on the way or the walk cannot finish. An entry
+    beside the package and a sys.path directory get no rule instead, since
+    the child starts without them, and for them a link beneath any path the
+    child is granted counts, not only a written one: another dispatch under
+    the same bag may write a path this one only reads.
     """
     write_roots = (work_dir, *write_dirs, *write_files)
+    granted = (*write_roots, *read_dirs, *read_files, *list_dirs)
     venv_config = os.path.join(layout.prefix, _VENV_CONFIG)
     has_venv_config = _real(layout.prefix) != _real(
         layout.base_prefix
     ) and os.path.isfile(venv_config)
+    libraries = library_paths(layout)
     derived = [
         ("interpreter", layout.executable),
         ("fairlib package", fairlib_root),
-        *(("library root", path) for path in library_paths(layout)),
-        *((("environment file", venv_config),) if has_venv_config else ()),
+        *(("library root", path) for path in libraries),
     ]
+    if has_venv_config:
+        derived.append(("environment file", venv_config))
+    # Each derived path's rule is on the path its own checked walk reached,
+    # never on a second resolution of it.
+    checked: dict[str, str] = {}
     for kind, path in derived:
-        refusal = _derived_path_refusal(kind, path, write_roots)
-        if refusal is not None:
-            return refusal
-    package = _real(fairlib_root)
-    exact, config = _never_granted(layout, fairlib_root)
+        walk = link_walk(path, write_roots)
+        rule_path = walk.rule_path
+        if rule_path is None:
+            return f"The {kind} {path} is not granted: {walk.reason}."
+        checked[path] = rule_path
+    package = checked[fairlib_root]
+    exact, config = _never_granted(layout, package)
     reads: list[str] = []
     lists: list[str] = [package, *list_dirs]
-    files: list[str] = [_real(layout.executable), *read_files]
+    files: list[str] = [checked[layout.executable], *read_files]
     if has_venv_config:
-        files.append(_real(venv_config))
-    for root in (*library_roots(layout), *read_dirs):
+        files.append(checked[venv_config])
+    for root in (*(checked[path] for path in libraries), *read_dirs):
         if root in exact or not (_within(package, root) and root != package):
             reads.append(root)
             continue
-        split = _split_around(root, package, write_roots)
+        split = _split_around(root, package, granted)
         if isinstance(split, str):
             return split
         lists += split[0]
@@ -1297,11 +1352,13 @@ def build_rule_set(
     for entry_path in layout.sys_path:
         if not os.path.isabs(entry_path) or not os.path.isdir(entry_path):
             continue
-        # An entry a write root could repoint gets no rule rather than a
-        # refusal: the list rule only shows names, and a run needs none.
-        if written_link(entry_path, write_roots) is not None:
+        # An entry whose walk passes a link beneath a granted path, which
+        # this or another dispatch of the bag could repoint, or cannot
+        # finish, gets no rule rather than a refusal: the list rule only
+        # shows names, and a run needs none.
+        resolved = link_walk(entry_path, granted).rule_path
+        if resolved is None:
             continue
-        resolved = _real(entry_path)
         if not any(_within(resolved, root) for root in reads):
             lists.append(resolved)
     writes = [work_dir, *write_dirs]
