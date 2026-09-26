@@ -2168,19 +2168,30 @@ class TestARulePathIsTheEndOfTheWalkThatCheckedIt:
         assert str(paths["site"] / "latest") not in _all_paths(rules)
 
     def test_a_sys_path_entry_through_more_links_than_the_kernel_follows_gets_no_rule(
-        self, beside_package: dict[str, Path]
+        self, beside_package: dict[str, Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """The directory itself answers isdir; only its walk reports the reason."""
         paths = beside_package
-        start = _link_chain(paths["w"], 41, paths["secret"])
-        rules = build_rule_set(
-            str(paths["work"]),
-            _layout("/opt/py", sys_path=(str(start),)),
-            write_dirs=(str(paths["w"]),),
-        )
-        assert isinstance(rules, RuleSet), rules
-        assert str(paths["secret"]) not in _all_paths(rules)
+        entry = paths["base"] / "src"
+        entry.mkdir()
+        real_lookup = confinement.lookup_entries
+        asked: list[str] = []
 
-    def test_a_sys_path_entry_swapped_after_its_check_moves_no_rule(
+        def unfinished_for_the_entry(path: str) -> object:
+            if path == str(entry):
+                asked.append(path)
+                return f"{path} passes through more than 40 links"
+            return real_lookup(path)
+
+        monkeypatch.setattr(confinement, "lookup_entries", unfinished_for_the_entry)
+        rules = build_rule_set(
+            str(paths["work"]), _layout("/opt/py", sys_path=(str(entry),))
+        )
+        assert asked, "the entry was never walked"
+        assert isinstance(rules, RuleSet), rules
+        assert str(entry) not in _all_paths(rules)
+
+    def test_a_sys_path_entry_swapped_after_its_check_keeps_its_rule_on_the_reached_path(
         self, beside_package: dict[str, Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         paths = beside_package
@@ -2195,6 +2206,7 @@ class TestARulePathIsTheEndOfTheWalkThatCheckedIt:
         assert done, "the swap never ran"
         assert isinstance(rules, RuleSet), rules
         assert str(paths["secret"]) not in _all_paths(rules)
+        assert str(entry) in rules.list_dirs
 
     def test_a_sibling_swapped_after_its_check_moves_no_rule(
         self, beside_package: dict[str, Path], monkeypatch: pytest.MonkeyPatch
@@ -2324,6 +2336,7 @@ class TestAnOptionalRuleThroughALinkUnderAnyGrantedPath:
             _site_layout(paths["site"]),
             fairlib_root=str(paths["package"]),
             read_dirs=(str(paths["w"]),),
+            bag_paths=(str(paths["w"]),),
         )
         assert isinstance(rules, RuleSet), rules
         assert str(paths["secret"]) not in _all_paths(rules)
@@ -2337,11 +2350,12 @@ class TestAnOptionalRuleThroughALinkUnderAnyGrantedPath:
             str(paths["work"]),
             _layout("/opt/py", sys_path=(str(paths["w"] / "src"),)),
             read_dirs=(str(paths["w"]),),
+            bag_paths=(str(paths["w"]),),
         )
         assert isinstance(rules, RuleSet), rules
         assert str(paths["secret"]) not in rules.list_dirs
 
-    def test_a_link_under_a_list_grant_counts_too(
+    def test_a_link_under_an_origin_list_dir_alone_does_not_count(
         self, beside_package: dict[str, Path]
     ) -> None:
         paths = beside_package
@@ -2354,7 +2368,7 @@ class TestAnOptionalRuleThroughALinkUnderAnyGrantedPath:
             list_dirs=(str(paths["w"]),),
         )
         assert isinstance(rules, RuleSet), rules
-        assert str(paths["secret"]) not in _all_paths(rules)
+        assert str(paths["secret"]) in rules.read_dirs
 
     def test_a_sibling_through_a_host_link_under_no_sent_path_keeps_its_rule(
         self, beside_package: dict[str, Path]
@@ -2372,3 +2386,72 @@ class TestAnOptionalRuleThroughALinkUnderAnyGrantedPath:
         )
         assert isinstance(rules, RuleSet), rules
         assert str(paths["secret"]) in rules.read_dirs
+
+
+class TestTheOptionalRuleLinkTestReadsOnlyTheBagsPaths:
+    """Origin rules are the child's own code, never a path another dispatch writes."""
+
+    @pytest.fixture
+    def linked_site(self, beside_package: dict[str, Path]) -> dict[str, Path]:
+        paths = dict(beside_package)
+        real = paths["base"] / "store" / "yaml"
+        real.mkdir(parents=True)
+        (real / "__init__.py").write_text("")
+        (paths["site"] / "yaml").symlink_to(real)
+        paths["yaml"] = real
+        return paths
+
+    def test_a_linked_entry_beside_the_package_in_an_origin_list_dir_keeps_its_rule(
+        self, linked_site: dict[str, Path]
+    ) -> None:
+        paths = linked_site
+        rules = build_rule_set(
+            str(paths["work"]),
+            _site_layout(paths["site"]),
+            fairlib_root=str(paths["package"]),
+            list_dirs=(str(paths["site"]),),
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(paths["yaml"]) in rules.read_dirs
+
+    def test_the_same_entry_under_a_bag_read_grant_gets_no_rule(
+        self, linked_site: dict[str, Path]
+    ) -> None:
+        paths = linked_site
+        rules = build_rule_set(
+            str(paths["work"]),
+            _site_layout(paths["site"]),
+            fairlib_root=str(paths["package"]),
+            list_dirs=(str(paths["site"]),),
+            bag_paths=(str(paths["site"]),),
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(paths["yaml"]) not in _all_paths(rules)
+
+    def test_a_linked_sys_path_entry_under_an_origin_read_dir_keeps_its_rule(
+        self, beside_package: dict[str, Path]
+    ) -> None:
+        paths = beside_package
+        (paths["w"] / "src").symlink_to(paths["secret"])
+        rules = build_rule_set(
+            str(paths["work"]),
+            _layout("/opt/py", sys_path=(str(paths["w"] / "src"),)),
+            read_dirs=(str(paths["w"]),),
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(paths["secret"]) in rules.list_dirs
+
+    def test_a_write_grant_counts_without_being_named_a_bag_path(
+        self, linked_site: dict[str, Path]
+    ) -> None:
+        paths = linked_site
+        (paths["w"] / "current").symlink_to(paths["secret"])
+        (paths["site"] / "latest").symlink_to(paths["w"] / "current")
+        rules = build_rule_set(
+            str(paths["work"]),
+            _site_layout(paths["site"]),
+            fairlib_root=str(paths["package"]),
+            write_dirs=(str(paths["w"]),),
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(paths["secret"]) not in _all_paths(rules)

@@ -4482,3 +4482,199 @@ class TestTheParentAndTheChildShareTheWrittenLinkTest:
         )
         assert reason is None
         assert spied
+
+
+def _swap_after_lookup(
+    monkeypatch: pytest.MonkeyPatch, swapped: Path, target: Path
+) -> list[str]:
+    """Replace swapped with a link to target right after the parent's first lookup of it."""
+    real_lookup = confinement.lookup_entries
+    done: list[str] = []
+
+    def lookup_then_swap(path: str) -> object:
+        answer = real_lookup(path)
+        if path == str(swapped) and not done:
+            os.rename(swapped, swapped.with_name(swapped.name + ".moved"))
+            os.symlink(target, swapped)
+            done.append(path)
+        return answer
+
+    monkeypatch.setattr(confinement, "lookup_entries", lookup_then_swap)
+    return done
+
+
+def _sent_paths(seen: dict[str, Any]) -> list[str]:
+    return [path for paths in seen["grants"].values() for path in paths]
+
+
+@linux_only
+class TestTheParentSendsThePathItsCheckedWalkReached:
+    """No path the parent sends comes from a lookup after the one it checked."""
+
+    def test_a_write_grant_swapped_for_a_link_after_its_walk_sends_the_reached_path(
+        self, linked_grants, tmp_path, monkeypatch
+    ):
+        root, outside = linked_grants["w"], linked_grants["outside"]
+        nested = _made(root / "out")
+        importlib.import_module(_WRITER.partition(":")[0])
+        done = _swap_after_lookup(monkeypatch, nested, outside)
+        seen = _report_work_dir(tmp_path, _carrying(_WRITER, str(root), str(nested)))
+        assert done, "the swap never ran"
+        for path in _sent_paths(seen):
+            assert not (path == str(outside) or path.startswith(str(outside) + "/"))
+        assert seen["grants"]["write_dirs"] == [str(root), str(nested)]
+
+    def test_a_tool_module_swapped_for_a_link_after_its_walk_sends_the_reached_path(
+        self, tmp_path, monkeypatch
+    ):
+        base = tmp_path.resolve()
+        real = _made(base / "real-project")
+        outside = _made(base / "outside")
+        module = real / "swapped_origin_tool.py"
+        module.write_text("VALUE = 1\n")
+        (outside / "swapped_origin_tool.py").write_text("VALUE = 2\n")
+        monkeypatch.syspath_prepend(str(real))
+        importlib.invalidate_caches()
+        real_lookup = confinement.lookup_entries
+        done: list[str] = []
+
+        def lookup_then_swap(path: str) -> object:
+            answer = real_lookup(path)
+            if path == str(module) and not done:
+                module.unlink()
+                module.symlink_to(outside / "swapped_origin_tool.py")
+                done.append(path)
+            return answer
+
+        monkeypatch.setattr(confinement, "lookup_entries", lookup_then_swap)
+        try:
+            seen = _report(
+                tmp_path,
+                BOUNDED_TOOL_ENTRY_POINT,
+                {
+                    "tool": "swapped_origin_tool:SomeTool",
+                    "construction": {},
+                    "tool_input": {},
+                },
+                IsolationLevel.ISOLATED,
+            )
+        finally:
+            sys.modules.pop("swapped_origin_tool", None)
+        assert done, "the swap never ran"
+        origins = seen["origins"]
+        assert str(module) in origins["read_files"]
+        for paths in origins.values():
+            for path in paths:
+                assert not path.startswith(str(outside)), path
+
+    def test_the_startup_and_temp_checks_read_the_reached_write_grants(
+        self, linked_grants, tmp_path, monkeypatch
+    ):
+        base, root = linked_grants["base"], linked_grants["w"]
+        alias = base / "alias"
+        alias.symlink_to(root)
+        checked: list[tuple[str, ...]] = []
+        real_refusal = bounded_runner._dependency_refusal
+
+        def spy(dependencies, write_grants):
+            checked.append(tuple(write_grants))
+            return real_refusal(dependencies, write_grants)
+
+        monkeypatch.setattr(bounded_runner, "_dependency_refusal", spy)
+        importlib.import_module(_WRITER.partition(":")[0])
+        seen = _report_work_dir(tmp_path, _carrying(_WRITER, str(alias)))
+        assert seen["grants"]["write_dirs"] == [str(root)]
+        assert checked, "no dependency check ran"
+        for grants in checked:
+            assert grants == (str(root),), checked
+
+    def test_a_host_link_no_bag_path_holds_is_walked_once_and_its_reached_path_sent(
+        self, linked_grants, tmp_path, monkeypatch
+    ):
+        base, outside = linked_grants["base"], linked_grants["outside"]
+        alias = base / "alias"
+        alias.symlink_to(outside)
+        real_lookup = confinement.lookup_entries
+        walked: list[str] = []
+
+        def counting(path: str) -> object:
+            if path == str(alias):
+                walked.append(path)
+            return real_lookup(path)
+
+        monkeypatch.setattr(confinement, "lookup_entries", counting)
+        seen = _report_work_dir(tmp_path, _carrying(_READER, str(alias)))
+        assert seen["grants"]["read_dirs"] == [str(outside)]
+        assert walked == [str(alias)]
+
+    def test_a_write_grant_whose_walk_cannot_finish_is_refused(
+        self, linked_grants, spawned, monkeypatch
+    ):
+        root = linked_grants["w"]
+        real_lookup = confinement.lookup_entries
+
+        def unfinished_for_the_grant(path: str) -> object:
+            if path == str(root):
+                return f"{path} passes through more than 40 links"
+            return real_lookup(path)
+
+        monkeypatch.setattr(confinement, "lookup_entries", unfinished_for_the_grant)
+        runner = BoundedRunner(isolation_probe=_supported)
+        with pytest.raises(ConfigurationError) as info:
+            _writing_dispatch(runner, str(root))
+        assert "cannot be checked" in str(info.value)
+        assert "more than 40 links" in str(info.value)
+        assert spawned == []
+
+
+@linux_only
+class TestALinkInsideALibraryRoot:
+    """A link at the top of a library directory is a startup dependency."""
+
+    @pytest.fixture
+    def site(self, tmp_path: Path) -> dict[str, Any]:
+        base = tmp_path.resolve()
+        site = _made(base / "site")
+        layout = dataclasses.replace(
+            confinement.InterpreterLayout.current(),
+            purelib=str(site),
+            platlib=str(site),
+        )
+        return {
+            "base": base,
+            "site": site,
+            "w": _made(base / "w"),
+            "layout": layout,
+            "worker": str(base / "worker" / "worker.py"),
+        }
+
+    def test_a_linked_pth_file_into_a_write_grant_is_refused(self, site):
+        (site["w"] / "x.pth").write_text("import os\n")
+        (site["site"] / "x.pth").symlink_to(site["w"] / "x.pth")
+        reason = bounded_runner._dependency_refusal(
+            bounded_runner._startup_dependencies(site["worker"], site["layout"]),
+            [str(site["w"])],
+        )
+        assert reason is not None
+        assert str(site["site"] / "x.pth") in reason and str(site["w"]) in reason
+
+    def test_a_linked_package_that_holds_a_write_grant_is_refused(self, site):
+        package = _made(site["base"] / "store" / "pkg")
+        (site["site"] / "pkg").symlink_to(package)
+        grant = _made(package / "out")
+        reason = bounded_runner._dependency_refusal(
+            bounded_runner._startup_dependencies(site["worker"], site["layout"]),
+            [str(grant)],
+        )
+        assert reason is not None
+        assert str(package) in reason and str(grant) in reason
+
+    def test_a_linked_entry_into_a_place_no_grant_holds_is_no_reason(self, site):
+        elsewhere = _made(site["base"] / "store")
+        (elsewhere / "x.pth").write_text("import os\n")
+        (site["site"] / "x.pth").symlink_to(elsewhere / "x.pth")
+        reason = bounded_runner._dependency_refusal(
+            bounded_runner._startup_dependencies(site["worker"], site["layout"]),
+            [str(site["w"])],
+        )
+        assert reason is None

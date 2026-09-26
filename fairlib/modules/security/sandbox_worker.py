@@ -1406,6 +1406,12 @@ class _Worker:
             list_dirs=request.origin_list_dirs,
             write_dirs=request.grant_write_dirs,
             write_files=request.grant_write_files,
+            bag_paths=(
+                *request.grant_read_dirs,
+                *request.grant_read_files,
+                *request.grant_write_dirs,
+                *request.grant_write_files,
+            ),
         )
         if isinstance(rules, str):
             return rules

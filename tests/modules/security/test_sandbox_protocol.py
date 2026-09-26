@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import sys
 import time
 from typing import Any
 
@@ -908,3 +909,61 @@ class TestTheWorkDirectoryField:
         refused = parse_request(_request(work_dir=bad))
         assert isinstance(refused, str)
         assert "work_dir" in refused
+
+
+class TestTheBagPathsTheWorkerNamesToTheRuleSet:
+    """The child's optional-rule link test reads the bag's grants, never its origins."""
+
+    @pytest.mark.skipif(
+        not sys.platform.startswith("linux"),
+        reason="the isolated level runs on Linux only",
+    )
+    def test_the_worker_passes_the_grant_paths_and_not_the_origins(self) -> None:
+        parsed = parse_request(
+            _request(
+                required="isolated",
+                origins={
+                    "read_dirs": ["/o/dir"],
+                    "read_files": ["/o/file.py"],
+                    "list_dirs": ["/o/site-packages"],
+                },
+                grants={
+                    "read_dirs": ["/g/read"],
+                    "read_files": ["/g/read.txt"],
+                    "write_dirs": ["/g/write"],
+                    "write_files": ["/g/write.txt"],
+                },
+            )
+        )
+        assert not isinstance(parsed, str), parsed
+        seen: dict[str, Any] = {}
+
+        def build_rule_set(work_dir: str, layout: object, **kwargs: Any) -> str:
+            seen.update(kwargs)
+            return "stopped by the test"
+
+        support = type(
+            "Support", (), {"verified": True, "arch": "x86_64", "landlock_abi": 1}
+        )()
+        module = type(
+            "Module",
+            (),
+            {
+                "probe_support": staticmethod(lambda: support),
+                "table_for_machine": staticmethod(lambda arch: object()),
+                "work_root_refusal": staticmethod(lambda table, work: None),
+                "InterpreterLayout": type(
+                    "Layout", (), {"current": staticmethod(lambda: None)}
+                ),
+                "build_rule_set": staticmethod(build_rule_set),
+            },
+        )()
+        worker = protocol._Worker()
+        worker._owns_group = True
+        worker._confinement = lambda: module  # type: ignore[method-assign]
+        assert worker._isolate(parsed) == "stopped by the test"
+        assert sorted(seen["bag_paths"]) == sorted(
+            ["/g/read", "/g/read.txt", "/g/write", "/g/write.txt"]
+        )
+        assert "/o/site-packages" in seen["list_dirs"]
+        assert "/o/dir" in seen["read_dirs"]

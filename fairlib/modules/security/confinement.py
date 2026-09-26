@@ -56,7 +56,7 @@ import os
 import stat
 import sys
 import sysconfig
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence, Union
 
@@ -1096,9 +1096,10 @@ class LinkWalk:
     """One walk of a path: where it led, a written link on the way, or why it stopped.
 
     reached is the real path the walk arrived at, None when it could not
-    finish; link and root name the first link on the way strictly beneath
-    one of the roots it was given; unfinished says why the walk stopped
-    (more than 40 links, a link that could not be read, a relative path).
+    finish; links are the links it followed, in order; link and root name
+    the first of them strictly beneath one of the roots it was checked
+    against; unfinished says why the walk stopped (more than 40 links, a
+    link that could not be read, a relative path).
     """
 
     path: str
@@ -1106,6 +1107,21 @@ class LinkWalk:
     link: Optional[str] = None
     root: Optional[str] = None
     unfinished: Optional[str] = None
+    links: tuple[str, ...] = ()
+
+    def against(self, write_roots: Sequence[str]) -> "LinkWalk":
+        """This walk with the links it followed checked against write_roots.
+
+        Nothing is looked up again: the test reads the links this walk
+        recorded, so a caller that learns its roots from other walks checks
+        each walk once they are known.
+        """
+        if self.unfinished is not None:
+            return self
+        written = link_beneath(self.links, write_roots)
+        if written is None:
+            return replace(self, link=None, root=None)
+        return replace(self, link=written[0], root=written[1])
 
     @property
     def rule_path(self) -> Optional[str]:
@@ -1141,10 +1157,7 @@ def link_walk(path: str, write_roots: Sequence[str]) -> LinkWalk:
     if isinstance(walked, str):
         return LinkWalk(path, unfinished=walked)
     _, reached, links = walked
-    written = link_beneath(links, write_roots)
-    if written is not None:
-        return LinkWalk(path, reached, link=written[0], root=written[1])
-    return LinkWalk(path, reached)
+    return LinkWalk(path, reached, links=links).against(write_roots)
 
 
 def library_paths(layout: InterpreterLayout) -> list[str]:
@@ -1178,11 +1191,12 @@ def _split_around(
     its rule is on the path that walk reached. An entry that resolves to
     nothing, such as a dangling symlink, gets no rule; nor does one whose
     walk passes a link beneath one of granted, or cannot finish (a loop,
-    more than 40 links). granted is every path the child is granted and its
-    work directory: another dispatch under the same bag may write a path
-    this one only reads. Such an entry is left out rather than refusing the
-    run: it is another package beside fairlib's, which the child does not
-    need in order to start.
+    more than 40 links). granted is every path the bag grants the child,
+    and its work directory: another dispatch under the same bag may write a
+    path this one only reads. The rules the child's own code needs are not
+    among them, since no dispatch writes them. Such an entry is left out
+    rather than refusing the run: it is another package beside fairlib's,
+    which the child does not need in order to start.
     """
     lists: list[str] = []
     dirs: list[str] = []
@@ -1271,6 +1285,7 @@ def build_rule_set(
     list_dirs: Sequence[str] = (),
     write_dirs: Sequence[str] = (),
     write_files: Sequence[str] = (),
+    bag_paths: Sequence[str] = (),
 ) -> Union[RuleSet, str]:
     """Describe what a confined child may reach, or say why it cannot be.
 
@@ -1297,11 +1312,15 @@ def build_rule_set(
     a write root holds is on the way or the walk cannot finish. An entry
     beside the package and a sys.path directory get no rule instead, since
     the child starts without them, and for them a link beneath any path the
-    child is granted counts, not only a written one: another dispatch under
-    the same bag may write a path this one only reads.
+    bag grants the child, or its work directory, counts, not only a written
+    one: another dispatch under the same bag may write a path this one only
+    reads. bag_paths are the bag's grants of every kind; the write roots
+    count whether or not they are named there, and a rule the caller adds
+    for the child's own code (an origin rule) does not count, since no
+    dispatch writes it.
     """
     write_roots = (work_dir, *write_dirs, *write_files)
-    granted = (*write_roots, *read_dirs, *read_files, *list_dirs)
+    granted = (*write_roots, *bag_paths)
     venv_config = os.path.join(layout.prefix, _VENV_CONFIG)
     has_venv_config = _real(layout.prefix) != _real(
         layout.base_prefix
@@ -1352,10 +1371,11 @@ def build_rule_set(
     for entry_path in layout.sys_path:
         if not os.path.isabs(entry_path) or not os.path.isdir(entry_path):
             continue
-        # An entry whose walk passes a link beneath a granted path, which
-        # this or another dispatch of the bag could repoint, or cannot
-        # finish, gets no rule rather than a refusal: the list rule only
-        # shows names, and a run needs none.
+        # An entry whose walk passes a link beneath a path the bag grants
+        # the child, or its work directory, which this or another dispatch
+        # of the bag could repoint, or cannot finish, gets no rule rather
+        # than a refusal: the list rule only shows names, and a run needs
+        # none.
         resolved = link_walk(entry_path, granted).rule_path
         if resolved is None:
             continue

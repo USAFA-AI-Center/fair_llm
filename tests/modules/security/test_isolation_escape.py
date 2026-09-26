@@ -1291,3 +1291,35 @@ class TestAGrantIsBoundToWhatWasChecked:
         text = _shell(_shell_executor(inside), "echo made > made.txt; cat made.txt")
         assert "(exit 0)" in text and "made" in text, text
         assert (inside / "made.txt").read_text() == "made\n"
+
+
+@supported_host_only
+class TestAGrantSwappedRightAfterTheParentsWalk:
+    """The parent sends the path its checked walk reached, so a swap after it moves no rule."""
+
+    def test_a_link_swapped_in_after_the_parents_walk_writes_nothing_outside(
+        self, nested_grant, monkeypatch
+    ):
+        root, out, outside = (
+            nested_grant["root"],
+            nested_grant["out"],
+            nested_grant["outside"],
+        )
+        real_lookup = confinement.lookup_entries
+        swapped: list[str] = []
+
+        def lookup_then_swap(path: str) -> object:
+            answer = real_lookup(path)
+            if path == str(out) and not swapped:
+                _swap_for_link(out, outside)
+                swapped.append(path)
+            return answer
+
+        monkeypatch.setattr(confinement, "lookup_entries", lookup_then_swap)
+        raised, text = _raised_text(
+            _nested_executor(root, out), f"echo x > {out}/pwned"
+        )
+        assert swapped, "the hook never ran"
+        assert list(outside.iterdir()) == []
+        assert isinstance(raised, ToolInvocationError)
+        assert str(out) in text and "link" in text, text

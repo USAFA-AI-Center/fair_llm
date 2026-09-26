@@ -117,13 +117,17 @@ remains permissive for grant checks.
   is refused before the child starts, naming it and the grant: the
   interpreter and every link and directory on its path, its `pyvenv.cfg`
   and the `home` it names, its library directories as the interpreter
-  reports them and at their real paths, fairlib's package and the worker, the
+  reports them and at their real paths, each link at the top of a library
+  directory (a linked `.pth` file, `sitecustomize` or top-level package) and
+  what it reaches, fairlib's package and the worker, the
   `systemd-run` launcher when a task bound is set (looked up in `/usr/bin`
   and `/bin` only, never the agent's `PATH`), each declared program and
   every link and directory on its way, a script's interpreter and a
   loader's directory. A grant binds to the object at its real path when
-  the child starts. The parent resolves each granted path once, the bag's
-  and the origin rules' alike, and sends its real path; a link on a granted
+  the child starts. The parent walks each granted path once, the bag's and
+  the origin rules' alike, and sends the path that one checked walk
+  reached, never a second lookup of it; its startup, link and
+  temp-directory checks read those same paths; a link on a granted
   path's way that one of the bag's paths or a write grant of the dispatch
   holds, whether this dispatch writes or only reads (a bag holding
   `/w` and `/w/out` where `/w/out` is, or has become, a link) is refused
@@ -148,10 +152,12 @@ remains permissive for grant checks.
   link on the way lies under one of those or the walk cannot finish (more
   than 40 links, a link that cannot be read). An entry beside fairlib's
   package or a `sys.path` directory reached through a link beneath any path
-  the child is granted, or its work directory, gets no rule, and neither
+  the bag grants the child, or its work directory, gets no rule, and neither
   does one whose walk cannot finish, so a link that another dispatch under
   the same bag may write (a reading tool beside a mutating one) moves no
-  rule either. The refusal sees only the write grants of the dispatch being
+  rule either. The rules for the child's own code (the tool module's
+  origin rules) do not count there, since no dispatch writes them: a
+  package linked into site-packages keeps its rule. The refusal sees only the write grants of the dispatch being
   resolved: a path that another manager's bag grants is outside it, and a
   program planted there shadows a declared one as a package's script does.
   A declared program whose loader the interpreter's

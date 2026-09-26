@@ -106,7 +106,7 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 from importlib.machinery import ModuleSpec
-from typing import Callable, Mapping, Optional, Sequence, Union
+from typing import Callable, Iterable, Mapping, Optional, Sequence, Union
 
 from fairlib.core import config
 from fairlib.core.capability_bag import bag_from_wire
@@ -540,12 +540,41 @@ def _file_of(spec: ModuleSpec, subject: str) -> str:
     return os.path.abspath(spec.origin)
 
 
-def _canonical(rules: Mapping[str, Sequence[str]]) -> dict[str, tuple[str, ...]]:
-    """rules with each path replaced by its real path, the path a child's rule is opened at."""
-    return {
-        kind: tuple(os.path.realpath(path) for path in paths)
-        for kind, paths in rules.items()
-    }
+def _walk_each(paths: Iterable[str]) -> dict[str, confinement.LinkWalk]:
+    """One walk of each path, checked against no root yet; a path named twice is walked once.
+
+    Every path the parent sends is taken from its walk here: the rule is
+    on the path this walk reached, and the links it followed are the ones
+    later checked against the dispatch's writable paths, never those of a
+    second lookup.
+    """
+    walks: dict[str, confinement.LinkWalk] = {}
+    for path in paths:
+        if path not in walks:
+            walks[path] = confinement.link_walk(path, ())
+    return walks
+
+
+def _reached(
+    rules: Mapping[str, Sequence[str]], walks: Mapping[str, confinement.LinkWalk]
+) -> dict[str, tuple[str, ...]]:
+    """rules with each path replaced by the path its walk reached, the path a child's rule is opened at.
+
+    _run refuses an unfinished walk before it asks, so each walk reached a
+    path; one that did not is refused here rather than sent as named.
+    """
+    reached: dict[str, tuple[str, ...]] = {}
+    for kind, paths in rules.items():
+        ends: list[str] = []
+        for path in paths:
+            end = walks[path].reached
+            if end is None:
+                raise SandboxWorkerError(
+                    f"internal: the walk of {path} reached no path to send."
+                )
+            ends.append(end)
+        reached[kind] = tuple(ends)
+    return reached
 
 
 def _origin_rules(modules: Sequence[str], subject: str) -> dict[str, tuple[str, ...]]:
@@ -1010,20 +1039,24 @@ def _written_link_refusal(
     applies to the paths it derives itself, so parent and child agree on
     which link a write grant holds.
     """
-    walk = confinement.link_walk(dependency.path, grants)
+    return _walk_refusal(
+        dependency.label, confinement.link_walk(dependency.path, grants)
+    )
+
+
+def _walk_refusal(label: str, walk: confinement.LinkWalk) -> Optional[str]:
+    """Why the checked walk of the path label names gives no rule; None when it gives one."""
     if walk.unfinished is not None:
-        return (
-            f"{dependency.label} {dependency.path} cannot be checked: {walk.unfinished}"
-        )
+        return f"{label} {walk.path} cannot be checked: {walk.unfinished}"
     if walk.link is None:
         return None
-    if walk.link == dependency.path:
+    if walk.link == walk.path:
         return (
-            f"{dependency.label} {walk.link} is a link, which lies under "
+            f"{label} {walk.link} is a link, which lies under "
             f"the writable path {walk.root}"
         )
     return (
-        f"{dependency.label} {dependency.path} is reached through "
+        f"{label} {walk.path} is reached through "
         f"the link {walk.link}, which lies under the writable path {walk.root}"
     )
 
@@ -1035,9 +1068,11 @@ def _dependency_refusal(
 
     No entry a dependency's lookup reads may lie under a write grant, nor
     the path it reaches be one; a tree must hold no write grant either. Of
-    a links_only dependency, only the links on the way count.
+    a links_only dependency, only the links on the way count. write_grants
+    are the paths the parent's walks of them reached, compared as given
+    and never resolved again.
     """
-    grants = [os.path.realpath(grant) for grant in write_grants]
+    grants = list(write_grants)
     for dependency in dependencies:
         if dependency.links_only:
             refusal = _written_link_refusal(dependency, grants)
@@ -1075,8 +1110,12 @@ def _startup_dependencies(
     beside that path and one directory up and the home that file names, the
     worker and the confinement module beside it, the interpreter's library
     directories as it reports them and, as trees, their real paths (whose
-    .pth files run at the start) and fairlib's package. The rest of the
-    import path is not among them: that is the caller's to keep apart.
+    .pth files run at the start) and fairlib's package. Each link at the
+    top of a library directory is a tree of its own, looked up as the
+    import does: a .pth file, sitecustomize or a package linked in from
+    elsewhere runs as the child starts, so neither its lookup nor what it
+    reaches may lie under a write grant. The rest of the import path is
+    not among them: that is the caller's to keep apart.
     """
     found: list[_Dependency] = []
     executable = sys.executable or ""
@@ -1106,9 +1145,15 @@ def _startup_dependencies(
             ),
         ),
     ]
+    roots = confinement.library_roots(layout)
     found += [
         _Dependency("the interpreter's library directory", root, tree=True)
-        for root in confinement.library_roots(layout)
+        for root in roots
+    ]
+    found += [
+        _Dependency("the link in the interpreter's library directory", link, tree=True)
+        for root in roots
+        for link in _top_level_links(root)
     ]
     found.append(
         _Dependency("the fairlib package", confinement.FAIRLIB_ROOT, tree=True)
@@ -1118,6 +1163,19 @@ def _startup_dependencies(
         for path in confinement.library_paths(layout)
     ]
     return found
+
+
+def _top_level_links(directory: str) -> list[str]:
+    """The entries at the top of directory that are links, read without following one.
+
+    A directory that cannot be listed has none to name: its own tree
+    dependency still stands, and a child cannot import from it either.
+    """
+    try:
+        with os.scandir(directory) as entries:
+            return sorted(entry.path for entry in entries if entry.is_symlink())
+    except OSError:
+        return []
 
 
 # The most an environment file is read for its home, far above any real one.
@@ -2493,6 +2551,32 @@ class BoundedRunner:
                     search_path = programs.search_path
                     script_names = programs.script_names
                     script_shell = programs.script_shell
+            # Every path sent is the path its one checked walk reached: the
+            # startup, link and temp-directory checks read those same paths,
+            # and nothing resolves one again before the send. A swap after
+            # the walk is the child's no-follow open's to refuse.
+            labelled = [
+                *(
+                    ("the tool's module path", path)
+                    for paths in origins.values()
+                    for path in paths
+                ),
+                *(
+                    ("the granted path", path)
+                    for paths in grants.values()
+                    for path in paths
+                ),
+            ]
+            walks = _walk_each(path for _, path in labelled)
+            for label, path in labelled:
+                unfinished = walks[path].unfinished
+                if unfinished is not None:
+                    raise _grant_link_refusal(
+                        subject, f"{label} {path} cannot be checked: {unfinished}"
+                    )
+            origins = _reached(origins, walks)
+            grants = _reached(grants, walks)
+            bag_reached = _reached({"bag": bag_paths}, walks)["bag"]
             write_grants = (
                 *grants[protocol.FIELD_WRITE_DIRS],
                 *grants[protocol.FIELD_WRITE_FILES],
@@ -2517,23 +2601,16 @@ class BoundedRunner:
             # A mutating tool dispatched under the same bag writes every one of
             # its paths, so a link under any of them is movable even when this
             # dispatch only reads.
-            writable = (*write_grants, *bag_paths)
+            writable = (*write_grants, *bag_reached)
             if writable:
-                reason = _dependency_refusal(
-                    _grant_dependencies(
-                        [path for paths in grants.values() for path in paths],
-                        [path for paths in origins.values() for path in paths],
-                    ),
-                    writable,
-                )
-                if reason is not None:
-                    raise _grant_link_refusal(subject, reason)
+                for label, path in labelled:
+                    reason = _walk_refusal(label, walks[path].against(writable))
+                    if reason is not None:
+                        raise _grant_link_refusal(subject, reason)
             if write_grants:
                 refusal = _temp_directory_refusal(subject, write_grants)
                 if refusal is not None:
                     raise refusal
-            origins = _canonical(origins)
-            grants = _canonical(grants)
         if not os.path.isfile(self._worker_path):
             raise SandboxWorkerError(
                 f"The bounded child's script is not a file: {self._worker_path}"

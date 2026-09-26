@@ -279,15 +279,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   child's start or a declared program's resolution reads (the interpreter and
   every link and directory on its path, its `pyvenv.cfg` and the `home` that
   file names, its library directories as the interpreter reports them and at
-  their real paths, fairlib's package and the worker, the task scope launcher,
+  their real paths, each link at the top of a library directory (a linked
+  `.pth` file, `sitecustomize` or package) and what it reaches, fairlib's
+  package and the worker, the task scope launcher,
   each declared program and every link and directory on its way) is refused before the child starts,
   naming it and the grant, so one call of that dispatch cannot plant or
   replace what its next call starts or is granted; the refusal says to grant
   a scratch copy. The refusal sees only the write grants of the dispatch
   being resolved: a path another manager's bag grants is outside it.
   A grant binds to the object at its real path when the child starts: the
-  parent resolves each granted path, the bag's and the origin rules' alike,
-  once and sends its real path; a link on a granted path's way that one of
+  parent walks each granted path, the bag's and the origin rules' alike,
+  once and sends the path that one checked walk reached, never a second
+  lookup of it, and its startup, link and temp-directory checks read those
+  same paths; a link on a granted path's way that one of
   the bag's paths or a write grant of the dispatch holds, for a reading
   dispatch too (a bag holding `/w` and `/w/out` where
   `/w/out` is, or has become, a link) is a `ConfigurationError` before the
@@ -307,8 +311,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their way lies under one of its write grants or its work directory, or
   when the walk cannot finish (more than 40 links, a link that cannot be
   read). An entry beside fairlib's package or a `sys.path` directory reached
-  through a link beneath any path the child is granted, or its work
-  directory, gets no rule, and neither does one whose walk cannot finish.
+  through a link beneath any path the bag grants the child, or its work
+  directory, gets no rule, and neither does one whose walk cannot finish;
+  the rules for the child's own code (the tool module's origin rules) do
+  not count there, so a package linked into site-packages keeps its rule.
   The parent's check of the links on a granted path's
   way is the same test. The work directory is made in the
   temp directory and named in the request by its real path; a write grant

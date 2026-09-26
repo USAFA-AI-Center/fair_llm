@@ -171,13 +171,15 @@ task bound is looked up in `/usr/bin` and `/bin` only, never the agent's
 `PATH`. An isolated dispatch whose write grants hold, or lie inside, what a
 child starts from or a declared program's lookup reads (the interpreter and
 its environment and the home it names, its library directories as the
-interpreter reports them and at their real paths, fairlib's package, the worker,
+interpreter reports them and at their real paths, each link at the top of a
+library directory (a linked `.pth` file, `sitecustomize` or package) and what
+it reaches, fairlib's package, the worker,
 the task scope launcher, each declared program and every link on the way)
 is refused before the child starts; grant a scratch copy. A grant binds to
-the object at its real path when the child starts: the parent sends each
-granted path's real path, a link on its way that one of the bag's paths or a
-write grant of the dispatch holds is refused, for a reading dispatch too,
-before the child starts, and the child adds each rule without following a
+the object at its real path when the child starts: the parent walks each
+granted path once and sends the path that walk reached, a link on its way
+that one of the bag's paths or a write grant of the dispatch holds is
+refused, for a reading dispatch too, before the child starts, and the child adds each rule without following a
 link, so a link put on a granted path later
 refuses the child rather than moving the grant. A write grant that is, or
 holds, the temp directory the child's work directory is made in is refused
