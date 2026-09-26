@@ -76,7 +76,9 @@ _KNOWN_LANDLOCK_ABI = 9
 @dataclass(frozen=True)
 class SyscallTable:
     """The call numbers of one architecture, keyed by the audit value the
-    kernel reports for it. An unverified table is shipped but never used to
+    kernel reports for it: the calls the filter classifies and the calls the
+    child makes itself (Landlock's and openat2, which the filter lets
+    through). An unverified table is shipped but never used to
     confine: the support probe refuses its architecture. reviewed_through is
     the highest call number the filter classifies, and unassigned holds the
     inclusive ranges below it that the reviewed kernel leaves empty; every
@@ -145,6 +147,7 @@ _X86_64_NUMBERS = {
     "landlock_create_ruleset": 444,
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
+    "openat2": 437,
     "prlimit64": 302,
     "setrlimit": 160,
     "setpriority": 141,
@@ -285,6 +288,7 @@ _AARCH64_NUMBERS = {
     "landlock_create_ruleset": 444,
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
+    "openat2": 437,
     "prlimit64": 261,
     "setrlimit": 164,
     "setpriority": 140,
@@ -1019,9 +1023,81 @@ def _within(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
 
-def library_roots(layout: InterpreterLayout) -> list[str]:
-    """The interpreter's library directories, resolved, that every isolated child reads."""
-    roots = [
+# The most links one lookup follows, as the kernel's own lookup allows.
+_MAX_LINKS = 40
+
+
+def lookup_entries(path: str) -> Union[tuple[tuple[str, ...], str], str]:
+    """Every entry the kernel looks up resolving path, and the path it reaches; or why not.
+
+    Each entry is named as its real directory joined with its name, which
+    is where a call would have to write to replace it. A link's target,
+    absolute or relative, is walked in its place, a link on the way to a
+    directory is an entry like any other, and .. leaves the real directory
+    reached so far, never the link. An entry that does not exist is looked
+    up all the same, so a path a call could create is named too. More than
+    40 links, as the kernel refuses them, is a reason.
+    """
+    if not os.path.isabs(path):
+        return f"{path} is not an absolute path"
+    pending = [part for part in path.split("/") if part]
+    current = "/"
+    entries: list[str] = []
+    links = 0
+    while pending:
+        name = pending.pop(0)
+        if name == ".":
+            continue
+        if name == "..":
+            current = os.path.dirname(current)
+            continue
+        entry = os.path.join(current, name)
+        entries.append(entry)
+        if not os.path.islink(entry):
+            current = entry
+            continue
+        links += 1
+        if links > _MAX_LINKS:
+            return f"{path} passes through more than {_MAX_LINKS} links"
+        try:
+            target = os.readlink(entry)
+        except OSError as exc:
+            return f"the link {entry} could not be read: {os.strerror(exc.errno or 0)}"
+        if os.path.isabs(target):
+            current = "/"
+        pending[:0] = [part for part in target.split("/") if part]
+    return tuple(entries), current
+
+
+def written_link(path: str, write_roots: Sequence[str]) -> Optional[str]:
+    """Why resolving path depends on a link a write root holds; None when it does not.
+
+    path is looked up as lookup_entries looks it up. A link met on the way
+    whose entry lies beneath one of write_roots, each a real path, is
+    named: a call that may write there could point it elsewhere between one
+    child and the next. A path lookup_entries cannot follow, such as one
+    through more links than the kernel follows, is no reason: it reaches
+    no object, and a rule on the path its resolution stops at is refused
+    when that path is opened without following a link.
+    """
+    walked = lookup_entries(path)
+    if isinstance(walked, str):
+        return None
+    for entry in walked[0]:
+        if not os.path.islink(entry):
+            continue
+        for root in write_roots:
+            if entry.startswith(root.rstrip("/") + "/"):
+                return (
+                    f"it is reached through the link {entry}, which lies under "
+                    f"the write root {root}"
+                )
+    return None
+
+
+def library_paths(layout: InterpreterLayout) -> list[str]:
+    """The interpreter's library directories as it reports them, links and all."""
+    paths = [
         layout.stdlib,
         layout.platstdlib,
         layout.purelib,
@@ -1031,18 +1107,34 @@ def library_roots(layout: InterpreterLayout) -> list[str]:
     if layout.libdir and layout.multiarch:
         nested = os.path.join(layout.libdir, layout.multiarch)
         if os.path.isdir(nested):
-            roots.append(nested)
-    return [_real(root) for root in roots if root]
+            paths.append(nested)
+    return [path for path in paths if path]
+
+
+def library_roots(layout: InterpreterLayout) -> list[str]:
+    """The interpreter's library directories, resolved, that every isolated child reads."""
+    return [_real(path) for path in library_paths(layout)]
+
+
+def _derived_path_refusal(
+    kind: str, path: str, write_roots: Sequence[str]
+) -> Optional[str]:
+    """The refusal of a path the child derives itself with a written link on its way."""
+    reason = written_link(path, write_roots)
+    if reason is None:
+        return None
+    return f"The {kind} {path} is not granted: {reason}."
 
 
 def _split_around(
-    root: str, kept_out: str
+    root: str, kept_out: str, write_roots: Sequence[str]
 ) -> Union[tuple[list[str], list[str], list[str]], str]:
     """Grant everything under root except the path to kept_out.
 
     Returns the list-only directories on the way down, and the directories
     and files beside that path, each resolved. An entry that resolves to
-    nothing, such as a dangling symlink, gets no rule.
+    nothing, such as a dangling symlink, gets no rule; one resolved through
+    a link that one of write_roots holds is the refusal.
     """
     lists: list[str] = []
     dirs: list[str] = []
@@ -1057,6 +1149,11 @@ def _split_around(
         for entry in entries:
             if entry.name == part:
                 continue
+            refusal = _derived_path_refusal(
+                "entry beside fairlib", entry.path, write_roots
+            )
+            if refusal is not None:
+                return refusal
             resolved = _real(entry.path)
             if not os.path.exists(resolved):
                 continue
@@ -1148,22 +1245,41 @@ def build_rule_set(
     again: the parent sends each as its real path, and each rule is later
     opened without following a link, so a link put on one after the
     parent checked it refuses the run instead of moving the grant.
+
+    The paths the child derives itself (the interpreter, its environment
+    file, its library directories, the fairlib package and the entries
+    beside it) are resolved here, so each is first looked up for a link
+    that a write root, the work directory included, holds: such a link
+    refuses the run. A sys.path directory reached through one gets no rule
+    instead, since listing it is only a convenience.
     """
+    write_roots = (work_dir, *write_dirs, *write_files)
+    venv_config = os.path.join(layout.prefix, _VENV_CONFIG)
+    has_venv_config = _real(layout.prefix) != _real(
+        layout.base_prefix
+    ) and os.path.isfile(venv_config)
+    derived = [
+        ("interpreter", layout.executable),
+        ("fairlib package", fairlib_root),
+        *(("library root", path) for path in library_paths(layout)),
+        *((("environment file", venv_config),) if has_venv_config else ()),
+    ]
+    for kind, path in derived:
+        refusal = _derived_path_refusal(kind, path, write_roots)
+        if refusal is not None:
+            return refusal
     package = _real(fairlib_root)
     exact, config = _never_granted(layout, fairlib_root)
     reads: list[str] = []
     lists: list[str] = [package, *list_dirs]
     files: list[str] = [_real(layout.executable), *read_files]
-    venv_config = os.path.join(layout.prefix, _VENV_CONFIG)
-    if _real(layout.prefix) != _real(layout.base_prefix) and os.path.isfile(
-        venv_config
-    ):
+    if has_venv_config:
         files.append(_real(venv_config))
     for root in (*library_roots(layout), *read_dirs):
         if root in exact or not (_within(package, root) and root != package):
             reads.append(root)
             continue
-        split = _split_around(root, package)
+        split = _split_around(root, package, write_roots)
         if isinstance(split, str):
             return split
         lists += split[0]
@@ -1180,6 +1296,10 @@ def build_rule_set(
             files.append(entry.path)
     for entry_path in layout.sys_path:
         if not os.path.isabs(entry_path) or not os.path.isdir(entry_path):
+            continue
+        # An entry a write root could repoint gets no rule rather than a
+        # refusal: the list rule only shows names, and a run needs none.
+        if written_link(entry_path, write_roots) is not None:
             continue
         resolved = _real(entry_path)
         if not any(_within(resolved, root) for root in reads):
@@ -1391,9 +1511,6 @@ def set_no_new_privs(table: SyscallTable) -> Optional[str]:
     return None if result == 0 else _failure("Setting no_new_privs", code)
 
 
-_OPENAT2 = 437
-"""The openat2 call number, the same on every architecture the tables name."""
-
 _AT_FDCWD = -100
 _RESOLVE_NO_MAGICLINKS = 0x02
 _RESOLVE_NO_SYMLINKS = 0x04
@@ -1409,7 +1526,7 @@ class _OpenHow(ctypes.Structure):
     ]
 
 
-def _openat2(path: str) -> tuple[int, int]:
+def _openat2(table: SyscallTable, path: str) -> tuple[int, int]:
     """Open path as an O_PATH descriptor following no link on the way; (fd or -1, errno).
 
     A kernel or C library that cannot make the call answers ENOSYS.
@@ -1419,27 +1536,18 @@ def _openat2(path: str) -> tuple[int, int]:
         mode=0,
         resolve=_RESOLVE_NO_SYMLINKS | _RESOLVE_NO_MAGICLINKS,
     )
-    try:
-        ctypes.set_errno(0)
-        result = int(
-            _libc().syscall(
-                ctypes.c_long(_OPENAT2),
-                ctypes.c_int(_AT_FDCWD),
-                ctypes.c_char_p(os.fsencode(path)),
-                ctypes.byref(how),
-                ctypes.c_size_t(ctypes.sizeof(how)),
-            )
-        )
-    except (OSError, AttributeError):
-        return -1, errno.ENOSYS
-    return result, ctypes.get_errno() if result < 0 else 0
+    return syscall(
+        table.numbers["openat2"],
+        ctypes.c_int(_AT_FDCWD),
+        ctypes.c_char_p(os.fsencode(path)),
+        ctypes.byref(how),
+        ctypes.c_size_t(ctypes.sizeof(how)),
+    )
 
 
-def _link_refusal(path: str, link: Optional[str]) -> str:
-    """The refusal of a rule path with a link on it; link names it when known."""
-    if link is None:
-        where = "is, or passes through, a link"
-    elif link == path.rstrip("/"):
+def _link_refusal(path: str, link: str) -> str:
+    """The refusal of a rule path with a link on it, naming the link."""
+    if link == path.rstrip("/"):
         where = "is a link"
     else:
         where = f"passes through the link {link}"
@@ -1451,7 +1559,7 @@ def _link_refusal(path: str, link: Optional[str]) -> str:
 
 
 def _walk_open(path: str) -> Union[int, str]:
-    """open_rule_path one component at a time, for a kernel without openat2."""
+    """open_rule_path one component at a time: a kernel without openat2, or a link openat2 met."""
     try:
         fd = os.open("/", os.O_PATH | os.O_CLOEXEC | os.O_DIRECTORY)
     except OSError as exc:
@@ -1477,14 +1585,16 @@ def _walk_open(path: str) -> Union[int, str]:
             os.close(fd)
 
 
-def open_rule_path(path: str) -> Union[int, str]:
+def open_rule_path(table: SyscallTable, path: str) -> Union[int, str]:
     """An O_PATH descriptor of the object at path, following no link; or why not.
 
     path must be absolute, with no . or .. part. No link is followed at any
     component, the last one and one written with a trailing slash included:
-    a link met on the way is a refusal that names it. openat2 resolves the
-    path in one call; a kernel without it is walked one component at a
-    time, each opened beneath the last without following a link.
+    a link met on the way is a refusal that names it. openat2, by the
+    table's number, resolves the path in one call; a kernel without it, or
+    one that meets a link, is walked one component at a time, each opened
+    beneath the last without following a link, so the refusal names the
+    component that is a link.
     """
     if (
         "\0" in path
@@ -1492,17 +1602,15 @@ def open_rule_path(path: str) -> Union[int, str]:
         or any(part in (".", "..") for part in path.split("/"))
     ):
         return f"The rule path {path!r} is not an absolute path free of . and .. parts."
-    fd, code = _openat2(path)
+    fd, code = _openat2(table, path)
     if fd >= 0:
         return fd
-    if code == errno.ELOOP:
-        return _link_refusal(path, None)
-    if code != errno.ENOSYS:
+    if code not in (errno.ENOSYS, errno.ELOOP):
         return _failure(f"Opening {path} for a Landlock rule", code)
     return _walk_open(path)
 
 
-def work_root_refusal(work_dir: str) -> Optional[str]:
+def work_root_refusal(table: SyscallTable, work_dir: str) -> Optional[str]:
     """Why work_dir is not the directory this process runs in; None when it is.
 
     work_dir is opened as a rule path is, following no link, and must be
@@ -1510,7 +1618,7 @@ def work_root_refusal(work_dir: str) -> Optional[str]:
     it is then a rule on the directory it runs in, whatever was renamed
     after the parent made it.
     """
-    opened = open_rule_path(work_dir)
+    opened = open_rule_path(table, work_dir)
     if isinstance(opened, str):
         return opened
     try:
@@ -1533,7 +1641,7 @@ def work_root_refusal(work_dir: str) -> Optional[str]:
 def _add_rule(
     table: SyscallTable, ruleset_fd: int, path: str, access: int, directory: bool
 ) -> Optional[str]:
-    fd = open_rule_path(path)
+    fd = open_rule_path(table, path)
     if isinstance(fd, str):
         return fd
     try:

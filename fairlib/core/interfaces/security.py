@@ -423,7 +423,8 @@ class AbstractSecurityManager(abc.ABC):
         from or a declared program's lookup reads (the interpreter and its
         environment file, its library directories, fairlib's package, the
         worker, the task scope launcher, each declared program and every
-        link on the way).
+        link on the way), or a granted path reached through a link that a
+        path of its bag or a write grant holds.
 
         In the child, current_isolation() reads the dispatch's level only
         under fairlib's bounded worker, which binds it once the child's own
@@ -447,8 +448,10 @@ class AbstractSecurityManager(abc.ABC):
                 executables declaration is malformed, or an isolated
                 dispatch carries a bag that grants a path that does not
                 exist, declares a program that does not resolve to one the
-                child may be granted, or may write what a child starts from
-                or a declared program's lookup reads.
+                child may be granted, may write what a child starts from
+                or a declared program's lookup reads, or grants a path
+                through a link that a path of its bag or a write grant
+                holds.
 
         tool_name is the name the registry dispatches the tool under; it
         names the run on its event and in its texts. None reads the tool's

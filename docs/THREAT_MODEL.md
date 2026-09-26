@@ -115,8 +115,9 @@ remains permissive for grant checks.
   `SideEffect.MUTATING` tool such as `ShellTool`) hold, or lie inside,
   anything the next child's start or a declared program's resolution reads
   is refused before the child starts, naming it and the grant: the
-  interpreter and every link and directory on its path, its `pyvenv.cfg`,
-  its library directories, fairlib's package and the worker, the
+  interpreter and every link and directory on its path, its `pyvenv.cfg`
+  and the `home` it names, its library directories as the interpreter
+  reports them and at their real paths, fairlib's package and the worker, the
   `systemd-run` launcher when a task bound is set (looked up in `/usr/bin`
   and `/bin` only, never the agent's `PATH`), each declared program and
   every link and directory on its way, a script's interpreter and a
@@ -138,7 +139,11 @@ remains permissive for grant checks.
   nor move what it is granted. A project granted whole
   with its in-tree virtual environment is refused; grant a scratch copy. The
   rest of the import path is not checked and stays the caller's to keep
-  apart. The refusal sees only the write grants of the dispatch being
+  apart. A `sys.path` directory the child reaches through a link under its
+  own write grants or work directory gets no list rule; one reached through a
+  link that only another dispatch may write (a reading tool under the same
+  bag as a mutating one) keeps its list rule, which shows names and no
+  contents. The refusal sees only the write grants of the dispatch being
   resolved: a path that another manager's bag grants is outside it, and a
   program planted there shadows a declared one as a package's script does.
   A declared program whose loader the interpreter's

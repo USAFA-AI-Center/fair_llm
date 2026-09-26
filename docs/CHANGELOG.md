@@ -277,8 +277,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   interpreter must be declared too). An isolated dispatch whose write grants
   (the bag's paths of a mutating tool) hold, or lie inside, anything the next
   child's start or a declared program's resolution reads (the interpreter and
-  every link and directory on its path, its `pyvenv.cfg`, its library
-  directories, fairlib's package and the worker, the task scope launcher,
+  every link and directory on its path, its `pyvenv.cfg` and the `home` that
+  file names, its library directories as the interpreter reports them and at
+  their real paths, fairlib's package and the worker, the task scope launcher,
   each declared program and every link and directory on its way) is refused before the child starts,
   naming it and the grant, so one call of that dispatch cannot plant or
   replace what its next call starts or is granted; the refusal says to grant
@@ -290,13 +291,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the bag's paths or a write grant of the dispatch holds, for a reading
   dispatch too (a bag holding `/w` and `/w/out` where
   `/w/out` is, or has become, a link) is a `ConfigurationError` before the
-  child starts, naming the link and the grant, while a host link no path
-  of the bag holds is followed there. The child adds each Landlock rule from a
+  child starts, naming the link and the grant (a tool module imported through
+  such a link is named as the tool's module path, and the refusal says to
+  import it from its real path), while a host link no path of the bag holds
+  is followed there. The child adds each Landlock rule from a
   descriptor it opens without following a link at any component (`openat2`
   with `RESOLVE_NO_SYMLINKS`, or a component-by-component `O_NOFOLLOW` walk
   on a kernel without it), so a link put on a granted path after the
   parent's checks refuses the child with `SandboxUnavailableError`, naming
-  the path, instead of moving the grant. The work directory is made in the
+  the path and the link, instead of moving the grant. The paths the child
+  derives itself (its interpreter, its `pyvenv.cfg`, its library
+  directories, fairlib's package and the entries beside it) refuse the child
+  the same way when a link on their way lies under one of its write grants
+  or its work directory, and a `sys.path` directory reached through such a
+  link gets no list rule. The work directory is made in the
   temp directory and named in the request by its real path; a write grant
   that is, or holds, that temp directory is a `ConfigurationError` before
   the child starts, saying to grant a directory inside it, and the child

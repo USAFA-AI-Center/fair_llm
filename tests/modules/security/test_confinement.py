@@ -129,6 +129,7 @@ X86_64_NUMBERS = {
     "landlock_create_ruleset": 444,
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
+    "openat2": 437,
     "prlimit64": 302,
     "setrlimit": 160,
     "setpriority": 141,
@@ -266,6 +267,7 @@ AARCH64_NUMBERS = {
     "landlock_create_ruleset": 444,
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
+    "openat2": 437,
     "prlimit64": 261,
     "setrlimit": 164,
     "setpriority": 140,
@@ -564,6 +566,9 @@ cachestat map_shadow_stack futex_wake futex_wait futex_requeue lsm_get_self_attr
 lsm_set_self_attr lsm_list_modules
 """.split()
 )
+# The calls the tables name because the child makes them itself, which the
+# filter lets through like any other reviewed call.
+CALLED_AND_ALLOWED = ("openat2",)
 # The refused names an architecture without the legacy path forms lacks.
 X86_ONLY_REFUSED = (
     "chmod",
@@ -708,9 +713,10 @@ class TestSyscallTables:
         self,
     ) -> None:
         assert X86.reviewed_through == max(KERNEL_X86_64.values())
-        classified = set(X86.numbers)
+        classified = set(X86.numbers) - set(CALLED_AND_ALLOWED)
         allowed = set(REVIEWED_ALLOWED)
         assert len(allowed) == len(REVIEWED_ALLOWED)
+        assert set(CALLED_AND_ALLOWED) <= allowed
         assert not classified & allowed
         assert classified | allowed == set(KERNEL_X86_64)
 
@@ -1446,6 +1452,8 @@ def _fake_syscalls(
     def fake(number: int, *arguments: object) -> tuple[int, int]:
         name = names[number]
         made.append(name)
+        if name == "openat2":
+            return answers.get(name, (-1, errno.ENOSYS))
         return answers.get(name, (0, 0))
 
     monkeypatch.setattr(confinement, "_syscall", fake)
@@ -1617,9 +1625,12 @@ _LINUX_ONLY = pytest.mark.skipif(
 )
 
 
+TABLE = X86
+
+
 def _no_openat2(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the kernel answer openat2 as a kernel that lacks it would."""
-    monkeypatch.setattr(confinement, "_openat2", lambda path: (-1, errno.ENOSYS))
+    monkeypatch.setattr(confinement, "_openat2", lambda table, path: (-1, errno.ENOSYS))
 
 
 @pytest.fixture
@@ -1648,7 +1659,7 @@ class TestARulePathIsOpenedWithoutFollowingLinks:
     def test_a_canonical_directory_opens_as_itself(
         self, linked_tree: dict[str, Path]
     ) -> None:
-        opened = confinement.open_rule_path(str(linked_tree["real"]))
+        opened = confinement.open_rule_path(TABLE, str(linked_tree["real"]))
         assert isinstance(opened, int), opened
         try:
             held = os.fstat(opened)
@@ -1660,7 +1671,9 @@ class TestARulePathIsOpenedWithoutFollowingLinks:
     def test_a_canonical_file_opens_as_itself(
         self, linked_tree: dict[str, Path]
     ) -> None:
-        opened = confinement.open_rule_path(str(linked_tree["real"] / "file.txt"))
+        opened = confinement.open_rule_path(
+            TABLE, str(linked_tree["real"] / "file.txt")
+        )
         assert isinstance(opened, int), opened
         os.close(opened)
 
@@ -1677,14 +1690,14 @@ class TestARulePathIsOpenedWithoutFollowingLinks:
             "middle": str(linked_tree["link"] / "inner"),
             "file": str(linked_tree["file_link"]),
         }[which]
-        refused = confinement.open_rule_path(path)
+        refused = confinement.open_rule_path(TABLE, path)
         assert isinstance(refused, str), refused
         assert "link" in refused
         assert path.rstrip("/") in refused or str(linked_tree["link"]) in refused
 
     def test_a_path_that_does_not_exist_is_named(self, tmp_path: Path) -> None:
         missing = str(tmp_path.resolve() / "absent")
-        refused = confinement.open_rule_path(missing)
+        refused = confinement.open_rule_path(TABLE, missing)
         assert isinstance(refused, str)
         assert missing in refused
 
@@ -1695,13 +1708,13 @@ class TestTheWalkNamesTheLinkItMet:
         self, linked_tree: dict[str, Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _no_openat2(monkeypatch)
-        refused = confinement.open_rule_path(str(linked_tree["link"] / "inner"))
+        refused = confinement.open_rule_path(TABLE, str(linked_tree["link"] / "inner"))
         assert isinstance(refused, str)
         assert str(linked_tree["link"]) in refused
 
     def test_a_relative_or_dotted_path_is_refused(self) -> None:
         for path in ("relative/dir", "/tmp/../tmp", "/tmp/./x"):
-            refused = confinement.open_rule_path(path)
+            refused = confinement.open_rule_path(TABLE, path)
             assert isinstance(refused, str), path
 
 
@@ -1763,7 +1776,7 @@ class TestTheWorkRootIsTheWorkingDirectory:
         work = tmp_path.resolve() / "work"
         work.mkdir()
         monkeypatch.chdir(work)
-        assert confinement.work_root_refusal(str(work)) is None
+        assert confinement.work_root_refusal(TABLE, str(work)) is None
 
     def test_another_directory_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1773,7 +1786,7 @@ class TestTheWorkRootIsTheWorkingDirectory:
         work.mkdir()
         other.mkdir()
         monkeypatch.chdir(work)
-        refused = confinement.work_root_refusal(str(other))
+        refused = confinement.work_root_refusal(TABLE, str(other))
         assert refused is not None
         assert str(other) in refused and "working directory" in refused
 
@@ -1785,6 +1798,206 @@ class TestTheWorkRootIsTheWorkingDirectory:
         link = tmp_path.resolve() / "work-link"
         link.symlink_to(work)
         monkeypatch.chdir(work)
-        refused = confinement.work_root_refusal(str(link))
+        refused = confinement.work_root_refusal(TABLE, str(link))
         assert refused is not None
         assert "link" in refused
+
+
+@_LINUX_ONLY
+class TestOpenat2GoesThroughTheTable:
+    """openat2 is a call number of each table, made through the one syscall helper."""
+
+    def test_both_tables_name_openat2(self) -> None:
+        assert X86.numbers["openat2"] == 437
+        assert ARM.numbers["openat2"] == 437
+
+    def test_the_rule_open_asks_the_table_s_number(
+        self, linked_tree: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        made = _fake_syscalls(monkeypatch, {})
+        opened = confinement.open_rule_path(TABLE, str(linked_tree["real"]))
+        assert isinstance(opened, int), opened
+        os.close(opened)
+        assert made == ["openat2"]
+
+    def test_a_faked_apply_reaches_no_kernel(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ruleset = os.open(os.devnull, os.O_RDONLY)
+        made = _fake_syscalls(monkeypatch, {"landlock_create_ruleset": (ruleset, 0)})
+
+        def no_libc() -> object:
+            raise AssertionError("the C library was reached")
+
+        monkeypatch.setattr(confinement, "_libc", no_libc)
+        failure = confinement.apply_landlock(TABLE, _one_rule(tmp_path), 4)
+        assert failure is None, failure
+        assert "openat2" in made and "landlock_restrict_self" in made
+
+    def test_a_missing_c_library_is_the_walk(
+        self, linked_tree: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def no_libc() -> object:
+            raise OSError("no C library")
+
+        monkeypatch.setattr(confinement, "_libc", no_libc)
+        refused = confinement.open_rule_path(TABLE, str(linked_tree["link"] / "inner"))
+        assert isinstance(refused, str)
+        assert f"passes through the link {linked_tree['link']}" in refused
+
+
+@_LINUX_ONLY
+class TestALoopFromOpenat2NamesTheLink:
+    def test_the_kernel_s_refusal_names_the_component(
+        self, linked_tree: dict[str, Path]
+    ) -> None:
+        refused = confinement.open_rule_path(TABLE, str(linked_tree["link"] / "inner"))
+        assert isinstance(refused, str)
+        assert f"passes through the link {linked_tree['link']}" in refused
+
+    def test_an_eloop_answer_is_the_walk_s_refusal(
+        self, linked_tree: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _fake_syscalls(monkeypatch, {"openat2": (-1, errno.ELOOP)})
+        refused = confinement.open_rule_path(TABLE, str(linked_tree["link"]))
+        assert isinstance(refused, str)
+        assert f"{linked_tree['link']} is a link" in refused
+
+
+@pytest.fixture
+def written_link(tmp_path: Path) -> dict[str, Path]:
+    """A write root w holding the link w/src to a directory outside it."""
+    base = tmp_path.resolve()
+    root = base / "w"
+    root.mkdir()
+    secret = base / "secret"
+    secret.mkdir()
+    (secret / "key").write_text("k")
+    (root / "src").symlink_to(secret)
+    work = base / "work"
+    work.mkdir()
+    return {"base": base, "w": root, "secret": secret, "work": work}
+
+
+class TestASysPathEntryThroughAWrittenLink:
+    """A sys.path entry reached through a link a write root holds gets no rule."""
+
+    def test_the_entry_gets_no_list_rule(self, written_link: dict[str, Path]) -> None:
+        entry = str(written_link["w"] / "src")
+        rules = build_rule_set(
+            str(written_link["work"]),
+            _layout("/opt/py", sys_path=(entry,)),
+            write_dirs=(str(written_link["w"]),),
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(written_link["secret"]) not in _all_paths(rules)
+        assert entry not in _all_paths(rules)
+
+    def test_a_link_further_on_the_way_counts_too(
+        self, written_link: dict[str, Path]
+    ) -> None:
+        alias = written_link["base"] / "alias"
+        alias.symlink_to(written_link["w"])
+        rules = build_rule_set(
+            str(written_link["work"]),
+            _layout("/opt/py", sys_path=(str(alias / "src"),)),
+            write_dirs=(str(written_link["w"]),),
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(written_link["secret"]) not in _all_paths(rules)
+
+    def test_a_link_in_the_work_directory_counts_too(
+        self, written_link: dict[str, Path]
+    ) -> None:
+        work = written_link["work"]
+        (work / "src").symlink_to(written_link["secret"])
+        rules = build_rule_set(
+            str(work), _layout("/opt/py", sys_path=(str(work / "src"),))
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(written_link["secret"]) not in rules.list_dirs
+
+    def test_a_host_link_no_write_root_holds_keeps_its_list_rule(
+        self, written_link: dict[str, Path]
+    ) -> None:
+        rules = build_rule_set(
+            str(written_link["work"]),
+            _layout("/opt/py", sys_path=(str(written_link["w"] / "src"),)),
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(written_link["secret"]) in rules.list_dirs
+
+
+class TestALayoutPathThroughAWrittenLinkIsRefused:
+    """Any other path the child derives itself refuses the run when a written link is on it."""
+
+    def test_a_library_root(self, written_link: dict[str, Path]) -> None:
+        site = str(written_link["w"] / "src")
+        refusal = build_rule_set(
+            str(written_link["work"]),
+            _layout("/opt/py", purelib=site, platlib=site),
+            write_dirs=(str(written_link["w"]),),
+        )
+        assert isinstance(refusal, str), refusal
+        assert site in refusal and str(written_link["w"]) in refusal
+
+    def test_the_interpreter(self, written_link: dict[str, Path]) -> None:
+        (written_link["secret"] / "python3").write_text("")
+        executable = str(written_link["w"] / "src" / "python3")
+        refusal = build_rule_set(
+            str(written_link["work"]),
+            _layout("/opt/py", executable=executable),
+            write_dirs=(str(written_link["w"]),),
+        )
+        assert isinstance(refusal, str), refusal
+        assert str(written_link["w"] / "src") in refusal
+
+    def test_a_sibling_beside_the_package(self, tmp_path: Path) -> None:
+        base = tmp_path.resolve()
+        site = base / "site-packages"
+        package = site / "fairlib"
+        (package / "core").mkdir(parents=True)
+        elsewhere = base / "elsewhere"
+        elsewhere.mkdir()
+        (site / "numpy").symlink_to(elsewhere)
+        work = base / "work"
+        work.mkdir()
+        refusal = build_rule_set(
+            str(work),
+            _layout("/opt/py", purelib=str(site), platlib=str(site), libdir=""),
+            fairlib_root=str(package),
+            write_dirs=(str(site),),
+        )
+        assert isinstance(refusal, str), refusal
+        assert str(site / "numpy") in refusal
+
+    def test_a_host_link_on_a_library_root_is_followed(
+        self, written_link: dict[str, Path]
+    ) -> None:
+        site = str(written_link["w"] / "src")
+        rules = build_rule_set(
+            str(written_link["work"]), _layout("/opt/py", purelib=site, platlib=site)
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(written_link["secret"]) in rules.read_dirs
+
+
+class TestALinkLoopBesideThePackageIsNoRefusal:
+    def test_a_looping_link_gets_no_rule_and_refuses_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        base = tmp_path.resolve()
+        site = base / "site-packages"
+        package = site / "fairlib"
+        (package / "core").mkdir(parents=True)
+        (site / "loop").symlink_to(site / "loop")
+        work = base / "work"
+        work.mkdir()
+        rules = build_rule_set(
+            str(work),
+            _layout("/opt/py", purelib=str(site), platlib=str(site), libdir=""),
+            fairlib_root=str(package),
+            write_dirs=(str(work),),
+        )
+        assert isinstance(rules, RuleSet), rules
+        assert str(site / "loop") not in _all_paths(rules)

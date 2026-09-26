@@ -11,6 +11,7 @@ one left behind fails the test that left it.
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import importlib
 import json
@@ -3623,7 +3624,7 @@ class TestTheLookupWalk:
         base = tmp_path.resolve()
         target = _made(base / "a") / "b"
         target.write_text("x")
-        entries, real = bounded_runner._lookup_entries(str(target))
+        entries, real = confinement.lookup_entries(str(target))
         assert entries[-2:] == (str(base / "a"), str(target))
         assert real == str(target)
 
@@ -3632,7 +3633,7 @@ class TestTheLookupWalk:
         target = _made(base / "opt") / "tool"
         target.write_text("x")
         link = _planted_link(base / "bin", "tool", target)
-        entries, real = bounded_runner._lookup_entries(str(link))
+        entries, real = confinement.lookup_entries(str(link))
         assert str(link) in entries
         assert str(target) in entries
         assert real == str(target)
@@ -3643,7 +3644,7 @@ class TestTheLookupWalk:
         target.write_text("x")
         _made(base / "bin")
         (base / "bin" / "tool").symlink_to(Path("..") / "opt" / "tool")
-        entries, real = bounded_runner._lookup_entries(str(base / "bin" / "tool"))
+        entries, real = confinement.lookup_entries(str(base / "bin" / "tool"))
         assert str(base / "bin" / "tool") in entries
         assert real == str(target)
 
@@ -3652,9 +3653,7 @@ class TestTheLookupWalk:
         tool = _made(base / "opt" / "v1") / "tool"
         tool.write_text("x")
         _planted_link(base / "p", "current", base / "opt" / "v1")
-        entries, real = bounded_runner._lookup_entries(
-            str(base / "p" / "current" / "tool")
-        )
+        entries, real = confinement.lookup_entries(str(base / "p" / "current" / "tool"))
         assert str(base / "p" / "current") in entries
         assert str(tool) in entries
         assert str(base / "p" / "current" / "tool") not in entries
@@ -3665,7 +3664,7 @@ class TestTheLookupWalk:
         _made(base / "x" / "y")
         (base / "x" / "z").write_text("x")
         (base / "l").symlink_to(base / "x" / "y")
-        entries, real = bounded_runner._lookup_entries(str(base / "l" / ".." / "z"))
+        entries, real = confinement.lookup_entries(str(base / "l" / ".." / "z"))
         assert real == str(base / "x" / "z")
         assert str(base / "x" / "z") in entries
         assert str(base / "z") not in entries
@@ -3678,7 +3677,7 @@ class TestTheLookupWalk:
             link = base / f"hop{index}"
             link.symlink_to(previous)
             previous = link
-        found = bounded_runner._lookup_entries(str(previous))
+        found = confinement.lookup_entries(str(previous))
         assert isinstance(found, str)
         assert "40" in found
 
@@ -3690,18 +3689,18 @@ class TestTheLookupWalk:
             link = base / f"hop{index}"
             link.symlink_to(previous)
             previous = link
-        found = bounded_runner._lookup_entries(str(previous))
+        found = confinement.lookup_entries(str(previous))
         assert not isinstance(found, str)
         assert found[1] == str(base / "end")
 
     def test_a_missing_tail_is_still_looked_up(self, tmp_path):
         base = tmp_path.resolve()
-        entries, real = bounded_runner._lookup_entries(str(base / "nope" / "f"))
+        entries, real = confinement.lookup_entries(str(base / "nope" / "f"))
         assert entries[-2:] == (str(base / "nope"), str(base / "nope" / "f"))
         assert real == str(base / "nope" / "f")
 
     def test_a_relative_path_is_a_reason(self):
-        assert isinstance(bounded_runner._lookup_entries("bin/python"), str)
+        assert isinstance(confinement.lookup_entries("bin/python"), str)
 
 
 def _writing_dispatch(runner: BoundedRunner, *prefixes: str) -> BoundedResult:
@@ -4315,3 +4314,110 @@ class TestTheWorkDirectoryTheRequestNames:
         assert seen["work_dir"] == seen["cwd"]
         assert seen["work_dir"] == os.path.realpath(seen["work_dir"])
         assert os.path.dirname(seen["work_dir"]) == str(real)
+
+
+@linux_only
+class TestTheUnresolvedLibraryPathsAreStartupDependencies:
+    """The interpreter looks its libraries up by the paths it reports, links and all."""
+
+    @pytest.fixture
+    def aliased(self, tmp_path: Path) -> dict[str, Path]:
+        base = tmp_path.resolve()
+        real = _made(base / "srv" / "py")
+        _made(real / "lib" / "site-packages")
+        _made(real / "bin")
+        aliases = _made(base / "aliases")
+        (aliases / "py").symlink_to(real)
+        return {"base": base, "aliases": aliases, "alias": aliases / "py"}
+
+    def test_a_library_path_through_a_written_link_is_refused(self, aliased):
+        site = str(aliased["alias"] / "lib" / "site-packages")
+        layout = dataclasses.replace(
+            confinement.InterpreterLayout.current(), purelib=site, platlib=site
+        )
+        reason = bounded_runner._dependency_refusal(
+            bounded_runner._startup_dependencies(
+                str(aliased["base"] / "w" / "worker.py"), layout
+            ),
+            [str(aliased["aliases"])],
+        )
+        assert reason is not None
+        assert str(aliased["alias"]) in reason and str(aliased["aliases"]) in reason
+
+    def test_the_environment_file_s_home_through_a_written_link_is_refused(
+        self, aliased, monkeypatch
+    ):
+        venv = _made(aliased["base"] / "venv")
+        started = _linked_interpreter(venv / "bin", "python")
+        (venv / "pyvenv.cfg").write_text(
+            f"include-system-site-packages = false\nhome = {aliased['alias'] / 'bin'}\n"
+        )
+        monkeypatch.setattr(sys, "executable", str(started))
+        reason = bounded_runner._dependency_refusal(
+            bounded_runner._startup_dependencies(
+                str(aliased["base"] / "w" / "worker.py"),
+                confinement.InterpreterLayout.current(),
+            ),
+            [str(aliased["aliases"])],
+        )
+        assert reason is not None
+        assert "home" in reason and str(aliased["alias"]) in reason
+
+    def test_a_home_no_write_grant_holds_is_no_reason(self, aliased, monkeypatch):
+        venv = _made(aliased["base"] / "venv")
+        started = _linked_interpreter(venv / "bin", "python")
+        (venv / "pyvenv.cfg").write_text(f"home = {aliased['alias'] / 'bin'}\n")
+        monkeypatch.setattr(sys, "executable", str(started))
+        reason = bounded_runner._dependency_refusal(
+            bounded_runner._startup_dependencies(
+                str(aliased["base"] / "w" / "worker.py"),
+                confinement.InterpreterLayout.current(),
+            ),
+            [str(_made(aliased["base"] / "elsewhere"))],
+        )
+        assert reason is None
+
+
+@linux_only
+class TestAToolModuleThroughALinkIsNamedAsTheModule:
+    """The link refusal of an origin names the tool's module, not a grant."""
+
+    def test_the_refusal_names_the_module_path_and_its_remedy(
+        self, tmp_path, monkeypatch, spawned
+    ):
+        base = tmp_path.resolve()
+        shared = _made(base / "shared")
+        project = _made(base / "project")
+        (project / "lib").symlink_to(shared)
+        (shared / "linked_origin_tool.py").write_text(
+            "from fairlib.modules.security.sandbox_selftest import SelftestTool\n"
+        )
+        monkeypatch.syspath_prepend(str(project / "lib"))
+        importlib.invalidate_caches()
+        importlib.import_module("linked_origin_tool")
+        runner = BoundedRunner(isolation_probe=_supported)
+        try:
+            with pytest.raises(ConfigurationError) as info:
+                runner.run(
+                    BOUNDED_TOOL_ENTRY_POINT,
+                    _carrying("linked_origin_tool:SelftestTool", str(project)),
+                    ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                    required=IsolationLevel.ISOLATED,
+                )
+        finally:
+            sys.modules.pop("linked_origin_tool", None)
+        text = str(info.value)
+        assert "the tool's module path" in text
+        assert "the granted path" not in text
+        assert "import the tool from its real path" in text
+        assert str(project / "lib") in text
+        assert spawned == []
+
+    def test_a_granted_path_keeps_its_own_label(self, tmp_path):
+        base = tmp_path.resolve()
+        root = _made(base / "w")
+        (root / "out").symlink_to(_made(base / "outside"))
+        reason = bounded_runner._dependency_refusal(
+            bounded_runner._grant_dependencies([str(root / "out")]), [str(root)]
+        )
+        assert reason is not None and reason.startswith("the granted path")

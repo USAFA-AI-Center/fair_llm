@@ -86,7 +86,9 @@ write_dirs and write_files for one that does; all empty below the isolated
 level and without a bag), required (the isolation level the run requires, by
 its public name: bounded or isolated), collect_artifacts (true when the
 reply carries the files the entry point left, false for a tool dispatch,
-whose output is its value alone) and result_fd (a descriptor number of 3 or
+whose output is its value alone), work_dir (the real path of the directory
+the child runs in; an isolated child confines itself only when the object
+there is its working directory) and result_fd (a descriptor number of 3 or
 more). The request is parsed under the interpreter's default integer digit
 limit, so a longer integer travels as a string. The parent enforces its
 configured request cap; the child refuses only a length above
@@ -1393,7 +1395,7 @@ class _Worker:
         table = module.table_for_machine(support.arch)
         if table is None:
             return f"The {support.arch} architecture has no syscall table."
-        refusal = module.work_root_refusal(request.work_dir)
+        refusal = module.work_root_refusal(table, request.work_dir)
         if refusal is not None:
             return refusal
         rules = module.build_rule_set(

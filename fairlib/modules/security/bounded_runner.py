@@ -984,52 +984,6 @@ def _read_loader(real: str) -> tuple[bool, Optional[str]]:
         return False, None
 
 
-# The most links one lookup follows, as the kernel's own lookup allows.
-_MAX_LINKS = 40
-
-
-def _lookup_entries(path: str) -> Union[tuple[tuple[str, ...], str], str]:
-    """Every entry the kernel looks up resolving path, and the path it reaches; or why not.
-
-    Each entry is named as its real directory joined with its name, which
-    is where a call would have to write to replace it. A link's target,
-    absolute or relative, is walked in its place, a link on the way to a
-    directory is an entry like any other, and .. leaves the real directory
-    reached so far, never the link. An entry that does not exist is looked
-    up all the same, so a path a call could create is named too. More than
-    40 links, as the kernel refuses them, is a reason.
-    """
-    if not os.path.isabs(path):
-        return f"{path} is not an absolute path"
-    pending = [part for part in path.split("/") if part]
-    current = "/"
-    entries: list[str] = []
-    links = 0
-    while pending:
-        name = pending.pop(0)
-        if name == ".":
-            continue
-        if name == "..":
-            current = os.path.dirname(current)
-            continue
-        entry = os.path.join(current, name)
-        entries.append(entry)
-        if not os.path.islink(entry):
-            current = entry
-            continue
-        links += 1
-        if links > _MAX_LINKS:
-            return f"{path} passes through more than {_MAX_LINKS} links"
-        try:
-            target = os.readlink(entry)
-        except OSError as exc:
-            return f"the link {entry} could not be read: {os.strerror(exc.errno or 0)}"
-        if os.path.isabs(target):
-            current = "/"
-        pending[:0] = [part for part in target.split("/") if part]
-    return tuple(entries), current
-
-
 def _written_grant(
     entry: str, reached: bool, write_grants: Sequence[str]
 ) -> Optional[str]:
@@ -1058,7 +1012,7 @@ def _dependency_refusal(
     """
     grants = [os.path.realpath(grant) for grant in write_grants]
     for dependency in dependencies:
-        walked = _lookup_entries(dependency.path)
+        walked = confinement.lookup_entries(dependency.path)
         if isinstance(walked, str):
             return f"{dependency.label} {dependency.path} cannot be checked: {walked}"
         entries, reached = walked
@@ -1103,25 +1057,29 @@ def _startup_dependencies(
     """The paths every isolated child reads as it starts, before it confines itself.
 
     The interpreter as it is started, the environment file it looks for
-    beside that path and one directory up, the worker and the confinement
-    module beside it, and, as trees, the interpreter's library directories
-    (whose .pth files run at the start) and fairlib's package. The rest of
-    the import path is not among them: that is the caller's to keep apart.
+    beside that path and one directory up and the home that file names, the
+    worker and the confinement module beside it, the interpreter's library
+    directories as it reports them and, as trees, their real paths (whose
+    .pth files run at the start) and fairlib's package. The rest of the
+    import path is not among them: that is the caller's to keep apart.
     """
     found: list[_Dependency] = []
     executable = sys.executable or ""
     if os.path.isabs(executable):
         directory = os.path.dirname(executable)
+        configs = [
+            os.path.join(directory, confinement._VENV_CONFIG),
+            os.path.join(os.path.dirname(directory), confinement._VENV_CONFIG),
+        ]
+        found.append(_Dependency("the interpreter", executable))
         found += [
-            _Dependency("the interpreter", executable),
-            _Dependency(
-                "the interpreter's environment file",
-                os.path.join(directory, confinement._VENV_CONFIG),
-            ),
-            _Dependency(
-                "the interpreter's environment file",
-                os.path.join(os.path.dirname(directory), confinement._VENV_CONFIG),
-            ),
+            _Dependency("the interpreter's environment file", config)
+            for config in configs
+        ]
+        found += [
+            _Dependency("the home the interpreter's environment file names", home)
+            for config in configs
+            for home in _environment_homes(config)
         ]
     found += [
         _Dependency("the worker", worker_path),
@@ -1140,12 +1098,59 @@ def _startup_dependencies(
     found.append(
         _Dependency("the fairlib package", confinement.FAIRLIB_ROOT, tree=True)
     )
+    found += [
+        _Dependency("the interpreter's library directory", path)
+        for path in confinement.library_paths(layout)
+    ]
     return found
 
 
-def _grant_dependencies(paths: Sequence[str]) -> list[_Dependency]:
-    """The granted paths of a dispatch, each checked for a link its bag or a write grant holds."""
-    return [_Dependency("the granted path", path, links_only=True) for path in paths]
+# The most an environment file is read for its home, far above any real one.
+_ENVIRONMENT_FILE_BYTES = 1 << 16
+
+
+def _environment_homes(config: str) -> list[str]:
+    """The absolute home values the environment file at config names; none when it is absent.
+
+    The interpreter finds its standard library through that home before
+    any fairlib code runs, so a link on the way to it is a dependency.
+    Each line is read as the interpreter reads it: a key, an equals sign
+    and a value, the key compared without case. Only a regular file is
+    read, so nothing planted at that path can hold the parent.
+    """
+    try:
+        fd = os.open(config, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return []
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return []
+        text = os.read(fd, _ENVIRONMENT_FILE_BYTES).decode("utf-8", "replace")
+    except OSError:
+        return []
+    finally:
+        os.close(fd)
+    homes: list[str] = []
+    for line in text.splitlines():
+        key, equals, value = line.partition("=")
+        home = value.strip()
+        if equals and key.strip().lower() == "home" and os.path.isabs(home):
+            homes.append(home)
+    return homes
+
+
+def _grant_dependencies(
+    granted: Sequence[str], modules: Sequence[str] = ()
+) -> list[_Dependency]:
+    """The granted paths and the tool's module paths of a dispatch, each checked
+    for a link its bag or a write grant holds."""
+    return [
+        *(
+            _Dependency("the tool's module path", path, links_only=True)
+            for path in modules
+        ),
+        *(_Dependency("the granted path", path, links_only=True) for path in granted),
+    ]
 
 
 def _grant_link_refusal(subject: str, reason: str) -> ConfigurationError:
@@ -1154,8 +1159,8 @@ def _grant_link_refusal(subject: str, reason: str) -> ConfigurationError:
         f"{subject} is granted a path through a link it may write: {reason}. "
         "A call could point that link elsewhere and move the grant, so a "
         "grant is taken only through links no path of its bag and no write "
-        "grant of the dispatch holds. Grant the real path, or keep links out "
-        "of the bag's paths."
+        "grant of the dispatch holds. Grant the real path, import the tool "
+        "from its real path, or keep links out of the bag's paths."
     )
 
 
@@ -2352,9 +2357,12 @@ class BoundedRunner:
                 that grants a path that does not exist, declares a program
                 that does not resolve to one its child may be granted, or
                 may write a path a child starts from or a declared program's
-                lookup reads, or declares an interpreter name that needs a
-                script while the work directory's mount executes nothing;
-                refused before any child starts.
+                lookup reads, or grants a path, or runs a tool whose module
+                is, reached through a link that a path of its bag or a write
+                grant holds, or may write the temp directory its child's work
+                directory is made in, or declares an interpreter name that
+                needs a script while the work directory's mount executes
+                nothing; refused before any child starts.
             ResourceBoundExceededError: A bound stopped the run; bound says
                 which.
             SandboxWorkerError: Anything else: a refusal before the spawn,
@@ -2498,12 +2506,8 @@ class BoundedRunner:
             if writable:
                 reason = _dependency_refusal(
                     _grant_dependencies(
-                        [
-                            path
-                            for rules in (origins, grants)
-                            for paths in rules.values()
-                            for path in paths
-                        ]
+                        [path for paths in grants.values() for path in paths],
+                        [path for paths in origins.values() for path in paths],
                     ),
                     writable,
                 )
