@@ -323,8 +323,11 @@ def test_a_driver_setup_failure_is_a_configuration_error():
     manager = _FakeManager(
         result=_result({"setup_error": "ModuleNotFoundError: No module named 'pytest'"})
     )
-    with pytest.raises(ConfigurationError, match="No module named 'pytest'"):
+    with pytest.raises(ConfigurationError, match="No module named 'pytest'") as info:
         _call(manager, _submission(GOOD_ADD))
+    text = str(info.value)
+    assert "reported that it could not set the run up" in text
+    assert "before any student code ran" not in text
 
 
 def test_the_driver_reports_a_setup_failure_before_the_student_code(

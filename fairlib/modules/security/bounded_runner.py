@@ -116,6 +116,7 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
     SandboxWorkerError,
 )
+from fairlib.core.interfaces.security import _is_program_name
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.limits import (
     bounded,
@@ -725,15 +726,6 @@ def _search_path() -> tuple[str, ...]:
     return _SEARCH_DIRECTORIES if first is None else (first, *_SEARCH_DIRECTORIES)
 
 
-def _is_program_name(name: object) -> bool:
-    return (
-        type(name) is str
-        and name not in ("", ".", "..")
-        and "/" not in name
-        and "\0" not in name
-    )
-
-
 def _find_program(name: str) -> Optional[str]:
     """Where name is found on the fixed search path, unresolved; None when nowhere.
 
@@ -932,6 +924,34 @@ def _written_grant(path: str, write_grants: Sequence[str]) -> Optional[str]:
     return _within_any(path, [os.path.realpath(grant) for grant in write_grants])
 
 
+# The most links followed from a found entry, as the kernel's own lookup allows.
+_MAX_LINK_HOPS = 40
+
+
+def _link_hops(where: str) -> Union[list[str], str]:
+    """Every path from where to the file it finally names, or why the chain is unreadable.
+
+    Each hop is the link's own path with its directory resolved, so a hop
+    reached through a directory link is named where it really lies. The
+    last entry is the first path that is not a link.
+    """
+    hops: list[str] = []
+    current = where
+    for _ in range(_MAX_LINK_HOPS + 1):
+        hop = os.path.join(
+            os.path.realpath(os.path.dirname(current)), os.path.basename(current)
+        )
+        hops.append(hop)
+        if not os.path.islink(hop):
+            return hops
+        try:
+            target = os.readlink(hop)
+        except OSError as exc:
+            return f"the link {hop} could not be read: {os.strerror(exc.errno or 0)}"
+        current = os.path.join(os.path.dirname(hop), target)
+    return f"it passes through more than {_MAX_LINK_HOPS} links"
+
+
 def resolve_executables(
     carried: object, subject: str, *, write_grants: Sequence[str] = ()
 ) -> _Programs:
@@ -945,11 +965,13 @@ def resolve_executables(
     interpreter is the interpreter or a declared program, and an ELF
     program's loader lies under the library directories every isolated
     child reads, or in a system library directory, whose directory is then
-    granted as well; a static program needs neither. A program found, or
-    resolving, under a path the dispatch may write (write_grants, the
-    bag's paths of a mutating tool) is refused, and so is a loader
-    directory there: a call could plant or replace the file, and what it
-    names would widen the next call's grant. The child's work directory is
+    granted as well; a static program needs neither. A program whose found
+    entry, any link on the way to its file, or the file itself lies under a
+    path the dispatch may write (write_grants, the bag's paths of a mutating
+    tool) is refused, and so is a loader directory there: a call could
+    plant or replace a link or the file, and what it names would widen the
+    next call's grant. Only this dispatch's write grants are seen; a path
+    another manager or bag may write is outside this check. The child's work directory is
     new for each run and holds nothing when programs are resolved. Anything
     refused refuses the whole dispatch, naming the program, before any
     child starts. The child's PATH is the interpreter's directory first,
@@ -982,19 +1004,22 @@ def resolve_executables(
                 f"{subject} declares the program {name!r}, found at {where}: {refusal}"
             )
         if name not in _INTERPRETER_NAMES:
-            entry = os.path.join(
-                os.path.realpath(os.path.dirname(where)), os.path.basename(where)
-            )
-            writable = _written_grant(entry, write_grants) or _written_grant(
-                real, write_grants
-            )
-            if writable is not None:
+            hops = _link_hops(where)
+            if isinstance(hops, str):
                 raise ConfigurationError(
-                    f"{subject} declares the program {name!r}, found at {where} "
-                    f"({real}), which lies under {writable}, a path this dispatch "
-                    "may write: a call could plant or replace it there. Grant a "
-                    "scratch copy that holds no program the tool declares."
+                    f"{subject} declares the program {name!r}, found at {where}, "
+                    f"which cannot be granted: {hops}."
                 )
+            for hop in (*hops, real):
+                writable = _written_grant(hop, write_grants)
+                if writable is not None:
+                    raise ConfigurationError(
+                        f"{subject} declares the program {name!r}, found at {where} "
+                        f"({real}), whose path {hop} lies under {writable}, a path "
+                        "this dispatch may write: a call could plant or replace it "
+                        "there. Grant a scratch copy that holds no program the tool "
+                        "declares."
+                    )
         try:
             mode = os.stat(real).st_mode
         except OSError as exc:

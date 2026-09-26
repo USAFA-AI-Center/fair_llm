@@ -273,8 +273,9 @@ def _grade(result: BoundedResult) -> CodeTestReport:
 
     A raise in the child is not a pass, and neither is a result global of
     any shape but the driver's own: the student code runs in the driver's
-    interpreter and can overwrite it. A driver that could not set the run
-    up, before any student code ran, raises ConfigurationError.
+    interpreter and can overwrite it. A driver that reports it could not
+    set the run up raises ConfigurationError; student code can forge that
+    report like any other result.
     """
     value = result.value
     if (
@@ -284,8 +285,8 @@ def _grade(result: BoundedResult) -> CodeTestReport:
         and type(value["setup_error"]) is str
     ):
         raise ConfigurationError(
-            "The grading driver could not set the run up in the isolated child, "
-            "before any student code ran: "
+            "The grading driver reported that it could not set the run up in "
+            "the isolated child: "
             f"{bounded(value['setup_error'], _RAISED_TEXT_CHARS)}"
         )
     if result.raised is not None:
@@ -347,8 +348,8 @@ class CodeExecutionTool(AbstractTool):
     the manager raised it and is never a grade: SandboxWorkerError when the
     child died outside the tests (os._exit in the submission included),
     SandboxUnavailableError, ResourceBoundExceededError for any bound but
-    the wall, and ConfigurationError when the driver could not set the run
-    up before the student code ran.
+    the wall, and ConfigurationError when the driver reports it could not
+    set the run up (a report the student code can forge like any other).
 
     The grade is what the confined run reports, not a tamper-proof one:
     the student code shares the driver's interpreter. pytest plugins are
@@ -404,8 +405,8 @@ class CodeExecutionTool(AbstractTool):
         Raises:
             SandboxUnavailableError: No security manager is bound, or it
                 cannot run a child at the isolated level on this host.
-            ConfigurationError: pytest is not installed, or the driver could
-                not set the run up in the child.
+            ConfigurationError: pytest is not installed, or the driver
+                reported that it could not set the run up in the child.
             SandboxWorkerError: The child failed outside the tests.
             ResourceBoundExceededError: A bound other than the wall stopped
                 the run.

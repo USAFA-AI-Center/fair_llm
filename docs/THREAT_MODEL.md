@@ -101,11 +101,15 @@ remains permissive for grant checks.
   holds. The fixed search path starts with the interpreter's directory, so in
   a virtual environment a script there named like a declared program (a
   `sort` or `find` installed by a package) shadows the system one. A program
-  found, or resolving, under a path the dispatch may write (the bag's paths of
-  a `SideEffect.MUTATING` tool such as `ShellTool`, which hold an in-tree
+  whose found entry, any link on the way to its file, or the file itself lies
+  under a path the dispatch may write (the bag's paths of a
+  `SideEffect.MUTATING` tool such as `ShellTool`, which hold an in-tree
   virtual environment when a project is granted whole) is refused before the
-  child starts, so one call cannot plant a link that the next call's
-  declaration would grant. A declared program whose loader the interpreter's
+  child starts, so one call of that dispatch cannot plant a link that its next
+  call's declaration would grant. The refusal sees only the write grants of the
+  dispatch being resolved: a path that another manager or bag may write, such
+  as the interpreter's directory, is outside it, and a program planted there
+  shadows a declared one as a package's script does. A declared program whose loader the interpreter's
   own library directories do not hold (an interpreter built apart from the
   system's, as uv, pyenv, conda and setup-python install, or a host whose
   `/usr` is not merged) is granted the loader's directory and its twin across
@@ -127,8 +131,10 @@ remains permissive for grant checks.
   shell's boundary; the confinement is.
 - `CodeExecutionTool`'s grade is what the confined run reports, not a
   tamper-proof one: the student code shares the interpreter with pytest and
-  can change what pytest reports. A result of any shape but the driver's is
-  never a pass, and a worker failure is never a grade. With its
+  can change what pytest reports, and can forge the driver's setup-failure
+  report, so a tampered run can also end as a `ConfigurationError` that
+  names a setup cause. A result of any shape but the driver's is never a
+  pass, and a worker failure is never a grade. With its
   `wall_seconds` and `limits.compute.wall_seconds` both 0, the default, a
   grade that hangs never returns: the agent's run waits on it until a cancel
   or the end of the process. Set `wall_seconds` per assignment.

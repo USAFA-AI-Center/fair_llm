@@ -115,8 +115,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on an instance.
 
 - A bounded or isolated child whose leader is stopped by a signal (a command
-  running `kill -STOP $PPID` or `kill -STOP 0`, or SIGTSTP and its kin) is
-  detected by the parent: its process group is killed and the call ends as a
+  running `kill -STOP $PPID` or `kill -STOP 0`) is detected by the parent: its process group is killed and the call ends as a
   `SandboxWorkerError` naming the stop, with or without a wall clock, at every
   level and under a task scope. A leader that dies of SIGALRM before its wall
   clock has passed is a failed child (`SandboxWorkerError`), not a
@@ -130,9 +129,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   system libraries, fairlib's code and the declared programs; opens no network
   or listening socket (only a connected Unix stream pair); and can still read
   any path's metadata and see which processes exist.
-  `DEFAULT_SHELL_EXECUTABLES` (in `shell_tool`) names `sh`, `python3`,
-  `python`, `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `sort`, `uniq`, `sed`,
-  `find`, `mkdir`, `cp`, `mv`, `rm`, `ln`, `echo`, `env`, `date` and `diff`;
+  `DEFAULT_SHELL_EXECUTABLES` (in `shell_tool`) names `sh`, `python3`, `ls`,
+  `cat`, `head`, `tail`, `wc`, `grep`, `sort`, `uniq`, `sed`, `find`, `mkdir`,
+  `cp`, `mv`, `rm`, `ln`, `echo`, `env`, `date` and `diff` (not `python`, which
+  a system interpreter's directory often lacks; declare it to add it);
   `executables=` replaces it, `sh` and `python3` are always added, and a host
   lacking a declared program refuses every call, naming it. Each declared name
   is a bare program name, never a path (`"/bin/ls"`, `"."` and `".."` are a
@@ -205,9 +205,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pytest.skip()`, `pytest.xfail()` or `pytest.exit(returncode=0)` in the
   student code, or a teacher's test whose `pytest.importorskip` skips, is not
   a pass. `CodeTestReport` holds these invariants on construction. A result of
-  any other shape is never a pass. A driver that cannot set the run up
-  before any student code runs (pytest not importable in the child, say)
-  raises `ConfigurationError`. A worker failure (`os._exit` in the submission
+  any other shape is never a pass. A driver that reports it cannot set the
+  run up (pytest not importable in the child, say) raises
+  `ConfigurationError`; the student code can forge that report as it can any
+  result. A worker failure (`os._exit` in the submission
   included) propagates as `SandboxWorkerError` and is never a grade, and so do
   `SandboxUnavailableError` and every other bound's
   `ResourceBoundExceededError`. With no security manager bound a call raises
@@ -268,9 +269,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   agent's `PATH`, `python3` and `python` name the running interpreter, and a
   name that does not resolve to a regular executable file the child may be
   granted refuses the run before it starts, naming it (a script's first
-  interpreter must be declared too). A program found, or resolving, under a
-  path the dispatch may write (the bag's paths of a mutating tool) is refused
-  the same way, so one call cannot plant a program the next call is granted.
+  interpreter must be declared too). A program whose found entry, any link on
+  the way to its file, or the file itself lies under a path the dispatch may
+  write (the bag's paths of a mutating tool) is refused the same way, naming
+  that path, so one call of that dispatch cannot plant a program its next call
+  is granted. The refusal sees only the write grants of the dispatch being
+  resolved: a path that another manager or bag may write, such as the
+  interpreter's directory, is outside it.
   An ELF program's loader lies under the interpreter's own library
   directories, or in a system library directory (`/lib*`, `/usr/lib*`), whose
   directory and its `/usr` twin are then granted read and execute, so an

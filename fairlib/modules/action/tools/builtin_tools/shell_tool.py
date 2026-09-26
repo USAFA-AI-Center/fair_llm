@@ -46,7 +46,6 @@ from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import _Rooted
 DEFAULT_SHELL_EXECUTABLES: Tuple[str, ...] = (
     "sh",
     "python3",
-    "python",
     "ls",
     "cat",
     "head",

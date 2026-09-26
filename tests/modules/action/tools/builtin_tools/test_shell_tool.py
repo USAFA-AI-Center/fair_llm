@@ -163,6 +163,13 @@ def test_the_default_program_set_is_declared(root):
         assert name in DEFAULT_SHELL_EXECUTABLES
 
 
+def test_the_defaults_leave_out_the_bare_python_name(root):
+    """A system interpreter's directory holds python3 but often no python."""
+    assert "python" not in DEFAULT_SHELL_EXECUTABLES
+    assert "python" not in ShellTool(root).executables
+    assert "python" in ShellTool(root, executables=("python",)).executables
+
+
 def test_extra_programs_keep_sh_and_the_interpreter(root):
     tool = ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES, "git"))
     assert "git" in tool.executables

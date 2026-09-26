@@ -3168,6 +3168,45 @@ class TestAProgramUnderAWriteGrant:
                 ["fairlib-probe-tool"], "test", write_grants=(str(search_dir),)
             )
 
+    def test_a_link_in_the_chain_inside_a_write_grant_is_refused_naming_it(
+        self, tmp_path, search_dir
+    ):
+        """Neither the entry nor the target is writable; a hop between them is."""
+        writable = _made(tmp_path / "writable").resolve()
+        target = _script(_made(tmp_path / "opt") / "fairlib-probe-tool", _INTERPRETER)
+        hop = _planted_link(writable, "link", target)
+        _planted_link(search_dir, "fairlib-probe-tool", hop)
+        accepted = bounded_runner.resolve_executables(["fairlib-probe-tool"], "test")
+        assert accepted.files == (str(target),)
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(
+                ["fairlib-probe-tool"], "test", write_grants=(str(writable),)
+            )
+        text = str(info.value)
+        assert "fairlib-probe-tool" in text
+        assert str(hop) in text
+        assert str(writable) in text
+
+    def test_a_relative_hop_inside_a_write_grant_is_refused(self, tmp_path, search_dir):
+        writable = _made(tmp_path / "writable").resolve()
+        _script(_made(tmp_path / "opt") / "fairlib-probe-tool", _INTERPRETER)
+        (writable / "link").symlink_to(Path("..") / "opt" / "fairlib-probe-tool")
+        (search_dir / "fairlib-probe-tool").symlink_to(Path("..") / "writable" / "link")
+        with pytest.raises(ConfigurationError, match="writable/link"):
+            bounded_runner.resolve_executables(
+                ["fairlib-probe-tool"], "test", write_grants=(str(writable),)
+            )
+
+    def test_a_chain_outside_every_write_grant_is_accepted(self, tmp_path, search_dir):
+        writable = _made(tmp_path / "writable").resolve()
+        target = _script(_made(tmp_path / "opt") / "fairlib-probe-tool", _INTERPRETER)
+        hop = _planted_link(tmp_path / "hops", "link", target)
+        _planted_link(search_dir, "fairlib-probe-tool", hop)
+        programs = bounded_runner.resolve_executables(
+            ["fairlib-probe-tool"], "test", write_grants=(str(writable),)
+        )
+        assert programs.files == (str(target),)
+
     def test_a_single_written_file_is_a_write_grant_too(self, search_dir):
         program = _script(search_dir / "fairlib-probe-tool", _INTERPRETER)
         with pytest.raises(ConfigurationError, match="fairlib-probe-tool"):

@@ -159,8 +159,7 @@ async def main():
             "You answer by navigating and changing files, then running the project "
             "to verify. Work one step at a time: grep or read to locate the bug, "
             "edit_file to fix it (old_string must be unique), then use the shell "
-            "tool to run the check. Do not guess paths you have not seen. Pass each "
-            "tool a single bare value as tool_input, never a 'field: value' pair."
+            "tool to run the check. Do not guess paths you have not seen."
         )
 
         agent = SimpleAgent(
