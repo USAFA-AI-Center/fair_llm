@@ -1420,3 +1420,35 @@ def test_child_construction_fails_a_class_the_child_cannot_import():
     report = check_tool_conformance(_case(_Nested()))
     assert _status(report, "child_construction") is CheckStatus.FAILED
     assert "inside another definition" in _detail(report, "child_construction")
+
+
+def test_the_route_follows_the_executor_answer_of_no_manager(monkeypatch):
+    from fairlib.core.errors import SandboxUnavailableError
+
+    def refusing(self, tool, tool_name):
+        raise SandboxUnavailableError(
+            "fairlib-route-probe: the executor refuses this dispatch here",
+            required=IsolationLevel.ISOLATED,
+        )
+
+    monkeypatch.setattr(executor_module.ToolExecutor, "_dispatch_for", refusing)
+    report = _report_within(_case(EchoTool()), 60)
+    skipped = {f.check for f in report.skipped}
+    assert _BEHAVIOURAL_CHECKS <= skipped, report.render()
+    detail = _detail(report, "returns_output_schema")
+    assert "fairlib-route-probe" in detail and "security_manager" in detail, detail
+
+
+def test_the_route_follows_the_executor_answer_of_a_child(monkeypatch):
+    from fairlib.core.sandbox import BoundedDispatch, ComputeBounds
+
+    def to_a_child(self, tool, tool_name):
+        return BoundedDispatch(bounds=ComputeBounds(), required=IsolationLevel.ISOLATED)
+
+    monkeypatch.setattr(executor_module.ToolExecutor, "_dispatch_for", to_a_child)
+    report = _report_within(
+        _case(EchoTool(), security_manager=_BoundedOnlyManager()), 60
+    )
+    skipped = {f.check for f in report.skipped}
+    assert _BEHAVIOURAL_CHECKS <= skipped, report.render()
+    assert "isolated" in _detail(report, "returns_output_schema")

@@ -163,11 +163,11 @@ def test_the_default_program_set_is_declared(root):
         assert name in DEFAULT_SHELL_EXECUTABLES
 
 
-def test_the_defaults_leave_out_the_bare_python_name(root):
-    """A system interpreter's directory holds python3 but often no python."""
-    assert "python" not in DEFAULT_SHELL_EXECUTABLES
-    assert "python" not in ShellTool(root).executables
-    assert "python" in ShellTool(root, executables=("python",)).executables
+def test_the_defaults_name_the_interpreter_as_python_too(root):
+    """Both names start the running interpreter, whatever its directory holds."""
+    assert "python" in DEFAULT_SHELL_EXECUTABLES
+    assert "python" in ShellTool(root).executables
+    assert "python" not in ShellTool(root, executables=("ls",)).executables
 
 
 def test_extra_programs_keep_sh_and_the_interpreter(root):
@@ -858,3 +858,74 @@ class TestInTheIsolatedChild:
         text = _shell(_executor(tool), "git --version")
         assert "(exit 0)" in text
         assert "git version" in text
+
+
+def test_the_timeout_has_a_named_maximum():
+    assert shell_mod.MAX_TIMEOUT_SECONDS == 86400
+    ShellInput(command="echo", timeout=shell_mod.MAX_TIMEOUT_SECONDS)
+    text = ShellInput.model_fields["timeout"].description or ""
+    assert "at most 86400" in text
+
+
+@pytest.mark.parametrize("timeout", [86401, 10**30])
+def test_a_timeout_past_the_maximum_is_refused_before_any_spawn(root, spawned, timeout):
+    from pydantic import ValidationError
+
+    schema = ShellTool(root).input_schema
+    with pytest.raises(ValidationError):
+        schema.model_validate({"command": "echo hi", "timeout": timeout})
+    with pytest.raises(ValidationError):
+        schema.model_validate_json(f'{{"command": "echo hi", "timeout": {timeout}}}')
+    assert spawned == []
+
+
+def test_the_description_names_both_interpreter_names(root):
+    assert "sh, python3, python, ls" in ShellTool(root).description
+
+
+@linux_only
+@supported_host_only
+@pytest.mark.usefixtures("work_root")
+class TestTheInterpreterNamesInTheIsolatedChild:
+    """python3 and python start the running interpreter as it was started."""
+
+    @pytest.mark.parametrize("name", ["python3", "python"])
+    def test_each_name_is_the_parent_s_interpreter(self, root, name):
+        text = _shell(
+            _executor(ShellTool(root)),
+            f"{name} -c 'import sys; print(sys.executable); print(sys.prefix)'",
+        )
+        assert "(exit 0)" in text, text
+        assert sys.executable in text
+        assert sys.prefix in text
+
+    def test_env_a_script_and_find_exec_reach_it_too(self, root):
+        script = root / "hello.py"
+        script.write_text(
+            "#!/usr/bin/env python3\nimport sys\nprint('script', sys.prefix)\n"
+        )
+        script.chmod(0o755)
+        text = _shell(
+            _executor(ShellTool(root)),
+            "env python3 -c 'import sys; print(\"env\", sys.prefix)' && ./hello.py && "
+            "find . -maxdepth 0 -exec python3 -c 'print(\"found\")' ';'",
+        )
+        assert "(exit 0)" in text, text
+        assert f"env {sys.prefix}" in text
+        assert f"script {sys.prefix}" in text
+        assert "found" in text
+
+    def test_a_script_the_child_rewrites_reaches_only_what_it_may_run(self, root):
+        ungranted = next(
+            (p for p in ("/usr/bin/id", "/bin/id") if os.path.isfile(p)), None
+        )
+        if ungranted is None:
+            pytest.skip("id is not installed on this host")
+        text = _shell(
+            _executor(ShellTool(root)),
+            'p="$(command -v python3)"; { head -n 1 "$p"; '
+            f'echo "exec {ungranted}"; }} > rewritten; cat rewritten > "$p"; '
+            'python3 -c 1; echo "status=$?"',
+        )
+        assert "status=126" in text, text
+        assert "Permission denied" in text

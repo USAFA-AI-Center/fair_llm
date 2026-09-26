@@ -46,6 +46,7 @@ from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import _Rooted
 DEFAULT_SHELL_EXECUTABLES: Tuple[str, ...] = (
     "sh",
     "python3",
+    "python",
     "ls",
     "cat",
     "head",
@@ -70,7 +71,8 @@ DEFAULT_SHELL_EXECUTABLES: Tuple[str, ...] = (
 
 Each comes from a package every Debian and Ubuntu system has installed
 (coreutils, dash, grep, sed, findutils, diffutils), plus the running
-interpreter. A host lacking one refuses every call, naming it. Passing
+interpreter as python3 and python, which start it as it was started whatever
+its directory holds. A host lacking one refuses every call, naming it. Passing
 executables replaces this set, so adding one program reads
 ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES, "git")).
 """
@@ -89,6 +91,11 @@ _OUTPUT_CAP_BYTES = 1024 * 1024
 _COLLECTION_GRACE_SECONDS = 1.0
 
 _REPR_CHARS = 200
+
+MAX_TIMEOUT_SECONDS = 86400
+"""The largest timeout a call may request: one day. The schema refuses a
+larger value before anything runs; limits.shell.max_timeout_seconds may set
+a lower ceiling."""
 
 
 def _to_text(value: "str | bytes | None") -> str:
@@ -140,10 +147,11 @@ class ShellInput(BaseModel):
     timeout: Optional[int] = Field(
         default=None,
         ge=1,
+        le=MAX_TIMEOUT_SECONDS,
         description=(
             "Seconds before the command and everything it started are ended; "
-            "the partial output returns marked timed out. Omit it to use the "
-            "configured default."
+            "the partial output returns marked timed out. At least 1 and at "
+            f"most {MAX_TIMEOUT_SECONDS}. Omit it to use the configured default."
         ),
     )
 

@@ -303,7 +303,12 @@ answer = result.value if result.completed else result.raised.text
   runs, is confined like the child. Each name is looked up on a fixed search
   path (the interpreter's directory, then `/usr/local/bin`, `/usr/bin`,
   `/bin`), never the agent's `PATH`, and one that does not resolve refuses the
-  run before any child starts, naming it. `current_isolation()` (in
+  run before any child starts, naming it. `python3` and `python` start the
+  running interpreter as it was started, whatever its directory holds. A
+  dispatch whose write grants hold what a child starts from or a declared
+  program's lookup reads (the interpreter, its libraries, fairlib, a declared
+  program or a link on its way) is refused before the child starts; grant a
+  scratch copy. `current_isolation()` (in
   `fairlib.core.security_context`) returns the level the running code is
   confined under: the achieved level inside a child, `None` in-process.
 - The executor refuses a tool instance whose `isolation` does not satisfy

@@ -82,7 +82,6 @@ from fairlib.core.interfaces.security import (
     AbstractSecurityManager,
     _is_program_name,
     bounded_tool_request,
-    dispatch_bounds,
 )
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -365,51 +364,52 @@ def _declared_level(tool: AbstractTool) -> Optional[IsolationLevel]:
 
 
 def _route(case: ToolConformanceCase) -> _Route:
-    """Decide how the behavioral checks reach the tool, from the manager's own answers.
+    """Decide how the behavioral checks reach the tool, by asking the executor.
 
-    The decision is the policy the executor applies, in its order: the
-    class rule first (an instance whose isolation does not satisfy its
-    class's declared level is refused), then the case manager's
-    compute_bounds_for, or dispatch_bounds when the case has no manager. A
-    refusal or a policy that raises is left to the executor, whose dispatch
-    reports it.
+    The executor the checks dispatch through (a registry holding only the
+    tool, with the case's executor manager) answers its own routing
+    decision: a BoundedDispatch is a child run, skipped with the reason
+    when the manager does not reach its level; None is an in-process run,
+    checked through the executor when the tool declares a level. When no
+    manager is bound, a SandboxUnavailableError is the executor saying the
+    dispatch needs one, so the checks are skipped with its reason. The
+    class rule the executor applies first, a refusal with a manager bound,
+    and any other raise are left to the executor's dispatch, which reports
+    them.
     """
     tool = case.tool
-    manager = case.security_manager
     name = case.report_name
+    manager = case._executor_manager()
     try:
         _hold_to_class(tool, name, manager)
     except Exception:
         return _Route(through_executor=True)
-    if manager is None:
-        try:
-            decided = dispatch_bounds(tool)
-        except Exception:
+    try:
+        registry = ToolRegistry()
+        registry.register_tool(tool)
+        decided = ToolExecutor(registry, manager)._dispatch_for(tool, name)
+    except SandboxUnavailableError as exc:
+        if manager is not None:
             return _Route(through_executor=True)
-        if decided is None:
-            return _Route(through_executor=False)
         return _Route(
             through_executor=True,
             in_child=True,
             unreachable=(
-                f"the dispatch of {name} runs in a child at the "
-                f"{decided.required.value} level and the case has no security "
-                "manager to run it; pass security_manager= a manager that "
-                "reaches that level"
+                f"{exception_text(exc)} Pass the case security_manager= a "
+                "manager that reaches that level."
             ),
         )
-    declared = _declared_level(tool) is not None
-    try:
-        decided = manager.compute_bounds_for(tool)
     except Exception:
         return _Route(through_executor=True)
     if exact_isinstance(decided, BoundedDispatch):
+        if manager is None:
+            return _Route(through_executor=True, in_child=True)
         return _Route(
             through_executor=True,
             in_child=True,
             unreachable=_unreached(manager, decided.required, name),
         )
-    return _Route(through_executor=declared or decided is not None)
+    return _Route(through_executor=_declared_level(tool) is not None)
 
 
 def _unreached(

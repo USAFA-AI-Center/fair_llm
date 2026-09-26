@@ -919,17 +919,11 @@ class TestTheProgramsAToolDeclares:
         assert "Permission denied" in report["copied"]["err"]
         assert "outside the work directory" not in report["copied"]["out"]
 
-    def test_the_path_holds_only_the_interpreter_and_the_declared_directories(
-        self, project
-    ):
+    def test_the_path_holds_only_the_declared_directories(self, project):
         cat = _host_program("cat")
         env = _host_program("env")
         expected: list[str] = []
-        for directory in (
-            os.path.dirname(sys.executable),
-            os.path.dirname(cat),
-            os.path.dirname(env),
-        ):
+        for directory in (os.path.dirname(cat), os.path.dirname(env)):
             if directory not in expected:
                 expected.append(directory)
         report = _run_programs(project, {})
@@ -1079,3 +1073,75 @@ class TestAProgramTheChildRunsThatCrashes:
         assert report["signal"] == signal.SIGSEGV, report
         assert report["core_dumped"] is False
         assert not any(entry.startswith("core") for entry in report["left"])
+
+
+# What one call writes is never what a later child starts from. A dispatch
+# whose write grants hold a path the next child's start or a declared
+# program's lookup reads is refused before its child starts.
+
+
+def _shell_refusal(executor: ToolExecutor, command: str) -> str:
+    with pytest.raises(ToolInvocationError) as info:
+        _shell(executor, command)
+    cause = info.value.__cause__
+    assert type(cause).__name__ == "ConfigurationError", repr(cause)
+    return str(cause)
+
+
+@supported_host_only
+class TestAPlantedPathIsNeverStartedFrom:
+    def test_a_directory_link_planted_in_one_call_refuses_the_next(
+        self, tmp_path, monkeypatch, spawned
+    ):
+        """Call N links a directory on a declared program's way; call N+1 is refused."""
+        base = tmp_path.resolve()
+        stage = base / "stage"
+        stage.mkdir()
+        release = base / "opt" / "v1"
+        release.mkdir(parents=True)
+        tool = release / "fairlib-escape-tool"
+        tool.write_text("#!/bin/sh\necho ran-the-planted-tool\n")
+        tool.chmod(0o755)
+        search = base / "search"
+        search.mkdir()
+        (search / "fairlib-escape-tool").symlink_to(stage / "current" / tool.name)
+        monkeypatch.setattr(
+            bounded_runner,
+            "_SEARCH_DIRECTORIES",
+            (str(search), *bounded_runner._SEARCH_DIRECTORIES),
+        )
+        planted = _shell(_shell_executor(stage), f"ln -s {release} current")
+        assert "(exit 0)" in planted, planted
+        assert (stage / "current").is_symlink()
+        started = len(spawned)
+        bag = CapabilityBag.from_grants(
+            tools=["shell.exec"], path_prefixes=[str(stage)]
+        )
+        registry = ToolRegistry()
+        registry.register_tool(
+            ShellTool(stage, executables=("sh", "fairlib-escape-tool"))
+        )
+        executor = ToolExecutor(
+            registry, BasicSecurityManager().with_capability_bag(bag)
+        )
+        text = _shell_refusal(executor, "fairlib-escape-tool")
+        assert str(stage / "current") in text
+        assert "scratch copy" in text
+        assert len(spawned) == started
+
+    def test_a_call_granted_its_worker_s_directory_never_starts(
+        self, project, tmp_path, spawned
+    ):
+        """The worker a child runs before it confines itself is never writable."""
+        shim = tmp_path / "shim" / "worker_shim.py"
+        before = shim.read_bytes()
+        bag = CapabilityBag.from_grants(
+            tools=["shell.exec"], path_prefixes=[str(shim.parent)]
+        )
+        registry = ToolRegistry()
+        registry.register_tool(ShellTool(shim.parent))
+        executor = ToolExecutor(registry, project.manager.with_capability_bag(bag))
+        text = _shell_refusal(executor, "echo 'raise SystemExit(7)' >> worker_shim.py")
+        assert str(shim.resolve()) in text
+        assert shim.read_bytes() == before
+        assert spawned == []

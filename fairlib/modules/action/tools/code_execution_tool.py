@@ -37,43 +37,66 @@ _TRUNCATED = "[... earlier output truncated ...]\n"
 _RAISED_TEXT_CHARS = 4000
 """The most characters of an exception raised in the child a report shows."""
 
-_DRIVER = f"""
+_COUNTER_SOURCE = """
 import contextlib
 import io
 import os
 import sys
 
 
-def _fairlib_tail(text):
-    if len(text) <= {_REPORT_CAP_CHARS}:
-        return text
-    return {_TRUNCATED!r} + text[-{_REPORT_CAP_CHARS}:]
-
-
 class _FairlibCounter:
     def __init__(self):
         self.collected = 0
-        self.passed = 0
-        self.failed = 0
-        self.skipped = 0
+        self.collection_failures = 0
+        self.called = set()
+        self.failed_ids = set()
+        self.skipped_ids = set()
 
     def pytest_collection_finish(self, session):
         self.collected = len(session.items)
 
     def pytest_collectreport(self, report):
         if report.failed:
-            self.failed += 1
+            self.collection_failures += 1
 
     def pytest_runtest_logreport(self, report):
         if hasattr(report, "wasxfail"):
-            if report.when == "call" or report.skipped:
-                self.skipped += 1
+            self.skipped_ids.add(report.nodeid)
         elif report.failed:
-            self.failed += 1
+            self.failed_ids.add(report.nodeid)
         elif report.skipped:
-            self.skipped += 1
+            self.skipped_ids.add(report.nodeid)
         elif report.when == "call" and report.passed:
-            self.passed += 1
+            self.called.add(report.nodeid)
+
+    def counts(self):
+        skipped = self.skipped_ids - self.failed_ids
+        passed = self.called - self.failed_ids - skipped
+        return {
+            "collected": self.collected,
+            "passed": len(passed),
+            "failed": len(self.failed_ids) + self.collection_failures,
+            "skipped": len(skipped),
+        }
+"""
+"""The driver's counting plugin: fairlib's own source text, the head of _DRIVER.
+
+It counts each collected test item once, by its node id, however many
+reports the item makes (pytest reports each subtest as a call report of
+its item). An item passes only when it has a passing call report and no
+failed or skipped report in any phase; an item with a failed report is
+failed (a failing subtest fails its item), and one with a skipped report or
+an expected failure, and none failed, is skipped. A collection error counts
+as one failure."""
+
+_DRIVER = (
+    _COUNTER_SOURCE
+    + f"""
+
+def _fairlib_tail(text):
+    if len(text) <= {_REPORT_CAP_CHARS}:
+        return text
+    return {_TRUNCATED!r} + text[-{_REPORT_CAP_CHARS}:]
 
 
 _fairlib_setup_error = None
@@ -129,12 +152,10 @@ else:
         "exit_code": int(_fairlib_code),
         "report": _fairlib_tail(_fairlib_out.getvalue()),
         "stderr": _fairlib_tail(_fairlib_err.getvalue()),
-        "collected": _fairlib_counter.collected,
-        "passed": _fairlib_counter.passed,
-        "failed": _fairlib_counter.failed,
-        "skipped": _fairlib_counter.skipped,
+        **_fairlib_counter.counts(),
     }}
 """
+)
 """The fixed driver the isolated child runs: fairlib's own source text.
 
 It reads the submission and the tests from its student_code and test_code
@@ -146,10 +167,10 @@ failure there, before any student code runs, leaves only a setup_error in
 its result. Then it runs pytest.main in-process with the cache plugin off,
 plugin autoloading off, and the ini file, the rootdir and the conftest
 cutoff pinned to that directory, so no pytest.ini above it can redirect
-the run. A counting plugin passed to pytest.main tallies the collected
-tests, the passes (call phase), the failures and errors of any phase, and
-the skips and expected failures. pytest's output is captured in-process
-and its tail kept."""
+the run. The counting plugin of _COUNTER_SOURCE, passed to pytest.main,
+counts the collected test items and how many of them passed, failed or
+were skipped, each item once. pytest's output is captured in-process and
+its tail kept."""
 
 _RESULT_KEYS = frozenset(
     {"exit_code", "report", "stderr", "collected", "passed", "failed", "skipped"}
@@ -344,7 +365,8 @@ class CodeExecutionTool(AbstractTool):
     the child (not passed) and a run the wall bound ended (timed_out). The
     report passes only when pytest exited 0 and every collected test ran
     and passed: a skip, an expected failure, or a run that collected
-    nothing is not a pass. Every other failure of the run passes through as
+    nothing is not a pass. Each test counts once however many subtests it
+    runs, and a failing subtest fails its test. Every other failure of the run passes through as
     the manager raised it and is never a grade: SandboxWorkerError when the
     child died outside the tests (os._exit in the submission included),
     SandboxUnavailableError, ResourceBoundExceededError for any bound but

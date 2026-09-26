@@ -1368,3 +1368,37 @@ class TestTheLevelTheToolRunsUnder:
     def test_the_tool_reads_none_in_process(self) -> None:
         output = asyncio.run(SelftestTool().acall(StringInput(input="isolation")))
         assert output.render() == "isolation: None"
+
+
+class _LoudList(list):
+    """A list whose repr raises: a declaration of the wrong type is shown by name."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError("repr of the declaration")
+
+
+class _LoudName(str):
+    """A str subclass whose repr raises, inside a tuple declaration."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError("repr of a name")
+
+
+class TestAWrongDeclarationIsNeverReprd:
+    def test_a_list_subclass_with_a_raising_repr_is_refused_typed(self) -> None:
+        tool = _Echo()
+        tool.executables = _LoudList(["cat"])  # type: ignore[assignment]
+        with pytest.raises(ConfigurationError, match="_LoudList"):
+            bounded_tool_request(tool, StringInput(input="x"))
+
+    def test_a_tuple_holding_a_str_subclass_is_refused_typed(self) -> None:
+        tool = _Echo()
+        tool.executables = (_LoudName("cat"),)  # type: ignore[assignment]
+        with pytest.raises(ConfigurationError, match="executables"):
+            bounded_tool_request(tool, StringInput(input="x"))
+
+    def test_a_plain_tuple_is_still_shown_by_its_repr(self) -> None:
+        tool = _Echo()
+        tool.executables = ("/bin/cat",)  # type: ignore[assignment]
+        with pytest.raises(ConfigurationError, match=r"\('/bin/cat',\)"):
+            bounded_tool_request(tool, StringInput(input="x"))

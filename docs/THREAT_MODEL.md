@@ -100,16 +100,28 @@ remains permissive for grant checks.
   uutils is one file, so declaring one of its names grants every applet it
   holds. The fixed search path starts with the interpreter's directory, so in
   a virtual environment a script there named like a declared program (a
-  `sort` or `find` installed by a package) shadows the system one. A program
-  whose found entry, any link on the way to its file, or the file itself lies
-  under a path the dispatch may write (the bag's paths of a
-  `SideEffect.MUTATING` tool such as `ShellTool`, which hold an in-tree
-  virtual environment when a project is granted whole) is refused before the
-  child starts, so one call of that dispatch cannot plant a link that its next
-  call's declaration would grant. The refusal sees only the write grants of the
-  dispatch being resolved: a path that another manager or bag may write, such
-  as the interpreter's directory, is outside it, and a program planted there
-  shadows a declared one as a package's script does. A declared program whose loader the interpreter's
+  `sort` or `find` installed by a package) shadows the system one. `python3`
+  and `python` are never looked up there: each starts the running
+  interpreter, as it was started, through a script the parent writes into
+  the child's work directory, first on the child's `PATH`, run by `sh`,
+  which declaring either name also grants. The child can edit those
+  scripts, as it can set its own `PATH`; an edited script reaches only
+  programs the child may already run, and the work directory is new for
+  each run. An isolated dispatch whose write grants (the bag's paths of a
+  `SideEffect.MUTATING` tool such as `ShellTool`) hold, or lie inside,
+  anything the next child's start or a declared program's resolution reads
+  is refused before the child starts, naming it and the grant: the
+  interpreter and every link and directory on its path, its `pyvenv.cfg`,
+  its library directories, fairlib's package and the worker, each declared
+  program and every link and directory on its way, a script's interpreter
+  and a loader's directory. One call of that dispatch therefore cannot plant
+  or replace what its next call starts or grants. A project granted whole
+  with its in-tree virtual environment is refused; grant a scratch copy. The
+  rest of the import path is not checked and stays the caller's to keep
+  apart. The refusal sees only the write grants of the dispatch being
+  resolved: a path that another manager's bag grants is outside it, and a
+  program planted there shadows a declared one as a package's script does.
+  A declared program whose loader the interpreter's
   own library directories do not hold (an interpreter built apart from the
   system's, as uv, pyenv, conda and setup-python install, or a host whose
   `/usr` is not merged) is granted the loader's directory and its twin across
@@ -145,6 +157,12 @@ remains permissive for grant checks.
   `validate_network_egress`, so `check_host_capability` takes effect only if
   the manager's own `validate_network_egress` delegates to it, as
   `BasicSecurityManager`'s does.
+- A custom manager whose `arun_bounded` runs tool children without
+  fairlib's bounded worker does not bind the level `current_isolation()`
+  reads in the child: it stays `None` there, so `ShellTool` refuses under
+  that manager. Such a manager also resolves and grants an isolated
+  request's `executables` itself, or refuses the run with
+  `ConfigurationError` before the child starts; fairlib's runner does both.
 - Host checks validate declared or explicitly checked targets. They do not
   intercept sockets, provider SDK traffic, redirects, DNS changes, or
   undeclared connections automatically. Model grants authorize model identity;

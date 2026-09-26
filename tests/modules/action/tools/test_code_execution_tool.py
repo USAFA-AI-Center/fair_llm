@@ -679,3 +679,134 @@ class TestInTheIsolatedChild:
 
         for text in asyncio.run(both()):
             assert "Pytest Output (exit 0, passed)" in text, text
+
+
+def _counter() -> Any:
+    """A fresh instance of the driver's counting plugin, from the driver's own text."""
+    namespace: dict[str, Any] = {}
+    exec(compile(cet._COUNTER_SOURCE, "counter", "exec"), namespace)
+    return namespace["_FairlibCounter"]()
+
+
+def _report(nodeid: str, when: str, outcome: str, **extra: Any) -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        nodeid=nodeid,
+        when=when,
+        passed=outcome == "passed",
+        failed=outcome == "failed",
+        skipped=outcome == "skipped",
+        **extra,
+    )
+
+
+def _items(counter: Any, count: int) -> None:
+    from types import SimpleNamespace
+
+    counter.pytest_collection_finish(SimpleNamespace(items=[object()] * count))
+
+
+def _feed(counter: Any, *reports: Any) -> dict[str, int]:
+    for report in reports:
+        counter.pytest_runtest_logreport(report)
+    return counter.counts()
+
+
+class TestTheCountingPlugin:
+    """The driver counts each collected test item once, by its node id."""
+
+    def test_the_driver_carries_the_counter_source(self):
+        assert cet._DRIVER.startswith(cet._COUNTER_SOURCE)
+
+    def test_repeated_passing_call_reports_of_one_item_count_one_pass(self):
+        counter = _counter()
+        _items(counter, 1)
+        reports = [_report("t.py::T::test_add", "setup", "passed")]
+        # pytest 9 reports each subtest as its own call report of the same item.
+        reports += [_report("t.py::T::test_add", "call", "passed")] * 4
+        reports += [_report("t.py::T::test_add", "teardown", "passed")]
+        counts = _feed(counter, *reports)
+        assert counts == {"collected": 1, "passed": 1, "failed": 0, "skipped": 0}
+
+    def test_a_failing_subtest_fails_its_item(self):
+        counter = _counter()
+        _items(counter, 1)
+        counts = _feed(
+            counter,
+            _report("t.py::test_add", "call", "failed"),
+            _report("t.py::test_add", "call", "failed"),
+            _report("t.py::test_add", "call", "passed"),
+        )
+        assert counts == {"collected": 1, "passed": 0, "failed": 1, "skipped": 0}
+
+    def test_a_skipped_subtest_leaves_its_item_not_passed(self):
+        counter = _counter()
+        _items(counter, 1)
+        counts = _feed(
+            counter,
+            _report("t.py::test_add", "call", "skipped"),
+            _report("t.py::test_add", "call", "passed"),
+        )
+        assert counts == {"collected": 1, "passed": 0, "failed": 0, "skipped": 1}
+
+    def test_a_teardown_failure_fails_a_passed_item(self):
+        counter = _counter()
+        _items(counter, 2)
+        counts = _feed(
+            counter,
+            _report("t.py::test_a", "call", "passed"),
+            _report("t.py::test_a", "teardown", "failed"),
+            _report("t.py::test_b", "call", "passed"),
+        )
+        assert counts == {"collected": 2, "passed": 1, "failed": 1, "skipped": 0}
+
+    def test_an_expected_failure_is_a_skip_in_any_phase(self):
+        counter = _counter()
+        _items(counter, 2)
+        counts = _feed(
+            counter,
+            _report("t.py::test_a", "call", "skipped", wasxfail=""),
+            _report("t.py::test_b", "call", "passed", wasxfail=""),
+        )
+        assert counts == {"collected": 2, "passed": 0, "failed": 0, "skipped": 2}
+
+    def test_a_collection_failure_counts_as_failed(self):
+        from types import SimpleNamespace
+
+        counter = _counter()
+        counter.pytest_collectreport(SimpleNamespace(nodeid="t.py", failed=True))
+        counter.pytest_collectreport(SimpleNamespace(nodeid="u.py", failed=False))
+        counts = counter.counts()
+        assert counts == {"collected": 0, "passed": 0, "failed": 1, "skipped": 0}
+
+    def test_the_counts_always_grade_a_subtest_pass_as_passed(self):
+        counter = _counter()
+        _items(counter, 1)
+        counts = _feed(counter, *[_report("t.py::test_add", "call", "passed")] * 3)
+        assert cet._all_passed(0, **counts)
+
+
+_SUBTESTS = (
+    "import unittest\n\nfrom student_code import add\n\n\n"
+    "class TestAdd(unittest.TestCase):\n"
+    "    def test_add(self):\n"
+    "        for a, b in [(1, 2), (3, 4), (5, 6)]:\n"
+    "            with self.subTest(a=a, b=b):\n"
+    "                self.assertEqual(add(a, b), a + b)\n"
+)
+
+
+@linux_only
+@supported_host_only
+@pytest.mark.usefixtures("work_root")
+class TestSubtestsInTheIsolatedChild:
+    def test_passing_subtests_grade_their_item_passed_once(self):
+        status, text = _grade(_executor(), GOOD_ADD, _SUBTESTS)
+        assert status == "exit 0, passed", text
+        assert "1 collected, 1 passed, 0 failed, 0 skipped" in text
+
+    def test_a_failing_subtest_grades_not_passed(self):
+        status, text = _grade(_executor(), BAD_ADD, _SUBTESTS)
+        assert status == "exit 1, not passed", text
+        assert "1 collected, 0 passed, 1 failed, 0 skipped" in text

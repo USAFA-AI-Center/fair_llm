@@ -356,6 +356,18 @@ class AbstractSecurityManager(abc.ABC):
         thread, and a cancelled await stops the child. The default
         implementation always raises SandboxUnavailableError; it never
         degrades to an in-process call.
+
+        Two things a tool run in the child reads come from fairlib's own
+        bounded worker, not from this method's contract. The level
+        current_isolation() reads in the child is bound only by that
+        worker, once the child's confinement at that level took, so a
+        manager whose arun_bounded runs its own child without it leaves the
+        level None there, and a tool that requires a level (ShellTool
+        requires IsolationLevel.ISOLATED) refuses. The executables field of
+        an isolated tool request (see bounded_tool_request) is resolved and
+        granted by fairlib's runner before the child starts; a manager
+        that runs the request itself resolves and grants those programs, or
+        refuses the run with ConfigurationError before any child starts.
         """
         raise SandboxUnavailableError(
             f"{type(self).__name__} does not implement arun_bounded; use a "
@@ -402,7 +414,17 @@ class AbstractSecurityManager(abc.ABC):
         package), or whose class path does not resolve back to the very
         class the registered tool is; a constructor parameter that
         bounded_construction() does not supply, or a construction key the
-        constructor does not take; a construction value that is not JSON.
+        constructor does not take; a construction value that is not JSON; an
+        executables declaration that is not a tuple of bare program names;
+        and, for an isolated dispatch, a declared program name that does not
+        resolve to a program the child may be granted (the runner resolves
+        and grants each declared program before the child starts).
+
+        In the child, current_isolation() reads the dispatch's level only
+        under fairlib's bounded worker, which binds it once the child's own
+        confinement at that level took. A manager whose arun_bounded runs
+        the child without that worker leaves it None, and a tool that
+        requires a level there, as ShellTool does, refuses.
 
         Raises:
             ToolInvocationError: What the tool raised in the child, with its
@@ -416,9 +438,11 @@ class AbstractSecurityManager(abc.ABC):
                 reach the dispatch's required level, a task bound has no
                 user systemd session to hold it, or the result reports a
                 level that does not satisfy the required one.
-            ConfigurationError: The tool cannot be rebuilt in a child, or
-                an isolated dispatch carries a bag that grants a path that
-                does not exist.
+            ConfigurationError: The tool cannot be rebuilt in a child, its
+                executables declaration is malformed, or an isolated
+                dispatch carries a bag that grants a path that does not
+                exist or a declared program that does not resolve to one
+                the child may be granted.
 
         tool_name is the name the registry dispatches the tool under; it
         names the run on its event and in its texts. None reads the tool's
@@ -797,9 +821,16 @@ def _declared_executables(tool: "AbstractTool", tool_name: str) -> list[JsonValu
     if type(declared) is not tuple or not all(
         _is_program_name(name) for name in declared
     ):
+        # Only a plain tuple of plain str is shown by its repr; any other
+        # value is named by its type, since a subclass's repr may raise.
+        shown = (
+            bounded(repr(declared), _DECLARED_TEXT_CHARS)
+            if type(declared) is tuple and all(type(name) is str for name in declared)
+            else f"a {type_name(declared)}"
+        )
         raise ConfigurationError(
             f"Tool {tool_name!r}: executables must be a tuple of bare program "
-            f"names, not {bounded(repr(declared), _DECLARED_TEXT_CHARS)}."
+            f"names, not {shown}."
         )
     return list(declared)
 

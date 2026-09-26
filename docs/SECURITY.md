@@ -160,7 +160,14 @@ program the child runs, or writes and runs, is confined like the child.
 Each is a bare program name, never a path, and resolves on a fixed search
 path (the interpreter's directory, then `/usr/local/bin`, `/usr/bin`,
 `/bin`), never the agent's `PATH`, and a name that does not resolve refuses
-the run before any child starts.
+the run before any child starts. `python3` and `python` start the running
+interpreter as it was started, through a script in the child's work
+directory, whatever the interpreter's directory holds. An isolated dispatch
+whose write grants hold, or lie inside, what a child starts from or a
+declared program's lookup reads (the interpreter and its environment, its
+library directories, fairlib's package, the worker, each declared program
+and every link on the way) is refused before the child starts; grant a
+scratch copy.
 `current_isolation()` returns the level the running code is confined under
 (the achieved level inside a child, `None` in-process), and `ShellTool`
 refuses to run a command unless it reads `IsolationLevel.ISOLATED`. The

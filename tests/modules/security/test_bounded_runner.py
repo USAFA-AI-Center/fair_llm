@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import selectors
+import shlex
 import shutil
 import signal
 import subprocess
@@ -2861,6 +2862,15 @@ def search_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return found
 
 
+def _with_sh(directory: Path) -> str:
+    """Link this host's sh into directory; return the file it resolves to."""
+    host = shutil.which("sh", path="/usr/local/bin:/usr/bin:/bin")
+    if host is None:
+        pytest.skip("sh is not on the fixed search path of this host")
+    (directory / "sh").symlink_to(os.path.realpath(host))
+    return os.path.realpath(host)
+
+
 def _loader() -> str:
     """The loader this host's own programs name, which the library roots cover."""
     head = Path(_INTERPRETER).read_bytes()[:4096]
@@ -2893,9 +2903,11 @@ class TestTheProgramsAToolDeclares:
 
     @pytest.mark.parametrize("name", ["python3", "python"])
     def test_the_interpreter_names_mean_the_running_interpreter(self, name, search_dir):
+        shell = _with_sh(search_dir)
         programs = bounded_runner.resolve_executables([name], "test")
-        assert programs.files == (_INTERPRETER,)
-        assert programs.search_path == _INTERPRETER_DIR
+        assert programs.files == tuple(sorted({_INTERPRETER, shell}))
+        assert programs.interpreter_names == (name,)
+        assert programs.search_path == ""
 
     def test_the_childs_path_lists_the_found_directories_in_search_order(
         self, tmp_path, search_dir, monkeypatch
@@ -2908,13 +2920,12 @@ class TestTheProgramsAToolDeclares:
         )
         _script(second / "fairlib-probe-b", _INTERPRETER)
         _script(search_dir / "fairlib-probe-a", _INTERPRETER)
+        _with_sh(second)
         programs = bounded_runner.resolve_executables(
             ["fairlib-probe-b", "fairlib-probe-a", "python3", "fairlib-probe-b"],
             "test",
         )
-        assert programs.search_path == os.pathsep.join(
-            [_INTERPRETER_DIR, str(search_dir), str(second)]
-        )
+        assert programs.search_path == os.pathsep.join([str(search_dir), str(second)])
 
     def test_a_name_in_two_search_directories_is_found_first_by_the_child_too(
         self, tmp_path, search_dir, monkeypatch
@@ -3054,7 +3065,7 @@ class TestTheProgramsInTheRequest:
             tmp_path, _declaring("fairlib-probe-tool"), IsolationLevel.ISOLATED
         )
         assert str(program) in seen["grants"]["read_files"]
-        assert seen["path"] == os.pathsep.join([_INTERPRETER_DIR, str(search_dir)])
+        assert seen["path"] == str(search_dir)
 
     def test_the_entry_point_never_receives_the_field(self, tmp_path, search_dir):
         _script(search_dir / "fairlib-probe-tool", _INTERPRETER)
@@ -3224,14 +3235,19 @@ class TestAProgramUnderAWriteGrant:
         )
         assert programs.files == (str(program),)
 
-    def test_the_interpreter_names_are_the_running_interpreter_under_any_grant(
+    def test_the_interpreter_names_are_refused_under_a_grant_on_the_interpreter(
         self, search_dir
     ):
-        """Every isolated child reads the interpreter, declared or not."""
-        programs = bounded_runner.resolve_executables(
-            ["python3"], "test", write_grants=(_INTERPRETER_DIR,)
-        )
-        assert programs.files == (_INTERPRETER,)
+        """A call could replace what the next child starts as python3."""
+        _with_sh(search_dir)
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(
+                ["python3"], "test", write_grants=(_INTERPRETER_DIR,)
+            )
+        text = str(info.value)
+        assert "python3" in text
+        assert os.path.realpath(_INTERPRETER_DIR) in text
+        assert "scratch copy" in text
 
     def test_a_mutating_dispatch_refuses_a_program_under_its_bag_before_any_spawn(
         self, tmp_path, search_dir, spawned
@@ -3424,3 +3440,403 @@ class TestAMalformedProgramHeader:
         program = _crafted_elf(search_dir / "fairlib-probe-elf")
         programs = bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
         assert programs.files == (str(program),)
+
+
+# The interpreter names start the running interpreter through a script of
+# the run's own, whatever the interpreter's directory holds; and an isolated
+# dispatch never writes a path a later child's start or a declared
+# program's lookup reads.
+
+
+def _linked_interpreter(directory: Path, name: str = "python3") -> Path:
+    """A link named name in directory to the running interpreter's file."""
+    directory.mkdir(parents=True, exist_ok=True)
+    link = directory / name
+    link.symlink_to(_INTERPRETER)
+    return link
+
+
+_REPORT_THE_SHIMS = """
+import stat, subprocess
+request = read_request()
+first = os.environ["PATH"].split(os.pathsep)[0]
+shims = {}
+for name in sorted(os.listdir(first)):
+    path = os.path.join(first, name)
+    with open(path) as handle:
+        text = handle.read()
+    shims[name] = [stat.S_IMODE(os.lstat(path).st_mode), text, os.path.islink(path)]
+ran = {}
+for name in shims:
+    done = subprocess.run(
+        [name, "-c", "import sys; print(sys.executable); print(sys.argv[1:])",
+         "a b", "$x"],
+        capture_output=True, text=True,
+    )
+    ran[name] = [done.returncode, done.stdout, done.stderr]
+send(request["result_fd"], handshake(isolation=request["required"]) + result(value={
+    "path": os.environ["PATH"], "work_dir": os.getcwd(), "shims": shims,
+    "ran": ran,
+}))
+"""
+
+
+def _report_shims(tmp_path: Path, arguments: dict[str, Any]) -> dict[str, Any]:
+    script = tmp_path / "shim_reporting_worker.py"
+    script.write_text(
+        f"PROTOCOL = {protocol.PROTOCOL_VERSION}\n" + _FAKE_PRELUDE + _REPORT_THE_SHIMS,
+        encoding="ascii",
+    )
+    runner = BoundedRunner(str(script), isolation_probe=_supported)
+    result = runner.run(
+        BOUNDED_TOOL_ENTRY_POINT,
+        arguments,
+        ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+        required=IsolationLevel.ISOLATED,
+    )
+    assert isinstance(result.value, dict)
+    return result.value
+
+
+class TestTheInterpreterNamesStartTheRunningInterpreter:
+    def test_a_versioned_start_beside_another_python3_is_not_looked_up(
+        self, tmp_path, monkeypatch
+    ):
+        """The directory's own python3 is neither granted nor on the child's PATH."""
+        layout = _made(tmp_path / "interp").resolve()
+        started = _linked_interpreter(layout, "python3.12")
+        other = _script(layout / "python3", "/bin/false")
+        monkeypatch.setattr(sys, "executable", str(started))
+        programs = bounded_runner.resolve_executables(["python3"], "test")
+        assert programs.interpreter_names == ("python3",)
+        assert _INTERPRETER in programs.files
+        assert str(other) not in programs.files
+        assert str(layout) not in programs.search_path.split(os.pathsep)
+
+    def test_declaring_an_interpreter_name_grants_the_sh_its_script_names(self):
+        host = shutil.which("sh", path="/usr/local/bin:/usr/bin:/bin")
+        if host is None:
+            pytest.skip("sh is not on the fixed search path of this host")
+        programs = bounded_runner.resolve_executables(["python3", "python"], "test")
+        assert programs.script_shell == os.path.realpath(host)
+        assert os.path.realpath(host) in programs.files
+        assert programs.interpreter_names == ("python3", "python")
+        assert programs.search_path == ""
+
+    @pytest.mark.parametrize("executable", ["", "python3", "bin/python3"])
+    def test_an_interpreter_without_an_absolute_path_refuses_the_names(
+        self, executable, monkeypatch
+    ):
+        monkeypatch.setattr(sys, "executable", executable)
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(["python"], "test")
+        assert "'python'" in str(info.value)
+        assert "absolute" in str(info.value)
+
+    def test_the_interpreter_directory_is_on_the_path_only_for_a_program_found_there(
+        self, tmp_path, search_dir, monkeypatch
+    ):
+        interp = _made(tmp_path / "interp").resolve()
+        monkeypatch.setattr(sys, "executable", str(_linked_interpreter(interp)))
+        _with_sh(search_dir)
+        _script(interp / "fairlib-probe-beside", _INTERPRETER)
+        _script(search_dir / "fairlib-probe-tool", _INTERPRETER)
+        alone = bounded_runner.resolve_executables(
+            ["python3", "fairlib-probe-tool"], "test"
+        )
+        assert alone.search_path == str(search_dir)
+        beside = bounded_runner.resolve_executables(
+            ["fairlib-probe-tool", "fairlib-probe-beside"], "test"
+        )
+        assert beside.search_path == os.pathsep.join([str(interp), str(search_dir)])
+
+    def test_the_script_execs_the_interpreter_as_started_with_every_argument(self):
+        executable = "/opt/we ird'$x\"`/bin/python"
+        text = bounded_runner._interpreter_script("/usr/bin/dash", executable)
+        assert text == (f'#!/usr/bin/dash\nexec {shlex.quote(executable)} "$@"\n')
+
+    def test_a_shell_whose_path_a_first_line_cannot_carry_is_refused(
+        self, tmp_path, monkeypatch
+    ):
+        spaced = _made(tmp_path / "sp ace").resolve()
+        host = shutil.which("sh", path="/usr/local/bin:/usr/bin:/bin")
+        if host is None:
+            pytest.skip("sh is not on the fixed search path of this host")
+        shutil.copy(os.path.realpath(host), spaced / "sh")
+        monkeypatch.setattr(bounded_runner, "_SEARCH_DIRECTORIES", (str(spaced),))
+        with pytest.raises(ConfigurationError, match="sh"):
+            bounded_runner.resolve_executables(["python3"], "test")
+
+    @linux_only
+    def test_the_child_path_starts_with_the_run_s_own_scripts(
+        self, tmp_path, search_dir
+    ):
+        _with_sh(search_dir)
+        _script(search_dir / "fairlib-probe-tool", _INTERPRETER)
+        seen = _report_shims(
+            tmp_path, _declaring("python3", "python", "fairlib-probe-tool")
+        )
+        own = os.path.join(seen["work_dir"], ".bin")
+        assert seen["path"] == os.pathsep.join([own, str(search_dir)])
+        shell = os.path.realpath(str(search_dir / "sh"))
+        for name in ("python3", "python"):
+            mode, text, is_link = seen["shims"][name]
+            assert mode == 0o755
+            assert not is_link
+            assert text == bounded_runner._interpreter_script(shell, sys.executable)
+        assert sorted(seen["shims"]) == ["python", "python3"]
+
+    @linux_only
+    def test_each_name_starts_the_interpreter_as_it_was_started(
+        self, tmp_path, search_dir, monkeypatch
+    ):
+        odd = _made(tmp_path / "we ird'$x\"`dir").resolve()
+        started = _linked_interpreter(odd)
+        monkeypatch.setattr(sys, "executable", str(started))
+        _with_sh(search_dir)
+        seen = _report_shims(tmp_path, _declaring("python3", "python"))
+        for name in ("python3", "python"):
+            status, out, err = seen["ran"][name]
+            assert status == 0, err
+            assert out.splitlines() == [str(started), repr(["a b", "$x"])]
+
+    @linux_only
+    def test_a_dispatch_without_an_interpreter_name_has_no_scripts(
+        self, tmp_path, search_dir
+    ):
+        _script(search_dir / "fairlib-probe-tool", _INTERPRETER)
+        seen = _report_programs(
+            tmp_path, _declaring("fairlib-probe-tool"), IsolationLevel.ISOLATED
+        )
+        assert seen["path"] == str(search_dir)
+
+
+class TestTheLookupWalk:
+    """Every entry the kernel looks up on the way to a path, as the kernel does."""
+
+    def test_a_plain_path_is_each_of_its_components(self, tmp_path):
+        base = tmp_path.resolve()
+        target = _made(base / "a") / "b"
+        target.write_text("x")
+        entries, real = bounded_runner._lookup_entries(str(target))
+        assert entries[-2:] == (str(base / "a"), str(target))
+        assert real == str(target)
+
+    def test_an_absolute_link_is_an_entry_and_its_target_is_walked(self, tmp_path):
+        base = tmp_path.resolve()
+        target = _made(base / "opt") / "tool"
+        target.write_text("x")
+        link = _planted_link(base / "bin", "tool", target)
+        entries, real = bounded_runner._lookup_entries(str(link))
+        assert str(link) in entries
+        assert str(target) in entries
+        assert real == str(target)
+
+    def test_a_relative_link_is_walked_from_its_own_directory(self, tmp_path):
+        base = tmp_path.resolve()
+        target = _made(base / "opt") / "tool"
+        target.write_text("x")
+        _made(base / "bin")
+        (base / "bin" / "tool").symlink_to(Path("..") / "opt" / "tool")
+        entries, real = bounded_runner._lookup_entries(str(base / "bin" / "tool"))
+        assert str(base / "bin" / "tool") in entries
+        assert real == str(target)
+
+    def test_a_directory_link_on_the_way_is_an_entry(self, tmp_path):
+        base = tmp_path.resolve()
+        tool = _made(base / "opt" / "v1") / "tool"
+        tool.write_text("x")
+        _planted_link(base / "p", "current", base / "opt" / "v1")
+        entries, real = bounded_runner._lookup_entries(
+            str(base / "p" / "current" / "tool")
+        )
+        assert str(base / "p" / "current") in entries
+        assert str(tool) in entries
+        assert str(base / "p" / "current" / "tool") not in entries
+        assert real == str(tool)
+
+    def test_dotdot_after_a_link_leaves_the_link_s_target(self, tmp_path):
+        base = tmp_path.resolve()
+        _made(base / "x" / "y")
+        (base / "x" / "z").write_text("x")
+        (base / "l").symlink_to(base / "x" / "y")
+        entries, real = bounded_runner._lookup_entries(str(base / "l" / ".." / "z"))
+        assert real == str(base / "x" / "z")
+        assert str(base / "x" / "z") in entries
+        assert str(base / "z") not in entries
+
+    def test_more_than_forty_links_is_a_reason(self, tmp_path):
+        base = tmp_path.resolve()
+        (base / "end").write_text("x")
+        previous = base / "end"
+        for index in range(41):
+            link = base / f"hop{index}"
+            link.symlink_to(previous)
+            previous = link
+        found = bounded_runner._lookup_entries(str(previous))
+        assert isinstance(found, str)
+        assert "40" in found
+
+    def test_forty_links_are_walked(self, tmp_path):
+        base = tmp_path.resolve()
+        (base / "end").write_text("x")
+        previous = base / "end"
+        for index in range(40):
+            link = base / f"hop{index}"
+            link.symlink_to(previous)
+            previous = link
+        found = bounded_runner._lookup_entries(str(previous))
+        assert not isinstance(found, str)
+        assert found[1] == str(base / "end")
+
+    def test_a_missing_tail_is_still_looked_up(self, tmp_path):
+        base = tmp_path.resolve()
+        entries, real = bounded_runner._lookup_entries(str(base / "nope" / "f"))
+        assert entries[-2:] == (str(base / "nope"), str(base / "nope" / "f"))
+        assert real == str(base / "nope" / "f")
+
+    def test_a_relative_path_is_a_reason(self):
+        assert isinstance(bounded_runner._lookup_entries("bin/python"), str)
+
+
+def _writing_dispatch(runner: BoundedRunner, *prefixes: str) -> BoundedResult:
+    importlib.import_module(_WRITER.partition(":")[0])
+    return runner.run(
+        BOUNDED_TOOL_ENTRY_POINT,
+        _carrying(_WRITER, *prefixes),
+        ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+        required=IsolationLevel.ISOLATED,
+    )
+
+
+def _refused_before_the_spawn(
+    spawned: list[Any], grant: str, named: str, runner: Optional[BoundedRunner] = None
+) -> str:
+    runner = BoundedRunner(isolation_probe=_supported) if runner is None else runner
+    with pytest.raises(ConfigurationError) as info:
+        _writing_dispatch(runner, grant)
+    text = str(info.value)
+    assert named in text
+    assert os.path.realpath(grant) in text
+    assert "scratch copy" in text
+    assert not isinstance(info.value, SandboxUnavailableError)
+    assert spawned == []
+    return text
+
+
+@linux_only
+class TestAWriteGrantOnWhatAChildStartsFrom:
+    """A dispatch that could write what a later child's start reads never starts."""
+
+    def test_the_interpreter_s_directory(self, spawned):
+        entry = os.path.join(
+            os.path.realpath(_INTERPRETER_DIR), os.path.basename(sys.executable)
+        )
+        _refused_before_the_spawn(spawned, _INTERPRETER_DIR, entry)
+
+    def test_the_directory_holding_the_interpreter_s_prefix(self, spawned):
+        _refused_before_the_spawn(spawned, sys.prefix, os.path.realpath(sys.prefix))
+
+    def test_the_interpreter_s_site_packages(self, spawned):
+        purelib = os.path.realpath(confinement.InterpreterLayout.current().purelib)
+        _refused_before_the_spawn(spawned, purelib, purelib)
+
+    def test_a_library_root_where_a_pth_file_would_run(
+        self, tmp_path, spawned, monkeypatch
+    ):
+        roots = _made(tmp_path / "site-packages").resolve()
+        monkeypatch.setattr(confinement, "library_roots", lambda layout: [str(roots)])
+        _refused_before_the_spawn(spawned, str(roots), str(roots))
+
+    def test_a_directory_that_holds_a_library_root(
+        self, tmp_path, spawned, monkeypatch
+    ):
+        roots = _made(tmp_path / "lib" / "site-packages").resolve()
+        monkeypatch.setattr(confinement, "library_roots", lambda layout: [str(roots)])
+        _refused_before_the_spawn(spawned, str(tmp_path / "lib"), str(roots))
+
+    @pytest.mark.parametrize("where", ["prefix", "bin"])
+    def test_a_pyvenv_cfg_the_interpreter_would_read(
+        self, where, tmp_path, spawned, monkeypatch
+    ):
+        venv = _made(tmp_path / "venv").resolve()
+        started = _linked_interpreter(venv / "bin", "python")
+        monkeypatch.setattr(sys, "executable", str(started))
+        config = (venv if where == "prefix" else venv / "bin") / "pyvenv.cfg"
+        config.write_text("home = /usr/bin\n")
+        _refused_before_the_spawn(spawned, str(config), str(config))
+
+    def test_a_fairlib_sub_package(self, spawned):
+        package = os.path.join(confinement.FAIRLIB_ROOT, "utils")
+        _refused_before_the_spawn(spawned, package, confinement.FAIRLIB_ROOT)
+
+    def test_the_worker_s_directory(self, tmp_path, spawned):
+        worker = _made(tmp_path / "w").resolve() / "worker.py"
+        worker.write_text("raise SystemExit(0)\n")
+        runner = BoundedRunner(str(worker), isolation_probe=_supported)
+        _refused_before_the_spawn(spawned, str(worker.parent), str(worker), runner)
+
+    def test_the_confinement_module_beside_the_worker(self, tmp_path, spawned):
+        worker = _made(tmp_path / "w").resolve() / "worker.py"
+        worker.write_text("raise SystemExit(0)\n")
+        module = worker.parent / "confinement.py"
+        module.write_text("\n")
+        runner = BoundedRunner(str(worker), isolation_probe=_supported)
+        _refused_before_the_spawn(spawned, str(module), str(module), runner)
+
+    def test_a_directory_link_on_the_interpreter_s_way(
+        self, tmp_path, spawned, monkeypatch
+    ):
+        base = tmp_path.resolve()
+        _linked_interpreter(base / "real", "python")
+        _planted_link(base / "g", "current", base / "real")
+        monkeypatch.setattr(sys, "executable", str(base / "g" / "current" / "python"))
+        _refused_before_the_spawn(spawned, str(base / "g"), str(base / "g" / "current"))
+
+    def test_a_directory_link_on_a_declared_program_s_way(
+        self, tmp_path, spawned, search_dir
+    ):
+        base = tmp_path.resolve()
+        _script(_made(base / "opt" / "v1") / "tool", _INTERPRETER)
+        _planted_link(base / "p", "current", base / "opt" / "v1")
+        (search_dir / "fairlib-probe-tool").symlink_to(base / "p" / "current" / "tool")
+        accepted = bounded_runner.resolve_executables(["fairlib-probe-tool"], "test")
+        assert accepted.files == (str(base / "opt" / "v1" / "tool"),)
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(
+                ["fairlib-probe-tool"], "test", write_grants=(str(base / "p"),)
+            )
+        assert str(base / "p" / "current") in str(info.value)
+        importlib.import_module(_WRITER.partition(":")[0])
+        arguments = _carrying(_WRITER, str(base / "p"))
+        arguments["executables"] = ["fairlib-probe-tool"]
+        with pytest.raises(ConfigurationError, match="fairlib-probe-tool"):
+            BoundedRunner(isolation_probe=_supported).run(
+                BOUNDED_TOOL_ENTRY_POINT,
+                arguments,
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert spawned == []
+
+    def test_a_scratch_directory_is_accepted(self, tmp_path):
+        scratch = _made(tmp_path / "scratch").resolve()
+        seen = _report_programs(
+            tmp_path, _carrying(_WRITER, str(scratch)), IsolationLevel.ISOLATED
+        )
+        assert seen["grants"]["write_dirs"] == [str(scratch)]
+
+    def test_a_read_only_dispatch_over_the_interpreter_s_directory_is_accepted(
+        self, tmp_path
+    ):
+        seen = _report_programs(
+            tmp_path, _carrying(_READER, _INTERPRETER_DIR), IsolationLevel.ISOLATED
+        )
+        assert seen["grants"]["write_dirs"] == []
+
+    def test_a_bounded_dispatch_is_not_checked(self, tmp_path):
+        importlib.import_module(_WRITER.partition(":")[0])
+        seen = _report_programs(
+            tmp_path, _carrying(_WRITER, _INTERPRETER_DIR), IsolationLevel.BOUNDED
+        )
+        assert seen["grants"]["write_dirs"] == []
