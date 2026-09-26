@@ -774,14 +774,11 @@ class _Dependency:
     """A path a child's start or a declared program's lookup reads.
 
     label names it in a refusal; a tree counts everything beneath it too.
-    links_only counts only the links on the way to it: a granted path
-    may itself lie under a write grant, but no link on its way may.
     """
 
     label: str
     path: str
     tree: bool = False
-    links_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -1030,20 +1027,6 @@ def _written_grant(
     return None
 
 
-def _written_link_refusal(
-    dependency: _Dependency, grants: Sequence[str]
-) -> Optional[str]:
-    """Why a links_only dependency's lookup could be repointed; None if it cannot.
-
-    The walk and the test are confinement's link_walk, the one the child
-    applies to the paths it derives itself, so parent and child agree on
-    which link a write grant holds.
-    """
-    return _walk_refusal(
-        dependency.label, confinement.link_walk(dependency.path, grants)
-    )
-
-
 def _walk_refusal(label: str, walk: confinement.LinkWalk) -> Optional[str]:
     """Why the checked walk of the path label names gives no rule; None when it gives one."""
     if walk.unfinished is not None:
@@ -1067,18 +1050,12 @@ def _dependency_refusal(
     """Why a dispatch that may write write_grants could change a dependency; None if none.
 
     No entry a dependency's lookup reads may lie under a write grant, nor
-    the path it reaches be one; a tree must hold no write grant either. Of
-    a links_only dependency, only the links on the way count. write_grants
-    are the paths the parent's walks of them reached, compared as given
-    and never resolved again.
+    the path it reaches be one; a tree must hold no write grant either.
+    write_grants are the paths the parent's walks of them reached,
+    compared as given and never resolved again.
     """
     grants = list(write_grants)
     for dependency in dependencies:
-        if dependency.links_only:
-            refusal = _written_link_refusal(dependency, grants)
-            if refusal is not None:
-                return refusal
-            continue
         walked = confinement.lookup_entries(dependency.path)
         if isinstance(walked, str):
             return f"{dependency.label} {dependency.path} cannot be checked: {walked}"
@@ -1210,20 +1187,6 @@ def _environment_homes(config: str) -> list[str]:
         if equals and key.strip().lower() == "home" and os.path.isabs(home):
             homes.append(home)
     return homes
-
-
-def _grant_dependencies(
-    granted: Sequence[str], modules: Sequence[str] = ()
-) -> list[_Dependency]:
-    """The granted paths and the tool's module paths of a dispatch, each checked
-    for a link its bag or a write grant holds."""
-    return [
-        *(
-            _Dependency("the tool's module path", path, links_only=True)
-            for path in modules
-        ),
-        *(_Dependency("the granted path", path, links_only=True) for path in granted),
-    ]
 
 
 def _grant_link_refusal(subject: str, reason: str) -> ConfigurationError:
@@ -2568,11 +2531,11 @@ class BoundedRunner:
                 ),
             ]
             walks = _walk_each(path for _, path in labelled)
-            for label, path in labelled:
+            for what, path in labelled:
                 unfinished = walks[path].unfinished
                 if unfinished is not None:
                     raise _grant_link_refusal(
-                        subject, f"{label} {path} cannot be checked: {unfinished}"
+                        subject, f"{what} {path} cannot be checked: {unfinished}"
                     )
             origins = _reached(origins, walks)
             grants = _reached(grants, walks)
@@ -2603,8 +2566,8 @@ class BoundedRunner:
             # dispatch only reads.
             writable = (*write_grants, *bag_reached)
             if writable:
-                for label, path in labelled:
-                    reason = _walk_refusal(label, walks[path].against(writable))
+                for what, path in labelled:
+                    reason = _walk_refusal(what, walks[path].against(writable))
                     if reason is not None:
                         raise _grant_link_refusal(subject, reason)
             if write_grants:

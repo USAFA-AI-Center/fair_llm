@@ -4196,29 +4196,15 @@ class TestALinkOnAGrantsPath:
         assert seen["grants"]["read_dirs"] == [str(outside)]
 
 
+def _granted_link_refusal(path: str, roots: list[str]) -> Optional[str]:
+    """The refusal the parent gives a granted path, from its one checked walk."""
+    return bounded_runner._walk_refusal(
+        "the granted path", confinement.link_walk(path, ()).against(roots)
+    )
+
+
 @linux_only
 class TestTheGrantPathsAreDependencies:
-    def test_a_link_on_a_grants_path_under_a_write_grant_is_a_reason(
-        self, linked_grants
-    ):
-        root, outside = linked_grants["w"], linked_grants["outside"]
-        link = root / "out"
-        link.symlink_to(outside)
-        reason = bounded_runner._dependency_refusal(
-            bounded_runner._grant_dependencies([str(link)]), [str(root)]
-        )
-        assert reason is not None
-        assert str(link) in reason and str(root) in reason
-
-    def test_a_real_directory_under_a_write_grant_is_no_reason(self, linked_grants):
-        root = linked_grants["w"]
-        nested = _made(root / "out")
-        reason = bounded_runner._dependency_refusal(
-            bounded_runner._grant_dependencies([str(root), str(nested)]),
-            [str(root), str(nested)],
-        )
-        assert reason is None
-
     def test_a_link_outside_every_write_grant_is_no_reason(self, linked_grants):
         base, root, outside = (
             linked_grants["base"],
@@ -4227,10 +4213,7 @@ class TestTheGrantPathsAreDependencies:
         )
         alias = base / "alias"
         alias.symlink_to(outside)
-        reason = bounded_runner._dependency_refusal(
-            bounded_runner._grant_dependencies([str(alias)]), [str(root)]
-        )
-        assert reason is None
+        assert _granted_link_refusal(str(alias), [str(root)]) is None
 
 
 @linux_only
@@ -4415,19 +4398,10 @@ class TestAToolModuleThroughALinkIsNamedAsTheModule:
         assert str(project / "lib") in text
         assert spawned == []
 
-    def test_a_granted_path_keeps_its_own_label(self, tmp_path):
-        base = tmp_path.resolve()
-        root = _made(base / "w")
-        (root / "out").symlink_to(_made(base / "outside"))
-        reason = bounded_runner._dependency_refusal(
-            bounded_runner._grant_dependencies([str(root / "out")]), [str(root)]
-        )
-        assert reason is not None and reason.startswith("the granted path")
-
 
 @linux_only
 class TestTheParentAndTheChildShareTheWrittenLinkTest:
-    """The links_only check of a granted path is confinement's link_beneath."""
+    """The link check of a granted path is confinement's link_beneath."""
 
     @pytest.fixture
     def spied(self, monkeypatch) -> list[tuple[str, ...]]:
@@ -4445,9 +4419,7 @@ class TestTheParentAndTheChildShareTheWrittenLinkTest:
         base = tmp_path.resolve()
         root = _made(base / "w")
         (root / "out").symlink_to(_made(base / "outside"))
-        reason = bounded_runner._dependency_refusal(
-            bounded_runner._grant_dependencies([str(root / "out")]), [str(root)]
-        )
+        reason = _granted_link_refusal(str(root / "out"), [str(root)])
         assert reason == (
             f"the granted path {root / 'out'} is a link, which lies under "
             f"the writable path {root}"
@@ -4462,9 +4434,7 @@ class TestTheParentAndTheChildShareTheWrittenLinkTest:
         _made(base / "outside" / "sub")
         (root / "out").symlink_to(base / "outside")
         granted = str(root / "out" / "sub")
-        reason = bounded_runner._dependency_refusal(
-            bounded_runner._grant_dependencies([granted]), [str(root)]
-        )
+        reason = _granted_link_refusal(granted, [str(root)])
         assert reason == (
             f"the granted path {granted} is reached through the link "
             f"{root / 'out'}, which lies under the writable path {root}"
@@ -4477,9 +4447,7 @@ class TestTheParentAndTheChildShareTheWrittenLinkTest:
         base = tmp_path.resolve()
         root = _made(base / "w")
         _made(root / "out")
-        reason = bounded_runner._dependency_refusal(
-            bounded_runner._grant_dependencies([str(root / "out")]), [str(root)]
-        )
+        reason = _granted_link_refusal(str(root / "out"), [str(root)])
         assert reason is None
         assert spied
 
@@ -4603,25 +4571,41 @@ class TestTheParentSendsThePathItsCheckedWalkReached:
             return real_lookup(path)
 
         monkeypatch.setattr(confinement, "lookup_entries", counting)
+        real_realpath = os.path.realpath
+        resolved: list[str] = []
+
+        def realpath_spy(path: Any, *args: Any, **kwargs: Any) -> Any:
+            resolved.append(os.fspath(path))
+            return real_realpath(path, *args, **kwargs)
+
+        monkeypatch.setattr(bounded_runner.os.path, "realpath", realpath_spy)
         seen = _report_work_dir(tmp_path, _carrying(_READER, str(alias)))
         assert seen["grants"]["read_dirs"] == [str(outside)]
         assert walked == [str(alias)]
+        assert str(alias) not in resolved
 
-    def test_a_write_grant_whose_walk_cannot_finish_is_refused(
-        self, linked_grants, spawned, monkeypatch
+    def test_a_path_whose_walk_cannot_finish_is_refused_with_nothing_writable(
+        self, spawned, monkeypatch
     ):
-        root = linked_grants["w"]
+        module = importlib.import_module(_READER.partition(":")[0])
+        origin = os.path.dirname(os.path.realpath(module.__file__ or ""))
         real_lookup = confinement.lookup_entries
 
-        def unfinished_for_the_grant(path: str) -> object:
-            if path == str(root):
+        def unfinished_for_the_origin(path: str) -> object:
+            if path == origin:
                 return f"{path} passes through more than 40 links"
             return real_lookup(path)
 
-        monkeypatch.setattr(confinement, "lookup_entries", unfinished_for_the_grant)
+        monkeypatch.setattr(confinement, "lookup_entries", unfinished_for_the_origin)
         runner = BoundedRunner(isolation_probe=_supported)
         with pytest.raises(ConfigurationError) as info:
-            _writing_dispatch(runner, str(root))
+            runner.run(
+                BOUNDED_TOOL_ENTRY_POINT,
+                _carrying(_READER),
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert "the tool's module path" in str(info.value)
         assert "cannot be checked" in str(info.value)
         assert "more than 40 links" in str(info.value)
         assert spawned == []
@@ -4678,3 +4662,33 @@ class TestALinkInsideALibraryRoot:
             [str(site["w"])],
         )
         assert reason is None
+
+
+@supported_host_only
+class TestAnIsolatedRunIsNamedForItsTool:
+    """An isolated run's errors after the spawn name the run, never a grant's label."""
+
+    def test_a_tripped_wall_bound_names_the_tool(self):
+        with pytest.raises(ResourceBoundExceededError) as info:
+            BoundedRunner().run(
+                _entry("spin"),
+                {"seconds": 5.0},
+                ComputeBounds(wall_seconds=1.0),
+                required=IsolationLevel.ISOLATED,
+                label="my_tool",
+            )
+        text = str(info.value)
+        assert "tool 'my_tool'" in text
+        assert "module path" not in text and "granted path" not in text
+
+    def test_a_tripped_wall_bound_with_no_label_names_the_entry_point(self):
+        with pytest.raises(ResourceBoundExceededError) as info:
+            BoundedRunner().run(
+                _entry("spin"),
+                {"seconds": 5.0},
+                ComputeBounds(wall_seconds=1.0),
+                required=IsolationLevel.ISOLATED,
+            )
+        text = str(info.value)
+        assert _entry("spin") in text
+        assert "module path" not in text and "granted path" not in text
