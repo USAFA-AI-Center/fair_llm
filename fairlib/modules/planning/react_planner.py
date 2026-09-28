@@ -7,9 +7,10 @@ SimpleReActPlanner, which asks for a forgiving key-value format.
 
 When a model ignores the JSON contract and emits SimpleReAct-style
 Thought/Action text instead, this planner accepts that shape as a fallback
-after the JSON parse fails, applying the same gated comma-KV tool_input
-repair. JSON loading also extracts the first balanced object so role
-prefixes and trailing sibling objects from local chat models still parse.
+after the JSON parse fails; tool_input field renderings are read for every
+text planner by BaseTextPlanner. JSON loading also extracts the first
+balanced object so role prefixes and trailing sibling objects from local
+chat models still parse.
 
 fairlib ships no prompt content for this planner: applications supply role,
 examples, and workflow text through prompt_builder. Only the parser-coupled
@@ -34,7 +35,9 @@ from fairlib.core.message import (
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder
 from fairlib.modules.planning.base_text_planner import (
+    FINAL_ANSWER_INPUT_RULE,
     BaseTextPlanner,
+    final_answer_text,
 )
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
@@ -45,10 +48,9 @@ from fairlib.modules.planning.json_recovery import (
 from fairlib.modules.planning.kv_repair import (
     allowed_keys_for_tool,
     filter_tool_input_to_schema,
-    repair_mangled_kv_tool_input,
-    should_repair_kv_tool_input,
 )
 from fairlib.modules.planning.simple_react_kv import (
+    extend_tool_input,
     match_simple_react_kv,
     simple_react_kv_tool_input_remainder,
 )
@@ -89,30 +91,21 @@ class ReActPlanner(BaseTextPlanner):
             stream=stream,
         )
 
-    def _should_repair_kv_tool_input(self, tool_name: str) -> bool:
-        """Only repair KV blobs for tools with multi-field structured schemas."""
-        return should_repair_kv_tool_input(
-            tool_name, getattr(self, "_tool_registry", None)
-        )
+    def _filter_tool_input(self, tool_name: str, tool_input: object) -> object:
+        """Drop undeclared keys from a dict tool_input and strip a string one.
 
-    def _maybe_repair_tool_input(self, tool_name: str, tool_input: object) -> object:
+        A final answer passes through untouched. Field text in a string is
+        read later, for every text planner, by BaseTextPlanner.
+        """
         if self._is_final_answer_name(tool_name):
             return tool_input
-        registry = getattr(self, "_tool_registry", None)
-        allowed = allowed_keys_for_tool(tool_name, registry)
         if isinstance(tool_input, dict):
-            return filter_tool_input_to_schema(tool_input, allowed)
-        if not isinstance(tool_input, str):
-            return tool_input
-        tool_input = tool_input.strip()
-        if self._should_repair_kv_tool_input(tool_name):
-            return repair_mangled_kv_tool_input(
-                tool_input,
-                event_bus=getattr(self, "_event_bus", None),
-                provider=getattr(self, "_provider", "mal"),
-                tool_name=tool_name,
-                allowed_keys=allowed,
+            registry = getattr(self, "_tool_registry", None)
+            return filter_tool_input_to_schema(
+                tool_input, allowed_keys_for_tool(tool_name, registry)
             )
+        if isinstance(tool_input, str):
+            return tool_input.strip()
         return tool_input
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
@@ -129,8 +122,10 @@ class ReActPlanner(BaseTextPlanner):
                 "This JSON object MUST have exactly two top-level keys: 'thought' and 'action'.\n\n"
                 "1.  `thought`: A string explaining your reasoning for the current step.\n"
                 "2.  `action`: An object containing the tool you will use, with two keys:\n"
-                "    -   `tool_name`: The string name of the tool to use (e.g., 'safe_calculator' or 'final_answer').\n"
-                "    -   `tool_input`: The string input for that tool.",
+                "    -   `tool_name`: The string name of the tool to use, exactly as the tool list names it; 'final_answer' ends the task.\n"
+                "    -   `tool_input`: The input for that tool: a JSON object mapping the "
+                "tool's input field names to values, or the value itself for a tool with "
+                f"one input field. {FINAL_ANSWER_INPUT_RULE}",
                 name="response_format",
             ),
             FormatInstruction(
@@ -204,10 +199,13 @@ class ReActPlanner(BaseTextPlanner):
             if remainder is not None:
                 tool_input = remainder
             self._emit_or_log_kv_fallback(response_text, tool_name)
-            return FinalAnswer(
-                text=tool_input if isinstance(tool_input, str) else str(tool_input)
+            return FinalAnswer(text=final_answer_text(tool_input))
+        remainder = simple_react_kv_tool_input_remainder(response_text, anchored=True)
+        if remainder is not None:
+            tool_input = extend_tool_input(
+                tool_input, remainder, self._tool_field_names(tool_name)
             )
-        tool_input = self._maybe_repair_tool_input(tool_name, tool_input)
+        tool_input = self._filter_tool_input(tool_name, tool_input)
         self._emit_or_log_kv_fallback(response_text, tool_name)
         return ToolCallBatch(
             thought=Thought(text=thought_text),
@@ -268,10 +266,10 @@ class ReActPlanner(BaseTextPlanner):
         # The sentinel comparison strips whitespace, so a padded tool name
         # must dispatch equally cleanly instead of missing the registry.
         tool_name = str(tool_name).strip()
-        tool_input = self._maybe_repair_tool_input(tool_name, tool_input)
+        tool_input = self._filter_tool_input(tool_name, tool_input)
 
         if self._is_final_answer_name(tool_name):
-            return FinalAnswer(text=str(tool_input))
+            return FinalAnswer(text=final_answer_text(tool_input))
 
         return ToolCallBatch(
             thought=thought,

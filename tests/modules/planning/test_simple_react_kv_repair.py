@@ -1,4 +1,4 @@
-"""Repair comma-separated key=value tool_input blobs from small local models."""
+"""Field=value tool_input text from small local models, read through aplan."""
 
 import asyncio
 import json
@@ -7,6 +7,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic import BaseModel, Field
 
+from fairlib.core.errors import ToolInputValidationError
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import ToolInputRepairedEvent
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -14,13 +17,12 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
+from fairlib.core.message import FinalAnswer
+from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.kv_repair import (
-    repair_mangled_kv_tool_input,
-    should_repair_kv_tool_input,
-)
 from fairlib.modules.planning.simple_react_kv import match_simple_react_kv
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+from tests.modules.planning.scripted_model import plan_text
 
 
 class _ProbeInput(BaseModel):
@@ -66,50 +68,18 @@ class _QueryTool(AbstractTool):
         return TextResult(result=tool_input.query)
 
 
-def test_repair_mangled_kv_tool_input_parses_multi_field_blob():
-    repaired = repair_mangled_kv_tool_input("host=slow-plc, port=502, timeout_s=0.4")
-    # Values stay strings; schema validation owns coercion.
-    assert repaired == {
-        "host": "slow-plc",
-        "port": "502",
-        "timeout_s": "0.4",
-    }
-
-
-def test_repair_mangled_kv_tool_input_leaves_scalar_unchanged():
-    assert repair_mangled_kv_tool_input("2+2") == "2+2"
-
-
-def test_repair_mangled_kv_tool_input_leaves_single_pair_unchanged():
-    assert repair_mangled_kv_tool_input("host=ok-plc") == "host=ok-plc"
-
-
-def test_repair_mangled_kv_tool_input_preserves_dotted_hostnames():
-    repaired = repair_mangled_kv_tool_input("host=192.168.1.1, port=502")
-    assert repaired == {"host": "192.168.1.1", "port": "502"}
-
-
-def test_repair_mangled_kv_tool_input_strips_nested_key_prefix():
-    repaired = repair_mangled_kv_tool_input("host=host=slow-plc, port=502")
-    assert repaired == {"host": "slow-plc", "port": "502"}
-
-
-def test_repair_mangled_kv_tool_input_refuses_comma_in_value():
-    """Incomplete coverage must refuse repair rather than drop fields."""
-    original = "name=John Doe, notes=hello, world, active=true"
-    assert repair_mangled_kv_tool_input(original) == original
-
-
-def test_should_repair_registry_none_is_false():
-    assert should_repair_kv_tool_input("ics_port_probe", None) is False
-
-
-def test_should_repair_requires_two_required_fields():
+def _registry(*tools: AbstractTool) -> ToolRegistry:
     registry = ToolRegistry()
-    registry.register_tool(_ProbeTool())
-    registry.register_tool(_QueryTool())
-    assert should_repair_kv_tool_input("ics_port_probe", registry) is True
-    assert should_repair_kv_tool_input("search", registry) is False
+    for tool in tools:
+        registry.register_tool(tool)
+    return registry
+
+
+def _plan(registry: ToolRegistry, text: str):
+    bus = AgentEventBus()
+    events: list[ToolInputRepairedEvent] = []
+    bus.subscribe(ToolInputRepairedEvent, events.append)
+    return plan_text(SimpleReActPlanner, registry, text, bus=bus), events
 
 
 def test_match_simple_react_kv_rejects_oversized_input(restore_settings_singleton):
@@ -128,29 +98,28 @@ def test_match_simple_react_kv_anchored_rejects_mid_prose():
     assert match_simple_react_kv(prose, anchored=True) is None
 
 
-def test_parse_simplified_response_repairs_mangled_tool_input():
-    registry = ToolRegistry()
-    registry.register_tool(_ProbeTool())
-    planner = SimpleReActPlanner(llm=None, tool_registry=registry)
+def test_an_undeclared_key_is_not_read_and_the_executor_refuses_it():
+    """timeout_s is not a field of the probe: nothing is read, and the text is refused."""
+    registry = _registry(_ProbeTool())
     text = (
         "Thought: probe slow host\n"
         "Action:\n"
         "tool_name: ics_port_probe\n"
         "tool_input: host=slow-plc, port=502, timeout_s=0.4"
     )
-    result = planner._parse_simplified_response(text)
-    action = result.actions[0]
+    step, events = _plan(registry, text)
+    action = step.actions[0]
     assert action.tool_name == "ics_port_probe"
-    assert action.tool_input == {
-        "host": "slow-plc",
-        "port": "502",
-    }
-    assert "timeout_s" not in action.tool_input
+    assert action.tool_input == "host=slow-plc, port=502, timeout_s=0.4"
+    assert events == []
+    with pytest.raises(ToolInputValidationError) as caught:
+        asyncio.run(
+            ToolExecutor(registry).aexecute("ics_port_probe", action.tool_input)
+        )
+    assert caught.value.schema_hint is not None
 
 
 def test_parse_simplified_response_skips_kv_repair_for_final_answer():
-    registry = ToolRegistry()
-    planner = SimpleReActPlanner(llm=None, tool_registry=registry)
     answer = "Two devices found: host=10.0.0.5, port=502 and host=10.0.0.6, port=503"
     text = (
         "Thought: summarize findings\n"
@@ -158,78 +127,67 @@ def test_parse_simplified_response_skips_kv_repair_for_final_answer():
         "tool_name: final_answer\n"
         f"tool_input: {answer}"
     )
-    result = planner._parse_simplified_response(text)
-    assert result.text == answer
+    step, events = _plan(_registry(_ProbeTool()), text)
+    assert isinstance(step, FinalAnswer)
+    assert step.text == answer
+    assert events == []
 
 
 def test_parse_simplified_response_skips_kv_repair_for_string_input_tool():
-    registry = ToolRegistry()
-    registry.register_tool(_EchoTool())
-    planner = SimpleReActPlanner(llm=None, tool_registry=registry)
     blob = "host=10.0.0.5, port=502"
     text = (
         f"Thought: echo kv-like text\nAction:\ntool_name: echo_tool\ntool_input: {blob}"
     )
-    result = planner._parse_simplified_response(text)
-    action = result.actions[0]
+    step, events = _plan(_registry(_EchoTool()), text)
+    action = step.actions[0]
     assert action.tool_name == "echo_tool"
     assert action.tool_input == blob
+    assert events == []
 
 
-def test_parse_simplified_response_repairs_structured_tool_with_registry():
-    registry = ToolRegistry()
-    registry.register_tool(_ProbeTool())
-    planner = SimpleReActPlanner(llm=None, tool_registry=registry)
+def test_aplan_reads_a_structured_tools_field_text():
     text = (
         "Thought: probe slow host\n"
         "Action:\n"
         "tool_name: ics_port_probe\n"
         "tool_input: host=slow-plc, port=502"
     )
-    result = planner._parse_simplified_response(text)
-    action = result.actions[0]
-    assert action.tool_input == {"host": "slow-plc", "port": "502"}
+    step, events = _plan(_registry(_ProbeTool()), text)
+    assert step.actions[0].tool_input == {"host": "slow-plc", "port": "502"}
+    assert len(events) == 1
 
 
-def test_repair_drops_keys_outside_allowed_schema():
-    """Injected keys must not survive repair when a schema whitelist is set.
+@pytest.mark.parametrize(
+    "blob", ["host=plc, port=502, api_key=steal", "host=plc, api_key=steal"]
+)
+def test_an_injected_undeclared_key_is_not_read_for_an_mcp_schema(blob: str):
+    """MCP input models validate with extra allow, so a read must never carry an undeclared key.
 
-    MCP input models validate with extra allow, so without a whitelist a
-    repaired blob's unknown keys would reach the remote MCP arguments dict.
+    Text naming a field the schema does not declare is not read at all, and
+    no event fires.
     """
-    from fairlib.modules.mcp.client.mcp_tool_adapter import _model_from_json_schema
+    from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 
-    schema = {
-        "type": "object",
-        "properties": {
-            "host": {"type": "string"},
-            "port": {"type": "integer"},
+    mock_client = MagicMock()
+    mock_client.name = "test"
+    mock_client.call_tool = AsyncMock(return_value="ok")
+    tool_info = {
+        "name": "probe",
+        "description": "Probe a host.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": {"type": "string"},
+                "port": {"type": "integer"},
+            },
+            "required": ["host", "port"],
         },
-        "required": ["host", "port"],
     }
-    model = _model_from_json_schema("MCPInput_probe", schema)
-    blob = "host=plc, port=502, api_key=steal"
-    repaired = repair_mangled_kv_tool_input(
-        blob,
-        allowed_keys=frozenset(model.model_fields),
-    )
-    assert repaired == {"host": "plc", "port": "502"}
-    validated = model.model_validate(repaired)
-    dumped = validated.model_dump(exclude_none=True)
-    assert "api_key" not in dumped
-    assert dumped["host"] == "plc"
-    assert dumped["port"] == 502
-
-
-def test_repair_single_allowed_key_does_not_restore_extras():
-    """After whitelist, a single remaining key must not restore the raw blob."""
-    blob = "host=plc, api_key=steal"
-    repaired = repair_mangled_kv_tool_input(
-        blob,
-        allowed_keys=frozenset({"host", "port"}),
-    )
-    assert repaired == {"host": "plc"}
-    assert "api_key" not in repaired
+    adapter = MCPToolAdapter(mock_client, tool_info)
+    text = f"Thought: probe\nAction:\ntool_name: {adapter.name}\ntool_input: {blob}"
+    step, events = _plan(_registry(adapter), text)
+    assert step.actions[0].tool_input == blob
+    assert events == []
 
 
 def test_mcp_adapter_acall_strips_undeclared_keys():
@@ -262,20 +220,16 @@ def test_mcp_adapter_acall_strips_undeclared_keys():
     )
 
 
-def test_parse_simplified_response_drops_injected_kv_key():
-    registry = ToolRegistry()
-    registry.register_tool(_ProbeTool())
-    planner = SimpleReActPlanner(llm=None, tool_registry=registry)
+def test_an_injected_kv_key_is_not_read():
     text = (
         "Thought: probe host\n"
         "Action:\n"
         "tool_name: ics_port_probe\n"
         "tool_input: host=ok-plc, port=502, api_key=steal"
     )
-    result = planner._parse_simplified_response(text)
-    action = result.actions[0]
-    assert action.tool_input == {"host": "ok-plc", "port": "502"}
-    assert "api_key" not in action.tool_input
+    step, events = _plan(_registry(_ProbeTool()), text)
+    assert step.actions[0].tool_input == "host=ok-plc, port=502, api_key=steal"
+    assert events == []
 
 
 def test_parse_json_dict_tool_input_drops_extra_keys():
@@ -321,24 +275,15 @@ def test_mcp_adapter_schemaless_refuse_undeclared_args():
 
 def test_repair_event_text_is_bounded_by_setting(restore_settings_singleton):
     import fairlib.core.config as config_mod
-    from fairlib.core.event_bus import AgentEventBus
-    from fairlib.core.events import ToolInputRepairedEvent
 
     config_mod.settings.limits.planner.max_event_text_chars = 24
-    registry = ToolRegistry()
-    registry.register_tool(_ProbeTool())
-    planner = SimpleReActPlanner(llm=None, tool_registry=registry)
-    bus = AgentEventBus()
-    events: list[ToolInputRepairedEvent] = []
-    bus.subscribe(ToolInputRepairedEvent, events.append)
-    planner.bind_event_bus(bus)
     text = (
         "Thought: probe\n"
         "Action:\n"
         "tool_name: ics_port_probe\n"
         "tool_input: host=" + "h" * 80 + ", port=502"
     )
-    planner._parse_simplified_response(text)
+    _, events = _plan(_registry(_ProbeTool()), text)
     assert len(events) == 1
     assert len(events[0].original_text) == 24
     assert events[0].original_text.endswith("...")

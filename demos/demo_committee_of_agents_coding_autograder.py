@@ -16,8 +16,9 @@ repetitive aspects of code review, such as running tests and checking for
 style, while also getting a high-level analysis of the student's approach.
 
 Running student code:
-The code_runner seat runs each submission against the unit tests with
-CodeExecutionTool, which hands the work to the security manager's
+The code_runner seat runs each submission against the unit tests with a
+CodeExecutionTool bound to the submission, which hands the work to the
+security manager's
 asandbox_code_execution: pytest runs in a child confined at the isolated
 level (Landlock and seccomp), which reads only the interpreter, its
 libraries and fairlib's code, writes only its own scratch directory, and
@@ -43,12 +44,19 @@ The seats:
 
 1. The manager (The Senior Developer/Tech Lead):
    - A plain SimpleAgent over the worker tools. It orchestrates the review
-     by delegating subtasks; each delegation must be self-contained, so the
-     manager includes the student code in the subtask text.
+     by delegating subtasks. It never copies the student code: the demo
+     keeps the submission, the tests and the rubric in a case file, each
+     seat's WorkerAgentTool attaches the code to the subtask (the
+     _compose_task extension point), and the committee's reports are filed
+     into the case file off the event bus as each delegation completes.
+     Code, quotes and newlines copied through a JSON tool_input are what a
+     model cannot escape reliably, so none of the case data travels that
+     way.
 
 2. code_runner (The QA Engineer) - OPTIONAL:
    - If enabled, this agent runs the student's code against unit tests in
-     an isolated child. Its wrapper keeps the conservative EXTERNAL
+     an isolated child, through a CodeExecutionTool bound to the case file
+     so its call needs no input. Its wrapper keeps the conservative EXTERNAL
      default: it runs alone, as a sequential barrier, never overlapped
      with other delegations. The BoundedRunEvent printout shows the level
      each grading run reached.
@@ -62,9 +70,11 @@ The seats:
      efficiency. Declared READ_ONLY.
 
 5. rubric_aligner (The TA):
-   - Synthesizes all reports into a structured JSON grade via the
-     grade_code_from_rubric tool. Declared READ_ONLY (it evaluates; it
-     mutates nothing).
+   - The grade_code_from_rubric tool itself, bound to the case file: it
+     fills the rubric from the rubric, the code, the pytest report and the
+     reviews on file, and refuses, typed, while a review is missing. Every
+     field of its form is case data, so no agent sits between the manager
+     and the tool to copy it.
 
 What it shows:
   - WorkerAgentTool adapts each grader into a typed tool; the tool
@@ -81,6 +91,9 @@ What it shows:
   - The code_runner's executor holds a BasicSecurityManager built from the
     settings, with a capability bag granting the code_execution tool and the
     model, so the student code runs only in an isolated child.
+  - Each seat has its own event bus, and the demo prints every tool call,
+    every planner parse error (with the raw model output) and every loop
+    guard per seat, so a run shows who did what.
 
 A real model drives every decision, so the delegation flow is best-effort:
 the model may delegate one review per turn instead of batching, and grading
@@ -115,8 +128,11 @@ import asyncio
 import json
 import logging
 import os
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel
 
 from fairlib import (
     AbstractSecurityManager,
@@ -124,6 +140,7 @@ from fairlib import (
     BasicSecurityManager,
     BoundedRunEvent,
     CapabilityBag,
+    CodeExecutionTool,
     Example,
     GradeCodeFromRubricTool,
     HuggingFaceAdapter,
@@ -134,9 +151,18 @@ from fairlib import (
     build_worker_manager,
     settings,
 )
-from fairlib.core.events import ToolBatchScheduledEvent, ToolCallPostEvent
+from fairlib.core.errors import ToolInvocationError
+from fairlib.core.events import (
+    LoopGuardTrippedEvent,
+    PlannerParseErrorEvent,
+    ToolBatchScheduledEvent,
+    ToolCallPostEvent,
+    ToolCallPreEvent,
+)
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect
+from fairlib.core.interfaces.tools import AbstractTool, SideEffect, ToolOutput
+from fairlib.modules.action.tools.code_execution_tool import CodeExecutionInput
+from fairlib.modules.action.tools.grading_tool import GradeCodeInput
 from fairlib.utils.autograder_utils import create_agent, format_report
 from fairlib.utils.document_processor import DocumentProcessor
 
@@ -145,6 +171,9 @@ logger = logging.getLogger(__name__)
 # The wall clock each grading run may take, the child's start-up included.
 # A submission that loops forever is reported as timed out at this bound.
 GRADING_WALL_SECONDS = 60
+
+# The committee seats whose reports the manager files into the case file.
+COMMITTEE_SEATS = frozenset({"code_runner", "static_analyzer", "logic_reviewer"})
 
 
 # Each committee member is an ordinary stateless SimpleAgent from the shared
@@ -158,7 +187,6 @@ def create_grader(
     tools: Optional[List[AbstractTool]] = None,
     events: Optional[AgentEventBus] = None,
     security_manager: Optional[AbstractSecurityManager] = None,
-    grading_wall_seconds: Optional[float] = None,
 ) -> SimpleAgent:
     """Build one stateless committee grader via the shared agent factory."""
     return create_agent(
@@ -168,7 +196,6 @@ def create_grader(
         stateless=True,
         events=events,
         security_manager=security_manager,
-        grading_wall_seconds=grading_wall_seconds,
     )
 
 
@@ -182,6 +209,50 @@ def _on_bounded_run(event: BoundedRunEvent) -> None:
     )
 
 
+def _preview(text: object, width: int = 160) -> str:
+    """One line of at most width characters, for compact event printouts."""
+    flat = " ".join(str(text).split())
+    return flat if len(flat) <= width else flat[: width - 3] + "..."
+
+
+def _head_and_tail(text: str, width: int = 200) -> str:
+    """The start and the end of a model output, where a malformed one breaks."""
+    flat = " ".join(text.split())
+    if len(flat) <= 2 * width:
+        return flat
+    return f"{flat[:width]} ... {flat[-width:]}"
+
+
+def _watch_seat(bus: AgentEventBus, seat: str) -> AgentEventBus:
+    """Print one seat's tool calls, parse errors and loop guards, labelled."""
+
+    def _pre(event: ToolCallPreEvent) -> None:
+        print(f"[{seat}] call {event.tool_name}: {_preview(event.tool_input)}")
+
+    def _post(event: ToolCallPostEvent) -> None:
+        status = "ok" if event.succeeded else "FAILED"
+        print(f"[{seat}] {event.tool_name} {status}: {_preview(event.observation)}")
+
+    def _parse_error(event: PlannerParseErrorEvent) -> None:
+        raw = event.raw_output or ""
+        print(
+            f"[{seat}] planner parse error (attempt {event.attempt}, "
+            f"retry={event.will_retry}, truncated={event.truncated}, "
+            f"{len(raw)} chars): {_head_and_tail(raw)}"
+        )
+
+    def _guard(event: LoopGuardTrippedEvent) -> None:
+        print(
+            f"[{seat}] loop guard {event.guard_type.value} tripped at step {event.step}"
+        )
+
+    bus.subscribe(ToolCallPreEvent, _pre)
+    bus.subscribe(ToolCallPostEvent, _post)
+    bus.subscribe(PlannerParseErrorEvent, _parse_error)
+    bus.subscribe(LoopGuardTrippedEvent, _guard)
+    return bus
+
+
 def _on_schedule(event: ToolBatchScheduledEvent) -> None:
     """Show how the executor grouped the turn's delegations."""
     print(f"[scheduler] {event.batch_size} delegation(s) in this turn:")
@@ -192,101 +263,218 @@ def _on_schedule(event: ToolBatchScheduledEvent) -> None:
         )
 
 
-async def grade_single_submission(submission_doc, test_code, rubric, run_tests: bool):
+@dataclass
+class CaseFile:
+    """Everything the demo knows about one submission, held outside any model.
+
+    The submission, the rubric and the tests are data the demo already has,
+    so no model ever copies them into a JSON tool_input: the committee seats
+    receive them from here with each delegation, and the case-bound tools
+    read them from here. The committee's reports land here off the event
+    bus as each delegation completes.
+    """
+
+    name: str
+    code: str
+    rubric: str
+    tests: Optional[str]
+    reports: Dict[str, str] = field(default_factory=dict)
+    test_report: Optional[str] = None
+
+    def brief(self, subtask: str, *, with_code: bool = True) -> str:
+        """The manager's subtask with the submission attached."""
+        if not with_code:
+            return subtask
+        return (
+            f"{subtask}\n\nSubmission under review ({self.name}):\n"
+            f"```python\n{self.code}\n```"
+        )
+
+
+class CaseSeat(WorkerAgentTool):
+    """A committee seat whose every delegation carries the submission.
+
+    _compose_task is WorkerAgentTool's extension point for the task text:
+    the manager writes only what to do, and the case file supplies the code.
+    """
+
+    def __init__(
+        self,
+        worker: SimpleAgent,
+        case: CaseFile,
+        *,
+        with_code: bool = True,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(worker, **kwargs)
+        self._case = case
+        self._with_code = with_code
+
+    def _compose_task(self, tool_input: BaseModel) -> str:
+        return self._case.brief(
+            super()._compose_task(tool_input), with_code=self._with_code
+        )
+
+
+class CaseToolInput(BaseModel):
+    """A case-bound tool takes no input: the case file holds all it reads."""
+
+
+class RunCaseTestsTool(CodeExecutionTool):
+    """CodeExecutionTool bound to the submission under review and the assignment's tests."""
+
+    input_schema = CaseToolInput
+    description = (
+        CodeExecutionTool.description
+        + " It runs the submission under review against the assignment's "
+        "tests, both taken from the case file, so it needs no input."
+    )
+
+    def __init__(self, case: CaseFile, wall_seconds: float) -> None:
+        super().__init__(wall_seconds=wall_seconds)
+        self._case = case
+
+    async def acall(self, tool_input: CaseToolInput) -> ToolOutput:
+        return await super().acall(
+            CodeExecutionInput(
+                student_code=self._case.code, test_code=self._case.tests or ""
+            )
+        )
+
+
+class GradeCaseTool(GradeCodeFromRubricTool):
+    """GradeCodeFromRubricTool bound to the case file: the rubric aligner's seat.
+
+    Every input of the grading form is case data (the rubric, the code, the
+    test results and the reviews), so the tool reads them itself. It refuses,
+    typed, while a review is missing, so the manager learns what to delegate.
+    """
+
+    input_schema = CaseToolInput
+    description = (
+        "Fills the rubric for the submission under review as a structured "
+        "JSON grade, from the rubric, the code, the test results and every "
+        "committee report on file. Call it once every review is in; it needs "
+        "no input."
+    )
+
+    def __init__(
+        self, llm: AbstractChatModel, case: CaseFile, required: List[str]
+    ) -> None:
+        super().__init__(llm)
+        self._case = case
+        self._required = required
+
+    async def acall(self, tool_input: CaseToolInput) -> ToolOutput:
+        missing = [seat for seat in self._required if seat not in self._case.reports]
+        if missing:
+            raise ToolInvocationError(
+                f"The case file has no report yet from {', '.join(missing)}; "
+                "delegate to them before grading.",
+                tool_name=self.name,
+            )
+        if self._case.tests is None:
+            test_results = "Test execution was disabled for this run."
+        else:
+            test_results = self._case.test_report or self._case.reports.get(
+                "code_runner", "No test report."
+            )
+        return await super().acall(
+            GradeCodeInput(
+                rubric=self._case.rubric,
+                test_results=test_results,
+                static_analysis=self._case.reports["static_analyzer"],
+                logic_review=self._case.reports["logic_reviewer"],
+                code=self._case.code,
+            )
+        )
+
+
+async def grade_single_submission(
+    llm: AbstractChatModel, submission_doc, test_code, rubric, run_tests: bool
+):
     """
     Orchestrates the multi-agent grading process for a single code submission.
     """
-    submission_text = submission_doc.page_content
     submission_filename = Path(
         submission_doc.metadata.get("source", "unknown_submission")
     ).name
-    logger.info(
-        f"--- Starting code grading for: {submission_filename} (Run tests: {run_tests}) ---"
+    print(f"\n=== Grading {submission_filename} (run tests: {run_tests}) ===")
+    case = CaseFile(
+        name=submission_filename,
+        code=submission_doc.page_content,
+        rubric=rubric,
+        tests=test_code if run_tests else None,
     )
 
-    # The multi-action JSON contract with code-heavy delegation payloads
-    # needs a capable instruct model; override with FAIR_LLM_DEMO_MODEL
-    # to experiment.
-    llm = HuggingFaceAdapter(
-        os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct"),
-        # The manager inlines the full submission into each delegation
-        # payload; 1024 tokens truncates mid-JSON on the longest file.
-        max_new_tokens=2048,
-    )
-
-    # One shared bus, wired before the committee exists: the manager's
-    # executor prints the scheduler's grouping decisions, and the rubric
-    # aligner's own executor publishes the grading tool's typed result so
-    # the demo can capture the structured grade at its source instead of
-    # trusting an LLM to echo JSON verbatim (consumers subscribe to typed
-    # events; they do not parse it back out of model text).
-    bus = AgentEventBus()
+    # One bus per seat, each printing its seat's tool calls and parse errors.
+    # The manager's bus also files every completed review into the case
+    # file and captures the grading tool's typed result, so the demo takes
+    # the structured grade at its source instead of trusting a model to
+    # echo JSON verbatim (consumers subscribe to typed events; they do not
+    # parse it back out of model text).
+    bus = _watch_seat(AgentEventBus(), "manager")
     bus.subscribe(ToolBatchScheduledEvent, _on_schedule)
 
     structured_grades: List[str] = []
 
-    def _capture_grade(event: ToolCallPostEvent) -> None:
-        if event.tool_name == "grade_code_from_rubric" and event.succeeded:
+    def _file_report(event: ToolCallPostEvent) -> None:
+        if not event.succeeded:
+            return
+        if event.tool_name == GradeCaseTool.name:
             structured_grades.append(event.observation)
+        elif event.tool_name in COMMITTEE_SEATS:
+            case.reports[event.tool_name] = event.observation
 
-    bus.subscribe(ToolCallPostEvent, _capture_grade)
+    bus.subscribe(ToolCallPostEvent, _file_report)
 
     # Define the Code Review Committee. Each grader is an ordinary stateless
-    # SimpleAgent; wrapping it in WorkerAgentTool is what puts it on the
+    # SimpleAgent; wrapping it in a CaseSeat is what puts it on the
     # manager's roster. The manager model reads these descriptions from its
-    # rendered tool catalog, so they carry each seat's role and the
-    # instruction that a delegation must be self-contained.
+    # rendered tool catalog.
     static_analyzer = create_grader(
         llm,
-        "A senior developer. Analyze the code for style, clarity, comments, and complexity. Do not run it.",
+        "A senior developer. Analyze the submitted code for style, clarity, "
+        "comments, and complexity without running it, and report your "
+        "findings as your final answer.",
+        events=_watch_seat(AgentEventBus(), "static_analyzer"),
     )
     logic_reviewer = create_grader(
         llm,
-        "A principal software architect. Review the code for its algorithmic approach, logic, and efficiency.",
-    )
-    rubric_aligner = create_grader(
-        llm,
-        "A teaching assistant. Use the 'grade_code_from_rubric' tool to generate the final grade.",
-        [GradeCodeFromRubricTool(llm)],
-        events=bus,
+        "A principal software architect. Review the submitted code for its "
+        "algorithmic approach, logic, edge cases, and efficiency, and report "
+        "your findings as your final answer.",
+        events=_watch_seat(AgentEventBus(), "logic_reviewer"),
     )
 
-    # The graders are read-only evaluators: READ_ONLY is the author's
+    # The reviewers are read-only evaluators: READ_ONLY is the author's
     # assertion that they mutate nothing, which is what lets the executor
     # run several review delegations concurrently in one turn.
-    worker_tools = [
-        WorkerAgentTool(
+    worker_tools: List[AbstractTool] = [
+        CaseSeat(
             static_analyzer,
+            case,
             name="static_analyzer",
             description=(
                 "Delegate a static code review to a senior developer who checks "
                 "style, clarity, comments, and complexity without running the "
-                "code. Include the full student code in the subtask."
+                "code. The submission is attached to the subtask for you."
             ),
             side_effect=SideEffect.READ_ONLY,
         ),
-        WorkerAgentTool(
+        CaseSeat(
             logic_reviewer,
+            case,
             name="logic_reviewer",
             description=(
                 "Delegate a conceptual review to a principal architect who "
                 "assesses the algorithmic approach, logic, and efficiency. "
-                "Include the full student code in the subtask."
-            ),
-            side_effect=SideEffect.READ_ONLY,
-        ),
-        WorkerAgentTool(
-            rubric_aligner,
-            name="rubric_aligner",
-            description=(
-                "Delegate the final grading synthesis to a teaching assistant "
-                "who fills out the rubric as structured JSON. Include the "
-                "rubric, the student code, and all committee findings in the "
-                "subtask."
+                "The submission is attached to the subtask for you."
             ),
             side_effect=SideEffect.READ_ONLY,
         ),
     ]
+    required_reports = ["static_analyzer", "logic_reviewer"]
 
     # Conditionally add the code_runner seat. It runs untrusted student code,
     # so its executor holds a security manager that runs the tests in an
@@ -300,60 +488,89 @@ async def grade_single_submission(submission_doc, test_code, rubric, run_tests: 
             models=[llm.describe_config().model_name],
         )
         security = BasicSecurityManager.from_settings(settings)
+        runner_bus = _watch_seat(AgentEventBus(), "code_runner")
+        runner_bus.subscribe(BoundedRunEvent, _on_bounded_run)
+
+        def _file_test_report(event: ToolCallPostEvent) -> None:
+            if event.succeeded and event.tool_name == RunCaseTestsTool.name:
+                case.test_report = event.observation
+
+        runner_bus.subscribe(ToolCallPostEvent, _file_test_report)
         code_runner = create_grader(
             llm,
-            "A QA Engineer. Use the 'run_code_with_tests' tool.",
+            "A QA Engineer. Call the 'run_code_with_tests' tool once, with "
+            "the empty tool_input {}; it runs the submission under review "
+            "against the assignment's tests. Then report how many tests passed and failed, "
+            "and which, as your final answer.",
+            [RunCaseTestsTool(case, GRADING_WALL_SECONDS)],
+            events=runner_bus,
             security_manager=security.with_capability_bag(bag),
-            grading_wall_seconds=GRADING_WALL_SECONDS,
         )
-        code_runner.events.subscribe(BoundedRunEvent, _on_bounded_run)
-        worker_tools.append(
-            WorkerAgentTool(
+        worker_tools.insert(
+            0,
+            CaseSeat(
                 code_runner,
+                case,
+                with_code=False,
                 name="code_runner",
                 description=(
                     "Delegate test execution to a QA engineer who runs the "
-                    "student code against the unit tests. Include the full "
-                    "student code and the full test code in the subtask."
+                    "submission against the assignment's unit tests in an "
+                    "isolated sandbox and reports the results."
                 ),
-            )
+            ),
         )
+        required_reports.insert(0, "code_runner")
+
+    # The rubric aligner's seat is the grading tool itself, bound to the case
+    # file: every field of its form is case data, so no model has to copy
+    # the rubric, the code or the reviews into its input.
+    worker_tools.append(GradeCaseTool(llm, case, required_reports))
 
     # Application prompt content for the manager: fairlib ships only the
     # mandatory JSON format rules, and a small local model needs a role and
     # a worked example of the multi-action turn shape to hit the contract
-    # reliably. Two example turns teach delegation and the final answer.
+    # reliably. Three example turns teach delegation, grading and the final
+    # answer.
     manager_builder = PromptBuilder()
     manager_builder.role_definition = RoleDefinition(
         "You are the lead developer coordinating a code review committee. "
-        "You grade a submission by delegating complete, self-contained "
-        "subtasks to your committee tools and synthesizing their reports."
+        "You grade a submission by delegating subtasks to your committee "
+        "tools and then calling the grading tool. The submission is on file: "
+        "every tool receives it automatically, so a subtask says only what "
+        "to do and never contains code."
     )
     manager_builder.examples.append(
         Example(
-            "User: Review this submission.\n"
+            "User: Grade the submission on file.\n"
             'Assistant: {"thought": "The two reviews are independent, so I '
             'delegate both in one turn.", "actions": ['
             '{"tool_name": "static_analyzer", "tool_input": "Review the '
-            'style of this code: <full code here>"}, '
+            'style, comments and complexity of the submission."}, '
             '{"tool_name": "logic_reviewer", "tool_input": "Review the '
-            'logic of this code: <full code here>"}]}'
+            'logic, edge cases and efficiency of the submission."}]}'
         )
     )
     manager_builder.examples.append(
         Example(
-            'Observation: [rubric_aligner] {"graded_criteria": [{"criterion": '
-            '"...", "score": 2, "max_score": 2, "justification": "..."}], '
-            '"overall_feedback": "...", "final_score": 7}\n'
-            'Assistant: {"thought": "The rubric aligner returned the '
-            'structured grade; I present it as my final answer.", '
+            "Observation: [logic_reviewer] <the last report>\n"
+            'Assistant: {"thought": "Every report is in, so I grade.", '
+            '"actions": [{"tool_name": "grade_code_from_rubric", "tool_input": {}}]}'
+        )
+    )
+    manager_builder.examples.append(
+        Example(
+            'Observation: [grade_code_from_rubric] {"graded_criteria": [...], '
+            '"overall_feedback": "...", "final_score": 72}\n'
+            'Assistant: {"thought": "The grade is on file, so I finish.", '
             '"actions": [{"tool_name": "final_answer", "tool_input": '
-            '"<that structured grade JSON, copied verbatim>"}]}'
+            '"Graded: final score 72."}]}'
         )
     )
 
-    # The manager is a plain SimpleAgent over the worker tools; delegation
-    # is ordinary typed tool calling, so the batch loop does all the work.
+    # The manager is a plain SimpleAgent over the worker tools and the
+    # grading tool; delegation is ordinary typed tool calling, so the batch
+    # loop does all the work.
     manager = build_worker_manager(
         llm,
         worker_tools,
@@ -362,8 +579,8 @@ async def grade_single_submission(submission_doc, test_code, rubric, run_tests: 
         max_steps=8,
     )
 
-    # Dynamically construct the manager's prompt.
-    # The workflow instructions change based on whether the code_runner is active.
+    # The manager's prompt carries the workflow, never the code: the code
+    # reaches each seat from the case file.
     workflow_steps = [
         "Delegate to `static_analyzer` and `logic_reviewer` for their reviews. "
         "Both are read-only, so you may delegate to both in the same turn and "
@@ -371,40 +588,35 @@ async def grade_single_submission(submission_doc, test_code, rubric, run_tests: 
     ]
     if run_tests:
         workflow_steps.insert(
-            0, "Delegate to `code_runner` to execute the code against the tests."
+            0, "Delegate to `code_runner` to run the submission against the tests."
         )
-    workflow_steps.append("Synthesize all results.")
     workflow_steps.append(
-        "Delegate to `rubric_aligner` with all information to get the final structured grade."
+        "Once every review is in, call `grade_code_from_rubric` with an empty "
+        "tool_input; it grades from the rubric, the code, the test results "
+        "and the reviews on file."
     )
     workflow_steps.append(
-        "STOP CONDITION: once an Observation from rubric_aligner appears in "
-        "the history, do NOT delegate again. Your next turn must be the "
-        "single final_answer action whose tool_input is that structured "
-        "grade JSON, verbatim."
+        "STOP CONDITION: once an Observation from grade_code_from_rubric "
+        "appears in the history, do NOT delegate again. Your next turn must "
+        "be the single final_answer action stating the final score."
     )
 
-    manager_prompt = f"""
-You are the lead developer managing this code review. Coordinate your team to
-grade the following programming assignment. Every delegation must be a
-complete, self-contained task: the worker sees only the subtask text you
-send, so include the code (and anything else the worker needs) each time.
-Workflow: {" ".join([f"{i + 1}. {step}" for i, step in enumerate(workflow_steps)])}
-
-**Rubric:** {rubric}
-**Unit Tests (for context, not execution unless code_runner is used):** ```python\n{test_code if run_tests else "N/A - Execution is disabled."}\n```
-**Student Code:** ```python\n{submission_text}\n```
-"""
+    manager_prompt = (
+        f"Coordinate your committee to grade the submission {submission_filename} "
+        "for the calculator programming assignment. Workflow: "
+        + " ".join(f"{i + 1}. {step}" for i, step in enumerate(workflow_steps))
+    )
 
     try:
         final_evaluation = await manager.arun(manager_prompt)
         logger.info(
             f"Successfully completed agent run for {submission_filename}. Raw output:\n{final_evaluation}"
         )
+        print(f"[manager] final answer: {_preview(final_evaluation)}")
         # The grading tool's typed GradeResult, captured off the event bus at
         # its source, is the authoritative structured grade; the manager's
         # final text is presentation on top of it. Fall back to the raw text
-        # only when the aligner never produced a validated grade.
+        # only when the grading tool never produced a validated grade.
         if structured_grades:
             return structured_grades[-1]
         return final_evaluation
@@ -418,6 +630,14 @@ Workflow: {" ".join([f"{i + 1}. {step}" for i, step in enumerate(workflow_steps)
                 "error": f"A critical error occurred during the agent execution for this submission ({type(e).__name__}). Details: {e}"
             }
         )
+
+
+def _score_line(report: str) -> str:
+    """The report's FINAL SCORE line, or the error it reports instead."""
+    for line in report.splitlines():
+        if line.startswith("FINAL SCORE:"):
+            return line
+    return "[ERROR] no grade, see the report"
 
 
 async def main(
@@ -464,10 +684,20 @@ async def main(
         logger.warning(f"No submissions found in '{submissions_dir}'. Exiting.")
         return
 
+    # One model plays every seat for the whole batch. The grade must tell an
+    # excellent submission from an average one, and a 7B grader scores them
+    # alike, so the default is a 14B instruct model; override with
+    # FAIR_LLM_DEMO_MODEL to experiment.
+    llm = HuggingFaceAdapter(
+        os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-14B-Instruct"),
+        max_new_tokens=2048,
+    )
+
+    summary: List[str] = []
     for submission in student_submissions:
         try:
             grade_json = await grade_single_submission(
-                submission, test_code_content, rubric_content, run_tests
+                llm, submission, test_code_content, rubric_content, run_tests
             )
             original_filename = Path(submission.metadata["source"]).stem
             report_filepath = output_path / f"{original_filename}_grade_report.txt"
@@ -476,12 +706,18 @@ async def main(
             )
             report_filepath.write_text(report_content, encoding="utf-8")
             logger.info(f"Grade report saved to: {report_filepath}")
+            summary.append(
+                f"{Path(submission.metadata['source']).name}: {_score_line(report_content)}"
+            )
         except Exception as e:
             logger.error(
                 f"A critical error occurred while processing {submission.metadata.get('source', 'a submission')}. Skipping. Error: {e}",
                 exc_info=True,
             )
 
+    print("\n=== Grades ===")
+    for line in summary:
+        print(f"  {line}")
     logger.info("\n--- Programming Grading Batch Complete ---")
 
 

@@ -16,8 +16,10 @@ every command in an isolated child process: the executor's security manager
 (BasicSecurityManager) carries a capability bag that grants the tools, the
 agent's model and exactly the project root, and the child is confined by the
 kernel to what that bag grants. Each shell call runs under a timeout, after
-which the command and everything it started are ended. The demo prints a
-BoundedRunEvent for every shell call, naming the level the child reached.
+which the command and everything it started are ended. The demo prints every
+tool call with its input as it returns, a BoundedRunEvent for every shell
+call naming the level the child reached, and at the end the shell output of
+the last check the agent ran.
 """
 
 import asyncio
@@ -38,6 +40,7 @@ from fairlib import (
     ShellTool,
     SimpleAgent,
     SimpleReActPlanner,
+    ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
@@ -108,6 +111,13 @@ def on_bounded_run(event: BoundedRunEvent) -> None:
     )
 
 
+def on_tool_call(event: ToolCallPostEvent) -> None:
+    """Print one tool call: the tool, its input, and the first line it returned."""
+    status = "ok" if event.succeeded else "failed"
+    first_line = event.observation.splitlines()[0] if event.observation else ""
+    print(f"  [{event.tool_name}] {event.tool_input!r} -> {status}: {first_line[:160]}")
+
+
 async def main():
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
@@ -171,6 +181,15 @@ async def main():
             max_steps=30,
         )
         agent.events.subscribe(BoundedRunEvent, on_bounded_run)
+        agent.events.subscribe(ToolCallPostEvent, on_tool_call)
+        # The shell calls, kept so the last check's output can be shown whole.
+        shell_calls: list = []
+
+        def keep_shell_call(event: ToolCallPostEvent) -> None:
+            if event.tool_name == "shell":
+                shell_calls.append(event)
+
+        agent.events.subscribe(ToolCallPostEvent, keep_shell_call)
 
         print(f"Task:\n  {QUESTION}\n")
         print("Running sandboxed edit-run loop...\n")
@@ -179,6 +198,14 @@ async def main():
         print("Agent answer:")
         print(answer)
         print("=" * 60)
+
+        if shell_calls:
+            last = shell_calls[-1]
+            print(f"\nLast shell call: {last.tool_input!r}")
+            print("Its output, as the tool returned it:")
+            print(last.observation)
+        else:
+            print("\nThe agent never ran the shell tool.")
 
         # Show the ground truth so a human watching can confirm the agent really
         # changed the file on disk, not just claimed to.

@@ -2,10 +2,9 @@
 
 One ToolConformanceCase per shipped tool, with fakes for every collaborator
 behind a core interface (chat model, retriever, security manager, worker
-agent, MCP client) so no network, model, or GPU is needed. Tools whose only
-behavior is a live service (web search, web data extraction) get the static
-checks; their declarations are still proven. A guard test fails when a new
-AbstractTool subclass appears in fairlib without a case here.
+agent, MCP client) so no network, model, or GPU is needed. A guard test
+fails when a new AbstractTool subclass appears in fairlib without a case
+here.
 """
 
 import asyncio
@@ -13,7 +12,7 @@ import inspect
 import json
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Mapping, Optional
+from typing import Callable, Dict, List
 from unittest.mock import MagicMock
 
 import pytest
@@ -24,20 +23,10 @@ from fairlib.core.base_agent import BaseAgent
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.interfaces.tools import AbstractTool, StringInput
 from fairlib.core.message import Message
-from fairlib.core.sandbox import (
-    BoundedResult,
-    ComputeBounds,
-    IsolationLevel,
-    JsonValue,
-)
-from fairlib.core.security_context import security_manager_scope
 from fairlib.core.types import Document
 from fairlib.modules.action.tools.advanced_calculus_tool import (
     AdvancedCalculusTool,
     CalculusInput,
-)
-from fairlib.modules.action.tools.builtin_tools.data_extractor import (
-    WebDataExtractor,
 )
 from fairlib.modules.action.tools.builtin_tools.edit_file import (
     EditFileInput,
@@ -65,7 +54,6 @@ from fairlib.modules.action.tools.builtin_tools.weather import (
     WeatherInput,
     WeatherTool,
 )
-from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
 from fairlib.modules.action.tools.builtin_tools.write_file import (
     WriteFileInput,
     WriteFileTool,
@@ -80,7 +68,6 @@ from fairlib.modules.action.tools.grading_tool import (
     GradeEssayFromRubricTool,
     GradeEssayInput,
 )
-from fairlib.modules.action.tools.graphing_tool import GraphingTool
 from fairlib.modules.action.tools.rag_tool import RAGQueryInput, RAGQueryTool
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
@@ -157,45 +144,6 @@ class FakeRetriever:
 
     async def aretrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
         return await asyncio.to_thread(self.retrieve, query, top_k)
-
-
-class PlotWritingSecurityManager(BasicSecurityManager):
-    """Stands in for the plotting child: answers every run with the PNG it would save."""
-
-    async def arun_bounded(
-        self,
-        entry_point: str,
-        arguments: Mapping[str, JsonValue],
-        *,
-        bounds: Optional[ComputeBounds] = None,
-        required: IsolationLevel = IsolationLevel.BOUNDED,
-        tool_name: Optional[str] = None,
-    ) -> BoundedResult:
-        import io
-
-        from PIL import Image
-
-        await asyncio.sleep(_COLLABORATOR_SECONDS)
-        buffer = io.BytesIO()
-        Image.new("RGB", (2, 2)).save(buffer, format="PNG")
-        return BoundedResult(
-            value={"title": "Data Visualization"},
-            raised=None,
-            stdout="",
-            stderr="",
-            truncated=frozenset(),
-            isolation=required,
-            exit_status=0,
-            duration_seconds=_COLLABORATOR_SECONDS,
-            artifacts={"plot.png": buffer.getvalue()},
-        )
-
-
-# A tool that renders through its dispatch's manager is checked with one bound
-# around the suite, so its direct and executor calls meet the same manager.
-CASE_MANAGERS: Dict[str, Callable[[], BasicSecurityManager]] = {
-    "graphing": PlotWritingSecurityManager,
-}
 
 
 class EchoWorker(BaseAgent):
@@ -323,6 +271,7 @@ CASES: Dict[str, Callable] = {
         AdvancedCalculusTool(),
         CalculusInput(expression="derivative(x**2 + sin(x), x)"),
         "2*x + cos(x)",
+        failing_input=CalculusInput(expression="limit(x, x, 0)"),
     ),
     "sandbox_selftest": lambda tmp: ToolConformanceCase(
         SelftestTool(),
@@ -378,16 +327,6 @@ CASES: Dict[str, Callable] = {
             code="EXPLODE",
         ),
     ),
-    "graphing": lambda tmp: ToolConformanceCase(
-        GraphingTool(output_dir=str(tmp / "plots")),
-        StringInput(
-            input=json.dumps(
-                {"data": {"columns": ["x", "y"], "rows": [[1, 2], [2, 3], [3, 5]]}}
-            )
-        ),
-        "success",
-        failing_input=StringInput(input=json.dumps({"instructions": "plot nothing"})),
-    ),
     "rag_query": _rag_case,
     "worker_agent": lambda tmp: ToolConformanceCase(
         WorkerAgentTool(
@@ -398,12 +337,6 @@ CASES: Dict[str, Callable] = {
     ),
     "mcp_adapter": lambda tmp: ToolConformanceCase(
         _mcp_adapter(), None, "mcp says hello"
-    ),
-    "web_searcher": lambda tmp: ToolConformanceCase(
-        WebSearcherTool({"google_api_key": "k", "google_search_engine_id": "id"})
-    ),
-    "web_data_extractor": lambda tmp: ToolConformanceCase(
-        WebDataExtractor(FakeLLM("{}"))
     ),
 }
 
@@ -423,17 +356,13 @@ def _with_sample_from_schema(
     )
 
 
-# Tools whose only behavior is a live service get the static checks only.
-STATIC_ONLY = {"web_searcher", "web_data_extractor"}
-
-# Tools with no input that refuses on the typed channel: the calculus tool
-# reports a bad command as observation text by its documented contract, the
-# weather tool has no failure path at all, and the code runner grades every
+# Tools with no input that refuses on the typed channel: the weather tool
+# has no failure path at all, and the code runner grades every
 # run of the tests (a failing, crashing or timed-out run is a CodeTestReport
 # with passed false) while the failures that are not a grade, a dead child
-# or a refused level, pass through as the seam's own typed errors, as the
-# graphing tool's do, for the executor to classify.
-NO_FAILING_INPUT = {"advanced_calculus", "weather", "code_execution"}
+# or a refused level, pass through as the seam's own typed errors for the
+# executor to classify.
+NO_FAILING_INPUT = {"weather", "code_execution"}
 
 # Tools whose every dispatch runs in an isolated child.
 ISOLATED_CASES = {"shell"}
@@ -458,17 +387,16 @@ def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
         monkeypatch.setattr(
             config_mod.settings.limits.shell, "max_timeout_seconds", _SHELL_MAX_TIMEOUT
         )
-    manager = CASE_MANAGERS.get(key)
-    with security_manager_scope(manager() if manager is not None else None):
-        report = check_tool_conformance(case)
+    report = check_tool_conformance(case)
     assert report.ok, report.render()
     skipped = {f.check for f in report.skipped}
     # A tool that runs in an isolated child is checked only where the host
     # can confine one; elsewhere its behavioral checks skip with the reason.
     unconfinable = set() if _HOST_SUPPORT.verified else ISOLATED_CASES
-    static = STATIC_ONLY | unconfinable
-    assert "returns_output_schema" not in skipped or key in static, report.render()
-    exempt = static | NO_FAILING_INPUT
+    assert "returns_output_schema" not in skipped or key in unconfinable, (
+        report.render()
+    )
+    exempt = unconfinable | NO_FAILING_INPUT
     assert "typed_failure" not in skipped or key in exempt, report.render()
 
 

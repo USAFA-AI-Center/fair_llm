@@ -6,6 +6,8 @@ and some hand-added items and printed it; here we build the same shape and asser
 rendered string, so the behaviour runs in CI instead of only when someone runs the module.
 """
 
+from typing import Literal, Optional
+
 import pytest
 from pydantic import BaseModel, Field
 
@@ -225,10 +227,13 @@ def test_render_schema_hint_includes_a_valid_json_example() -> None:
     # And a concrete, parseable example call follows, with the right shapes:
     assert "Example call:" in hint
     example = json.loads(hint.split("Example call:", 1)[1].strip())
+    assert example["name"] == "[name]"  # a string field reads as its own slot
     assert example["where"] == {"x": 0, "y": 0}  # nested model expanded
-    assert example["mode"] == "fast"  # first literal choice
-    assert example["pick"] == "alpha"  # first enum value
-    assert example["tags"] == ["work"]  # one-element array of first literal
+    assert example["mode"] == "fast"  # an optional field shows its default
+    assert example["pick"] == "alpha"  # the enum default, as its value
+    # A default built by a factory is no concrete value, so the field stays out.
+    assert "tags" not in example
+    _HintInput.model_validate(example)
 
 
 def test_tool_catalog_bounds_nested_model_depth() -> None:
@@ -472,3 +477,107 @@ def test_a_name_that_is_not_a_string_is_refused_typed() -> None:
         b.check_names()
     with pytest.raises(ConfigurationError, match="non-empty string; got int"):
         b.set_example(5, "x")
+
+
+# The catalog entry carries the same example call the executor's refusal hint
+# carries, from the one generator, so a model sees the call shape before its
+# first call rather than only after a refusal.
+
+
+class _NoFields(BaseModel):
+    pass
+
+
+class _Subtask(BaseModel):
+    subtask: str = Field(description="The subtask.")
+
+
+class _Bounded(BaseModel):
+    path: str = Field(description="A path.")
+    count: int = Field(ge=1, description="At least one.")
+    ratio: float = Field(gt=0.5, le=2.0, description="Above a half.")
+    below: int = Field(lt=-3, description="Below minus three.")
+    offset: int = Field(default=0, ge=0, description="Has a default.")
+    limit: Optional[int] = Field(
+        default=None, ge=1, description="Optional, no default."
+    )
+    mode: Literal["fast", "safe"] = Field(description="A required choice.")
+    tags: list[str] = Field(description="Required labels.")
+
+
+def _catalog_body(schema: type[BaseModel]) -> str:
+    from fairlib.core.prompts import ToolCatalogEntry
+
+    rendered = ToolCatalogEntry("[tool]", "[summary]", schema).render()
+    head, _, body = rendered.partition("\n")
+    assert head == "- [tool]: [summary]"
+    return body
+
+
+@pytest.mark.parametrize("schema", [_Subtask, StringInput, _Bounded])
+def test_catalog_entry_renders_the_refusal_hint_for_the_same_schema(schema) -> None:
+    from fairlib.core.prompts import render_schema_example, render_schema_hint
+
+    body = _catalog_body(schema)
+    assert body == render_schema_hint(schema)
+    assert body.endswith(f"\n    Example call: {render_schema_example(schema)}")
+
+
+def test_catalog_entry_for_a_field_less_schema_has_no_example_call() -> None:
+    body = _catalog_body(_NoFields)
+    assert body == "    (no input)"
+    assert "Example call" not in body
+
+
+def test_catalog_entry_single_text_field_shows_the_json_object_form() -> None:
+    assert _catalog_body(_Subtask).endswith(
+        '\n    Example call: {"subtask": "[subtask]"}'
+    )
+    assert _catalog_body(StringInput).endswith(
+        '\n    Example call: {"input": "[input]"}'
+    )
+
+
+def test_schema_example_is_a_valid_call_for_its_schema() -> None:
+    import json
+
+    from fairlib.core.prompts import render_schema_example
+
+    example = json.loads(render_schema_example(_Bounded))
+    assert example == {
+        "path": "[path]",
+        "count": 1,
+        "ratio": 1.5,
+        "below": -4,
+        "offset": 0,
+        "mode": "fast",
+        "tags": ["[tags]"],
+    }
+    # An optional field without a concrete default is left out: any value
+    # there would be invented and would change what the tool does.
+    assert "limit" not in example
+    _Bounded.model_validate(example)
+
+
+def test_schema_example_for_the_read_file_schema_omits_the_open_limit() -> None:
+    import json
+
+    from fairlib.core.prompts import render_schema_example
+    from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput
+
+    example = json.loads(render_schema_example(ReadFileInput))
+    assert example == {"path": "[path]", "offset": 0}
+    ReadFileInput.model_validate(example)
+
+
+def test_text_input_hint_uses_the_catalog_hint_indent() -> None:
+    from fairlib.core.prompts import render_schema_fields, render_text_input_hint
+
+    hint = render_text_input_hint("[shape]")
+    assert hint == "    tool_input: [shape]"
+    field_line = render_schema_fields(StringInput)
+    assert (
+        hint[: len(hint) - len(hint.lstrip())]
+        == field_line[: len(field_line) - len(field_line.lstrip())]
+    )
+    assert "Example call" not in hint

@@ -63,6 +63,10 @@ class _FairlibCounter:
     def pytest_exception_interact(self, node, call, report):
         self._note(call)
 
+    def pytest_internalerror(self, excrepr, excinfo):
+        if excinfo.errisinstance(MemoryError):
+            self.memory_error = True
+
     def pytest_collection_finish(self, session):
         self.collected = len(session.items)
 
@@ -98,8 +102,9 @@ its item). An item passes only when it has a passing call report and no
 failed or skipped report in any phase; an item with a failed report is
 failed (a failing subtest fails its item), and one with a skipped report or
 an expected failure, and none failed, is skipped. A collection error counts
-as one failure. It also notes a MemoryError raised in any test phase or
-during collection, which pytest would otherwise report as a failure."""
+as one failure. It also notes a MemoryError raised in any test phase,
+during collection, or in pytest itself, which pytest would otherwise report
+as a failure or an internal error."""
 
 _DRIVER = (
     _COUNTER_SOURCE
@@ -133,6 +138,8 @@ try:
     os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     sys.path.insert(0, _fairlib_run_dir)
     import pytest
+except MemoryError:
+    raise
 except BaseException as _fairlib_exc:
     _fairlib_setup_error = type(_fairlib_exc).__name__ + ": " + str(_fairlib_exc)
 
@@ -162,7 +169,7 @@ else:
         )
     if _fairlib_counter.memory_error:
         raise MemoryError(
-            "a test or the collection raised MemoryError; pytest's report:\\n"
+            "pytest's run raised MemoryError; pytest's report:\\n"
             + _fairlib_tail(_fairlib_out.getvalue())
         )
     result = {{
@@ -181,16 +188,18 @@ temp_student_code alias module and an empty pytest.ini into a run
 subdirectory of the child's working directory (so nothing is left at the
 top level, where files come back as artifacts) and imports pytest. A
 failure there, before any student code runs, leaves only a setup_error in
-its result. Then it runs pytest.main in-process with the cache plugin off,
-plugin autoloading off, and the ini file, the rootdir and the conftest
-cutoff pinned to that directory, so no pytest.ini above it can redirect
-the run. The counting plugin of _COUNTER_SOURCE, passed to pytest.main,
-counts the collected test items and how many of them passed, failed or
-were skipped, each item once. pytest's output is captured in-process and
-its tail kept. When a test or the collection raised MemoryError, the
-driver raises MemoryError after pytest.main returns instead of leaving a
-result, so the run's memory bound, not the student's tests, is what the
-worker reports."""
+its result; a MemoryError there is not caught. Then it runs pytest.main
+in-process with the cache plugin off, plugin autoloading off, and the ini
+file, the rootdir and the conftest cutoff pinned to that directory, so no
+pytest.ini above it can redirect the run. The counting plugin of
+_COUNTER_SOURCE, passed to pytest.main, counts the collected test items
+and how many of them passed, failed or were skipped, each item once.
+pytest's output is captured in-process and its tail kept. When a test, the
+collection or pytest itself raised MemoryError, the driver raises
+MemoryError after pytest.main returns instead of leaving a result; a
+MemoryError while it sets up or builds the result propagates as it is. No
+step of the driver catches a MemoryError, so the run's memory bound, not
+the student's tests or the set-up, is what the worker reports."""
 
 _RESULT_KEYS = frozenset(
     {"exit_code", "report", "stderr", "collected", "passed", "failed", "skipped"}
@@ -394,11 +403,13 @@ class CodeExecutionTool(AbstractTool):
     ConfigurationError when the driver reports it could not set the run up
     (a report the student code can forge like any other).
 
-    A MemoryError raised in a test or during collection ends the run
-    rather than failing that test: under a memory bound it is
-    ResourceBoundExceededError for the memory bound, and with no memory
-    bound it is a raise in the child, a report that is not passed with
-    exit_code -1 whose stderr carries the head of pytest's report. Student
+    A MemoryError raised in a test, during collection, in pytest itself, or
+    while the driver sets the run up or builds its result ends the run
+    rather than failing a test or reading as a set-up failure: under a
+    memory bound it is ResourceBoundExceededError for the memory bound, and
+    with no memory bound it is a raise in the child, a report that is not
+    passed with exit_code -1 whose stderr names the MemoryError and, for one
+    raised while pytest ran, carries the head of pytest's report. Student
     code can raise MemoryError itself, with the same outcome; neither is a
     pass.
 
@@ -461,7 +472,8 @@ class CodeExecutionTool(AbstractTool):
             SandboxWorkerError: The child failed outside the tests.
             ResourceBoundExceededError: A bound other than the wall stopped
                 the run; under a memory bound, that includes a MemoryError
-                raised in a test or during collection.
+                raised anywhere in the driver, a test or the collection
+                included.
         """
         manager = current_security_manager()
         if manager is None:

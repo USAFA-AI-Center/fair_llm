@@ -123,7 +123,11 @@ class WorkerSummaryResult(ToolOutput):
 
 
 class StringInput(BaseModel):
-    """The shared input schema for a tool that takes a single string."""
+    """The shared input schema for a tool that takes a single string.
+
+    Declare StringInput for a tool that parses its own payload: a JSON object
+    sent to it arrives in input as text.
+    """
 
     input: str
 

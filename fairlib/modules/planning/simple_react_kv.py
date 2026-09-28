@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import List, Optional, Tuple
 
 from fairlib.core.limits import limit
+from fairlib.modules.planning.kv_repair import starts_with_field
 
 _CHAT_ROLE_PREFIX_RE = re.compile(r"(?is)^(?:\s|assistant|user|system|tool|:|\*)+\n+")
 
@@ -274,7 +276,17 @@ def simple_react_kv_tool_input_remainder(
     *,
     anchored: bool = False,
 ) -> Optional[str]:
-    """Return all text after tool_input: (for multi-line final_answer bodies)."""
+    """Return all text after tool_input: through the end of the response.
+
+    This is a final answer's body. The format ends tool_input only at the
+    end of the response (the mandatory rules end the response right after
+    the Action block), so every line after tool_input: belongs to the
+    answer: a lead-in line, a list under it, blank lines, closing prose.
+    One space after the label and one newline before a body that starts on
+    the next line are dropped, and trailing newlines are removed; each
+    planner applies its own whitespace rule to the rest.
+    KVFinalAnswerStreamFilter streams the same text.
+    """
     located = _locate_kv_fields(response_text, anchored=anchored)
     if located is None:
         return None
@@ -285,3 +297,53 @@ def simple_react_kv_tool_input_remainder(
     if rest.startswith("\n"):
         rest = rest[1:]
     return rest.rstrip("\n")
+
+
+def extend_tool_input(
+    first_line: str, remainder: str, field_names: frozenset[str]
+) -> str:
+    """Extend a tool call's first tool_input line with the lines that belong to it.
+
+    first_line is the tool_input text the matcher kept (its first line);
+    remainder is all text after tool_input:, from
+    simple_react_kv_tool_input_remainder. Three cases:
+
+    A first line opening a JSON object that does not close on that line
+    extends to the whole object, read from remainder; text after the
+    object is dropped.
+
+    A first line beginning with a field name from field_names and = or :
+    extends over the following lines that begin with a field name and a
+    sign, begin with whitespace, or are blank, up to the first line at
+    column 0 that is none of those; trailing blank lines are dropped.
+
+    Any other first line is returned unchanged. A final answer is not
+    extended here: its body is simple_react_kv_tool_input_remainder.
+    """
+    stripped = first_line.strip()
+    if stripped.startswith("{"):
+        try:
+            json.loads(stripped, strict=False)
+        except json.JSONDecodeError:
+            source = remainder.lstrip()
+            try:
+                _, end = json.JSONDecoder(strict=False).raw_decode(source)
+            except json.JSONDecodeError:
+                return first_line
+            return source[:end]
+        return first_line
+    if not starts_with_field(stripped, field_names):
+        return first_line
+    lines = [stripped]
+    for line in remainder.split("\n")[1:]:
+        if (
+            not line.strip()
+            or line[0].isspace()
+            or starts_with_field(line, field_names)
+        ):
+            lines.append(line.rstrip("\r"))
+            continue
+        break
+    while len(lines) > 1 and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)

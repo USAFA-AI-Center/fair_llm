@@ -18,7 +18,7 @@ PURPOSE:
 THE RESEARCH TEAM:
     Manager (a plain SimpleAgent whose tools ARE the workers)
        delegates to:
-       Researcher  (web search via MCP / Google CSE fallback)
+       Researcher  (web search via MCP)
        Analyst     (mathematical calculations)
        Writer      (synthesizes findings into a report, no tools)
 
@@ -47,9 +47,8 @@ What it shows:
     (ToolCallPreEvent/ToolCallPostEvent, keyed by (step, call_index)).
   - MCP interoperability: the Researcher does NOT implement its own web
     search; it connects to someone else's Brave Search MCP server. If
-    Brave Search is unavailable, the demo gracefully falls back to the
-    built-in WebSearcherTool (Google CSE); if neither is available, only
-    the Analyst and Writer workers have tools.
+    Brave Search is unavailable, the Researcher runs without tools and
+    only the Analyst and Writer workers have tools.
 
 A note on stochasticity: a real local model drives the manager and every
 worker. Delegation quality and whether independent subtasks fan out in a
@@ -63,10 +62,6 @@ PREREQUISITES:
           -e BRAVE_API_KEY="YOUR_KEY" \\
           --name brave-search-mcp \\
           shoofio/brave-search-mcp-sse:latest
-
-    Optional (for Google CSE fallback):
-        Set google_cse_search_api and google_cse_search_engine_id in
-        fairlib/config/settings.yml
 
 RUN:
     python demos/mcp/demo_multi_agent_research_team.py
@@ -83,7 +78,6 @@ from typing import Dict, List, Optional, Tuple
 # ==============================================================================
 # Everything in this block comes from the fairlib root, which lazy-loads each
 # name on first access (see fairlib/__init__.py). What each one is for:
-#   settings                  - the validated AppSettings loaded from settings.yml
 #   PromptBuilder, RoleDefinition - declarative prompt content; the planner
 #                               merges its own mandatory format rules on top
 #   SimpleAgent               - the ReAct agent: think, act, observe, repeat
@@ -96,7 +90,7 @@ from typing import Dict, List, Optional, Tuple
 #   HuggingFaceAdapter        - one MAL adapter; every adapter implements
 #                               AbstractChatModel, so the provider is swappable
 #   ToolRegistry, ToolExecutor - hold tools; run them by name
-#   SafeCalculatorTool, WebSearcherTool - built-in tools the workers use
+#   SafeCalculatorTool        - built-in tool the Analyst uses
 #   MCPServerConfig, CompositeToolRegistry - connect an external MCP server and
 #                               merge its tools with the local ones
 #   AgentEventBus             - the typed event bus every step reports on;
@@ -114,11 +108,9 @@ from fairlib import (
     SimpleReActPlanner,
     ToolExecutor,
     ToolRegistry,
-    WebSearcherTool,
     WorkerAgentTool,
     WorkingMemory,
     build_worker_manager,
-    settings,
 )
 from fairlib.core.events import (
     ToolBatchScheduledEvent,
@@ -345,10 +337,6 @@ async def build_research_team(llm):
 
     # Determine what search capability we have
     has_brave_search = brave_registry is not None
-    has_google_search = (
-        settings.search_engine.google_cse_search_api
-        and settings.search_engine.google_cse_search_engine_id
-    )
 
     search_source = "none"
     researcher_tools = []
@@ -357,16 +345,6 @@ async def build_research_team(llm):
     if has_brave_search:
         search_source = "Brave Search (MCP/SSE)"
         researcher_mcp = brave_registry
-    elif has_google_search:
-        search_source = "Google CSE (local tool)"
-        web_search_config = {
-            "google_api_key": settings.search_engine.google_cse_search_api,
-            "google_search_engine_id": settings.search_engine.google_cse_search_engine_id,
-            "cache_ttl": settings.search_engine.web_search_cache_ttl,
-            "cache_max_size": settings.search_engine.web_search_cache_max_size,
-            "max_results": settings.search_engine.web_search_max_results,
-        }
-        researcher_tools.append(WebSearcherTool(config=web_search_config))
     else:
         print("    WARNING: No search capability available.")
         print("    The Researcher will operate without web search tools.")
@@ -381,7 +359,7 @@ async def build_research_team(llm):
     # about a worker is team-specific yet.
     print_step(2, "Creating specialized worker agents")
 
-    # RESEARCHER: Uses MCP web search OR local Google CSE
+    # RESEARCHER: Uses MCP web search when the Brave server is reachable
     researcher = create_worker_agent(
         llm,
         researcher_tools,
@@ -621,7 +599,7 @@ async def main():
   manager.
 
   Classes demonstrated:
-    Core:      Message, Thought, Action, FinalAnswer, Document, settings
+    Core:      Message, Thought, Action, FinalAnswer, Document
     Prompts:   PromptBuilder, RoleDefinition (the worker tool catalog is
                auto-generated from the WorkerAgentTool schemas)
     Agents:    SimpleAgent, WorkerAgentTool, build_worker_manager
@@ -631,8 +609,7 @@ async def main():
     Events:    AgentEventBus, ToolBatchScheduledEvent, ToolCallPreEvent,
                ToolCallPostEvent
     MAL:       HuggingFaceAdapter (supports transformers v4 AND v5)
-    Tools:     ToolRegistry, ToolExecutor, SafeCalculatorTool,
-               WebSearcherTool, SideEffect
+    Tools:     ToolRegistry, ToolExecutor, SafeCalculatorTool, SideEffect
     MCP:       MCPServerConfig, CompositeToolRegistry, MCPToolRegistry
     """)
 

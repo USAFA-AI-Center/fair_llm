@@ -79,14 +79,6 @@ security:
   enable_input_validation: true
   max_input_length: 10000
 
-# --- Web Search Settings ---
-search_engine:
-  google_cse_search_api: "YOUR_CSE_SEARCH_API"
-  google_cse_search_engine_id: "YOUR_CSE_SEARCH_ENGINE_ID"
-  web_search_cache_ttl: 3600
-  web_search_cache_max_size: 1000
-  web_search_max_results: 10
-
 # --- RAG System Configuration ---
 rag_system:
   # File and storage paths
@@ -194,9 +186,6 @@ limits:
     max_correction_chars: 0              # parse-error wording quoted in the correction
     length_retry_max_tokens_step: 0      # added to max_tokens when a LENGTH-cut planner turn is retried; 0 = keep the budget
     length_retry_max_tokens_ceiling: 0   # largest max_tokens the length retry may reach; 0 = no ceiling
-  extraction:
-    max_llm_text_chars: 0        # page or document text handed to the extraction model
-    max_context_chars: 0         # extraction context in the prompt and result metadata
   logging:
     max_record_chars: 0          # one log record when logging.safe_logs is on
   memory:
@@ -263,9 +252,8 @@ limits:
     # own. The bounded child holds no egress allowlist, so a tool that
     # reaches the network is refused; a manager's capability bag travels
     # to the child and is enforced there. Do not name run_code_with_tests
-    # (CodeExecutionTool) or graphing_tool (GraphingTool) here: each already
-    # runs its work in a child of its own through the dispatch's manager.
-    # Named here, it runs inside a bounded child whose manager holds only
+    # (CodeExecutionTool) here: it already runs its work in a child of its
+    # own through the dispatch's manager. Named here, it runs inside a bounded child whose manager holds only
     # the capability bag: with no bag no manager is bound there and every
     # call is refused as having none; with a bag its run starts a further
     # child from inside that one, whose BoundedRunEvent reaches no bus.

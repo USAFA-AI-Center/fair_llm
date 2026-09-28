@@ -20,7 +20,7 @@ families: decomposition, grounding, structure, and guardrails.
 \end{itemize}
 
 The best demos to pair with this chapter are
-\texttt{demo\_multi\_agent.py}, \texttt{demo\_rag\_from\_documents.py},
+\texttt{demo\_worker\_fanout.py}, \texttt{demo\_rag\_from\_documents.py},
 \texttt{demo\_faiss\_rag\_from\_readme.py}, and
 \texttt{demo\_structured\_output.py}.
 
@@ -73,7 +73,7 @@ that are more robust, easier to debug, and more reliable.
 \subsection{Technical Implementation:}\label{technical-implementation}
 
 This pattern is primarily implemented by three key components, which you
-can see in action in demo\_multi\_agent.py and the more complex
+can see in action in demo\_worker\_fanout.py and the more complex
 autograder scripts.
 
 \begin{itemize}
@@ -138,7 +138,7 @@ autograder scripts.
 \end{itemize}
 
 
-Let's trace the workflow from \texttt{demo\_multi\_agent.py}
+Let's trace a manager-worker workflow
 where the user asks: ``My budget is \$5,000. Please find the current
 price of Bitcoin and then calculate exactly how many Bitcoins I can
 afford to buy.''
@@ -165,7 +165,7 @@ afford to buy.''
 \item
   \textbf{Researcher's Turn:} The
   HierarchicalAgentRunner invokes the Researcher agent. The Researcher,
-  equipped only with the WebSearcherTool, runs its own internal ReAct
+  equipped only with a web search tool served by an MCP server, runs its own internal ReAct
   loop and returns the answer: "According to top search results, the
   current price of Bitcoin is \$65,000 USD."
 \item
@@ -425,11 +425,7 @@ component of the agent's design.
   the code runs. Data reaches the code as JSON bindings, never by
   formatting it into the source; the value the code leaves in a global
   named result, and the files it writes, come back to the agent. The
-  GraphingTool works the same way: template plots are fairlib's own code
-  and render in a bounded child, and plot code the model writes renders
-  in an isolated child. Each render runs in a child of its own, so
-  renders run side by side and the security manager bounds how many run
-  at once. The CodeExecutionTool runs student code against its pytest
+  CodeExecutionTool runs student code against its pytest
   tests the same way, in an isolated child, and returns a
   \texttt{CodeTestReport} (exit code, passed, output, timed out).
 \item

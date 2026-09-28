@@ -11,7 +11,9 @@ real local model through the loop an application uses:
    a question.
 2. Save the agent config, edit ONE named instruction in the file, and load it
    back into the running agent with load_prompts_into_agent. The other entry
-   is untouched.
+   is untouched. The edited instruction changes the answer style from a
+   sentence with digits to the number spelled out in words, so the same
+   question gets a visibly different answer.
 3. Add an example written in the wrong format for this planner. The planner
    refuses it with a typed ConfigurationError when it prepares the prompt,
    naming the example, instead of letting the model imitate a shape the
@@ -57,7 +59,7 @@ ADD_EXAMPLE = (
     '"action": {"tool_name": "safe_calculator", "tool_input": "15 + 27"}}\n'
     "Observation: 42\n"
     '{"thought": "The calculator returned 42, so I can answer.", '
-    '"action": {"tool_name": "final_answer", "tool_input": "42"}}'
+    '"action": {"tool_name": "final_answer", "tool_input": "15 plus 27 is 42."}}'
 )
 
 # The same idea in SimpleReActPlanner's key-value shape: fine for that
@@ -82,7 +84,9 @@ def build_prompt() -> PromptBuilder:
         "method", "Call safe_calculator once per computation, then answer."
     )
     builder.set_format_instruction(
-        "answer_style", "State the numeric result in one short sentence."
+        "answer_style",
+        "State the result in one short sentence that restates the question, "
+        "such as: 15 plus 27 is 42.",
     )
     builder.set_example("add", ADD_EXAMPLE)
     return builder
@@ -133,7 +137,10 @@ async def main() -> None:
     print(f"  config version: {config['version']}")
     for entry in config["prompts"]["content"]["format_instructions"]:
         if isinstance(entry, dict) and entry["name"] == "answer_style":
-            entry["text"] = "Answer with the bare number only."
+            entry["text"] = (
+                "Write the final answer as the result spelled out in English "
+                "words only, with no digits, such as: forty-two."
+            )
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     load_prompts_into_agent(str(path), agent)
     print("  edited only 'answer_style' in the file and loaded it back:")

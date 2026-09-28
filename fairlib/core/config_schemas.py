@@ -21,20 +21,6 @@ class APIKeys(BaseModel):
     """The Google Gemini API key."""
 
 
-class SearchEngineSettings(BaseModel):
-    """Web search credentials and cache knobs."""
-
-    google_cse_search_api: Optional[str] = None
-    """The Google Custom Search API key."""
-
-    google_cse_search_engine_id: Optional[str] = None
-    """The Google Custom Search engine id."""
-
-    web_search_cache_ttl: Optional[int] = 3600
-    web_search_cache_max_size: Optional[int] = 1000
-    web_search_max_results: Optional[int] = 10
-
-
 class ModelSettings(BaseModel):
     """One named model entry in the models map."""
 
@@ -375,16 +361,6 @@ class AgentLimits(BaseModel):
     """Largest max_tokens the length retry may reach. 0 = no ceiling."""
 
 
-class ExtractionLimits(BaseModel):
-    """Caps on the web data extractor's untrusted text. 0 = unlimited."""
-
-    max_llm_text_chars: int = Field(default=0, ge=0)
-    """Characters of fetched page or document text handed to the extraction model."""
-
-    max_context_chars: int = Field(default=0, ge=0)
-    """Characters of the extraction context placed in the prompt and in result metadata."""
-
-
 class LoggingLimits(BaseModel):
     """Caps on fairlib log records. 0 = unlimited."""
 
@@ -646,7 +622,6 @@ class LimitsSettings(BaseModel):
     observation: ObservationLimits = Field(default_factory=ObservationLimits)
     planner: PlannerLimits = Field(default_factory=PlannerLimits)
     agent: AgentLimits = Field(default_factory=AgentLimits)
-    extraction: ExtractionLimits = Field(default_factory=ExtractionLimits)
     logging: LoggingLimits = Field(default_factory=LoggingLimits)
     memory: MemoryLimits = Field(default_factory=MemoryLimits)
     mcp: MCPLimits = Field(default_factory=MCPLimits)
@@ -692,9 +667,6 @@ class AppSettings(BaseModel):
 
     security: SecuritySettings = Field(default_factory=SecuritySettings)
     """Security settings; defaults apply when the section is absent."""
-
-    search_engine: SearchEngineSettings = Field(default_factory=SearchEngineSettings)
-    """Search engine configuration."""
 
     rag_system: Optional[RAGSystemSettings] = Field(default_factory=RAGSystemSettings)
     """RAG system configuration."""

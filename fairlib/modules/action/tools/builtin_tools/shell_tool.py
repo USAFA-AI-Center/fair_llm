@@ -36,15 +36,13 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import _is_program_name
+from fairlib.core.interfaces.security import _program_names_refusal
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.core.limits import (
-    bounded,
     exception_text,
     exception_type_name,
     limit,
     optional_float,
-    type_name,
 )
 from fairlib.core.sandbox import IsolationLevel, JsonValue
 from fairlib.core.security_context import current_isolation
@@ -96,8 +94,6 @@ _OUTPUT_CAP_BYTES = 1024 * 1024
 # SIGTERM. A background process holding a pipe keeps it open; collection
 # stops here and the parent ends that process with the child's group.
 _COLLECTION_GRACE_SECONDS = 1.0
-
-_REPR_CHARS = 200
 
 
 class _CappedBuffer:
@@ -235,22 +231,9 @@ def _declared_programs(executables: object) -> Tuple[str, ...]:
     The constructor takes a tuple, or the list bounded_construction carries
     to the child; each entry is a bare program name, never a path.
     """
-    if type(executables) not in (tuple, list) or not all(
-        _is_program_name(name)
-        for name in executables  # type: ignore[union-attr]
-    ):
-        # Only a plain tuple or list of plain str is shown by its repr; any
-        # other value is named by its type, since a subclass's repr may raise.
-        shown = (
-            bounded(repr(executables), _REPR_CHARS)
-            if type(executables) in (tuple, list)
-            and all(type(name) is str for name in executables)  # type: ignore[union-attr]
-            else f"a {type_name(executables)}"
-        )
-        raise ConfigurationError(
-            "ShellTool executables must be a tuple of bare program names, never "
-            f"paths, not {shown}."
-        )
+    refusal = _program_names_refusal(executables, (tuple, list))
+    if refusal is not None:
+        raise ConfigurationError(f"ShellTool executables {refusal}")
     given: Tuple[str, ...] = tuple(executables)  # type: ignore[arg-type]
     return tuple(name for name in _ALWAYS_DECLARED if name not in given) + given
 

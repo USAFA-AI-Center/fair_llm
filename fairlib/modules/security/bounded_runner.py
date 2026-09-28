@@ -68,14 +68,14 @@ TasksMax holds every process and thread of the child's tree, whatever
 session or group it moves to; with a wall clock set, the scope's
 RuntimeMaxSec is the wall clock plus the kill grace, a backstop behind the
 parent's own deadline that also ends a tree whose watchdog was disabled,
-and its TimeoutStopSec is the kill grace. systemd-run is looked up on this
-process's PATH and started by its absolute path, with the runtime directory
-that reaches the user's bus added to that one spawn's environment; the
-child drops it. The scope needs a user systemd session with the pids
-controller delegated to it; without one a run with a task bound is refused
-before any process starts, never run without it. The child reads the task
-limit of its cgroup back into its handshake, and a handshake that does not
-state one within the bound is refused.
+and its TimeoutStopSec is the kill grace. systemd-run is looked up in
+/usr/bin and /bin, never on this process's PATH, and started by its
+resolved path, with the runtime directory that reaches the user's bus added
+to that one spawn's environment; the child drops it. The scope needs a user
+systemd session with the pids controller delegated to it; without one a run
+with a task bound is refused before any process starts, never run without
+it. The child reads the task limit of its cgroup back into its handshake,
+and a handshake that does not state one within the bound is refused.
 
 Trust. The handshake frame is written by the child's own code before any
 code of the entry point's module runs, so the isolation level a result
@@ -106,7 +106,16 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 from importlib.machinery import ModuleSpec
-from typing import Callable, Iterable, Mapping, NamedTuple, Optional, Sequence, Union
+from typing import (
+    Callable,
+    Iterable,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Union,
+    cast,
+)
 
 from fairlib.core import config
 from fairlib.core.capability_bag import bag_from_wire
@@ -117,7 +126,7 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
     SandboxWorkerError,
 )
-from fairlib.core.interfaces.security import _is_program_name
+from fairlib.core.interfaces.security import _is_program_name, _program_names_refusal
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.limits import (
     bounded,
@@ -560,8 +569,8 @@ def _reached(
 ) -> dict[str, tuple[str, ...]]:
     """rules with each path replaced by the path its walk reached, the path a child's rule is opened at.
 
-    _run refuses an unfinished walk before it asks, so each walk reached a
-    path; one that did not is refused here rather than sent as named.
+    BoundedRunner._isolated_rules refuses an unfinished walk before it asks,
+    so each walk reached a path; one that did not is refused here rather than sent as named.
     """
     reached: dict[str, tuple[str, ...]] = {}
     for kind, paths in rules.items():
@@ -1322,18 +1331,17 @@ def resolve_executables(carried: object, subject: str) -> _Programs:
         ConfigurationError: carried is not a list of program names, or a
             name does not resolve to a program the child may be granted.
     """
-    if type(carried) is not list or not all(_is_program_name(n) for n in carried):
-        raise ConfigurationError(
-            f"The executables of {subject} must be a list of bare program names; "
-            f"got {bounded(repr(carried), _LOG_TEXT_CHARS)}. A program name "
-            "holds no slash and is not empty, '.' or '..'."
-        )
+    refusal = _program_names_refusal(carried, (list,))
+    if refusal is not None:
+        raise ConfigurationError(f"The executables of {subject} {refusal}")
+    # The refusal above holds carried to a plain list of plain str.
+    names = cast("list[str]", carried)
     layout = confinement.InterpreterLayout.current()
     search = _search_path()
     interpreter_names = tuple(
-        dict.fromkeys(name for name in carried if name in _INTERPRETER_NAMES)
+        dict.fromkeys(name for name in names if name in _INTERPRETER_NAMES)
     )
-    named: list[str] = [name for name in carried if name not in _INTERPRETER_NAMES]
+    named: list[str] = [name for name in names if name not in _INTERPRETER_NAMES]
     interpreter = os.path.realpath(sys.executable) if sys.executable else ""
     direct, script_names, dependencies = _interpreter_entries(
         interpreter_names, interpreter, layout, subject
@@ -2609,12 +2617,16 @@ class BoundedRunner:
     ]:
         """The origin rules, path grants and resolved programs of an isolated run.
 
-        Each path sent is the path its one checked walk reached, and every
-        pre-spawn refusal of an isolated run is raised here: a path whose
-        walk cannot finish or passes a link the dispatch or its bag may
-        write, a write grant over what a child starts from or a declared
-        program's lookup reads, and a write grant over the temp directory.
-        programs is None when the dispatch declares none.
+        Each path sent is the path its one checked walk reached. The
+        refusals of an isolated run's paths and programs are raised here,
+        before any process starts: a declared program that does not resolve,
+        a path whose walk cannot finish or passes a link the dispatch or its
+        bag may write, a write grant over what a child starts from or a
+        declared program's lookup reads, and a write grant over the temp
+        directory. Two pre-spawn refusals are raised elsewhere: a work
+        directory on a noexec mount, as _Run makes it, and a worker script
+        that is not a file, in _run. programs is None when the dispatch
+        declares none.
         """
         subject = _subject_of(entry_point, label)
         origins = _origin_rules(

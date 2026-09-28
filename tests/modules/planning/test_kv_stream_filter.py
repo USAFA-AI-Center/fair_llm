@@ -122,9 +122,12 @@ def test_second_action_binding_a_tool_call_yields_nothing():
     assert run_filter([turn]) == ""
 
 
-def test_text_after_answer_newline_is_ignored():
-    hallucinated = FINAL_TURN + "Observation: I made this up.\nMore text.\n"
-    assert run_filter([hallucinated]) == ANSWER
+def test_text_after_the_answer_line_is_part_of_the_body():
+    # The body runs to the end of the response, as the parser reads it.
+    trailing = FINAL_TURN + "Observation: I made this up.\nMore text.\n"
+    assert run_filter([trailing]) == (
+        ANSWER + "\nObservation: I made this up.\nMore text."
+    )
 
 
 def test_case_insensitive_markers():
@@ -320,8 +323,9 @@ MULTILINE_FINAL = (
 MULTILINE_ANSWER = "Line one of answer\nLine two of answer"
 
 
-def test_unanchored_filter_stops_at_first_answer_newline():
-    assert run_filter([MULTILINE_FINAL]) == "Line one of answer"
+def test_unanchored_filter_keeps_multiline_final_answer_body():
+    assert run_filter([MULTILINE_FINAL]) == MULTILINE_ANSWER
+    assert run_filter(list(MULTILINE_FINAL)) == MULTILINE_ANSWER
 
 
 def test_anchored_filter_keeps_multiline_final_answer_body():

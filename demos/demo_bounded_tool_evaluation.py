@@ -12,18 +12,23 @@ in that time: the child is killed at its bound, the tool boundary reports it
 as a typed ResourceExhaustedError whose observation names the bound and says
 the same call reaches it again, and the model reacts, with a different action
 or a final answer that says the computation did not finish. Each run's
-BoundedRunEvent and each dispatch's ToolCallPostEvent print in one stream
-from the agent's bus, so the outcome is read from typed events, not inferred.
+BoundedRunEvent and each dispatch's ToolCallPostEvent (with the tool_input
+the model sent) print in one stream from the agent's bus, along with any
+ToolInputRepairedEvent the planner raises when it reads the model's input
+into the tool's field, so the outcome is read from typed events, not
+inferred.
 
 BOUNDED is a resource bound, not isolation: the child runs as the same user
 with the same reach, so it is for fairlib's own compute, never model-written
 code.
 
 Requires the local extra (pip install 'fair-llm[local]') and a local model;
-defaults to HuggingFaceAdapter("qwen25-7b"). Set FAIR_LLM_DEMO_MODEL to
-override. The tool's catalog entry lists calculus commands, and a smaller
-model tends to call one of them as if it were the tool's name, so the 7B is
-the default here.
+defaults to HuggingFaceAdapter("qwen25-14b"). Set FAIR_LLM_DEMO_MODEL to
+override. The 14B is the default because question 2 needs a model that writes
+a long nested command intact and then reports the tripped bound honestly: the
+7B tends to misplace a quote in integral(1/(x**200 + 1), x, 0, 1), so the
+child never reaches the hard integral, and then states a value it never
+computed.
 """
 
 from __future__ import annotations
@@ -45,13 +50,14 @@ from fairlib import (
     SimpleReActPlanner,
     ToolCallPostEvent,
     ToolExecutor,
+    ToolInputRepairedEvent,
     ToolInvocationError,
     ToolRegistry,
     WorkingMemory,
 )
 from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 # The manager's opinion on the bounds. A child starts in well under a
 # second, so 10 s of wall clock is generous for an integral SymPy can do and
@@ -59,15 +65,19 @@ MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 # so under load either may be the bound that shows.
 BOUNDS = ComputeBounds(wall_seconds=10, cpu_seconds=8)
 
-# A role definition, set the way the calculus demo sets its own. The tool
-# catalog lists calculus commands such as integral(expr, x); without this
-# line a model reads them as tool names, so the tool is never dispatched.
+# A role definition, set the way the calculus demo sets its own. The tool's
+# description shows whole commands such as integral(sin(x), x), each written
+# into its one expression field; without this line a model can read such a
+# command as a tool name, so the tool is never dispatched.
 ROLE = RoleDefinition(
     "You are a symbolic mathematics assistant. You compute every derivative "
     "and integral with the calculus tool listed under Available Tools, never "
     "by hand. In the Action block, tool_name is that tool's listed name, "
     "exactly as listed; the calculus command itself, in the form the tool's "
-    "description shows, is the tool_input."
+    "description shows, is the tool_input. Every number you report comes "
+    "from a tool observation: when the tool returns an error, correct the "
+    "call and try again, and when it cannot finish, say that no value was "
+    "computed rather than estimating one."
 )
 
 QUESTIONS = (
@@ -106,8 +116,16 @@ def on_tool_call_post(event: ToolCallPostEvent) -> None:
     first_line = event.observation.splitlines()[0] if event.observation else ""
     print(
         f"[ToolCallPostEvent] tool_name={event.tool_name} "
+        f"tool_input={event.tool_input!r} "
         f"succeeded={event.succeeded} error_kind={kind} "
-        f"observation={first_line!r}"
+        f"observation={first_line[:200]!r}"
+    )
+
+
+def on_input_read(event: ToolInputRepairedEvent) -> None:
+    print(
+        f"[ToolInputRepairedEvent] tool_name={event.tool_name} "
+        f"original={event.original_text!r} read_as={event.repaired_text}"
     )
 
 
@@ -154,6 +172,7 @@ async def main() -> None:
     )
     agent.events.subscribe(BoundedRunEvent, on_bounded_run)
     agent.events.subscribe(ToolCallPostEvent, on_tool_call_post)
+    agent.events.subscribe(ToolInputRepairedEvent, on_input_read)
     agent.events.subscribe(LoopGuardTrippedEvent, on_loop_guard)
 
     for number, question in enumerate(QUESTIONS, start=1):

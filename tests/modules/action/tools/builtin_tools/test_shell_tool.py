@@ -942,6 +942,25 @@ def test_the_description_names_both_interpreter_names(root):
     assert "sh, python3, python, ls" in ShellTool(root).description
 
 
+def _versioned_interpreter_alone(environment: Path) -> Path:
+    """Lay out a bin holding only python3.X, the running interpreter; return it.
+
+    python3 and python are then not in the interpreter's directory, so the
+    child starts them through scripts in its work directory. A virtual
+    environment's interpreter finds its environment through pyvenv.cfg and
+    lib, which are copied and linked beside it; any other interpreter finds
+    its prefix through the link.
+    """
+    (environment / "bin").mkdir(parents=True)
+    version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    interpreter = environment / "bin" / version
+    interpreter.symlink_to(os.path.realpath(sys.executable))
+    if sys.prefix != sys.base_prefix:
+        shutil.copyfile(Path(sys.prefix) / "pyvenv.cfg", environment / "pyvenv.cfg")
+        (environment / "lib").symlink_to(os.path.realpath(Path(sys.prefix) / "lib"))
+    return interpreter
+
+
 @linux_only
 @supported_host_only
 @pytest.mark.usefixtures("work_root")
@@ -982,15 +1001,7 @@ class TestTheInterpreterNamesInTheIsolatedChild:
         )
         if ungranted is None:
             pytest.skip("id is not installed on this host")
-        # An environment whose interpreter directory holds only python3.12,
-        # so python3 and python start it through scripts in the child's
-        # work directory: the scripts the child may rewrite.
-        environment = tmp_path / "scripted-venv"
-        (environment / "bin").mkdir(parents=True)
-        interpreter = environment / "bin" / "python3.12"
-        interpreter.symlink_to(os.path.realpath(sys.executable))
-        shutil.copyfile(Path(sys.prefix) / "pyvenv.cfg", environment / "pyvenv.cfg")
-        (environment / "lib").symlink_to(os.path.realpath(Path(sys.prefix) / "lib"))
+        interpreter = _versioned_interpreter_alone(tmp_path / "scripted")
         monkeypatch.setattr(sys, "executable", str(interpreter))
         text = _shell(
             _executor(ShellTool(root)),

@@ -76,3 +76,32 @@ def test_render_matches_what_plan_sends():
     # before it must match exactly.
     marker = "# --- Current Date Information ---"
     assert rendered.split(marker)[0] == system_msg.content.split(marker)[0]
+
+
+def _rendered(planner_class) -> str:
+    registry = ToolRegistry()
+    registry.register_tool(_EchoTool())
+    return planner_class(llm=None, tool_registry=registry).render_system_prompt()
+
+
+def test_simple_react_format_states_the_tool_input_contract_plainly():
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+
+    rendered = _rendered(SimpleReActPlanner)
+    for coaching in ("EXACTLY two lines", "WRONG", "packed", "scalar value"):
+        assert coaching not in rendered
+    assert "a JSON object mapping field names to values" in rendered
+    assert 'tool_input: {"host": "ok-plc", "port": 502}' in rendered
+
+
+def test_json_planners_describe_tool_input_as_an_object_or_a_single_value():
+    from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+
+    for planner_class in (ReActPlanner, MultiActionReActPlanner):
+        rendered = _rendered(planner_class)
+        assert "The string input for that tool" not in rendered
+        assert "'tool_input' (string)" not in rendered
+        assert "a JSON object mapping the tool's input field names to values" in (
+            rendered
+        )
+        assert "the value itself for a tool with one input field" in rendered

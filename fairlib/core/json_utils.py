@@ -140,6 +140,10 @@ def _plain(
 def safe_json_loads(text: str) -> Any:
     """Parse JSON, retrying once on sanitized text when the first pass fails.
 
+    Literal control characters (a raw newline or tab) inside a string value
+    are accepted: a model writing a multi-paragraph value emits them, and
+    they carry no ambiguity.
+
     Args:
         text: JSON string to parse.
 
@@ -155,12 +159,12 @@ def safe_json_loads(text: str) -> Any:
     # One RecursionError handler covers both parse attempts.
     try:
         try:
-            return json.loads(text)
+            return json.loads(text, strict=False)
         except json.JSONDecodeError as original_error:
             if "\\" in text:
                 sanitized = sanitize_json_string(text)
                 try:
-                    result = json.loads(sanitized)
+                    result = json.loads(sanitized, strict=False)
                     logger.debug(
                         "Recovered JSON after sanitizing invalid backslash escapes"
                     )

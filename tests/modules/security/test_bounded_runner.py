@@ -2881,6 +2881,20 @@ def _loader() -> str:
     return head[start : head.index(b"\0", start)].decode()
 
 
+class _LoudList(list):
+    """A list whose repr raises, as a hostile value's may."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError("repr of the list")
+
+
+class _LoudName(str):
+    """A str whose repr raises, as a hostile value's may."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError("repr of the name")
+
+
 class TestTheProgramsAToolDeclares:
     def test_a_name_is_looked_up_on_the_fixed_path_never_the_agents(
         self, tmp_path, search_dir, monkeypatch
@@ -2991,6 +3005,19 @@ class TestTheProgramsAToolDeclares:
         with pytest.raises(ConfigurationError, match="executables"):
             bounded_runner.resolve_executables(carried, "test")
 
+    @pytest.mark.parametrize(
+        "carried, shown",
+        [
+            ([_LoudName("sh")], "a list"),
+            (_LoudList(["sh"]), "a _LoudList"),
+            (["sh", "/bin/ls"], "['sh', '/bin/ls']"),
+        ],
+    )
+    def test_a_carried_value_is_shown_by_its_repr_only_when_plain(self, carried, shown):
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(carried, "test")
+        assert f"not {shown}." in str(info.value)
+
     def test_a_script_whose_interpreter_is_not_declared_is_refused_naming_both(
         self, tmp_path, search_dir
     ):
@@ -3001,6 +3028,29 @@ class TestTheProgramsAToolDeclares:
             bounded_runner.resolve_executables(["fairlib-probe-script"], "test")
         assert "fairlib-probe-script" in str(info.value)
         assert str(other) in str(info.value)
+
+    @pytest.mark.parametrize("first_line", ["#!python3\n", "#!\n", "#! \n"])
+    def test_a_script_naming_no_absolute_interpreter_is_refused(
+        self, search_dir, first_line
+    ):
+        script = search_dir / "fairlib-probe-script"
+        script.write_text(first_line + "print('hi')\n")
+        script.chmod(0o755)
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(["fairlib-probe-script"], "test")
+        assert "fairlib-probe-script" in str(info.value)
+        assert "no absolute interpreter" in str(info.value)
+
+    @pytest.mark.skipif(
+        hasattr(os, "geteuid") and os.geteuid() == 0,
+        reason="root reads a file whatever its mode",
+    )
+    def test_a_program_whose_file_cannot_be_read_is_refused(self, search_dir):
+        program = _script(search_dir / "fairlib-probe-sealed", _INTERPRETER, 0o111)
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(["fairlib-probe-sealed"], "test")
+        assert "fairlib-probe-sealed" in str(info.value)
+        assert f"its file {program} could not be read" in str(info.value)
 
     def test_a_script_whose_interpreter_is_declared_is_accepted(self, search_dir):
         interpreter = _elf(search_dir / "fairlib-probe-interp", None)
@@ -3131,6 +3181,25 @@ class TestTheProgramsInTheRequest:
         assert spawned == []
         assert list(work_root.path.iterdir()) == []
 
+    @pytest.mark.parametrize(
+        "carried", [[_LoudName("sh")], _LoudList(["sh"])], ids=["name", "list"]
+    )
+    def test_a_carried_value_whose_repr_raises_is_refused_typed_before_any_spawn(
+        self, spawned, work_root, carried
+    ):
+        runner = BoundedRunner(isolation_probe=_supported)
+        arguments = {"tool": _READER, "construction": {}, "tool_input": {}}
+        arguments["executables"] = carried
+        with pytest.raises(ConfigurationError, match="bare program names"):
+            runner.run(
+                BOUNDED_TOOL_ENTRY_POINT,
+                arguments,
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=IsolationLevel.ISOLATED,
+            )
+        assert spawned == []
+        assert list(work_root.path.iterdir()) == []
+
     def test_another_entry_point_keeps_an_argument_of_that_name(self, tmp_path):
         seen = _report_programs(
             tmp_path,
@@ -3245,6 +3314,30 @@ class TestAProgramUnderAWriteGrant:
         _planted_link(search_dir, "fairlib-probe-tool", hop)
         programs = _resolved_under(["fairlib-probe-tool"], (str(writable),))
         assert programs.files == (str(target),)
+
+    def test_a_script_whose_interpreter_link_lies_in_a_write_grant_is_refused(
+        self, tmp_path, search_dir
+    ):
+        """The script and the interpreter are fixed; the link it names is writable."""
+        writable = _made(tmp_path / "writable").resolve()
+        link = _planted_link(writable, "python-link", Path(_INTERPRETER))
+        script = _script(search_dir / "fairlib-probe-tool", str(link))
+        accepted = bounded_runner.resolve_executables(["fairlib-probe-tool"], "test")
+        assert accepted.files == (str(script),)
+        with pytest.raises(ConfigurationError) as info:
+            _resolved_under(["fairlib-probe-tool"], (str(writable),))
+        text = str(info.value)
+        assert "the interpreter of the program 'fairlib-probe-tool'" in text
+        assert str(link) in text
+
+    def test_a_script_whose_interpreter_link_lies_outside_every_grant_is_accepted(
+        self, tmp_path, search_dir
+    ):
+        writable = _made(tmp_path / "writable").resolve()
+        link = _planted_link(tmp_path / "hops", "python-link", Path(_INTERPRETER))
+        script = _script(search_dir / "fairlib-probe-tool", str(link))
+        programs = _resolved_under(["fairlib-probe-tool"], (str(writable),))
+        assert programs.files == (str(script),)
 
     def test_a_single_written_file_is_a_write_grant_too(self, search_dir):
         program = _script(search_dir / "fairlib-probe-tool", _INTERPRETER)

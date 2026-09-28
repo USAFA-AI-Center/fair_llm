@@ -50,6 +50,7 @@ from fairlib import (
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
+    ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
     WeatherTool,
@@ -68,7 +69,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # --- Configuration ---
-MODEL_NAME = "dolphin3-qwen25-3b"
+MODEL_NAME = "qwen25-7b"
 # Every file the demo writes lands in a scratch directory removed at exit.
 SCRATCH_DIR = Path(tempfile.mkdtemp(prefix="fair_agent_config_demo_"))
 atexit.register(shutil.rmtree, SCRATCH_DIR, ignore_errors=True)
@@ -334,6 +335,44 @@ async def demonstrate_load_prompts_into_agent(agent: SimpleAgent, config_path: P
     print(f"Reloaded role: {role.text[:50] if role else '(none)'}...")
 
 
+class DelegationTicker:
+    """Prints a manager's delegations and its workers' tool calls as they return.
+
+    It keeps the manager's delegation events so the demo can say, after the
+    run, whether the answer really came through a worker.
+    """
+
+    def __init__(self) -> None:
+        self.delegations: list = []
+
+    def on_delegation(self, event: ToolCallPostEvent) -> None:
+        self.delegations.append(event)
+        status = "ok" if event.succeeded else "FAILED"
+        print(
+            f"  [manager -> {event.tool_name}] {event.tool_input!r} -> {status}: "
+            f"{event.observation[:200]}"
+        )
+
+    def worker_handler(self, worker_name: str):
+        """A subscriber that prints one worker's own tool calls."""
+
+        def on_worker_tool(event: ToolCallPostEvent) -> None:
+            status = "ok" if event.succeeded else "FAILED"
+            print(
+                f"    [{worker_name} -> {event.tool_name}] {event.tool_input!r} "
+                f"-> {status}: {event.observation[:200]}"
+            )
+
+        return on_worker_tool
+
+    def report(self) -> None:
+        succeeded = [event for event in self.delegations if event.succeeded]
+        print(
+            f"Delegations made: {len(self.delegations)}, succeeded: {len(succeeded)}"
+            + ("" if succeeded else " - the answer above did not come from a worker")
+        )
+
+
 async def demonstrate_multi_agent_round_trip(llm):
     """Export a fan-out manager with two workers and run one real delegation."""
     print("\n" + "=" * 60)
@@ -376,14 +415,26 @@ async def demonstrate_multi_agent_round_trip(llm):
     print(f"Multi-agent round trip: {team_path}")
     print(f"Workers rebuilt from the file: {sorted(tools)}")
 
+    # Every delegation the loaded manager makes, and every tool call its
+    # loaded workers make, is printed with its input and outcome, so a
+    # failed delegation can never hide behind an answer the manager wrote
+    # itself.
+    ticker = DelegationTicker()
+    reloaded.events.subscribe(ToolCallPostEvent, ticker.on_delegation)
+    for name, tool in tools.items():
+        tool.worker.events.subscribe(ToolCallPostEvent, ticker.worker_handler(name))
+
     from fairlib.core.errors import PlannerParseError
 
     reloaded.memory.clear()
+    query = "What is 12 times 7?"
+    print(f"\nDelegation query: {query}")
     try:
-        response = await reloaded.arun("What is 12 times 7?")
+        response = await reloaded.arun(query)
         print(f"Delegation query response: {response}")
     except PlannerParseError as e:
         print(f"Delegation query (typed parse failure): {e}")
+    ticker.report()
 
 
 async def demonstrate_live_prompt_swap(agent: SimpleAgent):

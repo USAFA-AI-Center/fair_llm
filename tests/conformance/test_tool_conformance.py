@@ -4,6 +4,7 @@ import asyncio
 import os
 import sys
 import time
+from typing import Mapping, Optional
 
 import pytest
 from pydantic import (
@@ -35,8 +36,17 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.sandbox import BoundedDispatch, ComputeBounds, IsolationLevel
-from fairlib.core.security_context import current_security_manager
+from fairlib.core.sandbox import (
+    BoundedDispatch,
+    BoundedResult,
+    ComputeBounds,
+    IsolationLevel,
+    JsonValue,
+)
+from fairlib.core.security_context import (
+    current_security_manager,
+    security_manager_scope,
+)
 from fairlib.modules.action import executor as executor_module
 from fairlib.modules.security import confinement
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -1310,6 +1320,66 @@ def test_an_in_process_tool_without_a_manager_is_called_directly():
     assert "executor" not in _detail(report, "returns_output_schema")
 
 
+class _ChildAnsweringManager(BasicSecurityManager):
+    """Stands in for a bounded child: answers every run and records the call."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[str] = []
+
+    async def arun_bounded(
+        self,
+        entry_point: str,
+        arguments: Mapping[str, JsonValue],
+        *,
+        bounds: Optional[ComputeBounds] = None,
+        required: IsolationLevel = IsolationLevel.BOUNDED,
+        tool_name: Optional[str] = None,
+    ) -> BoundedResult:
+        self.calls.append(entry_point)
+        await asyncio.sleep(0.06)
+        return BoundedResult(
+            value=f"child read {arguments['text']}",
+            raised=None,
+            stdout="",
+            stderr="",
+            truncated=frozenset(),
+            isolation=required,
+            exit_status=0,
+            duration_seconds=0.06,
+            artifacts={"out.txt": b"x"},
+        )
+
+
+class _ManagerComputeTool(EchoTool):
+    """Runs compute of its own through the manager bound where it is dispatched."""
+
+    name = "manager_compute"
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        if tool_input.input == "fail":
+            raise ToolInvocationError("asked to fail", tool_name=self.name)
+        manager = current_security_manager()
+        if manager is None:
+            raise ToolInvocationError("no security manager", tool_name=self.name)
+        result = await manager.arun_bounded(
+            "tests.stand_in:entry", {"text": tool_input.input}
+        )
+        return TextResult(result=f"{result.value} " * 4)
+
+
+def test_a_tool_running_compute_through_its_manager_meets_the_suite_bound_one():
+    manager = _ChildAnsweringManager()
+    with security_manager_scope(manager):
+        report = check_tool_conformance(
+            _case(_ManagerComputeTool(), expected_fragment="child read hello")
+        )
+    assert report.ok, report.render()
+    assert not {f.check for f in report.skipped} & _BEHAVIOURAL_CHECKS, report.render()
+    # Every direct call and every executor call reached the one bound manager.
+    assert len(manager.calls) >= 2
+
+
 # An instance may raise its class's isolation level, never lower it; the
 # suite applies the executor's rule, so a weakened instance is never called
 # in-process and never passes.
@@ -1474,6 +1544,45 @@ def test_child_construction_fails_when_the_dispatch_policy_raised():
     assert _status(report, "child_construction") is CheckStatus.FAILED
     detail = _detail(report, "child_construction")
     assert "dispatch policy raised RuntimeError" in detail, detail
+    assert "unknown" in detail
+
+
+class _PolicyRefusingManager(BasicSecurityManager):
+    """A manager whose dispatch policy refuses: the tool needs a level it lacks."""
+
+    def compute_bounds_for(self, *args, **kwargs):  # type: ignore[override]
+        raise SandboxUnavailableError(
+            "fairlib-route-probe: needs isolated, this host cannot",
+            required=IsolationLevel.ISOLATED,
+        )
+
+
+def test_child_construction_fails_when_the_manager_refused_the_dispatch():
+    report = _report_within(
+        _case(_RootedEchoTool("/srv"), security_manager=_PolicyRefusingManager()),
+        60,
+    )
+    assert _status(report, "child_construction") is CheckStatus.FAILED
+    detail = _detail(report, "child_construction")
+    assert "refused it: SandboxUnavailableError" in detail, detail
+    assert "fairlib-route-probe" in detail and "unknown" in detail
+
+
+@pytest.mark.parametrize("step", ["class rule", "executor"])
+def test_child_construction_fails_when_the_route_was_never_asked(monkeypatch, step):
+    from fairlib.conformance import tools as conformance_tools
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("fairlib-route-probe: " + step)
+
+    if step == "class rule":
+        monkeypatch.setattr(conformance_tools, "_hold_to_class", broken)
+    else:
+        monkeypatch.setattr(conformance_tools, "ToolExecutor", broken)
+    report = _report_within(_case(_RootedEchoTool("/srv")), 60)
+    assert _status(report, "child_construction") is CheckStatus.FAILED
+    detail = _detail(report, "child_construction")
+    assert "RuntimeError: fairlib-route-probe: " + step in detail, detail
     assert "unknown" in detail
 
 

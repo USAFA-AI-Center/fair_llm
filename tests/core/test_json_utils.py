@@ -449,3 +449,10 @@ def test_plain_data_can_keep_a_dataclass_as_a_leaf():
     )
     assert kept == {"p": point, "r": "capability_denied"}
     assert kept["p"] is point
+
+
+def test_safe_json_loads_accepts_a_literal_newline_inside_a_string() -> None:
+    """A model's multi-paragraph value carries raw newlines; they parse as text."""
+    assert safe_json_loads('{"answer": "first paragraph\nsecond paragraph"}') == {
+        "answer": "first paragraph\nsecond paragraph"
+    }

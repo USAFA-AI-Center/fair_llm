@@ -44,6 +44,27 @@ _HELPER_OWNED_KWARGS = ("llm", "planner", "tool_executor", "memory")
 logger = get_logger(__name__)
 
 
+def _idle_worker_bag(
+    tool: WorkerAgentTool, security_manager: AbstractSecurityManager
+) -> Optional[CapabilityBag]:
+    """The bag a worker's executor carries outside a delegation.
+
+    When a bag governs the worker - the manager carries one, or the tool
+    attenuates under its own parent bag on every delegation - the worker is
+    fail-closed between delegations: an empty bag, replaced by the
+    attenuated child only for the duration of a delegation. Installing the
+    manager's own bag instead would let a direct worker run skip the
+    attenuation. When no bag governs the worker, no grants are enforced
+    anywhere in the team, and an empty bag would deny the worker's own
+    model call on every delegation, so the clone carries no bag either.
+    """
+    if security_manager.get_capability_bag() is not None:
+        return CapabilityBag()
+    if tool.parent_bag is not None:
+        return CapabilityBag()
+    return None
+
+
 def _propagate_security_manager(
     worker_tools: Sequence[AbstractTool],
     security_manager: Optional[AbstractSecurityManager],
@@ -85,12 +106,8 @@ def _propagate_security_manager(
                     tool.name,
                 )
             else:
-                # Clone egress/patterns but install an empty bag until
-                # WorkerAgentTool attenuates on acall. Pre-installing the
-                # manager bag would let a direct worker.arun() bypass spawn
-                # attenuation (fail-open). Empty bag is fail-closed.
                 executor.security_manager = security_manager.with_capability_bag(
-                    CapabilityBag()
+                    _idle_worker_bag(tool, security_manager)
                 )
         nested: list[AbstractTool] = []
         worker_planner = getattr(tool.worker, "planner", None)

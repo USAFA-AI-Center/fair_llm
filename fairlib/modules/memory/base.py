@@ -21,12 +21,21 @@ class WorkingMemory(AbstractMemory):
         self.max_size = max_size
 
     def add_message(self, message: Message):
-        """Adds a message to the history and trims if it exceeds max_size."""
+        """Adds a message to the history and trims if it exceeds max_size.
+
+        Trimming drops the oldest messages but never the request of the turn
+        in progress: it stays at the head of the kept window, followed by the
+        newest messages.
+        """
         self.history.append(message)
-        # Keep the history from growing indefinitely
-        if len(self.history) > self.max_size:
-            # Simple trimming strategy: remove the oldest messages after the system prompt
-            self.history = self.history[:1] + self.history[-self.max_size + 1 :]
+        if len(self.history) <= self.max_size:
+            return
+        request_at = self.current_request_index(self.history)
+        newest_start = len(self.history) - self.max_size
+        if request_at is None or request_at >= newest_start or self.max_size < 2:
+            self.history = self.history[newest_start:]
+            return
+        self.history = [self.history[request_at]] + self.history[newest_start + 1 :]
 
     def get_history(self) -> List[Message]:
         """Returns the current conversation history."""

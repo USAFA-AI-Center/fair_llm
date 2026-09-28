@@ -54,7 +54,7 @@ from fairlib import (
     check_tool_conformance,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "dolphin3-qwen25-3b")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 _FACTORS_TO_METERS = {
     "m": 1.0,

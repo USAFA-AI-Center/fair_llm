@@ -138,7 +138,7 @@ The framework uses a centralized YAML configuration file for API keys and model 
 
 **1B models:** Do not rely on `llama3.2:1b` (or similar 1B checkpoints) with `SimpleReActPlanner` for capstone-style agent chat. They lack reliable KV compliance; a parse retry may recover on attempt 2 but aborts are still common. Prefer **3B+** for local agent loops, or switch to **`ReActPlanner` (JSON)** with a cloud model when format compliance is critical.
 
-**3B tool_input mangling:** Small models sometimes pack several schema fields into one `tool_input` line (`host=ok-plc, port=502`). `SimpleReActPlanner` repairs common comma-separated `key=value` blobs into a dict before dispatch. Executor smoke tests (`tool.invoke`) still do not exercise the chat path - validate with a live model when format matters.
+**3B tool_input mangling:** Small models sometimes write tool_input as field=value or field: value text (`path=run_checks.py offset=0`). Every text planner reads such text into the tool's declared fields and emits `ToolInputRepairedEvent`; the executor refuses any such text that reaches it unread, and any input that fails the schema, with the schema hint. Executor smoke tests (`tool.invoke`) still do not exercise the chat path - validate with a live model when format matters.
 
 Recommendations: prefer **3B+** models for interactive agent chat; use **`ReActPlanner` (JSON)** with cloud models when format compliance is critical; increase `max_parse_attempts` if you accept longer re-prompt loops on borderline models. Validate chat-path behavior separately from tool-only smoke tests.
 
@@ -220,14 +220,13 @@ Network egress policy is opt-in and layered; it is **not** a sandbox.
 at registration time (when `reaches_network=True`), plus any runtime
 `validate_network_egress` calls tools make for input-derived hosts inside `acall`.
 
-**`SideEffect.EXTERNAL_READ`:** idempotent network reads (`WebSearcherTool`, etc.)
+**`SideEffect.EXTERNAL_READ`:** idempotent network reads
 may run concurrently when `tool_dispatch.parallel_read_only` is enabled. Tools must
 use async I/O (or `asyncio.to_thread` for blocking clients) or parallelism only
 schedules overlap without speeding up blocking calls.
 
-**Shipped tools:** `WebSearcherTool` declares Google PSE egress; grading tools derive
-egress from the injected MAL adapter; `WebDataExtractor` validates fetch URLs at
-runtime; `WorkerAgentTool` is in-process by default (`reaches_network=False`);
+**Shipped tools:** grading tools derive
+egress from the injected MAL adapter; `WorkerAgentTool` is in-process by default (`reaches_network=False`);
 MCP SSE adapters declare transport hosts (stdio MCP uses
 `VERIFIED_NO_AGENT_SIDE_EGRESS`).
 
@@ -292,11 +291,6 @@ answer = result.value if result.completed else result.raised.text
   account), and without one a run with it set raises `SandboxUnavailableError`
   before any child starts. `limits.compute.file_bytes` bounds each file the
   child writes, not the total.
-- `GraphingTool` renders through the executor's manager: template plots at
-  `BOUNDED`, plot code the model writes at `ISOLATED`. It therefore needs a
-  bound security manager and raises `SandboxUnavailableError` on macOS and
-  Windows. Each render draws in a child of its own, so renders run side by
-  side and the manager bounds how many run at once.
 - A tool's `executables` names the host programs its isolated child may
   execute beyond the interpreter. It is a read and execute grant, not an
   allowlist of what the child runs: a program the child runs, or writes and
@@ -366,9 +360,8 @@ The `demos/` directory contains executable scripts that are the best way to lear
   * `demo_faiss_rag_from_readme.py`: RAG using the FAISS vector store backend with cross-encoder re-ranking (recommended for most use cases).
   * `demo_structured_output.py`: Learn how to reliably extract structured JSON data from unstructured text, complete with Pydantic validation and a self-correction loop.
   * `demo_model_comparison.py`: See the Model Abstraction Layer in action by comparing responses from different LLMs side-by-side.
-  * `demo_multi_agent.py`: The most advanced agent demo. Learn how to orchestrate a team of specialized agents to solve a complex problem that's impossible for a single agent.
+  * `mcp/demo_multi_agent_research_team.py`: The most advanced agent demo. A manager delegates to researcher, analyst and writer workers through `WorkerAgentTool` and `build_worker_manager`; the researcher's web search comes from a Brave Search MCP server merged in through `CompositeToolRegistry`.
   * `demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code.
-  * `demo_web_search_plot_agent.py`: An agent that combines web search and graphing tools to answer data-driven questions; `GraphingTool` renders through the worker executor's security manager, template plots in a bounded child and model-written plot code in an isolated one, reported through `BoundedRunEvent`.
   * `demo_orchestration_layer.py`: Leased durable work queue with `CheckpointWorkRunner` crash/resume via session store and `CostBudget` (`FAIR_LLM_DEMO_MODEL`).
 
 ## Learn with Our Developer's Guide
@@ -391,7 +384,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `agent/`: Agent definitions (`SimpleAgent`), the workers-as-tools fan-out path (`WorkerAgentTool`, `build_worker_manager`), and the agent factory (`factory` - build agents from config files, save them back).
       * `planning/`: Reasoning engines - `ReActPlanner` (JSON-based, for powerful models), `SimpleReActPlanner` (key-value format, for smaller/local models), and `MultiActionReActPlanner` (several tool calls per turn), all sharing `BaseTextPlanner`. Planners contribute only their mandatory format rules and the live tool/worker catalog to the prompt - all other content (role, examples) is supplied by your application.
       * `mcp/`: Full **Model Context Protocol** support - `MCPClient`, `MCPToolAdapter`, `MCPToolRegistry`, `MCPServer`, and `create_mcp_enhanced_registry`. Supports both `stdio` and `SSE` transports.
-      * `action/`: The `ToolExecutor`, `ToolRegistry`, `CompositeToolRegistry` (merges multiple registries for hybrid local+MCP setups), and the tool library - built-in tools (`SafeCalculatorTool`, `WebSearcherTool`, `WeatherTool`, `GraphingTool`, `WebDataExtractor`, the rooted file tools, and `ShellTool`, which runs every command in an isolated child) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `AdvancedCalculusTool`).
+      * `action/`: The `ToolExecutor`, `ToolRegistry`, `CompositeToolRegistry` (merges multiple registries for hybrid local+MCP setups), and the tool library - built-in tools (`SafeCalculatorTool`, `WeatherTool`, the rooted file tools, and `ShellTool`, which runs every command in an isolated child) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `AdvancedCalculusTool`). Web search, plotting and web data extraction come from an MCP server's tools, configured with `MCPServerConfig` and merged in through `CompositeToolRegistry`.
       * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`) and long-term/RAG memory components (`FaissVectorStore`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `CrossEncoderRerankingRetriever`), all importable from `fairlib`.
       * `perception/`: Input preprocessing components (`TextParser`, `EchoPreprocessor`).
       * `communication/`: Agent-to-agent communication (`InMemoryCommunicator`).
@@ -431,17 +424,13 @@ fair_llm/
 |   |   |-- action/
 |   |   |   |-- tools/
 |   |   |   |   |-- builtin_tools/
-|   |   |   |   |   |-- data_extractor.py
 |   |   |   |   |   |-- safe_calculator.py
 |   |   |   |   |   |-- shell_tool.py      (ShellTool, DEFAULT_SHELL_EXECUTABLES)
-|   |   |   |   |   |-- weather.py
-|   |   |   |   |   `-- web_searcher.py
+|   |   |   |   |   `-- weather.py
 |   |   |   |   |-- advanced_calculus_tool.py
 |   |   |   |   |-- code_execution_tool.py (CodeExecutionTool, CodeTestReport)
 |   |   |   |   |-- composite_registry.py  (CompositeToolRegistry)
 |   |   |   |   |-- grading_tool.py
-|   |   |   |   |-- graphing_render.py
-|   |   |   |   |-- graphing_tool.py
 |   |   |   |   |-- rag_tool.py
 |   |   |   |   `-- registry.py
 |   |   |   `-- executor.py

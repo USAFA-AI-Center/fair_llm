@@ -157,3 +157,20 @@ def test_agent_config_verbs_importable_from_fairlib() -> None:
     assert AgentFactory is not None
     assert ModelDescription is not None
     assert PromptsReloadedEvent is not None
+
+
+def test_every_fairlib_event_is_importable_from_fairlib() -> None:
+    """Each FairlibEvent subclass in core.events is a top-level export a subscriber can name."""
+    import inspect
+
+    import fairlib
+    from fairlib.core import events
+
+    declared = {
+        name
+        for name, value in vars(events).items()
+        if inspect.isclass(value)
+        and issubclass(value, events.FairlibEvent)
+        and value.__module__ == events.__name__
+    }
+    assert declared - set(fairlib.__all__) == set()

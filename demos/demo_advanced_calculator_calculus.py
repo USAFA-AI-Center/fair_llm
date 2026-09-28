@@ -8,6 +8,8 @@ The agent supports:
     2. Symbolic calculus operations (derivatives and integrals) using AdvancedCalculusTool
 
 This serves as a practical tutorial for combining multiple tools under the FAIR-LLM framework.
+Every tool call is printed as it happens (tool name, the input the agent chose,
+and the result), so you can see which tool answered each question.
 """
 
 import asyncio
@@ -18,16 +20,25 @@ from fairlib import (
     SafeCalculatorTool,
     SimpleAgent,
     SimpleReActPlanner,
+    ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
 )
 
-# --- Step 2: Import the additiojnal tools we want this agent to use ---
+# --- Step 2: Import the additional tools we want this agent to use ---
 # NOTE: SafeCalculatorTool is a built-in tool while AdvancedCalculusTool
 # is a tool we built to extend beyond our basic built-in tools.
 from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
 from fairlib.utils.math_expression_parser import parse_math_expression
+
+
+def on_tool_call(event: ToolCallPostEvent) -> None:
+    """Print one tool call: the tool, the input the agent chose, and its result."""
+    status = "ok" if event.succeeded else "failed"
+    print(
+        f"  [tool] {event.tool_name}({event.tool_input!r}) -> {status}: {event.observation}"
+    )
 
 
 async def main():
@@ -38,8 +49,11 @@ async def main():
     print("Initializing the Advanced Calculator + Calculus Agent...")
 
     # === (a) Brain: Language Model ===
-    # Uses dolphin3-qwen25-3b for reasoning and decision making
-    llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
+    # qwen25-14b (Qwen2.5-14B-Instruct). The 7B model misplaces the closing parenthesis of a
+    # nested calculus command inside its JSON tool_input (it writes 1")} for
+    # 1)"}), so the calculus tool never sees a valid command; the 14B model
+    # writes the command correctly.
+    llm = HuggingFaceAdapter("qwen25-14b")
 
     # === (b) Toolbelt: Register both calculator and calculus tools ===
     tool_registry = ToolRegistry()
@@ -71,7 +85,10 @@ async def main():
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are an advanced expert mathematical calculator whose job it is to perform calculations.\n"
         "You must reason step-by-step to determine the best course of action. If a user's request requires "
-        "multiple steps or tools, you must break it down and execute them sequentially."
+        "multiple steps or tools, you must break it down and execute them sequentially.\n"
+        "Always compute with a tool rather than from memory. Answer only the user's latest "
+        "request, and write the final answer on a single line of plain text: no LaTeX, no "
+        "backslashes, no markup; write pi as pi and powers as x**2."
     )
 
     # === (f) Assemble the Agent ===
@@ -81,7 +98,14 @@ async def main():
         tool_executor=executor,
         memory=memory,
         max_steps=10,  # Limit reasoning loops to prevent runaway execution
+        # Each question is a separate calculation, so every run starts from a
+        # clean history; carried-over results otherwise leak into the next
+        # answer ("15.0, pi/4" for a question about the integral alone).
+        stateless=True,
     )
+
+    # Observability: the agent publishes a typed event after every tool call.
+    agent.events.subscribe(ToolCallPostEvent, on_tool_call)
 
     print("Agent is ready to work.")
     print("You can enter either plain math commands or symbolic math expressions.")

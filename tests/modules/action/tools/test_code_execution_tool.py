@@ -683,6 +683,47 @@ class TestInTheIsolatedChild:
             assert "Pytest Output (exit 0, passed)" in text, text
 
 
+class _MemoryErrorOnImport:
+    """A meta path finder whose lookup of one module raises MemoryError."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def find_spec(self, fullname: str, path: Any = None, target: Any = None) -> None:
+        if fullname == self.name:
+            raise MemoryError("the lookup of " + fullname)
+        return None
+
+
+@pytest.mark.parametrize("step", ["mkdir", "write", "import pytest"])
+def test_a_memory_error_while_the_driver_sets_up_propagates(
+    tmp_path, monkeypatch, step
+):
+    import builtins
+    import os
+    import sys
+
+    def exhausted(*args: Any, **kwargs: Any) -> Any:
+        raise MemoryError("the driver's " + step)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delitem(sys.modules, "student_code", raising=False)
+    if step == "mkdir":
+        monkeypatch.setattr(os, "mkdir", exhausted)
+    elif step == "write":
+        monkeypatch.setattr(builtins, "open", exhausted)
+    else:
+        monkeypatch.delitem(sys.modules, "pytest")
+        monkeypatch.setattr(sys, "meta_path", [_MemoryErrorOnImport("pytest")])
+    scope: dict[str, Any] = {"student_code": "RAN = 1\n", "test_code": ""}
+    with pytest.raises(MemoryError):
+        exec(compile(cet._DRIVER, "<driver>", "exec"), scope)
+    assert "result" not in scope
+    assert "student_code" not in sys.modules
+
+
 def _counter() -> Any:
     """A fresh instance of the driver's counting plugin, from the driver's own text."""
     namespace: dict[str, Any] = {}
@@ -725,6 +766,8 @@ def _call_hook(counter: Any, hook: str, error: BaseException) -> None:
         call = SimpleNamespace(excinfo=pytest.ExceptionInfo.from_exception(raised))
     if hook == "makereport":
         counter.pytest_runtest_makereport(item=None, call=call)
+    elif hook == "internalerror":
+        counter.pytest_internalerror(excrepr=None, excinfo=call.excinfo)
     else:
         counter.pytest_exception_interact(node=None, call=call, report=None)
 
@@ -806,7 +849,9 @@ class TestTheCountingPlugin:
         )
         assert counts == {"collected": 1, "passed": 0, "failed": 1, "skipped": 0}
 
-    @pytest.mark.parametrize("hook", ["makereport", "exception_interact"])
+    @pytest.mark.parametrize(
+        "hook", ["makereport", "exception_interact", "internalerror"]
+    )
     def test_a_memory_error_in_any_hook_is_noted(self, hook):
         counter = _counter()
         assert counter.memory_error is False
@@ -865,6 +910,15 @@ _UNGRANTABLE_TEST = (
     "    bytearray(2**60)\n"
     "    assert add(1, 2) == 3\n"
 )
+_HOOK_EXHAUSTED = (
+    "from student_code import add\n\n\n"
+    "class _Exhausted:\n"
+    "    def pytest_runtest_logreport(self, report):\n"
+    "        raise MemoryError('in a pytest hook')\n\n\n"
+    "def test_add(request):\n"
+    "    request.config.pluginmanager.register(_Exhausted())\n"
+    "    assert add(1, 2) == 3\n"
+)
 _MEMORY_BOUND = 512 * 1024 * 1024
 
 
@@ -889,6 +943,31 @@ class TestAMemoryErrorInTheTests:
             )
         assert caught.value.bound is Bound.MEMORY
         assert caught.value.limit == _MEMORY_BOUND
+
+    def test_one_in_pytest_itself_is_the_memory_bound_not_an_internal_error(self):
+        bounds = ComputeBounds(memory_bytes=_MEMORY_BOUND, wall_seconds=60)
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            asyncio.run(
+                BasicSecurityManager().asandbox_code_execution(
+                    cet._DRIVER,
+                    bindings={"student_code": GOOD_ADD, "test_code": _HOOK_EXHAUSTED},
+                    bounds=bounds,
+                )
+            )
+        assert caught.value.bound is Bound.MEMORY
+
+    def test_one_in_pytest_itself_with_no_memory_bound_is_a_raise(self):
+        result = asyncio.run(
+            BasicSecurityManager().asandbox_code_execution(
+                cet._DRIVER,
+                bindings={"student_code": GOOD_ADD, "test_code": _HOOK_EXHAUSTED},
+                bounds=ComputeBounds(wall_seconds=60),
+            )
+        )
+        assert result.raised is not None
+        assert result.raised.type_name == "MemoryError"
+        report = cet._grade(result)
+        assert (report.exit_code, report.passed) == (-1, False)
 
     def test_under_the_settings_memory_bound_the_dispatch_is_exhausted(self, compute):
         compute(memory_bytes=_MEMORY_BOUND, wall_seconds=120)

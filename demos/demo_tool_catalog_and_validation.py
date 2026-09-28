@@ -55,7 +55,7 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.prompts import PromptBuilder
 
-MODEL_NAME = "dolphin3-qwen25-3b"
+MODEL_NAME = "qwen25-7b"
 
 
 # --- A deliberately non-trivial schema: nested model + enum + list of literals ---

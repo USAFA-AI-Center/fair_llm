@@ -129,7 +129,7 @@ def try_load_leading_json_value(
         return data, candidate
     except json.JSONDecodeError:
         try:
-            data, end = json.JSONDecoder().raw_decode(candidate)
+            data, end = json.JSONDecoder(strict=False).raw_decode(candidate)
             retained = candidate[:end]
             if emit_events:
                 emit_leading_json_recovered(
@@ -178,7 +178,7 @@ def load_json_with_degenerate_fallback(
         try:
             return safe_json_loads(text), text
         except json.JSONDecodeError:
-            decoder = json.JSONDecoder()
+            decoder = json.JSONDecoder(strict=False)
             data, end = decoder.raw_decode(text)
             return data, text[:end]
 

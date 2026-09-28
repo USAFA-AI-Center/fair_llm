@@ -19,6 +19,15 @@ model), converts it to the target tool's input schema, awaits the tool, and
 returns the rendered observation string. Execution is async only: the agent
 loop awaits it, and tools are async by contract.
 
+Conversion never dispatches input the schema rejects. A dict or JSON object
+that fails the schema is refused with ToolInputValidationError carrying the
+schema hint, unless the schema is StringInput and the object has no input
+key, in which case the object is delivered in input as JSON text. A string
+beginning with a declared field name and = or : is a rendering of the
+schema, not a value, and is refused the same way. Other free text is
+wrapped only into a single text target: a schema with one field, or with
+one required field and the rest defaulted.
+
 A turn's tool calls are dispatched through aexecute_batch, which schedules
 calls by their declared side-effect class and returns one ToolCallResult per
 call in the original order. A failure is a result with succeeded False
@@ -123,14 +132,17 @@ class AbstractToolExecutor(ABC):
             tool_name: The name of the tool to execute.
             tool_input: The raw input the planner produced for the tool. The
                 executor converts it to the tool's input schema before the
-                tool runs.
+                tool runs, under the conversion rules in the module
+                docstring; input it cannot convert is refused, never
+                dispatched.
 
         Returns:
             The rendered observation string from the tool's output.
 
         Raises:
             ToolInvocationError: when the named tool is missing, the input
-                cannot be converted to the tool's schema, security validation
+                cannot be converted to the tool's schema (the subclass
+                ToolInputValidationError, with the schema hint), security validation
                 rejects the input, or the tool itself fails. The error carries
                 the tool name so the agent loop can route on it without
                 parsing the observation string.

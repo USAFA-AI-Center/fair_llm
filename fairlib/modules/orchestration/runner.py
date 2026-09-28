@@ -2,7 +2,9 @@
 
 One runner claims a job, renews the lease while working, restores conversation
 state from AbstractSessionStore keyed by job_id, and settles model spend
-through the agent's bound CostBudget.
+through the agent's bound CostBudget. The answer a succeeded run returns is
+completed onto the job, so the finished JobRecord and JobCompletedEvent carry
+it.
 """
 
 from __future__ import annotations
@@ -53,6 +55,13 @@ class CheckpointWorkRunner:
     async def run_one(
         self, agent: BaseAgent, *, goal_key: str = "goal"
     ) -> Optional[JobRecord]:
+        """Claim and run one job; return its record, or None when none was run.
+
+        A succeeded run completes the job with the answer arun returned as
+        the record's result. A typed FairlibError completes it failed, an
+        unexpected exception releases it for another attempt, and a lost
+        lease returns the record as the queue holds it.
+        """
         job = await asyncio.to_thread(self._queue.claim, worker_id=self._worker_id)
         if job is None:
             return None
@@ -88,6 +97,7 @@ class CheckpointWorkRunner:
         work: Optional[asyncio.Task[str]] = None
         renew_task: Optional[asyncio.Task[None]] = None
         error: Optional[str] = None
+        answer: Optional[str] = None
         succeeded = False
         settled_on_lease_loss = False
         try:
@@ -101,7 +111,7 @@ class CheckpointWorkRunner:
                 ),
                 name=f"renew-{job.job_id}",
             )
-            await work
+            answer = exact_str(await work)
             if lease_lost.is_set():
                 settled_on_lease_loss = True
                 return await asyncio.to_thread(self._queue.get, job.job_id)
@@ -192,6 +202,7 @@ class CheckpointWorkRunner:
                 error=error,
                 worker_id=self._worker_id,
                 lease_token=token,
+                result=answer if succeeded else None,
             )
         except LeaseLostError:
             return await asyncio.to_thread(self._queue.get, job.job_id)

@@ -184,9 +184,6 @@ and \emph{demo-specific credentials}.
   environment variable is the preferred pattern and is what all current demo scripts
   rely on.
 \item
-  The multi-agent search demos may rely on Google Custom Search Engine settings,
-  which are documented in the repository's companion setup materials.
-\item
   Demos that rely on OpenAI, Anthropic, or other providers should be treated as
   environment-driven examples: configure credentials in your shell or a local
   \texttt{.env} file rather than hard-coding secrets into scripts.
@@ -250,7 +247,7 @@ of scripts. A new user should generally work in the following order:
 \end{enumerate}
 
 This order matters. A learner who jumps directly into the autograders or the
-search-and-plot team may see too many moving pieces at once. By contrast, a learner
+multi-agent teams may see too many moving pieces at once. By contrast, a learner
 who first understands how a single \texttt{SimpleAgent} is assembled will later be
 able to recognize that many larger demos are simply combinations of the same core
 primitives: an LLM, a planner, memory, a tool registry, and a run loop.
@@ -274,7 +271,7 @@ friendlier if you sort the scripts into a rough difficulty ladder.
   variants.
 \item
   \textbf{Tier 3 -- Architectural growth:}
-  \texttt{demo\_multi\_agent.py},
+  \texttt{demo\_worker\_fanout.py},
   \texttt{demo\_rag\_from\_documents.py},
   \texttt{demo\_faiss\_rag\_from\_readme.py}, and
   \texttt{demo\_structured\_output.py}.
@@ -435,18 +432,18 @@ experimentation toward shared serving infrastructure.
 
 \section{Multi-Agent Coordination Demos}
 
-\subsection{\texttt{demo\_multi\_agent.py}}
+\subsection{\texttt{demo\_worker\_fanout.py}}
 
-\textbf{Focus.} This is the clearest introductory demo for hierarchical multi-agent
-work in the repository. It constructs a manager agent and a small team of workers,
-each with a sharply defined role.
+\textbf{Focus.} This is the clearest introductory demo for multi-agent work in the
+repository. It constructs a manager agent and a small team of workers, each with a
+sharply defined role.
 
 \textbf{What it teaches.} The worker agents are regular FAIR agents with limited
-responsibilities and limited tools. The manager, by contrast, is configured with a
-\texttt{ManagerPlanner} so it can break the user request into subtasks and delegate
-work instead of solving the whole task itself. In this example, one worker handles
-web search while another handles mathematical analysis. The \texttt{HierarchicalAgentRunner}
-then orchestrates the workflow between them. For students, this is a foundational
+responsibilities and limited tools, each wrapped in a \texttt{WorkerAgentTool}. The
+manager is a plain \texttt{SimpleAgent} built by \texttt{build\_worker\_manager}: it
+reads the workers from its rendered tool catalog, breaks the user request into
+subtasks, and delegates them as ordinary tool calls instead of solving the whole task
+itself. Independent delegations declared \texttt{READ\_ONLY} run concurrently. For students, this is a foundational
 pattern: instead of imagining ``one super-agent that knows everything,'' FAIR allows
 you to build teams of narrow, focused agents.
 
@@ -456,7 +453,7 @@ advanced committee-style examples become much easier to read.
 
 \subsection{\texttt{demo\_multi\_agent\_load\_balancer.py}}
 
-\textbf{Focus.} Whereas \texttt{demo\_multi\_agent.py} teaches delegation, this demo
+\textbf{Focus.} Whereas \texttt{demo\_worker\_fanout.py} teaches delegation, this demo
 teaches scale. It launches multiple FAIR agents concurrently while they all share
 a common load-balanced vLLM backend.
 
@@ -470,25 +467,6 @@ What happens when several agents request inference at once? Where is the bottlen
 
 \textbf{Why it matters.} It is a strong example for labs, classrooms, or internal
 services where many FAIR-driven tasks may need to share a common backend.
-
-\subsection{\texttt{demo\_web\_search\_plot\_agent.py}}
-
-\textbf{Focus.} This is one of the richer orchestration demos in the repository. It
-builds a manager-led team designed to search for information, extract usable data,
-and create a plot from the result.
-
-\textbf{What it teaches.} The most important lesson is that agent teams should be
-organized around \emph{capability boundaries}. In this demo, the system separates the
-search task, the data extraction task, and the graphing task into different worker
-roles. The code also goes further than the simpler multi-agent example by
-introducing detailed capability descriptions, delegation keywords, structured worker
-instructions, and a more carefully shaped manager prompt. This makes it especially
-valuable for students who want to see how a manager can be taught to route work
-intelligently instead of delegating in a vague or accidental way.
-
-\textbf{Why it matters.} This is a very good demo for anyone interested in building
-``pipeline agents'' where the system moves through discovery, extraction,
-transformation, and presentation stages rather than answering in a single step.
 
 \section{Knowledge-Grounded and RAG Demos}
 
@@ -700,13 +678,11 @@ self-instruction, the following order tends to work well:
 \item
   \texttt{demo\_model\_comparison.py}
 \item
-  \texttt{demo\_multi\_agent.py}
+  \texttt{demo\_worker\_fanout.py}
 \item
   \texttt{demo\_rag\_from\_documents.py}
 \item
   \texttt{demo\_structured\_output.py}
-\item
-  \texttt{demo\_web\_search\_plot\_agent.py}
 \item
   The autograder and Streamlit examples once the earlier ideas feel familiar.
 \end{enumerate}

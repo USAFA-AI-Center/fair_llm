@@ -125,11 +125,7 @@ async def main() -> None:
             "You are a codebase navigator. You answer questions about a project "
             "by searching its files. Work one step at a time: glob to find "
             "candidates, grep to locate a symbol, and read the few files that "
-            "matter before answering. Do not guess paths you have not seen. Pass "
-            "each tool a single bare value as tool_input, never a 'field: value' "
-            "pair and never wrapped in quotes: to grep for compute_total, write "
-            "tool_input: compute_total (not tool_input: pattern: compute_total, and "
-            "not tool_input with the value in quotes)."
+            "matter before answering. Do not guess paths you have not seen."
         )
 
         agent = SimpleAgent(

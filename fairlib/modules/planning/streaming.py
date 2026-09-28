@@ -20,12 +20,16 @@ this filter at all; route streams by their StreamSource.
 The matching mirrors the parser's binding rules so marker phrases in
 un-anchored positions, the cheapest thing a prompt-injected document can
 make a model echo, can neither arm the filter nor suppress a real answer.
-Marker literals are the parser's own, whitespace the parser strips is
-removed incrementally, and for unanchored streams the answer stops at the
-first newline; anchored streams pass the full tool_input remainder. A turn
-whose bound action names any other tool yields nothing. Held partial lines
-and withheld whitespace runs are capped; past the cap the stream is treated
-as malformed and yields nothing more.
+Marker literals are the parser's own. The answer is the whole body after
+tool_input: through the end of the stream, as the parser reads it
+(simple_react_kv_tool_input_remainder), with the edge whitespace each
+parser drops removed incrementally: unanchored streams drop all leading
+and trailing whitespace, as SimpleReActPlanner strips the value; anchored
+streams drop one space after the marker, one newline before a body on the
+next line, and trailing newlines. A turn whose bound action names any other
+tool yields nothing. Held partial lines and withheld whitespace runs are
+capped; past the cap the stream is treated as malformed and yields nothing
+more.
 """
 
 import re
@@ -97,9 +101,9 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
         self._role_prefix_done = not anchored
         self._prefix_space_ok = anchored
         self._prefix_newline_ok = anchored
-        # The parser strips the tool_input value at both ends; mirror that
-        # incrementally. Leading whitespace is skipped, and a trailing
-        # whitespace run is withheld until later text proves it interior.
+        # The parser trims the body's edges; mirror that incrementally. The
+        # leading edge is dropped, and a trailing run is withheld until later
+        # text proves it interior.
         self._answer_started = False
         self._held_whitespace = ""
 
@@ -131,7 +135,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
                 break
 
             line, self._buffer = self._buffer[:newline], self._buffer[newline + 1 :]
-            self._consume_line(line, out)
+            self._consume_line(line, out, terminated=True)
         return "".join(out)
 
     def finish(self) -> str:
@@ -142,92 +146,74 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             if buffer:
                 self._buffer = buffer
                 self._stream_answer(out)
-            if self._anchored and self._held_whitespace:
-                # Remainder keeps trailing spaces; only trailing newlines drop.
-                kept = self._held_whitespace.rstrip("\n")
-                if kept:
-                    out.append(kept)
-                self._held_whitespace = ""
         elif buffer and self._state is not _FilterState.DONE:
             # The stream ended on an unterminated line; the parser still
             # resolves it, so consume it as a final line.
-            self._consume_line(buffer, out)
+            self._consume_line(buffer, out, terminated=False)
         self._state = _FilterState.DONE
-        # Unanchored: a withheld trailing-whitespace run is dropped, as the
-        # parser strips it from the committed answer.
+        # A withheld trailing run is the body's trailing edge, which the
+        # parser drops from the committed answer.
+        self._held_whitespace = ""
         return "".join(out)
 
     # State machine internals.
 
     def _stream_answer(self, out: list[str]) -> None:
-        """Emit answer text from the buffer.
+        """Emit body text from the buffer, trimming its edges as the parser does.
 
-        Unanchored: skip leading whitespace, then pass through until the
-        answer's first newline. Anchored: mirror
-        simple_react_kv_tool_input_remainder (drop at most one leading
-        space and one leading newline, keep interior indent, strip only
-        trailing newlines).
+        The buffer holds raw text after the tool_input: marker. Unanchored:
+        skip leading whitespace, and withhold a trailing whitespace run
+        until later text proves it interior. Anchored: drop at most one
+        leading space and then one leading newline, and withhold a trailing
+        run of newlines the same way. finish() drops whatever is withheld.
         """
-        if self._anchored and (self._prefix_space_ok or self._prefix_newline_ok):
-            if self._prefix_space_ok:
-                if not self._buffer:
-                    return
-                if self._buffer.startswith(" "):
-                    self._buffer = self._buffer[1:]
-                self._prefix_space_ok = False
-            if self._prefix_newline_ok:
-                if not self._buffer:
-                    return
-                if self._buffer.startswith("\n"):
-                    self._buffer = self._buffer[1:]
-                self._prefix_newline_ok = False
-            if not self._buffer:
-                return
         if not self._answer_started:
-            if self._anchored:
-                self._answer_started = True
-            else:
-                stripped = self._buffer.lstrip()
-                if not stripped:
-                    self._buffer = ""
-                    return
-                self._buffer = stripped
-                self._answer_started = True
-        if self._anchored:
-            combined = self._held_whitespace + self._buffer
-            self._buffer = ""
-            kept = combined.rstrip("\n")
-            self._held_whitespace = combined[len(kept) :]
-            if _over_hold(self._held_whitespace):
-                self._held_whitespace = ""
-                self._state = _FilterState.DONE
-            if kept:
-                out.append(kept)
-            return
-        newline = self._buffer.find("\n")
-        if newline == -1:
-            combined = self._held_whitespace + self._buffer
-            kept = combined.rstrip()
-            self._held_whitespace = combined[len(kept) :]
-            self._buffer = ""
-            if _over_hold(self._held_whitespace):
-                # A whitespace flood is not answer text; drop it and end
-                # the stream.
-                self._held_whitespace = ""
-                self._state = _FilterState.DONE
-            if kept:
-                out.append(kept)
-            return
-        combined = self._held_whitespace + self._buffer[:newline]
-        self._held_whitespace = ""
+            if not self._consume_leading_edge():
+                return
+            self._answer_started = True
+        combined = self._held_whitespace + self._buffer
         self._buffer = ""
-        self._state = _FilterState.DONE
-        kept = combined.rstrip()
+        kept = combined.rstrip("\n") if self._anchored else combined.rstrip()
+        self._held_whitespace = combined[len(kept) :]
+        if _over_hold(self._held_whitespace):
+            # A whitespace flood is not answer text; drop it and end the
+            # stream.
+            self._held_whitespace = ""
+            self._state = _FilterState.DONE
         if kept:
             out.append(kept)
 
-    def _consume_line(self, line: str, out: list[str]) -> None:
-        """Advance the state machine over one complete line."""
+    def _consume_leading_edge(self) -> bool:
+        """Drop the body's leading edge from the buffer; True once it is settled.
+
+        Unanchored, the edge is all leading whitespace, settled at the
+        first other character. Anchored, it is one optional space and then
+        one optional newline, each settled once a character is there to
+        decide it.
+        """
+        if not self._anchored:
+            self._buffer = self._buffer.lstrip()
+            return bool(self._buffer)
+        if self._prefix_space_ok:
+            if not self._buffer:
+                return False
+            if self._buffer.startswith(" "):
+                self._buffer = self._buffer[1:]
+            self._prefix_space_ok = False
+        if self._prefix_newline_ok:
+            if not self._buffer:
+                return False
+            if self._buffer.startswith("\n"):
+                self._buffer = self._buffer[1:]
+            self._prefix_newline_ok = False
+        return True
+
+    def _consume_line(self, line: str, out: list[str], *, terminated: bool) -> None:
+        """Advance the state machine over one line.
+
+        terminated says whether a newline ended the line in the stream; a
+        body that starts on this line keeps that newline.
+        """
         if self._state is _FilterState.PRE_THOUGHT:
             if not self._role_prefix_done:
                 if _is_leading_role_line(line):
@@ -247,7 +233,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             # simple_react_kv._find_line_label.
             line_match = _ACTION_LINE_RE.match(line)
             if line_match is not None:
-                self._scan_for_action(line, out)
+                self._scan_for_action(line, out, terminated=terminated)
             return
         if self._state is _FilterState.ACTIONED:
             if not line.strip():
@@ -257,14 +243,14 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
                 # Non-whitespace between Action: and tool_name: breaks the
                 # binding; the parser backtracks to a later Action:.
                 self._state = _FilterState.SCANNING
-                self._consume_line(line, out)
+                self._consume_line(line, out, terminated=terminated)
                 return
-            self._bind_name_text(line[match.end() :], out)
+            self._bind_name_text(line[match.end() :], out, terminated=terminated)
             return
         if self._state is _FilterState.NAME_PENDING:
             if not line.strip():
                 return
-            self._bind_name_text(line, out)
+            self._bind_name_text(line, out, terminated=terminated)
             return
         if self._state is _FilterState.ARMED:
             if not line.strip():
@@ -272,14 +258,16 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
                 return
             match = _TOOL_INPUT_START_RE.match(line)
             if match is not None:
-                self._resolve_input_text(line[match.end() :], out)
+                self._resolve_input_text(
+                    line[match.end() :], out, terminated=terminated
+                )
                 return
             # A non-whitespace line here joins the captured name, so the
             # committed name is not the bare sentinel.
             self._state = _FilterState.DONE
             return
 
-    def _scan_for_action(self, text: str, out: list[str]) -> None:
+    def _scan_for_action(self, text: str, out: list[str], *, terminated: bool) -> None:
         """Bind one Action: at the start of text.
 
         A non-binding Action: does not hunt for a later Action: on the
@@ -294,12 +282,16 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             return
         name_match = _TOOL_NAME_START_RE.match(remainder)
         if name_match is not None:
-            self._bind_name_text(remainder[name_match.end() :], out)
+            self._bind_name_text(
+                remainder[name_match.end() :], out, terminated=terminated
+            )
             return
         self._state = _FilterState.SCANNING
         return
 
-    def _bind_name_text(self, name_text: str, out: list[str]) -> None:
+    def _bind_name_text(
+        self, name_text: str, out: list[str], *, terminated: bool
+    ) -> None:
         """Consume text following a bound tool_name: marker.
 
         The parser captures the name up to the first tool_input: literal
@@ -310,7 +302,9 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
         if input_match is not None:
             name = name_text[: input_match.start()].strip().lower()
             if name == FINAL_ANSWER_TOOL:
-                self._resolve_input_text(name_text[input_match.end() :], out)
+                self._resolve_input_text(
+                    name_text[input_match.end() :], out, terminated=terminated
+                )
             else:
                 self._state = _FilterState.DONE
             return
@@ -323,33 +317,16 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             # A bound tool-call turn: no user-facing text will follow.
             self._state = _FilterState.DONE
 
-    def _resolve_input_text(self, input_text: str, out: list[str]) -> None:
-        """Consume text following the bound tool_input: marker.
+    def _resolve_input_text(
+        self, input_text: str, out: list[str], *, terminated: bool
+    ) -> None:
+        """Start the body at the text following the bound tool_input: marker.
 
-        A non-blank remainder on the marker's line starts the answer: for
-        unanchored streams that line is the whole answer, and anchored
-        streams continue in STREAMING so later lines join the body. A
-        blank remainder means the value follows across whitespace, so
-        STREAMING skips it and passes the answer through as it arrives.
+        The body runs from the marker through the end of the stream, so
+        the rest of the marker's line, its newline when the stream carried
+        one, and every later line flow into STREAMING, which trims the
+        edges.
         """
-        if input_text.strip():
-            # Drop one leading space after the marker (KV "tool_input: value").
-            body = input_text[1:] if input_text.startswith(" ") else input_text
-            if self._anchored:
-                self._answer_started = True
-                self._prefix_space_ok = False
-                self._prefix_newline_ok = False
-                self._state = _FilterState.STREAMING
-                # Re-join a newline when more lines already sit in the buffer
-                # so multi-line bodies stay intact.
-                self._buffer = body + (("\n" + self._buffer) if self._buffer else "")
-                self._stream_answer(out)
-                return
-            out.append(body.strip())
-            self._state = _FilterState.DONE
-            return
         self._state = _FilterState.STREAMING
-        # Restore the marker line's blank remainder and its consumed newline
-        # so _stream_answer sees the stream from the marker onward.
-        self._buffer = input_text + "\n" + self._buffer
+        self._buffer = input_text + ("\n" if terminated else "") + self._buffer
         self._stream_answer(out)

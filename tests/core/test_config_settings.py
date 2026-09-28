@@ -205,6 +205,7 @@ def test_the_shipped_settings_file_sets_every_compute_value_to_zero() -> None:
     groups = list(yaml.safe_load(shipped.read_text(encoding="utf-8"))["limits"])
     assert groups[groups.index("shell") + 1] == "compute"
     assert "graphing" not in groups
+    assert "extraction" not in groups
 
 
 def test_compute_limits_come_after_shell_on_the_limits_model() -> None:
@@ -213,18 +214,49 @@ def test_compute_limits_come_after_shell_on_the_limits_model() -> None:
     groups = list(LimitsSettings.model_fields)
     assert groups[groups.index("shell") + 1] == "compute"
     assert "graphing" not in groups
+    assert "extraction" not in groups
 
 
-def test_an_old_graphing_render_wait_key_loads_and_is_ignored(tmp_path: Path) -> None:
-    """A settings file that still carries limits.graphing loads; the key is dropped."""
-    settings_file = tmp_path / "old_graphing.yml"
+@pytest.mark.parametrize(
+    ("group", "body"),
+    [
+        ("graphing", "    render_wait_seconds: 5\n"),
+        ("extraction", "    max_llm_text_chars: 5\n    max_context_chars: 5\n"),
+    ],
+)
+def test_a_retired_limits_group_loads_and_is_ignored(
+    tmp_path: Path, group: str, body: str
+) -> None:
+    """A settings file that still carries a retired limits group loads; the key is dropped."""
+    settings_file = tmp_path / f"old_{group}.yml"
     settings_file.write_text(
-        _MINIMAL_SETTINGS + "limits:\n  graphing:\n    render_wait_seconds: 5\n",
+        _MINIMAL_SETTINGS + f"limits:\n  {group}:\n" + body,
         encoding="utf-8",
     )
     loaded = load_settings(settings_file)
-    assert not hasattr(loaded.limits, "graphing")
-    assert "graphing" not in loaded.limits.model_dump()
+    assert not hasattr(loaded.limits, group)
+    assert group not in loaded.limits.model_dump()
+
+
+def test_a_retired_search_engine_section_loads_and_is_ignored(tmp_path: Path) -> None:
+    """A settings file that still carries the retired search_engine section loads; the key is dropped."""
+    settings_file = tmp_path / "old_search_engine.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS
+        + "search_engine:\n  google_cse_search_api: k\n"
+        + "  google_cse_search_engine_id: cx\n  web_search_max_results: 10\n",
+        encoding="utf-8",
+    )
+    loaded = load_settings(settings_file)
+    assert not hasattr(loaded, "search_engine")
+    assert "search_engine" not in loaded.model_dump()
+
+
+def test_the_shipped_settings_file_has_no_search_engine_section() -> None:
+    import yaml
+
+    shipped = Path(fairlib.__file__).with_name("config") / "settings.yml"
+    assert "search_engine" not in yaml.safe_load(shipped.read_text(encoding="utf-8"))
 
 
 def test_compute_limits_load_from_yaml(tmp_path: Path) -> None:

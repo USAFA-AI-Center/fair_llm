@@ -39,7 +39,7 @@ from fairlib import (
 
 # Default matches demos/demo_single_agent_calculator.py; override with
 # FAIR_LLM_DEMO_MODEL for a stronger instruct model if needed.
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "dolphin3-qwen25-3b")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
 async def allow_calculator_only(ctx: PreToolHookContext) -> HookResult:

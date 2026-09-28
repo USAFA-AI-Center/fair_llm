@@ -34,6 +34,7 @@ from fairlib.core.interfaces.tools import (
     AbstractTool,
     AbstractToolRegistry,
     SideEffect,
+    StringInput,
     ToolOutput,
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
@@ -448,8 +449,9 @@ class ToolExecutor(AbstractToolExecutor):
                     reason=str(exc),
                 )
             elif exact_isinstance(exc, NetworkEgressDeniedError):
-                # Runtime host denial from a tool (e.g. data_extractor): emit
-                # CapabilityDeniedEvent when the cause is a bag denial.
+                # Runtime host denial from a tool that checks each host it
+                # reaches: emit CapabilityDeniedEvent when the cause is a bag
+                # denial.
                 cause = exc.__cause__
                 if exact_isinstance(cause, CapabilityDeniedError):
                     self._emit_capability_denied(
@@ -1010,12 +1012,17 @@ class ToolExecutor(AbstractToolExecutor):
         The planner may hand over an already-built model, a dict, or a string.
         A schema with no required fields accepts None, {}, or a blank string
         as a no-argument call. A dict or JSON-object string is validated
-        against the schema directly. A string, or a dict that does not fit
-        the schema, is wrapped into the schema's single text target when it
-        has one (one field, or one required field with the rest defaulted),
-        so a tool that parses its own input receives it verbatim. The schema's
-        model_validate is the authority: anything it rejects is raised here,
-        before dispatch, as a ToolInputValidationError.
+        against the schema directly; one the schema rejects is refused,
+        unless the schema is StringInput (a tool that parses its own
+        payload) and the object has no input key, in which case the object
+        arrives in input as JSON text. A string that begins with a declared
+        field name (or alias) followed by = or : is a rendering of the
+        schema's own fields, not a value, and is refused, as is a string that
+        opens as a JSON object keyed by a declared field but does not parse. Any other string is
+        wrapped into the schema's single text target when it has one (one
+        field, or one required field with the rest defaulted). Every refusal
+        is a ToolInputValidationError raised before dispatch, carrying the
+        schema hint the model is coached with.
         """
         schema = tool.input_schema
 
@@ -1032,14 +1039,12 @@ class ToolExecutor(AbstractToolExecutor):
             if isinstance(tool_input, BaseModel):
                 return schema.model_validate(tool_input.model_dump())
 
-            target = self._single_text_target(schema)
-
             if isinstance(tool_input, dict):
                 try:
                     return schema.model_validate(tool_input)
                 except ValidationError:
-                    if target is not None:
-                        return schema.model_validate({target: json.dumps(tool_input)})
+                    if self._takes_object_as_payload(schema, tool_input):
+                        return schema.model_validate({"input": json.dumps(tool_input)})
                     raise
 
             if isinstance(tool_input, str):
@@ -1048,8 +1053,27 @@ class ToolExecutor(AbstractToolExecutor):
                     try:
                         return schema.model_validate(obj)
                     except ValidationError:
-                        # A JSON-looking blob the tool parses itself; wrap it as the text field.
-                        pass
+                        if self._takes_object_as_payload(schema, obj):
+                            return schema.model_validate({"input": tool_input})
+                        raise
+                if self._opens_as_schema_json(tool_input, schema):
+                    raise ToolInputValidationError(
+                        f"Input for tool '{tool.name}' opens as a JSON object of "
+                        "its fields but is not valid JSON; send one complete JSON "
+                        "object with the fields below.",
+                        tool_name=tool.name,
+                        raw_output=tool_input,
+                        schema_hint=render_schema_hint(schema),
+                    )
+                if self._starts_with_field_rendering(tool_input, schema):
+                    raise ToolInputValidationError(
+                        f"Input for tool '{tool.name}' is written as field=value "
+                        "text; send a JSON object with the fields below.",
+                        tool_name=tool.name,
+                        raw_output=tool_input,
+                        schema_hint=render_schema_hint(schema),
+                    )
+                target = self._single_text_target(schema)
                 if target is not None:
                     return schema.model_validate({target: tool_input})
                 # No single target and not a JSON object: let pydantic raise a precise error.
@@ -1066,6 +1090,83 @@ class ToolExecutor(AbstractToolExecutor):
                 raw_output=str(tool_input),
                 schema_hint=render_schema_hint(schema),
             ) from exc
+
+    @staticmethod
+    def _takes_object_as_payload(schema: type, obj: dict) -> bool:
+        """Whether an object the schema rejects is delivered as JSON text instead.
+
+        Only a StringInput schema, the declaration for a tool that parses its
+        own payload, takes it, and only when the object does not use the
+        input key itself (then the object was meant as the schema's own
+        shape and its failure is reported).
+        """
+        return (
+            isinstance(schema, type)
+            and issubclass(schema, StringInput)
+            and "input" not in obj
+        )
+
+    @staticmethod
+    def _opens_as_schema_json(text: str, schema: type) -> bool:
+        """Whether text opens as a JSON object whose first key is a declared field.
+
+        Read in one pass: an opening brace, then a quoted key that matches a
+        field name or alias exactly, then a colon, with only whitespace
+        between. Text that opens this way and still failed to parse is a
+        broken JSON call, not a free-text value (a shell group such as
+        "{ ls; }" does not open this way).
+        """
+        stripped = text.lstrip()
+        if not stripped.startswith("{"):
+            return False
+        position = 1
+        while position < len(stripped) and stripped[position] in " \t\r\n":
+            position += 1
+        if position >= len(stripped) or stripped[position] not in "\"'":
+            return False
+        quote = stripped[position]
+        close = stripped.find(quote, position + 1)
+        if close == -1:
+            return False
+        name = stripped[position + 1 : close]
+        if not any(
+            name == field_name or name == field.alias
+            for field_name, field in schema.model_fields.items()
+        ):
+            return False
+        position = close + 1
+        while position < len(stripped) and stripped[position] in " \t\r\n":
+            position += 1
+        return position < len(stripped) and stripped[position] == ":"
+
+    @staticmethod
+    def _starts_with_field_rendering(text: str, schema: type) -> bool:
+        """Whether text begins with a declared field name or alias followed by = or :.
+
+        Only the leading identifier is read, in one pass: the name must
+        match exactly (case included), and only spaces or tabs may sit
+        between it and the sign.
+        """
+        stripped = text.lstrip()
+        end = 0
+        while end < len(stripped):
+            char = stripped[end]
+            if not (char.isascii() and (char.isalnum() or char == "_")):
+                break
+            end += 1
+        if end == 0 or stripped[0].isdigit():
+            return False
+        name = stripped[:end]
+        declared = any(
+            name == field_name or name == field.alias
+            for field_name, field in schema.model_fields.items()
+        )
+        if not declared:
+            return False
+        position = end
+        while position < len(stripped) and stripped[position] in " \t":
+            position += 1
+        return position < len(stripped) and stripped[position] in "=:"
 
     @staticmethod
     def _single_text_target(schema: type) -> Optional[str]:

@@ -86,7 +86,14 @@ class TraceStepRecord(AbstractTraceStepRecord):
 
 @dataclass(frozen=True)
 class AgentRunTrace(AbstractAgentRunTrace):
-    """Structured trace for one agent run."""
+    """Structured trace for one agent run.
+
+    events is the full append-only record in sequence order. steps groups
+    the same records by agent step, and before_first_step holds the records
+    that precede the loop's first step (for example a compaction of the
+    input before the loop starts), so every record appears in exactly one
+    of the two.
+    """
 
     run_id: str
     status: str
@@ -98,6 +105,7 @@ class AgentRunTrace(AbstractAgentRunTrace):
     error_message: Optional[str] = None
     events: tuple[TraceEventRecord, ...] = ()
     steps: tuple[TraceStepRecord, ...] = ()
+    before_first_step: tuple[TraceEventRecord, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -119,6 +127,7 @@ class AgentRunTrace(AbstractAgentRunTrace):
                 }
                 for step in self.steps
             ],
+            "before_first_step": [asdict(event) for event in self.before_first_step],
         }
 
     def save(self, path: str | Path) -> Path:
@@ -185,6 +194,7 @@ class TraceRecorder(AbstractTraceRecorder):
     ) -> AbstractAgentRunTrace:
         self.stop()
         status = "error" if error is not None else "ok"
+        before_first_step, steps = _group_steps(self._records)
         return AgentRunTrace(
             run_id=self.run_id,
             status=status,
@@ -195,21 +205,44 @@ class TraceRecorder(AbstractTraceRecorder):
             error_type=type(error).__name__ if error is not None else None,
             error_message=str(error) if error is not None else None,
             events=tuple(self._records),
-            steps=tuple(_group_steps(self._records)),
+            steps=tuple(steps),
+            before_first_step=before_first_step,
             metadata=dict(self.metadata),
         )
 
 
-def _group_steps(records: Iterable[TraceEventRecord]) -> list[TraceStepRecord]:
+def _group_steps(
+    records: Iterable[TraceEventRecord],
+) -> tuple[tuple[TraceEventRecord, ...], list[TraceStepRecord]]:
+    """Group records by agent step; return (before_first_step, steps).
+
+    A record whose payload carries an int step belongs to that step. A
+    record without one belongs to the step open at its sequence: the step of
+    the latest AgentStepEvent recorded before it, since that event fires as
+    the loop starts a step and nothing but the next one ends it, so a record
+    after the last AgentStepEvent belongs to the last step. A step-less
+    record before any AgentStepEvent belongs to no step and is returned in
+    before_first_step. Records keep their sequence order in every group.
+    """
+    step_event_type = AgentStepEvent.__name__
+    before_first_step: list[TraceEventRecord] = []
     by_step: dict[int, list[TraceEventRecord]] = {}
+    open_step: Optional[int] = None
     for record in records:
         step = record.payload.get("step")
-        if isinstance(step, int):
+        if type(step) is int:
+            if record.event_type == step_event_type:
+                open_step = step
             by_step.setdefault(step, []).append(record)
-    return [
+        elif open_step is not None:
+            by_step[open_step].append(record)
+        else:
+            before_first_step.append(record)
+    steps = [
         TraceStepRecord(step=step, events=tuple(events))
         for step, events in sorted(by_step.items())
     ]
+    return tuple(before_first_step), steps
 
 
 def _to_trace_payload(value: Any) -> Any:

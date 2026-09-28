@@ -339,12 +339,7 @@ should study:
 \item
   \textbf{\texttt{AdvancedCalculusTool}:} a more specialized mathematical tool.
 \item
-  \textbf{\texttt{WebSearcherTool}:} an example of a tool that reaches outside
-  the model's static knowledge.
-\item
   \textbf{\texttt{WeatherTool}:} a simple example of structured external lookup.
-\item
-  \textbf{\texttt{GraphingTool}:} a capability that produces a concrete artifact.
 \item
   \textbf{\texttt{RAGQueryTool}:} a retrieval-backed tool for RAG.
 \item
@@ -359,9 +354,6 @@ should study:
   \textbf{\texttt{ShellTool}:} runs shell commands in an isolated child that
   writes only the paths its capability bag grants.
 \item
-  \textbf{\texttt{WebDataExtractor}:} a tool for fetching and extracting structured
-  data from web pages, demonstrating how to wrap HTTP-based capabilities.
-\item
   \textbf{\texttt{CompositeToolRegistry}:} not a tool itself, but a registry that
   merges multiple \texttt{AbstractToolRegistry} instances into one. It is the
   standard pattern for combining local tools with MCP-backed tools so the executor
@@ -371,6 +363,11 @@ should study:
 Reading these tools is one of the fastest ways to build intuition for your own.
 Try to notice how their descriptions differ, how much validation they perform,
 and what kind of observation strings they return.
+
+Plotting and web data extraction are not fairlib tools: an agent that needs them
+takes them from an MCP server's tools, described with \texttt{MCPServerConfig}
+and merged into its toolbelt through \texttt{CompositeToolRegistry}, as the next
+section shows.
 
 \section{MCP Tools: Extending FAIR Beyond Local Classes}\label{mcp-tools-extending-fair-beyond-local-classes}
 

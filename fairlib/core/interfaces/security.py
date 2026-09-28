@@ -8,7 +8,7 @@ import abc
 import importlib.util
 import inspect
 import sys
-from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, cast
 
 from pydantic import BaseModel
 
@@ -293,11 +293,11 @@ class AbstractSecurityManager(abc.ABC):
         The direct path for compute that is not a tool, and the primitive
         arun_tool_bounded is built on. A tool does not call it to run itself
         bounded, because the executor does that from the tool's isolation
-        declaration; a tool may call it for compute of its own, as GraphingTool
-        does for a template plot. The call blocks until the child has ended and
-        returns what its entry point produced: a BoundedResult carrying the
-        returned JSON value, or the exception the entry point raised inside the
-        child. A refusal and a tripped bound raise instead of returning.
+        declaration; a tool may call it for compute of its own. The call
+        blocks until the child has ended and returns what its entry point
+        produced: a BoundedResult carrying the returned JSON value, or the
+        exception the entry point raised inside the child. A refusal and a
+        tripped bound raise instead of returning.
 
         Args:
             entry_point: A caller constant of the form package.module:function
@@ -828,6 +828,36 @@ def _is_program_name(name: object) -> bool:
     )
 
 
+def _program_names_refusal(
+    value: object, sequence_types: tuple[type, ...] = (tuple,)
+) -> Optional[str]:
+    """Why value is not a sequence of bare program names, or None when it is one.
+
+    value is held to one of sequence_types exactly, holding only names
+    _is_program_name accepts. The text returned says what value must be,
+    naming the first of sequence_types, and shows value by its repr only
+    when it is exactly one of sequence_types holding only plain str; any
+    other value is named by its type, since a subclass's repr may raise.
+    Each caller puts its own subject in front of the text.
+    """
+    if type(value) not in sequence_types:
+        shown = f"a {type_name(value)}"
+    else:
+        names = cast("tuple[object, ...] | list[object]", value)
+        if all(_is_program_name(name) for name in names):
+            return None
+        shown = (
+            bounded(repr(names), _DECLARED_TEXT_CHARS)
+            if all(type(name) is str for name in names)
+            else f"a {type_name(value)}"
+        )
+    return (
+        f"must be a {sequence_types[0].__name__} of bare program names, never "
+        f"paths, not {shown}. A program name holds no slash and is not empty, "
+        "'.' or '..'."
+    )
+
+
 def _declared_executables(tool: "AbstractTool", tool_name: str) -> list[JsonValue]:
     """The host programs the tool declares, as the list the request carries.
 
@@ -841,20 +871,9 @@ def _declared_executables(tool: "AbstractTool", tool_name: str) -> list[JsonValu
             f"Tool {tool_name!r}: reading its executables raised "
             f"{exception_type_name(exc)}: {exception_text(exc)}"
         ) from exc
-    if type(declared) is not tuple or not all(
-        _is_program_name(name) for name in declared
-    ):
-        # Only a plain tuple of plain str is shown by its repr; any other
-        # value is named by its type, since a subclass's repr may raise.
-        shown = (
-            bounded(repr(declared), _DECLARED_TEXT_CHARS)
-            if type(declared) is tuple and all(type(name) is str for name in declared)
-            else f"a {type_name(declared)}"
-        )
-        raise ConfigurationError(
-            f"Tool {tool_name!r}: executables must be a tuple of bare program "
-            f"names, not {shown}."
-        )
+    refusal = _program_names_refusal(declared)
+    if refusal is not None:
+        raise ConfigurationError(f"Tool {tool_name!r}: executables {refusal}")
     return list(declared)
 
 

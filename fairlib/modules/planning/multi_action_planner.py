@@ -35,9 +35,11 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
 )
-from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
+from fairlib.core.prompts import FormatInstruction, PromptBuilder
 from fairlib.modules.planning.base_text_planner import (
+    FINAL_ANSWER_INPUT_RULE,
     BaseTextPlanner,
+    final_answer_text,
 )
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
@@ -107,15 +109,16 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 "two top-level keys: 'thought' and 'actions'.\n\n"
                 "1.  thought: a string explaining your reasoning for this turn.\n"
                 "2.  actions: a non-empty array. Each element is an object with "
-                "'tool_name' (string) and 'tool_input' (string).\n\n"
+                "'tool_name' (string) and 'tool_input': a JSON object mapping the tool's "
+                "input field names to values, or the value itself for a tool with one "
+                f"input field. {FINAL_ANSWER_INPUT_RULE}\n\n"
                 "Put SEVERAL actions in the array only when they are INDEPENDENT and "
                 "could run at the same time (for example, several lookups that do not "
                 "depend on each other's result). If one action's input depends on "
                 "another's result, emit just that one action this turn and wait for "
                 f"its Observation. Never issue more than {self._max_actions_per_turn} "
                 "actions in one turn; split larger work across turns. To finish, "
-                "emit a single action whose tool_name is 'final_answer' and whose "
-                "tool_input is the complete answer.",
+                "emit a single action whose tool_name is 'final_answer'.",
                 name="response_format",
             ),
             FormatInstruction(
@@ -127,11 +130,10 @@ class MultiActionReActPlanner(BaseTextPlanner):
             ),
         ]
 
-    def _final_answer_instruction(self) -> Optional[ToolInstruction]:
-        return ToolInstruction(
-            FINAL_ANSWER_TOOL,
-            "Use this as the only action to provide the final answer when the task is complete.",
-        )
+    _final_answer_summary = (
+        "Use this as the only action to provide the final answer when the task "
+        "is complete."
+    )
 
     def format_turn_for_memory(
         self, step: Union[ToolCallBatch, FinalAnswer]
@@ -278,7 +280,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 original=response_text,
                 retained=leading_retained or response_text,
             )
-            return FinalAnswer(text=str(final_answers[0].tool_input))
+            return FinalAnswer(text=final_answer_text(final_answers[0].tool_input))
 
         emit_leading_json_recovered(
             getattr(self, "_event_bus", None),

@@ -14,12 +14,17 @@ from typing import Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
+from pydantic_core import to_jsonable_python
 
 __all__ = [
     "render_schema_fields",
     "render_schema_example",
     "render_schema_hint",
+    "render_text_input_hint",
 ]
+
+# The indent of every hint line under a catalog entry's summary line.
+_HINT_INDENT = "    "
 
 
 _PRIMITIVE_TYPE_LABELS = {
@@ -118,68 +123,149 @@ def render_schema_fields(schema: type[BaseModel]) -> str:
     """
     fields = schema.model_fields
     if not fields:
-        return "    (no input)"
+        return f"{_HINT_INDENT}(no input)"
     lines = []
     for field_name, field in fields.items():
         description = field.description or "no description"
-        lines.append(f"    {field_name} ({_field_qualifier(field)}): {description}")
+        lines.append(
+            f"{_HINT_INDENT}{field_name} ({_field_qualifier(field)}): {description}"
+        )
     return "\n".join(lines)
 
 
-def _example_value(annotation: object, _depth: int = 0) -> object:
+def _numeric_example(annotation: object, field: FieldInfo | None) -> object:
+    """A placeholder number that meets the field's ge, gt, le and lt bounds.
+
+    Zero when it fits; otherwise one step inside the lower bound, then one
+    step inside the upper bound, then the midpoint of the range.
+    """
+    lower: float | None = None
+    upper: float | None = None
+    lower_open = upper_open = False
+    for bound in field.metadata if field is not None else ():
+        for attr in ("ge", "gt", "le", "lt"):
+            value = getattr(bound, attr, None)
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                continue
+            if attr in ("ge", "gt"):
+                lower, lower_open = value, attr == "gt"
+            else:
+                upper, upper_open = value, attr == "lt"
+
+    def fits(candidate: float) -> bool:
+        if lower is not None and (
+            candidate < lower or (lower_open and candidate == lower)
+        ):
+            return False
+        return upper is None or not (
+            candidate > upper or (upper_open and candidate == upper)
+        )
+
+    step = 1 if annotation is int else 1.0
+    candidates: list[float] = [0]
+    if lower is not None:
+        candidates.append(lower + step if lower_open else lower)
+    if upper is not None:
+        candidates.append(upper - step if upper_open else upper)
+    if lower is not None and upper is not None:
+        candidates.append((lower + upper) / 2)
+    chosen = next((c for c in candidates if fits(c)), candidates[0])
+    return int(chosen) if annotation is int else float(chosen)
+
+
+def _example_value(
+    annotation: object, slot: str, field: FieldInfo | None = None, _depth: int = 0
+) -> object:
     """A structurally valid placeholder value for a field annotation.
 
     Mirrors _type_label: first Union member, first Literal or Enum choice, a
-    one-element array, or a nested example object one level deep.
+    one-element array, or a nested example object one level deep. A string
+    reads as its field's name in brackets, the slot the model fills in, and a
+    number meets the field's bounds.
     """
     origin = get_origin(annotation)
     if origin is Union or isinstance(annotation, types.UnionType):
         members = [arg for arg in get_args(annotation) if arg is not type(None)]
         if members:
-            return _example_value(members[0], _depth)
+            return _example_value(members[0], slot, field, _depth)
     if origin is Literal:
         args = get_args(annotation)
-        return args[0] if args else "value"
+        return args[0] if args else f"[{slot}]"
     if origin in _SEQUENCE_ORIGINS:
         elements = [
             arg for arg in get_args(annotation) if arg not in (Ellipsis, type(None))
         ]
-        return [_example_value(elements[0], _depth)] if len(elements) == 1 else []
+        if len(elements) == 1:
+            return [_example_value(elements[0], slot, None, _depth)]
+        return []
     if origin is not None:
         # dict and other generics
         return {}
     if isinstance(annotation, type) and issubclass(annotation, enum.Enum):
         members = list(annotation)
-        return members[0].value if members else "value"
+        return members[0].value if members else f"[{slot}]"
     if (
         isinstance(annotation, type)
         and issubclass(annotation, BaseModel)
         and _depth < 1
     ):
         return {
-            field_name: _example_value(field.annotation, _depth + 1)
-            for field_name, field in annotation.model_fields.items()
+            field_name: _example_value(inner.annotation, field_name, inner, _depth + 1)
+            for field_name, inner in annotation.model_fields.items()
         }
     if annotation is bool:
         return True
-    if annotation is int:
-        return 0
-    if annotation is float:
-        return 0.0
-    return "text" if annotation is str else "value"
+    if annotation is int or annotation is float:
+        return _numeric_example(annotation, field)
+    return f"[{slot}]"
+
+
+def _has_concrete_default(field: FieldInfo) -> bool:
+    """Whether an optional field has a default value the example can show."""
+    return (
+        not field.is_required()
+        and field.default_factory is None
+        and field.default is not None
+    )
+
+
+def _default_example(value: object) -> object:
+    """A field default as the JSON value the model would send for it."""
+    return to_jsonable_python(value, fallback=str)
 
 
 def render_schema_example(schema: type[BaseModel]) -> str:
-    """Render a minimal example tool_input JSON object so a weak model sees the exact shape to emit."""
-    example = {
-        field_name: _example_value(field.annotation)
-        for field_name, field in schema.model_fields.items()
-    }
+    """Render a minimal example tool_input JSON object so a weak model sees the exact shape to emit.
+
+    Every required field appears with a placeholder, and every optional field
+    with a concrete default appears at that default, so copying the example
+    changes nothing the tool would otherwise do. An optional field with no
+    concrete default is left out: any value there would be invented.
+    """
+    example = {}
+    for field_name, field in schema.model_fields.items():
+        if field.is_required():
+            example[field_name] = _example_value(field.annotation, field_name, field)
+        elif _has_concrete_default(field):
+            example[field_name] = _default_example(field.default)
     return json.dumps(example)
 
 
 def render_schema_hint(schema: type[BaseModel]) -> str:
-    """The correction block echoed back on a validation error: the field lines plus an example call."""
+    """The field lines plus an example call, as the tool catalog and the validation-error observation both show them."""
     if not schema.model_fields:
         return render_schema_fields(schema)
-    return f"{render_schema_fields(schema)}\n    Example call: {render_schema_example(schema)}"
+    return (
+        f"{render_schema_fields(schema)}\n"
+        f"{_HINT_INDENT}Example call: {render_schema_example(schema)}"
+    )
+
+
+def render_text_input_hint(shape: str) -> str:
+    """The hint line for an entry whose tool_input is a text value, not a JSON object.
+
+    A schema entry's hint lists fields and a JSON example call; an entry
+    that takes plain text states that shape on one line in the same indent,
+    with no example call, so the model is never shown an object to copy.
+    """
+    return f"{_HINT_INDENT}tool_input: {shape}"

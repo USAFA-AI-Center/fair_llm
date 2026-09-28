@@ -28,9 +28,9 @@ The executor the backstop check builds carries the case's security
 manager, or the one bound where the suite runs (security_manager_scope)
 when the case has none, and none when neither is set, so network egress is
 checked as a declaration only; enforcement is the executor's job under a
-configured manager. A tool that renders through its dispatch's manager, as
-GraphingTool does, is checked with one bound around the suite, so its
-direct calls and its executor calls meet the same manager.
+configured manager. A tool that runs work through its dispatch's manager
+is checked with one bound around the suite, so its direct calls and its
+executor calls meet the same manager.
 
 A tool that runs in a child (one that declares an isolation level, or one
 the manager's compute_bounds_for sends to a child) is never called
@@ -80,7 +80,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.interfaces.security import (
     AbstractSecurityManager,
-    _is_program_name,
+    _program_names_refusal,
     bounded_tool_request,
 )
 from fairlib.core.interfaces.tools import (
@@ -100,7 +100,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.prompts.builders import PromptBuilder
-from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, is_json_value
+from fairlib.core.sandbox import IsolationLevel, is_json_value
 from fairlib.core.security_context import (
     current_security_manager,
     security_manager_scope,
@@ -345,14 +345,17 @@ class _Route:
 
     through_executor is True for a tool that runs in a child, which is
     dispatched through a ToolExecutor rather than called in-process;
-    in_child is True when the manager's policy answered a child dispatch;
+    in_child is True when the dispatch policy answered a child dispatch,
+    and in_process is True only when it answered an in-process run;
     unreachable is the skip reason when the dispatch cannot run here;
-    undecided names the raise when the dispatch policy gave no answer, so
-    whether the tool runs in a child is unknown.
+    undecided says why the policy gave no answer (the executor could not
+    be built, or the class rule or the policy raised), so whether the tool
+    runs in a child is unknown.
     """
 
     through_executor: bool
     in_child: bool = False
+    in_process: bool = False
     unreachable: str = ""
     undecided: str = ""
 
@@ -379,29 +382,42 @@ def _route(case: ToolConformanceCase) -> _Route:
     bound, a SandboxUnavailableError is the executor saying the dispatch
     needs one, so the checks are skipped with its reason. The class rule
     the executor applies first, a refusal with a manager bound, and any
-    other raise are left to the executor's dispatch, which reports them; a
-    raise from the dispatch policy itself is also recorded as undecided,
-    since the policy never said whether the tool runs in a child.
+    other raise are left to the executor's dispatch, which reports them;
+    each, and an executor that could not be built, is also recorded as
+    undecided with its reason, since the policy never said whether the
+    tool runs in a child.
     """
     tool = case.tool
     name = case.report_name
     manager = case._executor_manager()
     try:
         _hold_to_class(tool, name, manager)
-    except Exception:
-        return _Route(through_executor=True)
+    except Exception as exc:
+        return _Route(
+            through_executor=True,
+            undecided=f"the executor's class rule raised {_failure_text(exc)}",
+        )
     try:
         registry = ToolRegistry()
         registry.register_tool(tool)
         (registered,) = registry.get_all_tools()
         executor = ToolExecutor(registry, manager)
-    except Exception:
-        return _Route(through_executor=True)
+    except Exception as exc:
+        return _Route(
+            through_executor=True,
+            undecided=(
+                "the executor that dispatches it could not be built: "
+                f"{_failure_text(exc)}"
+            ),
+        )
     try:
         decided = executor._dispatch_for(tool, registered)
     except SandboxUnavailableError as exc:
         if manager is not None:
-            return _Route(through_executor=True)
+            return _Route(
+                through_executor=True,
+                undecided=f"the dispatch policy refused it: {_failure_text(exc)}",
+            )
         return _Route(
             through_executor=True,
             in_child=True,
@@ -411,16 +427,21 @@ def _route(case: ToolConformanceCase) -> _Route:
             ),
         )
     except Exception as exc:
-        return _Route(through_executor=True, undecided=exception_type_name(exc))
-    if exact_isinstance(decided, BoundedDispatch):
-        if manager is None:
-            return _Route(through_executor=True, in_child=True)
         return _Route(
             through_executor=True,
-            in_child=True,
-            unreachable=_unreached(manager, decided.required, name),
+            undecided=f"the dispatch policy raised {_failure_text(exc)}",
         )
-    return _Route(through_executor=_declared_level(tool) is not None)
+    if decided is None:
+        return _Route(
+            through_executor=_declared_level(tool) is not None, in_process=True
+        )
+    if manager is None:
+        return _Route(through_executor=True, in_child=True)
+    return _Route(
+        through_executor=True,
+        in_child=True,
+        unreachable=_unreached(manager, decided.required, name),
+    )
 
 
 def _unreached(
@@ -748,12 +769,9 @@ async def _check_executables(case: ToolConformanceCase) -> ConformanceFinding:
     """
     check = "executables"
     declared = getattr(case.tool, "executables", ())
-    if type(declared) is not tuple or not all(
-        _is_program_name(name) for name in declared
-    ):
-        return _failed(
-            check, "executables must be a tuple of bare program names, never paths"
-        )
+    refusal = _program_names_refusal(declared)
+    if refusal is not None:
+        return _failed(check, f"executables {refusal}")
     if not declared:
         return _passed(check, "none declared")
     if getattr(case.tool, "isolation", None) is not IsolationLevel.ISOLATED:
@@ -785,21 +803,22 @@ async def _check_child_construction(case: ToolConformanceCase) -> ConformanceFin
     that declares an isolation level, on itself or its class, and for one
     the dispatch policy sends to a child (a tool named under
     limits.compute.tools, or one the case manager's compute_bounds_for
-    bounds). Any other tool is never rebuilt and passes as in-process; a
-    tool whose dispatch policy raised fails, since whether it runs in a
-    child is unknown.
+    bounds). A tool the dispatch policy answered an in-process run is never
+    rebuilt and passes as in-process; any other answer, a raise or a
+    refusal included, fails with its reason, since whether the tool runs in
+    a child is unknown.
     """
     check = "child_construction"
     if _declared_level(case.tool) is None:
         route = _route(case)
-        if route.undecided:
+        if route.in_process:
+            return _passed(check, "in-process: not rebuilt in a child")
+        if not route.in_child:
             return _failed(
                 check,
-                f"the dispatch policy raised {route.undecided}; whether the "
-                "tool runs in a child is unknown",
+                f"{route.undecided or 'the dispatch policy gave no answer'}; "
+                "whether the tool runs in a child is unknown",
             )
-        if not route.in_child:
-            return _passed(check, "in-process: not rebuilt in a child")
     try:
         request = bounded_tool_request(case.tool, _NoInput())
     except ConfigurationError as exc:

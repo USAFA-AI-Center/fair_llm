@@ -9,6 +9,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `GraphingTool` (with its bounded entry point
+  `fairlib.modules.action.tools.graphing_render`) and `WebDataExtractor`
+  (`fairlib.modules.action.tools.builtin_tools.data_extractor`) are removed,
+  along with `demos/demo_web_search_plot_agent.py`. fairlib ships no plotting
+  or web data extraction tool.
+  **Migration:** take plotting and web data extraction from an MCP server's
+  tools: describe the server with `MCPServerConfig` and merge its registry
+  with the local one through `CompositeToolRegistry`, so the planner and the
+  executor see one toolbelt.
+
+- **Breaking:** `WebSearcherTool`
+  (`fairlib.modules.action.tools.builtin_tools.web_searcher`, with its
+  `WebSearchInput`, `SearchProvider` and `GooglePSEProvider`) is removed,
+  along with `demos/demo_multi_agent.py`, whose researcher worker searched
+  through it. fairlib ships no web search tool.
+  `demos/mcp/demo_multi_agent_research_team.py` takes web search from the
+  Brave Search MCP server only; without that server its researcher runs
+  without tools. `demos/demo_worker_fanout.py` is the introductory
+  manager-worker demo.
+  **Migration:** take web search from an MCP server's search tools: describe
+  the server with `MCPServerConfig` and merge its registry with the local
+  one through `CompositeToolRegistry`.
+
+- **Breaking:** Tool input normalization dispatches only input the tool's
+  schema accepts. `ToolExecutor` refuses, with `ToolInputValidationError`
+  carrying the schema hint, a dict or JSON object that fails the input
+  schema (such an object is not JSON-wrapped into a text field), and a
+  string that begins with a declared field name or alias followed by `=` or
+  `:` (so `path:run_checks.py` is refused with the hint instead of reaching
+  read_file as a file name), and a string that opens as a JSON object keyed
+  by a declared field but does not parse (a broken JSON call, refused with
+  the hint instead of wrapped as text). A tool whose input_schema is `StringInput`
+  receives a JSON object as text when the object has no `input` key. Every
+  text planner (SimpleReAct, ReAct and MultiAction) reads tool_input written
+  as field=value or field: value pairs (space, comma or newline separated,
+  quoted or unquoted) into a dict of the tool's declared fields in `aplan`
+  and emits `ToolInputRepairedEvent`; text naming a field the tool does not
+  declare is not read, and the executor refuses it. The comma-only repair
+  helpers `repair_mangled_kv_tool_input` and `should_repair_kv_tool_input`
+  are removed; `read_field_pairs` in `fairlib.modules.planning.kv_repair` is
+  the reader. SimpleReAct and ReAct's key-value fallback keep a multi-line
+  JSON tool_input whole, and fold the continuation lines of a multi-line
+  field rendering (indented, blank, or another field line), instead of
+  keeping the first line only; a final answer keeps its existing text. The
+  SimpleReAct response-format instruction states the tool_input contract
+  plainly (the value itself for a one-field tool, or a JSON object mapping
+  field names to values), and the ReAct and MultiAction format instructions
+  describe tool_input the same way instead of as a string; the ReAct format
+  instruction names no example tool (the tool_name is exactly as the tool
+  list names it). **Migration:** a
+  tool that parses its own payload declares `StringInput`; a caller of
+  `ToolExecutor.aexecute` sends a dict or JSON object that matches the
+  schema; a custom planner that passes field=value text receives the typed
+  refusal with the hint; a test pinning the planner prompt regenerates its
+  snapshot.
+
+- Every tool catalog entry ends with an "Example call: {...}" line generated
+  from the tool's input schema by the same renderer as the executor's
+  refusal hint, so the model sees the call shape before its first call. The
+  example holds required fields as placeholders (a string field reads
+  "[field_name]", numbers meet the field's bounds) and optional fields only
+  at their concrete defaults; an optional field without one is omitted.
+  Planner prompt snapshots gain these lines.
+
+- The final_answer catalog entry of every text planner states its call
+  shape ("tool_input: the complete answer for the user as plain text, not a
+  JSON object"), and the SimpleReAct, ReAct and MultiAction format
+  instructions state the same rule from one shared definition, so a model
+  that sees a JSON example call on every other tool answers in text. New
+  `render_text_input_hint` in `fairlib.core.prompts` renders the hint line;
+  `SimpleReActPlanner`'s final_answer summary reads "Use this tool to provide
+  the final answer when the task is complete." like `ReActPlanner`'s.
+
+- A final_answer whose tool_input a planner parsed as a JSON object, list
+  or number keeps that JSON text as the answer in every text planner, never
+  a Python repr of it.
+
+- The text planners' JSON parse accepts a literal newline or tab inside a
+  string value (`safe_json_loads` and the planners' first-value decoder parse
+  with `strict=False`), so a multi-paragraph final answer or tool_input a
+  model writes with raw line breaks parses instead of failing the turn.
+
 - **Breaking:** The model-invocation and streaming seams accept only
   `CostBudget` instances (including subclasses) or `None` (issue 226).
   `bind_cost_budget`, `ModelInvocation`, and `consume_model_stream` refuse
@@ -70,37 +152,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `run_bounded` and `arun_bounded`); catch `SandboxUnavailableError` where the
   code may run on a host without isolation.
 
-- **Breaking:** `GraphingTool(llm=None, output_dir="./outputs",
-  allowed_libraries=None)` takes no `security_manager` (issue 228). It
-  renders through the security manager bound for the dispatch (the
-  executor binds its own) and raises `SandboxUnavailableError` when none is
-  bound. Data, column names and the title reach the renderer as JSON data,
-  never as source text, so quotes, backslashes and newlines in them are
-  drawn as the literal text they are. Template plots are drawn by the
-  shipped entry point
-  `fairlib.modules.action.tools.graphing_render:render_template` in a bounded
-  child, which exists only on Linux, so GraphingTool raises
-  `SandboxUnavailableError` on macOS and Windows; plot code the model writes
-  for `instructions` runs through `asandbox_code_execution` in an isolated
-  child, with the data, the column names and the title bound as the globals
-  `data`, `columns` and `title`. The PNG returns from the child as an
-  artifact, and the tool checks its PNG signature, calls
-  `check_path_capability` on the output path and writes it under
-  `output_dir`. Plots are saved at 150 dpi. The report names the renderer
-  (`template` or `model_code`);
-  a template report carries the title, the axis labels, the tick labels and
-  the legend entries read back from the drawn figure, and a model-code
-  report carries the model's code.
-  **Migration:** drop `security_manager=` and build the agent's executor
-  with a manager: `ToolExecutor(registry,
-  BasicSecurityManager.from_settings(settings))`. Agents built by
-  `AgentFactory` already have one. On macOS and Windows, plot outside the
-  agent until those platforms are verified.
-
 - The tool conformance suite's executor checks build their `ToolExecutor`
   with the security manager bound where the suite runs
-  (`security_manager_scope`), none when none is bound, so a tool that renders
-  through its dispatch's manager is checked by binding one around
+  (`security_manager_scope`), none when none is bound, so a tool that runs
+  work through its dispatch's manager is checked by binding one around
   `check_tool_conformance`.
 
 - **Breaking:** The executor refuses a tool instance whose isolation does not
@@ -139,7 +194,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lacking a declared program refuses every call, naming it. Each declared name
   is a bare program name, never a path (`"/bin/ls"`, `"."` and `".."` are a
   `ConfigurationError`, which shows a malformed tuple or list of plain `str`
-  by its repr and any other value by its type name). The tool's description says the command can run
+  by its repr and any other value by its type name; `bounded_tool_request`
+  and the isolated runner refuse a malformed carried value the same way,
+  typed). The tool's description says the command can run
   these host programs and that any other host program fails with Permission
   denied. The module imports on a host without `os.killpg`; a call there is
   refused like any call outside an isolated child. It needs a `ToolExecutor`
@@ -197,7 +254,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conftest cutoff pinned there, and counts the test outcomes with a plugin it
   passes to `pytest.main`, each collected test once by its node id, so a
   test's subtests count as that test and a failing subtest fails it; each of
-  stdout and stderr keeps its last 64 KiB of text, with a truncation note. `wall_seconds` bounds each run, the child's
+  stdout and stderr keeps its last 65,536 characters of text, with a truncation note. `wall_seconds` bounds each run, the child's
   start-up included (0 = `limits.compute`), clamped to `limits.compute`; it is
   read-only after construction, and a negative or non-finite value is a
   `ConfigurationError`. There is no fixed
@@ -220,12 +277,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ResourceBoundExceededError`. With no security manager bound a call raises
   `SandboxUnavailableError`, and without pytest installed in the agent's
   environment a `ConfigurationError` naming the install. A `MemoryError`
-  raised in a test or during collection ends the run instead of failing that
-  test: under a memory bound it is `ResourceBoundExceededError` for the
+  raised in a test, during collection, in pytest itself, or while the driver
+  sets the run up or builds its result ends the run instead of failing a test
+  or reading as a set-up failure: under a memory bound it is `ResourceBoundExceededError` for the
   memory bound, never a grade, and with no memory bound it is a raise in the
-  child (`passed` false, `exit_code` -1, the head of pytest's report in
-  `stderr`). Do not name the tool (or `GraphingTool`) under
-  `limits.compute.tools`: each already runs its work in a child of its own.
+  child (`passed` false, `exit_code` -1, the `MemoryError` and, for one
+  raised while pytest ran, the head of pytest's report in `stderr`). Do not name the tool under
+  `limits.compute.tools`: it already runs its work in a child of its own.
   Named there, it runs inside a bounded child whose manager holds only the
   capability bag: with no bag no manager is bound there and every call is
   refused as having none; with a bag its run starts a further child from
@@ -248,12 +306,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `code_execution` and the model, and a 60 s wall.
 
 - **Breaking (config):** `limits.graphing.render_wait_seconds` (the
-  `GraphingLimits` group) and `GraphingTool`'s process-wide plot lock are
-  removed (issue 48). Each render draws in a child of its own, so renders
-  share no plotting state; the security manager bounds how many run at once
-  (for `BasicSecurityManager`, the size of its pool of child runs, not 1).
-  **Migration:** delete `limits.graphing` from a settings file; a file that
-  still carries it loads and the key is ignored.
+  `GraphingLimits` group) is removed with `GraphingTool`, and
+  `limits.extraction` (the `ExtractionLimits` group:
+  `max_llm_text_chars`, `max_context_chars`) with `WebDataExtractor`.
+  **Migration:** delete `limits.graphing` and `limits.extraction` from a
+  settings file; a file that still carries either loads and the key is
+  ignored.
+
+- **Breaking (config):** the top-level `search_engine` settings section (the
+  `SearchEngineSettings` model: `google_cse_search_api`,
+  `google_cse_search_engine_id`, `web_search_cache_ttl`,
+  `web_search_cache_max_size`, `web_search_max_results`) and the
+  `AppSettings.search_engine` field are removed with `WebSearcherTool`.
+  **Migration:** delete `search_engine` from a settings file; a file that
+  still carries it loads and the key is ignored. Search credentials belong
+  to the MCP server that provides the search tool.
 
 - `AbstractSecurityManager.validate_input` states that the `ToolExecutor`
   passes a tool input as its JSON text, so a pattern anchored to the start of
@@ -268,6 +335,87 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tamper-proof. The README demo index lists `demo_sandboxed_edit_run.py`, and
   `demo_tool_conformance.py` sets the case's `security_manager` to the
   `BasicSecurityManager` its agent's executor holds.
+
+- **Breaking:** `SummarizingMemory` keeps the request of the turn in
+  progress (the message `AbstractMemory.current_request_index` names)
+  verbatim, with pinned messages and the verbatim tail; the opening message
+  of the history has no special standing and is summarized like every other
+  unpinned message. When summarized messages come before
+  the request, the summary exchange sits just before it; when they all
+  belong to the request's own turn, it follows the request. The sync
+  `get_history` placeholder follows the same rule. `WorkingMemory` trims the
+  oldest messages but keeps the request of the turn in progress at the head
+  of its window; its first message has no special standing.
+  **Migration:** a message that must outlive later turns (a leading system
+  instruction, a submitted answer) is added with `importance="pinned"`.
+
+- **Breaking:** `AdvancedCalculusTool` raises every failure; no failure is
+  returned as "Error: ..." text in a successful result, so the executor reports
+  the call failed (`ToolCallPostEvent.succeeded` is false) and the observation
+  is the typed error's. A command it cannot read (an unsupported command, the
+  wrong number of arguments, text outside the expression grammar, a number
+  past the size limit) is a `ToolInputValidationError`; an expression SymPy
+  returns unevaluated, or an error inside SymPy, is a `ToolInvocationError`
+  of kind `UNKNOWN`, not retryable. The shipped-tool conformance run checks
+  its typed failure.
+  **Migration:** a caller that looked for "Error" in the calculus tool's text
+  catches `ToolInvocationError` (or reads the failed `ToolCallResult` /
+  `ToolCallPostEvent`).
+
+- **Breaking:** `AbstractWorkQueue.complete` takes a keyword-only
+  `result: Optional[str] = None`, the answer of a succeeded run. The finished
+  `JobRecord.result` stores it and `JobCompletedEvent.result` carries it;
+  passing a result with `succeeded=False` raises `ConfigurationError`.
+  `CheckpointWorkRunner.run_one` completes a succeeded job with the answer
+  `arun` returned, so an adopter reads the answer from the job record or the
+  event instead of subclassing the agent. `FileWorkQueue` persists the field
+  and reads records written without it as `None`.
+  **Migration:** a custom `AbstractWorkQueue` accepts `result` in `complete`,
+  stores it on the finished `JobRecord`, and passes it to the
+  `JobCompletedEvent` it emits.
+
+### Fixed
+
+- `SimpleReActPlanner` keeps a multi-line key-value final answer whole: its
+  body is everything after `tool_input:` through the end of the response
+  (the rule `ReActPlanner`'s key-value fallback applies), and
+  `KVFinalAnswerStreamFilter` streams the same body in both modes.
+- `KVFinalAnswerStreamFilter(anchored=True)` keeps the newline after the
+  tool_input line when a chunk boundary falls right after it.
+- `SimpleReActPlanner`'s continuation prompt states no outcome of its own:
+  it says an observation reporting an error or a failed check is not a
+  success, and asks for a final answer that reports the result as the
+  observations show it.
+
+- Multi-agent teams loaded with `AgentFactory.load_multi` /
+  `from_multi_document` (and any `build_worker_manager` call given a
+  security manager but no capability bag) no longer refuse every worker's
+  own model call. A worker executor carries the fail-closed empty bag between
+  delegations only when a bag governs it (the manager carries one or the
+  worker tool has a `parent_bag`); with no bag configured anywhere, the
+  propagated manager enforces none. Bagged teams are unchanged: default deny
+  between delegations, the attenuated child bag during one.
+- `AdvancedCalculusTool`'s description names its one field, `expression`,
+  and shows whole commands only, so a model no longer copies placeholder
+  names (`expr`, `a`, `b`) as field names.
+- `AgentRunTrace.steps` holds step-less events (`ModelInvocationEvent`, model
+  stream start and end, `BoundedRunEvent`, `MemorySummarizedEvent`): each goes
+  to the step open at its sequence (the latest `AgentStepEvent` before it;
+  after the last one, the last step). Events recorded before the first step
+  are in the new `AgentRunTrace.before_first_step` (and the saved trace's
+  `before_first_step` key). The flat `events` list is unchanged.
+
+- A `SummarizingMemory` compaction between the steps of a turn keeps the
+  request being answered verbatim, so the planner reads the question in
+  progress rather than an earlier one (the defect answered the second
+  question of `demos/demo_event_bus.py` with the first one's result).
+  `demo_event_bus.py` runs an 8-message window with a 3-message tail.
+- `CheckpointWorkRunner.run_one` completes a succeeded job with the answer
+  `arun` returned, and `demos/demo_orchestration_layer.py` reads it from the
+  job record and `JobCompletedEvent`.
+- `AdvancedCalculusTool` splits a command's arguments at top-level commas
+  only, so a nested call such as `derivative(log(x, 2), x)` is one
+  argument.
 
 ### Added
 
@@ -386,8 +534,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pre-spawn refusal (`bounded_tool_request`) on a tool that declares an
   isolation level or that the dispatch policy sends to a child, so a
   constructor parameter without a default that `bounded_construction()` does
-  not supply fails the report naming the parameter; a tool whose dispatch
-  policy raises fails it, since whether that tool runs in a child is unknown.
+  not supply fails the report naming the parameter; it passes a tool as
+  in-process only when the dispatch policy answered an in-process run; a
+  policy that raises or refuses, and an executor that cannot be built for the
+  tool, fail it with the reason, since whether that tool runs in a child is
+  unknown.
   The `executables` check fails a declaration that is not a tuple of bare
   program names and a tool that declares programs without isolation
   `ISOLATED`, skips a program not installed on this host (and every program
@@ -715,25 +866,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   child's leader and its watchdog thread are two tasks before its entry
   point starts any.
 
-- `GraphingTool` takes the table from top-level `columns` and `rows` keys
-  when its input has no `data` key, turns rows given as records into lists in
-  column order, and names the `data` key in the error it raises when no table
-  is given. Its default `allowed_libraries` are matplotlib, numpy, pandas and
-  datetime, the libraries fairlib's own dependencies install.
-- `GraphingTool` draws every text of a template plot as literal text, with
-  matplotlib's math text off, so a dollar sign in a title, a label or a tick
-  is drawn as written, and gives its legend the column names itself, so a
-  column whose name starts with an underscore keeps its legend entry. It
-  checks the PNG from the child before writing anything: the header must
-  name at most 25 million pixels and every chunk must be whole, read
-  without decoding the image; a PNG that fails either is a
-  `ToolInvocationError` and nothing is written. Its declared description
-  names the input keys (`data` with `columns` and `rows`, or records, or
-  per-column lists; `title`; `instructions`) and says that `instructions`
-  runs model-written plot code in an isolated sandbox, so the generated
-  tool catalog tells the model both paths. A `CapabilityDeniedError` from a
-  child names the level the child ran at.
-
+- `AbstractMemory.current_request_index(messages)`: the index of the request
+  of the turn in progress (the latest user message not written by the
+  framework: summary exchanges, re-grounded artifacts and keyed observations
+  carry markers and are skipped), or `None`. The `AbstractMemory` contract
+  states that an implementation bounding its history keeps that message
+  verbatim; `SummarizingMemory` and `WorkingMemory` use it.
+- `JobRecord.result` and `JobCompletedEvent.result`: the answer a succeeded
+  orchestration job returned, `None` otherwise.
 
 ## [0.6.4] - 2026-09-23
 
