@@ -61,9 +61,10 @@ CONFINEMENT_CLAIM = (
 )
 
 
-# A tiny project whose check script fails because add() subtracts. The agent is
-# not told where the bug is; it has to find calculator.py, fix the operator, and
-# run the check to confirm. The fix is a single unique-substring edit.
+# A tiny project whose check script fails because add() returns only its first
+# argument. The agent is not told where the bug is; it has to find calculator.py,
+# fix the return line, and run the check to confirm. The fix is a single
+# unique-substring edit.
 FIXTURE_FILES = {
     "README.md": (
         "# Calc\n\nA toy math package. Run `python3 run_checks.py` to verify it.\n"
@@ -167,7 +168,7 @@ async def main():
             planner=planner,
             tool_executor=executor,
             memory=WorkingMemory(),
-            max_steps=15,
+            max_steps=30,
         )
         agent.events.subscribe(BoundedRunEvent, on_bounded_run)
 

@@ -138,7 +138,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   script in the child's work directory; `executables=` replaces it, `sh` and `python3` are always added, and a host
   lacking a declared program refuses every call, naming it. Each declared name
   is a bare program name, never a path (`"/bin/ls"`, `"."` and `".."` are a
-  `ConfigurationError`). The tool's description says the command can run
+  `ConfigurationError`, which shows a malformed tuple or list of plain `str`
+  by its repr and any other value by its type name). The tool's description says the command can run
   these host programs and that any other host program fails with Permission
   denied. The module imports on a host without `os.killpg`; a call there is
   refused like any call outside an isolated child. It needs a `ToolExecutor`
@@ -218,10 +219,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SandboxUnavailableError` and every other bound's
   `ResourceBoundExceededError`. With no security manager bound a call raises
   `SandboxUnavailableError`, and without pytest installed in the agent's
-  environment a `ConfigurationError` naming the install. Do not name the tool
-  (or `GraphingTool`) under `limits.compute.tools`: that dispatches it into a
-  bounded child, where its own run would need a nested bounded run, which is
-  refused. The module function `code_execution_tool.sandbox_code_execution(code,
+  environment a `ConfigurationError` naming the install. A `MemoryError`
+  raised in a test or during collection ends the run instead of failing that
+  test: under a memory bound it is `ResourceBoundExceededError` for the
+  memory bound, never a grade, and with no memory bound it is a raise in the
+  child (`passed` false, `exit_code` -1, the head of pytest's report in
+  `stderr`). Do not name the tool (or `GraphingTool`) under
+  `limits.compute.tools`: each already runs its work in a child of its own.
+  Named there, it runs inside a bounded child whose manager holds only the
+  capability bag: with no bag no manager is bound there and every call is
+  refused as having none; with a bag its run starts a further child from
+  inside that one, whose `BoundedRunEvent` reaches no bus. The module function `code_execution_tool.sandbox_code_execution(code,
   tests)` is removed. The grade is not tamper-proof: the student code shares
   the driver's interpreter. Anything that uses multiprocessing fails in the
   child.
@@ -378,8 +386,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pre-spawn refusal (`bounded_tool_request`) on a tool that declares an
   isolation level or that the dispatch policy sends to a child, so a
   constructor parameter without a default that `bounded_construction()` does
-  not supply fails the report naming the parameter. The `executables` check
-  fails a declaration that is not a tuple of bare program names.
+  not supply fails the report naming the parameter; a tool whose dispatch
+  policy raises fails it, since whether that tool runs in a child is unknown.
+  The `executables` check fails a declaration that is not a tuple of bare
+  program names and a tool that declares programs without isolation
+  `ISOLATED`, skips a program not installed on this host (and every program
+  off Linux), and fails one that is found but refused.
   `TOOL_CHECKS` lists 16 checks.
 
 - Capability-enforcement design record for 1.0 (issue 224): enforcement is

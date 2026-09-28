@@ -2455,3 +2455,37 @@ class TestTheOptionalRuleLinkTestReadsOnlyTheBagsPaths:
         )
         assert isinstance(rules, RuleSet), rules
         assert str(paths["secret"]) not in _all_paths(rules)
+
+
+class TestTheDirectoryGrantRefusalIsTheRuleSetsOwn:
+    """The parent's pre-check on a loader directory is build_rule_set's rule."""
+
+    def test_the_package_itself_is_refused_as_the_rule_set_refuses_it(
+        self, tmp_path: Path
+    ) -> None:
+        layout = _layout("/opt/py")
+        refusal = confinement.directory_grant_refusal(str(FAIRLIB_ROOT), layout)
+        assert refusal is not None
+        assert str(CONFIG_DIR) in refusal
+        assert refusal == build_rule_set(
+            str(tmp_path), layout, read_dirs=(str(FAIRLIB_ROOT),)
+        )
+
+    def test_a_directory_holding_the_package_is_a_list_root_in_both(
+        self, tmp_path: Path
+    ) -> None:
+        layout = _layout("/opt/py")
+        holder = str(FAIRLIB_ROOT.parent)
+        assert confinement.directory_grant_refusal(holder, layout) is None
+        rules = build_rule_set(str(tmp_path), layout, read_dirs=(holder,))
+        assert isinstance(rules, RuleSet), rules
+        assert holder in rules.list_dirs
+
+    def test_a_directory_holding_a_never_granted_tree_is_refused_in_both(
+        self, tmp_path: Path
+    ) -> None:
+        layout = _layout("/opt/py")
+        refusal = confinement.directory_grant_refusal("/dev", layout)
+        assert refusal is not None
+        assert "/dev/shm" in refusal
+        assert refusal == build_rule_set(str(tmp_path), layout, read_dirs=("/dev",))

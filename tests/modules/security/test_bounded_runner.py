@@ -3093,6 +3093,17 @@ class TestTheProgramsInTheRequest:
         assert seen["path"] is None
         assert seen["grants"]["read_files"] == []
 
+    def test_an_isolated_dispatch_declaring_an_empty_list_has_no_path(self, tmp_path):
+        arguments = {
+            "tool": _READER,
+            "construction": {},
+            "tool_input": {},
+            "executables": [],
+        }
+        seen = _report_programs(tmp_path, arguments, IsolationLevel.ISOLATED)
+        assert seen["path"] is None
+        assert seen["grants"]["read_files"] == []
+
     def test_a_mutating_tool_still_gets_its_programs_as_read_rules(
         self, tmp_path, search_dir
     ):
@@ -3213,6 +3224,19 @@ class TestAProgramUnderAWriteGrant:
         (search_dir / "fairlib-probe-tool").symlink_to(Path("..") / "writable" / "link")
         with pytest.raises(ConfigurationError, match="writable/link"):
             _resolved_under(["fairlib-probe-tool"], (str(writable),))
+
+    def test_a_dependency_whose_lookup_cannot_finish_is_refused(self, tmp_path):
+        base = tmp_path.resolve()
+        loop = base / "loop"
+        loop.symlink_to(loop)
+        reason = bounded_runner._dependency_refusal(
+            (bounded_runner._Dependency("the program 'fairlib-probe'", str(loop)),),
+            [str(_made(base / "w"))],
+        )
+        assert reason is not None
+        assert "the program 'fairlib-probe'" in reason
+        assert str(loop) in reason
+        assert "cannot be checked" in reason
 
     def test_a_chain_outside_every_write_grant_is_accepted(self, tmp_path, search_dir):
         writable = _made(tmp_path / "writable").resolve()
@@ -3373,6 +3397,72 @@ class TestALoaderOutsideTheInterpretersLibraries:
         assert _loader_directory() in seen["grants"]["read_dirs"]
 
 
+@pytest.fixture
+def split_usr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A host root whose /lib and /usr/lib are separate directories.
+
+    That is the layout of a host whose /usr is not merged. The system
+    library trees are the root's, and the twin across /usr is taken inside
+    the root.
+    """
+    root = tmp_path.resolve() / "host"
+    for tree in ("lib", "usr/lib"):
+        _made(root / tree / "x86_64-linux-gnu")
+    (root / "usr" / "lib" / "x86_64-linux-gnu" / "ld-linux.so.2").write_bytes(b"")
+    (root / "lib" / "x86_64-linux-gnu" / "ld-linux.so.2").write_bytes(b"")
+    monkeypatch.setattr(
+        bounded_runner,
+        "_SYSTEM_LIBRARY_TREES",
+        (str(root / "lib"), str(root / "usr" / "lib")),
+    )
+    twin = bounded_runner._usr_twin
+    monkeypatch.setattr(
+        bounded_runner,
+        "_usr_twin",
+        lambda directory: str(root) + twin(directory[len(str(root)) :]),
+    )
+    return root
+
+
+class TestALoaderDirectoryOnAHostWhoseUsrIsNotMerged:
+    """The loader's directory is granted with its twin across /usr."""
+
+    def test_the_twin_is_the_same_directory_on_the_other_side_of_usr(self):
+        assert bounded_runner._usr_twin("/usr/lib/x") == "/lib/x"
+        assert bounded_runner._usr_twin("/lib/x") == "/usr/lib/x"
+
+    @pytest.mark.parametrize("side", ["usr/lib", "lib"])
+    def test_both_directories_are_granted(self, split_usr, side):
+        loader = split_usr / side / "x86_64-linux-gnu" / "ld-linux.so.2"
+        found = bounded_runner._loader_directories(
+            str(loader), confinement.InterpreterLayout.current()
+        )
+        both = {
+            str(split_usr / "usr" / "lib" / "x86_64-linux-gnu"),
+            str(split_usr / "lib" / "x86_64-linux-gnu"),
+        }
+        assert isinstance(found, tuple)
+        assert found[0] == str(loader.parent)
+        assert set(found) == both
+
+    def test_a_twin_inside_a_never_granted_tree_is_refused(
+        self, split_usr, monkeypatch
+    ):
+        twin = split_usr / "lib" / "x86_64-linux-gnu"
+        monkeypatch.setattr(
+            confinement,
+            "_NEVER_GRANTED_TREES",
+            (*confinement._NEVER_GRANTED_TREES, str(split_usr / "lib")),
+        )
+        loader = split_usr / "usr" / "lib" / "x86_64-linux-gnu" / "ld-linux.so.2"
+        found = bounded_runner._loader_directories(
+            str(loader), confinement.InterpreterLayout.current()
+        )
+        assert isinstance(found, str)
+        assert str(twin) in found
+        assert "never granted" in found
+
+
 def _crafted_elf(
     path: Path,
     *,
@@ -3436,6 +3526,58 @@ class TestAMalformedProgramHeader:
         program = _crafted_elf(search_dir / "fairlib-probe-elf")
         programs = bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
         assert programs.files == (str(program),)
+
+    @pytest.mark.parametrize(
+        "image",
+        [
+            b"\x7fELF" + bytes([2, 1, 1]) + bytes(3),
+            b"\x7fELF" + bytes([2, 1, 1]) + bytes(13),
+            b"\x7fELF" + bytes([1, 1, 1]) + bytes(17),
+        ],
+        ids=["truncated_ident", "truncated_64_bit_header", "truncated_32_bit_header"],
+    )
+    def test_a_truncated_image_is_a_configuration_error_naming_the_program(
+        self, search_dir, image
+    ):
+        program = search_dir / "fairlib-probe-elf"
+        program.write_bytes(image)
+        program.chmod(0o755)
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
+        assert "fairlib-probe-elf" in str(info.value)
+        assert "program headers" in str(info.value)
+
+    def test_a_32_bit_image_names_its_loader(self, search_dir, foreign_roots):
+        program = _crafted_elf32(search_dir / "fairlib-probe-elf")
+        programs = bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
+        assert programs.files == (str(program),)
+        assert _loader_directory() in programs.library_dirs
+
+    def test_a_32_bit_loader_past_the_file_is_refused(self, search_dir):
+        _crafted_elf32(search_dir / "fairlib-probe-elf", loader_offset=1 << 20)
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
+        assert "fairlib-probe-elf" in str(info.value)
+        assert "program headers" in str(info.value)
+
+
+def _crafted_elf32(path: Path, *, loader_offset: Optional[int] = None) -> Path:
+    """A 32-bit little-endian ELF image with one PT_INTERP naming this host's loader."""
+    import struct
+
+    header_size, entry_size = 52, 32
+    loader_bytes = _loader().encode() + b"\0"
+    offset = header_size + entry_size if loader_offset is None else loader_offset
+    ident = b"\x7fELF" + bytes([1, 1, 1]) + bytes(9)
+    header = ident + struct.pack(
+        "<HHIIIIIHHHHHH", 2, 3, 1, 0, header_size, 0, 0, 52, entry_size, 1, 0, 0, 0
+    )
+    entry = struct.pack(
+        "<IIIIIIII", 3, offset, 0, 0, len(loader_bytes), len(loader_bytes), 4, 1
+    )
+    path.write_bytes(header + entry + loader_bytes)
+    path.chmod(0o755)
+    return path
 
 
 # The interpreter names start the running interpreter through a script of
@@ -4329,13 +4471,14 @@ class TestTheUnresolvedLibraryPathsAreStartupDependencies:
         assert reason is not None
         assert str(aliased["alias"]) in reason and str(aliased["aliases"]) in reason
 
+    @pytest.mark.parametrize("key", ["home", "Home", "HOME", " home "])
     def test_the_environment_file_s_home_through_a_written_link_is_refused(
-        self, aliased, monkeypatch
+        self, key, aliased, monkeypatch
     ):
         venv = _made(aliased["base"] / "venv")
         started = _linked_interpreter(venv / "bin", "python")
         (venv / "pyvenv.cfg").write_text(
-            f"include-system-site-packages = false\nhome = {aliased['alias'] / 'bin'}\n"
+            f"include-system-site-packages = false\n{key}= {aliased['alias'] / 'bin'}\n"
         )
         monkeypatch.setattr(sys, "executable", str(started))
         reason = bounded_runner._dependency_refusal(

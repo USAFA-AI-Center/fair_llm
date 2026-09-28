@@ -12,13 +12,13 @@ and the declared programs, and opens no network or listening socket. It can
 still read any path's metadata and see which processes exist. The tool's
 root is its working directory and must be one of the granted paths.
 
-The command runs as sh -c on the child's main loop thread. A timeout ends it
-from inside the child: SIGTERM is ignored in the child's own process,
+The command runs as sh -c on the child's main loop thread. A timeout ends
+it from inside the child: SIGTERM is ignored in the child's own process,
 the whole process group is sent SIGTERM, the output is collected for a
-fixed grace, and the partial output returns marked timed out. Whatever still runs
-when acall returns (a background process, a command that ignores SIGTERM)
-is killed with the child's group by the parent as the child exits, so the
-timeout is hard with no settings bound.
+fixed grace, and the partial output returns marked timed out. Whatever
+still runs when acall returns (a background process, a command that
+ignores SIGTERM) is killed with the child's group by the parent as the
+child exits, so the timeout is hard with no settings bound.
 """
 
 import asyncio
@@ -26,7 +26,7 @@ import os
 import shutil
 import signal
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
@@ -44,6 +44,7 @@ from fairlib.core.limits import (
     exception_type_name,
     limit,
     optional_float,
+    type_name,
 )
 from fairlib.core.sandbox import IsolationLevel, JsonValue
 from fairlib.core.security_context import current_isolation
@@ -99,15 +100,6 @@ _COLLECTION_GRACE_SECONDS = 1.0
 _REPR_CHARS = 200
 
 
-def _to_text(value: "str | bytes | None") -> str:
-    """Decode captured output to text; invalid UTF-8 is replaced, never raised."""
-    if value is None:
-        return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return value
-
-
 class _CappedBuffer:
     """The head of one output stream, up to limit bytes, and how much there was.
 
@@ -128,7 +120,8 @@ class _CappedBuffer:
             self._kept.extend(chunk[:room])
 
     def text(self) -> str:
-        text = _to_text(bytes(self._kept))
+        # Invalid UTF-8 is replaced, never raised.
+        text = self._kept.decode("utf-8", errors="replace")
         if self._total > len(self._kept):
             text += (
                 f"\n[output truncated: the first {len(self._kept)} of "
@@ -246,9 +239,17 @@ def _declared_programs(executables: object) -> Tuple[str, ...]:
         _is_program_name(name)
         for name in executables  # type: ignore[union-attr]
     ):
+        # Only a plain tuple or list of plain str is shown by its repr; any
+        # other value is named by its type, since a subclass's repr may raise.
+        shown = (
+            bounded(repr(executables), _REPR_CHARS)
+            if type(executables) in (tuple, list)
+            and all(type(name) is str for name in executables)  # type: ignore[union-attr]
+            else f"a {type_name(executables)}"
+        )
         raise ConfigurationError(
             "ShellTool executables must be a tuple of bare program names, never "
-            f"paths, not {bounded(repr(executables), _REPR_CHARS)}."
+            f"paths, not {shown}."
         )
     given: Tuple[str, ...] = tuple(executables)  # type: ignore[arg-type]
     return tuple(name for name in _ALWAYS_DECLARED if name not in given) + given
@@ -311,7 +312,9 @@ def _check_root_reachable(root: Path, tool_name: str) -> None:
             "it is not granted, or not readable by this user. If it is not "
             "granted, grant the root in a CapabilityBag path prefix: "
             "CapabilityBag.from_grants(tools=['shell.exec'], "
-            f"path_prefixes=['{root}']) on the executor's security manager.",
+            f"path_prefixes=['{root}'], models=[<the agent's model>]) on the "
+            "executor's security manager (an agent's run also needs its model "
+            "granted, since the agent binds that manager for the whole run).",
             tool_name=tool_name,
             retryable=False,
         ) from exc
@@ -527,7 +530,7 @@ class ShellTool(_RootedTool):
         self,
         root: "str | Path | None",
         *,
-        executables: Sequence[str] = DEFAULT_SHELL_EXECUTABLES,
+        executables: Union[Tuple[str, ...], List[str]] = DEFAULT_SHELL_EXECUTABLES,
     ) -> None:
         """Run commands from root with the named host programs.
 
@@ -542,7 +545,7 @@ class ShellTool(_RootedTool):
         Raises:
             ConfigurationError: if root is missing or not a directory, names
                 a home directory that cannot be determined, or executables
-                is not a tuple of bare program names.
+                is not a tuple (or list) of bare program names.
         """
         super().__init__(root)
         self.executables = _declared_programs(executables)

@@ -93,7 +93,8 @@ class TestCreateAgent:
 
         assert agent.tool_executor.security_manager is manager
 
-    def test_a_grading_wall_adds_the_code_execution_tool(self):
+    @pytest.mark.parametrize("wall", [0, 45])
+    def test_a_grading_wall_adds_the_code_execution_tool(self, wall):
         from fairlib.modules.action.tools.code_execution_tool import (
             CodeExecutionTool,
         )
@@ -105,12 +106,12 @@ class TestCreateAgent:
             self._llm(),
             "a QA engineer",
             security_manager=BasicSecurityManager(),
-            grading_wall_seconds=45,
+            grading_wall_seconds=wall,
         )
 
         tool = agent.tool_executor.tool_registry.get_by_name("run_code_with_tests")
         assert isinstance(tool, CodeExecutionTool)
-        assert tool.wall_seconds == 45
+        assert tool.wall_seconds == wall
 
     def test_a_grading_wall_with_no_manager_is_refused_at_build_time(self):
         from fairlib.core.errors import ConfigurationError

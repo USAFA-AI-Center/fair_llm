@@ -22,7 +22,11 @@ from fairlib.conformance import (
     acheck_tool_conformance,
     check_tool_conformance,
 )
-from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.errors import (
+    ConfigurationError,
+    SandboxUnavailableError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.tools import (
     VERIFIED_NO_AGENT_SIDE_EGRESS,
     AbstractTool,
@@ -31,8 +35,12 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.sandbox import BoundedDispatch, ComputeBounds, IsolationLevel
+from fairlib.core.security_context import current_security_manager
 from fairlib.modules.action import executor as executor_module
+from fairlib.modules.security import confinement
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.sandbox_selftest import SelftestTool
 
 
 class EchoTool(AbstractTool):
@@ -1142,11 +1150,6 @@ def test_executables_fail_on_a_declaration_of_the_wrong_shape(declared):
 # case's security manager, the way an agent dispatches it, never by an
 # in-process acall.
 
-from fairlib.core.security_context import current_security_manager
-from fairlib.modules.security import confinement
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-from fairlib.modules.security.sandbox_selftest import SelftestTool
-
 _BEHAVIOURAL_CHECKS = {
     "returns_output_schema",
     "typed_failure",
@@ -1423,8 +1426,6 @@ def test_child_construction_fails_a_class_the_child_cannot_import():
 
 
 def test_the_route_follows_the_executor_answer_of_no_manager(monkeypatch):
-    from fairlib.core.errors import SandboxUnavailableError
-
     def refusing(self, tool, tool_name):
         raise SandboxUnavailableError(
             "fairlib-route-probe: the executor refuses this dispatch here",
@@ -1439,9 +1440,44 @@ def test_the_route_follows_the_executor_answer_of_no_manager(monkeypatch):
     assert "fairlib-route-probe" in detail and "security_manager" in detail, detail
 
 
-def test_the_route_follows_the_executor_answer_of_a_child(monkeypatch):
-    from fairlib.core.sandbox import BoundedDispatch, ComputeBounds
+def test_a_manager_that_refuses_the_dispatch_fails_the_behavioural_checks(
+    monkeypatch,
+):
+    """With a manager bound, its refusal is the dispatch's to report, never a skip."""
 
+    def refusing(self, tool, tool_name):
+        raise SandboxUnavailableError(
+            "fairlib-route-probe: the manager refuses this dispatch here",
+            required=IsolationLevel.ISOLATED,
+        )
+
+    monkeypatch.setattr(executor_module.ToolExecutor, "_dispatch_for", refusing)
+    report = _report_within(
+        _case(EchoTool(), security_manager=BasicSecurityManager()), 60
+    )
+    assert not report.ok, report.render()
+    assert _status(report, "returns_output_schema") is CheckStatus.FAILED
+    assert _status(report, "typed_failure") is CheckStatus.FAILED
+
+
+class _PolicyBrokenManager(BasicSecurityManager):
+    """A manager whose dispatch policy raises instead of answering."""
+
+    def compute_bounds_for(self, *args, **kwargs):  # type: ignore[override]
+        raise RuntimeError("policy broke")
+
+
+def test_child_construction_fails_when_the_dispatch_policy_raised():
+    report = _report_within(
+        _case(_RootedEchoTool("/srv"), security_manager=_PolicyBrokenManager()), 60
+    )
+    assert _status(report, "child_construction") is CheckStatus.FAILED
+    detail = _detail(report, "child_construction")
+    assert "dispatch policy raised RuntimeError" in detail, detail
+    assert "unknown" in detail
+
+
+def test_the_route_follows_the_executor_answer_of_a_child(monkeypatch):
     def to_a_child(self, tool, tool_name):
         return BoundedDispatch(bounds=ComputeBounds(), required=IsolationLevel.ISOLATED)
 
@@ -1458,8 +1494,6 @@ _NAME_BOUND_WALL_SECONDS = 60.0
 
 
 def _bounding_echo_by_name() -> BasicSecurityManager:
-    from fairlib.core.sandbox import ComputeBounds
-
     return BasicSecurityManager(
         bounded_tools={"echo": ComputeBounds(wall_seconds=_NAME_BOUND_WALL_SECONDS)}
     )

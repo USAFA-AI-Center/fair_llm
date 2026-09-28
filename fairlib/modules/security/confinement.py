@@ -1256,23 +1256,48 @@ def directory_grant_refusal(
 ) -> Optional[str]:
     """Why a read rule on the directory path would be refused, or None when it would not.
 
-    The check is the one build_rule_set applies to a read root. A directory
-    that holds the fairlib package is not refused: build_rule_set grants
-    everything beside the package in its place. path is resolved first.
+    The check is the one build_rule_set applies to the root: a directory
+    that holds the fairlib package, other than the package itself, is a
+    list root with everything beside the package granted in its place, and
+    any other directory is a read root. path is resolved first.
     """
     exact, config = _never_granted(layout, fairlib_root)
     resolved = _real(path)
-    if resolved in exact:
-        return f"The read root {resolved} would grant the whole of it."
-    for tree in (*_NEVER_GRANTED_TREES, config):
-        if _within(resolved, tree):
-            return (
-                f"The read root {resolved} lies inside {tree}, which is never granted."
-            )
-    for tree in _NEVER_GRANTED_TREES:
-        if _within(tree, resolved):
-            return f"The read root {resolved} holds {tree}, which is never granted."
-    return None
+    package = _real(fairlib_root)
+    holds_package = _within(package, resolved) and resolved != package
+    kind = "list root" if resolved not in exact and holds_package else "read root"
+    return _refusal(resolved, kind, exact, config)
+
+
+def _derived_rule_paths(
+    layout: InterpreterLayout,
+    fairlib_root: str,
+    libraries: Sequence[str],
+    venv_config: Optional[str],
+    write_roots: Sequence[str],
+) -> Union[dict[str, str], str]:
+    """The rule path of each path the child derives itself, or why one is not granted.
+
+    Each rule is on the path that path's own checked walk against
+    write_roots reached, never on a second resolution of it: the
+    interpreter, the fairlib package, each library path and, when there
+    is one, the environment file.
+    """
+    derived = [
+        ("interpreter", layout.executable),
+        ("fairlib package", fairlib_root),
+        *(("library root", path) for path in libraries),
+    ]
+    if venv_config is not None:
+        derived.append(("environment file", venv_config))
+    checked: dict[str, str] = {}
+    for kind, path in derived:
+        walk = link_walk(path, write_roots)
+        rule_path = walk.rule_path
+        if rule_path is None:
+            return f"The {kind} {path} is not granted: {walk.reason}."
+        checked[path] = rule_path
+    return checked
 
 
 def build_rule_set(
@@ -1297,12 +1322,12 @@ def build_rule_set(
     so a project root on the path shows names but no file. In a virtual
     environment its pyvenv.cfg is readable, which an interpreter the child
     starts reads before anything else. The work directory and the null
-    device are writable. The extra arguments add
-    the caller's own rules; they are checked like the rest. The work
-    directory and the caller's paths are taken as given, never resolved
-    again: the parent sends each as its real path, and each rule is later
-    opened without following a link, so a link put on one after the
-    parent checked it refuses the run instead of moving the grant.
+    device are writable. The extra arguments add the caller's own rules;
+    they are checked like the rest. The work directory and the caller's
+    paths are taken as given, never resolved again: the parent sends each
+    as its real path, and each rule is later opened without following a
+    link, so a link put on one after the parent checked it refuses the run
+    instead of moving the grant.
 
     The paths the child derives itself are resolved here, each by one
     walk (link_walk) that also checks the links it follows against the
@@ -1326,22 +1351,15 @@ def build_rule_set(
         layout.base_prefix
     ) and os.path.isfile(venv_config)
     libraries = library_paths(layout)
-    derived = [
-        ("interpreter", layout.executable),
-        ("fairlib package", fairlib_root),
-        *(("library root", path) for path in libraries),
-    ]
-    if has_venv_config:
-        derived.append(("environment file", venv_config))
-    # Each derived path's rule is on the path its own checked walk reached,
-    # never on a second resolution of it.
-    checked: dict[str, str] = {}
-    for kind, path in derived:
-        walk = link_walk(path, write_roots)
-        rule_path = walk.rule_path
-        if rule_path is None:
-            return f"The {kind} {path} is not granted: {walk.reason}."
-        checked[path] = rule_path
+    checked = _derived_rule_paths(
+        layout,
+        fairlib_root,
+        libraries,
+        venv_config if has_venv_config else None,
+        write_roots,
+    )
+    if isinstance(checked, str):
+        return checked
     package = checked[fairlib_root]
     exact, config = _never_granted(layout, package)
     reads: list[str] = []

@@ -44,16 +44,16 @@ dispatch also reaches the paths its capability bag grants, and may
 execute the host programs its tool declares in executables: the parent
 resolves each on a fixed search path, refuses one the child could not be
 granted or could not start and one under a path the dispatch may write,
-grants the directory of a system loader the interpreter's own libraries do
-not hold, and sets the child's PATH to where they were found, in the order
-of the search; the dispatch's arguments reach the entry point without them. The
-child's settings come from a file the parent writes into the work
-directory with the limits section and no key. A child that cannot confine
-itself refuses the run before its entry point is imported, and that
-refusal is a SandboxUnavailableError, never a run at a weaker level. Only a
-step of the confinement itself says so: a bound the child could not apply
-is a failed child, and running out of memory under a memory bound, at any
-step, is the memory bound.
+grants the directory of a system loader the interpreter's own libraries
+do not hold, and sets the child's PATH to where they were found, in the
+order of the search; the dispatch's arguments reach the entry point
+without them. The child's settings come from a file the parent writes
+into the work directory with the limits section and no key. A child that
+cannot confine itself refuses the run before its entry point is imported,
+and that refusal is a SandboxUnavailableError, never a run at a weaker
+level. Only a step of the confinement itself says so: a bound the child
+could not apply is a failed child, and running out of memory under a
+memory bound, at any step, is the memory bound.
 
 Scratch and files. The child's home, temporary and plot-cache directories
 are one subdirectory of its work directory, so what a library caches there
@@ -106,7 +106,7 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 from importlib.machinery import ModuleSpec
-from typing import Callable, Iterable, Mapping, Optional, Sequence, Union
+from typing import Callable, Iterable, Mapping, NamedTuple, Optional, Sequence, Union
 
 from fairlib.core import config
 from fairlib.core.capability_bag import bag_from_wire
@@ -789,11 +789,12 @@ class _Programs:
     library_dirs are the directories of their loaders that the interpreter's
     own library directories do not hold, each granted read and execute
     beneath; search_path lists the directories the declared names were
-    found in, in search order. script_names are the declared interpreter
-    names whose entry in the interpreter's directory is not the running
-    interpreter, each started through a script run by script_shell, the
-    resolved sh; the others run from that directory. dependencies are the paths the programs'
-    lookups read, which no write grant of the dispatch may hold.
+    found in, in search order, and is the child's PATH when files is not
+    empty. script_names are the declared interpreter names whose entry in
+    the interpreter's directory is not the running interpreter, each
+    started through a script run by script_shell, the resolved sh; the
+    others run from that directory. dependencies are the paths the
+    programs' lookups read, which no write grant of the dispatch may hold.
     """
 
     files: tuple[str, ...]
@@ -965,22 +966,54 @@ def _loader_directories(
     return tuple(directories)
 
 
+@dataclass(frozen=True)
+class _ProgramFormat:
+    """What one read of a program's head found.
+
+    unreadable is why the file could not be read, empty when it was read.
+    A script has interpreter, the first word of its first line. An ELF
+    program has headers_read, whether its program headers could be read,
+    and loader, the loader they name, None for a static program. Anything
+    else is neither.
+    """
+
+    unreadable: str = ""
+    script: bool = False
+    interpreter: str = ""
+    elf: bool = False
+    headers_read: bool = False
+    loader: Optional[str] = None
+
+
+def _program_format(real: str) -> _ProgramFormat:
+    """Read the head of the program at real once and classify it."""
+    try:
+        head = _read_head(real)
+    except OSError as exc:
+        return _ProgramFormat(unreadable=os.strerror(exc.errno or 0))
+    if head.startswith(_SCRIPT_MAGIC):
+        return _ProgramFormat(script=True, interpreter=_script_interpreter(head))
+    if not head.startswith(_ELF_MAGIC):
+        return _ProgramFormat()
+    readable, loader = _read_loader(real)
+    return _ProgramFormat(elf=True, headers_read=readable, loader=loader)
+
+
 def _format_refusal(
     real: str,
+    form: _ProgramFormat,
     granted: frozenset[str],
     subject: str,
 ) -> Optional[str]:
-    """Why the program at real cannot run in the child with what it is granted.
+    """Why the program at real, read as form, cannot run in the child with what it is granted.
 
     An ELF program's loader is not judged here; _library_dirs_for grants
     its directory or refuses it.
     """
-    try:
-        head = _read_head(real)
-    except OSError as exc:
-        return f"its file {real} could not be read: {os.strerror(exc.errno or 0)}"
-    if head.startswith(_SCRIPT_MAGIC):
-        interpreter = _script_interpreter(head)
+    if form.unreadable:
+        return f"its file {real} could not be read: {form.unreadable}"
+    if form.script:
+        interpreter = form.interpreter
         if not os.path.isabs(interpreter):
             return (
                 "it is a script whose first line names no absolute interpreter "
@@ -992,12 +1025,11 @@ def _format_refusal(
                 "declare; declare that program as well"
             )
         return None
-    if not head.startswith(_ELF_MAGIC):
+    if not form.elf:
         return (
             f"{real} is neither an ELF program nor a script that names its interpreter"
         )
-    readable, _ = _read_loader(real)
-    if not readable:
+    if not form.headers_read:
         return f"the program headers of {real} could not be read"
     return None
 
@@ -1264,18 +1296,6 @@ def _checked_program(
     return real
 
 
-def _first_interpreter(real: str) -> Optional[str]:
-    """The absolute interpreter a script's first line names; None for anything else."""
-    try:
-        head = _read_head(real)
-    except OSError:
-        return None
-    if not head.startswith(_SCRIPT_MAGIC):
-        return None
-    interpreter = _script_interpreter(head)
-    return interpreter if os.path.isabs(interpreter) else None
-
-
 def resolve_executables(carried: object, subject: str) -> _Programs:
     """Resolve the host programs a tool declares into file rules and the child's PATH.
 
@@ -1314,33 +1334,109 @@ def resolve_executables(carried: object, subject: str) -> _Programs:
         dict.fromkeys(name for name in carried if name in _INTERPRETER_NAMES)
     )
     named: list[str] = [name for name in carried if name not in _INTERPRETER_NAMES]
-    dependencies: list[_Dependency] = []
+    interpreter = os.path.realpath(sys.executable) if sys.executable else ""
+    direct, script_names, dependencies = _interpreter_entries(
+        interpreter_names, interpreter, layout, subject
+    )
+    found = _named_programs(named, script_names, search, layout, subject)
+    library_dirs, program_dependencies = _program_rules(
+        found, interpreter, layout, subject
+    )
+    dependencies += program_dependencies
+    script_shell = ""
+    if script_names:
+        script_shell = next(p.real for p in found if p.name == _SCRIPT_SHELL)
+        if any(character.isspace() for character in script_shell):
+            raise ConfigurationError(
+                f"{subject} declares the program {script_names[0]!r}, which "
+                f"the child starts through a script run by {script_shell}, a path "
+                "a script's first line cannot name: it holds a space."
+            )
+    order = {directory: index for index, directory in enumerate(search)}
+    located = [p.where for p in found if p.declared] + direct
+    directories: list[str] = []
+    for where in sorted(
+        located, key=lambda path: order.get(os.path.dirname(path), len(order))
+    ):
+        directory = os.path.dirname(where)
+        if directory not in directories:
+            directories.append(directory)
+    files = {p.real for p in found}
+    if interpreter_names:
+        files.add(interpreter)
+    return _Programs(
+        files=tuple(sorted(files)),
+        search_path=os.pathsep.join(directories),
+        library_dirs=tuple(library_dirs),
+        script_names=tuple(script_names),
+        script_shell=script_shell,
+        dependencies=tuple(dependencies),
+    )
+
+
+class _Found(NamedTuple):
+    """A program name looked up on the search path.
+
+    where is the entry found, real the file it resolves to, and declared
+    whether the tool declared the name or the run needs it for its scripts.
+    """
+
+    name: str
+    where: str
+    real: str
+    declared: bool
+
+
+def _interpreter_entries(
+    names: Sequence[str],
+    interpreter: str,
+    layout: confinement.InterpreterLayout,
+    subject: str,
+) -> tuple[list[str], list[str], list[_Dependency]]:
+    """How each declared interpreter name starts the running interpreter.
+
+    Returns the entries of the interpreter's directory that run it
+    directly, the names that need a script, and the paths their lookups
+    read. interpreter is the running interpreter's real path.
+    """
     direct: list[str] = []
     script_names: list[str] = []
-    interpreter = os.path.realpath(sys.executable) if sys.executable else ""
-    if interpreter_names:
-        started = sys.executable or ""
-        if not os.path.isabs(started):
-            raise ConfigurationError(
-                f"{subject} declares the program {interpreter_names[0]!r}, which "
-                "starts the running interpreter, and this interpreter does not "
-                f"know its own absolute path ({started!r}). Start the agent with "
-                "an interpreter named by an absolute path, or remove "
-                f"{interpreter_names[0]!r} from executables."
-            )
-        _checked_program(interpreter_names[0], started, layout, subject)
-        for name in interpreter_names:
-            entry = os.path.join(os.path.dirname(started), name)
-            if os.path.lexists(entry) and os.path.realpath(entry) == interpreter:
-                direct.append(entry)
-                dependencies.append(_Dependency(f"the program {name!r}", entry))
-            else:
-                script_names.append(name)
-                dependencies.append(_Dependency(f"the program {name!r}", started))
+    dependencies: list[_Dependency] = []
+    if not names:
+        return direct, script_names, dependencies
+    started = sys.executable or ""
+    if not os.path.isabs(started):
+        raise ConfigurationError(
+            f"{subject} declares the program {names[0]!r}, which "
+            "starts the running interpreter, and this interpreter does not "
+            f"know its own absolute path ({started!r}). Start the agent with "
+            "an interpreter named by an absolute path, or remove "
+            f"{names[0]!r} from executables."
+        )
+    _checked_program(names[0], started, layout, subject)
+    for name in names:
+        entry = os.path.join(os.path.dirname(started), name)
+        if os.path.lexists(entry) and os.path.realpath(entry) == interpreter:
+            direct.append(entry)
+            dependencies.append(_Dependency(f"the program {name!r}", entry))
+        else:
+            script_names.append(name)
+            dependencies.append(_Dependency(f"the program {name!r}", started))
+    return direct, script_names, dependencies
+
+
+def _named_programs(
+    named: Sequence[str],
+    script_names: Sequence[str],
+    search: Sequence[str],
+    layout: confinement.InterpreterLayout,
+    subject: str,
+) -> list[_Found]:
+    """Look up each declared program, and sh when a name needs a script, on the search path."""
     lookups = [(name, True) for name in named]
     if script_names and _SCRIPT_SHELL not in named:
         lookups.append((_SCRIPT_SHELL, False))
-    found: list[tuple[str, str, str, bool]] = []
+    found: list[_Found] = []
     for name, declared in lookups:
         where = _find_program(name)
         if where is None:
@@ -1357,14 +1453,30 @@ def resolve_executables(carried: object, subject: str) -> _Programs:
                 f"{script_names[0]!r} from executables."
             )
         real = _checked_program(name, where, layout, subject)
-        found.append((name, where, real, declared))
-    granted = frozenset({interpreter, *(real for _, _, real, _ in found)} - {""})
+        found.append(_Found(name, where, real, declared))
+    return found
+
+
+def _program_rules(
+    found: Sequence[_Found],
+    interpreter: str,
+    layout: confinement.InterpreterLayout,
+    subject: str,
+) -> tuple[list[str], list[_Dependency]]:
+    """The loader directories the found programs need granted, and the paths they read.
+
+    Each program is read once, and that read both judges whether the
+    child can start it and names the loader directory it is granted.
+    """
+    granted = frozenset({interpreter, *(p.real for p in found)} - {""})
     roots = confinement.library_roots(layout)
     library_dirs: list[str] = []
+    dependencies: list[_Dependency] = []
     for name, where, real, _ in found:
-        refusal = _format_refusal(real, granted, subject)
+        form = _program_format(real)
+        refusal = _format_refusal(real, form, granted, subject)
         if refusal is None:
-            added = _library_dirs_for(real, roots, layout)
+            added = _library_dirs_for(form, roots, layout)
             if isinstance(added, str):
                 refusal = added
             else:
@@ -1381,55 +1493,22 @@ def resolve_executables(carried: object, subject: str) -> _Programs:
                 f"it cannot run: {refusal}."
             )
         dependencies.append(_Dependency(f"the program {name!r}", where))
-        first = _first_interpreter(real)
-        if first is not None:
+        if form.script:
             dependencies.append(
-                _Dependency(f"the interpreter of the program {name!r}", first)
+                _Dependency(
+                    f"the interpreter of the program {name!r}", form.interpreter
+                )
             )
-    script_shell = ""
-    if script_names:
-        script_shell = next(real for name, _, real, _ in found if name == _SCRIPT_SHELL)
-        if any(character.isspace() for character in script_shell):
-            raise ConfigurationError(
-                f"{subject} declares the program {script_names[0]!r}, which "
-                f"the child starts through a script run by {script_shell}, a path "
-                "a script's first line cannot name: it holds a space."
-            )
-    order = {directory: index for index, directory in enumerate(search)}
-    located = [where for _, where, _, declared in found if declared] + direct
-    directories: list[str] = []
-    for where in sorted(
-        located, key=lambda path: order.get(os.path.dirname(path), len(order))
-    ):
-        directory = os.path.dirname(where)
-        if directory not in directories:
-            directories.append(directory)
-    files = {real for _, _, real, _ in found}
-    if interpreter_names:
-        files.add(interpreter)
-    return _Programs(
-        files=tuple(sorted(files)),
-        search_path=os.pathsep.join(directories),
-        library_dirs=tuple(library_dirs),
-        script_names=tuple(script_names),
-        script_shell=script_shell,
-        dependencies=tuple(dependencies),
-    )
+    return library_dirs, dependencies
 
 
 def _library_dirs_for(
-    real: str,
+    form: _ProgramFormat,
     roots: Sequence[str],
     layout: confinement.InterpreterLayout,
 ) -> Union[tuple[str, ...], str]:
-    """The loader directories the program at real needs granted, or why it cannot run."""
-    try:
-        head = _read_head(real)
-    except OSError as exc:
-        return f"its file {real} could not be read: {os.strerror(exc.errno or 0)}"
-    if not head.startswith(_ELF_MAGIC):
-        return ()
-    _, loader = _read_loader(real)
+    """The loader directories a program read as form needs granted, or why it cannot run."""
+    loader = form.loader
     if loader is None:
         return ()
     if _within_any(os.path.realpath(loader), roots) is not None:
@@ -1526,15 +1605,11 @@ class _Run:
         audit: _Audit,
         label: Optional[str] = None,
         scope: Optional[_TaskScope] = None,
-        search_path: Optional[str] = None,
-        script_names: tuple[str, ...] = (),
-        script_shell: str = "",
+        programs: Optional[_Programs] = None,
     ) -> None:
         self._worker_path = worker_path
         self._scope = scope
-        self._search_path = search_path
-        self._script_names = script_names
-        self._script_shell = script_shell
+        self._programs = programs
         self._entry_point = entry_point
         self._subject = _subject_of(entry_point, label)
         self._arguments = arguments
@@ -1662,12 +1737,13 @@ class _Run:
             raise self._os_failure(
                 "The scratch directory could not be made", exc
             ) from exc
-        if self._script_names:
-            self._write_interpreter_scripts(self._work_dir)
+        programs = self._programs
+        if programs is not None and programs.script_names:
+            self._write_interpreter_scripts(self._work_dir, programs)
         if self._required is IsolationLevel.ISOLATED:
             self._write_settings(self._work_dir)
 
-    def _write_interpreter_scripts(self, work_dir: str) -> None:
+    def _write_interpreter_scripts(self, work_dir: str, programs: _Programs) -> None:
         """Write the script each interpreter name that needs one starts the interpreter through.
 
         The directory is new with the work directory, and each file is
@@ -1676,7 +1752,7 @@ class _Run:
         script there could run.
         """
         directory = os.path.join(work_dir, _INTERPRETER_SCRIPTS)
-        text = os.fsencode(_interpreter_script(self._script_shell, sys.executable))
+        text = os.fsencode(_interpreter_script(programs.script_shell, sys.executable))
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         try:
             os.mkdir(directory, _OWNER_ONLY)
@@ -1686,7 +1762,7 @@ class _Run:
                 "The interpreter scripts could not be written", exc
             ) from exc
         if mount.f_flag & _NOEXEC_MOUNT:
-            names = ", ".join(repr(name) for name in self._script_names)
+            names = ", ".join(repr(name) for name in programs.script_names)
             raise ConfigurationError(
                 f"{self._subject} declares {names}, which its isolated child "
                 "starts through a script in its work directory, and "
@@ -1696,7 +1772,7 @@ class _Run:
                 "from executables."
             )
         try:
-            for name in self._script_names:
+            for name in programs.script_names:
                 fd = os.open(os.path.join(directory, name), flags, _SCRIPT_MODE)
                 with os.fdopen(fd, "wb") as handle:
                     os.fchmod(handle.fileno(), _SCRIPT_MODE)
@@ -1773,9 +1849,10 @@ class _Run:
             environment[_SETTINGS_VARIABLE] = self._settings_path
         if self._scope is not None:
             environment[_RUNTIME_VARIABLE] = self._scope.runtime_dir
-        if self._search_path is not None:
-            directories = [self._search_path] if self._search_path else []
-            if self._script_names:
+        programs = self._programs
+        if programs is not None and programs.files:
+            directories = [programs.search_path] if programs.search_path else []
+            if programs.script_names:
                 directories.insert(0, os.path.join(work_dir, _INTERPRETER_SCRIPTS))
             environment[_PATH_VARIABLE] = os.pathsep.join(directories)
         return environment
@@ -2485,95 +2562,11 @@ class BoundedRunner:
             }
         origins = _NO_ORIGINS
         grants = _NO_GRANTS
-        search_path: Optional[str] = None
-        script_names: tuple[str, ...] = ()
-        script_shell = ""
         programs: Optional[_Programs] = None
         if required is IsolationLevel.ISOLATED:
-            subject = _subject_of(entry_point, label)
-            origins = _origin_rules(
-                _modules_to_grant(entry_point, module, arguments), subject
+            origins, grants, programs = self._isolated_rules(
+                entry_point, module, arguments, declared, carries_programs, label, scope
             )
-            if entry_point == BOUNDED_TOOL_ENTRY_POINT:
-                grants = _path_grants(arguments, subject)
-            bag_paths = tuple(path for paths in grants.values() for path in paths)
-            if carries_programs:
-                programs = resolve_executables(declared, subject)
-                if programs.files:
-                    grants = {
-                        **grants,
-                        protocol.FIELD_READ_DIRS: (
-                            *grants[protocol.FIELD_READ_DIRS],
-                            *programs.library_dirs,
-                        ),
-                        protocol.FIELD_READ_FILES: (
-                            *grants[protocol.FIELD_READ_FILES],
-                            *programs.files,
-                        ),
-                    }
-                    search_path = programs.search_path
-                    script_names = programs.script_names
-                    script_shell = programs.script_shell
-            # Every path sent is the path its one checked walk reached: the
-            # startup, link and temp-directory checks read those same paths,
-            # and nothing resolves one again before the send. A swap after
-            # the walk is the child's no-follow open's to refuse.
-            labelled = [
-                *(
-                    ("the tool's module path", path)
-                    for paths in origins.values()
-                    for path in paths
-                ),
-                *(
-                    ("the granted path", path)
-                    for paths in grants.values()
-                    for path in paths
-                ),
-            ]
-            walks = _walk_each(path for _, path in labelled)
-            for what, path in labelled:
-                # Walked against no roots, so only a walk that cannot finish
-                # has a reason here.
-                reason = _walk_refusal(what, walks[path])
-                if reason is not None:
-                    raise _grant_link_refusal(subject, reason)
-            origins = _reached(origins, walks)
-            grants = _reached(grants, walks)
-            bag_reached = _reached({"bag": bag_paths}, walks)["bag"]
-            write_grants = (
-                *grants[protocol.FIELD_WRITE_DIRS],
-                *grants[protocol.FIELD_WRITE_FILES],
-            )
-            if write_grants:
-                reason = _dependency_refusal(
-                    (
-                        *_startup_dependencies(
-                            self._worker_path, confinement.InterpreterLayout.current()
-                        ),
-                        *(
-                            (_Dependency("the task scope launcher", scope.launcher),)
-                            if scope is not None
-                            else ()
-                        ),
-                        *(programs.dependencies if programs is not None else ()),
-                    ),
-                    write_grants,
-                )
-                if reason is not None:
-                    raise _write_refusal(subject, reason)
-            # A mutating tool dispatched under the same bag writes every one of
-            # its paths, so a link under any of them is movable even when this
-            # dispatch only reads.
-            writable = (*write_grants, *bag_reached)
-            if writable:
-                for what, path in labelled:
-                    reason = _walk_refusal(what, walks[path].against(writable))
-                    if reason is not None:
-                        raise _grant_link_refusal(subject, reason)
-            if write_grants:
-                refusal = _temp_directory_refusal(subject, write_grants)
-                if refusal is not None:
-                    raise refusal
         if not os.path.isfile(self._worker_path):
             raise SandboxWorkerError(
                 f"The bounded child's script is not a file: {self._worker_path}"
@@ -2592,15 +2585,121 @@ class BoundedRunner:
             audit,
             label,
             scope,
-            search_path,
-            script_names,
-            script_shell,
+            programs,
         )
         try:
             run.execute()
         finally:
             run.end()
         return run.outcome()
+
+    def _isolated_rules(
+        self,
+        entry_point: str,
+        module: str,
+        arguments: Mapping[str, JsonValue],
+        declared: Optional[JsonValue],
+        carries_programs: bool,
+        label: Optional[str],
+        scope: Optional[_TaskScope],
+    ) -> tuple[
+        Mapping[str, tuple[str, ...]],
+        Mapping[str, tuple[str, ...]],
+        Optional[_Programs],
+    ]:
+        """The origin rules, path grants and resolved programs of an isolated run.
+
+        Each path sent is the path its one checked walk reached, and every
+        pre-spawn refusal of an isolated run is raised here: a path whose
+        walk cannot finish or passes a link the dispatch or its bag may
+        write, a write grant over what a child starts from or a declared
+        program's lookup reads, and a write grant over the temp directory.
+        programs is None when the dispatch declares none.
+        """
+        subject = _subject_of(entry_point, label)
+        origins = _origin_rules(
+            _modules_to_grant(entry_point, module, arguments), subject
+        )
+        grants = _NO_GRANTS
+        if entry_point == BOUNDED_TOOL_ENTRY_POINT:
+            grants = _path_grants(arguments, subject)
+        bag_paths = tuple(path for paths in grants.values() for path in paths)
+        programs: Optional[_Programs] = None
+        if carries_programs:
+            programs = resolve_executables(declared, subject)
+            if programs.files:
+                grants = {
+                    **grants,
+                    protocol.FIELD_READ_DIRS: (
+                        *grants[protocol.FIELD_READ_DIRS],
+                        *programs.library_dirs,
+                    ),
+                    protocol.FIELD_READ_FILES: (
+                        *grants[protocol.FIELD_READ_FILES],
+                        *programs.files,
+                    ),
+                }
+        # Every path sent is the path its one checked walk reached: the
+        # startup, link and temp-directory checks read those same paths,
+        # and nothing resolves one again before the send. A swap after
+        # the walk is the child's no-follow open's to refuse.
+        labelled = [
+            *(
+                ("the tool's module path", path)
+                for paths in origins.values()
+                for path in paths
+            ),
+            *(
+                ("the granted path", path)
+                for paths in grants.values()
+                for path in paths
+            ),
+        ]
+        walks = _walk_each(path for _, path in labelled)
+        for what, path in labelled:
+            # Walked against no roots, so only a walk that cannot finish
+            # has a reason here.
+            reason = _walk_refusal(what, walks[path])
+            if reason is not None:
+                raise _grant_link_refusal(subject, reason)
+        origins = _reached(origins, walks)
+        grants = _reached(grants, walks)
+        bag_reached = _reached({"bag": bag_paths}, walks)["bag"]
+        write_grants = (
+            *grants[protocol.FIELD_WRITE_DIRS],
+            *grants[protocol.FIELD_WRITE_FILES],
+        )
+        if write_grants:
+            reason = _dependency_refusal(
+                (
+                    *_startup_dependencies(
+                        self._worker_path, confinement.InterpreterLayout.current()
+                    ),
+                    *(
+                        (_Dependency("the task scope launcher", scope.launcher),)
+                        if scope is not None
+                        else ()
+                    ),
+                    *(programs.dependencies if programs is not None else ()),
+                ),
+                write_grants,
+            )
+            if reason is not None:
+                raise _write_refusal(subject, reason)
+        # A mutating tool dispatched under the same bag writes every one of
+        # its paths, so a link under any of them is movable even when this
+        # dispatch only reads.
+        writable = (*write_grants, *bag_reached)
+        if writable:
+            for what, path in labelled:
+                reason = _walk_refusal(what, walks[path].against(writable))
+                if reason is not None:
+                    raise _grant_link_refusal(subject, reason)
+        if write_grants:
+            refusal = _temp_directory_refusal(subject, write_grants)
+            if refusal is not None:
+                raise refusal
+        return origins, grants, programs
 
     @staticmethod
     def _scope_for(

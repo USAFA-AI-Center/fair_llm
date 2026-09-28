@@ -423,8 +423,11 @@ class AbstractSecurityManager(abc.ABC):
         from or a declared program's lookup reads (the interpreter and its
         environment file, its library directories, fairlib's package, the
         worker, the task scope launcher, each declared program and every
-        link on the way), or a granted path reached through a link that a
-        path of its bag or a write grant holds.
+        link on the way), a granted path reached through a link that a
+        path of its bag or a write grant holds, a write grant that is, or
+        holds, the temp directory the child's work directory is made in,
+        or an interpreter name (python3, python) that needs a script while
+        the work directory's mount executes nothing.
 
         In the child, current_isolation() reads the dispatch's level only
         under fairlib's bounded worker, which binds it once the child's own
@@ -449,9 +452,12 @@ class AbstractSecurityManager(abc.ABC):
                 dispatch carries a bag that grants a path that does not
                 exist, declares a program that does not resolve to one the
                 child may be granted, may write what a child starts from
-                or a declared program's lookup reads, or grants a path
+                or a declared program's lookup reads, grants a path
                 through a link that a path of its bag or a write grant
-                holds.
+                holds, may write the temp directory the child's work
+                directory is made in, or declares an interpreter name that
+                needs a script while the work directory's mount executes
+                nothing.
 
         tool_name is the name the registry dispatches the tool under; it
         names the run on its event and in its texts. None reads the tool's
@@ -692,6 +698,14 @@ def bounded_tool_request(
     as four sorted lists of its grants, already normalized in this
     process, so the child rebuilds the same bag without expanding a path
     again against its own home and working directory.
+
+    When the tool declares host programs, the request also carries an
+    executables entry: the list of the bare program names it declares,
+    absent when it declares none. A declaration that is not a tuple of
+    bare program names is refused here. The entry point takes no such
+    argument: the backend resolves and grants the names for an isolated
+    dispatch and removes the entry before the entry point runs, as
+    fairlib's runner does for every dispatch.
     """
     tool_name = _tool_name_of(tool, tool_name)
     cls = type(tool)

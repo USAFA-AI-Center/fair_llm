@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shutil
 import signal
 import sys
 import time
@@ -48,9 +49,9 @@ from fairlib.modules.action.tools.builtin_tools.shell_tool import (
     ShellInput,
     ShellResult,
     ShellTool,
-    _to_text,
 )
 from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.security import bounded_io
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from tests.modules.conftest import (
     PATIENCE_SECONDS,
@@ -201,6 +202,35 @@ def test_extra_programs_keep_sh_and_the_interpreter(root):
 def test_executables_must_be_program_names(root, executables):
     with pytest.raises(ConfigurationError, match="executables"):
         ShellTool(root, executables=executables)  # type: ignore[arg-type]
+
+
+class _LoudList(list):
+    """A list whose repr raises, as a hostile value's may."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError("repr of the list")
+
+
+class _LoudName(str):
+    """A str whose repr raises, as a hostile value's may."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError("repr of the name")
+
+
+@pytest.mark.parametrize(
+    "executables, shown",
+    [
+        (_LoudList(["ls"]), "a _LoudList"),
+        (("ls", _LoudName("/x")), "a tuple"),
+        ([_LoudName("ok"), 3], "a list"),
+        (("ls", "/bin/ls"), "('ls', '/bin/ls')"),
+    ],
+)
+def test_a_malformed_declaration_is_never_reprd_unless_plain(root, executables, shown):
+    with pytest.raises(ConfigurationError) as caught:
+        ShellTool(root, executables=executables)  # type: ignore[arg-type]
+    assert f"not {shown}." in str(caught.value)
 
 
 def test_the_construction_rebuilds_the_tool_in_the_child(root):
@@ -426,12 +456,11 @@ def test_a_missing_root_is_a_typed_failure(tmp_path):
 # The output cap and the rendering, in-process.
 
 
-def test_to_text_handles_bytes_str_and_none():
-    assert _to_text(None) == ""
-    assert _to_text("plain") == "plain"
-    assert _to_text(b"bytes here") == "bytes here"
-    # invalid UTF-8 is replaced, not raised (U+FFFD per replaced byte)
-    assert _to_text(b"\xff\xfe") == "\ufffd\ufffd"
+def test_the_capped_buffer_replaces_invalid_utf8_rather_than_raising():
+    buffer = shell_mod._CappedBuffer(limit=10)
+    buffer.add(b"ok \xff\xfe")
+    # U+FFFD per replaced byte.
+    assert buffer.text() == "ok \ufffd\ufffd"
 
 
 def test_the_capped_buffer_keeps_the_head_and_marks_the_rest():
@@ -448,7 +477,7 @@ def test_the_capped_buffer_keeps_the_head_and_marks_the_rest():
 
 
 def test_the_cap_is_well_below_the_reply_ceiling():
-    assert shell_mod._OUTPUT_CAP_BYTES * 2 < 64 * 1024 * 1024
+    assert shell_mod._OUTPUT_CAP_BYTES * 2 < bounded_io.MAX_REPLY_BYTES
 
 
 def test_render_shows_status_and_streams():
@@ -664,21 +693,46 @@ def test_the_runner_times_out_with_partial_output(root):
 
 
 @linux_only
-def test_a_timeout_signal_that_fails_is_noted_in_the_result(root):
+def test_a_timeout_signal_that_fails_is_noted_in_the_result(root, monkeypatch):
     marker = _marker()
     signals = _Signals(kill_raises=True)
     command = f"echo partial-out; exec {sys.executable} -c 'import time; time.sleep(60)' {marker}"
-    try:
-        result = _run(
-            command,
-            root,
-            0.5,
-            grace=0.3,
-            kill_group=signals.kill_group,
-            set_handler=signals.set_handler,
-        )
-    finally:
-        _force_kill(_processes_with(marker))
+    transports: list[asyncio.SubprocessTransport] = []
+    release = shell_mod._release
+
+    def recording_release(transport: asyncio.SubprocessTransport) -> None:
+        transports.append(transport)
+        release(transport)
+
+    monkeypatch.setattr(shell_mod, "_release", recording_release)
+
+    async def scenario() -> Any:
+        try:
+            return await shell_mod._run_command(
+                "/bin/sh",
+                command,
+                root,
+                0.5,
+                tool_name="shell",
+                grace=0.3,
+                kill_group=signals.kill_group,
+                set_handler=signals.set_handler,
+            )
+        finally:
+            # The signal was refused, so the command outlives the call: end
+            # it and let this loop reap it before the loop closes.
+            _force_kill(_processes_with(marker))
+            deadline = time.monotonic() + PATIENCE_SECONDS
+            for transport in transports:
+                while (
+                    transport.get_returncode() is None and time.monotonic() < deadline
+                ):
+                    await asyncio.sleep(0.05)
+                transport.close()
+
+    result = asyncio.run(scenario())
+    assert len(transports) == 1
+    assert transports[0].get_returncode() is not None
     assert result.timed_out is True
     assert "partial-out" in result.stdout
     assert "timeout signal could not be sent: PermissionError" in result.stderr
@@ -874,9 +928,7 @@ def test_a_long_timeout_runs_under_it_when_no_ceiling_is_set(monkeypatch):
 
 
 @pytest.mark.parametrize("timeout", [10**400, 2**1024])
-def test_a_timeout_a_float_cannot_hold_is_refused_before_any_spawn(
-    root, spawned, timeout
-):
+def test_a_timeout_a_float_cannot_hold_is_refused_by_the_schema(root, timeout):
     from pydantic import ValidationError
 
     schema = ShellTool(root).input_schema
@@ -884,7 +936,6 @@ def test_a_timeout_a_float_cannot_hold_is_refused_before_any_spawn(
         schema.model_validate({"command": "echo hi", "timeout": timeout})
     with pytest.raises(ValidationError):
         schema.model_validate_json(f'{{"command": "echo hi", "timeout": {timeout}}}')
-    assert spawned == []
 
 
 def test_the_description_names_both_interpreter_names(root):
@@ -923,18 +974,32 @@ class TestTheInterpreterNamesInTheIsolatedChild:
         assert f"script {sys.prefix}" in text
         assert "found" in text
 
-    def test_a_script_the_child_rewrites_reaches_only_what_it_may_run(self, root):
+    def test_a_script_the_child_rewrites_reaches_only_what_it_may_run(
+        self, root, tmp_path, monkeypatch
+    ):
         ungranted = next(
             (p for p in ("/usr/bin/id", "/bin/id") if os.path.isfile(p)), None
         )
         if ungranted is None:
             pytest.skip("id is not installed on this host")
+        # An environment whose interpreter directory holds only python3.12,
+        # so python3 and python start it through scripts in the child's
+        # work directory: the scripts the child may rewrite.
+        environment = tmp_path / "scripted-venv"
+        (environment / "bin").mkdir(parents=True)
+        interpreter = environment / "bin" / "python3.12"
+        interpreter.symlink_to(os.path.realpath(sys.executable))
+        shutil.copyfile(Path(sys.prefix) / "pyvenv.cfg", environment / "pyvenv.cfg")
+        (environment / "lib").symlink_to(os.path.realpath(Path(sys.prefix) / "lib"))
+        monkeypatch.setattr(sys, "executable", str(interpreter))
         text = _shell(
             _executor(ShellTool(root)),
-            'p="$(command -v python3)"; { echo "#!/bin/sh"; '
+            'p="$(command -v python3)"; echo "script=$p"; { echo "#!/bin/sh"; '
             f'echo "exec {ungranted}"; }} > rewritten; '
-            'if cat rewritten > "$p" 2>/dev/null; then python3 -c 1; '
-            'else sh rewritten; fi; echo "status=$?"',
+            'if cat rewritten > "$p"; then echo BRANCH=rewrote; python3 -c 1; '
+            'else echo BRANCH=fallback; fi; echo "status=$?"',
         )
+        assert "/.bin/python3" in text, text
+        assert "BRANCH=rewrote" in text, text
         assert "status=126" in text, text
-        assert "Permission denied" in text
+        assert f"exec: {ungranted}: Permission denied" in text

@@ -25,6 +25,7 @@ from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     ConfigurationError,
     ResourceBoundExceededError,
+    ResourceExhaustedError,
     SandboxUnavailableError,
     SandboxWorkerError,
     ToolInvocationError,
@@ -339,11 +340,12 @@ def test_the_driver_reports_a_setup_failure_before_the_student_code(
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "")
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setitem(sys.modules, "pytest", None)
+    monkeypatch.delitem(sys.modules, "student_code", raising=False)
     scope: dict[str, Any] = {"student_code": "RAN = 1\n", "test_code": ""}
     exec(compile(cet._DRIVER, "<driver>", "exec"), scope)
     assert set(scope["result"]) == {"setup_error"}
     assert "pytest" in scope["result"]["setup_error"]
-    assert "RAN" not in scope
+    assert "student_code" not in sys.modules
 
 
 def test_the_report_holds_its_invariants():
@@ -713,6 +715,20 @@ def _feed(counter: Any, *reports: Any) -> dict[str, int]:
     return counter.counts()
 
 
+def _call_hook(counter: Any, hook: str, error: BaseException) -> None:
+    """Feed one of the counter's exception hooks a call that raised error."""
+    from types import SimpleNamespace
+
+    try:
+        raise error
+    except BaseException as raised:
+        call = SimpleNamespace(excinfo=pytest.ExceptionInfo.from_exception(raised))
+    if hook == "makereport":
+        counter.pytest_runtest_makereport(item=None, call=call)
+    else:
+        counter.pytest_exception_interact(node=None, call=call, report=None)
+
+
 class TestTheCountingPlugin:
     """The driver counts each collected test item once, by its node id."""
 
@@ -780,6 +796,25 @@ class TestTheCountingPlugin:
         counts = counter.counts()
         assert counts == {"collected": 0, "passed": 0, "failed": 1, "skipped": 0}
 
+    def test_an_item_skipped_then_failed_counts_only_as_failed(self):
+        counter = _counter()
+        _items(counter, 1)
+        counts = _feed(
+            counter,
+            _report("t.py::test_add", "call", "skipped"),
+            _report("t.py::test_add", "teardown", "failed"),
+        )
+        assert counts == {"collected": 1, "passed": 0, "failed": 1, "skipped": 0}
+
+    @pytest.mark.parametrize("hook", ["makereport", "exception_interact"])
+    def test_a_memory_error_in_any_hook_is_noted(self, hook):
+        counter = _counter()
+        assert counter.memory_error is False
+        _call_hook(counter, hook, KeyError("not memory"))
+        assert counter.memory_error is False
+        _call_hook(counter, hook, MemoryError())
+        assert counter.memory_error is True
+
     def test_the_counts_always_grade_a_subtest_pass_as_passed(self):
         counter = _counter()
         _items(counter, 1)
@@ -810,3 +845,69 @@ class TestSubtestsInTheIsolatedChild:
         status, text = _grade(_executor(), BAD_ADD, _SUBTESTS)
         assert status == "exit 1, not passed", text
         assert "1 collected, 0 passed, 1 failed, 0 skipped" in text
+
+
+_HUNGRY_TEST = (
+    "from student_code import add\n\n\n"
+    "def test_add():\n"
+    "    bytearray(2 * 1024**3)\n"
+    "    assert add(1, 2) == 3\n"
+)
+_HUNGRY_COLLECTION = (
+    "from student_code import add\n\n"
+    "_HELD = bytearray(2 * 1024**3)\n\n\n"
+    "def test_add():\n"
+    "    assert add(1, 2) == 3\n"
+)
+_UNGRANTABLE_TEST = (
+    "from student_code import add\n\n\n"
+    "def test_add():\n"
+    "    bytearray(2**60)\n"
+    "    assert add(1, 2) == 3\n"
+)
+_MEMORY_BOUND = 512 * 1024 * 1024
+
+
+@linux_only
+@supported_host_only
+@pytest.mark.usefixtures("work_root")
+class TestAMemoryErrorInTheTests:
+    """A MemoryError in a test or the collection is the run's, never the grade."""
+
+    @pytest.mark.parametrize(
+        "tests", [_HUNGRY_TEST, _HUNGRY_COLLECTION], ids=["test", "collection"]
+    )
+    def test_under_a_memory_bound_it_is_the_memory_bound(self, tests):
+        bounds = ComputeBounds(memory_bytes=_MEMORY_BOUND, wall_seconds=60)
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            asyncio.run(
+                BasicSecurityManager().asandbox_code_execution(
+                    cet._DRIVER,
+                    bindings={"student_code": GOOD_ADD, "test_code": tests},
+                    bounds=bounds,
+                )
+            )
+        assert caught.value.bound is Bound.MEMORY
+        assert caught.value.limit == _MEMORY_BOUND
+
+    def test_under_the_settings_memory_bound_the_dispatch_is_exhausted(self, compute):
+        compute(memory_bytes=_MEMORY_BOUND, wall_seconds=120)
+        executor = _executor(CodeExecutionTool(wall_seconds=60))
+        with pytest.raises(ResourceExhaustedError) as caught:
+            _grade(executor, GOOD_ADD, _HUNGRY_TEST)
+        assert caught.value.bound is Bound.MEMORY
+        assert caught.value.tool_name == "run_code_with_tests"
+
+    def test_with_no_memory_bound_it_is_a_raise_that_is_not_passed(self):
+        result = asyncio.run(
+            BasicSecurityManager().asandbox_code_execution(
+                cet._DRIVER,
+                bindings={"student_code": GOOD_ADD, "test_code": _UNGRANTABLE_TEST},
+                bounds=ComputeBounds(wall_seconds=60),
+            )
+        )
+        assert result.raised is not None
+        assert result.raised.type_name == "MemoryError"
+        report = cet._grade(result)
+        assert (report.exit_code, report.passed, report.timed_out) == (-1, False, False)
+        assert "FAILED test_submission.py::test_add - MemoryError" in report.stderr

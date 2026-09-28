@@ -251,23 +251,23 @@ class AbstractTool(ABC):
     executables: Tuple[str, ...] = ()
     """Host programs this tool's isolated child may execute beyond the interpreter.
 
-    A tuple; each is a bare program name, never a path. Each name is a read
-    and execute grant of that program's file, not a bound on what the child
-    executes. The confinement is the boundary: a
-    program the child runs, or writes and runs, is confined like the child.
-    Honored at IsolationLevel.ISOLATED only, and resolved there only; a
-    bounded dispatch has nothing to grant and ignores it. Each name must
-    resolve, on the backend's host, to a regular executable file it may
-    grant; one that does not refuses the run before it starts, naming the
-    program. A script's first interpreter must be declared as well, so a
-    script starting with #!/usr/bin/env X needs env and X declared; the check
-    covers the first interpreter only. fairlib's own backend looks a bare
-    name up on a fixed search path, never the agent's PATH; python3 and
-    python start the running interpreter as it was started, from the
-    interpreter's directory when its entry of the name is that interpreter,
-    otherwise through a script in a directory the child's PATH holds first,
-    before the directories the other declared names were found in. The
-    default, empty, grants nothing beyond the interpreter. Inside the isolated child a tool may be unable to signal a
+    A tuple; each is a bare program name, never a path. Each name is a read and
+    execute grant of that program's file, not a bound on what the child
+    executes. The confinement is the boundary: a program the child runs, or
+    writes and runs, is confined like the child. Honored at
+    IsolationLevel.ISOLATED only, and resolved there only; a bounded dispatch
+    has nothing to grant and ignores it. Each name must resolve, on the
+    backend's host, to a regular executable file it may grant; one that does
+    not refuses the run before it starts, naming the program. A script's first
+    interpreter must be declared as well, so a script starting with
+    #!/usr/bin/env X needs env and X declared; the check covers the first
+    interpreter only. fairlib's own backend looks a bare name up on a fixed
+    search path, never the agent's PATH; python3 and python start the running
+    interpreter as it was started, from the interpreter's directory when its
+    entry of the name is that interpreter, otherwise through a script in a
+    directory the child's PATH holds first, before the directories the other
+    declared names were found in. The default, empty, grants nothing beyond the
+    interpreter. Inside the isolated child a tool may be unable to signal a
     program it starts, so subprocess.run with a timeout cannot end one below
     Landlock ABI 6; a declared program's time bound is the dispatch wall
     (limits.compute.tools.<name>.wall_seconds).

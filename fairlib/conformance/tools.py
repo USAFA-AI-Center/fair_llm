@@ -346,12 +346,15 @@ class _Route:
     through_executor is True for a tool that runs in a child, which is
     dispatched through a ToolExecutor rather than called in-process;
     in_child is True when the manager's policy answered a child dispatch;
-    unreachable is the skip reason when the dispatch cannot run here.
+    unreachable is the skip reason when the dispatch cannot run here;
+    undecided names the raise when the dispatch policy gave no answer, so
+    whether the tool runs in a child is unknown.
     """
 
     through_executor: bool
     in_child: bool = False
     unreachable: str = ""
+    undecided: str = ""
 
 
 def _declared_level(tool: AbstractTool) -> Optional[IsolationLevel]:
@@ -376,7 +379,9 @@ def _route(case: ToolConformanceCase) -> _Route:
     bound, a SandboxUnavailableError is the executor saying the dispatch
     needs one, so the checks are skipped with its reason. The class rule
     the executor applies first, a refusal with a manager bound, and any
-    other raise are left to the executor's dispatch, which reports them.
+    other raise are left to the executor's dispatch, which reports them; a
+    raise from the dispatch policy itself is also recorded as undecided,
+    since the policy never said whether the tool runs in a child.
     """
     tool = case.tool
     name = case.report_name
@@ -389,7 +394,11 @@ def _route(case: ToolConformanceCase) -> _Route:
         registry = ToolRegistry()
         registry.register_tool(tool)
         (registered,) = registry.get_all_tools()
-        decided = ToolExecutor(registry, manager)._dispatch_for(tool, registered)
+        executor = ToolExecutor(registry, manager)
+    except Exception:
+        return _Route(through_executor=True)
+    try:
+        decided = executor._dispatch_for(tool, registered)
     except SandboxUnavailableError as exc:
         if manager is not None:
             return _Route(through_executor=True)
@@ -401,8 +410,8 @@ def _route(case: ToolConformanceCase) -> _Route:
                 "manager that reaches that level."
             ),
         )
-    except Exception:
-        return _Route(through_executor=True)
+    except Exception as exc:
+        return _Route(through_executor=True, undecided=exception_type_name(exc))
     if exact_isinstance(decided, BoundedDispatch):
         if manager is None:
             return _Route(through_executor=True, in_child=True)
@@ -776,11 +785,21 @@ async def _check_child_construction(case: ToolConformanceCase) -> ConformanceFin
     that declares an isolation level, on itself or its class, and for one
     the dispatch policy sends to a child (a tool named under
     limits.compute.tools, or one the case manager's compute_bounds_for
-    bounds). Any other tool is never rebuilt and passes as in-process.
+    bounds). Any other tool is never rebuilt and passes as in-process; a
+    tool whose dispatch policy raised fails, since whether it runs in a
+    child is unknown.
     """
     check = "child_construction"
-    if _declared_level(case.tool) is None and not _route(case).in_child:
-        return _passed(check, "in-process: not rebuilt in a child")
+    if _declared_level(case.tool) is None:
+        route = _route(case)
+        if route.undecided:
+            return _failed(
+                check,
+                f"the dispatch policy raised {route.undecided}; whether the "
+                "tool runs in a child is unknown",
+            )
+        if not route.in_child:
+            return _passed(check, "in-process: not rebuilt in a child")
     try:
         request = bounded_tool_request(case.tool, _NoInput())
     except ConfigurationError as exc:

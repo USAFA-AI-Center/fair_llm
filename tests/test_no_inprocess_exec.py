@@ -348,11 +348,6 @@ def test_only_the_known_files_start_processes() -> None:
     assert starting == ALLOWED_PROCESS_FILES
 
 
-def test_the_code_execution_tool_starts_nothing_itself() -> None:
-    path = FAIRLIB / "modules/action/tools/code_execution_tool.py"
-    assert _process_sites(ast.parse(path.read_text())) == []
-
-
 @pytest.mark.parametrize(
     "source, spelling",
     [

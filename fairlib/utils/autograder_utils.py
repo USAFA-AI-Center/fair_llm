@@ -125,7 +125,9 @@ def create_agent(
     Args:
         security_manager: The manager the agent's executor binds for every
             dispatch. A tool that runs code, such as CodeExecutionTool,
-            needs one that reaches IsolationLevel.ISOLATED.
+            needs one that reaches IsolationLevel.ISOLATED. The agent binds
+            it for its whole run, so a capability bag on it grants the
+            agent's model as well as its tools.
         grading_wall_seconds: When set, the agent also gets a
             CodeExecutionTool whose runs are bounded by this many seconds
             (0 leaves the bound to limits.compute, whose 0 is unlimited).
@@ -141,7 +143,8 @@ def create_agent(
             "security_manager, and CodeExecutionTool runs every grade in an "
             "isolated child through the executor's manager. Pass "
             "security_manager=BasicSecurityManager.from_settings(settings) "
-            "(with a capability bag granting code_execution)."
+            "with a capability bag granting code_execution and the agent's "
+            "model, since the agent binds that manager for its whole run."
         )
     tool_registry = ToolRegistry()
     for tool in tools or []:

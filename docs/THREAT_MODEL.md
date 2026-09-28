@@ -185,7 +185,10 @@ remains permissive for grant checks.
   can change what pytest reports, and can forge the driver's setup-failure
   report, so a tampered run can also end as a `ConfigurationError` that
   names a setup cause. A result of any shape but the driver's is never a
-  pass, and a worker failure is never a grade. With its
+  pass, and a worker failure is never a grade. A `MemoryError` raised in a
+  test or during collection ends the run, as the memory bound under one and
+  as a not-passed raise with none; student code can raise one itself to end
+  the run that way, never as a pass. With its
   `wall_seconds` and `limits.compute.wall_seconds` both 0, the default, a
   grade that hangs never returns: the agent's run waits on it until a cancel
   or the end of the process. Set `wall_seconds` per assignment.

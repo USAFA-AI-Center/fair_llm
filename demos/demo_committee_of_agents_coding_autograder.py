@@ -119,6 +119,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from fairlib import (
+    AbstractSecurityManager,
     AgentEventBus,
     BasicSecurityManager,
     BoundedRunEvent,
@@ -156,7 +157,7 @@ def create_grader(
     role_description: str,
     tools: Optional[List[AbstractTool]] = None,
     events: Optional[AgentEventBus] = None,
-    security_manager: Optional[BasicSecurityManager] = None,
+    security_manager: Optional[AbstractSecurityManager] = None,
     grading_wall_seconds: Optional[float] = None,
 ) -> SimpleAgent:
     """Build one stateless committee grader via the shared agent factory."""
