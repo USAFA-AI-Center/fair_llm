@@ -165,7 +165,7 @@ requests-oauthlib==2.0.0
 rich==15.0.0
 rpds-py==0.25.1
 rsa==4.9.1
-ruff==0.16.8
+ruff==0.16.9
 safetensors==0.5.3
 scikit-learn==1.9.1
 scipy==1.17.1
@@ -198,7 +198,7 @@ typing-extensions==4.16.0
 typing-inspection==0.4.1
 tzdata==2025.2
 urllib3==2.5.0
-uv==0.12.17
+uv==0.12.19
 uvicorn==0.34.3
 uvloop==0.21.0 ; platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'
 watchfiles==1.2.0
