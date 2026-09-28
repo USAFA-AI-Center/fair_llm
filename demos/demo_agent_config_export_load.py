@@ -131,10 +131,6 @@ def build_calculator_agent(llm, prompt_builder: PromptBuilder) -> SimpleAgent:
     The builder is injected at planner construction - the recommended shape
     for applications.
     """
-    print("\n" + "=" * 60)
-    print("BUILDING AGENT")
-    print("=" * 60)
-
     tool_registry = ToolRegistry()
     tool_registry.register_tool(SafeCalculatorTool())
 
@@ -186,6 +182,9 @@ async def main():
 
     llm = HuggingFaceAdapter(MODEL_NAME)
 
+    print("\n" + "=" * 60)
+    print("BUILDING AGENT")
+    print("=" * 60)
     original_agent = build_calculator_agent(llm, build_calculator_prompts())
     await test_agent(original_agent, "Original Agent")
 
@@ -456,19 +455,21 @@ async def demonstrate_live_prompt_swap(agent: SimpleAgent):
 
     config = json.loads(swap_path.read_text(encoding="utf-8"))
     config["prompts"]["content"]["role_definition"] = (
-        "You are a terse calculator assistant. Use the calculator tool for "
-        "every computation and answer with the bare number only - no "
-        "sentences, no punctuation, just the numeric result."
+        "You are a calculator assistant who writes numbers out in words. Use "
+        "the calculator tool for every computation, then give the final "
+        "answer as the result spelled out in English words (for example, 42 "
+        "is written 'forty-two'), never as digits."
     )
     swap_path.write_text(
         json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
-    print("Edited role_definition in the file (terse persona).")
+    print("Edited role_definition in the file (numbers-in-words persona).")
+    print("Before the swap the answers were digits; watch them turn into words.")
 
     load_prompts_into_agent(str(swap_path), agent)
     print("Hot-reloaded prompts via load_prompts_into_agent.")
 
-    await test_agent(agent, "After live prompt swap (terse persona)")
+    await test_agent(agent, "After live prompt swap (numbers-in-words persona)")
 
 
 async def demonstrate_live_registry_swap(agent: SimpleAgent):

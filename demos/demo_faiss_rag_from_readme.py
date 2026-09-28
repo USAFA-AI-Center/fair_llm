@@ -22,6 +22,7 @@ from fairlib import (
     LongTermMemory,
     RAGQueryTool,
     ReActPlanner,
+    RoleDefinition,
     SentenceTransformerEmbedder,
     SimpleAgent,
     SimpleRetriever,
@@ -144,18 +145,22 @@ async def main():
     executor = ToolExecutor(tool_registry)
     working_memory = WorkingMemory()
 
-    rag_agent = SimpleAgent(llm, planner, executor, working_memory)
-    rag_agent.events.subscribe(ToolCallPostEvent, on_tool_call)
-    rag_agent.role_description = (
+    # The role reaches the model through the planner's prompt builder, the
+    # seam every planner renders its system prompt from.
+    planner.prompt_builder.role_definition = RoleDefinition(
         "You are a helpful AI assistant and an expert on the FAIR-LLM framework. "
         "You MUST use the 'search_knowledge_base' tool to answer questions about "
-        "the framework, its principles, or its architecture, with a fresh "
-        "search for every question, even when earlier passages look related. "
+        "the framework, its principles, or its architecture. Your first "
+        "action for every new question is a search_knowledge_base call made "
+        "for that question, even when earlier passages look related; never "
+        "answer a question before that search. "
         "Answer only from what the returned passages say, never from memory. "
         "A passage can stop partway through: when one announces a list or a "
         "definition that none of the passages contains, search again using "
         "the words it introduces before you answer."
     )
+    rag_agent = SimpleAgent(llm, planner, executor, working_memory)
+    rag_agent.events.subscribe(ToolCallPostEvent, on_tool_call)
     logger.info("RAG Agent created with re-ranked retriever.")
 
     questions = [

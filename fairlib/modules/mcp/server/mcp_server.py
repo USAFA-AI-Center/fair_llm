@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from mcp.server import Server
     from mcp.server.stdio import stdio_server
     from mcp.types import (
+        CallToolResult,
         GetPromptResult,
         Prompt,
         PromptArgument,
@@ -31,6 +32,7 @@ else:
         from mcp.server import Server
         from mcp.server.stdio import stdio_server
         from mcp.types import (
+            CallToolResult,
             GetPromptResult,
             Prompt,
             PromptArgument,
@@ -45,6 +47,7 @@ else:
         MCP_INSTALLED = False
         Server = None
         stdio_server = None
+        CallToolResult = None
         GetPromptResult = None
         Prompt = None
         PromptArgument = None
@@ -53,12 +56,17 @@ else:
         TextContent = None
         Tool = None
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import FairlibError, ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.limits import bounded, exception_text
 from fairlib.core.log import get_logger
 from fairlib.modules.action.executor import ToolExecutor
 
 logger = get_logger(__name__)
+
+# A failed call's text returns to the client, which may have sent a large
+# input that the error message echoes, so it is cut to this many characters.
+_ERROR_TEXT_CHARS = 4000
 
 # The two roles MCP allows on a prompt message.
 _PromptRole = Literal["user", "assistant"]
@@ -185,19 +193,28 @@ class MCPServer:
         @self._server.call_tool()
         async def handle_call_tool(
             name: str, arguments: Dict[str, Any]
-        ) -> Sequence[TextContent]:
+        ) -> CallToolResult:
             """Run the tool through ToolExecutor, which validates the arguments
-            and renders the output. A ToolInvocationError is reported back to
-            the client as text."""
+            and renders the output.
+
+            A typed failure is returned as the protocol's tool error, a
+            result with isError set, so the client reads it as a failed
+            call rather than as the tool's output. Its text is bounded,
+            since it can carry the client's own input back.
+            """
             try:
                 result = await self._executor.aexecute(name, arguments)
-                return [TextContent(type="text", text=result)]
-            except ToolInvocationError as exc:
-                return [
-                    TextContent(
-                        type="text", text=f"Error executing tool '{name}': {exc}"
-                    )
-                ]
+            except FairlibError as exc:
+                text = bounded(
+                    f"Error executing tool '{name}': {exception_text(exc)}",
+                    _ERROR_TEXT_CHARS,
+                )
+                return CallToolResult(
+                    content=[TextContent(type="text", text=text)], isError=True
+                )
+            return CallToolResult(
+                content=[TextContent(type="text", text=result)], isError=False
+            )
 
     def _setup_prompt_handlers(self) -> None:
         @self._server.list_prompts()

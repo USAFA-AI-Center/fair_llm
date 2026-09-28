@@ -50,6 +50,11 @@ What it shows:
     Brave Search is unavailable, the Researcher runs without tools and
     only the Analyst and Writer workers have tools.
 
+Every run opens with a scripted request that needs no web search (two
+independent calculations for the Analyst, then a write-up for the Writer),
+so the fan-out and the delegation chain are visible even without Brave
+Search; the interactive session follows and ends at end of input.
+
 A note on stochasticity: a real local model drives the manager and every
 worker. Delegation quality and whether independent subtasks fan out in a
 single turn depend on the model's output on a given run; the run completes
@@ -347,7 +352,9 @@ async def build_research_team(llm):
         researcher_mcp = brave_registry
     else:
         print("    WARNING: No search capability available.")
-        print("    The Researcher will operate without web search tools.")
+        print("    The team runs without the Researcher: only the Analyst and")
+        print("    the Writer are delegable, so web research requests cannot be")
+        print("    answered in this run.")
 
     print(f"    Search source: {search_source}")
 
@@ -366,7 +373,10 @@ async def build_research_team(llm):
         mcp_registry=researcher_mcp,
         max_steps=3,
     )
-    print(f"    Researcher agent ready [{search_source}]")
+    if has_brave_search:
+        print(f"    Researcher agent ready [{search_source}]")
+    else:
+        print("    Researcher agent built, but it has no search tool")
 
     # ANALYST: Uses SafeCalculatorTool for math
     analyst = create_worker_agent(
@@ -401,19 +411,27 @@ async def build_research_team(llm):
     #   barrier, because overlapping mutations can interleave badly.
     print_step(3, "Wrapping workers as typed tools (WorkerAgentTool)")
 
-    worker_tools = [
-        WorkerAgentTool(
-            researcher,
-            name="researcher",
-            description=(
-                "Delegate a web research subtask, phrased as a complete "
-                "question, to a research specialist that can search the web "
-                "for current prices, statistics, news, and facts. It cannot "
-                "do math and cannot write reports. It searches once and "
-                "returns what it finds."
-            ),
-            side_effect=SideEffect.READ_ONLY,
-        ),
+    worker_tools = []
+    if has_brave_search:
+        worker_tools.append(
+            WorkerAgentTool(
+                researcher,
+                name="researcher",
+                description=(
+                    "Delegate a web research subtask, phrased as a complete "
+                    "question, to a research specialist that can search the web "
+                    "for current prices, statistics, news, and facts. It cannot "
+                    "do math and cannot write reports. It searches once and "
+                    "returns what it finds."
+                ),
+                side_effect=SideEffect.READ_ONLY,
+            )
+        )
+    else:
+        # A researcher with no search tool would be advertised to the
+        # manager as a web searcher it is not, so it stays off the roster.
+        print("    researcher: left off the roster (no search tool to give it)")
+    worker_tools += [
         WorkerAgentTool(
             analyst,
             name="analyst",
@@ -499,7 +517,7 @@ async def build_research_team(llm):
     )
     print("    Manager ready: a plain SimpleAgent whose tools are the workers.")
 
-    return manager, brave_registry, reporter
+    return manager, brave_registry, reporter, has_brave_search
 
 
 # ==============================================================================
@@ -542,23 +560,61 @@ async def run_preset_demo(manager, reporter):
     return result
 
 
-async def run_interactive(manager):
+async def run_scripted_opening(manager, reporter):
+    """Run one request that needs no web search, so every run shows the team.
+
+    The two calculations are independent of each other, so the manager can
+    delegate both to the Analyst in one turn and the executor runs them in
+    parallel; the write-up needs both results, so the Writer is called in a
+    later turn.
+    """
+    print_section("SCRIPTED OPENING (no web search needed)")
+    query = (
+        "Two independent calculations: what is 15% of 8,500, and what is "
+        "8,500 divided by 12? Then have the writer turn both results into a "
+        "two-sentence budget note."
+    )
+    print(f"\n  Query: {query}")
+    print("  Expected numbers: 15% of 8,500 = 1275; 8,500 / 12 = 708.33 (rounded).")
+    print("-" * 70)
+
+    result = await manager.arun(query)
+
+    print("\n" + "=" * 70)
+    print("  FINAL REPORT")
+    print("=" * 70)
+    print(result)
+
+    print("\n  Delegations this run (from the event bus):")
+    for line in reporter.log:
+        print(f"    {line}")
+    reporter.log.clear()
+    return result
+
+
+async def run_interactive(manager, has_brave_search: bool):
     """Run in interactive mode, accepting queries from the user."""
     print_section("INTERACTIVE MODE")
     print("\n  The research team is ready for your queries!")
     print("  The team consists of:")
     print("    - Manager:    A plain SimpleAgent that delegates via worker tools")
-    print("    - Researcher: Searches the web for information")
+    if has_brave_search:
+        print("    - Researcher: Searches the web for information")
+    else:
+        print("    - (no Researcher: Brave Search is not available in this run)")
     print("    - Analyst:    Performs mathematical calculations")
     print("    - Writer:     Synthesizes findings into reports")
     print("\n  Example queries:")
-    print(
-        '    - "Find the price of Ethereum and calculate how many I can buy with $2,000"'
-    )
-    print('    - "Research the latest AI trends and write a brief summary"')
+    if has_brave_search:
+        print(
+            '    - "Find the price of Ethereum and calculate how many I can buy '
+            'with $2,000"'
+        )
+        print('    - "Research the latest AI trends and write a brief summary"')
+        print('    - "Separately: find the price of Bitcoin, and compute 5000 / 3.14"')
+        print("      (independent subtasks like these can fan out in one turn)")
     print('    - "What is 15% of 8,500?"')
-    print('    - "Separately: find the price of Bitcoin, and compute 5000 / 3.14"')
-    print("      (independent subtasks like these can fan out in one turn)")
+    print('    - "Compute 2,400 * 1.07 and write a one-line note about the result"')
     print("\n  Type 'exit' to quit.\n")
 
     while True:
@@ -579,9 +635,11 @@ async def run_interactive(manager):
             print(result)
             print()
 
-        except (KeyboardInterrupt, EOFError):
-            # Ctrl-C, or stdin closed (a pipe or CI run): stop cleanly
-            # instead of re-prompting forever.
+        except EOFError:
+            # stdin closed (a pipe or CI run): the input is finished.
+            print("\n\n  End of input. Goodbye!")
+            break
+        except KeyboardInterrupt:
             print("\n\n  Interrupted. Goodbye!")
             break
         except Exception as e:
@@ -635,13 +693,20 @@ async def main():
     # ------------------------------------------------------------------
     # Build and run the team
     # ------------------------------------------------------------------
-    manager, brave_registry, reporter = await build_research_team(llm)
+    manager, brave_registry, reporter, has_brave_search = await build_research_team(llm)
+
+    # The scripted opening needs no web search, so it runs on every machine.
+    await run_scripted_opening(manager, reporter)
 
     # Choose mode based on command-line args
     if "--preset" in sys.argv:
-        await run_preset_demo(manager, reporter)
+        if has_brave_search:
+            await run_preset_demo(manager, reporter)
+        else:
+            print("\n  --preset needs web search (the Bitcoin price); Brave Search")
+            print("  is not available, so the preset query is skipped.")
     else:
-        await run_interactive(manager)
+        await run_interactive(manager, has_brave_search)
 
     # ------------------------------------------------------------------
     # Cleanup MCP connections

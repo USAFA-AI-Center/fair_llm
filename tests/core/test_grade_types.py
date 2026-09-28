@@ -1,0 +1,101 @@
+"""The score invariants FinalGrade and GradingCriterion hold at validation."""
+
+import pytest
+from pydantic import ValidationError
+
+from fairlib.core.types import FinalGrade, GradingCriterion
+
+
+def _criterion(score: int, max_score: int, name: str = "Thesis") -> GradingCriterion:
+    return GradingCriterion(
+        criterion=name, score=score, max_score=max_score, justification="Checked."
+    )
+
+
+class TestGradingCriterionBounds:
+    """A criterion score lies in 0..max_score inclusive."""
+
+    @pytest.mark.parametrize("score,max_score", [(0, 10), (10, 10), (7, 10), (0, 0)])
+    def test_a_score_inside_the_bounds_validates(self, score, max_score):
+        assert _criterion(score, max_score).score == score
+
+    @pytest.mark.parametrize("score,max_score", [(18, 15), (105, 100), (11, 10)])
+    def test_a_score_above_its_max_is_refused(self, score, max_score):
+        with pytest.raises(ValidationError, match="above its max_score"):
+            _criterion(score, max_score)
+
+    def test_a_negative_score_is_refused(self):
+        with pytest.raises(ValidationError, match="negative"):
+            _criterion(-1, 10)
+
+    def test_a_negative_max_score_is_refused(self):
+        with pytest.raises(ValidationError):
+            _criterion(0, -5)
+
+    def test_a_nested_refusal_locates_the_criterion(self):
+        """Inside a FinalGrade the error's location names the criterion index."""
+        entry = {"criterion": "c", "max_score": 15, "justification": "j"}
+        with pytest.raises(ValidationError) as caught:
+            FinalGrade.model_validate(
+                {
+                    "graded_criteria": [
+                        {**entry, "score": 5},
+                        {**entry, "score": 18},
+                    ],
+                    "overall_feedback": "f",
+                    "final_score": 23,
+                }
+            )
+        assert caught.value.errors()[0]["loc"] == ("graded_criteria", 1)
+
+    def test_json_validation_applies_the_same_bounds(self):
+        with pytest.raises(ValidationError, match="above its max_score"):
+            GradingCriterion.model_validate_json(
+                '{"criterion": "c", "score": 18, "max_score": 15, "justification": "j"}'
+            )
+
+
+class TestFinalGradeTotal:
+    """final_score equals the sum of the criterion scores exactly."""
+
+    def test_a_total_equal_to_the_sum_validates(self):
+        grade = FinalGrade(
+            graded_criteria=[_criterion(8, 10), _criterion(7, 10, "Evidence")],
+            overall_feedback="Good.",
+            final_score=15,
+        )
+        assert grade.final_score == 15
+
+    @pytest.mark.parametrize("declared", [14, 16, 55])
+    def test_a_total_off_the_sum_is_refused(self, declared):
+        with pytest.raises(ValidationError, match="sum of the criterion scores"):
+            FinalGrade(
+                graded_criteria=[_criterion(8, 10), _criterion(7, 10, "Evidence")],
+                overall_feedback="Good.",
+                final_score=declared,
+            )
+
+    def test_an_empty_rubric_totals_zero(self):
+        grade = FinalGrade(graded_criteria=[], overall_feedback="None.", final_score=0)
+        assert grade.final_score == 0
+
+    def test_an_empty_rubric_with_a_nonzero_total_is_refused(self):
+        with pytest.raises(ValidationError, match="sum of the criterion scores"):
+            FinalGrade(graded_criteria=[], overall_feedback="None.", final_score=5)
+
+    def test_a_nested_criterion_over_its_max_is_refused(self):
+        with pytest.raises(ValidationError, match="above its max_score"):
+            FinalGrade.model_validate(
+                {
+                    "graded_criteria": [
+                        {
+                            "criterion": "c",
+                            "score": 105,
+                            "max_score": 100,
+                            "justification": "j",
+                        }
+                    ],
+                    "overall_feedback": "f",
+                    "final_score": 105,
+                }
+            )

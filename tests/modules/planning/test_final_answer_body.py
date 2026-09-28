@@ -63,6 +63,36 @@ CASES = [
         HEAD + 'tool_input: {"total": 3,\n"unit": "files"}\n',
         '{"total": 3,\n"unit": "files"}',
     ),
+    (
+        "one_json_string_literal_is_its_text",
+        HEAD + 'tool_input: "Sprint Review is booked in Denver."\n',
+        "Sprint Review is booked in Denver.",
+    ),
+    (
+        "literal_with_escapes_and_a_raw_newline",
+        HEAD + 'tool_input: "Say \\"hi\\".\nBye.\\tDone."\n',
+        'Say "hi".\nBye.\tDone.',
+    ),
+    (
+        "literal_on_the_next_line",
+        HEAD + 'tool_input:\n"Paris is the capital."',
+        "Paris is the capital.",
+    ),
+    (
+        "opening_quote_then_more_text_is_kept",
+        HEAD + 'tool_input: "Paris" is the capital.\n',
+        '"Paris" is the capital.',
+    ),
+    (
+        "two_literals_are_kept",
+        HEAD + 'tool_input: "Yes" and\n"no"\n',
+        '"Yes" and\n"no"',
+    ),
+    (
+        "unterminated_literal_is_kept",
+        HEAD + 'tool_input: "Paris is the capital.\n',
+        '"Paris is the capital.',
+    ),
 ]
 
 

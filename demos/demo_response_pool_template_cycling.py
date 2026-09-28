@@ -11,7 +11,9 @@ Part A shows direct ResponsePool cycling with no LLM. Part B wires the same
 pool into a small inline tool inside a real HuggingFace-driven agent and asks
 for two redirects in a row: each tool call is printed with the redirect the
 pool rendered, so you can watch the template advance from one call to the
-next and carry on from where Part A left off. The demo also shows state and
+next and carry on from where Part A left off. A LoopGuardTrippedEvent
+subscriber prints a line if the agent ever repeats the same call, so one
+call per question is visible, not assumed. The demo also shows state and
 load_state so the cursor survives a restart.
 
 Run: PYTHONPATH=. python demos/demo_response_pool_template_cycling.py
@@ -25,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from fairlib import (
     HuggingFaceAdapter,
+    LoopGuardTrippedEvent,
     ResponsePool,
     RoleDefinition,
     SimpleAgent,
@@ -65,8 +68,8 @@ class TutorRedirectTool(AbstractTool):
 
     name = "tutor_redirect"
     description = (
-        "Returns the tutor redirect sentence to send to a stuck student, worded "
-        "differently on every call. Pass the hint topic as tool_input."
+        "Returns the one tutor redirect sentence to send to a stuck student "
+        "for the hint topic you pass. Call it once per student question."
     )
     input_schema = HintInput
     output_schema = TextResult
@@ -77,14 +80,26 @@ class TutorRedirectTool(AbstractTool):
 
     async def acall(self, tool_input: HintInput) -> ToolOutput:
         redirect = self.pool.render(hint=tool_input.hint)
-        return TextResult(result=f"The redirect to send is: {redirect}")
+        return TextResult(
+            result=(
+                f"The redirect to send is: {redirect}\n"
+                "Send this redirect, word for word, as your final answer."
+            )
+        )
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
     """Print one tool call: the tool, the hint the agent chose, and the redirect."""
     status = "ok" if event.succeeded else "failed"
+    first_line = event.observation.splitlines()[0] if event.observation else ""
+    print(f"  [{event.tool_name}] {event.tool_input!r} -> {status}: {first_line}")
+
+
+def on_loop_guard(event: LoopGuardTrippedEvent) -> None:
+    """Print a loop-guard trip: the agent repeated one call, or kept failing."""
     print(
-        f"  [{event.tool_name}] {event.tool_input!r} -> {status}: {event.observation}"
+        f"  [loop guard] {event.guard_type.value} at step {event.step}: "
+        f"{event.count} in a row (threshold {event.threshold})"
     )
 
 
@@ -120,9 +135,12 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
         tool_executor=executor,
         memory=WorkingMemory(),
         max_steps=6,
+        # Two identical calls in a row trip the guard, so a repeat shows up.
+        repeat_signature_threshold=2,
     )
     # Each tool call prints the redirect the pool rendered for it.
     agent.events.subscribe(ToolCallPostEvent, on_tool_call)
+    agent.events.subscribe(LoopGuardTrippedEvent, on_loop_guard)
 
     prompts = (
         "A student is stuck factoring x**2 + 5*x + 6. What redirect should I send them?",

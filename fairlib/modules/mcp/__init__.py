@@ -14,6 +14,7 @@ Server usage:
 
 from typing import TYPE_CHECKING, List, Optional
 
+from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
@@ -78,7 +79,7 @@ async def create_mcp_enhanced_registry(
                 logger.warning(
                     "Failed to connect to MCP server '%s': %s",
                     config.name,
-                    str(e),
+                    exception_text(e),
                 )
 
         composite.add_registry(mcp_registry)

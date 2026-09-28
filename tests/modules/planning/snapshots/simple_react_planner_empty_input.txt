@@ -37,4 +37,4 @@ Thought: I should look this up.
 === system ===
 Observation: [echo_tool] Paris
 === user ===
-Review the original user request and the observations in the history. An observation that reports an error or a failed check means that step did not work: handle it or try another way, and never describe it as a success. If the observations show that every part of the original request is done, your ONLY action is to use the 'final_answer' tool to report the result as the observations show it, including anything that failed. If there are still remaining steps in the original request, perform the very next one.
+Review the original user request and the observations in the history. If the observations already answer every part of the original request, your ONLY action is to use the 'final_answer' tool to report that answer as the observations show it. If an observation reports an error or a failed check, that step did not work: handle it or try another way, and never describe it as a success. Otherwise perform the very next remaining step of the original request; do not add checks the user did not ask for.

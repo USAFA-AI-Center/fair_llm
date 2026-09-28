@@ -1462,3 +1462,131 @@ def test_union_type_list_property_keeps_every_declared_field():
     assert set(model.model_fields) == {"query", "limit"}
     assert model.model_fields["limit"].annotation is int
     assert model.model_fields["query"].annotation == Any | None
+
+
+def _group_raising_sse_client(error: BaseException):
+    """An sse_client stand-in whose context entry raises error."""
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _client(url):
+        raise error
+        yield  # pragma: no cover - unreachable, makes this a generator
+
+    return _client
+
+
+def _refused_connect_error() -> Exception:
+    """A transport error chained to a refused connection, as httpx raises it."""
+
+    class ConnectError(Exception):
+        pass
+
+    try:
+        try:
+            raise ConnectionRefusedError(111, "Connect call failed ('127.0.0.1', 9)")
+        except ConnectionRefusedError as refused:
+            raise ConnectError("All connection attempts failed") from refused
+    except ConnectError as err:
+        return err
+
+
+async def _connect_failure(error: BaseException) -> MCPError:
+    pytest.importorskip("mcp")
+    from fairlib.modules.mcp.client import mcp_client
+
+    config = MCPServerConfig(
+        name="brave-search", transport="sse", url="http://127.0.0.1:9/sse", timeout=5
+    )
+    client = mcp_client.MCPClient(config)
+    with (
+        patch.object(mcp_client, "SSE_AVAILABLE", True),
+        patch.object(mcp_client, "sse_client", _group_raising_sse_client(error)),
+    ):
+        with pytest.raises(MCPError) as info:
+            await client.connect()
+    return info.value
+
+
+class TestConnectFailureCause:
+    """A connect failure names its real cause, never the task-group wrapper."""
+
+    @pytest.mark.asyncio
+    async def test_task_group_wrapper_is_unwrapped_to_the_root_cause(self):
+        error = ExceptionGroup(
+            "unhandled errors in a TaskGroup", [_refused_connect_error()]
+        )
+        failure = await _connect_failure(error)
+        text = str(failure)
+        assert "TaskGroup" not in text
+        assert "ConnectError: All connection attempts failed" in text
+        assert "ConnectionRefusedError" in text
+        assert "Connect call failed" in text
+        assert failure.__cause__ is error
+
+    @pytest.mark.asyncio
+    async def test_nested_groups_list_every_leaf_up_to_a_cap(self):
+        leaves = [OSError(f"leaf {n}") for n in range(8)]
+        error = ExceptionGroup(
+            "outer",
+            [ExceptionGroup("inner", leaves[:4]), *leaves[4:]],
+        )
+        text = str(await _connect_failure(error))
+        assert "outer" not in text and "inner" not in text
+        assert "OSError: leaf 0" in text
+        assert "and 3 more" in text
+
+    @pytest.mark.asyncio
+    async def test_hostile_leaf_text_and_group_members_do_not_escape(self):
+        class Hostile(Exception):
+            def __str__(self):
+                raise RuntimeError("hostile __str__")
+
+        class LyingGroup(ExceptionGroup):
+            @property
+            def exceptions(self):
+                raise RuntimeError("hostile exceptions")
+
+        error = LyingGroup("wrapper", [Hostile()])
+        text = str(await _connect_failure(error))
+        assert "<unrenderable Hostile>" in text
+        assert "wrapper" not in text
+
+    @pytest.mark.asyncio
+    async def test_long_cause_text_is_bounded(self):
+        error = ExceptionGroup("wrapper", [OSError("x" * 50_000)])
+        text = str(await _connect_failure(error))
+        assert len(text) < 2_000
+        assert text.endswith("...")
+
+    @pytest.mark.asyncio
+    async def test_plain_error_keeps_its_own_text(self):
+        text = str(await _connect_failure(OSError("no route to host")))
+        assert "OSError: no route to host" in text
+
+    @pytest.mark.asyncio
+    async def test_unreachable_sse_server_reports_the_refused_connection(self):
+        """A real SSE connect to a closed loopback port names the refusal."""
+        pytest.importorskip("mcp")
+        import socket
+
+        from fairlib.modules.mcp.client.mcp_client import SSE_AVAILABLE, MCPClient
+
+        if not SSE_AVAILABLE:
+            pytest.skip("SSE transport not available")
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        client = MCPClient(
+            MCPServerConfig(
+                name="brave-search",
+                transport="sse",
+                url=f"http://127.0.0.1:{port}/sse",
+                timeout=10,
+            )
+        )
+        with pytest.raises(MCPError) as info:
+            await client.connect()
+        text = str(info.value)
+        assert "TaskGroup" not in text
+        assert "ConnectionRefusedError" in text

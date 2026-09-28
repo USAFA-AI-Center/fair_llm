@@ -81,3 +81,12 @@ def test_the_json_planners_add_no_continuation_text(planner_class):
     assert planner._resolve_user_input(history, None) is None
     messages = planner._prepare_and_build_messages(history, None)
     assert [m.content for m in messages[1:]] == [m.content for m in history]
+
+
+def test_the_continuation_leads_with_finishing_and_adds_no_unrequested_checks():
+    """Finishing comes first; a model told first to hunt for failures invents checks."""
+    text = _continuation(HISTORIES["success"])
+    assert text.index("already answer every part") < text.index(
+        "error or a failed check"
+    )
+    assert "do not add checks the user did not ask for" in text

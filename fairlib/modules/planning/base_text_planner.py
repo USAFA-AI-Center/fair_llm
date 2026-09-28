@@ -74,7 +74,10 @@ from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.prompts.schema_render import render_text_input_hint
 from fairlib.core.streaming import consume_model_stream
 from fairlib.modules.planning.example_turns import json_example_turns
-from fairlib.modules.planning.json_recovery import event_text
+from fairlib.modules.planning.json_recovery import (
+    event_text,
+    json_string_literal_text,
+)
 from fairlib.modules.planning.kv_repair import read_field_pairs, schema_key_names
 from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
@@ -104,12 +107,17 @@ FINAL_ANSWER_INPUT_RULE = (
 def final_answer_text(tool_input: object) -> str:
     """The final answer's text from the tool_input a parser read for final_answer.
 
-    A string is the answer as written. Any other value came from a JSON
-    parse (an object, a list, a number) and is kept as the JSON text it was,
-    never as a Python repr.
+    A string is the answer as written, except a string that is exactly one
+    complete JSON string literal (surrounding whitespace aside): that is the
+    JSON rendering of text, and the answer is its decoded text value
+    (json_string_literal_text states the rule). Any other value came from a
+    JSON parse (an object, a list, a number) and is kept as the JSON text it
+    was, never as a Python repr.
     """
     if exact_isinstance(tool_input, str):
-        return exact_str(tool_input)
+        text = exact_str(tool_input)
+        decoded = json_string_literal_text(text)
+        return text if decoded is None else decoded
     return json.dumps(tool_input, ensure_ascii=False, default=str)
 
 

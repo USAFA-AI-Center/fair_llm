@@ -345,3 +345,29 @@ def test_anchored_filter_preserves_indented_remainder_body():
     expected = "  def foo():\n    return 1"
     assert run_filter([completion], anchored=True) == expected
     assert run_filter(list(completion), anchored=True) == expected
+
+
+def test_a_withheld_quoted_body_is_capped(restore_settings_singleton):
+    """A body withheld as a possible JSON string literal counts against the
+    hold cap; past it the stream yields nothing and the run's answer stands."""
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.planner.max_stream_hold_chars = 64
+    stream_filter = KVFinalAnswerStreamFilter()
+    head = 'Thought: x\nAction:\ntool_name: final_answer\ntool_input: "'
+    out = stream_filter.feed(head)
+    out += stream_filter.feed("a" * 100)
+    out += stream_filter.feed('"')
+    out += stream_filter.finish()
+    assert out == ""
+    assert stream_filter._quoted is None
+
+
+def test_a_quoted_word_releases_the_body_as_soon_as_more_text_follows():
+    """Once the opening literal closes and other text follows, the body
+    streams as written without waiting for the end of the stream."""
+    stream_filter = KVFinalAnswerStreamFilter()
+    head = 'Thought: x\nAction:\ntool_name: final_answer\ntool_input: "Paris"'
+    assert stream_filter.feed(head) == ""
+    assert stream_filter.feed(" is the capital") == '"Paris" is the capital'
+    assert stream_filter.finish() == ""

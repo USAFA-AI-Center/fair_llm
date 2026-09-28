@@ -366,6 +366,67 @@ def test_propagate_security_manager_skips_existing_manager() -> None:
     assert leaf_executor.security_manager is restrictive
 
 
+def _leaf_tool_with_own_manager(parent_bag=None):
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    own = BasicSecurityManager(allowed_egress=[("leaf.local", 80)])
+    leaf_executor = ToolExecutor(ToolRegistry(), security_manager=own)
+    leaf = SimpleAgent(
+        llm=_mock_llm(),
+        planner=MagicMock(tool_registry=None, llm=None),
+        tool_executor=leaf_executor,
+        memory=WorkingMemory(),
+        stateless=True,
+    )
+    tool = WorkerAgentTool(
+        leaf, name="leaf", description="leaf worker", parent_bag=parent_bag
+    )
+    return tool, leaf_executor, own
+
+
+def test_kept_worker_manager_under_a_bag_is_reported_as_attenuated(caplog) -> None:
+    """A worker that keeps its own manager is not a warning: under a parent
+    bag every delegation still runs under the attenuated child bag."""
+    import logging
+
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.modules.agent.worker_manager import _propagate_security_manager
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    tool, executor, own = _leaf_tool_with_own_manager(
+        parent_bag=CapabilityBag.from_grants(tools=["leaf"])
+    )
+    with caplog.at_level(logging.DEBUG, logger="fairlib.modules.agent"):
+        _propagate_security_manager([tool], BasicSecurityManager())
+    assert executor.security_manager is own
+    records = [r for r in caplog.records if "'leaf'" in r.getMessage()]
+    assert records
+    assert all(r.levelno < logging.WARNING for r in records)
+    text = " ".join(r.getMessage() for r in records)
+    assert "Skipping" not in text
+    assert "keeps" in text and "attenuated child bag" in text
+
+
+def test_kept_worker_manager_without_a_bag_says_policy_is_not_forwarded(
+    caplog,
+) -> None:
+    import logging
+
+    from fairlib.modules.agent.worker_manager import _propagate_security_manager
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    tool, executor, own = _leaf_tool_with_own_manager()
+    with caplog.at_level(logging.DEBUG, logger="fairlib.modules.agent"):
+        _propagate_security_manager([tool], BasicSecurityManager())
+    assert executor.security_manager is own
+    records = [r for r in caplog.records if "'leaf'" in r.getMessage()]
+    assert records
+    assert all(r.levelno < logging.WARNING for r in records)
+    text = " ".join(r.getMessage() for r in records)
+    assert "keeps" in text and "not forwarded" in text
+    assert "child bag" not in text
+
+
 def test_propagate_security_manager_cycle_guard() -> None:
     from fairlib.modules.agent.worker_manager import _propagate_security_manager
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager

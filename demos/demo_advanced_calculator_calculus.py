@@ -1,5 +1,5 @@
 # demo_advanced_calculator_calculus.py
-"""
+r"""
 This script demonstrates how to assemble a single intelligent agent that can reason,
 respond, and use tools in a mathematically rich environment.
 
@@ -9,10 +9,18 @@ The agent supports:
 
 This serves as a practical tutorial for combining multiple tools under the FAIR-LLM framework.
 Every tool call is printed as it happens (tool name, the input the agent chose,
-and the result), so you can see which tool answered each question.
+and the result), so you can see which tool answered each question. When a
+symbolic form (the integral sign, "d/dx") is typed, the line the parser
+rewrote it to is printed before the agent runs.
+
+The session reads questions from stdin, so a scripted run can feed the
+symbolic forms too, for example:
+    printf 'What is (50 + 25) / 5?\nd/dx x**2 + sin(x)\n∫0 to 1 (1 / (1 + x**2)) dx\nexit\n' \
+        | PYTHONPATH=. python demos/demo_advanced_calculator_calculus.py
 """
 
 import asyncio
+import sys
 
 from fairlib import (
     HuggingFaceAdapter,
@@ -122,12 +130,17 @@ async def main():
     while True:
         try:
             user_input = input("You: ")
+            if not sys.stdin.isatty():
+                # Piped input is not echoed by the terminal; show the question.
+                print(user_input)
             if user_input.lower() in ["exit", "quit"]:
                 print("Agent: Goodbye!")
                 break
 
             # Run the agent's full Reason+Act cycle
             parsed_input = parse_math_expression(user_input)
+            if parsed_input != user_input:
+                print(f"  (parsed the symbolic form into: {parsed_input})")
             agent_response = await agent.arun(parsed_input)
             print(f"Agent: {agent_response}")
 

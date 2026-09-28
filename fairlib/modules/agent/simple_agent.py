@@ -68,6 +68,7 @@ from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
+    exact_str,
     exception_text,
     exception_type_name,
     limit,
@@ -96,6 +97,27 @@ from fairlib.modules.agent.verification import (
 )
 
 logger = get_logger(__name__)
+
+# The rewrite's system message when neither role_description nor the
+# planner's role_definition names a role.
+_DEFAULT_REWRITE_ROLE = "A helpful AI assistant."
+
+
+def _validator_rewrite_request(feedback: str) -> str:
+    """The user turn that asks the model to rewrite a rejected final answer.
+
+    The agent owns this text because the validator rewrite is its own
+    mechanism: the call bypasses the planner, so no PromptBuilder section
+    reaches it. It states the reason and asks for the answer alone; it
+    carries no framing sentence a model could narrate back into the answer.
+    """
+    return (
+        f"Your previous response was not accepted. Reason: {feedback}\n\n"
+        "Write the reply to the user again so that it satisfies that reason, "
+        "keeping the facts and results from the conversation above. Reply "
+        "with only the rewritten answer for the user. Do not mention the "
+        "previous response, the reason, or this request."
+    )
 
 
 def require_shared_tool_registry(
@@ -167,7 +189,14 @@ class SimpleAgent(BaseAgent):
             max_steps: Hard ceiling on reasoning steps per run.
             stateless: If True, memory is cleared before each run (worker use).
             capability: Optional AgentCapability descriptor.
-            role_description: The system role used by the validator rewrite.
+            role_description: The system message of the validator rewrite,
+                and the description a manager sees for this agent as a
+                worker when no other is given. It is not the agent's role in
+                the planner's prompt: that is the planner's role_definition
+                (planner.prompt_builder.role_definition on a text planner).
+                None leaves it unset, and it then reads as the planner's
+                role_definition, or "A helpful AI assistant." when the
+                planner has none.
             events: The event bus every collaborator emits on. None creates
                 a fresh AgentEventBus. The agent binds this bus into the llm,
                 planner, and executor; an executor already bound to a
@@ -222,11 +251,7 @@ class SimpleAgent(BaseAgent):
         self.max_steps = max_steps
         self.stateless = stateless
         self.capability = capability
-        self.role_description: str = (
-            role_description
-            if role_description is not None
-            else "A helpful AI assistant."
-        )
+        self.role_description = role_description
         self.events: AbstractEventBus = (
             events if events is not None else AgentEventBus()
         )
@@ -950,10 +975,13 @@ class SimpleAgent(BaseAgent):
                         outcome=outcome,
                     )
                 verification_failed_flags.append(verification_failed)
-                if outcome.succeeded and not verification_failed:
+                # A verifier rejection is a handled outcome the model reads
+                # as feedback, and ActionVerificationEvent carries it, so it
+                # logs as an observation; a failed tool call logs as an error.
+                if outcome.succeeded:
                     logger.info("Observation: %s", observation)
                 else:
-                    logger.error(observation)
+                    logger.error("Observation: %s", observation)
                 turn_messages.append(
                     self.planner.format_observation_for_memory(
                         outcome.tool_name,
@@ -1139,6 +1167,38 @@ class SimpleAgent(BaseAgent):
         run_options["max_tokens"] = raised
         return raised
 
+    def _default_role_description(self) -> str:
+        """What role_description reads as while unset.
+
+        role_description is the system message of the validator rewrite,
+        which calls the model directly and bypasses the planner, and the
+        description the factory gives a manager when this agent is loaded
+        as a worker and its config gives none. It does not reach the
+        planner's prompt: the agent's role there is the planner's
+        role_definition (planner.prompt_builder.role_definition on a text
+        planner). Unset, it is that role_definition as the planner's prompt
+        capture reports it, so a rewrite runs under the role the agent
+        answered under; a planner that captures no prompt configuration, or
+        has no role_definition, gives "A helpful AI assistant.". A value
+        passed to the constructor or assigned later wins.
+        """
+        planner_role = self._planner_role_definition()
+        return planner_role if planner_role else _DEFAULT_REWRITE_ROLE
+
+    def _planner_role_definition(self) -> Optional[str]:
+        """The planner's role_definition text, or None when it has none.
+
+        Read through AbstractPlanner.capture_prompt_configuration, whose
+        default refuses with ConfigurationError for a planner that has no
+        prompt configuration.
+        """
+        try:
+            capture = self.planner.capture_prompt_configuration()
+        except ConfigurationError:
+            return None
+        role = getattr(getattr(capture, "content", None), "role_definition", None)
+        return exact_str(role) if exact_isinstance(role, str) else None
+
     async def _retry_via_direct_llm(
         self,
         *,
@@ -1155,9 +1215,9 @@ class SimpleAgent(BaseAgent):
         the returned text is identical either way. The planner is
         bypassed; tools do not re-run. The rejected response is shown
         ephemerally - passed to this call but never committed to
-        memory. The framing tells the LLM that the reasoning and tool
-        observations earlier in history are correct and only the
-        wrap-up should change.
+        memory. The system message is role_description; the user turn
+        states the rejection reason and asks for only the rewritten
+        answer, without mention of the rejection or the request.
         """
         history = await self.memory.aget_history()
         system_msg = Message(
@@ -1169,14 +1229,7 @@ class SimpleAgent(BaseAgent):
             content=previous_response,
         )
         feedback_msg = Message(
-            role="user",
-            content=(
-                f"Your previous response was rejected. Reason: {feedback}\n\n"
-                "Keep the work and reasoning above intact - they are correct. "
-                "Only the way you presented your answer to the user needs to "
-                "change. Address the user directly and apply the rejection "
-                "reason above."
-            ),
+            role="user", content=_validator_rewrite_request(feedback)
         )
         rewrite_messages = [system_msg, *history, rejected_turn, feedback_msg]
         try:

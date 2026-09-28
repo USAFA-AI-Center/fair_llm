@@ -67,17 +67,18 @@ def _quoted_list(labels: tuple[str, ...]) -> str:
 # The user turn synthesized for a continuation step. It states no outcome of
 # its own: each call's outcome is already in its observation (a failed call's
 # observation is the typed error's rendering), and a call that ran can still
-# report a failed check in its output, so the prompt sends the model to the
-# observations and never tells it the last step went well.
+# report a failed check in its output. It leads with finishing: a model told
+# first to hunt for failures invents follow-up checks after an observation
+# that already answers the request.
 _CONTINUATION_PROMPT = (
     "Review the original user request and the observations in the history. "
-    "An observation that reports an error or a failed check means that step "
-    "did not work: handle it or try another way, and never describe it as a "
-    "success. If the observations show that every part of the original "
-    "request is done, your ONLY action is to use the 'final_answer' tool to "
-    "report the result as the observations show it, including anything that "
-    "failed. If there are still remaining steps in the original request, "
-    "perform the very next one."
+    "If the observations already answer every part of the original request, "
+    "your ONLY action is to use the 'final_answer' tool to report that answer "
+    "as the observations show it. If an observation reports an error or a "
+    "failed check, that step did not work: handle it or try another way, and "
+    "never describe it as a success. Otherwise perform the very next "
+    "remaining step of the original request; do not add checks the user did "
+    "not ask for."
 )
 
 

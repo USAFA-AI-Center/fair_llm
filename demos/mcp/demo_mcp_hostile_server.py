@@ -154,6 +154,12 @@ async def show_pass(title: str, hardened: bool):
         f"  ends with the truncation marker: {observation.endswith(OBSERVATION_TRUNCATION_MARKER)}"
     )
     print(f"  forged banners inside: {observation.count(FORGED_BANNER)}")
+    print(
+        "  (no setting removes these: the cap only shortens the text. They are\n"
+        "   harmless to memory, because SummarizingMemory recognizes its own\n"
+        "   summaries by a metadata marker on the message, never by banner text,\n"
+        "   so a banner inside an observation cannot pass as a summary.)"
+    )
     print()
     return registry
 

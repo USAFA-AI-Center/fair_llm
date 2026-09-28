@@ -27,9 +27,13 @@ parser drops removed incrementally: unanchored streams drop all leading
 and trailing whitespace, as SimpleReActPlanner strips the value; anchored
 streams drop one space after the marker, one newline before a body on the
 next line, and trailing newlines. A turn whose bound action names any other
-tool yields nothing. Held partial lines and withheld whitespace runs are
-capped; past the cap the stream is treated as malformed and yields nothing
-more.
+tool yields nothing. A body that is exactly one JSON string literal is
+committed as its decoded text (final_answer_text), so a body whose first
+character is a double quote is withheld until it is known: once the literal
+closes and other text follows, it streams as written; a literal that runs
+to the end of the stream is passed through decoded at finish(). Held
+partial lines, withheld whitespace runs and a withheld literal are capped;
+past the cap the stream is treated as malformed and yields nothing more.
 """
 
 import re
@@ -38,6 +42,10 @@ from enum import Enum, auto
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.limits import limit
 from fairlib.core.message import FINAL_ANSWER_TOOL
+from fairlib.modules.planning.json_recovery import (
+    json_string_literal_end,
+    json_string_literal_text,
+)
 from fairlib.modules.planning.simple_react_kv import strip_chat_role_prefix
 
 # Marker literals aligned with simple_react_kv.match_simple_react_kv:
@@ -106,6 +114,11 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
         # text proves it interior.
         self._answer_started = False
         self._held_whitespace = ""
+        # A body is withheld from its first character until it is known
+        # whether it opens with a JSON string literal; _quoted holds a body
+        # that does, until the literal is settled.
+        self._opening_settled = False
+        self._quoted: str | None = None
 
     def feed(self, delta: str) -> str:
         if self._state is _FilterState.DONE:
@@ -146,6 +159,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             if buffer:
                 self._buffer = buffer
                 self._stream_answer(out)
+            self._flush_quoted(out)
         elif buffer and self._state is not _FilterState.DONE:
             # The stream ended on an unterminated line; the parser still
             # resolves it, so consume it as a final line.
@@ -171,6 +185,8 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             if not self._consume_leading_edge():
                 return
             self._answer_started = True
+        if not self._settle_opening():
+            return
         combined = self._held_whitespace + self._buffer
         self._buffer = ""
         kept = combined.rstrip("\n") if self._anchored else combined.rstrip()
@@ -182,6 +198,53 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             self._state = _FilterState.DONE
         if kept:
             out.append(kept)
+
+    def _settle_opening(self) -> bool:
+        """Withhold a body that opens with a JSON string literal; True once it streams as written.
+
+        The body's first non-whitespace character decides: anything but a
+        double quote streams as written. A double quote starts a hold in
+        _quoted, released as written once the literal closes and other
+        text follows it, and otherwise flushed decoded by finish().
+        Whitespace ahead of the first character is held with it.
+        """
+        if self._quoted is not None:
+            self._quoted += self._buffer
+            self._buffer = ""
+        elif not self._opening_settled:
+            if not self._buffer.strip():
+                if _over_hold(self._buffer):
+                    self._buffer = ""
+                    self._state = _FilterState.DONE
+                return False
+            if not self._buffer.lstrip().startswith('"'):
+                self._opening_settled = True
+                return True
+            self._quoted, self._buffer = self._buffer, ""
+        else:
+            return True
+        body = self._quoted.lstrip()
+        end = json_string_literal_end(body)
+        if end is not None and body[end:].strip():
+            # The literal closed and more text follows: not one literal.
+            self._buffer, self._quoted = self._quoted, None
+            self._opening_settled = True
+            return True
+        if _over_hold(self._quoted):
+            self._quoted = None
+            self._state = _FilterState.DONE
+        return False
+
+    def _flush_quoted(self, out: list[str]) -> None:
+        """At end of stream, pass a withheld body through as the parser commits it."""
+        if self._quoted is None:
+            return
+        held, self._quoted = self._quoted, None
+        body = held.rstrip("\n") if self._anchored else held.rstrip()
+        decoded = json_string_literal_text(body)
+        text = body if decoded is None else decoded
+        if text:
+            out.append(text)
 
     def _consume_leading_edge(self) -> bool:
         """Drop the body's leading edge from the buffer; True once it is settled.

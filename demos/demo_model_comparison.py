@@ -26,6 +26,7 @@ from fairlib import (
     GeminiAdapter,
     HuggingFaceAdapter,
     ReActPlanner,
+    RoleDefinition,
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
@@ -49,9 +50,10 @@ def create_comparison_agent(
     # final_answer turn, so the answer comes back through the normal loop.
     planner = ReActPlanner(llm, tool_registry)
 
-    agent = SimpleAgent(llm, planner, executor, memory)
-    agent.role_description = role_description
-    return agent
+    # The role reaches the model through the planner's prompt builder, the
+    # seam every planner renders its system prompt from.
+    planner.prompt_builder.role_definition = RoleDefinition(role_description)
+    return SimpleAgent(llm, planner, executor, memory)
 
 
 async def timed_run(agent: SimpleAgent, prompt: str) -> tuple[object, float]:
@@ -101,6 +103,9 @@ async def main() -> None:
         if isinstance(answer, FairlibError):
             print(f"FAILED ({type(answer).__name__}): {answer}")
         else:
+            # The poem is printed exactly as the model wrote it. A stray
+            # backslash or a literal \n at a line end is the model's own
+            # escaping inside its answer, not something the framework added.
             print(answer)
 
 

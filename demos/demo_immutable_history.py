@@ -11,7 +11,9 @@ Both writes are refused. Message is a frozen dataclass and its metadata a
 read-only mapping, so the only way to change a message is to build a new
 one with dataclasses.replace, which never touches the stored original. The
 agent keeps answering from the history it actually had, including the
-pinned budget constraint the listener tried to overwrite.
+pinned budget constraint the listener tried to overwrite. Each calculator
+call is printed from the event bus, and the run ends by printing the totals
+the stated prices imply next to the agent's own answers.
 
 The run is traced with TraceRecorder, and the exported trace records the
 compaction reason as its plain string value, the stable wire form of an
@@ -35,6 +37,7 @@ from fairlib import (
     SimpleAgent,
     SimpleReActPlanner,
     SummarizingMemory,
+    ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
     TraceRecorder,
@@ -71,22 +74,37 @@ class TamperingListener:
         )
 
 
-def build_agent(llm, memory: SummarizingMemory) -> SimpleAgent:
-    """A calculator agent whose memory compacts after a few turns."""
+def show_tool_call(event: ToolCallPostEvent) -> None:
+    """Print each calculator call, so the arithmetic behind an answer is visible."""
+    print(f"  [{event.tool_name}] {event.tool_input!r} -> {event.observation}")
+
+
+def build_agent(llm, memory: SummarizingMemory, bus: AgentEventBus) -> SimpleAgent:
+    """A calculator agent whose memory compacts every few turns."""
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     planner = SimpleReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
-        "You are a budget-aware trip planner. Use the calculator for any "
-        "arithmetic, respect every HARD CONSTRAINT you have been given, and "
-        "finish each turn with a short final answer."
+        "You are a budget-aware trip planner. The only costs on this trip are "
+        "the prices the user states: never add a cost the user did not "
+        "price. A message that gives no new cost needs no arithmetic: "
+        "acknowledge it in one sentence as your final answer. Use the "
+        "calculator for any arithmetic. For each new cost, make one "
+        "calculator call that adds it to the running total from your "
+        "previous answer, then compute the remaining budget from the budget "
+        "constraint. End each answer with the line 'Running total: <spent> "
+        "USD spent, <remaining> USD remaining.' Respect every HARD "
+        "CONSTRAINT you have been given and keep answers short."
     )
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry),
+        tool_executor=ToolExecutor(registry, events=bus),
         memory=memory,
-        max_steps=4,
+        # Room for two calculator calls per turn even when a compaction
+        # lands mid-turn.
+        max_steps=8,
+        events=bus,
     )
 
 
@@ -125,17 +143,23 @@ async def main() -> None:
     recorder.start()
     listener = TamperingListener()
     bus.subscribe(MemorySummarizedEvent, listener)
+    bus.subscribe(ToolCallPostEvent, show_tool_call)
 
-    # max_history_length is small so compaction fires within a few turns.
+    # max_history_length is small so compaction fires every few turns, and
+    # the four kept messages cover a calculator call, its result and the
+    # answer, so a compaction that lands mid-turn does not summarize away
+    # the work of the turn in progress.
     memory = SummarizingMemory(
-        llm=llm, max_history_length=6, messages_to_keep_at_end=2, events=bus
+        llm=llm, max_history_length=10, messages_to_keep_at_end=4, events=bus
     )
-    agent = build_agent(llm, memory)
+    agent = build_agent(llm, memory, bus)
 
+    budget = 900
+    costs = {"museum": 2 * 25, "dinner": 80, "boat tour": 2 * 45}
     turns: list[Message | str] = [
         Message(
             role="user",
-            content="HARD CONSTRAINT: my total budget is 900 USD for two people.",
+            content=f"HARD CONSTRAINT: my total budget is {budget} USD for two people.",
             importance="pinned",
         ),
         "A museum costs 25 USD per person. What do two tickets cost?",
@@ -151,6 +175,13 @@ async def main() -> None:
             print(f"Agent: {str(answer)[:200]}\n")
         except Exception as exc:
             print(f"Agent could not finish: {type(exc).__name__}: {exc}\n")
+
+    spent = sum(costs.values())
+    print(
+        f"The stated prices imply: spent {spent} USD "
+        f"({' + '.join(str(c) for c in costs.values())}), remaining "
+        f"{budget - spent} USD. Compare with the agent's last answers."
+    )
 
     show_memory(memory)
     print(

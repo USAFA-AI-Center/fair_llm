@@ -374,6 +374,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stores it on the finished `JobRecord`, and passes it to the
   `JobCompletedEvent` it emits.
 
+- **Breaking:** `FinalGrade` and `GradingCriterion` hold their score
+  invariants at validation. A criterion's `score` lies in `0..max_score`
+  inclusive, and `FinalGrade.final_score` equals the sum of the criterion
+  scores exactly (no tolerance; an empty rubric totals 0). Either break is a
+  pydantic `ValidationError`, so `GradeEssayFromRubricTool` and
+  `GradeCodeFromRubricTool` regenerate a drifting grade inside their
+  existing retry budget and raise `ToolInvocationError` when it keeps
+  drifting. `format_report` prints the grade's own `final_score`, and `GradeAggregator.aggregate` combines a
+  criterion's scores only on its agreed `max_score` (the most common one),
+  leaving out a score given on another scale.
+  **Migration:** code that builds a `FinalGrade` sets `final_score` to the
+  sum of its criterion scores and keeps each score within its `max_score`;
+  code that parsed a drifting grade and re-summed it catches the
+  `ValidationError` instead.
+
+- `BaseAgent.role_description` is a property: a value set on the agent
+  (in a constructor or assigned later) wins, and unset (never set, or set
+  to `None`) it reads as the agent's `_default_role_description()`, "An AI
+  agent." on `BaseAgent`. On `SimpleAgent` it is the system message of the
+  validator rewrite, and the description a manager sees for the agent as a
+  worker when its config gives none; the agent's role in the planner's
+  prompt is the planner's `role_definition`
+  (`planner.prompt_builder.role_definition` on a text planner), which
+  `role_description` does not reach. `SimpleAgent`'s unset default is the
+  planner's `role_definition` through `capture_prompt_configuration`, or "A
+  helpful AI assistant." when the planner has none, so a validator rewrite
+  runs under the role the agent answered under.
+  **Migration:** a `BaseAgent` subclass that declared `role_description` as
+  a class attribute overrides `_default_role_description` instead (or sets
+  `role_description` in its constructor).
+
+- **Breaking:** `HuggingFaceAdapter` with `do_sample=False` sends every
+  sampling field at its neutral value, so neither the adapter's defaults
+  nor the model's `generation_config.json` reach a greedy `generate`. A
+  greedy adapter declares `generation_options={"max_tokens"}`;
+  `temperature`, `top_k` or `top_p` set with `do_sample=False` (in the
+  constructor, the options, or a call) raise `ConfigurationError`, and
+  `do_sample` must be a bool.
+  **Migration:** drop sampling options from greedy adapters, or set
+  `do_sample=True`; a greedy adapter's `describe_config().adapter_kwargs`
+  carries no `temperature` or `top_p`.
+
+- **Breaking:** `MCPServer` answers a failed tool call with the protocol's
+  error result (`isError: true`) carrying bounded text, and `MCPClient`
+  raises `ToolInvocationError` for a result with `isError` set, rather than
+  returning the error text as tool output.
+  **Migration:** a caller that read an MCP tool's error text from its
+  output catches `ToolInvocationError`.
+
+- `build_worker_manager` reports a worker that keeps its own executor
+  security manager at INFO, naming what governs it.
+
+- `SafeCalculatorTool` evaluates numbers through its `ast.Constant` branch
+  only (Python 3.11 and later parse every number literal as
+  `ast.Constant`).
+
 ### Fixed
 
 - `SimpleReActPlanner` keeps a multi-line key-value final answer whole: its
@@ -382,10 +438,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `KVFinalAnswerStreamFilter` streams the same body in both modes.
 - `KVFinalAnswerStreamFilter(anchored=True)` keeps the newline after the
   tool_input line when a chunk boundary falls right after it.
-- `SimpleReActPlanner`'s continuation prompt states no outcome of its own:
-  it says an observation reporting an error or a failed check is not a
-  success, and asks for a final answer that reports the result as the
-  observations show it.
+- `SimpleReActPlanner`'s continuation prompt states no outcome of its own.
+  It leads with finishing (when the observations already answer every part
+  of the request, the only action is final_answer reporting that answer as
+  the observations show it), says an observation reporting an error or a
+  failed check is not a success, and asks for the next remaining step
+  without checks the user did not ask for.
 
 - Multi-agent teams loaded with `AgentFactory.load_multi` /
   `from_multi_document` (and any `build_worker_manager` call given a
@@ -416,6 +474,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AdvancedCalculusTool` splits a command's arguments at top-level commas
   only, so a nested call such as `derivative(log(x, 2), x)` is one
   argument.
+- A final_answer tool_input that is exactly one complete JSON string
+  literal (surrounding whitespace aside) is the JSON rendering of text, and
+  every text planner (SimpleReAct, ReAct and its key-value fallback,
+  MultiAction) commits its decoded text, so the user reads the answer
+  without the quotes and escapes a model wrapped it in. Text that merely
+  contains quotes, opens with a quoted word followed by more text, holds
+  two literals, is unterminated or carries an invalid escape is kept as
+  written. `KVFinalAnswerStreamFilter` withholds a body that opens with a
+  double quote until the literal is settled: it streams as written once
+  other text follows the closing quote, and passes the decoded text at
+  `finish()` when the literal runs to the end (the withheld text counts
+  against `limits.planner.max_stream_hold_chars`).
+- The validator rewrite asks for only the rewritten answer: its request
+  states the rejection reason and asks the model not to mention the
+  previous response, the reason or the request; it carries no framing
+  sentence a model could narrate back into the answer.
+- An `MCPClient` connect failure names its real cause: each leaf of the
+  transport's exception group and the root of its cause chain, bounded,
+  where it read "unhandled errors in a TaskGroup"; the `MCPError` chains
+  the original error.
+- An action-verifier rejection logs its observation at INFO, as a handled
+  outcome the model reads as feedback (`ActionVerificationEvent` carries
+  it); only a failed tool call logs at ERROR.
 
 ### Added
 

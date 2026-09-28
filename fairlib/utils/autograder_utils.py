@@ -204,11 +204,8 @@ def format_report(grade_json_str: str, filename: str) -> str:
         report_lines = [f"GRADE REPORT FOR: {safe_name}\n", "=" * 40]
 
         total_max_score = sum(item.max_score for item in data.graded_criteria)
-        # The itemized criteria are the ground truth for the total; the
-        # model's declared final_score can drift from its own breakdown.
-        final_score = sum(item.score for item in data.graded_criteria)
-
-        report_lines.append(f"FINAL SCORE: {final_score} / {total_max_score}\n")
+        # FinalGrade validation holds final_score equal to the criteria sum.
+        report_lines.append(f"FINAL SCORE: {data.final_score} / {total_max_score}\n")
         report_lines.append("**Overall Feedback:**")
         # overall_feedback, criterion, and justification are model-authored
         # strings on the validated FinalGrade - a submission can steer the
@@ -329,20 +326,22 @@ class GradeAggregator:
         consistency_warnings = []
 
         for criterion_name in all_criteria:
-            scores = []
-            max_scores = []
-            justifications = []
-
+            entries = []
             for grade in grades:
                 for criterion in grade.graded_criteria:
                     if criterion.criterion == criterion_name:
-                        scores.append(criterion.score)
-                        max_scores.append(criterion.max_score)
-                        justifications.append(criterion.justification)
+                        entries.append(criterion)
                         break
 
-            if not scores:
+            if not entries:
                 continue
+
+            # Graders should agree on max_score; the most common value is the
+            # criterion's scale. A score out of another max_score is not on
+            # that scale, so it is left out rather than averaged in.
+            max_scores = [entry.max_score for entry in entries]
+            max_score = max(set(max_scores), key=max_scores.count)
+            scores = [entry.score for entry in entries if entry.max_score == max_score]
 
             if method == "median":
                 aggregated_score = GradeAggregator._calculate_median(scores)
@@ -355,9 +354,6 @@ class GradeAggregator:
             else:
                 # robust_median, the only method left after the check above.
                 aggregated_score = GradeAggregator._calculate_robust_median(scores)
-
-            # Graders should agree on max_score; take the most common value.
-            max_score = max(set(max_scores), key=max_scores.count)
 
             if len(scores) > 1:
                 consistency = GradeAggregator._calculate_consistency(scores)

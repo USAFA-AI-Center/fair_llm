@@ -356,8 +356,7 @@ async def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(
     # Position -1: user role with feedback content and the fixed framing.
     assert messages[-1].role == "user"
     assert "the reason for rejection" in messages[-1].content
-    assert "Keep the work and reasoning above intact" in messages[-1].content
-    assert "Only the way you presented your answer" in messages[-1].content
+    assert "Reply with only the rewritten answer" in messages[-1].content
 
     # Between system_msg and ephemeral assistant_msg: the history slice
     # (pre-committed user msg). Rejected response is NOT in history — it
@@ -859,3 +858,109 @@ async def test_rejects_non_user_role_message(real_memory_components, build_agent
     bad = Message(role="system", content="not a user turn")
     with pytest.raises(InvalidAgentInputError, match="role"):
         await agent.arun(bad, validator=_validator, max_retries=2)
+
+
+# -- The rewrite request asks for the answer alone ----------------------
+
+
+async def _rewrite_messages(components, build_agent, **agent_kwargs):
+    """Run one rejection and return the messages the rewrite call sent."""
+    agent = build_agent(components, **agent_kwargs)
+    _planner_returns_final_answer(components, "221")
+    _llm_returns_in_sequence(components, "ANSWER: 221")
+    verdicts = iter([Verdict.reject("start with 'ANSWER:'"), Verdict.approve()])
+
+    async def _validator(response):
+        return next(verdicts)
+
+    await agent.arun("what is 13 * 17?", validator=_validator, max_retries=2)
+    return components["llm"].ainvoke.call_args[0][0]
+
+
+@pytest.mark.asyncio
+async def test_the_rewrite_request_asks_for_the_answer_alone(
+    real_memory_components, build_agent
+):
+    """The request names the reason and asks for only the rewritten answer,
+    never mentioning the rejection or the instructions; it gives the model
+    no framing sentence it could narrate back into the answer."""
+    request = (await _rewrite_messages(real_memory_components, build_agent))[-1].content
+
+    assert "start with 'ANSWER:'" in request
+    assert "Reply with only the rewritten answer for the user" in request
+    assert "Do not mention" in request
+    assert "Keep the work and reasoning above intact" not in request
+    assert "they are correct" not in request
+
+
+# -- The rewrite's system message --------------------------------------
+
+
+def _planner_with_role(components, role_definition):
+    """Give the mock planner a prompt capture carrying role_definition."""
+    from fairlib.core.prompts.models import PromptCapture, PromptContent
+
+    capture = PromptCapture(content=PromptContent(role_definition=role_definition))
+    components["planner"].capture_prompt_configuration = MagicMock(return_value=capture)
+
+
+@pytest.mark.asyncio
+async def test_an_unset_role_description_falls_back_to_the_planner_role(
+    real_memory_components, build_agent
+):
+    """With no role_description, the rewrite runs under the planner's
+    role_definition, the role the agent answered under."""
+    _planner_with_role(real_memory_components, "You are a terse math tutor.")
+
+    messages = await _rewrite_messages(real_memory_components, build_agent)
+
+    assert messages[0].role == "system"
+    assert messages[0].content == "You are a terse math tutor."
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_role_description_wins_over_the_planner_role(
+    real_memory_components, build_agent
+):
+    _planner_with_role(real_memory_components, "You are a terse math tutor.")
+
+    messages = await _rewrite_messages(
+        real_memory_components, build_agent, role_description="REWRITE_ROLE"
+    )
+
+    assert messages[0].content == "REWRITE_ROLE"
+
+
+@pytest.mark.asyncio
+async def test_a_role_description_assigned_later_wins_over_the_planner_role(
+    real_memory_components, build_agent
+):
+    _planner_with_role(real_memory_components, "You are a terse math tutor.")
+    agent = build_agent(real_memory_components)
+    agent.role_description = "ASSIGNED_ROLE"
+    _planner_returns_final_answer(real_memory_components, "221")
+    _llm_returns_in_sequence(real_memory_components, "ANSWER: 221")
+    verdicts = iter([Verdict.reject("start with 'ANSWER:'"), Verdict.approve()])
+
+    async def _validator(response):
+        return next(verdicts)
+
+    await agent.arun("what is 13 * 17?", validator=_validator, max_retries=2)
+
+    messages = real_memory_components["llm"].ainvoke.call_args[0][0]
+    assert messages[0].content == "ASSIGNED_ROLE"
+
+
+@pytest.mark.asyncio
+async def test_no_role_anywhere_uses_the_default_rewrite_role(
+    real_memory_components, build_agent
+):
+    """A planner that refuses prompt capture, or has no role_definition,
+    leaves the default role."""
+    from fairlib.core.errors import ConfigurationError
+
+    real_memory_components["planner"].capture_prompt_configuration = MagicMock(
+        side_effect=ConfigurationError("no prompt configuration")
+    )
+    refusing = await _rewrite_messages(real_memory_components, build_agent)
+    assert refusing[0].content == "A helpful AI assistant."

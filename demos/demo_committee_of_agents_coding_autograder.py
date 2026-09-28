@@ -391,17 +391,26 @@ class GradeCaseTool(GradeCodeFromRubricTool):
 
 
 async def grade_single_submission(
-    llm: AbstractChatModel, submission_doc, test_code, rubric, run_tests: bool
+    llm: AbstractChatModel,
+    submission_doc,
+    test_code,
+    rubric,
+    run_tests: bool,
+    label: str,
 ):
     """
     Orchestrates the multi-agent grading process for a single code submission.
+
+    The committee sees the submission only under its anonymous label (for
+    example "Submission A"), never its file name, so a name such as
+    student1_excellent cannot reach a reviewer and bias the grade.
     """
     submission_filename = Path(
         submission_doc.metadata.get("source", "unknown_submission")
     ).name
-    print(f"\n=== Grading {submission_filename} (run tests: {run_tests}) ===")
+    print(f"\n=== Grading {label} ({submission_filename}, run tests: {run_tests}) ===")
     case = CaseFile(
-        name=submission_filename,
+        name=label,
         code=submission_doc.page_content,
         rubric=rubric,
         tests=test_code if run_tests else None,
@@ -602,7 +611,7 @@ async def grade_single_submission(
     )
 
     manager_prompt = (
-        f"Coordinate your committee to grade the submission {submission_filename} "
+        f"Coordinate your committee to grade {label} "
         "for the calculator programming assignment. Workflow: "
         + " ".join(f"{i + 1}. {step}" for i, step in enumerate(workflow_steps))
     )
@@ -693,11 +702,27 @@ async def main(
         max_new_tokens=2048,
     )
 
+    # The committee grades anonymous labels; the mapping back to file names
+    # stays with the demo and is printed here and in the summary.
+    labels = {
+        Path(submission.metadata["source"]).name: f"Submission {chr(ord('A') + i)}"
+        for i, submission in enumerate(student_submissions)
+    }
+    print("\nThe committee sees anonymous labels only:")
+    for filename, label in labels.items():
+        print(f"  {label} = {filename}")
+
     summary: List[str] = []
     for submission in student_submissions:
+        filename = Path(submission.metadata["source"]).name
         try:
             grade_json = await grade_single_submission(
-                llm, submission, test_code_content, rubric_content, run_tests
+                llm,
+                submission,
+                test_code_content,
+                rubric_content,
+                run_tests,
+                labels[filename],
             )
             original_filename = Path(submission.metadata["source"]).stem
             report_filepath = output_path / f"{original_filename}_grade_report.txt"
@@ -707,7 +732,7 @@ async def main(
             report_filepath.write_text(report_content, encoding="utf-8")
             logger.info(f"Grade report saved to: {report_filepath}")
             summary.append(
-                f"{Path(submission.metadata['source']).name}: {_score_line(report_content)}"
+                f"{labels[filename]} ({filename}): {_score_line(report_content)}"
             )
         except Exception as e:
             logger.error(

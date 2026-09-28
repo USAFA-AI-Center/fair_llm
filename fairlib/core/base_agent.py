@@ -38,8 +38,31 @@ def _read_foreign_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
 class BaseAgent(ABC):
     """Abstract base for agents: arun is the entry point, plus tracing and checkpoint helpers."""
 
-    # Shown to a manager agent so it knows what this worker does.
-    role_description: str = "An AI agent."
+    # The value set on this agent, or None while unset; role_description
+    # reads it, and falls back to _default_role_description when unset.
+    _role_description: Optional[str] = None
+
+    @property
+    def role_description(self) -> str:
+        """The agent's description of itself, shown to a manager for a worker.
+
+        A value set on the agent wins; unset (never set, or set to None), it
+        is _default_role_description, which a concrete agent overrides to
+        derive its own.
+        """
+        if self._role_description is not None:
+            return self._role_description
+        return self._default_role_description()
+
+    @role_description.setter
+    def role_description(self, value: Optional[str]) -> None:
+        """Set the description; None returns it to the unset default."""
+        self._role_description = value
+
+    def _default_role_description(self) -> str:
+        """The description an unset role_description reads as."""
+        return "An AI agent."
+
     last_trace: Optional[AbstractAgentRunTrace] = None
 
     async def arun_with_trace(

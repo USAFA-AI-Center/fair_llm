@@ -101,3 +101,72 @@ def test_essay_tool_raises_typed_error_after_retry_budget():
     with pytest.raises(ToolInvocationError):
         asyncio.run(tool.acall(_essay_input()))
     assert len(llm.calls) == 2  # the documented retry budget
+
+
+def _grade_json(score: int, max_score: int, final_score: int) -> str:
+    return json.dumps(
+        {
+            "graded_criteria": [
+                {
+                    "criterion": "Correctness",
+                    "score": score,
+                    "max_score": max_score,
+                    "justification": "Checked.",
+                }
+            ],
+            "overall_feedback": "Checked.",
+            "final_score": final_score,
+        }
+    )
+
+
+class _SequenceLLM:
+    """Returns each queued response in turn, recording every call."""
+
+    def __init__(self, responses) -> None:
+        self.calls = []
+        self._responses = list(responses)
+
+    async def ainvoke(self, messages, **kwargs):
+        self.calls.append(messages)
+        return Message(role="assistant", content=self._responses.pop(0))
+
+
+@pytest.mark.parametrize(
+    "drifting",
+    [
+        _grade_json(score=9, max_score=10, final_score=8),
+        _grade_json(score=18, max_score=15, final_score=18),
+    ],
+    ids=["final_score_off_the_sum", "score_over_max"],
+)
+@pytest.mark.parametrize(
+    "tool_cls,tool_input",
+    [
+        (GradeEssayFromRubricTool, _essay_input),
+        (GradeCodeFromRubricTool, _code_input),
+    ],
+)
+def test_grading_tool_regenerates_a_grade_that_breaks_its_invariants(
+    tool_cls, tool_input, drifting
+):
+    """A grade whose scores break the FinalGrade invariants is regenerated."""
+    llm = _SequenceLLM([drifting, _GRADE_JSON])
+    tool = tool_cls(llm)
+
+    result = asyncio.run(tool.acall(tool_input()))
+
+    assert len(llm.calls) == 2
+    assert result.grade.final_score == 9
+    assert result.grade.graded_criteria[0].score == 9
+
+
+def test_grading_tool_refuses_a_grade_that_keeps_breaking_its_invariants():
+    """Two drifting grades exhaust the budget and raise the typed error."""
+    drifting = _grade_json(score=9, max_score=10, final_score=8)
+    llm = _SequenceLLM([drifting, drifting])
+    tool = GradeEssayFromRubricTool(llm)
+
+    with pytest.raises(ToolInvocationError):
+        asyncio.run(tool.acall(_essay_input()))
+    assert len(llm.calls) == 2

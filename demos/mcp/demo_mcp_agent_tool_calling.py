@@ -92,9 +92,7 @@ def create_research_agent_prompt_builder(brave_registry, fs_registry):
         "You are a helpful research assistant that uses tools to find information. "
         "You MUST use the available tools to answer questions. "
         "When a question needs information from the web, call a search tool. "
-        "When you report what a tool returned, report it completely and exactly, "
-        "and write the final answer on a single line (separate list items with "
-        "commas)."
+        "When you report what a tool returned, report it completely and exactly."
     )
 
     # Note: We do NOT add special format instructions here.

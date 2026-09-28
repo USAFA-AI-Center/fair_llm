@@ -7,7 +7,13 @@ discovery, and tool invocation.
 import asyncio
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-from fairlib.core.errors import ConfigurationError, MCPError
+from fairlib.core.errors import ConfigurationError, MCPError, ToolInvocationError
+from fairlib.core.limits import (
+    bounded,
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+)
 
 if TYPE_CHECKING:
     from fairlib.core.config_schemas import MCPServerConfig
@@ -46,6 +52,83 @@ else:
     except ImportError:
         SSE_AVAILABLE = False
         sse_client = None
+
+
+# A connect failure names at most this many leaf causes, reads at most this
+# many nodes of a nested exception group or cause chain, and its rendered
+# detail is cut to this many characters: the text comes from the transport
+# and the server, so none of it is trusted to be small.
+_MAX_FAILURE_LEAVES = 5
+_MAX_FAILURE_NODES = 64
+_FAILURE_TEXT_CHARS = 1000
+
+# A tool error the server reports carries the server's own text, so the
+# typed error raised from it keeps at most this many characters.
+_TOOL_ERROR_TEXT_CHARS = 4000
+
+# The base descriptors, so a subclass cannot substitute its own members,
+# cause, or context for the ones the exception really carries.
+_GROUP_MEMBERS = BaseExceptionGroup.__dict__["exceptions"]
+_EXC_CAUSE = BaseException.__dict__["__cause__"]
+_EXC_CONTEXT = BaseException.__dict__["__context__"]
+
+
+def _leaf_failures(error: BaseException) -> List[BaseException]:
+    """Flatten nested exception groups into their leaf exceptions.
+
+    A transport that runs inside a task group reports its failure as an
+    ExceptionGroup whose own message only counts sub-exceptions; the leaves
+    are what went wrong. The walk reads at most _MAX_FAILURE_NODES nodes.
+    """
+    leaves: List[BaseException] = []
+    pending: List[BaseException] = [error]
+    visited = 0
+    while pending and visited < _MAX_FAILURE_NODES:
+        current = pending.pop(0)
+        visited += 1
+        if exact_isinstance(current, BaseExceptionGroup):
+            pending[:0] = list(_GROUP_MEMBERS.__get__(current))
+        else:
+            leaves.append(current)
+    return leaves
+
+
+def _root_cause(error: BaseException) -> BaseException:
+    """Follow the explicit cause, then the context, to the first exception raised."""
+    seen = {id(error)}
+    current = error
+    for _ in range(_MAX_FAILURE_NODES):
+        following = _EXC_CAUSE.__get__(current) or _EXC_CONTEXT.__get__(current)
+        if following is None or id(following) in seen:
+            break
+        seen.add(id(following))
+        current = following
+    return current
+
+
+def _described(error: BaseException) -> str:
+    return f"{exception_type_name(error)}: {exception_text(error)}"
+
+
+def _connect_failure_text(error: BaseException) -> str:
+    """Render a connect failure by its leaf causes, bounded.
+
+    Each leaf is named by type and message, followed by the root of its
+    cause chain when that differs, which is where a refused or unresolved
+    connection shows. The text is untrusted, so every part is read through
+    the safe renderers and the whole is cut to _FAILURE_TEXT_CHARS.
+    """
+    leaves = _leaf_failures(error)
+    parts = []
+    for leaf in leaves[:_MAX_FAILURE_LEAVES]:
+        part = _described(leaf)
+        root = _root_cause(leaf)
+        if root is not leaf:
+            part += f" (root cause {_described(root)})"
+        parts.append(part)
+    if len(leaves) > _MAX_FAILURE_LEAVES:
+        parts.append(f"and {len(leaves) - _MAX_FAILURE_LEAVES} more")
+    return bounded("; ".join(parts) or _described(error), _FAILURE_TEXT_CHARS)
 
 
 class MCPClient:
@@ -129,10 +212,12 @@ class MCPClient:
             shutdown_event.set()
             raise MCPError(f"Connection to MCP server '{self.name}' timed out")
 
-        if self._connection_error:
+        error = self._connection_error
+        if error is not None:
             raise MCPError(
-                f"Failed to connect to MCP server '{self.name}': {self._connection_error}"
-            )
+                f"Failed to connect to MCP server '{self.name}': "
+                f"{_connect_failure_text(error)}"
+            ) from error
 
     async def _run_stdio_connection(
         self, ready_event: asyncio.Event, shutdown_event: asyncio.Event
@@ -284,6 +369,9 @@ class MCPClient:
 
         Raises:
             MCPError: If not connected or the call exceeds the configured timeout.
+            ToolInvocationError: If the server reports the call as a tool
+                error (a result with isError set); the server's text is
+                bounded into the message and raw_output.
         """
         session = self.session
         if not self.is_connected or session is None:
@@ -295,24 +383,37 @@ class MCPClient:
                 timeout=self.config.timeout,
             )
 
-            if hasattr(result, "content"):
-                contents = result.content
-                if isinstance(contents, list):
-                    text_parts = []
-                    for c in contents:
-                        # Only a text block declares text as a string; any
-                        # other block may carry an extra field of that name.
-                        if isinstance(c, TextContent):
-                            text_parts.append(c.text)
-                        else:
-                            text_parts.append(str(c))
-                    return "\n".join(text_parts)
-                return str(contents)
-
-            return str(result)
-
         except asyncio.TimeoutError:
             raise MCPError(f"Tool '{tool_name}' timed out after {self.config.timeout}s")
+
+        if hasattr(result, "content"):
+            contents = result.content
+            if isinstance(contents, list):
+                text_parts = []
+                for c in contents:
+                    # Only a text block declares text as a string; any
+                    # other block may carry an extra field of that name.
+                    if isinstance(c, TextContent):
+                        text_parts.append(c.text)
+                    else:
+                        text_parts.append(str(c))
+                text = "\n".join(text_parts)
+            else:
+                text = str(contents)
+        else:
+            text = str(result)
+
+        # The protocol reports a failed tool call as a result with isError
+        # set, not as a transport error; it is a tool failure, never output.
+        if getattr(result, "isError", False) is True:
+            detail = bounded(text, _TOOL_ERROR_TEXT_CHARS)
+            raise ToolInvocationError(
+                f"MCP server '{self.name}' reported an error from tool "
+                f"'{tool_name}': {detail}",
+                tool_name=tool_name,
+                raw_output=detail,
+            )
+        return text
 
     async def __aenter__(self) -> "MCPClient":
         await self.connect()

@@ -18,8 +18,10 @@ from typing import (
     AsyncIterator,
     Callable,
     Dict,
+    Iterable,
     Iterator,
     List,
+    Mapping,
     Optional,
     Tuple,
 )
@@ -70,12 +72,18 @@ else:
         TRANSFORMERS_INSTALLED = False
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.generation_options import canonical_option_names
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
     ModelDescription,
 )
-from fairlib.core.limits import exact_isinstance, exception_text, exception_type_name
+from fairlib.core.limits import (
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    type_name,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
@@ -218,6 +226,50 @@ _INIT_OPTIONS = frozenset(
     }
 )
 
+# The neutral option names transformers reads only while sampling; greedy
+# decoding has no use for them and warns when a generate call carries them.
+_SAMPLING_OPTIONS = ("temperature", "top_k", "top_p")
+
+# The value of each sampling field that transformers treats as unset under
+# greedy decoding. generate fills a field the call leaves unset from the
+# model's own generation defaults, which often carry sampling values, so a
+# greedy call sets every one of these explicitly to keep them out.
+_GREEDY_NEUTRAL_SAMPLING: Dict[str, Any] = {
+    "temperature": 1.0,
+    "top_k": 50,
+    "top_p": 1.0,
+    "typical_p": 1.0,
+    "epsilon_cutoff": 0.0,
+    "eta_cutoff": 0.0,
+}
+
+
+def _checked_do_sample(value: Any) -> bool:
+    """Return the do_sample switch, refusing anything but a real bool."""
+    if type(value) is not bool:
+        raise ConfigurationError(
+            f"HuggingFaceAdapter do_sample must be a bool, got {type_name(value)}."
+        )
+    return value
+
+
+def _refuse_greedy_sampling(do_sample: bool, names: Iterable[str]) -> None:
+    """Refuse sampling options named alongside greedy decoding.
+
+    Greedy decoding reads no sampling option, so one set with it would be
+    a value the provider quietly ignores; the caller fixes the setup.
+    """
+    if do_sample:
+        return
+    named = set(names)
+    sampling = [name for name in _SAMPLING_OPTIONS if name in named]
+    if sampling:
+        raise ConfigurationError(
+            "HuggingFaceAdapter decodes greedily with do_sample=False, which "
+            f"does not carry the sampling option(s) {', '.join(sampling)}; "
+            "set do_sample=True to sample, or drop them."
+        )
+
 
 class HuggingFaceAdapter(AbstractChatModel):
     """Chat adapter for local HuggingFace causal language models on transformers v4 or v5."""
@@ -235,6 +287,17 @@ class HuggingFaceAdapter(AbstractChatModel):
         # enable_streaming is set before options so the shared reader can
         # call get_model_capabilities before tokenizer/model load.
         self.enable_streaming = bool(stream)
+
+        # The decoding mode decides which generation options the adapter
+        # carries, so it is read before options are checked against the
+        # capabilities that declare them.
+        if options is not None:
+            options = canonical_option_names(options, "HuggingFaceAdapter options")
+        configured: Mapping[str, Any] = options or {}
+        self._do_sample = _checked_do_sample(
+            configured.get("do_sample", kwargs.get("do_sample", True))
+        )
+        _refuse_greedy_sampling(self._do_sample, [*configured, *kwargs])
 
         if options is not None:
             options = self._checked_persisted_options(options)
@@ -338,12 +401,18 @@ class HuggingFaceAdapter(AbstractChatModel):
         # support, which crashes later forward passes with a dtype mismatch.
         self._reconcile_model_dtypes()
 
-        self.default_gen_kwargs = {
+        # Sampling defaults exist only while sampling; a greedy call sends
+        # neutral values instead (see _generation_kwargs).
+        kwargs.pop("do_sample", None)
+        self.default_gen_kwargs: Dict[str, Any] = {
             "max_new_tokens": kwargs.pop("max_new_tokens", 2048),
-            "temperature": kwargs.pop("temperature", 0.7),
-            "top_p": kwargs.pop("top_p", 0.9),
-            "do_sample": kwargs.pop("do_sample", True),
         }
+        if self._do_sample:
+            self.default_gen_kwargs["temperature"] = kwargs.pop("temperature", 0.7)
+            self.default_gen_kwargs["top_p"] = kwargs.pop("top_p", 0.9)
+            if "top_k" in kwargs:
+                self.default_gen_kwargs["top_k"] = kwargs.pop("top_k")
+        self.default_gen_kwargs["do_sample"] = self._do_sample
 
         try:
             self.generator = pipeline(
@@ -866,25 +935,48 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        kwargs = self._checked_call_options(kwargs)
+        kwargs = self._checked_generation_call(kwargs)
 
         # Local inference has no transport to cancel, so the wall-clock bound
         # is transformers' cooperative max_time deadline.
         with self._invocation(messages) as call:
             return call.completed(self._generate(messages, **kwargs))
 
+    def _checked_generation_call(self, kwargs: Mapping[str, Any]) -> Dict[str, Any]:
+        """Return a call's checked options, refusing sampling under greedy.
+
+        The shared check refuses a neutral option the adapter does not
+        declare. A call may also switch decoding with its own do_sample,
+        which must be a bool; a call that turns sampling off and still
+        names a sampling option is refused rather than quietly ignored.
+
+        Raises:
+            ConfigurationError: When the shared check refuses, do_sample
+                is not a bool, or a greedy call names a sampling option.
+        """
+        options = self._checked_call_options(kwargs)
+        if "do_sample" in options:
+            do_sample = _checked_do_sample(options["do_sample"])
+            _refuse_greedy_sampling(do_sample, options)
+        return options
+
     def _generation_kwargs(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
         """The call's generation kwargs over the defaults, shared names aliased.
 
         max_tokens is the provider-neutral output budget every adapter
         accepts; transformers calls it max_new_tokens. An explicit
-        max_new_tokens wins over the alias when a caller sets both.
+        max_new_tokens wins over the alias when a caller sets both. Under
+        greedy decoding every sampling field takes its neutral value, which
+        replaces the adapter's sampling defaults and keeps the model's own
+        from being merged into the call.
         """
         merged = {**self.default_gen_kwargs, **kwargs}
         if "max_tokens" in merged:
             budget = merged.pop("max_tokens")
             if "max_new_tokens" not in kwargs:
                 merged["max_new_tokens"] = budget
+        if merged.get("do_sample") is False:
+            merged.update(_GREEDY_NEUTRAL_SAMPLING)
         return merged
 
     def _generate(self, messages: List[Message], **kwargs) -> Message:
@@ -969,7 +1061,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             raise NotImplementedError("Streaming not enabled for this instance")
 
         self._enforce_model_capability()
-        kwargs = self._checked_call_options(kwargs)
+        kwargs = self._checked_generation_call(kwargs)
 
         # Two cooperative deadlines bound this path: max_time stops generate
         # from inside its loop, and the streamer's queue timeout raises
@@ -1042,7 +1134,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             raise NotImplementedError("Streaming not enabled for this instance")
 
         self._enforce_model_capability()
-        kwargs = self._checked_call_options(kwargs)
+        kwargs = self._checked_generation_call(kwargs)
 
         if not TRANSFORMERS_V5:
             result = await self.ainvoke(messages, **kwargs)
@@ -1121,7 +1213,12 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         tokenizer = getattr(self, "tokenizer", None)
         model = getattr(self, "model", None)
-        generation_options = frozenset({"max_tokens", "temperature", "top_k", "top_p"})
+        # transformers reads the sampling names only while do_sample is on,
+        # so a greedy adapter carries the output budget alone and refuses
+        # the rest on the typed channel.
+        generation_options = frozenset(
+            {"max_tokens", *(_SAMPLING_OPTIONS if self._do_sample else ())}
+        )
         if tokenizer is None or model is None:
             return ModelCapabilities(
                 streaming=self.enable_streaming,
@@ -1151,8 +1248,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             vision=False,
             max_context_window=min(candidates) if candidates else None,
             # transformers has no stop, seed or penalty field on the
-            # generation config; the sampling names are honored when
-            # do_sample is on.
+            # generation config.
             generation_options=generation_options,
         )
 

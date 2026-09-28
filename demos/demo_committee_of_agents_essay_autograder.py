@@ -364,14 +364,20 @@ class GradeCaseTool(GradeEssayFromRubricTool):
 
 
 # Step 4: Main Essay Grading Orchestration
-async def grade_single_essay(llm: AbstractChatModel, essay_doc, rubric, knowledge_base):
+async def grade_single_essay(
+    llm: AbstractChatModel, essay_doc, rubric, knowledge_base, label: str
+):
     """
     Orchestrates the entire multi-agent grading process for one essay.
     This function sets up the agent committee and the manager prompt.
+
+    The committee sees the essay only under its anonymous label (for
+    example "Essay A"), never its file name, so a name such as
+    student1_excellent cannot reach a reviewer and bias the grade.
     """
     essay_filename = Path(essay_doc.metadata.get("source", "unknown_essay")).name
-    print(f"\n=== Grading {essay_filename} ===")
-    case = CaseFile(name=essay_filename, essay=essay_doc.page_content, rubric=rubric)
+    print(f"\n=== Grading {label} ({essay_filename}) ===")
+    case = CaseFile(name=label, essay=essay_doc.page_content, rubric=rubric)
 
     # One bus per seat, each printing its seat's tool calls and parse
     # errors. The manager's bus also files every completed report into the
@@ -573,7 +579,7 @@ async def grade_single_essay(llm: AbstractChatModel, essay_doc, rubric, knowledg
     # The manager's prompt carries the workflow, never the essay: the essay
     # reaches each seat from the case file.
     manager_prompt = (
-        f"Coordinate your committee to grade the student essay {essay_filename} "
+        f"Coordinate your committee to grade the student essay {label} "
         "on climate change and food security.\n\n"
         f"Workflow Steps:\n{workflow_text}"
     )
@@ -646,19 +652,32 @@ async def main(essays_dir, rubric_path, output_dir, materials_dir):
 
     # Process each essay, wrapping the main call in error handling
     # This ensures that one failed essay does not stop the entire batch.
+    # The committee grades anonymous labels; the mapping back to file names
+    # stays with the demo and is printed here and in the summary.
+    labels = {
+        Path(essay.metadata.get("source", f"essay {i}")).name: (
+            f"Essay {chr(ord('A') + i)}"
+        )
+        for i, essay in enumerate(student_essays)
+    }
+    print("\nThe committee sees anonymous labels only:")
+    for filename, label in labels.items():
+        print(f"  {label} = {filename}")
+
     summary: List[str] = []
-    for essay in student_essays:
-        name = Path(essay.metadata.get("source", "an essay")).name
+    for i, essay in enumerate(student_essays):
+        name = Path(essay.metadata.get("source", f"essay {i}")).name
+        label = labels[name]
         try:
             grade_json = await grade_single_essay(
-                llm, essay, rubric_content, knowledge_base
+                llm, essay, rubric_content, knowledge_base, label
             )
             original_filename = Path(essay.metadata["source"]).stem
             report_filepath = output_path / f"{original_filename}_grade_report.txt"
             report_content = format_report(grade_json, name)
             report_filepath.write_text(report_content, encoding="utf-8")
             logger.info(f"Grade report saved to: {report_filepath}")
-            summary.append(f"{name}: {_score_line(report_content)}")
+            summary.append(f"{label} ({name}): {_score_line(report_content)}")
         except Exception as e:
             logger.error(
                 f"A critical error occurred while processing {name}. Skipping. Error: {e}",
@@ -672,7 +691,7 @@ async def main(essays_dir, rubric_path, output_dir, materials_dir):
             error_report_path.write_text(
                 f"Failed to grade this essay due to a critical error:\n{e}"
             )
-            summary.append(f"{name}: [ERROR] {e}")
+            summary.append(f"{label} ({name}): [ERROR] {e}")
 
     print("\n=== Grades ===")
     for line in summary:

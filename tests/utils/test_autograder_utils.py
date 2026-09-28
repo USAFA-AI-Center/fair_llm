@@ -482,10 +482,9 @@ class TestFormatReport:
         assert "Overall, this is a good essay." in result
         assert "Thesis (8/10): Good thesis statement." in result
 
-    def test_format_report_total_derives_from_criteria(self):
-        """A declared final_score that drifts from the model's own breakdown
-        must not reach the report; the itemized criteria are the ground
-        truth for the total."""
+    def test_format_report_prints_the_validated_total(self):
+        """The report prints the grade's own final_score, which validation
+        holds equal to the criteria sum."""
         grade = FinalGrade(
             graded_criteria=[
                 GradingCriterion(
@@ -499,12 +498,35 @@ class TestFormatReport:
                 ),
             ],
             overall_feedback="Mixed result.",
-            final_score=4,
+            final_score=2,
         )
 
         result = format_report(grade.model_dump_json(), "test_essay.txt")
 
         assert "FINAL SCORE: 2 / 4" in result
+
+    def test_format_report_refuses_a_total_off_the_criteria_sum(self):
+        """A declared final_score that drifts from its own breakdown is an
+        invalid grade: the report is the validation error, never a total."""
+        drifting = json.dumps(
+            {
+                "graded_criteria": [
+                    {
+                        "criterion": "Clarity",
+                        "score": 2,
+                        "max_score": 2,
+                        "justification": "Clear.",
+                    }
+                ],
+                "overall_feedback": "Mixed result.",
+                "final_score": 4,
+            }
+        )
+
+        result = format_report(drifting, "test_essay.txt")
+
+        assert "[ERROR]" in result
+        assert "FINAL SCORE" not in result
 
     def test_format_report_error_json(self):
         """Test formatting an error JSON."""
@@ -1000,3 +1022,36 @@ def test_safe_display_holds_against_a_hostile_str(restore_settings_singleton):
     assert type(out) is str and str.__len__(out) == 20
     out = _safe_display(_Lying("h" * 100))
     assert type(out) is str and str.__len__(out) == 20
+
+
+class TestAggregatorScoreScale:
+    """Aggregation combines scores on the criterion's agreed scale only."""
+
+    @staticmethod
+    def _grade(score: int, max_score: int) -> FinalGrade:
+        return FinalGrade(
+            graded_criteria=[
+                GradingCriterion(
+                    criterion="Thesis",
+                    score=score,
+                    max_score=max_score,
+                    justification="Checked.",
+                )
+            ],
+            overall_feedback="Checked.",
+            final_score=score,
+        )
+
+    def test_a_score_on_another_scale_is_left_out(self):
+        """Two graders score out of 10 and one out of 100; the 100-point score
+        is not comparable, so the aggregate is the median of the 10-point ones
+        and stays inside its bounds."""
+        grades = [self._grade(8, 10), self._grade(6, 10), self._grade(95, 100)]
+
+        result = GradeAggregator.aggregate(grades, method="median")
+
+        (criterion,) = result.graded_criteria
+        assert criterion.max_score == 10
+        assert criterion.score == 7
+        assert result.final_score == 7
+        assert "2 evaluations" in criterion.justification

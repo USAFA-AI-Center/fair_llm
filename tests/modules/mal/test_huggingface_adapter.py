@@ -2316,9 +2316,17 @@ def test_describe_config_exports_generation_kwargs():
     assert described.model_name == "test-model"
     assert described.adapter == "HuggingFaceAdapter"
     assert described.provider == "huggingface"
-    assert "temperature" in described.adapter_kwargs
+    assert "temperature" not in described.adapter_kwargs
     assert "max_new_tokens" in described.adapter_kwargs
     assert described.adapter_kwargs["do_sample"] is False
+
+
+def test_describe_config_exports_sampling_kwargs():
+    adapter, _ = _make_adapter(model_name="test-model")
+    described = adapter.describe_config()
+    assert described.adapter_kwargs["do_sample"] is True
+    assert described.adapter_kwargs["temperature"] == 0.7
+    assert described.adapter_kwargs["top_p"] == 0.9
 
 
 class _HostileGenerationException(Exception):
@@ -2393,3 +2401,159 @@ class TestImagesWithoutVision:
         message = Message(role="user", content="look", images=(b"\xff\xd8\xff",))
         with pytest.raises(ConfigurationError, match="does not declare the vision"):
             asyncio.run(_collect_astream(adapter, [message]))
+
+
+_SAMPLING_NAMES = ("temperature", "top_k", "top_p")
+
+
+def _non_neutral_sampling(sent: dict) -> dict:
+    """The sampling fields a greedy generate would flag as ignored."""
+    from fairlib.modules.mal.huggingface_adapter import _GREEDY_NEUTRAL_SAMPLING
+
+    return {
+        name: value
+        for name, value in sent.items()
+        if name in _GREEDY_NEUTRAL_SAMPLING and value != _GREEDY_NEUTRAL_SAMPLING[name]
+    }
+
+
+def _sent_generation_options(mocks, v5: bool) -> dict:
+    """The generation options the last pipeline call sent, on either version."""
+    _, kwargs = mocks["generator"].call_args
+    if v5:
+        return kwargs["generation_config"].to_diff_dict()
+    return kwargs
+
+
+class TestGreedyDecoding:
+    """Greedy decoding sends only neutral sampling values and declares none."""
+
+    def test_greedy_config_overrides_the_model_sampling_defaults(self):
+        """A model's generation defaults fill only the fields a call leaves
+        unset, so a greedy call sets every sampling field to its neutral
+        value and the merged config validates with no ignored flag."""
+        from fairlib.modules.mal import huggingface_adapter as hf
+
+        if not hf.TRANSFORMERS_INSTALLED:
+            pytest.skip("transformers not installed")
+        from transformers import GenerationConfig
+
+        adapter, _ = _make_adapter(do_sample=False)
+        sent = GenerationConfig(**adapter._generation_kwargs({}))
+        model_defaults = GenerationConfig(
+            do_sample=True, temperature=0.7, top_p=0.8, top_k=20, typical_p=0.9
+        )
+        try:
+            sent.update(**model_defaults.to_dict(), defaults_only=True)
+        except TypeError:
+            pytest.skip("this transformers has no defaults-only merge")
+        sent.validate(strict=True)
+
+    @pytest.mark.parametrize("v5", [True, False])
+    def test_greedy_invoke_sends_only_neutral_sampling(self, v5):
+        adapter, mocks = _make_adapter(do_sample=False)
+        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", v5):
+            adapter.invoke([Message(role="user", content="hi")])
+        sent = _sent_generation_options(mocks, v5)
+        assert sent["do_sample"] is False
+        assert _non_neutral_sampling(sent) == {}
+
+    def test_greedy_stream_sends_only_neutral_sampling(self):
+        adapter, mocks = _make_adapter(stream=True, do_sample=False)
+        mock_inputs = MagicMock()
+        mock_inputs.to.return_value = {"input_ids": MagicMock()}
+        mocks["tokenizer"].return_value = mock_inputs
+        captured = {}
+
+        def _fake_worker(model, inputs, generation_args, streamer):
+            captured.update(generation_args)
+            thread = MagicMock()
+            thread.is_alive.return_value = False
+            return thread, threading.Event(), []
+
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer") as st,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter._start_stream_worker",
+                _fake_worker,
+            ),
+        ):
+            st.return_value.__iter__ = MagicMock(return_value=iter(["ok"]))
+            list(adapter.stream([Message(role="user", content="hi")]))
+        assert captured["do_sample"] is False
+        assert _non_neutral_sampling(captured) == {}
+
+    def test_greedy_declares_only_the_budget(self):
+        adapter, _ = _make_adapter(do_sample=False)
+        assert adapter.get_model_capabilities().generation_options == frozenset(
+            {"max_tokens"}
+        )
+
+    def test_sampling_declares_the_sampling_names(self):
+        adapter, _ = _make_adapter(do_sample=True)
+        assert adapter.get_model_capabilities().generation_options == frozenset(
+            {"max_tokens", "temperature", "top_k", "top_p"}
+        )
+
+    @pytest.mark.parametrize("name", _SAMPLING_NAMES)
+    def test_greedy_call_refuses_a_sampling_option(self, name):
+        adapter, mocks = _make_adapter(do_sample=False)
+        with pytest.raises(ConfigurationError, match=name):
+            adapter.invoke([Message(role="user", content="hi")], **{name: 0.5})
+        mocks["generator"].assert_not_called()
+
+    @pytest.mark.parametrize("name", _SAMPLING_NAMES)
+    def test_greedy_construction_refuses_a_sampling_keyword(self, name):
+        with pytest.raises(ConfigurationError, match=f"do_sample.*{name}"):
+            _make_adapter(do_sample=False, **{name: 0.5})
+
+    def test_greedy_options_refuse_a_sampling_option(self):
+        with pytest.raises(ConfigurationError, match="do_sample.*temperature"):
+            _make_adapter(options={"do_sample": False, "temperature": 0.2})
+
+    def test_greedy_keyword_with_sampling_options_is_refused(self):
+        with pytest.raises(ConfigurationError, match="do_sample.*top_p"):
+            _make_adapter(options={"top_p": 0.5}, do_sample=False)
+
+    def test_non_bool_do_sample_is_refused(self):
+        with pytest.raises(ConfigurationError, match="do_sample must be a bool"):
+            _make_adapter(do_sample="no")
+
+    @pytest.mark.parametrize("v5", [True, False])
+    def test_per_call_greedy_neutralizes_the_default_sampling_options(self, v5):
+        adapter, mocks = _make_adapter()
+        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", v5):
+            adapter.invoke([Message(role="user", content="hi")], do_sample=False)
+        sent = _sent_generation_options(mocks, v5)
+        assert sent["do_sample"] is False
+        assert _non_neutral_sampling(sent) == {}
+
+    def test_per_call_greedy_refuses_an_explicit_sampling_option(self):
+        adapter, mocks = _make_adapter()
+        with pytest.raises(ConfigurationError, match="do_sample.*temperature"):
+            adapter.invoke(
+                [Message(role="user", content="hi")], do_sample=False, temperature=0.3
+            )
+        mocks["generator"].assert_not_called()
+
+    def test_per_call_do_sample_must_be_a_bool(self):
+        adapter, mocks = _make_adapter()
+        with pytest.raises(ConfigurationError, match="do_sample must be a bool"):
+            adapter.invoke([Message(role="user", content="hi")], do_sample=0)
+        mocks["generator"].assert_not_called()
+
+    @pytest.mark.parametrize("v5", [True, False])
+    def test_sampling_invoke_still_sends_its_sampling_options(self, v5):
+        adapter, mocks = _make_adapter(temperature=0.3, top_p=0.8)
+        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", v5):
+            adapter.invoke([Message(role="user", content="hi")], top_k=7)
+        sent = _sent_generation_options(mocks, v5)
+        assert sent["do_sample"] is True
+        assert (sent["temperature"], sent["top_p"], sent["top_k"]) == (0.3, 0.8, 7)
+
+    def test_greedy_config_export_rebuilds_the_same_adapter(self):
+        adapter, _ = _make_adapter(do_sample=False, max_new_tokens=64)
+        exported = adapter.describe_config().adapter_kwargs
+        assert exported == {"max_new_tokens": 64, "do_sample": False}
+        rebuilt, _ = _make_adapter(**exported)
+        assert rebuilt.default_gen_kwargs == adapter.default_gen_kwargs

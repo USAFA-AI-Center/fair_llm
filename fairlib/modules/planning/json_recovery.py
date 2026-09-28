@@ -27,6 +27,57 @@ def event_text(text: str) -> str:
     return bounded(text, limit("limits", "planner", "max_event_text_chars"))
 
 
+# Raw control characters (a literal newline or tab) inside a string are
+# accepted, as safe_json_loads accepts them in a JSON response.
+_STRING_LITERAL_DECODER = json.JSONDecoder(strict=False)
+
+
+def json_string_literal_end(text: str) -> Optional[int]:
+    """The index just past the JSON string literal text opens with, or None.
+
+    text must start with a double quote; a backslash escapes the character
+    after it. None means the literal is not closed within text. The escapes
+    themselves are not checked here; json_string_literal_text decodes.
+    """
+    index = 1
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == '"':
+            return index + 1
+        index += 1
+    return None
+
+
+def json_string_literal_text(text: str) -> Optional[str]:
+    """The decoded text when text is exactly one complete JSON string literal, else None.
+
+    Surrounding whitespace is ignored. Anything else - a string that merely
+    contains quotes, opens with a quoted word followed by more text, holds
+    two literals, is unterminated, carries an invalid escape, or decodes to
+    a lone surrogate that cannot be encoded - is not a literal. The value is
+    decoded once: a literal whose text is itself quoted keeps its inner
+    quotes.
+    """
+    candidate = text.strip()
+    if len(candidate) < 2 or candidate[0] != '"' or candidate[-1] != '"':
+        return None
+    try:
+        value, end = _STRING_LITERAL_DECODER.raw_decode(candidate)
+    except ValueError:
+        # json.JSONDecodeError is a ValueError subclass.
+        return None
+    if end != len(candidate) or not isinstance(value, str):
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return value
+
+
 # Leading fence only (opening line + body + closing fence). Trailing text after
 # the close fence is ignored so ReAct can prefer fenced JSON over trailing KV.
 _LEADING_FENCE_RE = re.compile(r"^```[^\n]*\n(.*?)```", re.DOTALL)
