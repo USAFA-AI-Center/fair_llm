@@ -20,11 +20,27 @@ from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 
 
-def test_synthetic_observation_format():
-    obs = synthetic_tool_observation("calc", "denied by policy")
-    assert "calc" in obs
-    assert "denied by policy" in obs
-    assert "synthetic result" in obs.lower()
+def test_a_call_that_never_ran_says_so_and_that_no_result_exists():
+    obs = synthetic_tool_observation("calc", "denied by policy", dispatched=False)
+    assert obs == (
+        "Tool 'calc' did not run: denied by policy. "
+        "There is no result from it; do not state or guess one."
+    )
+
+
+def test_a_dispatched_call_without_a_result_says_no_result_exists():
+    obs = synthetic_tool_observation("calc", "result withheld", dispatched=True)
+    assert obs == (
+        "Tool 'calc' gave no result: result withheld. "
+        "There is no result from it; do not state or guess one."
+    )
+
+
+def test_the_observation_never_describes_history_plumbing():
+    for dispatched in (True, False):
+        obs = synthetic_tool_observation("calc", "why", dispatched=dispatched)
+        assert "pairing" not in obs
+        assert "synthetic" not in obs.lower()
 
 
 class _NoneRenderOutput(ToolOutput):
@@ -54,7 +70,7 @@ def test_executor_none_render_raises_typed_failure():
     ex = _executor_with(_NoneRenderTool())
     with pytest.raises(ToolInvocationError) as excinfo:
         asyncio.run(ex.aexecute("null_render", "hello"))
-    assert "synthetic result" in str(excinfo.value).lower()
+    assert "no result from it" in str(excinfo.value).lower()
     assert excinfo.value.tool_name == "null_render"
 
 
@@ -64,7 +80,7 @@ def test_executor_batch_none_render_marks_failure():
         ex.aexecute_batch([Action(tool_name="null_render", tool_input={"input": "hi"})])
     )
     assert len(results) == 1
-    assert "synthetic result" in results[0].observation.lower()
+    assert "no result from it" in results[0].observation.lower()
     assert results[0].succeeded is False
 
 
@@ -101,7 +117,7 @@ async def test_agent_applies_synthetic_when_aexecute_returns_none(
     observation = post_events[0].observation
     assert isinstance(observation, str)
     assert observation.startswith("Error in tool")
-    assert "synthetic result" in observation.lower()
+    assert "no result from it" in observation.lower()
     assert post_events[0].succeeded is False
 
     memory_calls = [
@@ -109,7 +125,7 @@ async def test_agent_applies_synthetic_when_aexecute_returns_none(
         for call in mock_components["memory"].add_message.call_args_list
         if isinstance(call.args[0], Message)
     ]
-    assert any("synthetic result" in c.lower() for c in memory_calls)
+    assert any("no result from it" in c.lower() for c in memory_calls)
 
 
 @pytest.mark.asyncio
@@ -198,4 +214,4 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
     ]
     calc_obs = committed[0]
     assert calc_obs.startswith("Error in tool")
-    assert "synthetic result" in calc_obs.lower()
+    assert "no result from it" in calc_obs.lower()

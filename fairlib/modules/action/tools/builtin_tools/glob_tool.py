@@ -81,14 +81,7 @@ class GlobTool(RootedFileTool):
                 tool_name=self.name,
             )
 
-        try:
-            candidates = list(self._root.glob(pattern))
-        except (ValueError, NotImplementedError) as exc:
-            raise ToolInvocationError(
-                f"Invalid glob pattern '{pattern}': {exc}",
-                tool_name=self.name,
-                raw_output=str(exc),
-            ) from exc
+        candidates = self._glob(self._root, pattern, recursive=False)
 
         scored: List[tuple] = []
         for path in candidates:

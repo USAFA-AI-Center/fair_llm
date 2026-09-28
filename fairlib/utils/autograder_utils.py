@@ -204,7 +204,7 @@ def format_report(grade_json_str: str, filename: str) -> str:
         report_lines = [f"GRADE REPORT FOR: {safe_name}\n", "=" * 40]
 
         total_max_score = sum(item.max_score for item in data.graded_criteria)
-        # FinalGrade validation holds final_score equal to the criteria sum.
+        # final_score is computed on FinalGrade as the criteria sum.
         report_lines.append(f"FINAL SCORE: {data.final_score} / {total_max_score}\n")
         report_lines.append("**Overall Feedback:**")
         # overall_feedback, criterion, and justification are model-authored
@@ -370,8 +370,6 @@ class GradeAggregator:
             )
             aggregated_criteria.append(aggregated_criterion)
 
-        final_score = sum(criterion.score for criterion in aggregated_criteria)
-
         feedback_parts = []
         if consistency_warnings:
             feedback_parts.append("CONSISTENCY WARNINGS:")
@@ -387,7 +385,6 @@ class GradeAggregator:
         return FinalGrade(
             graded_criteria=aggregated_criteria,
             overall_feedback=overall_feedback,
-            final_score=final_score,
         )
 
     @staticmethod
@@ -660,7 +657,6 @@ async def run_consistent_grading(
         return FinalGrade(
             graded_criteria=[],
             overall_feedback="All grading attempts failed",
-            final_score=0,
         )
 
     try:
@@ -675,5 +671,4 @@ async def run_consistent_grading(
         return FinalGrade(
             graded_criteria=[],
             overall_feedback=f"Failed to aggregate results: {e}",
-            final_score=0,
         )

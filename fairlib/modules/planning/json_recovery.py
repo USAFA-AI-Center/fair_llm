@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any, Optional, Tuple
 
 from fairlib.core.events import (
@@ -12,6 +11,7 @@ from fairlib.core.events import (
     MarkdownFenceStrippedEvent,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.json_utils import load_leading_json, strip_markdown_fence
 from fairlib.core.limits import bounded, limit
 from fairlib.modules.mal.degenerate_output import sanitize_degenerate_output
 from fairlib.modules.planning.simple_react_kv import strip_chat_role_prefix
@@ -78,44 +78,6 @@ def json_string_literal_text(text: str) -> Optional[str]:
     return value
 
 
-# Leading fence only (opening line + body + closing fence). Trailing text after
-# the close fence is ignored so ReAct can prefer fenced JSON over trailing KV.
-_LEADING_FENCE_RE = re.compile(r"^```[^\n]*\n(.*?)```", re.DOTALL)
-
-
-def strip_markdown_fence(text: str) -> str:
-    """Unwrap a response that is a single markdown code fence.
-
-    Small local models often fence an otherwise conformant JSON object.
-    Unwrapping applies only when the whole response is one fenced block
-    with an opening-fence line, content, and a closing fence; anything
-    else is returned unchanged. Callers that parse the unwrapped text
-    emit MarkdownFenceStrippedEvent.
-    """
-    stripped = text.strip()
-    if not stripped.startswith("```") or not stripped.endswith("```"):
-        return text
-    inner = stripped[3:-3]
-    first_newline = inner.find("\n")
-    if first_newline == -1:
-        return text
-    # The opening-fence line, with or without a language tag, is dropped.
-    return inner[first_newline + 1 :]
-
-
-def extract_leading_markdown_fence(text: str) -> Optional[str]:
-    """Return the inner text of a leading markdown fence, else None.
-
-    Unlike strip_markdown_fence, trailing content after the closing fence
-    is allowed, so a fenced JSON object is recoverable when the model also
-    appends KV scaffolding.
-    """
-    match = _LEADING_FENCE_RE.match(text.strip())
-    if match is None:
-        return None
-    return match.group(1)
-
-
 def emit_leading_json_recovered(
     event_bus: Optional[AbstractEventBus],
     *,
@@ -156,39 +118,17 @@ def try_load_leading_json_value(
     retained text differs from the original; callers that may abandon the
     value pass emit_events=False and emit only after accepting it.
     """
-    from fairlib.core.json_utils import safe_json_loads
-
     original = response_text
-    candidate = strip_chat_role_prefix(response_text).strip()
-    fenced_inner = extract_leading_markdown_fence(candidate)
-    if fenced_inner is not None:
-        candidate = fenced_inner.strip()
-    else:
-        # Whole-response fence with no trailing text.
-        whole = strip_markdown_fence(candidate)
-        if whole != candidate:
-            candidate = whole.strip()
-
-    if not (candidate.startswith("{") or candidate.startswith("[")):
-        return None
+    candidate = strip_chat_role_prefix(response_text)
     try:
-        data = safe_json_loads(candidate)
-        if emit_events:
-            emit_leading_json_recovered(
-                event_bus, provider=provider, original=original, retained=candidate
-            )
-        return data, candidate
+        data, retained = load_leading_json(candidate)
     except json.JSONDecodeError:
-        try:
-            data, end = json.JSONDecoder(strict=False).raw_decode(candidate)
-            retained = candidate[:end]
-            if emit_events:
-                emit_leading_json_recovered(
-                    event_bus, provider=provider, original=original, retained=retained
-                )
-            return data, retained
-        except (json.JSONDecodeError, ValueError):
-            return None
+        return None
+    if emit_events:
+        emit_leading_json_recovered(
+            event_bus, provider=provider, original=original, retained=retained
+        )
+    return data, retained
 
 
 def load_json_with_degenerate_fallback(

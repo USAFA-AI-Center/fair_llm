@@ -925,6 +925,7 @@ class SimpleAgent(BaseAgent):
                         synthetic_tool_observation(
                             result.tool_name,
                             "batch result missing observation",
+                            dispatched=True,
                         ),
                         tool_name=result.tool_name,
                     )
@@ -975,13 +976,12 @@ class SimpleAgent(BaseAgent):
                         outcome=outcome,
                     )
                 verification_failed_flags.append(verification_failed)
-                # A verifier rejection is a handled outcome the model reads
-                # as feedback, and ActionVerificationEvent carries it, so it
-                # logs as an observation; a failed tool call logs as an error.
-                if outcome.succeeded:
-                    logger.info("Observation: %s", observation)
-                else:
-                    logger.error("Observation: %s", observation)
+                # Every observation, a failed call's included, is a handled
+                # outcome the model reads and ToolCallPostEvent (or
+                # ActionVerificationEvent) carries, so it logs at INFO. A tool
+                # defect, an untyped exception, is logged loudly where the
+                # executor wraps it.
+                logger.info("Observation: %s", observation)
                 turn_messages.append(
                     self.planner.format_observation_for_memory(
                         outcome.tool_name,

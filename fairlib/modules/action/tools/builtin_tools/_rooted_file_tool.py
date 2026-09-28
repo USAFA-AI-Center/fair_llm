@@ -10,7 +10,7 @@ including by way of a symlink.
 """
 
 from pathlib import Path
-from typing import Mapping
+from typing import List, Mapping
 
 from fairlib.core.errors import (
     CapabilityDeniedError,
@@ -18,6 +18,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
+from fairlib.core.limits import exception_text
 from fairlib.core.sandbox import JsonValue
 from fairlib.core.security_context import current_security_manager
 
@@ -130,6 +131,26 @@ class _RootedTool(AbstractTool):
     def _resolve(self, candidate: str) -> Path:
         """Resolve a caller path within the root, or raise ToolInvocationError."""
         return resolve_within_root(self._root, candidate, self.name)
+
+    def _glob(self, base: Path, pattern: str, *, recursive: bool) -> List[Path]:
+        """The paths under base matching pattern, or a ToolInvocationError.
+
+        recursive matches at any depth below base (Path.rglob); otherwise
+        the pattern is matched relative to base (Path.glob). A pattern
+        pathlib refuses is a typed error that says what a valid glob is.
+        """
+        try:
+            return list(base.rglob(pattern) if recursive else base.glob(pattern))
+        except (ValueError, NotImplementedError) as exc:
+            raise ToolInvocationError(
+                f"Invalid glob '{pattern}': {exception_text(exc)}. A glob is "
+                "one relative pattern such as '*.py' or 'src/**/*.md', in "
+                "which '**' stands alone as a whole path component; a "
+                "comma-separated list is not a glob, so search one pattern "
+                "per call.",
+                tool_name=self.name,
+                raw_output=exception_text(exc),
+            ) from exc
 
     def _relative(self, path: Path) -> str:
         """Render an absolute resolved path back as a root-relative string."""

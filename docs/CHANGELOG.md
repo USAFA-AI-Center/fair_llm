@@ -376,18 +376,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** `FinalGrade` and `GradingCriterion` hold their score
   invariants at validation. A criterion's `score` lies in `0..max_score`
-  inclusive, and `FinalGrade.final_score` equals the sum of the criterion
-  scores exactly (no tolerance; an empty rubric totals 0). Either break is a
-  pydantic `ValidationError`, so `GradeEssayFromRubricTool` and
-  `GradeCodeFromRubricTool` regenerate a drifting grade inside their
-  existing retry budget and raise `ToolInvocationError` when it keeps
-  drifting. `format_report` prints the grade's own `final_score`, and `GradeAggregator.aggregate` combines a
-  criterion's scores only on its agreed `max_score` (the most common one),
-  leaving out a score given on another scale.
-  **Migration:** code that builds a `FinalGrade` sets `final_score` to the
-  sum of its criterion scores and keeps each score within its `max_score`;
-  code that parsed a drifting grade and re-summed it catches the
-  `ValidationError` instead.
+  inclusive, or the grade is a pydantic `ValidationError`.
+  `FinalGrade.final_score` is a computed field, the sum of the criterion
+  scores (an empty rubric totals 0): it is serialized with the grade but is
+  not an input field, so `FinalGrade.model_json_schema()`, the schema a
+  grader fills, has no total. A `final_score` supplied at validation (a
+  serialized grade read back, a caller that passes one) must be a whole
+  number equal to that sum, or the grade is a `ValidationError`.
+  `GradeEssayFromRubricTool` and `GradeCodeFromRubricTool` never ask the
+  model for the total; they read its response leniently
+  (`load_leading_json`: a markdown fence, a raw newline inside a string and
+  trailing prose are accepted), validate it as a `FinalGrade`, and send a
+  refused response back to the model with the reason (each problem's field
+  path and message, or the JSON parse error), for three responses in all,
+  before raising `ToolInvocationError` ("No grade was produced ...").
+  `format_report` prints the grade's `final_score`, and
+  `GradeAggregator.aggregate` combines a criterion's scores only on its
+  agreed `max_score` (the most common one), leaving out a score given on
+  another scale.
+  **Migration:** code that builds a `FinalGrade` stops passing
+  `final_score` (a supplied one must equal the criteria sum) and keeps each
+  score within its `max_score`; a prompt or schema that asked a model for
+  the total drops it; code that parsed a drifting grade and re-summed it
+  reads `final_score` instead.
+
+- **Breaking:** The observation for a tool call with no result says so and
+  forbids stating one. `synthetic_tool_observation(tool_name, reason, *,
+  dispatched)` (`fairlib.core.tool_observations`) takes whether the tool
+  ran: a pre-tool lifecycle-hook veto reads "Tool 'x' did not run:
+  <reason>. There is no result from it; do not state or guess one.", and a
+  post-tool veto, a missing batch observation or an output that did not
+  render reads "Tool 'x' gave no result: <reason>. ..." with the same
+  second sentence. The reason is the caller's, bounded by
+  `limits.agent.max_verification_feedback_chars` for a hook veto.
+  **Migration:** a caller passes `dispatched=False` for a call that never
+  ran and `dispatched=True` for one that ran; a test matching the old
+  "synthetic result" wording matches "There is no result from it".
+
+- `load_leading_json` (`fairlib.core.json_utils`) reads the JSON object or
+  array a model wrote at the start of its text: a leading markdown fence
+  is unwrapped, the parse is lenient (`safe_json_loads`), and trailing
+  siblings or prose are ignored; it returns the value and the text parsed,
+  or raises `json.JSONDecodeError`. `strip_markdown_fence` and
+  `extract_leading_markdown_fence` live beside it in
+  `fairlib.core.json_utils`, so a tool below the planning layer can use
+  them; the planners' `try_load_leading_json_value` reads through
+  `load_leading_json`.
 
 - `BaseAgent.role_description` is a property: a value set on the agent
   (in a constructor or assigned later) wins, and unset (never set, or set
@@ -494,9 +528,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transport's exception group and the root of its cause chain, bounded,
   where it read "unhandled errors in a TaskGroup"; the `MCPError` chains
   the original error.
-- An action-verifier rejection logs its observation at INFO, as a handled
-  outcome the model reads as feedback (`ActionVerificationEvent` carries
-  it); only a failed tool call logs at ERROR.
+- Every observation in the agent loop logs at INFO, a failed tool call's
+  and an action-verifier rejection's included: each is a handled outcome
+  the model reads as feedback, and `ToolCallPostEvent` or
+  `ActionVerificationEvent` carries it. A tool that raises an untyped
+  exception (not a `FairlibError`) breaks the tool contract, and
+  `ToolExecutor` logs that once at ERROR with its traceback where it wraps
+  the exception into `ToolInvocationError`.
+- `GrepTool` refuses a `glob` that pathlib refuses (such as
+  `**/*.md,**/*.txt`) with `ToolInvocationError`, where pathlib's
+  `ValueError` escaped the tool; `GlobTool` refuses a bad pattern the same
+  way. The error names the glob and says what a valid one is: one relative
+  pattern in which `**` stands alone as a path component, one pattern per
+  call.
+- The committee autograder demos
+  (`demos/demo_committee_of_agents_{coding,essay}_autograder.py`) state a
+  score only from a grade the grading tool returned: after a grading error
+  the manager calls the tool once more, and if it fails again it answers
+  that no grade was produced.
 
 ### Added
 

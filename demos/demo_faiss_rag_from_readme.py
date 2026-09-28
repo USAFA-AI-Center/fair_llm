@@ -43,12 +43,17 @@ logger = logging.getLogger("demo_faiss_rag_from_documents")
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
-    """Print each knowledge-base search: the query and the markers it returned."""
+    """Print each knowledge-base search: the query and the markers it returned.
+
+    A retrieved passage starts with its marker alone on a line, so only those
+    lines count; the cite-only instruction's example marker does not.
+    """
     status = "ok" if event.succeeded else "failed"
-    markers = sorted(set(re.findall(r"\[S\d+\]", event.observation or "")))
-    print(
-        f"  [{event.tool_name}] {event.tool_input!r} -> {status}: {' '.join(markers)}"
+    numbers = sorted(
+        {int(n) for n in re.findall(r"^\[S(\d+)\]$", event.observation or "", re.M)}
     )
+    markers = " ".join(f"[S{n}]" for n in numbers)
+    print(f"  [{event.tool_name}] {event.tool_input!r} -> {status}: {markers}")
 
 
 async def main():

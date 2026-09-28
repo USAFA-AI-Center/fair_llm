@@ -576,6 +576,21 @@ async def grade_single_submission(
             '"Graded: final score 72."}]}'
         )
     )
+    manager_builder.examples.append(
+        Example(
+            "Observation: [grade_code_from_rubric] Error in tool 'grade_code_from_rubric': No grade "
+            "was produced ...\n"
+            'Assistant: {"thought": "Grading failed once, so I call it once '
+            'more.", "actions": [{"tool_name": "grade_code_from_rubric", '
+            '"tool_input": {}}]}\n'
+            "Observation: [grade_code_from_rubric] Error in tool 'grade_code_from_rubric': No grade "
+            "was produced ...\n"
+            'Assistant: {"thought": "Grading failed twice, so there is no '
+            'grade to report.", "actions": [{"tool_name": "final_answer", '
+            '"tool_input": "No grade was produced: the grading tool failed '
+            'twice."}]}'
+        )
+    )
 
     # The manager is a plain SimpleAgent over the worker tools and the
     # grading tool; delegation is ordinary typed tool calling, so the batch
@@ -605,9 +620,12 @@ async def grade_single_submission(
         "and the reviews on file."
     )
     workflow_steps.append(
-        "STOP CONDITION: once an Observation from grade_code_from_rubric "
-        "appears in the history, do NOT delegate again. Your next turn must "
-        "be the single final_answer action stating the final score."
+        "STOP CONDITION: once grade_code_from_rubric returns a grade, do NOT "
+        "delegate again; your next turn is the single final_answer action "
+        "stating that grade's final_score. If grade_code_from_rubric reports "
+        "an error, call it once more with an empty tool_input; if it fails "
+        "again, your final_answer says that no grade was produced and states "
+        "no score."
     )
 
     manager_prompt = (

@@ -99,3 +99,56 @@ class TestFinalGradeTotal:
                     "final_score": 105,
                 }
             )
+
+
+class TestFinalGradeDerivedTotal:
+    """final_score is computed from the criteria; a grader never writes it."""
+
+    def test_the_total_is_the_criteria_sum_when_none_is_supplied(self):
+        grade = FinalGrade(
+            graded_criteria=[_criterion(8, 10), _criterion(7, 10, "Evidence")],
+            overall_feedback="Good.",
+        )
+        assert grade.final_score == 15
+
+    def test_json_without_a_total_validates_to_the_sum(self):
+        grade = FinalGrade.model_validate_json(
+            '{"graded_criteria": [{"criterion": "c", "score": 4, "max_score": 5,'
+            ' "justification": "j"}], "overall_feedback": "f"}'
+        )
+        assert grade.final_score == 4
+
+    def test_the_schema_a_grader_fills_has_no_total(self):
+        schema = FinalGrade.model_json_schema()
+        assert "final_score" not in schema["properties"]
+        assert "final_score" not in schema.get("required", [])
+        assert set(schema["required"]) == {"graded_criteria", "overall_feedback"}
+
+    def test_the_serialized_grade_carries_the_total_and_round_trips(self):
+        grade = FinalGrade(
+            graded_criteria=[_criterion(8, 10), _criterion(7, 10, "Evidence")],
+            overall_feedback="Good.",
+        )
+        dumped = grade.model_dump()
+        assert dumped["final_score"] == 15
+        again = FinalGrade.model_validate_json(grade.model_dump_json())
+        assert again.final_score == 15
+
+    def test_a_supplied_total_off_the_sum_is_refused_from_json(self):
+        with pytest.raises(ValidationError, match="sum of the criterion scores"):
+            FinalGrade.model_validate_json(
+                '{"graded_criteria": [{"criterion": "c", "score": 4,'
+                ' "max_score": 5, "justification": "j"}],'
+                ' "overall_feedback": "f", "final_score": 5}'
+            )
+
+    @pytest.mark.parametrize("supplied", [None, "4", 4.0, True])
+    def test_a_supplied_total_that_is_not_the_whole_number_sum_is_refused(
+        self, supplied
+    ):
+        with pytest.raises(ValidationError, match="sum of the criterion scores"):
+            FinalGrade(
+                graded_criteria=[_criterion(1, 5)],
+                overall_feedback="f",
+                final_score=supplied,
+            )

@@ -1,10 +1,11 @@
-"""JSON helpers: parsing that recovers from invalid backslash escapes, and plain_data.
+"""JSON helpers: lenient parsing of model text, and plain_data.
 
 LaTeX such as \\(x\\) or \\log_2 is not a valid JSON escape, so json.loads
 rejects it. The sanitizer doubles those backslashes before a retry so the
-structure is recovered without losing content. plain_data is the one
-conversion fairlib's JSON writers use to turn dataclasses, mappings and
-enum members into plain data.
+structure is recovered without losing content. load_leading_json reads the
+JSON value a model wrote, unwrapping a markdown fence and ignoring trailing
+text. plain_data is the one conversion fairlib's JSON writers use to turn
+dataclasses, mappings and enum members into plain data.
 """
 
 import copy
@@ -13,7 +14,7 @@ import re
 from dataclasses import fields, is_dataclass
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Set
+from typing import Any, Optional, Set, Tuple
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.limits import exact_isinstance, exception_text
@@ -177,3 +178,78 @@ def safe_json_loads(text: str) -> Any:
             "JSON nesting too deep to parse safely.",
             raw_output=text,
         ) from exc
+
+
+# Leading fence only (opening line + body + closing fence). Trailing text after
+# the close fence is ignored so ReAct can prefer fenced JSON over trailing KV.
+_LEADING_FENCE_RE = re.compile(r"^```[^\n]*\n(.*?)```", re.DOTALL)
+
+
+def strip_markdown_fence(text: str) -> str:
+    """Unwrap a response that is a single markdown code fence.
+
+    Small local models often fence an otherwise conformant JSON object.
+    Unwrapping applies only when the whole response is one fenced block
+    with an opening-fence line, content, and a closing fence; anything
+    else is returned unchanged. Callers that parse the unwrapped text
+    emit MarkdownFenceStrippedEvent.
+    """
+    stripped = text.strip()
+    if not stripped.startswith("```") or not stripped.endswith("```"):
+        return text
+    inner = stripped[3:-3]
+    first_newline = inner.find("\n")
+    if first_newline == -1:
+        return text
+    # The opening-fence line, with or without a language tag, is dropped.
+    return inner[first_newline + 1 :]
+
+
+def extract_leading_markdown_fence(text: str) -> Optional[str]:
+    """Return the inner text of a leading markdown fence, else None.
+
+    Unlike strip_markdown_fence, trailing content after the closing fence
+    is allowed, so a fenced JSON object is recoverable when the model also
+    appends KV scaffolding.
+    """
+    match = _LEADING_FENCE_RE.match(text.strip())
+    if match is None:
+        return None
+    return match.group(1)
+
+
+def load_leading_json(text: str) -> Tuple[Any, str]:
+    """Parse the JSON object or array a model wrote at the start of its text.
+
+    A leading markdown fence is unwrapped (trailing text after the closing
+    fence is allowed), the parse is lenient (safe_json_loads: a raw newline
+    inside a string value and an invalid backslash escape are accepted),
+    and when the whole text is not one JSON value the first value is read
+    and trailing siblings or prose are ignored.
+
+    Args:
+        text: The model's text.
+
+    Returns:
+        (value, retained), where retained is the literal text parsed.
+
+    Raises:
+        json.JSONDecodeError: when the text does not start with a JSON
+            object or array, or that value does not parse.
+        PlannerParseError: when the value is nested too deeply to parse.
+    """
+    candidate = text.strip()
+    fenced_inner = extract_leading_markdown_fence(candidate)
+    if fenced_inner is not None:
+        candidate = fenced_inner.strip()
+    else:
+        candidate = strip_markdown_fence(candidate).strip()
+    if not candidate.startswith(("{", "[")):
+        raise json.JSONDecodeError(
+            "Expected a JSON object or array at the start of the text", candidate, 0
+        )
+    try:
+        return safe_json_loads(candidate), candidate
+    except json.JSONDecodeError:
+        data, end = json.JSONDecoder(strict=False).raw_decode(candidate)
+        return data, candidate[:end]

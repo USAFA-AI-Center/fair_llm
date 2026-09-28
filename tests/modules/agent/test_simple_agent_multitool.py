@@ -23,7 +23,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from fairlib.core.errors import PlannerParseError
+from fairlib.core.errors import PlannerParseError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     GuardType,
@@ -863,3 +863,45 @@ def test_corrective_reprompt_wording_is_bounded_by_setting(
     wording = corrective[0].split("could not be used: ", 1)[1].split(" Restate", 1)[0]
     assert len(wording) == 24
     assert wording.endswith("...")
+
+
+def test_a_failed_tool_call_logs_its_observation_at_info(
+    mock_components, build_agent, caplog
+):
+    """A failed call is a handled outcome the model reads and ToolCallPostEvent
+    carries, so its observation line logs at INFO like a success, never ERROR."""
+    import logging
+
+    agent = build_agent(mock_components)
+    failure = ToolInvocationError("Invalid glob '**/*.md,**/*.txt'.", tool_name="work")
+    mock_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="t"), actions=(Action("work", "x"),)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    mock_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[
+            ToolCallResult(
+                tool_name="work",
+                observation=failure.render_observation(),
+                succeeded=False,
+                side_effect=SideEffect.READ_ONLY,
+                error=failure,
+            )
+        ]
+    )
+
+    with caplog.at_level(logging.INFO, logger="fairlib.modules.agent.simple_agent"):
+        assert asyncio.run(agent.arun("go")) == "done"
+
+    obs_records = [
+        r for r in caplog.records if r.getMessage().startswith("Observation:")
+    ]
+    assert [r.levelname for r in obs_records] == ["INFO"]
+    assert "Invalid glob" in obs_records[0].getMessage()
+    assert not [
+        r
+        for r in caplog.records
+        if r.name == "fairlib.modules.agent.simple_agent" and r.levelno >= logging.ERROR
+    ]

@@ -2,7 +2,13 @@
 
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    ModelWrapValidatorHandler,
+    computed_field,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
 
 
@@ -27,6 +33,9 @@ class Document:
 
 
 # Structured grading output for the autograder tools.
+
+# Marks a FinalGrade validated without a supplied total.
+_NO_TOTAL = object()
 
 
 class GradingCriterion(BaseModel):
@@ -73,11 +82,11 @@ class GradingCriterion(BaseModel):
 class FinalGrade(BaseModel):
     """The complete structured grade for a submission.
 
-    Validation holds final_score equal to the sum of the criterion scores,
-    exactly and with no tolerance (the scores are whole numbers); an empty
-    rubric totals 0. A grade whose declared total drifts from its own
-    breakdown is a validation error, so a grading tool regenerates it
-    rather than reporting either number.
+    The total, final_score, is computed from the criterion scores; a grader
+    writes the criteria and the overall feedback, never the total. An empty
+    rubric totals 0. A final_score supplied at validation, such as one read
+    back from a serialized grade, must equal that sum exactly or the grade
+    is refused.
     """
 
     graded_criteria: List[GradingCriterion] = Field(
@@ -87,19 +96,32 @@ class FinalGrade(BaseModel):
         ...,
         description="A high-level summary of the submission's strengths and areas for improvement.",
     )
-    final_score: int = Field(
-        ..., description="The sum of all scores from the graded criteria."
-    )
 
-    @model_validator(mode="after")
-    def _total_is_the_criteria_sum(self) -> "FinalGrade":
-        """Refuse a final_score that is not the sum of the criterion scores."""
-        total = sum(item.score for item in self.graded_criteria)
-        if self.final_score != total:
+    @model_validator(mode="wrap")
+    @classmethod
+    def _supplied_total_is_the_criteria_sum(
+        cls, data: Any, handler: ModelWrapValidatorHandler["FinalGrade"]
+    ) -> "FinalGrade":
+        """Refuse a supplied final_score that is not the criteria sum."""
+        supplied: Any = _NO_TOTAL
+        if isinstance(data, dict) and "final_score" in data:
+            data = dict(data)
+            supplied = data.pop("final_score")
+        grade = handler(data)
+        if supplied is _NO_TOTAL:
+            return grade
+        total = grade.final_score
+        if type(supplied) is not int or supplied != total:
             raise PydanticCustomError(
                 "grading_total_mismatch",
                 "final_score {final_score} is not the sum of the criterion "
                 "scores ({total}); final_score must equal that sum.",
-                {"final_score": self.final_score, "total": total},
+                {"final_score": supplied, "total": total},
             )
-        return self
+        return grade
+
+    @computed_field
+    @property
+    def final_score(self) -> int:
+        """The sum of the criterion scores."""
+        return sum(item.score for item in self.graded_criteria)

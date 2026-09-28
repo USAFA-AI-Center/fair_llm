@@ -100,7 +100,7 @@ def test_essay_tool_raises_typed_error_after_retry_budget():
 
     with pytest.raises(ToolInvocationError):
         asyncio.run(tool.acall(_essay_input()))
-    assert len(llm.calls) == 2  # the documented retry budget
+    assert len(llm.calls) == 3  # the documented attempt budget
 
 
 def _grade_json(score: int, max_score: int, final_score: int) -> str:
@@ -162,11 +162,129 @@ def test_grading_tool_regenerates_a_grade_that_breaks_its_invariants(
 
 
 def test_grading_tool_refuses_a_grade_that_keeps_breaking_its_invariants():
-    """Two drifting grades exhaust the budget and raise the typed error."""
+    """Three drifting grades exhaust the budget and raise the typed error."""
     drifting = _grade_json(score=9, max_score=10, final_score=8)
-    llm = _SequenceLLM([drifting, drifting])
+    llm = _SequenceLLM([drifting, drifting, drifting])
     tool = GradeEssayFromRubricTool(llm)
 
-    with pytest.raises(ToolInvocationError):
+    with pytest.raises(ToolInvocationError) as caught:
         asyncio.run(tool.acall(_essay_input()))
-    assert len(llm.calls) == 2
+    assert len(llm.calls) == 3
+    assert "No grade was produced" in str(caught.value)
+
+
+_TOOLS = pytest.mark.parametrize(
+    "tool_cls,tool_input",
+    [
+        (GradeEssayFromRubricTool, _essay_input),
+        (GradeCodeFromRubricTool, _code_input),
+    ],
+)
+
+
+def _criterion_json(score: int, max_score: int, justification: str) -> dict:
+    return {
+        "criterion": "Correctness",
+        "score": score,
+        "max_score": max_score,
+        "justification": justification,
+    }
+
+
+@_TOOLS
+def test_the_prompt_never_asks_the_model_for_the_total(tool_cls, tool_input):
+    """The schema shown to the model has no final_score to fill."""
+    llm = _RecordingLLM()
+    asyncio.run(tool_cls(llm).acall(tool_input()))
+
+    prompt = llm.calls[0][0].content
+    assert '"final_score"' not in prompt
+    assert '"graded_criteria"' in prompt
+
+
+@_TOOLS
+def test_a_grade_without_a_total_gets_the_criteria_sum(tool_cls, tool_input):
+    """The model writes the criteria; the tool reports their sum."""
+    response = json.dumps(
+        {
+            "graded_criteria": [
+                _criterion_json(7, 10, "Good."),
+                {**_criterion_json(4, 5, "Fine."), "criterion": "Style"},
+            ],
+            "overall_feedback": "Solid.",
+        }
+    )
+    llm = _SequenceLLM([response])
+
+    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+
+    assert len(llm.calls) == 1
+    assert result.grade.final_score == 11
+
+
+@_TOOLS
+def test_a_raw_newline_in_a_justification_is_read(tool_cls, tool_input):
+    """A multi-paragraph justification with literal newlines parses."""
+    literal = (
+        '{"graded_criteria": [{"criterion": "Correctness", "score": 6,'
+        ' "max_score": 10, "justification": "First paragraph.\n\nSecond'
+        ' paragraph."}], "overall_feedback": "Line one.\nLine two."}'
+    )
+    assert "\n" in literal
+    llm = _SequenceLLM([literal])
+
+    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+
+    assert len(llm.calls) == 1
+    assert result.grade.graded_criteria[0].justification.startswith("First")
+    assert result.grade.final_score == 6
+
+
+@_TOOLS
+def test_a_fenced_grade_with_trailing_prose_is_read(tool_cls, tool_input):
+    """A markdown fence around the JSON and prose after it are tolerated."""
+    body = json.dumps(
+        {"graded_criteria": [_criterion_json(3, 5, "Ok.")], "overall_feedback": "f"}
+    )
+    llm = _SequenceLLM([f"```json\n{body}\n```\nI hope this helps."])
+
+    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+
+    assert len(llm.calls) == 1
+    assert result.grade.final_score == 3
+
+
+@_TOOLS
+def test_the_retry_carries_the_refusal_back_to_the_model(tool_cls, tool_input):
+    """The second attempt sees the refused response and why it was refused."""
+    over = json.dumps(
+        {
+            "graded_criteria": [_criterion_json(18, 15, "Too generous.")],
+            "overall_feedback": "f",
+        }
+    )
+    llm = _SequenceLLM([over, _GRADE_JSON])
+
+    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+
+    assert result.grade.final_score == 9
+    first, second = llm.calls
+    assert len(first) == 1
+    assert second[0].content == first[0].content
+    assert second[1].role == "assistant"
+    assert second[1].content == over
+    assert second[2].role == "user"
+    assert "above its max_score" in second[2].content
+    assert "graded_criteria.0" in second[2].content
+
+
+@_TOOLS
+def test_the_retry_carries_a_parse_error_back_to_the_model(tool_cls, tool_input):
+    """Text that is not a JSON object is refused with the reason, then retried."""
+    llm = _SequenceLLM(["Here is my grade: 9/10", _GRADE_JSON])
+
+    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+
+    assert result.grade.final_score == 9
+    feedback = llm.calls[1][2].content
+    assert "not valid JSON" in feedback

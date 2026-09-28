@@ -225,6 +225,10 @@ async def test_pre_tool_veto_skips_executor(agent_components):
         if isinstance(call.args[0], Message) and call.args[0].role == "tool"
     ]
     assert any("blocked by policy" in content for content in memory_contents)
+    (vetoed,) = [c for c in memory_contents if "blocked by policy" in c]
+    assert "Tool 'dangerous_tool' did not run" in vetoed
+    assert "There is no result from it" in vetoed
+    assert "do not state or guess one" in vetoed
     assert any(
         e.hook_point == LifecycleHookPoint.PRE_TOOL
         and e.action == LifecycleHookAction.VETO
@@ -479,6 +483,10 @@ async def test_post_tool_veto_marks_outcome_failed(agent_components):
         if isinstance(call.args[0], Message) and call.args[0].role == "tool"
     ]
     assert any("post-tool policy" in content for content in memory_contents)
+    (withheld,) = [c for c in memory_contents if "post-tool policy" in c]
+    assert "Tool 'calc' gave no result" in withheld
+    assert "There is no result from it" in withheld
+    assert "result 4" not in withheld
 
 
 @pytest.mark.asyncio

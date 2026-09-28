@@ -4,7 +4,11 @@ import json
 
 import pytest
 
-from fairlib.core.json_utils import safe_json_loads, sanitize_json_string
+from fairlib.core.json_utils import (
+    load_leading_json,
+    safe_json_loads,
+    sanitize_json_string,
+)
 
 # TestSanitizeJsonString
 
@@ -456,3 +460,29 @@ def test_safe_json_loads_accepts_a_literal_newline_inside_a_string() -> None:
     assert safe_json_loads('{"answer": "first paragraph\nsecond paragraph"}') == {
         "answer": "first paragraph\nsecond paragraph"
     }
+
+
+class TestLoadLeadingJson:
+    """load_leading_json reads the JSON value a model wrote, leniently."""
+
+    def test_a_bare_object_parses_whole(self):
+        assert load_leading_json('{"a": 1}') == ({"a": 1}, '{"a": 1}')
+
+    def test_a_raw_newline_inside_a_string_is_accepted(self):
+        data, _ = load_leading_json('{"a": "one\ntwo"}')
+        assert data == {"a": "one\ntwo"}
+
+    def test_a_fence_with_trailing_prose_is_unwrapped(self):
+        data, retained = load_leading_json('```json\n{"a": 1}\n```\nDone.')
+        assert data == {"a": 1}
+        assert retained == '{"a": 1}'
+
+    def test_trailing_text_after_the_value_is_ignored(self):
+        data, retained = load_leading_json('{"a": 1} and that is all')
+        assert data == {"a": 1}
+        assert retained == '{"a": 1}'
+
+    @pytest.mark.parametrize("text", ["Grade: 9/10", "", '{"a": '])
+    def test_text_with_no_leading_json_value_raises(self, text):
+        with pytest.raises(json.JSONDecodeError):
+            load_leading_json(text)

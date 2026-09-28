@@ -143,10 +143,15 @@ async def show_validation_rejection(registry: ToolRegistry) -> None:
 
 
 def print_history(agent: SimpleAgent) -> None:
-    """Surface the loop transcript so any in-loop self-correction is visible."""
+    """Surface the loop transcript so any in-loop self-correction is visible.
+
+    Assistant turns print whole, since they hold the call the model built
+    from the catalog; other turns are previews.
+    """
     print("\n=== Loop transcript (Feature 3 fires here if the model fumbles first) ===")
     for message in agent.memory.history:
-        preview = message.content.replace("\n", " | ")[:160]
+        text = message.content.replace("\n", " | ")
+        preview = text if message.role == "assistant" else text[:160]
         print(f"  [{message.role}] {preview}")
 
 

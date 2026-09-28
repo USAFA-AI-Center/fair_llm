@@ -168,6 +168,13 @@ async def main():
             "something is absent until you have read every file whose path or "
             "name could hold it.",
         )
+        # What an answer carries: the path of every file it draws on, so a
+        # reader can check it, even when the question names the file.
+        planner.prompt_builder.set_format_instruction(
+            "answer_names_paths",
+            "Your final answer names the path of every file it draws on, even "
+            "when the question already names that file.",
+        )
 
         # One bus for every question's agent: the executor is shared, and an
         # executor serves one bus, so the ticker subscribes once.

@@ -12,6 +12,7 @@ from fairlib.core.errors import (
     CapabilityDeniedError,
     ConfigurationError,
     EgressPolicyDeniedError,
+    FairlibError,
     NetworkEgressDeniedError,
     SandboxUnavailableError,
     ToolInputValidationError,
@@ -39,7 +40,12 @@ from fairlib.core.interfaces.tools import (
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
 )
-from fairlib.core.limits import exact_isinstance, exact_str, exception_text
+from fairlib.core.limits import (
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    exception_type_name,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
@@ -469,6 +475,17 @@ class ToolExecutor(AbstractToolExecutor):
                     )
             raise
         except Exception as exc:
+            if not exact_isinstance(exc, FairlibError):
+                # A tool fails by raising ToolInvocationError; an untyped
+                # exception is a defect in the tool, so it is logged loudly
+                # here, once, with its traceback. Typed failures are handled
+                # outcomes that ToolCallPostEvent carries.
+                logger.error(
+                    "Tool '%s' raised an untyped %s; the call fails with its text.",
+                    tool_name,
+                    exception_type_name(exc),
+                    exc_info=exc,
+                )
             raise ToolInvocationError.wrap(tool_name, exc) from exc
         finally:
             reset_security_manager(security_token)
@@ -486,7 +503,7 @@ class ToolExecutor(AbstractToolExecutor):
         if rendered is None:
             raise ToolInvocationError(
                 synthetic_tool_observation(
-                    tool_name, "tool returned no rendered output"
+                    tool_name, "tool returned no rendered output", dispatched=True
                 ),
                 tool_name=tool_name,
                 raw_output=type(result).__name__,
