@@ -165,7 +165,7 @@ local = [
     "safetensors==0.5.3",
     "tokenizers==0.22.2",
     "torch==2.7.1",
-    "torchaudio==2.7.1",
+    "torchaudio==2.11.0",
     "torchvision==0.22.1",
     "transformers==5.1.0",
 ]

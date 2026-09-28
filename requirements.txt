@@ -186,7 +186,7 @@ tokenizers==0.22.2
 tomli==2.4.1
 tomli-w==1.2.0
 torch==2.7.1
-torchaudio==2.7.1
+torchaudio==2.11.0
 torchvision==0.22.1
 tqdm==4.67.1
 transformers==5.1.0
