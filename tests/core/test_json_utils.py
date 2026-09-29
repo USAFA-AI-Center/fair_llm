@@ -634,3 +634,23 @@ class TestTheDecoderBounds:
         self, text, expected
     ):
         assert safe_json_loads(text, refuse_mixed_escapes=True) == expected
+
+
+class TestTheDepthBoundHoldsForEveryConsumer:
+    """A value at MAX_JSON_DEPTH deep-copies, so defensive copies never share it."""
+
+    def test_a_value_at_the_bound_deep_copies(self):
+        import copy
+
+        from fairlib.core.events import defensive_copy
+        from fairlib.core.json_utils import MAX_JSON_DEPTH
+
+        value = safe_json_loads("[" * MAX_JSON_DEPTH + "]" * MAX_JSON_DEPTH)
+        assert copy.deepcopy(value) == value
+        assert defensive_copy(value) is not value
+
+    @pytest.mark.parametrize("read", _WRAPPERS)
+    def test_nesting_past_the_bound_is_refused_on_the_sanitized_read_too(self, read):
+        text = '["\\d", ' + "[" * 600 + "]" * 600 + "]"
+        with pytest.raises(PlannerParseError, match="nesting too deep"):
+            read(text)

@@ -200,7 +200,7 @@ async def main():
     print(f"YAML copy: {yaml_path}")
     print("\nConfiguration contents:")
     content = config["prompts"]["content"]
-    print(f"- Role: {content['role_definition'][:50]}...")
+    print(f"- Role: {content['role_definition']}")
     print(f"- Tools: {config['agent']['tools']}")
     print(f"- Examples: {len(content['examples'])}")
     print(f"- Max steps: {config['agent']['max_steps']}")
@@ -278,7 +278,7 @@ async def demonstrate_rendered_tamper_proof(agent: SimpleAgent, config_path: Pat
     load_prompts_into_agent(str(tamper_path), agent)
     role = agent.planner.prompt_builder.role_definition
     catalog = agent.planner.render_system_prompt()
-    print(f"Role still from content: {role.text[:40]}...")
+    print(f"Role still from content: {role.text}")
     print(
         f"Tampered rendered text not in live catalog: {'IGNORE ALL RULES' not in catalog}"
     )
@@ -331,7 +331,7 @@ async def demonstrate_load_prompts_into_agent(agent: SimpleAgent, config_path: P
     agent.planner.prompt_builder.role_definition = RoleDefinition("Temporary role.")
     load_prompts_into_agent(str(config_path), agent)
     role = agent.planner.prompt_builder.role_definition
-    print(f"Reloaded role: {role.text[:50] if role else '(none)'}...")
+    print(f"Reloaded role: {role.text if role else '(none)'}")
 
 
 class DelegationTicker:

@@ -103,7 +103,8 @@ class FinalGrade(BaseModel):
     """The complete structured grade for a submission.
 
     The total, final_score, is computed from the criterion scores; a grader
-    writes the criteria and the overall feedback, never the total. An empty
+    writes the criteria and the overall feedback, never the total. Each
+    criterion name appears once; a repeated name is refused. An empty
     rubric totals 0. A final_score supplied at validation, such as one read
     back from a serialized grade, is read as a whole number the way a
     criterion score is (8.0 and "8" read as 8) and must equal that sum
@@ -118,6 +119,24 @@ class FinalGrade(BaseModel):
         ...,
         description="A high-level summary of the submission's strengths and areas for improvement.",
     )
+
+    @field_validator("graded_criteria", mode="after")
+    @classmethod
+    def _each_criterion_once(
+        cls, criteria: List[GradingCriterion]
+    ) -> List[GradingCriterion]:
+        """Refuse a criterion name that appears more than once."""
+        seen: set[str] = set()
+        for item in criteria:
+            if item.criterion in seen:
+                raise PydanticCustomError(
+                    "grading_criterion_repeated",
+                    "The criterion {criterion} is graded more than once; "
+                    "grade each criterion once.",
+                    {"criterion": repr(item.criterion)},
+                )
+            seen.add(item.criterion)
+        return criteria
 
     @model_validator(mode="wrap")
     @classmethod

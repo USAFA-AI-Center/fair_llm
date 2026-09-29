@@ -39,7 +39,12 @@ from fairlib.core.interfaces.orchestration import (
     JobStatus,
     OrchestrationLimits,
 )
-from fairlib.core.limits import exact_isinstance, exact_str, exception_text
+from fairlib.core.limits import (
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    type_name,
+)
 from fairlib.core.posix_file_lock import PosixFileLock
 from fairlib.modules.orchestration.limits import resolve_orchestration_limits
 
@@ -363,7 +368,8 @@ class FileWorkQueue(AbstractWorkQueue):
         """Mark a claimed job finished; only the live claim generation may complete.
 
         A succeeded completion stores result on the finished record and the
-        JobCompletedEvent; a failed one refuses a result.
+        JobCompletedEvent; a failed one refuses a result, and a result that
+        is not text is refused rather than stored as its repr.
         """
         jid = _safe_job_id(job_id)
         worker = exact_str(worker_id)
@@ -376,6 +382,11 @@ class FileWorkQueue(AbstractWorkQueue):
             raise ConfigurationError(
                 "a failed completion has no result; pass result only with "
                 "succeeded=True."
+            )
+        if result is not None and not exact_isinstance(result, str):
+            raise ConfigurationError(
+                f"result is a {type_name(result)}, not text; pass the answer "
+                "text or None."
             )
         answer = exact_str(result) if result is not None else None
         with self._queue_lock():

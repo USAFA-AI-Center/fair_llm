@@ -88,6 +88,13 @@ def _wire_grading_network_egress(
 _GRADE_ATTEMPTS = 3
 
 
+# The refusal for a grade that grades no criterion: an empty list is no
+# grade of the submission, however it totals.
+_NO_CRITERIA = (
+    "graded_criteria: The grade has no criteria; grade each criterion of the rubric."
+)
+
+
 def _grade_schema_text() -> str:
     """The FinalGrade schema a grader fills; the total is not part of it."""
     return json.dumps(FinalGrade.model_json_schema(), indent=2)
@@ -119,7 +126,8 @@ async def _generate_grade(
 
     The response is read leniently (load_leading_json: a markdown fence,
     raw newlines inside strings and trailing prose are accepted) and then
-    validated as a FinalGrade. A refused response goes back to the model
+    validated as a FinalGrade. A grade with no criteria is refused as well,
+    since it grades nothing. A refused response goes back to the model
     with the reason, up to the attempt budget.
     """
     messages = [Message(role="system", content=prompt)]
@@ -140,9 +148,13 @@ async def _generate_grade(
         response_text = exact_str(response.content)
         try:
             data, _ = load_leading_json(response_text)
-            return GradeResult(grade=FinalGrade.model_validate(data))
+            grade = FinalGrade.model_validate(data)
         except (ValidationError, json.JSONDecodeError, PlannerParseError) as exc:
             reason = _refusal_reason(exc)
+        else:
+            if grade.graded_criteria:
+                return GradeResult(grade=grade)
+            reason = _NO_CRITERIA
         logger.warning(
             f"{tool.name}: grade refused (attempt {attempt}/{_GRADE_ATTEMPTS}): "
             f"{reason}"

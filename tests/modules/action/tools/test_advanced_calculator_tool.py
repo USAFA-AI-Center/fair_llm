@@ -408,6 +408,75 @@ class TestAdvancedCalculusTool:
             with pytest.raises(ToolInvocationError):
                 self._use(command)
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "integral(1/x, x, -1, 1)",
+            "integral(tan(x), x, 0, pi)",
+            "integral(1/(x - 1), x, 0, 2)",
+            "integral(1/0, x)",
+            "derivative(x/0, x)",
+        ],
+    )
+    def test_a_result_with_no_value_is_a_typed_failure(self, command):
+        """nan or complex infinity in SymPy's result is no value, never success."""
+        error = self._refusal(command)
+        assert type(error) is ToolInvocationError, command
+        assert error.kind is ToolInvocationError.Kind.UNKNOWN
+        assert "has no value" in str(error), str(error)
+
+    @pytest.mark.parametrize(
+        "command, what",
+        [
+            ("derivative(abs(x), x)", "derivative"),
+            ("derivative(Abs(x)**2 + x, x)", "derivative"),
+        ],
+    )
+    def test_a_partly_unevaluated_result_is_a_typed_failure(self, command, what):
+        """An Integral or Derivative anywhere in the result is no finished value."""
+        error = self._refusal(command)
+        assert type(error) is ToolInvocationError, command
+        assert f"Could not compute the {what}" in str(error), str(error)
+
+    def test_a_partly_unevaluated_integral_is_found_structurally(self, monkeypatch):
+        """An Integral inside a sum SymPy returns is refused like a bare one."""
+        from fairlib.modules.action.tools import advanced_calculus_tool as module
+
+        x = sympy.Symbol("x")
+        monkeypatch.setattr(
+            module,
+            "integrate",
+            lambda *_args: x + sympy.Integral(x**x, x),
+        )
+        error = self._refusal("integral(x, x)")
+        assert "Could not compute the integral of x" in str(error)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "integral(sin(x)/x, x, 0, zoo)",
+            "integral(nan*x, x)",
+            "derivative(I*x, x)",
+            "derivative(x**2, zoo)",
+        ],
+    )
+    def test_a_name_sympy_prints_for_a_constant_is_refused(self, command):
+        """A symbol named like a SymPy constant would render as that constant."""
+        error = self._refusal(command)
+        assert type(error) is ToolInputValidationError, command
+
+    @pytest.mark.parametrize(
+        "command, expected",
+        [
+            ("integral(1/x, x, 0, 1)", "oo"),
+            ("integral(exp(x), x, 0, oo)", "oo"),
+            ("integral(sin(x)/x, x, 0, oo)", "pi/2"),
+        ],
+    )
+    def test_a_divergent_or_improper_integral_keeps_its_value(self, command, expected):
+        """An integral that diverges to infinity has that value."""
+        assert self._use(command).endswith(f"is: {expected}")
+
 
 class TestExpressionAllowlist:
     """The expression grammar is a fixed allowlist walked over the ast; nothing is eval'd."""

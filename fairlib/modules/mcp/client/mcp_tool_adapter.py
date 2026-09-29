@@ -25,7 +25,8 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.limits import exception_text, limit
 from fairlib.core.log import get_logger
-from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
+from fairlib.core.text_hygiene import collapse_untrusted_text
+from fairlib.modules.mcp.client.mcp_client import render_server_text
 
 if TYPE_CHECKING:
     from .mcp_client import MCPClient
@@ -88,8 +89,8 @@ def _model_from_json_schema(
 
     Each declared property becomes a field; a property listed in required is a
     required field, the rest default to None. Unknown property types fall back
-    to Any, and extra keys are allowed so a schema this synthesis does not
-    capture exactly still round-trips. The field name is the cleaned property
+    to Any. A key outside the declared properties is not a field, so the
+    executor refuses it by name. The field name is the cleaned property
     name (server-declared text that reaches the catalog prompt), while the raw
     property name is kept as the field alias so the exact wire key still
     reaches the server; populate_by_name lets the planner fill fields by the
@@ -134,7 +135,12 @@ def _model_from_json_schema(
         if isinstance(required_raw, (list, tuple, set))
         else set()
     )
-    config = ConfigDict(extra="allow", populate_by_name=True)
+    # Keys outside the declared properties are not part of a model with
+    # fields: the executor refuses them, and acall forwards declared keys
+    # only. A model with no fields is the permissive open bag, whose keys
+    # acall checks against the raw schema.
+    config = ConfigDict(populate_by_name=True)
+    open_bag = ConfigDict(extra="allow", populate_by_name=True)
     try:
         fields: Dict[str, Any] = {}
         taken: set[str] = set()
@@ -167,9 +173,11 @@ def _model_from_json_schema(
                 annotation,
                 Field(default, description=description, alias=alias),
             )
+        if not fields:
+            return create_model(model_name, __config__=open_bag)
         return create_model(model_name, __config__=config, **fields)
     except Exception:
-        return create_model(model_name, __config__=config)
+        return create_model(model_name, __config__=open_bag)
 
 
 def _mcp_static_egress(mcp_client: "MCPClient") -> object:
@@ -292,10 +300,11 @@ class MCPToolAdapter(AbstractTool):
         server. If neither source declares fields but the dump still has keys,
         the call is refused rather than forwarding an open bag. The server is
         then called and its result is returned as a TextResult. The result is
-        a data channel from the same untrusted server as the schema text: line
-        structure is preserved, but invisible control and format characters
-        are stripped and the length is capped before it enters the
-        observation.
+        a data channel from the same untrusted server as the schema text, and
+        so is the text of a failed call, the server's own isError text
+        included: both are rendered by render_server_text, which keeps line
+        structure but strips invisible control and format characters, and
+        the executor caps the length of the observation.
 
         Raises:
             ToolInvocationError: when the MCP call fails or undeclared
@@ -350,14 +359,14 @@ class MCPToolAdapter(AbstractTool):
         try:
             result = await self._client.call_tool(self._mcp_tool_name, arguments)
         except Exception as e:
-            text = exception_text(e)
+            text = render_server_text(exception_text(e))
             raise ToolInvocationError(
                 f"Error calling MCP tool '{self._mcp_tool_name}': {text}",
                 tool_name=self.name,
                 raw_output=text,
             ) from e
         text = result if isinstance(result, str) else str(result)
-        return TextResult(result=strip_invisible_text(text))
+        return TextResult(result=render_server_text(text))
 
     @property
     def raw_input_schema(self) -> Dict[str, Any]:

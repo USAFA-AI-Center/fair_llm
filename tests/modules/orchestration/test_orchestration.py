@@ -738,3 +738,62 @@ async def test_run_one_failure_carries_no_result(tmp_path: Path):
     assert finished.status is JobStatus.FAILED
     assert finished.result is None
     assert completed[0].result is None
+
+
+class _ReturningAgent(_FakeAgent):
+    """A _FakeAgent whose arun returns a fixed value."""
+
+    def __init__(self, value: object) -> None:
+        super().__init__()
+        self.value = value
+
+    async def arun(self, goal: str, *, resume: bool = False):  # type: ignore[override]
+        self.arun_calls += 1
+        return self.value
+
+
+@pytest.mark.asyncio
+async def test_run_one_carries_a_none_answer_as_no_result(tmp_path: Path):
+    """An arun that returns None succeeds with no result, never the text None."""
+    bus = AgentEventBus()
+    completed = []
+    bus.subscribe(JobCompletedEvent, completed.append)
+    queue = FileWorkQueue(tmp_path / "q", events=bus)
+    queue.enqueue({"goal": "do work"}, job_id="none")
+    finished = await _runner(queue, tmp_path).run_one(_ReturningAgent(None))
+    assert finished is not None
+    assert finished.status is JobStatus.SUCCEEDED
+    assert finished.result is None
+    assert queue.get("none").result is None
+    assert [event.result for event in completed] == [None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [{"answer": 15}, 15, ["ok"]])
+async def test_run_one_fails_an_answer_that_is_not_text(tmp_path: Path, value):
+    """A non-text answer completes the job failed naming its type, not as a repr."""
+    queue = FileWorkQueue(tmp_path / "q")
+    queue.enqueue({"goal": "do work"}, job_id="odd")
+    finished = await _runner(queue, tmp_path).run_one(_ReturningAgent(value))
+    assert finished is not None
+    assert finished.status is JobStatus.FAILED
+    assert finished.result is None
+    assert "ConfigurationError" in (finished.last_error or "")
+    assert type(value).__name__ in (finished.last_error or "")
+
+
+@pytest.mark.parametrize("value", [{"answer": 15}, 15, b"ok"])
+def test_file_queue_complete_refuses_a_result_that_is_not_text(tmp_path: Path, value):
+    """complete refuses a non-text result and leaves the claim live."""
+    queue = FileWorkQueue(tmp_path / "q")
+    queue.enqueue({"goal": "x"}, job_id="x")
+    job = queue.claim(worker_id="w1")
+    with pytest.raises(ConfigurationError, match="not text"):
+        queue.complete(
+            job.job_id,
+            succeeded=True,
+            result=value,
+            worker_id="w1",
+            lease_token=job.lease_token,
+        )
+    assert queue.get("x").status is JobStatus.CLAIMED

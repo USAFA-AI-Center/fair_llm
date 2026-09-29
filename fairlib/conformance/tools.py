@@ -100,7 +100,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.prompts.builders import PromptBuilder
-from fairlib.core.prompts.schema_render import schema_wire_keys
+from fairlib.core.prompts.schema_render import render_schema_fields, schema_wire_keys
 from fairlib.core.sandbox import IsolationLevel, is_json_value
 from fairlib.core.security_context import (
     current_security_manager,
@@ -854,13 +854,19 @@ async def _check_catalog_from_schema(case: ToolConformanceCase) -> ConformanceFi
     entry = entries[0]
     if entry not in catalog:
         return _failed(check, "the tool's catalog entry is not in the rendered catalog")
-    # Each field is rendered on its own line under its wire key, the key the
-    # schema validates it by, so that key is what the entry must name.
+    # The renderer owns the field-line format: the entry must hold its lines
+    # for this schema whole, in order, each naming the field's wire key.
+    field_lines = render_schema_fields(case.tool.input_schema).splitlines()
+    entry_lines = entry.splitlines()
+    width = len(field_lines)
+    if not any(
+        entry_lines[start : start + width] == field_lines
+        for start in range(len(entry_lines) - width + 1)
+    ):
+        return _failed(
+            check, "the schema's field lines are absent from the catalog entry"
+        )
     keys = list(schema_wire_keys(case.tool.input_schema).values())
-    starts = [line.lstrip() for line in entry.splitlines()]
-    missing = [key for key in keys if not any(s.startswith(f"{key} (") for s in starts)]
-    if missing:
-        return _failed(check, f"schema fields absent from the catalog entry: {missing}")
     return _passed(check, f"{len(keys)} field(s) rendered from the schema: {keys}")
 
 

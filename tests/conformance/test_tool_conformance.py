@@ -1779,3 +1779,31 @@ def test_an_untyped_failure_of_an_in_process_bounded_tool_fails():
     report = check_tool_conformance(_case(_BoundedRawFailureEchoTool()))
     assert _status(report, "typed_failure") is CheckStatus.FAILED, report.render()
     assert "FileNotFoundError" in _detail(report, "typed_failure")
+
+
+def test_the_catalog_check_fails_when_the_field_lines_are_absent(monkeypatch):
+    """The entry must hold the renderer's field lines; a missing line fails the check."""
+    from fairlib.conformance import tools as conformance_tools
+
+    monkeypatch.setattr(
+        conformance_tools,
+        "render_schema_fields",
+        lambda schema: "    missing (string, required): Not in the entry.",
+    )
+    report = check_tool_conformance(ToolConformanceCase(tool=EchoTool()))
+    assert _status(report, "catalog_from_schema") is CheckStatus.FAILED
+    assert "field lines are absent" in _detail(report, "catalog_from_schema")
+
+
+def test_the_catalog_check_matches_whole_lines_not_a_substring(monkeypatch):
+    """A field line found only inside a longer line of the entry fails the check."""
+    from fairlib.conformance import tools as conformance_tools
+
+    real = conformance_tools.render_schema_fields
+
+    def partial(schema):
+        return real(schema).splitlines()[0].split(":")[0]
+
+    monkeypatch.setattr(conformance_tools, "render_schema_fields", partial)
+    report = check_tool_conformance(ToolConformanceCase(tool=EchoTool()))
+    assert _status(report, "catalog_from_schema") is CheckStatus.FAILED

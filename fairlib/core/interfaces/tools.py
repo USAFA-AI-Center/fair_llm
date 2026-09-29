@@ -137,6 +137,19 @@ def is_payload_schema(schema: object) -> bool:
     return isinstance(schema, type) and issubclass(schema, StringInput)
 
 
+def accepts_undeclared_keys(schema: object) -> bool:
+    """Whether schema declares that it takes keys it does not name (extra="allow").
+
+    Such a schema is an open bag at its own level, with or without declared
+    fields: an executor passes the keys it does not name on to validation,
+    and the tool decides on them. Every other schema's input must use only
+    the keys it declares, and an executor refuses any other key.
+    """
+    if not (isinstance(schema, type) and issubclass(schema, BaseModel)):
+        return False
+    return schema.model_config.get("extra") == "allow"
+
+
 # Sentinel for a tool verified to make no agent-side TCP connections (stdio MCP).
 VERIFIED_NO_AGENT_SIDE_EGRESS = object()
 

@@ -519,3 +519,59 @@ def test_a_field_name_the_schema_validates_only_by_alias_is_not_read():
     read = read_field_pairs("file_path=x.py mode=w", _AliasOnlyInput)
     assert read is not None
     _AliasOnlyInput.model_validate(read)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "path:\n  out.py\ncontent:\n  print(1)",
+            {"path": "out.py", "content": "print(1)"},
+        ),
+        (
+            "path: a.py\ncontent:\n    print(1)\n    print(2)\n      nested",
+            {"path": "a.py", "content": "print(1)\nprint(2)\n  nested"},
+        ),
+        ("path:\n\tnotes.txt", {"path": "notes.txt"}),
+    ],
+)
+def test_the_indent_of_a_value_on_the_line_after_its_key_is_layout(text, expected):
+    assert (
+        read_field_pairs(text, WriteFileInput if "content" in text else ReadFileInput)
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "path: a.py\ncontent:\n    first\n  second",
+        "path: a.py\ncontent: |\n  line one",
+        "path: a.py\ncontent: >-\n  line one",
+        "path: a.py\ncontent: |",
+    ],
+)
+def test_a_broken_layout_or_a_yaml_block_indicator_is_not_read(text):
+    assert read_field_pairs(text, WriteFileInput) is None
+
+
+class _DashedInput(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    file_path: str = Field(alias="file-path")
+
+
+class _PrefixedInput(BaseModel):
+    path: str
+    path_glob: str = "*"
+
+
+def test_a_declared_key_that_is_not_an_identifier_is_read():
+    assert read_field_pairs("file-path: a.txt", _DashedInput) == {"file_path": "a.txt"}
+
+
+def test_the_longest_declared_key_at_a_position_is_read():
+    assert read_field_pairs("path: src path_glob: *.py", _PrefixedInput) == {
+        "path": "src",
+        "path_glob": "*.py",
+    }

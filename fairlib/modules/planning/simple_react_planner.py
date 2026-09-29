@@ -16,6 +16,7 @@ from typing import List, Optional, Tuple, Union
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.json_utils import EscapeMix
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
@@ -38,8 +39,8 @@ from fairlib.modules.planning.example_turns import (
 )
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
-    load_json_with_degenerate_fallback,
-    try_load_leading_json_value,
+    load_json_response,
+    try_load_leading_json,
 )
 from fairlib.modules.planning.simple_react_kv import (
     SIMPLE_REACT_KV_LABELS,
@@ -169,11 +170,14 @@ class SimpleReActPlanner(BaseTextPlanner):
         response_data: dict,
         response_text: str,
         retained_text: Optional[str],
+        escapes: EscapeMix,
     ) -> Tuple[object, object, object]:
         """Extract thought/tool_name/tool_input from a ReAct JSON object.
 
-        Raises PlannerParseError when required keys are missing. Emits
-        LeadingJsonRecoveredEvent when retained text differs from the original.
+        Raises PlannerParseError when required keys are missing, or when a
+        tool call's tool_input mixes literal backslashes with decoded
+        escapes (escapes, from the read). Emits LeadingJsonRecoveredEvent
+        when retained text differs from the original.
         """
         thought_text = response_data.get("thought")
         action_data = response_data.get("action") or {}
@@ -183,6 +187,10 @@ class SimpleReActPlanner(BaseTextPlanner):
             raise PlannerParseError(
                 "JSON response is missing required keys.",
                 raw_output=response_text,
+            )
+        if not self._is_final_answer_name(str(tool_name)):
+            self._refuse_mixed_tool_input(
+                escapes, ("action", "tool_input"), response_text
             )
         emit_leading_json_recovered(
             getattr(self, "_event_bus", None),
@@ -345,19 +353,19 @@ class SimpleReActPlanner(BaseTextPlanner):
 
         # Prefer a leading JSON object over trailing KV scaffolding, as
         # ReActPlanner does.
-        leading_loaded = try_load_leading_json_value(
+        leading_loaded = try_load_leading_json(
             response_text,
             event_bus=getattr(self, "_event_bus", None),
             provider=getattr(self, "_provider", "mal"),
             emit_events=False,
         )
         if leading_loaded is not None:
-            leading, retained_text = leading_loaded
+            leading, retained_text, leading_escapes = leading_loaded
             if isinstance(leading, dict):
                 try:
                     thought_text, tool_name, tool_input = (
                         self._fields_from_react_json_dict(
-                            leading, response_text, retained_text
+                            leading, response_text, retained_text, leading_escapes
                         )
                     )
                 except PlannerParseError:
@@ -380,19 +388,15 @@ class SimpleReActPlanner(BaseTextPlanner):
             else:
                 # Secondary accepted shape: JSON object.
                 try:
-                    response_data, leading_retained = (
-                        load_json_with_degenerate_fallback(
-                            response_text,
-                            sanitizer_enabled=getattr(
-                                self, "_sanitizer_enabled", False
-                            ),
-                            provider=getattr(self, "_provider", "mal"),
-                            event_bus=getattr(self, "_event_bus", None),
-                        )
+                    response_data, leading_retained, escapes = load_json_response(
+                        response_text,
+                        sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
+                        provider=getattr(self, "_provider", "mal"),
+                        event_bus=getattr(self, "_event_bus", None),
                     )
                     thought_text, tool_name, tool_input = (
                         self._fields_from_react_json_dict(
-                            response_data, response_text, leading_retained
+                            response_data, response_text, leading_retained, escapes
                         )
                     )
                 except (

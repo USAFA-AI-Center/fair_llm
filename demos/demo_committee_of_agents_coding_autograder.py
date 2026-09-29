@@ -167,6 +167,14 @@ from fairlib.modules.action.tools.grading_tool import GradeCodeInput
 from fairlib.utils.autograder_utils import create_agent, format_report
 from fairlib.utils.document_processor import DocumentProcessor
 
+
+def _delegation_text(tool_input: object) -> str:
+    """A delegation's input as the text a worker receives: the subtask alone."""
+    if isinstance(tool_input, dict) and set(tool_input) == {"subtask"}:
+        return str(tool_input["subtask"])
+    return str(tool_input)
+
+
 logger = logging.getLogger(__name__)
 
 # The wall clock each grading run may take, the child's start-up included.
@@ -214,7 +222,7 @@ def _watch_seat(bus: AgentEventBus, seat: str) -> AgentEventBus:
     """Print one seat's tool calls, parse errors and loop guards, labelled."""
 
     def _pre(event: ToolCallPreEvent) -> None:
-        print(f"[{seat}] call {event.tool_name}:\n{event.tool_input}")
+        print(f"[{seat}] call {event.tool_name}:\n{_delegation_text(event.tool_input)}")
 
     def _post(event: ToolCallPostEvent) -> None:
         status = "ok" if event.succeeded else "FAILED"

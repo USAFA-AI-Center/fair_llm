@@ -56,14 +56,14 @@ def announce_compaction(event: MemorySummarizedEvent) -> None:
     a quieter application might log it; a web UI might badge it.
     """
     pinned_kept = sum(1 for m in event.kept if m.importance == "pinned")
-    preview = event.summary.content[:100].replace("\n", " ")
+    summary = event.summary.content.replace("\n", " ")
     # reason is a SummarizationReason enum; .value is the friendly string.
     print(
         f"\n  [memory] Conversation compacted ({event.reason.value}): "
         f"{len(event.dropped)} older messages folded into a summary, "
         f"{len(event.kept)} kept verbatim - including your "
         f"{pinned_kept} pinned constraint(s).\n"
-        f"  [memory] Summary now reads: {preview!r}\n"
+        f"  [memory] Summary now reads: {summary!r}\n"
     )
 
 

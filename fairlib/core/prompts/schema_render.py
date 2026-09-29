@@ -23,6 +23,7 @@ from pydantic.fields import FieldInfo
 from pydantic_core import to_jsonable_python
 
 from fairlib.core.errors import PlannerParseError
+from fairlib.core.interfaces.tools import is_payload_schema
 from fairlib.core.json_utils import safe_json_loads
 from fairlib.core.limits import exception_text
 
@@ -392,42 +393,60 @@ def identifier_end(text: str, start: int) -> int:
     return end
 
 
+def _declared_name_end(text: str, start: int, names: Collection[str]) -> int:
+    """The end of the longest name from names written exactly at start, or start when none is."""
+    for name in sorted(names, key=len, reverse=True):
+        if name and text.startswith(name, start):
+            return start + len(name)
+    return start
+
+
 def field_pair_head(
     text: str, start: int, names: Collection[str]
 ) -> Optional[tuple[str, int]]:
     """Read "NAME [spaces] SIGN" at start: the name as written and the index after the sign.
 
-    NAME is an ASCII identifier matched exactly (case included) against
-    names; only spaces or tabs may sit between it and the = or : sign.
-    None when text at start is not such a head.
+    NAME is one of names written exactly (case included) at start, the
+    longest when several are, so a declared key that is not an identifier
+    (an MCP property such as file-path) reads like any other; only spaces
+    or tabs may sit between it and the = or : sign. None when text at start
+    is not such a head.
     """
-    end = identifier_end(text, start)
-    if end == start:
-        return None
-    key = text[start:end]
-    if key not in names:
-        return None
-    position = end
-    while position < len(text) and text[position] in FIELD_KEY_PADDING:
-        position += 1
-    if position >= len(text) or text[position] not in FIELD_PAIR_SIGNS:
-        return None
-    return key, position + 1
+    for name in sorted(names, key=len, reverse=True):
+        if not name or not text.startswith(name, start):
+            continue
+        position = start + len(name)
+        while position < len(text) and text[position] in FIELD_KEY_PADDING:
+            position += 1
+        if position < len(text) and text[position] in FIELD_PAIR_SIGNS:
+            return name, position + 1
+    return None
 
 
 def _starts_with_field_rendering(text: str, names: Collection[str]) -> bool:
-    """Whether text begins, at its first character, with a name from names and = or :."""
-    return field_pair_head(text, 0, names) is not None
+    """Whether text begins with a name from names and = or :, the name in any case.
+
+    A rendering in the declared case is read by the field reader; one in
+    another case (Pattern: for pattern) is the same call written loosely,
+    so it is recognized, and refused, the same way.
+    """
+    if field_pair_head(text, 0, names) is not None:
+        return True
+    folded = {name.casefold(): name for name in names}
+    return field_pair_head(text.casefold(), 0, folded) is not None
 
 
-def _opens_as_schema_json(text: str, names: Collection[str]) -> bool:
-    """Whether text, which starts with a brace and holds more, opens as a JSON object keyed by names.
+def _opens_as_json_call(
+    text: str, names: Collection[str], *, any_quoted_key: bool
+) -> bool:
+    """Whether text, which starts with a brace and holds more, opens as a JSON object of a call.
 
-    Read in one pass: an opening brace, then a key that matches a name
-    exactly, quoted with ' or " or unquoted, then a colon, with only
-    whitespace between. Text that opens this way is a JSON call of those
-    fields, whatever follows (a shell group such as "{ ls; }" does not open
-    this way).
+    Read in one pass: an opening brace, then a key and a colon with only
+    whitespace between. A quoted key (' or ") counts whatever it is when
+    any_quoted_key is set, since such an object is a JSON call however it
+    is spelled; otherwise, and for an unquoted key always, the key must be
+    one of names written exactly, so a shell group such as "{ ls; }" does
+    not open a call.
     """
     stripped = text.strip()
     # stripped starts with the brace and ends with something that is not
@@ -436,16 +455,40 @@ def _opens_as_schema_json(text: str, names: Collection[str]) -> bool:
     quote = stripped[position]
     if quote in "\"'":
         close = stripped.find(quote, position + 1)
-        if close == -1 or stripped[position + 1 : close] not in names:
+        if close == -1:
+            return False
+        if not any_quoted_key and stripped[position + 1 : close] not in names:
             return False
         position = close + 1
     else:
-        end = identifier_end(stripped, position)
-        if end == position or stripped[position:end] not in names:
+        end = _declared_name_end(stripped, position, names)
+        if end == position:
             return False
         position = end
     position = _skip_json_space(stripped, position)
     return position < len(stripped) and stripped[position] == ":"
+
+
+def _opens_with_quoted_declared_key(text: str, names: Collection[str]) -> bool:
+    """Whether text starts with a declared key in quotes and a colon: a JSON object's fields without its braces."""
+    quote = text[:1]
+    if quote not in ('"', "'"):
+        return False
+    close = text.find(quote, 1)
+    if close == -1 or text[1:close] not in names:
+        return False
+    position = _skip_json_space(text, close + 1)
+    return position < len(text) and text[position] == ":"
+
+
+def _opens_as_array_of_calls(text: str, names: Collection[str]) -> bool:
+    """Whether text is a JSON array opening with an object keyed by a declared field."""
+    if not text.startswith("["):
+        return False
+    position = _skip_json_space(text, 1)
+    if position >= len(text) - 1 or text[position] != "{":
+        return False
+    return _opens_as_json_call(text[position:], names, any_quoted_key=False)
 
 
 def _skip_json_space(text: str, start: int) -> int:
@@ -496,12 +539,16 @@ def read_tool_input_text(text: str, schema: Optional[type[BaseModel]]) -> ToolIn
     refuses it (a repeated key, nesting too deep, a number too long, or
     invalid escapes beside letter escapes such as \\b, which the lenient
     read would decode while keeping the others literal), or when it does not
-    decode whole and opens with a declared key, quoted or unquoted
-    (_opens_as_schema_json). Text that begins with a declared key
-    and = or : is FIELD_TEXT. A lone opening brace is an object that never
-    closes, BROKEN_OBJECT. Everything else is FREE_TEXT, including a brace
-    that opens no declared key, such as "{ ls; }". schema None declares no
-    keys.
+    decode whole and opens as a JSON call: a quoted key of any name and a
+    colon (for a payload schema, StringInput, only its declared key, since
+    any other object is its payload), or an unquoted declared key and a
+    colon. A lone opening brace is an object that never closes, and text
+    that starts with a quoted declared key and a colon (the fields without
+    the braces) or a JSON array opening with an object keyed by a declared
+    field are BROKEN_OBJECT too. Text that begins with a declared key, in
+    any case, and = or : is FIELD_TEXT. Everything else is FREE_TEXT,
+    including a brace that opens no call, such as "{ ls; }". schema None
+    declares no keys.
     """
     stripped = text.strip()
     names: Collection[str] = () if schema is None else schema_key_names(schema)
@@ -518,13 +565,25 @@ def read_tool_input_text(text: str, schema: Optional[type[BaseModel]]) -> ToolIn
                 ToolInputShape.BROKEN_OBJECT, reason=str(exc).rstrip(".")
             )
         except json.JSONDecodeError as exc:
-            if _opens_as_schema_json(stripped, names):
+            if _opens_as_json_call(
+                stripped, names, any_quoted_key=not is_payload_schema(schema)
+            ):
                 return ToolInputText(
                     ToolInputShape.BROKEN_OBJECT, reason=_decode_error_reason(exc)
                 )
         else:
             if isinstance(value, dict):
                 return ToolInputText(ToolInputShape.OBJECT, obj=value)
+    if _opens_with_quoted_declared_key(stripped, names):
+        return ToolInputText(
+            ToolInputShape.BROKEN_OBJECT,
+            reason="the fields are written without the JSON object's braces",
+        )
+    if _opens_as_array_of_calls(stripped, names):
+        return ToolInputText(
+            ToolInputShape.BROKEN_OBJECT,
+            reason="it is a JSON array, not one JSON object",
+        )
     if _starts_with_field_rendering(stripped, names):
         return ToolInputText(ToolInputShape.FIELD_TEXT)
     return ToolInputText(ToolInputShape.FREE_TEXT)

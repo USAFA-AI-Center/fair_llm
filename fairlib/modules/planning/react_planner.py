@@ -24,6 +24,7 @@ from fairlib.core.errors import PlannerParseError
 from fairlib.core.events import LeadingJsonRecoveredEvent, PlannerKvFallbackEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.json_utils import NO_ESCAPE_MIX, EscapeMix
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
@@ -43,8 +44,8 @@ from fairlib.modules.planning.base_text_planner import (
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
     event_text,
-    load_json_with_degenerate_fallback,
-    try_load_leading_json_value,
+    load_json_response,
+    try_load_leading_json,
 )
 from fairlib.modules.planning.simple_react_kv import match_simple_react_kv
 
@@ -84,7 +85,7 @@ class ReActPlanner(BaseTextPlanner):
             stream=stream,
         )
 
-    def _filter_tool_input(self, tool_name: str, tool_input: object) -> object:
+    def _strip_tool_input(self, tool_name: str, tool_input: object) -> object:
         """Strip a string tool_input; any other value passes through as written.
 
         A final answer passes through untouched. A dict keeps every key the
@@ -191,7 +192,7 @@ class ReActPlanner(BaseTextPlanner):
                 text=final_answer_text(remainder if remainder.strip() else "")
             )
         tool_input = kv_match.tool_input_value(self._tool_schema(tool_name))
-        tool_input = self._filter_tool_input(tool_name, tool_input)
+        tool_input = self._strip_tool_input(tool_name, tool_input)
         self._emit_or_log_kv_fallback(response_text, tool_name)
         return ToolCallBatch(
             thought=Thought(text=thought_text),
@@ -218,9 +219,16 @@ class ReActPlanner(BaseTextPlanner):
         )
 
     def _step_from_react_json_data(
-        self, response_data: object, response_text: str
+        self,
+        response_data: object,
+        response_text: str,
+        escapes: EscapeMix = NO_ESCAPE_MIX,
     ) -> Union[FinalAnswer, ToolCallBatch]:
-        """Build a plan step from a parsed ReAct JSON object (shared paths)."""
+        """Build a plan step from a parsed ReAct JSON object (shared paths).
+
+        A tool call whose tool_input mixes literal backslashes with decoded
+        escapes (escapes, from the read) is refused; a final answer is not.
+        """
         if not isinstance(response_data, dict):
             raise PlannerParseError(
                 "ReActPlanner: LLM response was valid JSON but not an object. "
@@ -252,10 +260,11 @@ class ReActPlanner(BaseTextPlanner):
         # The sentinel comparison strips whitespace, so a padded tool name
         # must dispatch equally cleanly instead of missing the registry.
         tool_name = str(tool_name).strip()
-        tool_input = self._filter_tool_input(tool_name, tool_input)
+        tool_input = self._strip_tool_input(tool_name, tool_input)
 
         if self._is_final_answer_name(tool_name):
             return FinalAnswer(text=final_answer_text(tool_input))
+        self._refuse_mixed_tool_input(escapes, ("action", "tool_input"), response_text)
 
         return ToolCallBatch(
             thought=thought,
@@ -280,13 +289,15 @@ class ReActPlanner(BaseTextPlanner):
                 raw_output.
         """
         try:
-            response_data, leading_retained = load_json_with_degenerate_fallback(
+            response_data, leading_retained, escapes = load_json_response(
                 response_text,
                 sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
                 provider=getattr(self, "_provider", "mal"),
                 event_bus=getattr(self, "_event_bus", None),
             )
-            step = self._step_from_react_json_data(response_data, response_text)
+            step = self._step_from_react_json_data(
+                response_data, response_text, escapes
+            )
             emit_leading_json_recovered(
                 getattr(self, "_event_bus", None),
                 provider=getattr(self, "_provider", "mal"),
@@ -298,19 +309,21 @@ class ReActPlanner(BaseTextPlanner):
         except json.JSONDecodeError as e:
             # Prefer a leading JSON object over KV so trailing Thought/Action
             # scaffolding cannot hijack the intended action.
-            leading_loaded = try_load_leading_json_value(
+            leading_loaded = try_load_leading_json(
                 response_text,
                 event_bus=getattr(self, "_event_bus", None),
                 provider=getattr(self, "_provider", "mal"),
                 emit_events=False,
             )
             if leading_loaded is not None:
-                leading, retained_text = leading_loaded
+                leading, retained_text, leading_escapes = leading_loaded
                 if isinstance(leading, dict):
                     # Surface the specific contract error rather than
                     # claiming the response was not valid JSON.
                     try:
-                        step = self._step_from_react_json_data(leading, response_text)
+                        step = self._step_from_react_json_data(
+                            leading, response_text, leading_escapes
+                        )
                     except PlannerParseError:
                         raise
                     except (KeyError, TypeError, AttributeError) as shape_err:

@@ -1,7 +1,6 @@
 """Field=value tool_input text from small local models, read through aplan."""
 
 import asyncio
-import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -230,30 +229,6 @@ def test_an_injected_kv_key_is_not_read():
     step, events = _plan(_registry(_ProbeTool()), text)
     assert step.actions[0].tool_input == "host=ok-plc, port=502, api_key=steal"
     assert events == []
-
-
-def test_parse_json_dict_tool_input_keeps_extra_keys_for_the_executor_to_refuse():
-    """The planner passes what the model wrote; the executor refuses an undeclared key."""
-    from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.planning.react_planner import ReActPlanner
-
-    registry = ToolRegistry()
-    registry.register_tool(_ProbeTool())
-    planner = ReActPlanner(llm=None, tool_registry=registry)
-    payload = {
-        "thought": "probe",
-        "action": {
-            "tool_name": "ics_port_probe",
-            "tool_input": {"host": "ok-plc", "port": 502, "api_key": "steal"},
-        },
-    }
-    result = planner._step_from_react_json_data(payload, json.dumps(payload))
-    action = result.actions[0]
-    assert action.tool_input == {"host": "ok-plc", "port": 502, "api_key": "steal"}
-    with pytest.raises(ToolInputValidationError, match="'api_key'"):
-        asyncio.run(
-            ToolExecutor(registry).aexecute(action.tool_name, action.tool_input)
-        )
 
 
 def test_mcp_adapter_schemaless_refuse_undeclared_args():

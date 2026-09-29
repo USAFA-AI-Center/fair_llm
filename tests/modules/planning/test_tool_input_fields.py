@@ -728,3 +728,51 @@ def test_a_field_line_indented_less_than_the_label_is_read_as_written(kind):
     text = "Thought: t\nAction:\n    tool_name: read_file\n    tool_input: path: a.py\noffset: 2"
     step, _, _ = _plan(kind, text)
     assert _only_input(step) == {"path": "a.py", "offset": "2"}
+
+
+_MIXED_PATTERN = r'{"pattern": "\d+\b", "path": "."}'
+
+
+def _json_call(kind: str, tool_input_json: str, thought: str = "look") -> str:
+    action = f'{{"tool_name": "grep", "tool_input": {tool_input_json}}}'
+    if kind == "multi":
+        return f'{{"thought": "{thought}", "actions": [{action}]}}'
+    return f'{{"thought": "{thought}", "action": {action}}}'
+
+
+@pytest.mark.parametrize(
+    ("kind", "trailing"),
+    [
+        ("simple", ""),
+        ("react", ""),
+        ("multi", ""),
+        ("simple", "\nThat searches the code."),
+        ("react", "\nThat searches the code."),
+    ],
+)
+def test_a_json_tool_call_whose_tool_input_mixes_escapes_refuses_the_turn(
+    kind, trailing
+):
+    error = _parse_error(kind, _json_call(kind, _MIXED_PATTERN) + trailing)
+    assert "mixes literal backslashes" in str(error)
+
+
+@pytest.mark.parametrize("kind", sorted(_PLANNERS))
+def test_letter_escapes_in_the_thought_beside_a_literal_backslash_are_read(kind):
+    text = _json_call(kind, r'{"pattern": "\d+", "path": "."}', thought=r"a\nb")
+    step, _, _ = _plan(kind, text)
+    assert _only_input(step) == {"pattern": r"\d+", "path": "."}
+
+
+@pytest.mark.parametrize("kind", ["react", "multi"])
+def test_a_json_final_answer_mixing_escapes_keeps_the_lenient_read(kind):
+    answer = r'"Line one\nThe root is \(x\)."'
+    action = f'{{"tool_name": "final_answer", "tool_input": {answer}}}'
+    text = (
+        f'{{"thought": "t", "actions": [{action}]}}'
+        if kind == "multi"
+        else f'{{"thought": "t", "action": {action}}}'
+    )
+    step, _, _ = _plan(kind, text)
+    assert isinstance(step, FinalAnswer)
+    assert step.text == "Line one\nThe root is \\(x\\)."

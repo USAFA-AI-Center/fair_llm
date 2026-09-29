@@ -58,6 +58,7 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.json_utils import MIXED_ESCAPES_MESSAGE, EscapeMix, JsonPath
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
@@ -662,6 +663,23 @@ class BaseTextPlanner(AbstractPlanner):
         if schema is None:
             return frozenset()
         return frozenset(schema_key_names(schema))
+
+    def _refuse_mixed_tool_input(
+        self, escapes: EscapeMix, path: JsonPath, response_text: str
+    ) -> None:
+        """Refuse a tool call whose tool_input mixes literal backslashes with decoded escapes.
+
+        The lenient JSON read keeps \\d literal but decodes \\b in "\\d+\\b",
+        so the tool would receive a value the model did not write. path is
+        where the tool_input sits in the decoded response; a final answer is
+        never checked and keeps the lenient read.
+        """
+        if escapes.mixed_within(path):
+            raise PlannerParseError(
+                f"{type(self).__name__}: the tool_input is refused. "
+                f"{MIXED_ESCAPES_MESSAGE}",
+                raw_output=response_text,
+            )
 
     def _is_final_answer_name(self, tool_name: str) -> bool:
         """Sentinel match: case-insensitive and whitespace-tolerant.

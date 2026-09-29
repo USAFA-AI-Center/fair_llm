@@ -861,6 +861,30 @@ class TestTheDriverAroundPytest:
         assert text.startswith("pytest's run raised MemoryError; pytest's report:")
         assert "FAILED test_submission.py::test_add - MemoryError" in text
 
+    def test_a_long_report_under_a_memory_error_keeps_its_summary(
+        self, tmp_path, monkeypatch
+    ):
+        """The graded report shows the tail of pytest's report, uncut again."""
+        summary = "1 failed in 0.12s"
+
+        def scenario(counter: Any) -> int:
+            print("HEAD" + "y" * 100_000)
+            print(summary)
+            counter.memory_error = True
+            return 1
+
+        with pytest.raises(MemoryError) as caught:
+            _drive(tmp_path, monkeypatch, _StubPytest(scenario))
+        text = str(caught.value)
+        assert len(text) <= cet._RAISED_TEXT_CHARS
+        assert text.startswith(cet._MEMORY_ERROR_LEAD + cet._TRUNCATED)
+        assert text.endswith(summary + "\n")
+
+        report = cet._grade(_result(raised=RaisedInChild("MemoryError", text)))
+        assert (report.exit_code, report.passed) == (-1, False)
+        assert report.stderr.endswith(summary + "\n")
+        assert "HEAD" not in report.stderr
+
 
 def _counter() -> Any:
     """A fresh instance of the driver's counting plugin, from the driver's own text."""

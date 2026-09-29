@@ -1,5 +1,7 @@
 """The score invariants FinalGrade and GradingCriterion hold at validation."""
 
+import json
+
 import pytest
 from pydantic import ValidationError
 
@@ -219,3 +221,33 @@ def test_a_mismatched_total_in_a_non_dict_mapping_is_refused():
     )
     with pytest.raises(ValidationError, match="not the sum"):
         FinalGrade.model_validate(data)
+
+
+class TestFinalGradeCriterionNames:
+    """Each criterion is graded once."""
+
+    def test_a_repeated_criterion_name_is_refused(self):
+        with pytest.raises(ValidationError) as caught:
+            FinalGrade(
+                graded_criteria=[_criterion(9, 10), _criterion(9, 10)],
+                overall_feedback="Twice.",
+            )
+        (error,) = caught.value.errors(include_url=False, include_input=False)
+        assert error["type"] == "grading_criterion_repeated"
+        assert error["loc"] == ("graded_criteria",)
+        assert "'Thesis'" in error["msg"]
+
+    def test_a_repeated_name_is_refused_from_json(self):
+        item = {"criterion": "a", "score": 1, "max_score": 2, "justification": "j"}
+        with pytest.raises(ValidationError, match="graded more than once"):
+            FinalGrade.model_validate_json(
+                '{"graded_criteria": [%s, %s], "overall_feedback": "f"}'
+                % (json.dumps(item), json.dumps(item))
+            )
+
+    def test_distinct_names_validate(self):
+        grade = FinalGrade(
+            graded_criteria=[_criterion(9, 10), _criterion(4, 5, "Evidence")],
+            overall_feedback="Both.",
+        )
+        assert grade.final_score == 13

@@ -2,8 +2,19 @@
 
 import asyncio
 import json
+from collections.abc import Mapping
+from collections.abc import Sequence as SequenceABC
 from dataclasses import fields as dataclass_fields
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import (
+    Callable,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeGuard,
+    get_args,
+    get_origin,
+)
 
 from pydantic import BaseModel, ValidationError
 
@@ -36,10 +47,12 @@ from fairlib.core.interfaces.tools import (
     AbstractToolRegistry,
     SideEffect,
     ToolOutput,
+    accepts_undeclared_keys,
     is_payload_schema,
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
 )
+from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -65,8 +78,124 @@ from fairlib.core.tool_observations import synthetic_tool_observation
 
 logger = get_logger(__name__)
 
-# The longest undeclared key a refusal quotes.
-_KEY_QUOTE_CHARS = 80
+# How many refused keys a refusal names before it counts the rest.
+_KEYS_LISTED = 8
+
+
+def _listed(paths: List[str]) -> str:
+    """The refused key paths, each quoted and bounded, the first few named."""
+    named = ", ".join(
+        repr(bounded(path, MAX_QUOTED_KEY_CHARS)) for path in paths[:_KEYS_LISTED]
+    )
+    rest = len(paths) - _KEYS_LISTED
+    return named if rest <= 0 else f"{named} and {rest} more"
+
+
+def _is_model(annotation: object) -> TypeGuard[type[BaseModel]]:
+    """Whether annotation is a model class."""
+    return isinstance(annotation, type) and issubclass(annotation, BaseModel)
+
+
+def _check_keys(
+    schema: type,
+    obj: dict,
+    prefix: str,
+    undeclared: List[str],
+    repeated: List[str],
+) -> None:
+    """Collect the dotted paths of obj's undeclared keys and of fields written twice.
+
+    Each value is then checked against its field's annotation
+    (_check_value), so a nested model, or one held in a list, a dict's
+    values, an Optional or a Union, is checked the same way.
+    """
+    names = schema_key_names(schema)
+    open_bag = accepts_undeclared_keys(schema)
+    spelled: dict = {}
+    for key, value in obj.items():
+        path = f"{prefix}{exact_str(key)}"
+        field_name = names.get(key) if exact_isinstance(key, str) else None
+        if field_name is None:
+            if not open_bag:
+                undeclared.append(path)
+            continue
+        if field_name in spelled:
+            repeated.append(f"{spelled[field_name]} and {path}")
+            continue
+        spelled[field_name] = path
+        _check_value(
+            schema.model_fields[field_name].annotation,
+            value,
+            path,
+            undeclared,
+            repeated,
+        )
+
+
+def _check_value(
+    annotation: object,
+    value: object,
+    path: str,
+    undeclared: List[str],
+    repeated: List[str],
+) -> None:
+    """Check a value against the annotation that describes it.
+
+    A model checks a dict's keys; a list, tuple or set annotation checks
+    each element against its element annotation; a dict annotation checks
+    each value; a Union or Optional checks against the one member that fits
+    the value's kind, and a dict several models could describe against
+    their keys together, one level deep. Anything else holds no keys to
+    check.
+    """
+    if _is_model(annotation):
+        if exact_isinstance(value, dict):
+            _check_keys(annotation, value, f"{path}.", undeclared, repeated)
+        return
+    origin = get_origin(annotation)
+    args = get_args(annotation)
+    if origin in (list, set, frozenset, tuple, SequenceABC):
+        elements = [arg for arg in args if arg is not Ellipsis]
+        if exact_isinstance(value, list) and len(elements) == 1:
+            for index, item in enumerate(value):
+                _check_value(elements[0], item, f"{path}.{index}", undeclared, repeated)
+        return
+    if origin in (dict, Mapping):
+        if exact_isinstance(value, dict) and len(args) == 2:
+            for key, item in value.items():
+                _check_value(
+                    args[1], item, f"{path}.{exact_str(key)}", undeclared, repeated
+                )
+        return
+    if not args:
+        return
+    members = [arg for arg in args if arg is not type(None)]
+    if exact_isinstance(value, dict):
+        models = [member for member in members if _is_model(member)]
+        mappings = [
+            member for member in members if get_origin(member) in (dict, Mapping)
+        ]
+        if len(models) == 1 and not mappings:
+            _check_value(models[0], value, path, undeclared, repeated)
+        elif len(mappings) == 1 and not models:
+            _check_value(mappings[0], value, path, undeclared, repeated)
+        elif len(models) > 1 and not mappings:
+            if not any(accepts_undeclared_keys(model) for model in models):
+                known: set = set()
+                for model in models:
+                    known.update(schema_key_names(model))
+                undeclared.extend(
+                    f"{path}.{exact_str(key)}" for key in value if key not in known
+                )
+    elif exact_isinstance(value, list):
+        sequences = [
+            member
+            for member in members
+            if get_origin(member) in (list, set, frozenset, tuple, SequenceABC)
+        ]
+        if len(sequences) == 1:
+            _check_value(sequences[0], value, path, undeclared, repeated)
+
 
 # Appended to an observation cut at max_observation_chars; the cap counts it.
 OBSERVATION_TRUNCATION_MARKER = "\n... [observation truncated]"
@@ -1082,7 +1211,12 @@ class ToolExecutor(AbstractToolExecutor):
             if isinstance(tool_input, schema):
                 return tool_input
             if isinstance(tool_input, BaseModel):
-                return schema.model_validate(tool_input.model_dump())
+                # A model of another class is checked like the object it
+                # holds, so a field the tool does not declare is refused.
+                model = tool_input
+                return self._object_input(
+                    tool, model.model_dump(), lambda: model.model_dump_json()
+                )
 
             if isinstance(tool_input, dict):
                 return self._object_input(
@@ -1148,34 +1282,39 @@ class ToolExecutor(AbstractToolExecutor):
         A payload schema (StringInput, the declaration for a tool that parses
         its own payload) takes an object without the input key as JSON text
         (payload_text gives it), since the object is the payload. Otherwise
-        every key must be one the schema declares (schema_key_names): a key
-        the tool does not declare is refused, naming it, never dropped, so
-        the tool runs only on what the model wrote. A schema that declares
-        no fields and allows extra keys is an open bag; its tool decides on
-        the keys. Raises ValidationError, or ToolInputValidationError for an
-        undeclared key, for _normalize_input to report.
+        every key, at every level the schema describes with a model, must be
+        one that level declares (schema_key_names), and no field may be
+        written under two of its spellings: an undeclared key or a field
+        given twice is refused, naming the dotted path, never dropped or
+        picked from, so the tool runs only on what the model wrote. A level
+        whose model accepts undeclared keys (accepts_undeclared_keys) takes
+        them; its tool decides on them. Raises ValidationError, or
+        ToolInputValidationError for a refused key, for _normalize_input to
+        report.
         """
         schema = tool.input_schema
         if is_payload_schema(schema) and "input" not in obj:
             return schema.model_validate({"input": payload_text()})
-        open_bag = not schema.model_fields and (
-            schema.model_config.get("extra") == "allow"
-        )
-        if not open_bag:
-            names = schema_key_names(schema)
-            undeclared = [key for key in obj if key not in names]
+        undeclared: List[str] = []
+        repeated: List[str] = []
+        _check_keys(schema, obj, "", undeclared, repeated)
+        if undeclared or repeated:
+            problems = []
             if undeclared:
-                listed = ", ".join(
-                    repr(bounded(exact_str(key), _KEY_QUOTE_CHARS))
-                    for key in undeclared
+                problems.append(
+                    f"has keys the tool does not declare: {_listed(undeclared)}"
                 )
-                raise ToolInputValidationError(
-                    f"Input for tool '{tool.name}' has keys the tool does not "
-                    f"declare: {listed}; send only the fields below.",
-                    tool_name=tool.name,
-                    raw_output=json.dumps(obj, default=str),
-                    schema_hint=render_schema_hint(schema),
+            if repeated:
+                problems.append(
+                    f"gives one field under two spellings: {_listed(repeated)}"
                 )
+            raise ToolInputValidationError(
+                f"Input for tool '{tool.name}' {'; and '.join(problems)}; send each "
+                "field below once, under one of its keys.",
+                tool_name=tool.name,
+                raw_output=json.dumps(obj, default=str),
+                schema_hint=render_schema_hint(schema),
+            )
         return schema.model_validate(obj)
 
     @staticmethod

@@ -11,9 +11,11 @@ from fairlib.core.errors import ConfigurationError, MCPError, ToolInvocationErro
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
+    exact_str,
     exception_text,
     exception_type_name,
 )
+from fairlib.core.text_hygiene import strip_invisible_text
 
 if TYPE_CHECKING:
     from fairlib.core.config_schemas import MCPServerConfig
@@ -65,6 +67,20 @@ _FAILURE_TEXT_CHARS = 1000
 # A tool error the server reports carries the server's own text, so the
 # typed error raised from it keeps at most this many characters.
 _TOOL_ERROR_TEXT_CHARS = 4000
+
+
+def render_server_text(text: str, cap: int = 0) -> str:
+    """Render text an MCP server wrote for the model to read.
+
+    Server text is an untrusted data channel whether it arrives as a tool
+    result or as the text of a failure, so both go through here: invisible
+    control and format characters are stripped first (when
+    text_hygiene.strip_invisible is on, line structure kept), then the text
+    is bounded to cap characters (0 leaves the bound to the executor, which
+    caps every observation).
+    """
+    return bounded(strip_invisible_text(exact_str(text)), cap)
+
 
 # The base descriptors, so a subclass cannot substitute its own members,
 # cause, or context for the ones the exception really carries.
@@ -373,7 +389,8 @@ class MCPClient:
             MCPError: If not connected or the call exceeds the configured timeout.
             ToolInvocationError: If the server reports the call as a tool
                 error (a result with isError set); the server's text is
-                bounded into the message and raw_output.
+                rendered by render_server_text (cleaned, then bounded) into
+                the message and raw_output.
         """
         session = self.session
         if not self.is_connected or session is None:
@@ -408,7 +425,7 @@ class MCPClient:
         # The protocol reports a failed tool call as a result with isError
         # set, not as a transport error; it is a tool failure, never output.
         if getattr(result, "isError", False) is True:
-            detail = bounded(text, _TOOL_ERROR_TEXT_CHARS)
+            detail = render_server_text(text, _TOOL_ERROR_TEXT_CHARS)
             raise ToolInvocationError(
                 f"MCP server '{self.name}' reported an error from tool "
                 f"'{tool_name}': {detail}",

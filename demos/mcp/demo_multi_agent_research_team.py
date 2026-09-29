@@ -131,6 +131,14 @@ from fairlib.core.events import (
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import OBSERVATION_PREFIX
 
+
+def _delegation_text(tool_input: object) -> str:
+    """A delegation's input as the text a worker receives: the subtask alone."""
+    if isinstance(tool_input, dict) and set(tool_input) == {"subtask"}:
+        return str(tool_input["subtask"])
+    return str(tool_input)
+
+
 # ==============================================================================
 # SECTION 2: HELPER FUNCTIONS
 # ==============================================================================
@@ -294,7 +302,7 @@ class DelegationReporter:
         self.starts[(event.step, event.call_index)] = time.perf_counter()
         print(
             f"  [delegate] step {event.step} call {event.call_index}: "
-            f"-> {event.tool_name}, subtask:\n{event.tool_input}"
+            f"-> {event.tool_name}, subtask:\n{_delegation_text(event.tool_input)}"
         )
 
     def on_delegation_done(self, event: ToolCallPostEvent) -> None:

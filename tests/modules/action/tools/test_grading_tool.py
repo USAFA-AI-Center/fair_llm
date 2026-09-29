@@ -366,3 +366,53 @@ def test_json_the_decoder_refuses_goes_back_to_the_model(
     assert result.grade.final_score == 9
     assert len(llm.calls) == 2
     assert reason in llm.calls[1][2].content
+
+
+@_TOOLS
+def test_a_grade_with_no_criteria_goes_back_to_the_model(tool_cls, tool_input):
+    """A reply that grades no criterion is refused and retried, never a 0/0 grade."""
+    empty = json.dumps({"graded_criteria": [], "overall_feedback": "I cannot grade."})
+    llm = _SequenceLLM([empty, _GRADE_JSON])
+
+    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+
+    assert result.grade.final_score == 9
+    assert len(llm.calls) == 2
+    assert llm.calls[1][1].content == empty
+    assert "has no criteria" in llm.calls[1][2].content
+
+
+@_TOOLS
+def test_a_grade_that_keeps_grading_no_criteria_is_a_typed_failure(
+    tool_cls, tool_input
+):
+    """Empty grades to the end of the budget produce no grade."""
+    empty = json.dumps({"graded_criteria": [], "overall_feedback": "none"})
+    llm = _SequenceLLM([empty, empty, empty])
+
+    with pytest.raises(ToolInvocationError, match="No grade was produced"):
+        asyncio.run(tool_cls(llm).acall(tool_input()))
+    assert len(llm.calls) == 3
+
+
+@_TOOLS
+def test_a_grade_that_repeats_a_criterion_goes_back_to_the_model(tool_cls, tool_input):
+    """A criterion graded twice is refused with its name, then retried."""
+    repeated = json.dumps(
+        {
+            "graded_criteria": [
+                _criterion_json(9, 10, "Once."),
+                _criterion_json(9, 10, "Twice."),
+            ],
+            "overall_feedback": "f",
+        }
+    )
+    llm = _SequenceLLM([repeated, _GRADE_JSON])
+
+    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+
+    assert result.grade.final_score == 9
+    feedback = llm.calls[1][2].content
+    assert "graded_criteria: The criterion 'Correctness' is graded more than once" in (
+        feedback
+    )

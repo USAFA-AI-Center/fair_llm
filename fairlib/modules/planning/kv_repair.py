@@ -122,13 +122,8 @@ def _read_unquoted(
     return text[start:], len(text)
 
 
-def _unquoted_value(raw: str, key: str) -> Optional[str]:
-    """Normalize an unquoted value: a null word, one nested key prefix, one leading line break.
-
-    A value may start on the line right after its key; read_field_pairs
-    declines a value after a blank line before this runs.
-    """
-    value = raw[_one_line_break(raw, 0) :]
+def _unquoted_value(value: str, key: str) -> Optional[str]:
+    """Normalize an unquoted value: a null word, then one nested key prefix."""
     if value in _NULL_WORDS:
         return None
     for sign in FIELD_PAIR_SIGNS:
@@ -136,6 +131,40 @@ def _unquoted_value(raw: str, key: str) -> Optional[str]:
         if value.startswith(prefix):
             return value[len(prefix) :]
     return value
+
+
+def _without_layout(raw: str) -> Optional[str]:
+    """raw without its one leading line break and the layout indent under its key.
+
+    A value that starts on the line after its key is indented there as
+    layout: the first line's leading spaces and tabs are dropped, and the
+    same prefix from each later line. A later line that is not blank and
+    does not start with that prefix (indented less than the first line)
+    leaves the layout unknown, so None is returned and the text is not
+    read. A value on its key's own line is returned as it is.
+    """
+    start = _one_line_break(raw, 0)
+    value = raw[start:]
+    if start == 0:
+        return value
+    lines = value.split("\n")
+    first = lines[0]
+    prefix = first[: len(first) - len(first.lstrip(" \t"))]
+    kept = [first[len(prefix) :]]
+    for line in lines[1:]:
+        if line.startswith(prefix):
+            kept.append(line[len(prefix) :])
+        elif line.strip():
+            return None
+        else:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def _is_block_indicator(value: str) -> bool:
+    """Whether a value's first line is only a YAML block indicator (| or >, with - or +)."""
+    first = value.split("\n", 1)[0].strip()
+    return first in ("|", ">", "|-", "|+", ">-", ">+")
 
 
 def _starts_after_a_blank_line(raw: str) -> bool:
@@ -194,8 +223,12 @@ def read_field_pairs(text: str, schema: type[BaseModel]) -> Optional[dict[str, o
     A comma separates pairs only on one line ("a, b=1"); a separator run
     holding a comma and a line break before a declared key is not read. A
     value's first line may start on the line right after its key (one line
-    break); a value after a blank line is not read, whatever its
-    indentation. An unquoted value that runs onto a later line indented no
+    break), and the indentation of that line is layout: it is dropped, with
+    the same prefix from each later line of the value, and a later line
+    indented less than the first (though deeper than the key's line) is not
+    read. A value that is only a YAML block indicator (| or >, with - or +)
+    is not read either. A value after a blank line is not read, whatever
+    its indentation. An unquoted value that runs onto a later line indented no
     deeper than the line its key is on (not blank, not a declared field
     line) is not read, and a line holding only commas counts as such a
     line: that line may be more of the value or text after it (code and
@@ -257,11 +290,15 @@ def read_field_pairs(text: str, schema: type[BaseModel]) -> Optional[dict[str, o
             if unquoted is None:
                 return None
             raw, position = unquoted
-            if _starts_after_a_blank_line(raw):
+            raw = raw.rstrip(_WHITESPACE)
+            if _starts_after_a_blank_line(raw) or _continues_outside_its_key(
+                raw[_one_line_break(raw, 0) :], key_indent
+            ):
                 return None
-            value = _unquoted_value(raw.rstrip(_WHITESPACE), key)
-            if value is not None and _continues_outside_its_key(value, key_indent):
+            laid_out = _without_layout(raw)
+            if laid_out is None or _is_block_indicator(laid_out):
                 return None
+            value = _unquoted_value(laid_out, key)
         read[wire_keys[field_name]] = value
         position = _skip_separators(text, position)
     required = {

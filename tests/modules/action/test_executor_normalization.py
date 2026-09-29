@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, Optional, Union
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from fairlib.core.errors import ToolInputValidationError
 from fairlib.core.interfaces.tools import (
@@ -405,14 +405,191 @@ def test_an_open_bag_schema_takes_any_key():
     assert tool.received[0].model_dump() == {"anything": 1}
 
 
-def test_an_mcp_tools_synthesized_schema_refuses_a_key_outside_its_properties():
-    from fairlib.modules.mcp.client.mcp_tool_adapter import _model_from_json_schema
+class _FieldedBagInput(BaseModel):
+    """Declared fields, and a declaration that other keys are taken too."""
 
-    schema = _model_from_json_schema(
-        "SearchInput",
-        {"properties": {"query": {"type": "string"}}, "required": ["query"]},
+    model_config = ConfigDict(extra="allow")
+
+    query: str
+
+
+def test_a_schema_declaring_extra_allow_takes_keys_it_does_not_name():
+    tool, _ = _run(_FieldedBagInput, {"query": "x", "limit": 3})
+    assert tool.received[0].model_dump() == {"query": "x", "limit": 3}
+
+
+def test_an_mcp_tools_schema_refuses_undeclared_keys_and_its_field_text():
+    from unittest.mock import MagicMock
+
+    from fairlib.core.interfaces.tools import accepts_undeclared_keys
+    from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
+    client = MagicMock()
+    client.name = "search"
+    adapter = MCPToolAdapter(
+        client,
+        {
+            "name": "search",
+            "description": "Search.",
+            "inputSchema": {
+                "properties": {"file-path": {"type": "string"}},
+                "required": ["file-path"],
+            },
+        },
     )
-    tool, _ = _run(schema, {"query": "x"})
-    assert tool.received[0].model_dump(exclude_none=True) == {"query": "x"}
-    error = _refused(schema, {"query": "x", "api_key": "steal"})
-    assert "'api_key'" in str(error)
+    schema = adapter.input_schema
+    assert not accepts_undeclared_keys(schema)
+    error = _refused(schema, {"file-path": "a.txt", "extra": 1})
+    assert "extra" in str(error)
+    error = _refused(schema, "file-path: a.txt")
+    assert "field=value" in str(error)
+
+
+class _OtherModel(BaseModel):
+    pattern: str
+    delete_all: bool = True
+
+
+def test_a_model_of_another_class_is_checked_like_the_object_it_holds():
+    error = _refused(GrepInput, _OtherModel(pattern="a"))
+    assert "'delete_all'" in str(error)
+
+
+class _ByBoth(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    path: str = Field(alias="file_path")
+
+
+class _Choices(BaseModel):
+    path: str = Field(validation_alias=AliasChoices("file_path", "p"))
+
+
+@pytest.mark.parametrize(
+    ("schema", "tool_input", "named"),
+    [
+        (_ByBoth, {"path": "a", "file_path": "b"}, "'path and file_path'"),
+        (_ByBoth, {"file_path": "b", "path": "a"}, "'file_path and path'"),
+        (_Choices, {"file_path": "a", "p": "b"}, "'file_path and p'"),
+        (_ByBoth, '{"path": "a", "file_path": "b"}', "'path and file_path'"),
+    ],
+)
+def test_one_field_under_two_spellings_is_refused_naming_both(
+    schema, tool_input, named
+):
+    error = _refused(schema, tool_input)
+    assert "two spellings" in str(error)
+    assert named in str(error)
+
+
+@pytest.mark.parametrize(
+    ("schema", "tool_input"),
+    [(_ByBoth, {"path": "a"}), (_ByBoth, {"file_path": "a"}), (_Choices, {"p": "a"})],
+)
+def test_one_spelling_of_a_field_is_read(schema, tool_input):
+    tool, _ = _run(schema, tool_input)
+    assert tool.received[0].path == "a"
+
+
+class _Job(BaseModel):
+    cmd: str
+
+
+class _OpenJob(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    cmd: str
+
+
+class _Other(BaseModel):
+    name: str
+
+
+class _Nested(BaseModel):
+    job: _Job
+    jobs: list[_Job] = []
+    maybe: Optional[_Job] = None
+    named: dict[str, _Job] = {}
+    either: Union[_Job, _Other, None] = None
+    open_job: Optional[_OpenJob] = None
+
+
+@pytest.mark.parametrize(
+    ("tool_input", "path"),
+    [
+        ({"job": {"cmd": "ls", "sudo": True}}, "'job.sudo'"),
+        (
+            {"job": {"cmd": "ls"}, "jobs": [{"cmd": "a"}, {"cmd": "b", "as_root": 1}]},
+            "'jobs.1.as_root'",
+        ),
+        ({"job": {"cmd": "ls"}, "maybe": {"cmd": "a", "x": 1}}, "'maybe.x'"),
+        ({"job": {"cmd": "ls"}, "named": {"k": {"cmd": "a", "y": 1}}}, "'named.k.y'"),
+        ({"job": {"cmd": "ls"}, "either": {"cmd": "a", "z": 1}}, "'either.z'"),
+        ('{"job": {"cmd": "ls", "sudo": true}}', "'job.sudo'"),
+    ],
+)
+def test_an_undeclared_key_in_a_nested_model_is_refused_naming_its_path(
+    tool_input, path
+):
+    error = _refused(_Nested, tool_input)
+    assert path in str(error)
+
+
+def test_a_clean_nested_input_and_an_open_nested_model_are_read():
+    tool, _ = _run(
+        _Nested,
+        {
+            "job": {"cmd": "ls"},
+            "jobs": [{"cmd": "a"}],
+            "named": {"k": {"cmd": "b"}},
+            "either": {"name": "n"},
+            "open_job": {"cmd": "c", "extra": 1},
+        },
+    )
+    assert tool.received[0].open_job.model_dump() == {"cmd": "c", "extra": 1}
+
+
+def test_a_refusal_names_a_bounded_key_and_counts_the_rest():
+    long_key = "k" * 500
+    keys = {"pattern": "x", long_key: 1}
+    keys.update({f"extra{index}": index for index in range(5000)})
+    error = _refused(GrepInput, keys)
+    message = str(error)
+    assert "and 4993 more" in message
+    assert long_key not in message
+    assert len(message) < 2000
+
+
+@pytest.mark.parametrize(
+    ("schema", "text", "reason"),
+    [
+        (GrepInput, '{"regex": "TODO", "path": "src",}', "not valid JSON"),
+        (GrepInput, '{"query": "TODO"} and more', "text follows the JSON object"),
+        (_AliasOnlyInput, '{"file_path": "a",}', "not valid JSON"),
+    ],
+)
+def test_broken_json_keyed_by_any_quoted_key_is_refused(schema, text, reason):
+    error = _refused(schema, text)
+    assert reason in str(error)
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ('"pattern": "def add"', "without the JSON object's braces"),
+        ("'pattern': 'def add'", "without the JSON object's braces"),
+        ('[{"pattern": "def add"}]', "a JSON array"),
+        ('[ {"pattern": "def add"}, {"pattern": "x"}]', "a JSON array"),
+        ("Pattern: def add", "field=value"),
+        ("PATTERN=def add", "field=value"),
+    ],
+)
+def test_the_fields_in_a_loose_shape_are_refused_not_run_as_a_value(text, reason):
+    error = _refused(GrepInput, text)
+    assert reason in str(error)
+
+
+@pytest.mark.parametrize("text", ["[abc]+", '"quoted phrase"', "def add path: src"])
+def test_a_value_that_only_looks_like_json_or_holds_a_field_name_is_the_value(text):
+    tool, _ = _run(GrepInput, text)
+    assert tool.received[0].pattern == text

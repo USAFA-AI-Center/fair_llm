@@ -44,7 +44,7 @@ from fairlib.modules.planning.base_text_planner import (
 )
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
-    load_json_with_degenerate_fallback,
+    load_json_response,
 )
 
 logger = get_logger(__name__)
@@ -197,7 +197,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 raw_output.
         """
         try:
-            data, leading_retained = load_json_with_degenerate_fallback(
+            data, leading_retained, escapes = load_json_response(
                 response_text,
                 sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
                 provider=getattr(self, "_provider", "mal"),
@@ -292,6 +292,10 @@ class MultiActionReActPlanner(BaseTextPlanner):
             )
             return FinalAnswer(text=final_answer_text(final_answers[0].tool_input))
 
+        for index in range(len(parsed)):
+            self._refuse_mixed_tool_input(
+                escapes, ("actions", index, "tool_input"), response_text
+            )
         emit_leading_json_recovered(
             getattr(self, "_event_bus", None),
             provider=getattr(self, "_provider", "mal"),

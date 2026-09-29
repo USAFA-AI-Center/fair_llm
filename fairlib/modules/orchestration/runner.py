@@ -21,13 +21,35 @@ from fairlib.core.interfaces.orchestration import (
     OrchestrationLimits,
 )
 from fairlib.core.interfaces.session import AbstractSessionStore
-from fairlib.core.limits import exact_str, exception_text, exception_type_name
+from fairlib.core.limits import (
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    exception_type_name,
+    type_name,
+)
 from fairlib.core.session import SessionStatus
 from fairlib.modules.orchestration.limits import resolve_orchestration_limits
 
 __all__ = ["CheckpointWorkRunner"]
 
 logger = logging.getLogger(__name__)
+
+
+def _answer_text(value: object) -> Optional[str]:
+    """The result a run's return value stands for: its text, or None for None.
+
+    A value that is neither is refused rather than stored as its repr, so a
+    dict or a number never reaches the record as if it were the answer.
+    """
+    if value is None:
+        return None
+    if exact_isinstance(value, str):
+        return exact_str(value)
+    raise ConfigurationError(
+        f"arun returned a {type_name(value)}, not the answer text or None; "
+        "the job has no result to record."
+    )
 
 
 class CheckpointWorkRunner:
@@ -58,7 +80,10 @@ class CheckpointWorkRunner:
         """Claim and run one job; return its record, or None when none was run.
 
         A succeeded run completes the job with the answer arun returned as
-        the record's result. A typed FairlibError completes it failed, an
+        the record's result; an arun that returns None completes it with no
+        result, and one that returns anything other than text or None
+        completes it failed with a ConfigurationError naming the type. A
+        typed FairlibError completes it failed, an
         unexpected exception releases it for another attempt, and a lost
         lease returns the record as the queue holds it.
         """
@@ -111,7 +136,7 @@ class CheckpointWorkRunner:
                 ),
                 name=f"renew-{job.job_id}",
             )
-            answer = exact_str(await work)
+            answer = _answer_text(await work)
             if lease_lost.is_set():
                 settled_on_lease_loss = True
                 return await asyncio.to_thread(self._queue.get, job.job_id)

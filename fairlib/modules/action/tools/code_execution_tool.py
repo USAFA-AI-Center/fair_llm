@@ -37,6 +37,13 @@ _TRUNCATED = "[... earlier output truncated ...]\n"
 _RAISED_TEXT_CHARS = 4000
 """The most characters of an exception raised in the child a report shows."""
 
+_MEMORY_ERROR_LEAD = "pytest's run raised MemoryError; pytest's report:\n"
+
+_MEMORY_REPORT_CHARS = _RAISED_TEXT_CHARS - len(_MEMORY_ERROR_LEAD) - len(_TRUNCATED)
+"""The most characters of pytest's report the driver's MemoryError carries:
+its tail, where pytest puts its summary, sized so the whole message fits
+_RAISED_TEXT_CHARS and the report shows it uncut."""
+
 _COUNTER_SOURCE = """
 import contextlib
 import io
@@ -110,10 +117,10 @@ _DRIVER = (
     _COUNTER_SOURCE
     + f"""
 
-def _fairlib_tail(text):
-    if len(text) <= {_REPORT_CAP_CHARS}:
+def _fairlib_tail(text, cap={_REPORT_CAP_CHARS}):
+    if len(text) <= cap:
         return text
-    return {_TRUNCATED!r} + text[-{_REPORT_CAP_CHARS}:]
+    return {_TRUNCATED!r} + text[-cap:]
 
 
 _fairlib_setup_error = None
@@ -169,8 +176,8 @@ else:
         )
     if _fairlib_counter.memory_error:
         raise MemoryError(
-            "pytest's run raised MemoryError; pytest's report:\\n"
-            + _fairlib_tail(_fairlib_out.getvalue())
+            {_MEMORY_ERROR_LEAD!r}
+            + _fairlib_tail(_fairlib_out.getvalue(), {_MEMORY_REPORT_CHARS})
         )
     result = {{
         "exit_code": int(_fairlib_code),
@@ -196,8 +203,9 @@ _COUNTER_SOURCE, passed to pytest.main, counts the collected test items
 and how many of them passed, failed or were skipped, each item once.
 pytest's output is captured in-process and its tail kept. When a test, the
 collection or pytest itself raised MemoryError, the driver raises
-MemoryError after pytest.main returns instead of leaving a result; a
-MemoryError while it sets up or builds the result propagates as it is. No
+MemoryError after pytest.main returns instead of leaving a result, its
+message carrying the tail of pytest's report that fits _RAISED_TEXT_CHARS;
+a MemoryError while it sets up or builds the result propagates as it is. No
 step of the driver catches a MemoryError, so the run's memory bound, not
 the student's tests or the set-up, is what the worker reports."""
 
@@ -409,9 +417,9 @@ class CodeExecutionTool(AbstractTool):
     memory bound it is ResourceBoundExceededError for the memory bound, and
     with no memory bound it is a raise in the child, a report that is not
     passed with exit_code -1 whose stderr names the MemoryError and, for one
-    raised while pytest ran, carries the head of pytest's report. Student
-    code can raise MemoryError itself, with the same outcome; neither is a
-    pass.
+    raised while pytest ran, carries the tail of pytest's report, where its
+    summary is. Student code can raise MemoryError itself, with the same
+    outcome; neither is a pass.
 
     The grade is what the confined run reports, not a tamper-proof one:
     the student code shares the driver's interpreter. pytest plugins are

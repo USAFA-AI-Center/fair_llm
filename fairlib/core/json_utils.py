@@ -17,7 +17,7 @@ import copy
 import json
 import re
 from bisect import bisect_left
-from dataclasses import fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from enum import Enum
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -166,14 +166,18 @@ def _plain(
         active.discard(marker)
 
 
-# The longest key a repeated-key refusal quotes.
-_KEY_QUOTE_CHARS = 80
+# The longest model-written key a refusal quotes (a repeated key here, an
+# undeclared key in the executor).
+MAX_QUOTED_KEY_CHARS = 80
 
-# The deepest nesting of arrays and objects the decoder returns. Every
-# fairlib consumer of a decoded value (the stored-turn writer, deep copies,
-# schema validation) handles this depth within the interpreter's recursion
-# limit; deeper JSON is refused as too deep.
-MAX_JSON_DEPTH = 512
+# The deepest nesting of arrays and objects the decoder returns. A decoded
+# value then stays well inside the interpreter's recursion limit for every
+# fairlib consumer of it: copy.deepcopy, the deepest, takes about two frames
+# a level and fails near 500 levels at the default limit of 1000 from a
+# shallow stack, so 256 leaves room for the agent loop's own frames; the
+# stored-turn writer and schema validation need less. Deeper JSON is
+# refused as too deep.
+MAX_JSON_DEPTH = 256
 _TOO_DEEP = "JSON nesting too deep to parse safely."
 
 
@@ -188,7 +192,7 @@ def _refusing_repeated_keys(
             if key in result:
                 raise PlannerParseError(
                     "The JSON object repeats the key "
-                    f"{bounded(key, _KEY_QUOTE_CHARS)!r}, so which value is "
+                    f"{bounded(key, MAX_QUOTED_KEY_CHARS)!r}, so which value is "
                     "meant is not known.",
                     raw_output=text,
                 )
@@ -231,10 +235,116 @@ def _too_deep(value: Any) -> bool:
     return False
 
 
+# A path to a string inside a decoded value: the keys and indexes from the
+# top.
+JsonPath = Tuple[Any, ...]
+
+# Private-use characters that mark, in a second read of the text, where the
+# lenient read kept a backslash literal and where it decoded a letter
+# escape. Text that already holds either is not marked (see _escape_mix).
+_LITERAL_MARK = "\ue000"
+_DECODED_MARK = "\ue001"
+
+
+@dataclass(frozen=True)
+class EscapeMix:
+    """Where a lenient read kept backslashes literal and where it decoded letter escapes.
+
+    literal holds the path of every string (or key) with a backslash the
+    read kept literal because it began no valid escape (\\d, \\(); decoded
+    holds the path of every string with a letter escape it decoded (\\b,
+    \\f, \\n, \\r, \\t, \\u). Both are empty unless the read needed the
+    sanitized pass and the text also holds a letter escape.
+    """
+
+    literal: frozenset = frozenset()
+    decoded: frozenset = frozenset()
+
+    def mixed_within(self, path: JsonPath = ()) -> bool:
+        """Whether the value at path holds both a literal backslash and a decoded letter escape.
+
+        Such a value mixes two readings of one backslash, so what the model
+        meant (\\b a word boundary or a backspace) is not known.
+        """
+        size = len(path)
+        return any(item[:size] == path for item in self.literal) and any(
+            item[:size] == path for item in self.decoded
+        )
+
+
+NO_ESCAPE_MIX = EscapeMix()
+
+MIXED_ESCAPES_MESSAGE = (
+    "The JSON mixes literal backslashes (such as \\d) with escapes that "
+    "decode to other characters (such as \\b or \\n), so what each backslash "
+    "means is not known; write each literal backslash as \\\\."
+)
+
+
+def _marked(text: str) -> str:
+    """text with each invalid escape's backslash and each letter escape marked for a second read."""
+    parts: List[str] = []
+    position = 0
+    while True:
+        backslash = text.find("\\", position)
+        if backslash < 0:
+            parts.append(text[position:])
+            return "".join(parts)
+        parts.append(text[position:backslash])
+        match = _VALID_JSON_ESCAPES.match(text, backslash)
+        if match is None:
+            parts.append("\\ue000\\\\")
+            position = backslash + 1
+        else:
+            if text[backslash + 1] in _LETTER_ESCAPES:
+                parts.append("\\ue001")
+            parts.append(match.group())
+            position = match.end()
+
+
+def _mark_paths(value: Any) -> Tuple[frozenset, frozenset]:
+    """The paths of the marked strings (and keys) in a marked read, never recursing."""
+    literal: set = set()
+    decoded: set = set()
+    stack: List[Tuple[Any, JsonPath]] = [(value, ())]
+    while stack:
+        item, path = stack.pop()
+        if exact_isinstance(item, str):
+            if _LITERAL_MARK in item:
+                literal.add(path)
+            if _DECODED_MARK in item:
+                decoded.add(path)
+        elif exact_isinstance(item, dict):
+            for key, child in item.items():
+                clean = key.replace(_LITERAL_MARK, "").replace(_DECODED_MARK, "")
+                child_path = (*path, clean)
+                if _LITERAL_MARK in key:
+                    literal.add(child_path)
+                if _DECODED_MARK in key:
+                    decoded.add(child_path)
+                stack.append((child, child_path))
+        elif exact_isinstance(item, list):
+            stack.extend((child, (*path, index)) for index, child in enumerate(item))
+    return frozenset(literal), frozenset(decoded)
+
+
+def _escape_mix(text: str, first_only: bool) -> EscapeMix:
+    """Where a lenient read of text keeps backslashes literal and decodes letter escapes.
+
+    A second read of text with each such spot marked finds them. Text that
+    already holds a mark character is taken as mixed throughout.
+    """
+    if _LITERAL_MARK in text or _DECODED_MARK in text:
+        return EscapeMix(literal=frozenset({()}), decoded=frozenset({()}))
+    value, _ = _decode_once(_marked(text), first_only, text)
+    literal, decoded = _mark_paths(value)
+    return EscapeMix(literal=literal, decoded=decoded)
+
+
 def _decode(
     text: str, *, first_only: bool, refuse_mixed_escapes: bool = False
-) -> Tuple[Any, int]:
-    """The one decoder for JSON a model wrote: the value and where it ends in text.
+) -> Tuple[Any, int, EscapeMix]:
+    """The one decoder for JSON a model wrote: the value, where it ends in text, and its escape mix.
 
     A raw control character inside a string is accepted: a model writing a
     multi-paragraph value emits them, and they carry no ambiguity. When the
@@ -244,10 +354,12 @@ def _decode(
     text. first_only reads the first value and ignores what follows it;
     otherwise the text must be one value with only whitespace around it.
 
-    With refuse_mixed_escapes, a text that decodes only on the sanitized
-    read and also holds a letter escape (\\b, \\f, \\n, \\r, \\t, \\u) is
-    refused: some of its backslashes are literal and some are escapes, so
-    what the model meant by \\b in "\\d+\\b" is not known.
+    When the sanitized read was needed and the text also holds a letter
+    escape (\\b, \\f, \\n, \\r, \\t, \\u), the EscapeMix says where the
+    read kept backslashes literal and where it decoded them, so a caller
+    can refuse a value whose backslashes mean two things (a tool input's
+    "\\d+\\b") and keep one where they do not. With refuse_mixed_escapes, a
+    text whose whole value mixes them is refused here.
 
     Raises:
         json.JSONDecodeError: when there is no JSON value to read, even on
@@ -266,7 +378,7 @@ def _decode(
                 raise
             text_error = exc
         else:
-            return _depth_checked(value, text), end
+            return _depth_checked(value, text), end, NO_ESCAPE_MIX
         sanitized, inserted, letter_escape = _sanitize_with_insertions(text)
         try:
             value, end = _decode_once(sanitized, first_only, text)
@@ -274,16 +386,12 @@ def _decode(
             if exact_isinstance(exc, json.JSONDecodeError):
                 raise text_error from None
             raise
-        if refuse_mixed_escapes and letter_escape:
-            raise PlannerParseError(
-                "The JSON mixes literal backslashes (such as \\d) with escapes "
-                "that decode to other characters (such as \\b or \\n), so what "
-                "each backslash means is not known; write each literal "
-                "backslash as \\\\.",
-                raw_output=text,
-            )
+        mix = _escape_mix(text, first_only) if letter_escape else NO_ESCAPE_MIX
+        if refuse_mixed_escapes and mix.mixed_within():
+            raise PlannerParseError(MIXED_ESCAPES_MESSAGE, raw_output=text)
         logger.debug("Recovered JSON after sanitizing invalid backslash escapes")
-        return _depth_checked(value, text), end - bisect_left(inserted, end)
+        end -= bisect_left(inserted, end)
+        return _depth_checked(value, text), end, mix
     except RecursionError as exc:
         raise PlannerParseError(_TOO_DEEP, raw_output=text) from exc
     except ValueError as exc:
@@ -328,6 +436,17 @@ def safe_json_loads(text: str, *, refuse_mixed_escapes: bool = False) -> Any:
             through the planner retry path.
     """
     return _decode(text, first_only=False, refuse_mixed_escapes=refuse_mixed_escapes)[0]
+
+
+def read_json_value(text: str) -> Tuple[Any, EscapeMix]:
+    """safe_json_loads, with where the lenient read mixed escapes (EscapeMix).
+
+    Raises:
+        json.JSONDecodeError: If the text is not one JSON value.
+        PlannerParseError: If the decoder refuses the value.
+    """
+    value, _, mix = _decode(text, first_only=False)
+    return value, mix
 
 
 # Leading fence only (opening line + body + closing fence). Trailing text after
@@ -389,6 +508,18 @@ def load_leading_json(text: str) -> Tuple[Any, str]:
         PlannerParseError: when the value is refused (a repeated key,
             nesting too deep, or a number too long to convert).
     """
+    value, retained, _ = read_leading_json(text)
+    return value, retained
+
+
+def read_leading_json(text: str) -> Tuple[Any, str, EscapeMix]:
+    """load_leading_json, with where the lenient read mixed escapes (EscapeMix).
+
+    Raises:
+        json.JSONDecodeError: when the text does not start with a JSON
+            object or array, or that value does not parse.
+        PlannerParseError: when the value is refused.
+    """
     candidate = text.strip()
     fenced_inner = extract_leading_markdown_fence(candidate)
     if fenced_inner is not None:
@@ -397,7 +528,7 @@ def load_leading_json(text: str) -> Tuple[Any, str]:
         raise json.JSONDecodeError(
             "Expected a JSON object or array at the start of the text", candidate, 0
         )
-    return load_first_json_value(candidate)
+    return read_first_json_value(candidate)
 
 
 def load_first_json_value(text: str) -> Tuple[Any, str]:
@@ -418,6 +549,18 @@ def load_first_json_value(text: str) -> Tuple[Any, str]:
         PlannerParseError: when the value is refused (a repeated key,
             nesting too deep, or a number too long to convert).
     """
+    value, retained, _ = read_first_json_value(text)
+    return value, retained
+
+
+def read_first_json_value(text: str) -> Tuple[Any, str, EscapeMix]:
+    """load_first_json_value, with where the lenient read mixed escapes (EscapeMix).
+
+    Raises:
+        json.JSONDecodeError: when text does not start with a JSON value
+            that parses.
+        PlannerParseError: when the value is refused.
+    """
     text = text.strip()
-    value, end = _decode(text, first_only=True)
-    return value, text[:end]
+    value, end, mix = _decode(text, first_only=True)
+    return value, text[:end], mix

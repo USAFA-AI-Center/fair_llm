@@ -121,7 +121,7 @@ async def main() -> None:
         return
     print("\nSources the tool retrieved:")
     for source in context.sources:
-        print(f"  [{source.marker}] {source.content[:70]}...")
+        print(f"  {source.marker} {source.content}")
     _print_report("Citation verification", CitationVerifier().verify(answer, context))
 
 
