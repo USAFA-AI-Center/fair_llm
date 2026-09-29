@@ -18,6 +18,8 @@ COV_FAIL_UNDER ?= 85
 BASE_SHA ?= $(shell git merge-base HEAD origin/main 2>/dev/null)
 # Local/qa-deep: 1. CI Dependabot PRs: 0 (lock updates without requirements.txt).
 CHECK_REQUIREMENTS_DRIFT ?= 1
+# 1 = gitleaks scans every commit in the history (manual security runs).
+GITLEAKS_FULL_HISTORY ?= 0
 
 .PHONY: qa-fast qa qa-types qa-security qa-deep qa-integrity package-smoke requirements \
 	qa-gitleaks qa-actionlint qa-semgrep install-security-cli
@@ -48,7 +50,9 @@ qa-gitleaks:
 	if [ -z "$$GITLEAKS" ]; then \
 		echo "gitleaks not found; run: make install-security-cli"; exit 1; \
 	fi; \
-	if [ -n "$(BASE_SHA)" ]; then \
+	if [ "$(GITLEAKS_FULL_HISTORY)" = "1" ]; then \
+		"$$GITLEAKS" detect --no-banner --redact --config .gitleaks.toml; \
+	elif [ -n "$(BASE_SHA)" ]; then \
 		"$$GITLEAKS" detect --no-banner --redact --config .gitleaks.toml \
 			--log-opts="$(BASE_SHA)..HEAD"; \
 	else \

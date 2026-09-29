@@ -3,8 +3,8 @@
 # Exclusions: see .semgrepignore
 #
 # Intentional product surfaces are path-excluded per rule (sandbox exec)
-# where needed. The yaml rule uses pattern-not for SafeLoader
-# call sites (it has no paths: block). Not silenced with blanket noqa.
+# where needed. The yaml rule uses pattern-not for SafeLoader and
+# CSafeLoader call sites only (it has no paths: block). Not silenced with blanket noqa.
 
 rules:
   - id: fairlib.avoid-eval
@@ -22,10 +22,17 @@ rules:
       - pattern: exec(...)
     paths:
       exclude:
-        # Controlled code-exec path behind the security manager.
-        - fairlib/modules/security/basic_security_manager.py
-        # Import-star probe; not executing untrusted input.
+        # The one place model-written code runs: run_code refuses unless the
+        # process is confined at the isolated level (confinement_gap) and is
+        # only ever called inside the sandbox child.
+        - fairlib/modules/security/code_run.py
+        # Import-star probes of a fairlib module's __all__; the source is a
+        # fixed string, not untrusted input.
         - tests/core/test_prompts_package_imports.py
+        - tests/core/test_limits.py
+        # Runs the code tool's own fixed driver and counter sources in-process
+        # to test them; the sources are repo constants, not model output.
+        - tests/modules/action/tools/test_code_execution_tool.py
         # Executes a repo-controlled documentation fence against a mocked
         # client; not untrusted input.
         - tests/modules/security/test_secure_configuration.py
@@ -36,6 +43,10 @@ rules:
     message: pickle.loads on untrusted data is arbitrary code execution.
     patterns:
       - pattern: pickle.loads(...)
+    paths:
+      exclude:
+        # Round-trips a Message the test itself pickled a line earlier.
+        - tests/core/test_message.py
 
   - id: fairlib.subprocess-shell-true
     languages: [python]
@@ -54,4 +65,9 @@ rules:
     message: Use yaml.safe_load or pass an explicit SafeLoader; bare yaml.load is unsafe.
     patterns:
       - pattern: yaml.load(...)
-      - pattern-not: yaml.load(..., Loader=...)
+      - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
+      - pattern-not: yaml.load(..., Loader=yaml.CSafeLoader, ...)
+      - pattern-not: yaml.load(..., Loader=SafeLoader, ...)
+      - pattern-not: yaml.load(..., Loader=CSafeLoader, ...)
+      # agent_config's SafeLoader subclass that also refuses aliases.
+      - pattern-not: yaml.load(..., Loader=_NoAliasSafeLoader, ...)

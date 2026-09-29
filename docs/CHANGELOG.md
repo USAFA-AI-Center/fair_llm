@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Semgrep is green over the tree and runs in CI (the `semgrep.yml`
+  workflow): the exec exclusion names `fairlib/modules/security/code_run.py`,
+  the one place model-written code runs, confined; the test files that run
+  fixed sources in-process are excluded per file with the reason; the YAML
+  rule accepts only `SafeLoader`, `CSafeLoader` and fairlib's alias-refusing
+  SafeLoader subclass. A manual (`workflow_dispatch`) security run scans the
+  whole git history with gitleaks (`make qa-gitleaks GITLEAKS_FULL_HISTORY=1`).
+
 - Runtime dependencies are what fairlib imports: beautifulsoup4, matplotlib,
   pypdf, pypdf2, python-dotenv and typer are not declared (matplotlib is a
   `test` dependency, for sandboxed code in the security suite); posthog is

@@ -179,7 +179,8 @@ def test_semgrep_avoid_eval_does_not_exclude_safe_calculator() -> None:
     )
     # Load-bearing excludes remain on sister rules.
     exec_ex = by_id["fairlib.avoid-exec"]["paths"]["exclude"]
-    assert "fairlib/modules/security/basic_security_manager.py" in exec_ex
+    assert "fairlib/modules/security/code_run.py" in exec_ex
+    assert "fairlib/modules/security/basic_security_manager.py" not in exec_ex
     assert "tests/modules/security/test_secure_configuration.py" in exec_ex
 
 
@@ -248,3 +249,28 @@ def test_pip_audit_ignore_expiry_is_enforced() -> None:
         "CVE-2025-66034  # expires=2026-13-40\n", today=date(2026, 1, 1)
     )
     assert ids == [] and err is not None and "invalid expires" in err
+
+
+def test_semgrep_yaml_rule_allows_only_safe_loaders() -> None:
+    """A Loader= argument passes the yaml rule only when it names a safe loader."""
+    data = yaml.safe_load((ROOT / ".semgrep.yml").read_text(encoding="utf-8"))
+    by_id = {r["id"]: r for r in data["rules"]}
+    patterns = by_id["fairlib.yaml-unsafe-load"]["patterns"]
+    allowed = [p["pattern-not"] for p in patterns if "pattern-not" in p]
+    assert "yaml.load(..., Loader=...)" not in allowed
+    assert allowed
+    for pattern in allowed:
+        assert "SafeLoader" in pattern
+
+
+def test_gitleaks_scans_full_history_on_manual_dispatch() -> None:
+    """A manual security run scans every commit, not an empty HEAD..HEAD range."""
+    security = (ROOT / ".github" / "workflows" / "security.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "GITLEAKS_FULL_HISTORY" in security
+    assert "workflow_dispatch" in security
+    block = _makefile_recipe(
+        (ROOT / "Makefile").read_text(encoding="utf-8"), "qa-gitleaks"
+    )
+    assert "GITLEAKS_FULL_HISTORY" in block

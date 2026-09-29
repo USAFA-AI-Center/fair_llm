@@ -47,7 +47,10 @@ jobs:
       - name: Install gitleaks and actionlint (pinned + checksummed)
         run: make install-security-cli
 
+      # A pull request scans its own commits; a manual workflow_dispatch run
+      # scans the whole history (a HEAD..HEAD range would scan nothing).
       - name: make qa-gitleaks + qa-actionlint
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
-        run: make qa-gitleaks qa-actionlint BASE_SHA="$BASE_SHA"
+          GITLEAKS_FULL_HISTORY: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
+        run: make qa-gitleaks qa-actionlint BASE_SHA="$BASE_SHA" GITLEAKS_FULL_HISTORY="$GITLEAKS_FULL_HISTORY"
