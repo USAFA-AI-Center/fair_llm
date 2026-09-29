@@ -14,10 +14,11 @@ from typing import Optional, Sequence, Tuple
 from pydantic import BaseModel, Field, ValidationError
 
 from fairlib import AbstractTool, FinalGrade
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import PlannerParseError, ToolInvocationError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
-from fairlib.core.limits import exception_text
+from fairlib.core.json_utils import read_leading_json
+from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.egress_targets import (
@@ -82,6 +83,84 @@ def _wire_grading_network_egress(
         tool.network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
 
 
+# How many responses the model gets to produce a valid grade: the first,
+# then one per refusal sent back to it.
+_GRADE_ATTEMPTS = 3
+
+
+def _grade_schema_text() -> str:
+    """The FinalGrade schema a grader fills; the total is not part of it."""
+    return json.dumps(FinalGrade.model_json_schema(), indent=2)
+
+
+def _refusal_reason(exc: Exception) -> str:
+    """Name what was wrong with a refused grade, one line per problem."""
+    if exact_isinstance(exc, ValidationError):
+        lines = []
+        for error in exc.errors(include_url=False, include_input=False):
+            where = ".".join(str(part) for part in error["loc"]) or "grade"
+            lines.append(f"{where}: {error['msg']}")
+        return "\n".join(lines)
+    return f"The response is not valid JSON: {exception_text(exc)}"
+
+
+def _correction_request(reason: str) -> str:
+    return (
+        "That grade was refused:\n"
+        f"{reason}\n"
+        "Reply with the corrected JSON object only, conforming to the schema."
+    )
+
+
+async def _generate_grade(
+    tool: AbstractTool, llm: AbstractChatModel, prompt: str
+) -> GradeResult:
+    """Ask the model for a FinalGrade, returning each refusal to it to correct.
+
+    The response is read leniently (read_leading_json: a markdown fence,
+    raw newlines inside strings and trailing prose are accepted) and then
+    validated as a FinalGrade. A refused response (no JSON value, a value
+    the reader refuses, or a grade that fails validation) goes back to the
+    model with the reason, up to the attempt budget.
+    """
+    messages = [Message(role="system", content=prompt)]
+    reason = ""
+    for attempt in range(1, _GRADE_ATTEMPTS + 1):
+        try:
+            response = await llm.ainvoke(messages, temperature=0.7)
+        except Exception as exc:
+            logger.error(
+                f"Unexpected error in {tool.name}: {exception_text(exc)}",
+                exc_info=True,
+            )
+            raise ToolInvocationError(
+                "An unexpected error occurred during final grading.",
+                tool_name=tool.name,
+                raw_output=exception_text(exc),
+            ) from exc
+        response_text = exact_str(response.content)
+        try:
+            data, _, _ = read_leading_json(response_text)
+            return GradeResult(grade=FinalGrade.model_validate(data))
+        except (ValidationError, PlannerParseError) as exc:
+            reason = _refusal_reason(exc)
+        logger.warning(
+            f"{tool.name}: grade refused (attempt {attempt}/{_GRADE_ATTEMPTS}): "
+            f"{reason}"
+        )
+        messages = [
+            *messages,
+            Message(role="assistant", content=response_text),
+            Message(role="user", content=_correction_request(reason)),
+        ]
+    raise ToolInvocationError(
+        f"No grade was produced: {_GRADE_ATTEMPTS} responses were refused. "
+        f"The last refusal: {reason}",
+        tool_name=tool.name,
+        raw_output=reason,
+    )
+
+
 class GradeEssayFromRubricTool(AbstractTool):
     """
     A tool to generate a structured JSON grade for a written essay by synthesizing
@@ -126,7 +205,7 @@ Your JSON Output:
 
     async def acall(self, tool_input: GradeEssayInput) -> ToolOutput:
         """
-        Generate the structured grade, retrying once on invalid JSON.
+        Generate the structured grade, sending each refusal back to the model.
 
         Args:
             tool_input: The essay and analyses needed to grade it.
@@ -135,51 +214,14 @@ Your JSON Output:
             A GradeResult wrapping the validated FinalGrade.
 
         Raises:
-            ToolInvocationError: when no valid grade could be produced after
-                the retry budget, or on an unexpected failure.
+            ToolInvocationError: when no valid grade was produced within the
+                attempt budget, or on an unexpected failure.
         """
         logger.info("RubricAligner is generating final structured grade for essay.")
-        max_retries = 2
-        last_error = ""
-        input_data = tool_input.model_dump()
-        for attempt in range(max_retries):
-            try:
-                prompt = self.EXTRACTION_PROMPT_TEMPLATE.format(
-                    schema=json.dumps(FinalGrade.model_json_schema(), indent=2),
-                    **input_data,
-                )
-                response = await self.llm.ainvoke(
-                    [Message(role="system", content=prompt)], temperature=0.7
-                )
-                response_text = response.content
-
-                # Strip the markdown fence an LLM sometimes wraps JSON in.
-                if response_text.strip().startswith("```json"):
-                    response_text = response_text.strip()[7:-3]
-
-                validated_grade = FinalGrade.model_validate_json(response_text)
-                return GradeResult(grade=validated_grade)
-            except (ValidationError, json.JSONDecodeError) as e:
-                last_error = str(e)
-                logger.warning(
-                    f"Structured essay grade validation failed (attempt {attempt + 1}/{max_retries}): {last_error}"
-                )
-            except Exception as e:
-                logger.error(
-                    f"Unexpected error in GradeEssayFromRubricTool: {exception_text(e)}",
-                    exc_info=True,
-                )
-                raise ToolInvocationError(
-                    "An unexpected error occurred during final grading.",
-                    tool_name=self.name,
-                    raw_output=exception_text(e),
-                ) from e
-        logger.error("Final attempt to generate valid grade JSON failed.")
-        raise ToolInvocationError(
-            f"Failed to generate valid grade JSON after {max_retries} attempts. Last error: {last_error}",
-            tool_name=self.name,
-            raw_output=last_error,
+        prompt = self.EXTRACTION_PROMPT_TEMPLATE.format(
+            schema=_grade_schema_text(), **tool_input.model_dump()
         )
+        return await _generate_grade(self, self.llm, prompt)
 
 
 class GradeCodeFromRubricTool(AbstractTool):
@@ -224,7 +266,7 @@ Your JSON Output:
 
     async def acall(self, tool_input: GradeCodeInput) -> ToolOutput:
         """
-        Generate the structured grade, retrying once on invalid JSON.
+        Generate the structured grade, sending each refusal back to the model.
 
         Args:
             tool_input: The code submission and analyses needed to grade it.
@@ -233,45 +275,11 @@ Your JSON Output:
             A GradeResult wrapping the validated FinalGrade.
 
         Raises:
-            ToolInvocationError: when no valid grade could be produced after
-                the retry budget, or on an unexpected failure.
+            ToolInvocationError: when no valid grade was produced within the
+                attempt budget, or on an unexpected failure.
         """
         logger.info("RubricAligner is generating final structured grade for code.")
-        max_retries = 2
-        last_error = ""
-        input_data = tool_input.model_dump()
-        for attempt in range(max_retries):
-            try:
-                prompt = self.EXTRACTION_PROMPT_TEMPLATE.format(
-                    schema=json.dumps(FinalGrade.model_json_schema(), indent=2),
-                    **input_data,
-                )
-                response = await self.llm.ainvoke(
-                    [Message(role="system", content=prompt)], temperature=0.7
-                )
-                response_text = response.content
-                if response_text.strip().startswith("```json"):
-                    response_text = response_text.strip()[7:-3]
-                validated_grade = FinalGrade.model_validate_json(response_text)
-                return GradeResult(grade=validated_grade)
-            except (ValidationError, json.JSONDecodeError) as e:
-                last_error = str(e)
-                logger.warning(
-                    f"Structured code grade validation failed (attempt {attempt + 1}/{max_retries}): {last_error}"
-                )
-            except Exception as e:
-                logger.error(
-                    f"Unexpected error in GradeCodeFromRubricTool: {exception_text(e)}",
-                    exc_info=True,
-                )
-                raise ToolInvocationError(
-                    "An unexpected error occurred during final grading.",
-                    tool_name=self.name,
-                    raw_output=exception_text(e),
-                ) from e
-        logger.error("Final attempt to generate valid code grade JSON failed.")
-        raise ToolInvocationError(
-            f"Failed to generate valid grade JSON after {max_retries} attempts. Last error: {last_error}",
-            tool_name=self.name,
-            raw_output=last_error,
+        prompt = self.EXTRACTION_PROMPT_TEMPLATE.format(
+            schema=_grade_schema_text(), **tool_input.model_dump()
         )
+        return await _generate_grade(self, self.llm, prompt)

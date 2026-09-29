@@ -8,7 +8,12 @@ import abc
 import asyncio
 from typing import Any, List, Mapping, Optional, Sequence
 
-from ..message import Message
+from ..message import (
+    OBSERVATION_MARKER_KEY,
+    RE_GROUND_MARKER_KEY,
+    SUMMARY_MARKER_KEY,
+    Message,
+)
 from ..types import Document
 from .embedder import AbstractEmbedder as AbstractEmbedder
 
@@ -16,7 +21,37 @@ from .embedder import AbstractEmbedder as AbstractEmbedder
 class AbstractMemory(abc.ABC):
     """
     A high-level interface for an agent's conversational memory.
+
+    An implementation that bounds its history (trimming, summarizing, or any
+    other compaction) keeps the request of the turn in progress verbatim, at
+    its place in the returned history: the planner reads the history to find
+    what it is answering, so a request compacted away mid-turn makes it
+    answer an older one. current_request_index names that message, so every
+    implementation recognizes it alike.
     """
+
+    @staticmethod
+    def current_request_index(messages: Sequence[Message]) -> Optional[int]:
+        """Return the index of the request of the turn in progress, or None.
+
+        The request is the latest user message the conversation itself
+        supplied. Messages a memory or planner writes in the user role (a
+        compaction summary exchange, a re-grounded artifact, a keyed tool
+        observation) carry a framework marker and are never the request.
+        """
+        for index in range(len(messages) - 1, -1, -1):
+            message = messages[index]
+            if message.role != "user":
+                continue
+            metadata = message.metadata
+            if (
+                metadata.get(SUMMARY_MARKER_KEY)
+                or metadata.get(RE_GROUND_MARKER_KEY)
+                or metadata.get(OBSERVATION_MARKER_KEY)
+            ):
+                continue
+            return index
+        return None
 
     @abc.abstractmethod
     def add_message(self, message: Message):

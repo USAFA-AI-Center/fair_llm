@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import multiprocessing
 import threading
 import time
@@ -660,3 +661,139 @@ async def test_run_one_renews_during_restart_backoff(tmp_path: Path):
     finished = await asyncio.wait_for(run_task, timeout=1.0)
     assert finished is not None
     assert finished.status is JobStatus.SUCCEEDED
+
+
+def test_file_queue_complete_records_the_result_and_round_trips(tmp_path: Path):
+    bus = AgentEventBus()
+    completed = []
+    bus.subscribe(JobCompletedEvent, completed.append)
+    queue = FileWorkQueue(tmp_path / "q", events=bus)
+    queue.enqueue({"goal": "sum"}, job_id="sum")
+    job = queue.claim(worker_id="w1")
+    assert job is not None and job.result is None
+    done = queue.complete(
+        job.job_id,
+        succeeded=True,
+        result="The sum is 15.",
+        worker_id="w1",
+        lease_token=job.lease_token,
+    )
+    assert done.result == "The sum is 15."
+    assert completed[0].result == "The sum is 15."
+    # A second instance reads the record back from disk.
+    assert FileWorkQueue(tmp_path / "q").get("sum").result == "The sum is 15."
+
+
+def test_file_queue_failed_completion_refuses_a_result(tmp_path: Path):
+    queue = FileWorkQueue(tmp_path / "q")
+    queue.enqueue({"goal": "x"}, job_id="x")
+    job = queue.claim(worker_id="w1")
+    with pytest.raises(ConfigurationError, match="result"):
+        queue.complete(
+            job.job_id,
+            succeeded=False,
+            error="boom",
+            result="partial",
+            worker_id="w1",
+            lease_token=job.lease_token,
+        )
+    assert queue.get("x").status is JobStatus.CLAIMED
+
+
+def test_file_queue_reads_a_record_written_without_a_result(tmp_path: Path):
+    queue = FileWorkQueue(tmp_path / "q")
+    queue.enqueue({"goal": "x"}, job_id="old")
+    path = tmp_path / "q" / "pending" / "old.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.pop("result", None)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert queue.get("old").result is None
+
+
+@pytest.mark.asyncio
+async def test_run_one_records_the_answer_on_the_job(tmp_path: Path):
+    bus = AgentEventBus()
+    completed = []
+    bus.subscribe(JobCompletedEvent, completed.append)
+    queue = FileWorkQueue(tmp_path / "q", events=bus)
+    queue.enqueue({"goal": "do work"}, job_id="answer")
+    finished = await _runner(queue, tmp_path).run_one(_FakeAgent())
+    assert finished is not None
+    assert finished.status is JobStatus.SUCCEEDED
+    assert finished.result == "ok"
+    assert queue.get("answer").result == "ok"
+    assert [event.result for event in completed] == ["ok"]
+
+
+@pytest.mark.asyncio
+async def test_run_one_failure_carries_no_result(tmp_path: Path):
+    bus = AgentEventBus()
+    completed = []
+    bus.subscribe(JobCompletedEvent, completed.append)
+    queue = FileWorkQueue(tmp_path / "q", events=bus)
+    queue.enqueue({"goal": "bad"}, job_id="failed")
+    agent = _FakeAgent(fail_with=InvalidAgentInputError("rejected"))
+    finished = await _runner(queue, tmp_path).run_one(agent)
+    assert finished is not None
+    assert finished.status is JobStatus.FAILED
+    assert finished.result is None
+    assert completed[0].result is None
+
+
+class _ReturningAgent(_FakeAgent):
+    """A _FakeAgent whose arun returns a fixed value."""
+
+    def __init__(self, value: object) -> None:
+        super().__init__()
+        self.value = value
+
+    async def arun(self, goal: str, *, resume: bool = False):  # type: ignore[override]
+        self.arun_calls += 1
+        return self.value
+
+
+@pytest.mark.asyncio
+async def test_run_one_carries_a_none_answer_as_no_result(tmp_path: Path):
+    """An arun that returns None succeeds with no result, never the text None."""
+    bus = AgentEventBus()
+    completed = []
+    bus.subscribe(JobCompletedEvent, completed.append)
+    queue = FileWorkQueue(tmp_path / "q", events=bus)
+    queue.enqueue({"goal": "do work"}, job_id="none")
+    finished = await _runner(queue, tmp_path).run_one(_ReturningAgent(None))
+    assert finished is not None
+    assert finished.status is JobStatus.SUCCEEDED
+    assert finished.result is None
+    assert queue.get("none").result is None
+    assert [event.result for event in completed] == [None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [{"answer": 15}, 15, ["ok"]])
+async def test_run_one_fails_an_answer_that_is_not_text(tmp_path: Path, value):
+    """A non-text answer completes the job failed naming its type, not as a repr."""
+    queue = FileWorkQueue(tmp_path / "q")
+    queue.enqueue({"goal": "do work"}, job_id="odd")
+    finished = await _runner(queue, tmp_path).run_one(_ReturningAgent(value))
+    assert finished is not None
+    assert finished.status is JobStatus.FAILED
+    assert finished.result is None
+    assert "ConfigurationError" in (finished.last_error or "")
+    assert type(value).__name__ in (finished.last_error or "")
+
+
+@pytest.mark.parametrize("value", [{"answer": 15}, 15, b"ok"])
+def test_file_queue_complete_refuses_a_result_that_is_not_text(tmp_path: Path, value):
+    """complete refuses a non-text result and leaves the claim live."""
+    queue = FileWorkQueue(tmp_path / "q")
+    queue.enqueue({"goal": "x"}, job_id="x")
+    job = queue.claim(worker_id="w1")
+    with pytest.raises(ConfigurationError, match="not text"):
+        queue.complete(
+            job.job_id,
+            succeeded=True,
+            result=value,
+            worker_id="w1",
+            lease_token=job.lease_token,
+        )
+    assert queue.get("x").status is JobStatus.CLAIMED

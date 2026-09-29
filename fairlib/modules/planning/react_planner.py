@@ -7,9 +7,10 @@ SimpleReActPlanner, which asks for a forgiving key-value format.
 
 When a model ignores the JSON contract and emits SimpleReAct-style
 Thought/Action text instead, this planner accepts that shape as a fallback
-after the JSON parse fails, applying the same gated comma-KV tool_input
-repair. JSON loading also extracts the first balanced object so role
-prefixes and trailing sibling objects from local chat models still parse.
+after the JSON parse fails; tool_input field renderings are read for every
+text planner by BaseTextPlanner. JSON loading also extracts the first
+balanced object so role prefixes and trailing sibling objects from local
+chat models still parse.
 
 fairlib ships no prompt content for this planner: applications supply role,
 examples, and workflow text through prompt_builder. Only the parser-coupled
@@ -23,6 +24,7 @@ from fairlib.core.errors import PlannerParseError
 from fairlib.core.events import LeadingJsonRecoveredEvent, PlannerKvFallbackEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.json_utils import NO_ESCAPE_MIX, EscapeMix
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
@@ -34,7 +36,10 @@ from fairlib.core.message import (
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder
 from fairlib.modules.planning.base_text_planner import (
+    FINAL_ANSWER_INPUT_RULE,
     BaseTextPlanner,
+    final_answer_text,
+    final_answer_tool_input,
 )
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
@@ -42,15 +47,10 @@ from fairlib.modules.planning.json_recovery import (
     load_json_with_degenerate_fallback,
     try_load_leading_json_value,
 )
-from fairlib.modules.planning.kv_repair import (
-    allowed_keys_for_tool,
-    filter_tool_input_to_schema,
-    repair_mangled_kv_tool_input,
-    should_repair_kv_tool_input,
-)
 from fairlib.modules.planning.simple_react_kv import (
+    foreign_final_answer_refusal,
     match_simple_react_kv,
-    simple_react_kv_tool_input_remainder,
+    writes_foreign_final_answer,
 )
 
 logger = get_logger(__name__)
@@ -89,30 +89,18 @@ class ReActPlanner(BaseTextPlanner):
             stream=stream,
         )
 
-    def _should_repair_kv_tool_input(self, tool_name: str) -> bool:
-        """Only repair KV blobs for tools with multi-field structured schemas."""
-        return should_repair_kv_tool_input(
-            tool_name, getattr(self, "_tool_registry", None)
-        )
+    def _strip_tool_input(self, tool_name: str, tool_input: object) -> object:
+        """Strip a string tool_input; any other value passes through as written.
 
-    def _maybe_repair_tool_input(self, tool_name: str, tool_input: object) -> object:
+        A final answer passes through untouched. A dict keeps every key the
+        model wrote: the executor refuses a key the tool does not declare.
+        Field text in a string is read later, for every text planner, by
+        BaseTextPlanner.
+        """
         if self._is_final_answer_name(tool_name):
             return tool_input
-        registry = getattr(self, "_tool_registry", None)
-        allowed = allowed_keys_for_tool(tool_name, registry)
-        if isinstance(tool_input, dict):
-            return filter_tool_input_to_schema(tool_input, allowed)
-        if not isinstance(tool_input, str):
-            return tool_input
-        tool_input = tool_input.strip()
-        if self._should_repair_kv_tool_input(tool_name):
-            return repair_mangled_kv_tool_input(
-                tool_input,
-                event_bus=getattr(self, "_event_bus", None),
-                provider=getattr(self, "_provider", "mal"),
-                tool_name=tool_name,
-                allowed_keys=allowed,
-            )
+        if isinstance(tool_input, str):
+            return tool_input.strip()
         return tool_input
 
     def _mandatory_instructions(self) -> List[FormatInstruction]:
@@ -129,8 +117,10 @@ class ReActPlanner(BaseTextPlanner):
                 "This JSON object MUST have exactly two top-level keys: 'thought' and 'action'.\n\n"
                 "1.  `thought`: A string explaining your reasoning for the current step.\n"
                 "2.  `action`: An object containing the tool you will use, with two keys:\n"
-                "    -   `tool_name`: The string name of the tool to use (e.g., 'safe_calculator' or 'final_answer').\n"
-                "    -   `tool_input`: The string input for that tool.",
+                "    -   `tool_name`: The string name of the tool to use, exactly as the tool list names it; 'final_answer' ends the task.\n"
+                "    -   `tool_input`: The input for that tool: a JSON object mapping the "
+                "tool's input field names to values, or the value itself for a tool with "
+                f"one input field. {FINAL_ANSWER_INPUT_RULE}",
                 name="response_format",
             ),
             FormatInstruction(
@@ -158,14 +148,15 @@ class ReActPlanner(BaseTextPlanner):
 
         Stored history then reinforces the format the model is expected to
         emit. A batch here is always a batch of one, serialized to the
-        single-action payload the prompt teaches.
+        single-action payload the prompt teaches. A final answer is stored
+        through final_answer_tool_input, so it reparses to the same text.
         """
         if isinstance(step, FinalAnswer):
             payload = {
                 "thought": "(final answer)",
                 "action": {
                     "tool_name": FINAL_ANSWER_TOOL,
-                    "tool_input": step.text,
+                    "tool_input": final_answer_tool_input(step.text),
                 },
             }
         else:
@@ -191,23 +182,21 @@ class ReActPlanner(BaseTextPlanner):
         kv_match = match_simple_react_kv(response_text, anchored=True)
         if kv_match is None:
             return None
-        thought_text, tool_name, tool_input = kv_match
-        thought_text = str(thought_text).strip()
-        tool_name = str(tool_name).strip()
+        thought_text = kv_match.thought
+        tool_name = kv_match.tool_name
         if not tool_name:
             return None
         if self._is_final_answer_name(tool_name):
             # Multi-line final answers: keep everything after tool_input:.
-            remainder = simple_react_kv_tool_input_remainder(
-                response_text, anchored=True
-            )
-            if remainder is not None:
-                tool_input = remainder
+            remainder = kv_match.tool_input_remainder()
+            # A body of whitespace only is empty, as the anchored stream
+            # filter sends it; any other body keeps its edges.
             self._emit_or_log_kv_fallback(response_text, tool_name)
             return FinalAnswer(
-                text=tool_input if isinstance(tool_input, str) else str(tool_input)
+                text=final_answer_text(remainder if remainder.strip() else "")
             )
-        tool_input = self._maybe_repair_tool_input(tool_name, tool_input)
+        tool_input = kv_match.tool_input_value(self._tool_schema(tool_name))
+        tool_input = self._strip_tool_input(tool_name, tool_input)
         self._emit_or_log_kv_fallback(response_text, tool_name)
         return ToolCallBatch(
             thought=Thought(text=thought_text),
@@ -234,9 +223,16 @@ class ReActPlanner(BaseTextPlanner):
         )
 
     def _step_from_react_json_data(
-        self, response_data: object, response_text: str
+        self,
+        response_data: object,
+        response_text: str,
+        escapes: EscapeMix = NO_ESCAPE_MIX,
     ) -> Union[FinalAnswer, ToolCallBatch]:
-        """Build a plan step from a parsed ReAct JSON object (shared paths)."""
+        """Build a plan step from a parsed ReAct JSON object (shared paths).
+
+        A tool call whose tool_input mixes literal backslashes with decoded
+        escapes (escapes, from the read) is refused; a final answer is not.
+        """
         if not isinstance(response_data, dict):
             raise PlannerParseError(
                 "ReActPlanner: LLM response was valid JSON but not an object. "
@@ -268,10 +264,11 @@ class ReActPlanner(BaseTextPlanner):
         # The sentinel comparison strips whitespace, so a padded tool name
         # must dispatch equally cleanly instead of missing the registry.
         tool_name = str(tool_name).strip()
-        tool_input = self._maybe_repair_tool_input(tool_name, tool_input)
+        tool_input = self._strip_tool_input(tool_name, tool_input)
 
         if self._is_final_answer_name(tool_name):
-            return FinalAnswer(text=str(tool_input))
+            return FinalAnswer(text=final_answer_text(tool_input))
+        self._refuse_mixed_tool_input(escapes, ("action", "tool_input"), response_text)
 
         return ToolCallBatch(
             thought=thought,
@@ -296,13 +293,17 @@ class ReActPlanner(BaseTextPlanner):
                 raw_output.
         """
         try:
-            response_data, leading_retained = load_json_with_degenerate_fallback(
-                response_text,
-                sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
-                provider=getattr(self, "_provider", "mal"),
-                event_bus=getattr(self, "_event_bus", None),
+            response_data, leading_retained, escapes = (
+                load_json_with_degenerate_fallback(
+                    response_text,
+                    sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
+                    provider=getattr(self, "_provider", "mal"),
+                    event_bus=getattr(self, "_event_bus", None),
+                )
             )
-            step = self._step_from_react_json_data(response_data, response_text)
+            step = self._step_from_react_json_data(
+                response_data, response_text, escapes
+            )
             emit_leading_json_recovered(
                 getattr(self, "_event_bus", None),
                 provider=getattr(self, "_provider", "mal"),
@@ -321,12 +322,14 @@ class ReActPlanner(BaseTextPlanner):
                 emit_events=False,
             )
             if leading_loaded is not None:
-                leading, retained_text = leading_loaded
+                leading, retained_text, leading_escapes = leading_loaded
                 if isinstance(leading, dict):
                     # Surface the specific contract error rather than
                     # claiming the response was not valid JSON.
                     try:
-                        step = self._step_from_react_json_data(leading, response_text)
+                        step = self._step_from_react_json_data(
+                            leading, response_text, leading_escapes
+                        )
                     except PlannerParseError:
                         raise
                     except (KeyError, TypeError, AttributeError) as shape_err:
@@ -354,12 +357,21 @@ class ReActPlanner(BaseTextPlanner):
             if kv_step is not None:
                 return kv_step
             logger.warning("ReActPlanner: LLM response was not valid JSON.")
-            raise PlannerParseError(
+            message = (
                 "ReActPlanner: LLM response was not valid JSON. The planner "
                 "contract requires a single JSON object with top-level "
-                "'thought' (string) and 'action' (object) keys.",
-                raw_output=response_text,
-            ) from e
+                "'thought' (string) and 'action' (object) keys."
+            )
+            if writes_foreign_final_answer(response_text):
+                message = (
+                    foreign_final_answer_refusal(
+                        'a final answer is the action {"tool_name": '
+                        '"final_answer", "tool_input": "<the answer>"}'
+                    )
+                    + " "
+                    + message
+                )
+            raise PlannerParseError(message, raw_output=response_text) from e
 
         except (KeyError, TypeError, AttributeError) as e:
             # AttributeError covers valid JSON of the wrong shape: a bare

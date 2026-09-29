@@ -77,9 +77,10 @@ class IsolationLevel(Enum):
     BOUNDED is a resource bound and nothing more: the child runs as the
     same user and can read that user's files, open sockets and signal other
     processes. ISOLATED adds confinement on top of the resource bound: the
-    child reads only the interpreter, its libraries and the code it runs,
-    writes only its own working directory, changes no file's mode, owner,
-    times or extended attributes, opens no network or listening socket
+    child reads only the interpreter, its libraries, the code it runs and
+    the host programs its tool declares in executables, writes only its own
+    working directory, changes no file's mode, owner, times or extended
+    attributes, opens no network or listening socket
     (only a connected Unix stream pair, which takes no name), reads no
     /proc, signals nothing outside its own process group, and reaches a
     host path beyond those only through a capability bag grant. It may
@@ -693,11 +694,12 @@ class BoundedResult:
         return self.raised is None
 
 
-def is_artifact_name(name: object) -> bool:
-    """Whether name is a plain file name an artifact may carry: never a path.
+def is_plain_name(name: object) -> bool:
+    """Whether name is one plain path component, never a path.
 
     A plain name is a non-empty str without a slash or a NUL, and neither
-    of the two names that stand for a directory itself.
+    of the two names that stand for a directory itself. An artifact's file
+    name and a tool's declared program name are both plain names.
     """
     return (
         type(name) is str
@@ -716,7 +718,7 @@ def _artifact_map(value: object) -> "Mapping[str, bytes]":
         )
     copied: dict[str, bytes] = {}
     for name, content in value.items():
-        if not is_artifact_name(name):
+        if not is_plain_name(name):
             shown = bounded(repr(name), 80) if type(name) is str else type_name(name)
             raise ConfigurationError(
                 f"BoundedResult.artifacts holds {shown}, which is not a plain file "

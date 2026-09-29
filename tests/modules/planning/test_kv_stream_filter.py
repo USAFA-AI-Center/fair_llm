@@ -122,9 +122,12 @@ def test_second_action_binding_a_tool_call_yields_nothing():
     assert run_filter([turn]) == ""
 
 
-def test_text_after_answer_newline_is_ignored():
-    hallucinated = FINAL_TURN + "Observation: I made this up.\nMore text.\n"
-    assert run_filter([hallucinated]) == ANSWER
+def test_text_after_the_answer_line_is_part_of_the_body():
+    # The body runs to the end of the response, as the parser reads it.
+    trailing = FINAL_TURN + "Observation: I made this up.\nMore text.\n"
+    assert run_filter([trailing]) == (
+        ANSWER + "\nObservation: I made this up.\nMore text."
+    )
 
 
 def test_case_insensitive_markers():
@@ -279,6 +282,25 @@ def test_streaming_whitespace_flood_is_capped(restore_settings_singleton):
     assert stream_filter._buffer == ""
 
 
+def test_anchored_whitespace_flood_before_the_body_is_capped(
+    restore_settings_singleton,
+):
+    """Whitespace right after the marker, before any body character, counts
+    against the hold cap; past it the filter is inert."""
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.planner.max_stream_hold_chars = 65536
+    stream_filter = KVFinalAnswerStreamFilter(anchored=True)
+    head = "Thought: x\nAction:\ntool_name: final_answer\ntool_input:"
+    out = stream_filter.feed(head)
+    for _ in range(4):
+        out += stream_filter.feed(" " * (1 << 20))
+    out += stream_filter.feed("never emitted")
+    out += stream_filter.finish()
+    assert out == ""
+    assert stream_filter.feed("tool_input: again\n") == ""
+
+
 def test_used_filter_is_inert():
     stream_filter = KVFinalAnswerStreamFilter()
     stream_filter.feed(FINAL_TURN)
@@ -320,8 +342,9 @@ MULTILINE_FINAL = (
 MULTILINE_ANSWER = "Line one of answer\nLine two of answer"
 
 
-def test_unanchored_filter_stops_at_first_answer_newline():
-    assert run_filter([MULTILINE_FINAL]) == "Line one of answer"
+def test_unanchored_filter_keeps_multiline_final_answer_body():
+    assert run_filter([MULTILINE_FINAL]) == MULTILINE_ANSWER
+    assert run_filter(list(MULTILINE_FINAL)) == MULTILINE_ANSWER
 
 
 def test_anchored_filter_keeps_multiline_final_answer_body():
@@ -341,3 +364,28 @@ def test_anchored_filter_preserves_indented_remainder_body():
     expected = "  def foo():\n    return 1"
     assert run_filter([completion], anchored=True) == expected
     assert run_filter(list(completion), anchored=True) == expected
+
+
+def test_a_withheld_quoted_body_is_capped(restore_settings_singleton):
+    """A body withheld as a possible JSON string literal counts against the
+    hold cap; past it the stream yields nothing and the run's answer stands."""
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.planner.max_stream_hold_chars = 64
+    stream_filter = KVFinalAnswerStreamFilter()
+    head = 'Thought: x\nAction:\ntool_name: final_answer\ntool_input: "'
+    out = stream_filter.feed(head)
+    out += stream_filter.feed("a" * 100)
+    out += stream_filter.feed('"')
+    out += stream_filter.finish()
+    assert out == ""
+
+
+def test_a_quoted_word_releases_the_body_as_soon_as_more_text_follows():
+    """Once the opening literal closes and other text follows, the body
+    streams as written without waiting for the end of the stream."""
+    stream_filter = KVFinalAnswerStreamFilter()
+    head = 'Thought: x\nAction:\ntool_name: final_answer\ntool_input: "Paris"'
+    assert stream_filter.feed(head) == ""
+    assert stream_filter.feed(" is the capital") == '"Paris" is the capital'
+    assert stream_filter.finish() == ""

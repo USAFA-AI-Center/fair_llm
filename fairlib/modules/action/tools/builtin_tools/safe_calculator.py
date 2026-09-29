@@ -86,10 +86,7 @@ class SafeCalculatorTool(AbstractTool):
                     f"Unsupported unary operator: {operator_type}", tool_name=self.name
                 )
 
-        elif isinstance(node, ast.Num):  # Python 3.8 and earlier
-            return node.n
-
-        elif isinstance(node, ast.Constant):  # Python 3.8+
+        elif isinstance(node, ast.Constant):
             if isinstance(node.value, (int, float)):
                 return node.value
             else:

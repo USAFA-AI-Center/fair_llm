@@ -33,7 +33,7 @@ from fairlib import (
 )
 
 VISION_MODEL = os.environ.get("FAIR_LLM_DEMO_VLM", "qwen3-vl-instruct-16k")
-TEXT_MODEL = os.environ.get("FAIR_LLM_DEMO_MODEL", "dolphin3-qwen25-3b")
+TEXT_MODEL = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 # A 96x96 JPEG: a red square with a blue circle, on white.
 SAMPLE_JPEG = base64.b64decode(

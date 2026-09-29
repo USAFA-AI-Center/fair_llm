@@ -489,6 +489,8 @@ def _request_fields() -> dict[str, Any]:
             )
         elif name == "arguments":
             values[name] = {}
+        elif name == "required":
+            values[name] = protocol.ISOLATION_BOUNDED
         elif name.endswith("_seconds"):
             values[name] = 0.0
         else:
@@ -1250,3 +1252,153 @@ class TestAGrantThatDoesNotExist:
         assert run.required is IsolationLevel.ISOLATED
         assert run.achieved is None
         assert run.duration_seconds == 0.0
+
+
+class _Programs(_Echo):
+    name = "programs_tool"
+    isolation = IsolationLevel.ISOLATED
+    executables = ("cat", "sh")
+
+
+class _RaisingPrograms(_Echo):
+    name = "raising_programs_tool"
+
+    @property
+    def executables(self):  # type: ignore[override]
+        raise RuntimeError("no")
+
+
+class TestTheExecutablesInTheRequest:
+    def test_the_request_carries_the_declared_names_in_order(self) -> None:
+        request = bounded_tool_request(_Programs(), StringInput(input="x"))
+        assert request["executables"] == ["cat", "sh"]
+
+    def test_a_tool_declaring_none_carries_no_field(self) -> None:
+        request = bounded_tool_request(_Echo(), StringInput(input="x"))
+        assert "executables" not in request
+
+    def test_an_instance_declaration_is_the_one_carried(self) -> None:
+        tool = _Echo()
+        tool.executables = ("wc",)
+        request = bounded_tool_request(tool, StringInput(input="x"))
+        assert request["executables"] == ["wc"]
+
+    @pytest.mark.parametrize(
+        "declared",
+        [
+            "cat",
+            ("cat", ""),
+            ("cat", 7),
+            {"cat": 1},
+            None,
+            ["cat"],
+            ("/bin/cat",),
+            ("bin/cat",),
+            (".",),
+            ("..",),
+            ("ca\0t",),
+        ],
+    )
+    def test_a_declaration_of_the_wrong_shape_is_refused(self, declared) -> None:
+        tool = _Echo()
+        tool.executables = declared  # type: ignore[assignment]
+        with pytest.raises(ConfigurationError, match="executables"):
+            bounded_tool_request(tool, StringInput(input="x"))
+
+    def test_a_declaration_that_raises_is_refused_typed(self) -> None:
+        with pytest.raises(ConfigurationError, match="executables"):
+            bounded_tool_request(_RaisingPrograms(), StringInput(input="x"))
+
+
+@linux_only
+class TestAProgramThatDoesNotResolve:
+    def test_it_is_refused_before_any_spawn_and_reported_as_refused(
+        self, work_root, spawned
+    ) -> None:
+        from fairlib.modules.security import confinement
+        from fairlib.modules.security.bounded_runner import BoundedRunner
+
+        bus, _denials, runs = _denials_and_runs()
+        manager = BasicSecurityManager(events=bus)
+        manager._bounded_runner = BoundedRunner(
+            isolation_probe=lambda: confinement.assess_support("x86_64", 4, True)
+        )
+        tool = SelftestTool()
+        tool.isolation = IsolationLevel.ISOLATED
+        tool.executables = ("fairlib-no-such-program",)
+        with pytest.raises(ToolInvocationError) as info:
+            _through_executor(tool, manager, {"input": "echo:x"}, bus)
+        cause = info.value.__cause__
+        assert isinstance(cause, ConfigurationError)
+        assert not isinstance(cause, SandboxUnavailableError)
+        assert "fairlib-no-such-program" in str(cause)
+        assert spawned == []
+        (run,) = runs
+        assert run.outcome.value == "refused"
+        assert run.achieved is None
+
+    def test_a_bounded_dispatch_ignores_the_declaration(self, work_root) -> None:
+        tool = SelftestTool()
+        tool.executables = ("fairlib-no-such-program",)
+        assert _run(tool, "echo:hello").render() == "hello"
+
+
+@linux_only
+class TestTheLevelTheToolRunsUnder:
+    def test_a_bounded_run_reads_bounded_and_the_parent_reads_none(
+        self, work_root
+    ) -> None:
+        from fairlib.core.security_context import current_isolation
+
+        assert _run(SelftestTool(), "isolation").render() == "isolation: bounded"
+        assert current_isolation() is None
+
+    @supported_host_only
+    def test_an_isolated_run_reads_isolated_and_the_parent_reads_none(
+        self, work_root
+    ) -> None:
+        from fairlib.core.security_context import current_isolation
+
+        tool = SelftestTool()
+        tool.isolation = IsolationLevel.ISOLATED
+        manager = BasicSecurityManager()
+        assert _through_executor(tool, manager, "isolation") == "isolation: isolated"
+        assert current_isolation() is None
+
+    def test_the_tool_reads_none_in_process(self) -> None:
+        output = asyncio.run(SelftestTool().acall(StringInput(input="isolation")))
+        assert output.render() == "isolation: None"
+
+
+class _LoudList(list):
+    """A list whose repr raises: a declaration of the wrong type is shown by name."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError("repr of the declaration")
+
+
+class _LoudName(str):
+    """A str subclass whose repr raises, inside a tuple declaration."""
+
+    def __repr__(self) -> str:
+        raise RuntimeError("repr of a name")
+
+
+class TestAWrongDeclarationIsNeverReprd:
+    def test_a_list_subclass_with_a_raising_repr_is_refused_typed(self) -> None:
+        tool = _Echo()
+        tool.executables = _LoudList(["cat"])  # type: ignore[assignment]
+        with pytest.raises(ConfigurationError, match="_LoudList"):
+            bounded_tool_request(tool, StringInput(input="x"))
+
+    def test_a_tuple_holding_a_str_subclass_is_refused_typed(self) -> None:
+        tool = _Echo()
+        tool.executables = (_LoudName("cat"),)  # type: ignore[assignment]
+        with pytest.raises(ConfigurationError, match="executables"):
+            bounded_tool_request(tool, StringInput(input="x"))
+
+    def test_a_plain_tuple_is_still_shown_by_its_repr(self) -> None:
+        tool = _Echo()
+        tool.executables = ("/bin/cat",)  # type: ignore[assignment]
+        with pytest.raises(ConfigurationError, match=r"\('/bin/cat',\)"):
+            bounded_tool_request(tool, StringInput(input="x"))

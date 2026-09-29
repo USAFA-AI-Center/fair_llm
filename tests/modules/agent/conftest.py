@@ -152,7 +152,9 @@ def _bridge_aexecute_to_batch(executor_mock):
                 # executor would, not a raw None.
                 err = ToolInvocationError(
                     synthetic_tool_observation(
-                        call.tool_name, "batch result missing observation"
+                        call.tool_name,
+                        "batch result missing observation",
+                        dispatched=True,
                     ),
                     tool_name=call.tool_name,
                 )

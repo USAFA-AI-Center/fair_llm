@@ -42,6 +42,10 @@ WORKER_PATH = Path(protocol.__file__).resolve()
 SELFTEST = "fairlib.modules.security.sandbox_selftest"
 
 
+_CHILD_HOME = "/the-child-s-own-home"
+"""A request's work_dir that _Child.send replaces with the directory the child runs in."""
+
+
 def _request(function: str, arguments: Optional[dict[str, Any]] = None, **fields: Any):
     values: dict[str, Any] = {
         "entry_point": function if ":" in function else f"{SELFTEST}:{function}",
@@ -65,6 +69,7 @@ def _request(function: str, arguments: Optional[dict[str, Any]] = None, **fields
         "required": "bounded",
         "collect_artifacts": True,
         "result_fd": 3,
+        "work_dir": _CHILD_HOME,
     }
     values.update(fields)
     return build_request(**values)
@@ -85,6 +90,7 @@ class _Child:
         extra_env: Optional[dict[str, str]] = None,
     ) -> None:
         self.started = time.monotonic()
+        self.home = os.path.realpath(home)
         self.result_read, self.result_fd = os.pipe()
         env = {"HOME": str(home), "TMPDIR": str(home), "OMP_NUM_THREADS": "8"}
         env.update(extra_env or {})
@@ -129,6 +135,8 @@ class _Child:
         if isinstance(payload, dict):
             if not own_result_fd:
                 payload["result_fd"] = self.result_fd
+            if payload.get("work_dir") == _CHILD_HOME:
+                payload["work_dir"] = self.home
             encoded = encode_frame(payload)
             assert encoded is not None
             payload = encoded
@@ -1610,3 +1618,105 @@ class TestABrokenInstallWhileDescribingARaise:
             protocol.describe_tool_failure(ValueError("x"))
         with pytest.raises(type(error)):
             protocol.describe_denial(ValueError("x"), 100)
+
+
+class TestTheLevelIsBoundForTheEntryPoint:
+    @pytest.mark.parametrize("required", ["bounded", "isolated"])
+    def test_the_entry_point_reads_the_level_and_this_process_does_not(
+        self, tmp_path, monkeypatch, required
+    ):
+        from fairlib.core.security_context import current_isolation
+
+        def read_level(**arguments: Any) -> object:
+            level = current_isolation()
+            return None if level is None else level.value
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(protocol, "resolve_entry_point", lambda *args: read_level)
+        worker = protocol._Worker()
+        reply = worker._serve(
+            _parsed("echo", required=required, collect_artifacts=False)
+        )
+        assert reply.status == protocol.STATUS_OK
+        assert reply.value == required
+        assert current_isolation() is None
+
+    @pytest.mark.parametrize(
+        ("error", "memory_bytes", "status"),
+        [
+            (RuntimeError("broken"), 0, protocol.STATUS_INTERNAL),
+            (MemoryError(), 0, protocol.STATUS_INTERNAL),
+            (MemoryError(), 1 << 30, protocol.STATUS_MEMORY),
+        ],
+    )
+    def test_a_binding_that_fails_is_reported_and_the_entry_point_never_runs(
+        self, tmp_path, monkeypatch, error, memory_bytes, status
+    ):
+        from fairlib.core import security_context
+
+        called: list[bool] = []
+
+        def refuse(level: object) -> None:
+            raise error
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(security_context, "_bind_isolation", refuse)
+        monkeypatch.setattr(
+            protocol,
+            "resolve_entry_point",
+            lambda *args: lambda **arguments: called.append(True),
+        )
+        worker = protocol._Worker()
+        monkeypatch.setattr(worker, "_limit_cpu", lambda seconds: None)
+        reply = worker._serve(
+            _parsed("echo", memory_bytes=memory_bytes, collect_artifacts=False)
+        )
+        assert reply.status == status
+        assert called == []
+
+
+@linux_only
+@isolation_supported
+class TestTheIsolatedChildsWorkRoot:
+    """The child confines itself to the work directory the request names, and only
+    when that is the directory it runs in."""
+
+    def test_a_work_dir_that_is_not_the_working_directory_is_refused(
+        self, spawn, tmp_path
+    ):
+        other = tmp_path / "other"
+        other.mkdir()
+        child = spawn(extra_env=_key_free_settings(tmp_path))
+        child.send(
+            _request(
+                "echo",
+                {"value": 1},
+                required="isolated",
+                work_dir=os.path.realpath(other),
+            )
+        )
+        code = child.finish()
+        assert code == protocol.EXIT_CODES[protocol.STATUS_ISOLATION_FAILED]
+        assert child.frames[0]["status"] == protocol.STATUS_ISOLATION_FAILED
+        assert "working directory" in child.frames[0]["text"]
+
+    def test_a_work_dir_named_through_a_link_is_refused(self, spawn, tmp_path):
+        link = tmp_path.parent / f"{tmp_path.name}-link"
+        link.symlink_to(tmp_path)
+        try:
+            child = spawn(extra_env=_key_free_settings(tmp_path))
+            child.send(
+                _request("echo", {"value": 1}, required="isolated", work_dir=str(link))
+            )
+            code = child.finish()
+        finally:
+            link.unlink()
+        assert code == protocol.EXIT_CODES[protocol.STATUS_ISOLATION_FAILED]
+        assert "link" in child.frames[0]["text"]
+
+    def test_the_directory_it_runs_in_confines_and_completes(self, spawn, tmp_path):
+        child = spawn(extra_env=_key_free_settings(tmp_path))
+        child.send(_request("echo", {"value": 3}, required="isolated"))
+        code = child.finish()
+        assert code == 0, child.stderr
+        assert child.frames[1]["value"] == 3

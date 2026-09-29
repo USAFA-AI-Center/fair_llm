@@ -63,6 +63,19 @@ _SUMMARY_USER_PROMPT = (
 # user turn after the assistant has already delivered the compacted body.
 _SUMMARY_ACK_PROMPT = "Understood, continuing from the compacted summary above."
 
+# The framing of the summary of the steps already taken for the request of
+# the turn in progress, which follows that request: the lead line inside the
+# summary, the user turn that asks for it when one must come first, and the
+# user turn that continues the request after it.
+_STEPS_SUMMARY_LEAD = "Steps already taken for the request above:"
+_STEPS_SUMMARY_USER_PROMPT = (
+    "Please summarize the steps already taken for the request above that "
+    "were compacted."
+)
+_STEPS_SUMMARY_ACK_PROMPT = (
+    "Continue the request above from where these steps left off."
+)
+
 # The framework observation marker, shared from core.message so the planners
 # that write it (format_observation_for_memory) and the sanitation that keys
 # on it can never drift. The trailing space is part of the marker: a system
@@ -165,10 +178,18 @@ class SummarizingMemory(AbstractMemory):
 
     This strategy helps manage the token count sent to the LLM, enabling longer
     conversations while saving on costs and preventing context window overflow.
-    It works by keeping the first message, the most recent messages, and a
-    generated summary of the messages in between (reinjected as a user /
-    assistant exchange). Messages with importance="pinned" survive
-    summarization verbatim.
+    It works by keeping the most recent messages, the request of the turn in
+    progress, and a generated summary of the other messages (reinjected as a
+    user / assistant exchange). Messages with importance="pinned" survive
+    summarization verbatim. The request of the turn in progress, the message
+    AbstractMemory.current_request_index names, is never summarized away, even
+    when compaction fires between the steps of that turn; the opening message
+    of the history has no special standing, so one that must outlive later
+    turns is pinned. When compaction fires mid-turn, the request comes before
+    its own summarized steps: earlier turns are summarized into one exchange
+    before the request, framed as a recap of earlier turns, and the request's
+    own summarized steps into one after it (and after the pinned messages
+    that follow it), framed as the steps already taken for it.
 
     When the summarizer model is denied by the capability bag, compression
     is skipped for that round and the denial recurs on later attempts until
@@ -441,27 +462,68 @@ class SummarizingMemory(AbstractMemory):
         (and, for a multi-action turn, the run's earlier observations) would
         be cut away, and sanitation would then drop the whole surviving run -
         silently losing the most recent tool results. The boundary walks back
-        to the observations' assistant head instead. Index 0 stays reserved
-        for the [first] message. Only meaningful when
+        to the observations' assistant head instead. Only meaningful when
         messages_to_keep_at_end > 0.
         """
         start = len(self.history) - self.messages_to_keep_at_end
-        while start > 1 and _is_observation(self.history[start]):
+        while start > 0 and _is_observation(self.history[start]):
             start -= 1
-        return max(1, start)
+        return max(0, start)
 
-    def _split_history(self) -> Tuple[Message, List[Message], List[Message]]:
-        """Return (first, middle, last_n) using the turn-safe tail boundary."""
-        first = self.history[0]
+    def _split_history(
+        self,
+    ) -> Tuple[List[Message], Optional[Message], List[Message]]:
+        """Return (middle, request, last_n) using the turn-safe tail boundary.
+
+        request is the request of the turn in progress when it sits in the
+        middle (the part compaction may summarize), None when it sits in the
+        verbatim tail or the history holds none.
+        """
         n = self.messages_to_keep_at_end
-        if n > 0:
-            start = self._verbatim_tail_start()
-            last_n = self.history[start:]
-            middle = self.history[1:start]
-        else:
-            last_n = []
-            middle = self.history[1:]
-        return first, middle, last_n
+        start = self._verbatim_tail_start() if n > 0 else len(self.history)
+        middle = self.history[:start]
+        last_n = self.history[start:]
+        request_at = self.current_request_index(self.history)
+        request = (
+            self.history[request_at]
+            if request_at is not None and request_at < start
+            else None
+        )
+        return middle, request, last_n
+
+    @staticmethod
+    def _split_around_request(
+        middle: Sequence[Message], request: Optional[Message]
+    ) -> Tuple[List[Message], List[Message], List[Message], List[Message]]:
+        """Split the middle into (kept_before, earlier, kept_from_request, steps).
+
+        kept_before are the pinned messages before the request of the turn
+        in progress and earlier the unpinned ones, the earlier turns
+        compaction summarizes; kept_from_request is the request and the
+        pinned messages after it, and steps the unpinned ones after it, the
+        request's own steps. Each list keeps the original order. The history
+        is rebuilt as kept_before, the summary of earlier (framed as a recap
+        of earlier turns), kept_from_request, the summary of steps (framed
+        as the steps already taken for the request), then the verbatim
+        tail, so the request comes before its own summarized results. With
+        no request in the middle every message is earlier.
+        """
+        if request is None:
+            return (
+                [m for m in middle if m.importance == "pinned"],
+                [m for m in middle if m.importance != "pinned"],
+                [],
+                [],
+            )
+        position = next(i for i, m in enumerate(middle) if m is request)
+        before = middle[:position]
+        after = middle[position + 1 :]
+        return (
+            [m for m in before if m.importance == "pinned"],
+            [m for m in before if m.importance != "pinned"],
+            [request] + [m for m in after if m.importance == "pinned"],
+            [m for m in after if m.importance != "pinned"],
+        )
 
     def _cheap_snip_messages(
         self,
@@ -536,8 +598,9 @@ class SummarizingMemory(AbstractMemory):
         self,
         assistant_body: str,
         *,
-        preceding_role: str,
+        preceding_role: Optional[str],
         following_role: Optional[str] = None,
+        steps: bool = False,
     ) -> Tuple[Message, ...]:
         """Build summary message(s) for role-faithful reinjection.
 
@@ -546,12 +609,22 @@ class SummarizingMemory(AbstractMemory):
         turn so the tail stays assistant. When the preceding turn is already
         user, use a single assistant summary instead of consecutive users.
 
+        steps is True for the summary of the steps already taken for the
+        request of the turn in progress, which follows that request: the
+        summary then opens with a line naming it so, and the user turns
+        around it ask for and continue those steps instead of a recap of
+        earlier turns.
+
         assistant_body is model output and therefore untrusted: it is capped
         at max_summary_chars, invisible-stripped, and banner-neutralized
         before framing, so the summary cannot smuggle a zero-width payload,
         forge a second banner pair, or exceed the history it replaced.
         """
         body = clean_untrusted_body(assistant_body, self.max_summary_chars)
+        if steps:
+            body = f"{_STEPS_SUMMARY_LEAD}\n{body}"
+        ack_prompt = _STEPS_SUMMARY_ACK_PROMPT if steps else _SUMMARY_ACK_PROMPT
+        user_prompt = _STEPS_SUMMARY_USER_PROMPT if steps else _SUMMARY_USER_PROMPT
         summary_content = f"{SUMMARY_BANNER_OPEN}\n{body}\n{SUMMARY_BANNER_CLOSE}"
         summary_body_meta = {SUMMARY_MARKER_KEY: True, SUMMARY_BODY_KEY: True}
         if preceding_role == "user" and following_role == "assistant":
@@ -563,7 +636,7 @@ class SummarizingMemory(AbstractMemory):
                 ),
                 Message(
                     role="user",
-                    content=_SUMMARY_ACK_PROMPT,
+                    content=ack_prompt,
                     metadata={SUMMARY_MARKER_KEY: True},
                 ),
             )
@@ -585,7 +658,7 @@ class SummarizingMemory(AbstractMemory):
             )
         recap_msg = Message(
             role="user",
-            content=_SUMMARY_USER_PROMPT,
+            content=user_prompt,
             metadata={SUMMARY_MARKER_KEY: True},
         )
         assistant_msg = Message(
@@ -623,14 +696,14 @@ class SummarizingMemory(AbstractMemory):
             "get_history() called on SummarizingMemory with an over-limit history; "
             "sync mode is not fully implemented and pinning is not honored. Use aget_history()."
         )
-        n = self.messages_to_keep_at_end
-        # Same turn-boundary rule as the async path: the tail must not start
-        # inside an assistant + observation-run turn, or sanitation drops the
-        # run from the placeholder layout.
-        tail = self.history[self._verbatim_tail_start() :] if n > 0 else []
+        # Same split as the async path: the tail never starts inside an
+        # assistant + observation-run turn, and the request of the turn in
+        # progress follows the placeholder when it sits before the tail.
+        _, request, tail = self._split_history()
         user_ph = Message(role="user", content=_SUMMARY_USER_PROMPT)
         assistant_ph = Message(role="assistant", content="...summary...")
-        placeholder_layout = self.history[:1] + [user_ph, assistant_ph] + tail
+        kept_request = [request] if request is not None else []
+        placeholder_layout = [user_ph, assistant_ph] + kept_request + tail
         return _sanitize_history(placeholder_layout)
 
     async def aget_history(self) -> List[Message]:
@@ -642,7 +715,11 @@ class SummarizingMemory(AbstractMemory):
         the summarization input and reinserted into the returned history at
         their original relative positions. If an event bus is wired, emits at
         least one MemorySummarizedEvent when compaction commits; multiple events
-        may fire when distinct compaction actions occur in one read.
+        may fire when distinct compaction actions occur in one read. An LLM
+        compaction fires one event per summary it writes: one for the earlier
+        turns and one for the request's own steps when both are summarized,
+        each with the messages that summary replaced as dropped and its
+        summary body as summary.
 
         On AdapterError from the summarization LLM, returns the verbatim
         history (no compression that round) and fires the event with a
@@ -747,12 +824,16 @@ class SummarizingMemory(AbstractMemory):
                 token_over = self._over_token_budget()
                 triggered_by_tokens = token_over and not message_over
 
-        first, middle, last_n = self._split_history()
+        middle, request, last_n = self._split_history()
         # Drop prior re-ground injections from middle so a fresh refresh
         # replaces them instead of accumulating pinned copies.
         middle = self._strip_prior_re_grounds(middle)
-        pinned_middle = [m for m in middle if m.importance == "pinned"]
-        summarizable = [m for m in middle if m.importance != "pinned"]
+        kept_before, earlier, kept_from_request, steps = self._split_around_request(
+            middle, request
+        )
+        # Earlier turns all come before the request and its steps after it,
+        # so this is the middle's order.
+        summarizable = earlier + steps
 
         # Convergence guard: compression must strictly shrink the history.
         # When the walk-back leaves the tail covering nearly everything (one
@@ -765,16 +846,34 @@ class SummarizingMemory(AbstractMemory):
         # new turns push the run out of the tail.
         # Cheap-pass / token-only paths can still snip without shrinking
         # message count; prospective_len applies to the LLM path only.
-        following_role = last_n[0].role if last_n else None
-        preceding = pinned_middle[-1].role if pinned_middle else first.role
-        summary_len = len(
-            self._summary_exchange(
-                "",
-                preceding_role=preceding,
-                following_role=following_role,
-            )
+        # The roles around each summary: the earlier-turns summary sits
+        # between kept_before and the request, the steps summary between
+        # the request's kept messages and the verbatim tail.
+        following = (kept_from_request + last_n)[:1]
+        earlier_roles = (
+            kept_before[-1].role if kept_before else None,
+            following[0].role if following else None,
         )
-        prospective_len = 1 + len(pinned_middle) + summary_len + len(last_n)
+        steps_roles = (
+            kept_from_request[-1].role if kept_from_request else None,
+            last_n[0].role if last_n else None,
+        )
+        prospective_len = len(kept_before) + len(kept_from_request) + len(last_n)
+        if earlier:
+            prospective_len += len(
+                self._summary_exchange(
+                    "", preceding_role=earlier_roles[0], following_role=earlier_roles[1]
+                )
+            )
+        if steps:
+            prospective_len += len(
+                self._summary_exchange(
+                    "",
+                    preceding_role=steps_roles[0],
+                    following_role=steps_roles[1],
+                    steps=True,
+                )
+            )
         if message_over and prospective_len >= len(self.history):
             if stripped_re_grounds:
                 await self._apply_refresh_if_budget_allows()
@@ -829,15 +928,19 @@ class SummarizingMemory(AbstractMemory):
         # (a) Cheap deterministic snip of long tool observations in middle.
         snipped_summarizable, snip_changed = self._cheap_snip_messages(summarizable)
         summarizable_positions = [
-            i for i, m in enumerate(middle) if m.importance != "pinned"
+            i
+            for i, m in enumerate(middle)
+            if m.importance != "pinned" and m is not request
         ]
+        snipped_earlier = snipped_summarizable[: len(earlier)]
+        snipped_steps = snipped_summarizable[len(earlier) :]
         snipped_middle = list(middle)
         for pos, snipped in zip(summarizable_positions, snipped_summarizable):
             snipped_middle[pos] = snipped
 
         if snip_changed:
             re_grounded = await self._refresh_artifacts()
-            prospective = [first] + snipped_middle + last_n + re_grounded
+            prospective = snipped_middle + last_n + re_grounded
             if not self._needs_compaction(prospective):
                 # Cheap pass alone is enough. Persist snipped observations
                 # plus a single fresh re-ground set; skip the LLM.
@@ -879,20 +982,17 @@ class SummarizingMemory(AbstractMemory):
                 )
                 return self._return_sanitized()
 
-        # Still over budget: LLM summarize the (possibly snipped) middle.
-        summarization_content = "\n".join(
-            f"{m.role}: {m.content}" for m in snipped_summarizable
-        )
-        summarization_prompt = [
-            Message(
-                role="system",
-                content="You are a conversation summarizer. Please provide a concise summary of the following exchange.",
-            ),
-            Message(role="user", content=summarization_content),
-        ]
-
+        # Still over budget: LLM summarize the (possibly snipped) middle, the
+        # earlier turns and the request's own steps each on their own, so
+        # each summary goes on its own side of the request. Both are asked
+        # for before the history changes, so a failure of either keeps it.
         try:
-            summary_message = await self.llm.ainvoke(summarization_prompt)
+            earlier_summary = (
+                await self._summarize(snipped_earlier) if snipped_earlier else None
+            )
+            steps_summary = (
+                await self._summarize(snipped_steps) if snipped_steps else None
+            )
         except CapabilityDeniedError as exc:
             # Bag denied the summarizer model: do not compress this round.
             # The denial is deterministic and will recur on each compression
@@ -930,8 +1030,8 @@ class SummarizingMemory(AbstractMemory):
             )
             # On the failure path, no compression occurred; the entire verbatim
             # history is preserved. event.kept therefore contains every message,
-            # which differs in shape from the success path's
-            # (first, *pinned_middle, *last_n). Subscribers iterating event.kept
+            # which differs in shape from the success path's kept pinned
+            # messages, request and tail. Subscribers iterating event.kept
             # to find anchors must tolerate both shapes.
             self._emit_summarized_event(
                 dropped=(),
@@ -943,19 +1043,36 @@ class SummarizingMemory(AbstractMemory):
                 await self._apply_refresh_if_budget_allows()
             return self._return_sanitized()
 
-        following_role = last_n[0].role if last_n else None
-        preceding = pinned_middle[-1].role if pinned_middle else first.role
-        summary_messages = self._summary_exchange(
-            summary_message.content or "",
-            preceding_role=preceding,
-            following_role=following_role,
-        )
+        earlier_messages: Tuple[Message, ...] = ()
+        if earlier_summary is not None:
+            earlier_messages = self._summary_exchange(
+                earlier_summary.content or "",
+                preceding_role=earlier_roles[0],
+                following_role=earlier_roles[1],
+            )
+        steps_messages: Tuple[Message, ...] = ()
+        if steps_summary is not None:
+            steps_messages = self._summary_exchange(
+                steps_summary.content or "",
+                preceding_role=steps_roles[0],
+                following_role=steps_roles[1],
+                steps=True,
+            )
         re_grounded = await self._refresh_artifacts()
 
-        # Reconstruct: [first] + pinned-in-original-order + summary exchange
-        # + last_n. Append re-grounds only when they do not push the history
-        # back over budget (otherwise every subsequent read would re-LLM).
-        base_history = [first] + pinned_middle + list(summary_messages) + last_n
+        # Reconstruct: the kept messages (pinned, and the request of the turn
+        # in progress) in original order, the earlier-turns summary before
+        # the request and the steps summary after the request's kept
+        # messages, then last_n. Append re-grounds only when they do not
+        # push the history back over budget (otherwise every subsequent read
+        # would re-LLM).
+        base_history = (
+            kept_before
+            + list(earlier_messages)
+            + kept_from_request
+            + list(steps_messages)
+            + last_n
+        )
         if re_grounded and not self._needs_compaction(base_history + re_grounded):
             new_history = base_history + re_grounded
         else:
@@ -979,17 +1096,36 @@ class SummarizingMemory(AbstractMemory):
         else:
             reason = SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
 
-        assistant_summary = next(
-            m for m in summary_messages if m.metadata.get(SUMMARY_BODY_KEY)
-        )
-        self._emit_summarized_event(
-            dropped=tuple(snipped_summarizable),
-            kept=tuple(self.history),
-            summary=assistant_summary,
-            reason=reason,
-        )
+        # One event per summary, each with the messages it replaced.
+        for summary_messages, dropped in (
+            (earlier_messages, snipped_earlier),
+            (steps_messages, snipped_steps),
+        ):
+            if not summary_messages:
+                continue
+            self._emit_summarized_event(
+                dropped=tuple(dropped),
+                kept=tuple(self.history),
+                summary=next(
+                    m for m in summary_messages if m.metadata.get(SUMMARY_BODY_KEY)
+                ),
+                reason=reason,
+            )
 
         return self._return_sanitized()
+
+    async def _summarize(self, messages: Sequence[Message]) -> Message:
+        """Ask the summarizer model for a summary of messages; its errors propagate."""
+        summarization_content = "\n".join(f"{m.role}: {m.content}" for m in messages)
+        return await self.llm.ainvoke(
+            [
+                Message(
+                    role="system",
+                    content="You are a conversation summarizer. Please provide a concise summary of the following exchange.",
+                ),
+                Message(role="user", content=summarization_content),
+            ]
+        )
 
     def _emit_summarized_event(
         self,

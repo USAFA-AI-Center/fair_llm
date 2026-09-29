@@ -35,13 +35,20 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
 )
-from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
+from fairlib.core.prompts import FormatInstruction, PromptBuilder
 from fairlib.modules.planning.base_text_planner import (
+    FINAL_ANSWER_INPUT_RULE,
     BaseTextPlanner,
+    final_answer_text,
+    final_answer_tool_input,
 )
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
     load_json_with_degenerate_fallback,
+)
+from fairlib.modules.planning.simple_react_kv import (
+    foreign_final_answer_refusal,
+    writes_foreign_final_answer,
 )
 
 logger = get_logger(__name__)
@@ -107,15 +114,16 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 "two top-level keys: 'thought' and 'actions'.\n\n"
                 "1.  thought: a string explaining your reasoning for this turn.\n"
                 "2.  actions: a non-empty array. Each element is an object with "
-                "'tool_name' (string) and 'tool_input' (string).\n\n"
+                "'tool_name' (string) and 'tool_input': a JSON object mapping the tool's "
+                "input field names to values, or the value itself for a tool with one "
+                f"input field. {FINAL_ANSWER_INPUT_RULE}\n\n"
                 "Put SEVERAL actions in the array only when they are INDEPENDENT and "
                 "could run at the same time (for example, several lookups that do not "
                 "depend on each other's result). If one action's input depends on "
                 "another's result, emit just that one action this turn and wait for "
                 f"its Observation. Never issue more than {self._max_actions_per_turn} "
                 "actions in one turn; split larger work across turns. To finish, "
-                "emit a single action whose tool_name is 'final_answer' and whose "
-                "tool_input is the complete answer.",
+                "emit a single action whose tool_name is 'final_answer'.",
                 name="response_format",
             ),
             FormatInstruction(
@@ -127,20 +135,28 @@ class MultiActionReActPlanner(BaseTextPlanner):
             ),
         ]
 
-    def _final_answer_instruction(self) -> Optional[ToolInstruction]:
-        return ToolInstruction(
-            FINAL_ANSWER_TOOL,
-            "Use this as the only action to provide the final answer when the task is complete.",
-        )
+    _final_answer_summary = (
+        "Use this as the only action to provide the final answer when the task "
+        "is complete."
+    )
 
     def format_turn_for_memory(
         self, step: Union[ToolCallBatch, FinalAnswer]
     ) -> Message:
-        """Serialize a step as the JSON shape this planner's parser round-trips."""
+        """Serialize a step as the JSON shape this planner's parser round-trips.
+
+        A final answer is stored through final_answer_tool_input, so it
+        reparses to the same text.
+        """
         if isinstance(step, FinalAnswer):
             payload = {
                 "thought": "(final answer)",
-                "actions": [{"tool_name": FINAL_ANSWER_TOOL, "tool_input": step.text}],
+                "actions": [
+                    {
+                        "tool_name": FINAL_ANSWER_TOOL,
+                        "tool_input": final_answer_tool_input(step.text),
+                    }
+                ],
             }
         else:
             payload = {
@@ -185,7 +201,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 raw_output.
         """
         try:
-            data, leading_retained = load_json_with_degenerate_fallback(
+            data, leading_retained, escapes = load_json_with_degenerate_fallback(
                 response_text,
                 sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
                 provider=getattr(self, "_provider", "mal"),
@@ -195,10 +211,23 @@ class MultiActionReActPlanner(BaseTextPlanner):
             # AttributeError: a non-string reached the parser directly; the
             # base preamble guards only the plan path.
             logger.warning("MultiActionReActPlanner: response was not valid JSON.")
-            raise PlannerParseError(
+            message = (
                 "MultiActionReActPlanner: LLM response was not valid JSON. The "
                 "contract requires a single JSON object with a 'thought' string "
-                "and a non-empty 'actions' array.",
+                "and a non-empty 'actions' array."
+            )
+            if writes_foreign_final_answer(response_text):
+                message = (
+                    foreign_final_answer_refusal(
+                        "a final answer is the one action "
+                        '{"tool_name": "final_answer", "tool_input": "<the answer>"} '
+                        "in 'actions'"
+                    )
+                    + " "
+                    + message
+                )
+            raise PlannerParseError(
+                message,
                 raw_output=repr(response_text)
                 if not isinstance(response_text, str)
                 else response_text,
@@ -278,8 +307,12 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 original=response_text,
                 retained=leading_retained or response_text,
             )
-            return FinalAnswer(text=str(final_answers[0].tool_input))
+            return FinalAnswer(text=final_answer_text(final_answers[0].tool_input))
 
+        for index in range(len(parsed)):
+            self._refuse_mixed_tool_input(
+                escapes, ("actions", index, "tool_input"), response_text
+            )
         emit_leading_json_recovered(
             getattr(self, "_event_bus", None),
             provider=getattr(self, "_provider", "mal"),

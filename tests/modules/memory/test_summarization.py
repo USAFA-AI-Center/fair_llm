@@ -95,10 +95,13 @@ def test_get_history_over_limit_sync_returns_placeholder_and_does_not_mutate_int
     with caplog.at_level(logging.WARNING):
         out = mem.get_history()
 
-    assert len(out) == 1 + 2 + 2
-    assert out[0] is msgs[0]
-    assert out[1].role == "user"
-    assert out[2].role == "assistant" and out[2].content == "...summary..."
+    # The opening message has no special standing: the placeholder pair
+    # stands for it and the rest of the middle, and the request of the turn
+    # in progress (U4) sits in the kept tail.
+    assert len(out) == 2 + 2
+    assert msgs[0] not in out
+    assert out[0].role == "user"
+    assert out[1].role == "assistant" and out[1].content == "...summary..."
     assert out[-2:] == msgs[-2:]  # last N intact
 
     # Internal history is NOT mutated by sync get_history()
@@ -138,20 +141,21 @@ async def test_aget_history_over_limit_summarizes_and_formats_correctly():
 
     out = await mem.aget_history()
 
-    # 1) First message preserved
-    assert out[0] is msgs[0]
-    # 2) Middle is a user/assistant summary exchange (role-faithful reinjection)
-    assert out[1].role == "user"
-    assert "brief recap" in out[1].content.lower()
-    summary_msg = out[2]
+    # 1) The opening system message is summarized like any other unpinned
+    # message; the request of the turn in progress (U4) is in the tail.
+    assert msgs[0] not in out
+    # 2) The summary is a user/assistant exchange (role-faithful reinjection)
+    assert out[0].role == "user"
+    assert "brief recap" in out[0].content.lower()
+    summary_msg = out[1]
     assert summary_msg.role == "assistant"
     assert summary_msg.content.startswith("--- Start of Summarized Conversation ---")
     assert "Summary of middle turns." in summary_msg.content
     assert summary_msg.content.endswith("--- End of Summarized Conversation ---")
     # 3) Tail preserves the last 'messages_to_keep_at_end' messages verbatim
     assert out[-2:] == msgs[-2:]
-    # 4) Length equals 1 (head) + 2 (user+assistant summary) + keep_end
-    assert len(out) == 1 + 2 + mem.messages_to_keep_at_end
+    # 4) Length equals 2 (user+assistant summary) + keep_end
+    assert len(out) == 2 + mem.messages_to_keep_at_end
 
     # The LLM should have been called exactly once with a 2-message prompt:
     #   system instruction + user block of joined messages-to-summarize
@@ -181,8 +185,8 @@ async def test_aget_history_second_call_does_not_resummarize_if_within_limit():
         mem.add_message(m)
 
     out1 = await mem.aget_history()
-    # After summarization, history length is 1 + 2 + keep_end = 5, now under limit
-    assert len(out1) == 1 + 2 + mem.messages_to_keep_at_end
+    # After summarization, history length is 2 + keep_end = 4, now under limit
+    assert len(out1) == 2 + mem.messages_to_keep_at_end
     calls_after_first = fake_llm.calls
 
     # Call again without adding new messages -> should NOT summarize again
@@ -434,7 +438,8 @@ class TestSummarizingMemoryPinningAsync:
     async def test_messages_to_keep_at_end_zero_does_not_duplicate_first(self):
         """Guards against the Python footgun where history[-0:] returns the
         full list, not empty. A messages_to_keep_at_end=0 configuration must
-        produce a clean reconstruction without duplicating the first message.
+        produce a clean reconstruction that duplicates nothing and keeps the
+        request of the turn in progress.
         """
         fake_llm = _FakeLLM(response_text="Summary of all middle.")
         mem = summ_mod.SummarizingMemory(
@@ -453,15 +458,15 @@ class TestSummarizingMemoryPinningAsync:
 
         out = await mem.aget_history()
 
-        # Reconstruction is [first] + [user, assistant] when keep_at_end=0
+        # Reconstruction is [user, assistant] summary + the request (m5)
+        # when keep_at_end=0; the opening message is summarized.
         assert len(out) == 3
-        assert out[0] is msgs[0]
-        assert out[0].content == "FIRST"
-        # First message must appear exactly once, not duplicated
-        assert sum(1 for m in out if m.content == "FIRST") == 1
-        assert out[1].role == "user"
-        assert out[2].role == "assistant"
-        assert "Summary of all middle." in out[2].content
+        assert sum(1 for m in out if m.content == "FIRST") == 0
+        assert out[0].role == "user"
+        assert out[1].role == "assistant"
+        assert "Summary of all middle." in out[1].content
+        assert out[2] is msgs[-1]
+        assert sum(1 for m in out if m.content == "m5") == 1
 
 
 class TestSummarizingMemoryBusEvents:
@@ -560,7 +565,7 @@ class TestSummarizingMemoryBusEvents:
         with caplog.at_level(logging.WARNING):
             out = await mem.aget_history()
 
-        assert len(out) == 1 + 2 + mem.messages_to_keep_at_end
+        assert len(out) == 2 + mem.messages_to_keep_at_end
         # Some log record should reference the subscriber failure with exc_info
         relevant = [r for r in caplog.records if "subscriber" in r.getMessage().lower()]
         assert relevant, "subscriber failure was not logged"
@@ -748,13 +753,12 @@ class TestSummarizingMemorySyncPath:
 
         out = mem.get_history()
 
-        # Sync path returns placeholder layout: head + user/assistant stub + last N
-        assert len(out) == 1 + 2 + 2
-        assert out[0] is msgs[0]
+        # Sync path returns placeholder layout: user/assistant stub + last N
+        assert len(out) == 2 + 2
         # The placeholder is a user/assistant pair - pinning was not honored
-        assert out[1].role == "user"
-        assert out[2].role == "assistant"
-        assert out[2].content == "...summary..."
+        assert out[0].role == "user"
+        assert out[1].role == "assistant"
+        assert out[1].content == "...summary..."
         # Internal history is NOT mutated by sync get_history()
         assert mem.history == msgs
 

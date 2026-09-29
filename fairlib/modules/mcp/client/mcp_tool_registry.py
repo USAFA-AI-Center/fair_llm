@@ -147,15 +147,27 @@ class MCPToolRegistry(AbstractToolRegistry):
                 )
                 continue
             # Discovered tools bypass register_tool (they are swapped in as a
-            # batch below), so apply the same name rules here: an empty or
-            # reserved name such as final_answer is dropped, not raised, so
-            # one hostile definition cannot cost the server's other tools.
+            # batch below), so apply the same name and input-schema rules
+            # here: an empty or reserved name such as final_answer, or a
+            # synthesized schema registration refuses, is dropped, not
+            # raised, so one hostile definition cannot cost the server's
+            # other tools.
             try:
                 self._validate_tool_name(adapter)
             except ConfigurationError as exc:
                 logger.warning(
                     "MCP server %s declared a tool with an unusable name (%s); "
                     "dropping it and keeping the rest.",
+                    client.name,
+                    exc,
+                )
+                continue
+            try:
+                self._validate_input_schema(adapter)
+            except ConfigurationError as exc:
+                logger.warning(
+                    "MCP server %s declared a tool whose input schema is refused "
+                    "(%s); dropping it and keeping the rest.",
                     client.name,
                     exc,
                 )

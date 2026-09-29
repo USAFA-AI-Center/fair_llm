@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
-from fairlib.core.prompts.schema_render import render_schema_fields
+from fairlib.core.prompts.schema_render import render_schema_hint
 
 
 def entry_name(item: object) -> Optional[str]:
@@ -79,10 +79,12 @@ class ToolInstruction(PromptItem):
 
 
 class ToolCatalogEntry(ToolInstruction):
-    """A tool's catalog entry: the ToolInstruction summary plus one line per input-schema field.
+    """A tool's catalog entry: the ToolInstruction summary, one line per input-schema field, and an example call.
 
-    Rendering from the Pydantic schema keeps the prompt the model sees and
-    the schema the executor enforces from drifting apart.
+    The field lines and the example call are the schema hint the executor
+    shows when it refuses an input, rendered by the same function, so the
+    model sees the call shape before its first call and the catalog and the
+    refusal can never disagree. A schema with no fields gets no example call.
     """
 
     def __init__(self, name: str, summary: str, input_schema: type[BaseModel]):
@@ -92,7 +94,7 @@ class ToolCatalogEntry(ToolInstruction):
         # builder lives across plan calls.
         self._rendered: str = (
             f"- {self.name}: {self.description}\n"
-            f"{render_schema_fields(self.input_schema)}"
+            f"{render_schema_hint(self.input_schema)}"
         )
 
     def render(self) -> str:

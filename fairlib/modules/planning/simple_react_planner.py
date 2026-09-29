@@ -16,6 +16,7 @@ from typing import List, Optional, Tuple, Union
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.json_utils import EscapeMix
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
@@ -25,9 +26,12 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
 )
-from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
+from fairlib.core.prompts import FormatInstruction, PromptBuilder
 from fairlib.modules.planning.base_text_planner import (
+    FINAL_ANSWER_INPUT_RULE,
     BaseTextPlanner,
+    final_answer_text,
+    final_answer_tool_input,
 )
 from fairlib.modules.planning.example_turns import (
     json_example_turns,
@@ -38,17 +42,16 @@ from fairlib.modules.planning.json_recovery import (
     load_json_with_degenerate_fallback,
     try_load_leading_json_value,
 )
-from fairlib.modules.planning.kv_repair import (
-    allowed_keys_for_tool,
-    filter_tool_input_to_schema,
-    repair_mangled_kv_tool_input,
-    should_repair_kv_tool_input,
-)
 from fairlib.modules.planning.simple_react_kv import (
+    KV_FINAL_ANSWER_FORMAT,
     SIMPLE_REACT_KV_LABELS,
+    SimpleReactKVMatch,
+    foreign_final_answer_refusal,
+    kv_scaffolding_label,
     match_simple_react_kv,
     missing_simple_react_kv_labels,
     simple_react_kv_blocks,
+    writes_foreign_final_answer,
 )
 
 logger = get_logger(__name__)
@@ -60,6 +63,24 @@ def _quoted_list(labels: tuple[str, ...]) -> str:
     if len(quoted) <= 2:
         return " and ".join(quoted)
     return ", ".join(quoted[:-1]) + ", and " + quoted[-1]
+
+
+# The user turn synthesized for a continuation step. It states no outcome of
+# its own: each call's outcome is already in its observation (a failed call's
+# observation is the typed error's rendering), and a call that ran can still
+# report a failed check in its output. It leads with finishing: a model told
+# first to hunt for failures invents follow-up checks after an observation
+# that already answers the request.
+_CONTINUATION_PROMPT = (
+    "Review the original user request and the observations in the history. "
+    "If the observations already answer every part of the original request, "
+    "your ONLY action is to use the 'final_answer' tool to report that answer "
+    "as the observations show it. If an observation reports an error or a "
+    "failed check, that step did not work: handle it or try another way, and "
+    "never describe it as a success. Otherwise perform the very next "
+    "remaining step of the original request; do not add checks the user did "
+    "not ask for."
+)
 
 
 class SimpleReActPlanner(BaseTextPlanner):
@@ -94,12 +115,6 @@ class SimpleReActPlanner(BaseTextPlanner):
             stream=stream,
         )
 
-    def _should_repair_kv_tool_input(self, tool_name: str) -> bool:
-        """Only repair KV blobs for tools with multi-field structured schemas."""
-        return should_repair_kv_tool_input(
-            tool_name, getattr(self, "_tool_registry", None)
-        )
-
     def _mandatory_instructions(self) -> List[FormatInstruction]:
         """The format rules _parse_simplified_response depends on.
 
@@ -116,28 +131,20 @@ class SimpleReActPlanner(BaseTextPlanner):
                 "Action:\n"
                 "tool_name: [The name of the ONE tool to use, or 'final_answer']\n"
                 "tool_input: [The input for that tool, or the complete final answer for the user.]\n\n"
-                "The Action block contains EXACTLY two lines - the 'tool_name:' line, "
-                "then the 'tool_input:' line - and nothing else. Never write the tool "
-                "name and its input together on one line, and never add extra lines "
-                "inside the Action block.\n\n"
-                "WRONG (packed schema fields on one line):\n"
-                "tool_name: [the name of the tool]\n"
-                "tool_input: host=ok-plc, port=502\n"
-                "RIGHT (one scalar value, or use JSON for structured tools):\n"
+                "The Action block is the 'tool_name:' line, then the 'tool_input:' "
+                "line. Never write the tool name and its input together on one line.\n"
+                f"{FINAL_ANSWER_INPUT_RULE}\n"
+                "For every other tool, tool_input is the value itself for a tool "
+                "with one input field, or a JSON object mapping field names to "
+                "values, for example:\n"
                 "tool_name: [the name of the tool]\n"
                 'tool_input: {"host": "ok-plc", "port": 502}\n\n'
                 "==> IMPORTANT: Every Action block carries BOTH lines, 'tool_name:' "
                 "and then 'tool_input:'. Your response MUST end immediately after "
-                "that two-line Action block.",
+                "that Action block.",
                 name="response_format",
             )
         ]
-
-    def _final_answer_instruction(self) -> Optional[ToolInstruction]:
-        return ToolInstruction(
-            FINAL_ANSWER_TOOL,
-            "Use this to provide the final answer when all steps are complete.",
-        )
 
     def _resolve_user_input(
         self, history: List[Message], user_input: Optional[str]
@@ -145,14 +152,7 @@ class SimpleReActPlanner(BaseTextPlanner):
         # None is the loop's continuation signal; an explicit string is a
         # real user message and passes through untouched.
         if user_input is None and history:
-            # The continuation prompt defaults to finishing but asks the
-            # model to check the original request for remaining steps.
-            return (
-                "The last step was successful. Review the original user request in the history. "
-                "If all parts of the original request have been fully addressed by the observations, "
-                "your ONLY action is to use the 'final_answer' tool to summarize the final result. "
-                "If there are still remaining steps in the original request, perform the very next one."
-            )
+            return _CONTINUATION_PROMPT
         return user_input
 
     def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
@@ -173,11 +173,14 @@ class SimpleReActPlanner(BaseTextPlanner):
         response_data: dict,
         response_text: str,
         retained_text: Optional[str],
+        escapes: EscapeMix,
     ) -> Tuple[object, object, object]:
         """Extract thought/tool_name/tool_input from a ReAct JSON object.
 
-        Raises PlannerParseError when required keys are missing. Emits
-        LeadingJsonRecoveredEvent when retained text differs from the original.
+        Raises PlannerParseError when required keys are missing, or when a
+        tool call's tool_input mixes literal backslashes with decoded
+        escapes (escapes, from the read). Emits LeadingJsonRecoveredEvent
+        when retained text differs from the original.
         """
         thought_text = response_data.get("thought")
         action_data = response_data.get("action") or {}
@@ -187,6 +190,10 @@ class SimpleReActPlanner(BaseTextPlanner):
             raise PlannerParseError(
                 "JSON response is missing required keys.",
                 raw_output=response_text,
+            )
+        if not self._is_final_answer_name(str(tool_name)):
+            self._refuse_mixed_tool_input(
+                escapes, ("action", "tool_input"), response_text
             )
         emit_leading_json_recovered(
             getattr(self, "_event_bus", None),
@@ -203,13 +210,18 @@ class SimpleReActPlanner(BaseTextPlanner):
 
         The final_answer case uses the same scaffolding as intermediate
         tool calls so a raw-prose assistant message never teaches the
-        model to drop the format. A value the KV block cannot round-trip
-        (a newline in tool_input or the answer, or a non-string
-        tool_input) serializes through the parser's secondary JSON shape,
-        so every stored turn reparses to the step that produced it.
+        model to drop the format. A final answer is stored through
+        final_answer_tool_input, so text that is itself a JSON string
+        literal reads back unchanged. A multi-line answer, and a tool call's
+        tool_input the KV block cannot carry exactly (a non-string value, or
+        a string that is not one line equal to its strip, or a line the
+        parser would read as a format label), serialize through the parser's
+        secondary JSON shape, so every stored turn reparses to the step that
+        produced it.
         """
         if isinstance(step, FinalAnswer):
-            if "\n" in step.text:
+            stored = final_answer_tool_input(step.text)
+            if "\n" in stored:
                 return Message(
                     role="assistant",
                     usage=step.usage,
@@ -218,7 +230,7 @@ class SimpleReActPlanner(BaseTextPlanner):
                             "thought": "(final answer)",
                             "action": {
                                 "tool_name": FINAL_ANSWER_TOOL,
-                                "tool_input": step.text,
+                                "tool_input": stored,
                             },
                         }
                     ),
@@ -230,12 +242,12 @@ class SimpleReActPlanner(BaseTextPlanner):
                     f"Thought: (final answer)\n"
                     f"Action:\n"
                     f"tool_name: {FINAL_ANSWER_TOOL}\n"
-                    f"tool_input: {step.text}"
+                    f"tool_input: {stored}"
                 ),
             )
         action = step.actions[0]
         tool_input = action.tool_input
-        if not isinstance(tool_input, str) or "\n" in tool_input:
+        if not self._kv_form_carries(action.tool_name, tool_input):
             return Message(
                 role="assistant",
                 usage=step.usage,
@@ -260,6 +272,32 @@ class SimpleReActPlanner(BaseTextPlanner):
                 f"tool_input: {tool_input}"
             ),
         )
+
+    def _kv_form_carries(self, tool_name: str, tool_input: object) -> bool:
+        """Whether a tool call's tool_input reparses unchanged from the KV form.
+
+        Only a one-line string equal to its strip, and not a format label
+        line, does.
+        """
+        return (
+            isinstance(tool_input, str)
+            and "\n" not in tool_input
+            and tool_input == tool_input.strip()
+            and kv_scaffolding_label(tool_input, self._tool_field_names(tool_name))
+            is None
+        )
+
+    def _kv_tool_input(self, match: SimpleReactKVMatch, tool_name: str) -> str:
+        """The tool_input a key-value turn carries.
+
+        A final answer's body is everything after tool_input: through the
+        end of the response (tool_input_remainder), the text
+        KVFinalAnswerStreamFilter streams. Any other tool's tool_input is
+        read against the tool's schema (tool_input_value).
+        """
+        if self._is_final_answer_name(tool_name):
+            return match.tool_input_remainder()
+        return match.tool_input_value(self._tool_schema(tool_name))
 
     @staticmethod
     def _kv_shape_error_text(missing: tuple[str, ...]) -> str:
@@ -325,12 +363,12 @@ class SimpleReActPlanner(BaseTextPlanner):
             emit_events=False,
         )
         if leading_loaded is not None:
-            leading, retained_text = leading_loaded
+            leading, retained_text, leading_escapes = leading_loaded
             if isinstance(leading, dict):
                 try:
                     thought_text, tool_name, tool_input = (
                         self._fields_from_react_json_dict(
-                            leading, response_text, retained_text
+                            leading, response_text, retained_text, leading_escapes
                         )
                     )
                 except PlannerParseError:
@@ -348,11 +386,12 @@ class SimpleReActPlanner(BaseTextPlanner):
             kv_match = match_simple_react_kv(response_text)
 
             if kv_match is not None:
-                thought_text, tool_name, tool_input = kv_match
+                thought_text, tool_name = kv_match.thought, kv_match.tool_name
+                tool_input = self._kv_tool_input(kv_match, tool_name.strip())
             else:
                 # Secondary accepted shape: JSON object.
                 try:
-                    response_data, leading_retained = (
+                    response_data, leading_retained, escapes = (
                         load_json_with_degenerate_fallback(
                             response_text,
                             sanitizer_enabled=getattr(
@@ -364,7 +403,7 @@ class SimpleReActPlanner(BaseTextPlanner):
                     )
                     thought_text, tool_name, tool_input = (
                         self._fields_from_react_json_dict(
-                            response_data, response_text, leading_retained
+                            response_data, response_text, leading_retained, escapes
                         )
                     )
                 except (
@@ -377,36 +416,26 @@ class SimpleReActPlanner(BaseTextPlanner):
                         "SimpleReActPlanner: response did not match KV or JSON shape."
                     )
                     missing = missing_simple_react_kv_labels(response_text)
+                    message = self._kv_shape_error_text(missing)
+                    if writes_foreign_final_answer(response_text):
+                        message = (
+                            f"{foreign_final_answer_refusal(KV_FINAL_ANSWER_FORMAT)} "
+                            f"{message}"
+                        )
                     raise PlannerParseError(
-                        self._kv_shape_error_text(missing),
+                        message,
                         raw_output=response_text,
                         missing_labels=missing,
                     ) from e
 
         # The KV path yields strings, but the JSON path may carry a numeric
         # thought or a structured tool_input: coerce names and thoughts to
-        # text and pass a structured tool_input through untouched.
+        # text and pass a structured tool_input through untouched (the
+        # executor refuses a key the tool does not declare).
         thought_text = str(thought_text).strip()
         tool_name = str(tool_name).strip()
         if isinstance(tool_input, str):
             tool_input = tool_input.strip()
-            if not self._is_final_answer_name(
-                tool_name
-            ) and self._should_repair_kv_tool_input(tool_name):
-                registry = getattr(self, "_tool_registry", None)
-                tool_input = repair_mangled_kv_tool_input(
-                    tool_input,
-                    event_bus=getattr(self, "_event_bus", None),
-                    provider=getattr(self, "_provider", "mal"),
-                    tool_name=tool_name,
-                    allowed_keys=allowed_keys_for_tool(tool_name, registry),
-                )
-        elif isinstance(tool_input, dict) and not self._is_final_answer_name(tool_name):
-            registry = getattr(self, "_tool_registry", None)
-            tool_input = filter_tool_input_to_schema(
-                tool_input,
-                allowed_keys_for_tool(tool_name, registry),
-            )
 
         if not tool_name:
             raise PlannerParseError(
@@ -419,9 +448,7 @@ class SimpleReActPlanner(BaseTextPlanner):
         thought = Thought(text=thought_text)
 
         if self._is_final_answer_name(tool_name):
-            return FinalAnswer(
-                text=tool_input if isinstance(tool_input, str) else str(tool_input)
-            )
+            return FinalAnswer(text=final_answer_text(tool_input))
         return ToolCallBatch(
             thought=thought,
             actions=(Action(tool_name=tool_name, tool_input=tool_input),),

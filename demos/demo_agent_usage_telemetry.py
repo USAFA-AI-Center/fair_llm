@@ -45,7 +45,7 @@ from fairlib import (
 )
 
 OLLAMA_MODEL = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
-HF_MODEL = os.environ.get("FAIR_LLM_DEMO_HF_MODEL", "dolphin3-qwen25-3b")
+HF_MODEL = os.environ.get("FAIR_LLM_DEMO_HF_MODEL", "qwen25-7b")
 QUESTION = "In three sentences, why does the sky look blue?"
 BUDGET = 6
 
@@ -96,7 +96,7 @@ async def run(
         # bus has already said why, one event per attempt.
         print(f"the run ended with {type(exc).__name__}: the planner turn was cut off")
     else:
-        print(f"answer: {answer[:160]!r}")
+        print(f"answer: {answer!r}")
     print("model calls seen on the bus:")
     for event in events:
         print(describe(event))

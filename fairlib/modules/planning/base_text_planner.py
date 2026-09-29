@@ -52,12 +52,18 @@ import json
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
-from fairlib.core.events import StreamSource
+from fairlib.core.events import StreamSource, ToolInputRepairedEvent
 from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.json_utils import (
+    MIXED_ESCAPES_MESSAGE,
+    EscapeMix,
+    JsonPath,
+    json_string_literal_text,
+)
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
@@ -71,8 +77,12 @@ from fairlib.core.model_invocation import reply_usage
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
 from fairlib.core.prompts.items import entry_name
 from fairlib.core.prompts.models import PromptCapture, PromptContent
+from fairlib.core.prompts.schema_render import render_text_input_hint
 from fairlib.core.streaming import consume_model_stream
+from fairlib.core.tool_input_schema import input_schema_keys
 from fairlib.modules.planning.example_turns import json_example_turns
+from fairlib.modules.planning.json_recovery import event_text
+from fairlib.modules.planning.kv_repair import read_field_pairs
 from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
     sanitizer_enabled_from_settings,
@@ -88,6 +98,58 @@ PlanStep = Union[FinalAnswer, ToolCallBatch]
 _CatalogSnapshot = Tuple[Tuple[str, object], ...]
 # Prompt-cache entry: (source builder, catalog snapshot, prepared builder).
 _PreparedCache = Tuple[PromptBuilder, _CatalogSnapshot, PromptBuilder]
+
+# The call shape of the final_answer sentinel. The catalog entry and every
+# planner's format instruction state it from these two definitions, so the
+# model reads one shape wherever it looks and never a JSON object to fill.
+FINAL_ANSWER_SHAPE = "the complete answer for the user as plain text, not a JSON object"
+FINAL_ANSWER_INPUT_RULE = (
+    f"For '{FINAL_ANSWER_TOOL}', tool_input is {FINAL_ANSWER_SHAPE}."
+)
+
+
+def final_answer_text(tool_input: object) -> str:
+    """The final answer's text from the tool_input a parser read for final_answer.
+
+    A string is the answer as written, except a string that is exactly one
+    complete JSON string literal (surrounding whitespace aside): that is the
+    JSON rendering of text, and the answer is its decoded text value
+    (json_string_literal_text states the rule). Any other value came from a
+    JSON parse (an object, a list, a number) and is kept as the JSON text it
+    was, never as a Python repr.
+    """
+    if exact_isinstance(tool_input, str):
+        text = exact_str(tool_input)
+        decoded = json_string_literal_text(text)
+        return text if decoded is None else decoded
+    return json.dumps(tool_input, ensure_ascii=False, default=str)
+
+
+def final_answer_tool_input(text: str) -> str:
+    """The tool_input that stores a final answer so final_answer_text reads it back.
+
+    Text that is itself one JSON string literal is stored as its JSON
+    rendering, since final_answer_text decodes one literal layer; any other
+    text is stored as written.
+    """
+    if json_string_literal_text(text) is not None:
+        return json.dumps(text, ensure_ascii=False)
+    return text
+
+
+class _FinalAnswerEntry(ToolInstruction):
+    """The final_answer catalog entry: the summary line, then its plain-text call shape.
+
+    Every other catalog entry shows its input fields and a JSON example
+    call; this one states that its tool_input is plain text, in the same
+    hint grammar, so the model does not answer with an object.
+    """
+
+    def render(self) -> str:
+        return (
+            f"- {self.name}: {self.description}\n"
+            f"{render_text_input_hint(FINAL_ANSWER_SHAPE)}"
+        )
 
 
 class BaseTextPlanner(AbstractPlanner):
@@ -106,6 +168,11 @@ class BaseTextPlanner(AbstractPlanner):
     # Per-turn tool-call ceiling when the planner owns one (MultiAction).
     # None means the planner does not enforce a ceiling; the agent still does.
     _max_actions_per_turn: Optional[int] = None
+
+    # The summary on the final_answer catalog line; its call shape follows it.
+    _final_answer_summary = (
+        "Use this tool to provide the final answer when the task is complete."
+    )
 
     @property
     def max_actions_per_turn(self) -> Optional[int]:
@@ -254,10 +321,7 @@ class BaseTextPlanner(AbstractPlanner):
         max_steps. None is legal only for a planner whose mandatory
         instructions advertise it inline.
         """
-        return ToolInstruction(
-            FINAL_ANSWER_TOOL,
-            "Use this tool to provide the final answer when the task is complete.",
-        )
+        return _FinalAnswerEntry(FINAL_ANSWER_TOOL, self._final_answer_summary)
 
     def _attach_catalog(self, builder: PromptBuilder) -> None:
         """Attach what this planner can call to the prepared builder."""
@@ -486,7 +550,9 @@ class BaseTextPlanner(AbstractPlanner):
         provider-neutral generation options (max_tokens, temperature, ...)
         forwarded to the model as keyword arguments. A parse failure
         carries the usage of the call that produced the text, so a caller
-        can tell a truncated turn from a malformed one.
+        can tell a truncated turn from a malformed one. A step the parser
+        reads is returned carrying that usage, so the agent can judge a
+        tool call whose model call reports done_reason LENGTH.
         """
         prepared = self._prepare_and_build_messages(messages, user_input)
         options: Dict[str, Any] = checked_generation_options(
@@ -525,13 +591,101 @@ class BaseTextPlanner(AbstractPlanner):
             if exc.usage is None:
                 exc.usage = usage
             raise
+        step = self._read_tool_input_fields(step)
         if usage is None:
             return step
         # The step carries the usage of the call that produced it, so the
-        # turn stored in memory (format_turn_for_memory) keeps the record.
+        # turn stored in memory (format_turn_for_memory) keeps the record and
+        # the agent refuses a tool call the output budget cut off.
         return dataclasses.replace(step, usage=usage)
 
     # Shared helpers.
+
+    def _read_tool_input_fields(self, step: PlanStep) -> PlanStep:
+        """Read each action's field=value tool_input text into a dict of the tool's fields.
+
+        Applies to every action of a batch whose tool_input is a string and
+        whose tool is registered (final_answer never is). Text the reader
+        declines (free text, a payload schema, an undeclared field name)
+        stays as written, and the executor decides on it. Each read emits
+        ToolInputRepairedEvent on the bound bus.
+        """
+        if not isinstance(step, ToolCallBatch) or self.tool_registry is None:
+            return step
+        tools = self.tool_registry.get_all_tools()
+        actions = []
+        changed = False
+        for action in step.actions:
+            tool = tools.get(action.tool_name)
+            if (
+                tool is None
+                or not isinstance(action.tool_input, str)
+                or self._is_final_answer_name(action.tool_name)
+            ):
+                actions.append(action)
+                continue
+            read = read_field_pairs(action.tool_input, tool.input_schema)
+            if read is None:
+                actions.append(action)
+                continue
+            if self._event_bus is not None:
+                self._event_bus.emit(
+                    ToolInputRepairedEvent(
+                        provider=self._provider,
+                        tool_name=action.tool_name,
+                        original_text=event_text(action.tool_input),
+                        repaired_text=event_text(
+                            json.dumps(read, sort_keys=True, default=str)
+                        ),
+                    )
+                )
+            actions.append(dataclasses.replace(action, tool_input=read))
+            changed = True
+        if not changed:
+            return step
+        return dataclasses.replace(step, actions=tuple(actions))
+
+    def _tool_schema(self, tool_name: str) -> Optional[type]:
+        """The registered tool's input schema, or None.
+
+        None when no registry is bound or the tool is not registered.
+        """
+        # The parsers call this; a planner built without __init__ (as some
+        # parser tests do) has no registry slot.
+        registry = getattr(self, "_tool_registry", None)
+        if registry is None:
+            return None
+        tool = registry.get_all_tools().get(tool_name)
+        if tool is None:
+            return None
+        return tool.input_schema
+
+    def _tool_field_names(self, tool_name: str) -> frozenset[str]:
+        """The wire key of each of the registered tool's fields (input_schema_keys).
+
+        Empty when no registry is bound or the tool is not registered.
+        """
+        schema = self._tool_schema(tool_name)
+        if schema is None:
+            return frozenset()
+        return frozenset(input_schema_keys(schema))
+
+    def _refuse_mixed_tool_input(
+        self, escapes: EscapeMix, path: JsonPath, response_text: str
+    ) -> None:
+        """Refuse a tool call whose tool_input mixes literal backslashes with decoded escapes.
+
+        The lenient JSON read keeps \\d literal but decodes \\b in "\\d+\\b",
+        so the tool would receive a value the model did not write. path is
+        where the tool_input sits in the decoded response; a final answer is
+        never checked and keeps the lenient read.
+        """
+        if escapes.mixed_within(path):
+            raise PlannerParseError(
+                f"{type(self).__name__}: the tool_input is refused. "
+                f"{MIXED_ESCAPES_MESSAGE}",
+                raw_output=response_text,
+            )
 
     def _is_final_answer_name(self, tool_name: str) -> bool:
         """Sentinel match: case-insensitive and whitespace-tolerant.

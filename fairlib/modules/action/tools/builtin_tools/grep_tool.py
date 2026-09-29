@@ -146,7 +146,9 @@ class GrepTool(RootedFileTool):
         if scope.is_file():
             found = [scope]
         else:
-            found = [p for p in scope.rglob(glob or "*") if p.is_file()]
+            found = [
+                p for p in self._glob(scope, glob or "*", recursive=True) if p.is_file()
+            ]
         confined = []
         for path in found:
             resolved = path.resolve()

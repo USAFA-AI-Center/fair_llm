@@ -10,7 +10,7 @@ This chapter is strongest when read as an architecture selection guide rather
 than as an invitation to over-engineer.
 
 As you read, compare the standard ReAct loop to the manager-worker behavior in
-\texttt{demo\_multi\_agent.py} and the more explicit orchestration flavor shown
+\texttt{demo\_worker\_fanout.py} and the more explicit orchestration flavor shown
 in the autograder committee demos.
 
 
@@ -176,7 +176,7 @@ and decompose it into a complete, step-by-step plan. Your output MUST be a
 single, valid JSON object that conforms to the provided ExecutionPlan schema.
 
 # --- AVAILABLE TOOLS ---
-- web_searcher: Searches the web for information. Input: {"query": "..."}
+- market_data: Looks up current market data. Input: {"query": "..."}
 - safe_calculator: Evaluates mathematical expressions. Input: {"expression": "..."}
 - report_writer: Writes a summary report from text. Input: {"text_to_summarize": "..."}
 # (Additional tools would be listed here)
@@ -219,7 +219,7 @@ User Request: "Research the market cap of Apple and Microsoft, and report which 
         {
             "step_id": 1,
             "description": "Find the current market cap of Apple Inc.",
-            "tool_name": "web_searcher",
+            "tool_name": "market_data",
             "tool_input": {"query": "current market cap of Apple Inc."},
             "dependencies": [],
             "output_variable": "apple_market_cap"
@@ -227,7 +227,7 @@ User Request: "Research the market cap of Apple and Microsoft, and report which 
         {
             "step_id": 2,
             "description": "Find the current market cap of Microsoft Corporation.",
-            "tool_name": "web_searcher",
+            "tool_name": "market_data",
             "tool_input": {"query": "current market cap of Microsoft Corporation."},
             "dependencies": [],
             "output_variable": "microsoft_market_cap"

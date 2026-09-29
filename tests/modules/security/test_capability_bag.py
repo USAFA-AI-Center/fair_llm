@@ -392,22 +392,23 @@ def test_basic_security_manager_subclass_preserved_on_with_capability_bag():
     assert parent.get_capability_bag().tools == frozenset({"echo"})
 
 
-def test_content_fetcher_prefers_ambient_security_manager():
-    """Input-derived hosts must see the ambient (child) bag."""
-    from fairlib.core.errors import NetworkEgressDeniedError
-    from fairlib.core.security_context import security_manager_scope
-    from fairlib.modules.action.tools.builtin_tools.data_extractor import ContentFetcher
-
-    parent = CapabilityBag.from_grants(
-        hosts=["example.com:443"], tools=["data_extractor"]
+def test_host_check_under_a_scope_meets_the_ambient_child_bag():
+    """A host a tool derives from input is checked against the bound child bag."""
+    from fairlib.core.errors import CapabilityDeniedError
+    from fairlib.core.security_context import (
+        current_security_manager,
+        security_manager_scope,
     )
-    child = CapabilityBag.from_grants(hosts=[], tools=["data_extractor"])
+
+    parent = CapabilityBag.from_grants(hosts=["example.com:443"], tools=["reader"])
+    child = CapabilityBag.from_grants(hosts=[], tools=["reader"])
     parent_mgr = BasicSecurityManager(capability_bag=parent)
     child_mgr = BasicSecurityManager(capability_bag=child)
-    fetcher = ContentFetcher(security_manager=parent_mgr, tool_name="data_extractor")
-    with security_manager_scope(child_mgr):
-        with pytest.raises(NetworkEgressDeniedError):
-            fetcher.fetch("https://example.com/")
+    with security_manager_scope(parent_mgr):
+        current_security_manager().validate_network_egress("example.com", 443)
+        with security_manager_scope(child_mgr):
+            with pytest.raises(CapabilityDeniedError):
+                current_security_manager().validate_network_egress("example.com", 443)
 
 
 def test_bracketed_ipv6_host_grant_matches_runtime_host():

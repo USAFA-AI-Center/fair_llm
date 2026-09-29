@@ -2,8 +2,10 @@
 
 Shows CheckpointWorkRunner claiming a job inside run_one, crashing mid-run
 (unexpected exception -> release + JobRestartEvent), then a second runner
-restoring the conversation from JsonSessionStore and finishing. Prints
-settled spend from the bound CostBudget.
+restoring the conversation from JsonSessionStore and finishing. The answer
+the resumed run returns is read from the finished job record and from the
+JobCompletedEvent the queue emits. Prints settled spend from the bound
+CostBudget.
 
 Requires FAIR_LLM_DEMO_MODEL (default qwen25-7b) and
 pip install 'fair-llm[local]' for HuggingFaceAdapter / torch.
@@ -17,7 +19,7 @@ import asyncio
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Union
+from typing import Any, Optional, Union
 
 from fairlib import (
     CostBudget,
@@ -27,12 +29,18 @@ from fairlib import (
     SafeCalculatorTool,
     SimpleAgent,
     SimpleReActPlanner,
+    ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import JobClaimedEvent, JobReleasedEvent, JobRestartEvent
+from fairlib.core.events import (
+    JobClaimedEvent,
+    JobCompletedEvent,
+    JobReleasedEvent,
+    JobRestartEvent,
+)
 from fairlib.core.interfaces.orchestration import OrchestrationLimits
 from fairlib.core.message import Message
 from fairlib.core.session import JsonSessionStore
@@ -93,15 +101,24 @@ def _build_agent(budget: CostBudget, *, crash_once: bool = False) -> SimpleAgent
     )
 
 
+def _on_tool_call(event: ToolCallPostEvent) -> None:
+    status = "ok" if event.succeeded else "failed"
+    print(
+        f"  [{event.tool_name}] {event.tool_input!r} -> {status}: {event.observation}"
+    )
+
+
 async def main() -> None:
     print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
     bus = AgentEventBus()
     claims: list[JobClaimedEvent] = []
     releases: list[JobReleasedEvent] = []
     restarts: list[JobRestartEvent] = []
+    completions: list[JobCompletedEvent] = []
     bus.subscribe(JobClaimedEvent, claims.append)
     bus.subscribe(JobReleasedEvent, releases.append)
     bus.subscribe(JobRestartEvent, restarts.append)
+    bus.subscribe(JobCompletedEvent, completions.append)
 
     budget = CostBudget(
         session_usd_ceiling=1.0,
@@ -158,17 +175,25 @@ async def main() -> None:
             sessions=sessions,
             limits=limits,
         )
+        agent2.events.subscribe(ToolCallPostEvent, _on_tool_call)
         finished = await runner2.run_one(agent2)
         print(
             f"resumed job={finished.job_id if finished else None} "
             f"status={finished.status.value if finished else None} "
             f"attempt={finished.attempt if finished else None}"
         )
-        if finished is not None and agent2.memory.history:
-            last = agent2.memory.history[-1]
-            preview = (last.content or "").replace("\n", " ")[:120]
-            print(f"final memory turn: [{last.role}] {preview}")
-            print(f"history_len={len(agent2.memory.history)}")
+        if finished is not None:
+            # The answer arun returned is on the finished record, and the
+            # queue's completion event carries the same value.
+            print(f"resumed job answer (job record): {finished.result}")
+            completed_answer: Optional[str] = (
+                completions[-1].result if completions else None
+            )
+            print(f"resumed job answer (JobCompletedEvent): {completed_answer}")
+            print(
+                f"history_len={len(agent2.memory.history)} (the restored "
+                "partial turn plus the resumed run)"
+            )
 
         print(
             f"CostBudget session_spent_usd={budget.session_spent_usd:.6f} "

@@ -27,7 +27,8 @@ _MODULE = "fairlib.modules.mal.huggingface_adapter"
 _REPLY = "Hello from the model"
 
 
-def test_huggingface_adapter_conforms():
+@pytest.mark.parametrize("do_sample", [True, False], ids=["sampling", "greedy"])
+def test_huggingface_adapter_conforms(do_sample):
     with contextlib.ExitStack() as stack:
         mock_tok_cls = stack.enter_context(patch(f"{_MODULE}.AutoTokenizer"))
         stack.enter_context(patch(f"{_MODULE}.AutoModelForCausalLM"))
@@ -66,7 +67,9 @@ def test_huggingface_adapter_conforms():
 
         from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
-        adapter = HuggingFaceAdapter(verbose=False, stream=True)
+        # A greedy adapter declares the output budget alone, so the option
+        # check sees the sampling names refused typed rather than dropped.
+        adapter = HuggingFaceAdapter(verbose=False, stream=True, do_sample=do_sample)
 
         def recorded_request() -> object:
             # The prompt and the generation call are two halves of one

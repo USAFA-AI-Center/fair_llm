@@ -1,8 +1,10 @@
 """Planner parse-path matrix for ICS-shaped tool_input across text planners.
 
-Documents differences between SimpleReActPlanner (KV + repair), ReActPlanner
-(JSON-first with anchored KV resilience fallback + gated repair), and
-MultiActionReActPlanner (strict JSON, no KV repair).
+Documents differences between SimpleReActPlanner (KV), ReActPlanner
+(JSON-first with an anchored KV resilience fallback), and
+MultiActionReActPlanner (strict JSON). Each parser keeps tool_input text as
+written; every one of them reads field=value text into the tool's fields in
+aplan, through BaseTextPlanner.
 """
 
 from __future__ import annotations
@@ -29,11 +31,11 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.kv_repair import repair_mangled_kv_tool_input
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_kv import match_simple_react_kv
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+from tests.modules.planning.scripted_model import plan_text
 
 
 class _ProbeInput(BaseModel):
@@ -127,20 +129,7 @@ def test_react_planner_valid_json_tool_call():
     assert step.actions[0].tool_input == {"host": "ok-plc", "port": 502}
 
 
-def test_simple_react_repairs_comma_kv_mangling():
-    planner = _simple_react_planner(registry=_probe_registry())
-    text = (
-        "Thought: probe\n"
-        "Action:\n"
-        "tool_name: ics_port_probe\n"
-        "tool_input: host=ok-plc, port=502"
-    )
-    step = planner._parse_simplified_response(text)
-    assert step.actions[0].tool_input == {"host": "ok-plc", "port": "502"}
-
-
-def test_react_planner_repairs_comma_kv_string_in_json():
-    planner = _react_planner(registry=_probe_registry())
+def test_react_planner_aplan_reads_field_text_string_in_json():
     payload = json.dumps(
         {
             "thought": "probe",
@@ -150,12 +139,12 @@ def test_react_planner_repairs_comma_kv_string_in_json():
             },
         }
     )
-    step = planner._parse_response(payload)
+    step = plan_text(ReActPlanner, _probe_registry(), payload)
     assert isinstance(step, ToolCallBatch)
     assert step.actions[0].tool_input == {"host": "ok-plc", "port": "502"}
 
 
-def test_multi_action_keeps_comma_kv_string_unrepaired():
+def test_multi_action_parse_keeps_comma_field_text_as_written():
     planner = _multi_action_planner()
     payload = json.dumps(
         {
@@ -173,13 +162,31 @@ def test_multi_action_keeps_comma_kv_string_unrepaired():
     assert step.actions[0].tool_input == "host=ok-plc, port=502"
 
 
-def test_react_planner_kv_outside_json_fallback_repairs():
-    planner = _react_planner(registry=_probe_registry())
-    step = planner._parse_response(
+def test_multi_action_aplan_reads_comma_field_text():
+    payload = json.dumps(
+        {
+            "thought": "probe",
+            "actions": [
+                {
+                    "tool_name": "ics_port_probe",
+                    "tool_input": "host=ok-plc, port=502",
+                }
+            ],
+        }
+    )
+    step = plan_text(MultiActionReActPlanner, _probe_registry(), payload)
+    assert isinstance(step, ToolCallBatch)
+    assert step.actions[0].tool_input == {"host": "ok-plc", "port": "502"}
+
+
+def test_react_planner_kv_fallback_field_text_is_read_by_aplan():
+    step = plan_text(
+        ReActPlanner,
+        _probe_registry(),
         "Thought: probe\n"
         "Action:\n"
         "tool_name: ics_port_probe\n"
-        "tool_input: host=ok-plc, port=502"
+        "tool_input: host=ok-plc, port=502",
     )
     assert isinstance(step, ToolCallBatch)
     assert step.actions[0].tool_name == "ics_port_probe"
@@ -305,20 +312,14 @@ def test_react_planner_anchored_kv_rejects_mid_prose_format_description():
         planner._parse_response(prose)
 
 
-def test_simple_react_normalizes_nested_key_prefix():
-    repaired = repair_mangled_kv_tool_input("host=host=ok-plc, port=502")
-    assert repaired == {"host": "ok-plc", "port": "502"}
-
-
-def test_simple_react_repairs_whole_blob_in_tool_input():
-    planner = _simple_react_planner(registry=_probe_registry())
+def test_simple_react_aplan_reads_whole_blob_in_tool_input():
     text = (
         "Thought: probe slow\n"
         "Action:\n"
         "tool_name: ics_port_probe\n"
         "tool_input: host=slow-plc, port=502, timeout_s=0.4"
     )
-    step = planner._parse_simplified_response(text)
+    step = plan_text(SimpleReActPlanner, _probe_registry(), text)
     assert step.actions[0].tool_input == {
         "host": "slow-plc",
         "port": "502",
@@ -326,8 +327,7 @@ def test_simple_react_repairs_whole_blob_in_tool_input():
     }
 
 
-def test_react_planner_json_string_blob_repaired():
-    planner = _react_planner(registry=_probe_registry())
+def test_react_planner_aplan_reads_json_string_blob():
     blob = "host=slow-plc, port=502, timeout_s=0.4"
     payload = json.dumps(
         {
@@ -335,7 +335,7 @@ def test_react_planner_json_string_blob_repaired():
             "action": {"tool_name": "ics_port_probe", "tool_input": blob},
         }
     )
-    step = planner._parse_response(payload)
+    step = plan_text(ReActPlanner, _probe_registry(), payload)
     assert step.actions[0].tool_input == {
         "host": "slow-plc",
         "port": "502",
@@ -485,16 +485,7 @@ def test_simple_react_json_fallback_accepts_fenced_json():
     assert isinstance(step, ToolCallBatch)
 
 
-def test_schema_gate_skips_repair_for_string_input_tool():
-    planner = _simple_react_planner(registry=_echo_registry())
-    blob = "host=10.0.0.5, port=502"
-    text = f"Thought: echo\nAction:\ntool_name: echo_tool\ntool_input: {blob}"
-    step = planner._parse_simplified_response(text)
-    assert step.actions[0].tool_input == blob
-
-
-def test_react_schema_gate_skips_repair_for_string_input_tool():
-    planner = _react_planner(registry=_echo_registry())
+def test_react_string_input_tool_text_is_not_read():
     blob = "host=10.0.0.5, port=502"
     payload = json.dumps(
         {
@@ -502,28 +493,25 @@ def test_react_schema_gate_skips_repair_for_string_input_tool():
             "action": {"tool_name": "echo_tool", "tool_input": blob},
         }
     )
-    step = planner._parse_response(payload)
+    step = plan_text(ReActPlanner, _echo_registry(), payload)
     assert step.actions[0].tool_input == blob
 
 
-def test_repair_refuses_incomplete_comma_in_value_coverage():
-    original = "name=John Doe, notes=hello, world, active=true"
-    assert repair_mangled_kv_tool_input(original) == original
-
-
-def test_repair_emits_tool_input_repaired_event():
+def test_aplan_read_emits_tool_input_repaired_event():
     bus = AgentEventBus()
     events: list[ToolInputRepairedEvent] = []
     bus.subscribe(ToolInputRepairedEvent, events.append)
-    repaired = repair_mangled_kv_tool_input(
-        "host=ok-plc, port=502",
-        event_bus=bus,
-        provider="test",
-        tool_name="ics_port_probe",
+    step = plan_text(
+        SimpleReActPlanner,
+        _probe_registry(),
+        "Thought: probe\nAction:\ntool_name: ics_port_probe\n"
+        "tool_input: host=ok-plc, port=502",
+        bus=bus,
     )
-    assert repaired == {"host": "ok-plc", "port": "502"}
+    assert step.actions[0].tool_input == {"host": "ok-plc", "port": "502"}
     assert len(events) == 1
     assert events[0].tool_name == "ics_port_probe"
+    assert events[0].provider == "test"
 
 
 def test_react_kv_fallback_emits_event():
@@ -548,10 +536,7 @@ def test_match_simple_react_kv_accepts_indented_and_same_line_action():
     )
     matched = match_simple_react_kv(text)
     assert matched is not None
-    thought, name, tool_input = matched
-    assert thought == "probe"
-    assert name == "ics_port_probe"
-    assert tool_input == "host=ok-plc"
+    assert (matched.thought, matched.tool_name) == ("probe", "ics_port_probe")
 
 
 def test_match_simple_react_kv_rejects_json_with_embedded_tokens():

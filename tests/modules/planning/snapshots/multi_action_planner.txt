@@ -3,18 +3,21 @@
 - pair_tool: Joins two strings (a structured, two-field tool).
     a (string, required): First string.
     b (string, required): Second string.
+    Example call: {"a": "[a]", "b": "[b]"}
 - echo_tool: Echoes the input string.
     input (string, required): no description
+    Example call: {"input": "[input]"}
 - final_answer: Use this as the only action to provide the final answer when the task is complete.
+    tool_input: the complete answer for the user as plain text, not a JSON object
 
 # --- Output Format ---
 # --- RESPONSE FORMAT (MANDATORY JSON) ---
 Your entire response MUST be a single, valid JSON object with exactly two top-level keys: 'thought' and 'actions'.
 
 1.  thought: a string explaining your reasoning for this turn.
-2.  actions: a non-empty array. Each element is an object with 'tool_name' (string) and 'tool_input' (string).
+2.  actions: a non-empty array. Each element is an object with 'tool_name' (string) and 'tool_input': a JSON object mapping the tool's input field names to values, or the value itself for a tool with one input field. For 'final_answer', tool_input is the complete answer for the user as plain text, not a JSON object.
 
-Put SEVERAL actions in the array only when they are INDEPENDENT and could run at the same time (for example, several lookups that do not depend on each other's result). If one action's input depends on another's result, emit just that one action this turn and wait for its Observation. Never issue more than 16 actions in one turn; split larger work across turns. To finish, emit a single action whose tool_name is 'final_answer' and whose tool_input is the complete answer.
+Put SEVERAL actions in the array only when they are INDEPENDENT and could run at the same time (for example, several lookups that do not depend on each other's result). If one action's input depends on another's result, emit just that one action this turn and wait for its Observation. Never issue more than 16 actions in one turn; split larger work across turns. To finish, emit a single action whose tool_name is 'final_answer'.
 # --- JSON RULES ---
 - ALWAYS use double quotes for all keys and string values.
 - Do NOT include any text or markdown (like ```json) outside the JSON object.

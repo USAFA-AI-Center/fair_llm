@@ -278,8 +278,10 @@ framework and companion demos:
   package footprint. Read them as examples of intended usage patterns, not just
   as a one-to-one map of where every helper must live.
 \item
-  \texttt{CodeExecutionTool} should still be treated as a demo or lab component
-  until it is run inside a proper sandbox.
+  \texttt{CodeExecutionTool} runs each grade in an isolated child through the
+  security manager, so it needs a manager that reaches the isolated level
+  (Linux x86\_64 with Landlock ABI 4 or later) and a \texttt{wall\_seconds}
+  budget; its grade is not tamper-proof.
 \end{itemize}
 
 

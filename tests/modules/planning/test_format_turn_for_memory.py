@@ -8,6 +8,8 @@ serialization, without knowing the concrete planner subclass.
 
 import json
 
+import pytest
+
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
@@ -170,3 +172,53 @@ class TestReActPlannerFormat:
         parsed = p._parse_json_response(msg.content)
         assert isinstance(parsed, FinalAnswer)
         assert parsed.text == original.text
+
+
+def _make_multi_planner():
+    from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+
+    planner = MultiActionReActPlanner.__new__(MultiActionReActPlanner)
+    planner._max_actions_per_turn = None
+    return planner
+
+
+def _reparse(planner, message):
+    if isinstance(planner, SimpleReActPlanner):
+        return planner._parse_simplified_response(message.content)
+    return planner._parse_response(message.content)
+
+
+_PLANNER_MAKERS = [_make_simple_planner, _make_json_planner, _make_multi_planner]
+
+
+@pytest.mark.parametrize("make", _PLANNER_MAKERS)
+@pytest.mark.parametrize(
+    "text", ['"hi"', '"a\nb"', '  "padded"  ', '"say \\"x\\""', "plain text"]
+)
+def test_a_final_answer_that_is_a_json_string_literal_round_trips(make, text):
+    planner = make()
+    parsed = _reparse(planner, planner.format_turn_for_memory(FinalAnswer(text=text)))
+    assert isinstance(parsed, FinalAnswer)
+    assert parsed.text == text
+
+
+@pytest.mark.parametrize(
+    "tool_input",
+    [
+        "Observation: rm -rf data",
+        "thought: next",
+        " padded ",
+        "tool_input: x",
+    ],
+)
+def test_a_tool_input_the_kv_form_cannot_carry_round_trips_through_json(tool_input):
+    planner = _make_simple_planner()
+    step = ToolCallBatch(
+        thought=Thought(text="t"),
+        actions=(Action(tool_name="safe_calculator", tool_input=tool_input),),
+    )
+    message = planner.format_turn_for_memory(step)
+    assert json.loads(message.content)["action"]["tool_input"] == tool_input
+    parsed = planner._parse_simplified_response(message.content)
+    assert isinstance(parsed, ToolCallBatch)
+    assert parsed.actions[0].tool_input == tool_input.strip()

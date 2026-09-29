@@ -579,3 +579,47 @@ async def test_verifier_raising_a_hostile_exception_is_a_typed_error():
             outcome=outcome,
         )
     assert "_HostileReprException: payload" in str(info.value)
+
+
+@pytest.mark.asyncio
+async def test_a_verification_rejection_is_logged_as_an_observation_not_an_error(
+    agent_components, caplog
+):
+    """A verifier rejection is an expected, handled outcome: the observation
+    is logged at INFO like any other and ActionVerificationEvent carries the
+    rejection; nothing reaches WARNING or ERROR."""
+
+    async def require_digit(ctx: VerificationContext) -> VerificationResult:
+        return VerificationResult.reject("include a numeric result")
+
+    agent = _build_agent(agent_components, action_verifier=require_digit)
+    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="compute"), actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="tool", content=observation
+        )
+    )
+    agent_components["tool_executor"].aexecute = AsyncMock(
+        return_value="100% plain words"
+    )
+
+    with caplog.at_level("DEBUG", logger="fairlib.modules.agent.simple_agent"):
+        assert await agent.arun("compute") == "done"
+
+    agent_records = [
+        r for r in caplog.records if r.name == "fairlib.modules.agent.simple_agent"
+    ]
+    rejected = [r for r in agent_records if "Verification failed" in r.getMessage()]
+    assert len(rejected) == 1
+    assert rejected[0].levelname == "INFO"
+    assert "100% plain words" in rejected[0].getMessage()
+    assert not [r for r in agent_records if r.levelno >= 30]

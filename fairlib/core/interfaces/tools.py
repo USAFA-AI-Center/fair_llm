@@ -35,9 +35,10 @@ from fairlib.core.errors import (
     ToolInvocationError,
     ToolNotFoundError,
 )
-from fairlib.core.limits import exact_isinstance, exception_text, type_name
+from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.sandbox import IsolationLevel, JsonValue
+from fairlib.core.tool_input_schema import input_json_schema
 
 
 class SideEffect(Enum):
@@ -123,9 +124,18 @@ class WorkerSummaryResult(ToolOutput):
 
 
 class StringInput(BaseModel):
-    """The shared input schema for a tool that takes a single string."""
+    """The shared input schema for a tool that takes a single string.
+
+    Declare StringInput for a tool that parses its own payload: a JSON object
+    sent to it arrives in input as text.
+    """
 
     input: str
+
+
+def is_payload_schema(schema: object) -> bool:
+    """Whether schema is StringInput or a subclass: a tool that parses its own payload."""
+    return isinstance(schema, type) and issubclass(schema, StringInput)
 
 
 # Sentinel for a tool verified to make no agent-side TCP connections (stdio MCP).
@@ -210,6 +220,26 @@ class AbstractTool(ABC):
     production; it passes a validated instance of input_schema and renders
     the returned output, so a tool never sees a raw string and never returns
     one.
+
+    input_schema is a pydantic BaseModel with named fields, not a RootModel,
+    built from the tool input grammar fairlib.core.tool_input_schema states:
+    models, TypedDicts and dataclasses; lists, tuples, sets, frozensets and
+    deques; maps keyed by plain text or integers; JSON text fields,
+    optionals, unions and tagged unions with a field discriminator, Any;
+    after-validators anywhere and any validator but a plain one on a leaf
+    value. Its JSON Schema as input_json_schema builds it, standard JSON
+    Schema, declares every key the tool takes, at every depth: the tool
+    catalog renders it, an MCP server publishes it, and the executor
+    refuses any other key before the tool runs. A field is written under
+    one key, its alias or its name; a model, TypedDict or pydantic
+    dataclass that declares extra="allow" takes other keys at its own
+    level, and the tool decides on them. Registration refuses, with
+    ConfigurationError naming the class, the field and the construct, any
+    other shape: among them a NamedTuple, an Iterable or Sequence, a
+    before, wrap or plain validator around a value with keys or items, a
+    map key that is matched by a pattern, rewritten or validated, an
+    AliasPath, several AliasChoices, an alias beside name reading, and a
+    custom JSON Schema hook.
     """
 
     name: str
@@ -242,9 +272,36 @@ class AbstractTool(ABC):
     # the grants acall checks; at ISOLATED its path grants are also kernel
     # rules, and the only paths it reaches: with no bag an isolated child
     # holds no path rule, so a rooted file tool reaches nothing under its
-    # root. The child holds no egress allowlist, so a tool that reaches
-    # the network cannot declare an isolation level.
+    # root; a MUTATING isolated tool writes every path the bag grants. The
+    # child holds no egress allowlist, so a tool that reaches the network
+    # cannot declare an isolation level. An instance may raise its class's
+    # level, never lower it: the executor refuses an instance whose level
+    # does not satisfy the class declaration.
     isolation: Optional[IsolationLevel] = None
+    executables: Tuple[str, ...] = ()
+    """Host programs this tool's isolated child may execute beyond the interpreter.
+
+    A tuple; each is a bare program name, never a path. Each name is a read and
+    execute grant of that program's file, not a bound on what the child
+    executes. The confinement is the boundary: a program the child runs, or
+    writes and runs, is confined like the child. Honored at
+    IsolationLevel.ISOLATED only, and resolved there only; a bounded dispatch
+    has nothing to grant and ignores it. Each name must resolve, on the
+    backend's host, to a regular executable file it may grant; one that does
+    not refuses the run before it starts, naming the program. A script's first
+    interpreter must be declared as well, so a script starting with
+    #!/usr/bin/env X needs env and X declared; the check covers the first
+    interpreter only. fairlib's own backend looks a bare name up on a fixed
+    search path, never the agent's PATH; python3 and python start the running
+    interpreter as it was started, from the interpreter's directory when its
+    entry of the name is that interpreter, otherwise through a script in a
+    directory the child's PATH holds first, before the directories the other
+    declared names were found in. The default, empty, grants nothing beyond the
+    interpreter. Inside the isolated child a tool may be unable to signal a
+    program it starts, so subprocess.run with a timeout cannot end one below
+    Landlock ABI 6; a declared program's time bound is the dispatch wall
+    (limits.compute.tools.<name>.wall_seconds).
+    """
 
     def bounded_construction(self) -> Mapping[str, JsonValue]:
         """Return the keyword arguments that rebuild this tool in a bounded child.
@@ -359,8 +416,10 @@ class AbstractToolRegistry(ABC):
 
     Reserved tool names: final_answer (FINAL_ANSWER_TOOL) is the planner
     final-answer sentinel and must not be registered as a tool. register_tool
-    is a template method that enforces that on every concrete registry before
-    calling _register_tool.
+    is a template method that enforces that, and the input_schema contract
+    AbstractTool states (_validate_input_schema), on every concrete registry
+    before calling _register_tool. A registry that adds tools another way
+    (discovery) applies both checks to each tool it adds.
     """
 
     def _validate_tool_name(self, tool: AbstractTool) -> None:
@@ -374,9 +433,29 @@ class AbstractToolRegistry(ABC):
                 f"final-answer sentinel {FINAL_ANSWER_TOOL!r}."
             )
 
+    def _validate_input_schema(self, tool: AbstractTool) -> None:
+        """Refuse a tool whose input_schema has no input JSON Schema (input_json_schema).
+
+        Raises:
+            ConfigurationError: naming the tool and the reason: the schema is
+                not a BaseModel with named fields (a RootModel is not), it
+                uses a shape outside the tool input grammar (naming the
+                class, the field and the construct), or pydantic cannot
+                generate its JSON Schema.
+        """
+        name = getattr(tool, "name", None)
+        label = exact_str(name) if exact_isinstance(name, str) else type_name(tool)
+        try:
+            input_json_schema(getattr(tool, "input_schema", None))
+        except ConfigurationError as exc:
+            raise ConfigurationError(
+                f"Tool '{label}' input_schema is refused: {exception_text(exc)}"
+            ) from exc
+
     def register_tool(self, tool: AbstractTool) -> None:
         """Add a tool to the registry, keyed by its name."""
         self._validate_tool_name(tool)
+        self._validate_input_schema(tool)
         self._register_tool(tool)
 
     @abstractmethod

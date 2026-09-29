@@ -67,8 +67,8 @@ def test_agent_calls_aget_history_not_get_history(mock_components):
 
 
 def test_role_description_constructor_parameter_is_honored(mock_components):
-    # role_description is load-bearing: the validator retry path uses it as
-    # the system message for the direct-LLM rewrite call.
+    # role_description is the system message of the validator rewrite and
+    # the description a manager sees for this agent as a worker.
     agent = SimpleAgent(
         llm=mock_components["llm"],
         planner=mock_components["planner"],

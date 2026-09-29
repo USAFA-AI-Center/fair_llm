@@ -339,12 +339,7 @@ should study:
 \item
   \textbf{\texttt{AdvancedCalculusTool}:} a more specialized mathematical tool.
 \item
-  \textbf{\texttt{WebSearcherTool}:} an example of a tool that reaches outside
-  the model's static knowledge.
-\item
   \textbf{\texttt{WeatherTool}:} a simple example of structured external lookup.
-\item
-  \textbf{\texttt{GraphingTool}:} a capability that produces a concrete artifact.
 \item
   \textbf{\texttt{RAGQueryTool}:} a retrieval-backed tool for RAG.
 \item
@@ -352,11 +347,12 @@ should study:
   \textbf{\texttt{GradeCodeFromRubricTool}:} examples of tools that wrap more
   involved evaluation logic.
 \item
-  \textbf{\texttt{CodeExecutionTool}:} an important example for discussing risk,
-  validation, and sandboxing requirements.
+  \textbf{\texttt{CodeExecutionTool}:} runs code against pytest tests in an
+  isolated child; an important example for discussing risk, validation, and
+  sandboxing requirements.
 \item
-  \textbf{\texttt{WebDataExtractor}:} a tool for fetching and extracting structured
-  data from web pages, demonstrating how to wrap HTTP-based capabilities.
+  \textbf{\texttt{ShellTool}:} runs shell commands in an isolated child that
+  writes only the paths its capability bag grants.
 \item
   \textbf{\texttt{CompositeToolRegistry}:} not a tool itself, but a registry that
   merges multiple \texttt{AbstractToolRegistry} instances into one. It is the
@@ -367,6 +363,11 @@ should study:
 Reading these tools is one of the fastest ways to build intuition for your own.
 Try to notice how their descriptions differ, how much validation they perform,
 and what kind of observation strings they return.
+
+Plotting and web data extraction are not fairlib tools: an agent that needs them
+takes them from an MCP server's tools, described with \texttt{MCPServerConfig}
+and merged into its toolbelt through \texttt{CompositeToolRegistry}, as the next
+section shows.
 
 \section{MCP Tools: Extending FAIR Beyond Local Classes}\label{mcp-tools-extending-fair-beyond-local-classes}
 
@@ -532,10 +533,12 @@ is where risks become concrete.
   \textbf{Filesystem and code tools are sensitive.} Restrict paths, validate
   arguments, and avoid broad privileges.
 \item
-  \textbf{The current \texttt{CodeExecutionTool} should be treated as a lab or
-  demo capability unless it is wrapped in a real sandbox.} If execution matters
-  in a higher-trust environment, use proper isolation such as containers or more
-  hardened sandboxing approaches.
+  \textbf{Execution tools run confined, and the confinement has limits.}
+  \texttt{CodeExecutionTool} and \texttt{ShellTool} run in a child confined by
+  Landlock and seccomp on Linux; the grants you give them decide what that child
+  reaches, and one kernel's confinement is the whole boundary. If execution
+  matters in a higher-trust environment, add isolation such as containers or
+  microVMs around the agent.
 \item
   \textbf{Least privilege should be the default.} A tool should only be able to
   do the one job it was created to do.

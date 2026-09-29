@@ -68,6 +68,66 @@ class TestCreateAgent:
         assert agent.events is bus
         assert agent.tool_executor.event_bus is bus
 
+    @staticmethod
+    def _llm():
+        from unittest.mock import MagicMock
+
+        from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+
+        llm = MagicMock(spec=AbstractChatModel)
+        llm.describe_config.return_value = ModelDescription(
+            adapter="Mock",
+            model_name="mock",
+            provider="mal",
+            adapter_kwargs={},
+        )
+        return llm
+
+    def test_the_manager_reaches_the_executor(self):
+        from fairlib.modules.security.basic_security_manager import (
+            BasicSecurityManager,
+        )
+
+        manager = BasicSecurityManager()
+        agent = create_agent(self._llm(), "a QA engineer", security_manager=manager)
+
+        assert agent.tool_executor.security_manager is manager
+
+    def test_a_code_tool_passed_in_tools_runs_under_the_given_manager(self):
+        from fairlib.modules.action.tools.code_execution_tool import (
+            CodeExecutionTool,
+        )
+        from fairlib.modules.security.basic_security_manager import (
+            BasicSecurityManager,
+        )
+
+        manager = BasicSecurityManager()
+        agent = create_agent(
+            self._llm(),
+            "a QA engineer",
+            [CodeExecutionTool(wall_seconds=60)],
+            security_manager=manager,
+        )
+
+        tool = agent.tool_executor.tool_registry.get_by_name("run_code_with_tests")
+        assert isinstance(tool, CodeExecutionTool)
+        assert tool.wall_seconds == 60
+        assert agent.tool_executor.security_manager is manager
+
+    def test_the_keyword_only_parameters_are_the_security_manager_alone(self):
+        import inspect
+
+        params = inspect.signature(create_agent).parameters.values()
+        keyword_only = [p.name for p in params if p.kind is p.KEYWORD_ONLY]
+
+        assert keyword_only == ["security_manager"]
+
+    def test_no_tools_and_no_manager_build_an_empty_executor(self):
+        agent = create_agent(self._llm(), "a poet")
+
+        assert agent.tool_executor.security_manager is None
+        assert list(agent.tool_executor.tool_registry.get_all_tools()) == []
+
 
 class TestGradingModels:
     """Test cases for Pydantic grading models."""
@@ -343,6 +403,22 @@ class TestGradeAggregator:
         assert len(result.graded_criteria) == 2
         assert result.final_score == 15
 
+    def test_aggregate_from_json_never_counts_a_grade_with_no_criteria(self):
+        """An empty grade is not an evaluation: it is left out of the count."""
+        grades = self.create_test_grades()
+        empty = '{"graded_criteria": [], "overall_feedback": "Nothing."}'
+        json_list = [grade.model_dump_json() for grade in grades] + [empty, empty]
+
+        result = GradeAggregator.aggregate_from_json(json_list, method="median")
+
+        assert f"from {len(grades)} evaluations" in result.overall_feedback
+
+    def test_aggregate_from_json_of_only_empty_grades_raises(self):
+        """Grades that grade nothing aggregate to no grade, a typed error."""
+        empty = '{"graded_criteria": [], "overall_feedback": "Nothing."}'
+        with pytest.raises(ConfigurationError, match="No valid grades"):
+            GradeAggregator.aggregate_from_json([empty, empty])
+
     def test_calculate_grade_statistics(self):
         """Test grade statistics calculation."""
         grades = self.create_test_grades()
@@ -425,10 +501,9 @@ class TestFormatReport:
         assert "Overall, this is a good essay." in result
         assert "Thesis (8/10): Good thesis statement." in result
 
-    def test_format_report_total_derives_from_criteria(self):
-        """A declared final_score that drifts from the model's own breakdown
-        must not reach the report; the itemized criteria are the ground
-        truth for the total."""
+    def test_format_report_prints_the_validated_total(self):
+        """The report prints the grade's own final_score, which validation
+        holds equal to the criteria sum."""
         grade = FinalGrade(
             graded_criteria=[
                 GradingCriterion(
@@ -442,12 +517,51 @@ class TestFormatReport:
                 ),
             ],
             overall_feedback="Mixed result.",
-            final_score=4,
+            final_score=2,
         )
 
         result = format_report(grade.model_dump_json(), "test_essay.txt")
 
         assert "FINAL SCORE: 2 / 4" in result
+
+    def test_format_report_refuses_a_total_off_the_criteria_sum(self):
+        """A declared final_score that drifts from its own breakdown is an
+        invalid grade: the report is the validation error, never a total."""
+        drifting = json.dumps(
+            {
+                "graded_criteria": [
+                    {
+                        "criterion": "Clarity",
+                        "score": 2,
+                        "max_score": 2,
+                        "justification": "Clear.",
+                    }
+                ],
+                "overall_feedback": "Mixed result.",
+                "final_score": 4,
+            }
+        )
+
+        result = format_report(drifting, "test_essay.txt")
+
+        assert "[ERROR]" in result
+        assert "FINAL SCORE" not in result
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            '{"graded_criteria": [], "overall_feedback": "Looks fine."}',
+            '{"grade": {"graded_criteria": [], "overall_feedback": "Looks fine."}}',
+        ],
+        ids=["bare", "wrapped"],
+    )
+    def test_format_report_of_a_grade_with_no_criteria_is_an_error(self, raw):
+        """A grade that grades no criterion is reported as an error, never 0 / 0."""
+        result = format_report(raw, "test_essay.txt")
+
+        assert "[ERROR]" in result
+        assert "has no criteria" in result
+        assert "FINAL SCORE" not in result
 
     def test_format_report_error_json(self):
         """Test formatting an error JSON."""
@@ -689,21 +803,43 @@ class TestRunConsistentGrading:
 
     @pytest.mark.asyncio
     async def test_run_consistent_grading_failure(self):
-        """Test consistent grading with failing function."""
+        """Every pass failing is a typed error chained to the last failure, never a grade."""
+        calls = []
 
         async def failing_grading_function(submission, rubric):
-            raise Exception("Grading failed")
+            calls.append(submission)
+            raise ValueError(f"Grading failed {len(calls)}")
 
-        submission = "Test submission"
-        rubric = "Test rubric"
+        with pytest.raises(ConfigurationError, match="No grade was produced") as caught:
+            await run_consistent_grading(
+                failing_grading_function, "Test submission", "Test rubric", num_runs=2
+            )
+        assert len(calls) == 2
+        assert str(caught.value.__cause__) == "Grading failed 2"
 
-        # Should return a fallback grade instead of raising an exception
-        result = await run_consistent_grading(
-            failing_grading_function, submission, rubric, num_runs=2
-        )
-        assert isinstance(result, FinalGrade)
-        assert result.overall_feedback == "All grading attempts failed"
-        assert result.final_score == 0
+    @pytest.mark.asyncio
+    async def test_run_consistent_grading_with_no_text_is_a_typed_error(self):
+        """Passes that return no text produce no grade and raise."""
+
+        async def blank_grading_function(submission, rubric):
+            return "  "
+
+        with pytest.raises(ConfigurationError, match="No grade was produced"):
+            await run_consistent_grading(
+                blank_grading_function, "Test submission", "Test rubric", num_runs=2
+            )
+
+    @pytest.mark.asyncio
+    async def test_run_consistent_grading_of_grades_with_no_criteria_raises(self):
+        """Replies that grade no criterion never aggregate into an empty grade."""
+
+        async def empty_grading_function(submission, rubric):
+            return '{"graded_criteria": [], "overall_feedback": "Nothing."}'
+
+        with pytest.raises(ConfigurationError, match="No valid grades"):
+            await run_consistent_grading(
+                empty_grading_function, "Test submission", "Test rubric", num_runs=2
+            )
 
 
 class TestIntegration:
@@ -810,7 +946,35 @@ class TestFormatReportHardening:
         pathological = ("[" * depth) + ("]" * depth)
         report = format_report(pathological, "essay1.txt")
         assert "[ERROR]" in report
-        assert "nested too deeply" in report
+        assert "nesting too deep" in report
+
+    @pytest.mark.parametrize(
+        ("payload", "reason"),
+        [
+            ('{"final_score": ' + "9" * 5000 + "}", "number is too long"),
+            (
+                '{"overall_feedback": "a", "overall_feedback": "b"}',
+                "repeats the key 'overall_feedback'",
+            ),
+        ],
+    )
+    def test_json_the_decoder_refuses_degrades_to_report_error(self, payload, reason):
+        from fairlib.utils.autograder_utils import format_report
+
+        report = format_report(payload, "essay1.txt")
+        assert "[ERROR]" in report
+        assert "Could not parse the final AI evaluation" in report
+        assert reason in report
+
+    def test_a_latex_escape_in_the_grade_is_read(self):
+        from fairlib.utils.autograder_utils import format_report
+
+        payload = self._grade_payload()
+        payload["overall_feedback"] = "Shows \\(x^2\\) correctly."
+        text = json.dumps(payload).replace("\\\\", "\\")
+        report = format_report(text, "essay1.txt")
+        assert "[ERROR]" not in report
+        assert "Shows \\(x^2\\) correctly." in report
 
 
 class TestFormatReportTextHygiene:
@@ -943,3 +1107,140 @@ def test_safe_display_holds_against_a_hostile_str(restore_settings_singleton):
     assert type(out) is str and str.__len__(out) == 20
     out = _safe_display(_Lying("h" * 100))
     assert type(out) is str and str.__len__(out) == 20
+
+
+class TestAggregatorScoreScale:
+    """Aggregation combines scores on the criterion's agreed scale only."""
+
+    @staticmethod
+    def _grade(score: int, max_score: int) -> FinalGrade:
+        return FinalGrade(
+            graded_criteria=[
+                GradingCriterion(
+                    criterion="Thesis",
+                    score=score,
+                    max_score=max_score,
+                    justification="Checked.",
+                )
+            ],
+            overall_feedback="Checked.",
+            final_score=score,
+        )
+
+    def test_a_score_on_another_scale_is_left_out(self):
+        """Two graders score out of 10 and one out of 100; the 100-point score
+        is not comparable, so the aggregate is the median of the 10-point ones
+        and stays inside its bounds."""
+        grades = [self._grade(8, 10), self._grade(6, 10), self._grade(95, 100)]
+
+        result = GradeAggregator.aggregate(grades, method="median")
+
+        (criterion,) = result.graded_criteria
+        assert criterion.max_score == 10
+        assert criterion.score == 7
+        assert result.final_score == 7
+        assert "2 evaluations" in criterion.justification
+
+    def test_a_score_left_out_is_named_in_a_consistency_warning(self):
+        """The warning names the criterion, the agreed max_score and each
+        score left out; the aggregate is unchanged by it."""
+        grades = [self._grade(10, 10), self._grade(9, 10), self._grade(1, 5)]
+
+        result = GradeAggregator.aggregate(
+            grades, method="mean", consistency_threshold=0.5
+        )
+
+        assert result.final_score == 10
+        (criterion,) = result.graded_criteria
+        assert "2 evaluations" in criterion.justification
+        assert result.overall_feedback == (
+            "CONSISTENCY WARNINGS:\n"
+            "'Thesis': 1 of 3 scores left out, not on the agreed max_score "
+            "10: 1/5\n"
+            "\n"
+            "Aggregated grade from 3 evaluations using mean method."
+        )
+
+    def test_scores_on_one_scale_raise_no_scale_warning(self):
+        grades = [self._grade(8, 10), self._grade(8, 10)]
+
+        result = GradeAggregator.aggregate(grades, method="median")
+
+        assert "left out" not in result.overall_feedback
+
+
+@pytest.mark.parametrize("scales", [[(1, 7), (30, 40), (3, 5)], [(8, 10), (80, 100)]])
+def test_graders_split_on_max_score_with_no_majority_are_refused(scales):
+    grades = [TestAggregatorScoreScale._grade(score, top) for score, top in scales]
+    with pytest.raises(ConfigurationError, match="no majority"):
+        GradeAggregator.aggregate(grades, method="median")
+
+
+def test_the_role_reaches_the_planner_prompt():
+    """The role text is the planner's role definition, the text the model is prompted with."""
+    from unittest.mock import MagicMock
+
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+
+    llm = MagicMock(spec=AbstractChatModel)
+    llm.describe_config.return_value = ModelDescription(
+        adapter="Mock", model_name="mock", provider="mal", adapter_kwargs={}
+    )
+    agent = create_agent(llm, "You are a strict QA engineer.")
+    builder = agent.planner.prompt_builder
+    assert builder.role_definition.text == "You are a strict QA engineer."
+    assert agent.role_description == "You are a strict QA engineer."
+
+
+class TestAggregateFromJsonReadsWithTheCoreDecoder:
+    """aggregate_from_json reads each grade as the grading tools read it."""
+
+    @staticmethod
+    def _grade(score: int, feedback: str = "Fine.") -> str:
+        return json.dumps(
+            {
+                "graded_criteria": [
+                    {
+                        "criterion": "Thesis",
+                        "score": score,
+                        "max_score": 10,
+                        "justification": "ok",
+                    }
+                ],
+                "overall_feedback": feedback,
+            }
+        )
+
+    def test_a_latex_escape_in_the_feedback_is_read(self):
+        latex = (
+            '{"graded_criteria": [{"criterion": "Thesis", "score": 7, '
+            '"max_score": 10, "justification": "The bound \\(x \\le 2\\) holds."}], '
+            '"overall_feedback": "Uses \\(x\\) well."}'
+        )
+        result = GradeAggregator.aggregate_from_json([latex, latex])
+        assert result.graded_criteria[0].score == 7
+
+    def test_a_grade_that_repeats_a_key_is_left_out(self):
+        repeated = (
+            '{"graded_criteria": [{"criterion": "Thesis", "score": 1, '
+            '"max_score": 10, "justification": "a"}], '
+            '"graded_criteria": [{"criterion": "Thesis", "score": 9, '
+            '"max_score": 10, "justification": "b"}], "overall_feedback": "f"}'
+        )
+        with pytest.raises(ConfigurationError, match="No valid grades"):
+            GradeAggregator.aggregate_from_json([repeated])
+        result = GradeAggregator.aggregate_from_json([repeated, self._grade(4)])
+        assert result.graded_criteria[0].score == 4
+
+    def test_a_fenced_grade_with_trailing_prose_is_read(self):
+        fenced = f"```json\n{self._grade(6)}\n```\nThat is my grade."
+        assert (
+            GradeAggregator.aggregate_from_json([fenced]).graded_criteria[0].score == 6
+        )
+
+    def test_a_refused_entry_is_logged_by_type(self, caplog):
+        import logging
+
+        with caplog.at_level(logging.WARNING):
+            GradeAggregator.aggregate_from_json(["not json", self._grade(5)])
+        assert "NoJsonValueError" in caplog.text

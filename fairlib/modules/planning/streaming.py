@@ -20,20 +20,30 @@ this filter at all; route streams by their StreamSource.
 The matching mirrors the parser's binding rules so marker phrases in
 un-anchored positions, the cheapest thing a prompt-injected document can
 make a model echo, can neither arm the filter nor suppress a real answer.
-Marker literals are the parser's own, whitespace the parser strips is
-removed incrementally, and for unanchored streams the answer stops at the
-first newline; anchored streams pass the full tool_input remainder. A turn
-whose bound action names any other tool yields nothing. Held partial lines
-and withheld whitespace runs are capped; past the cap the stream is treated
-as malformed and yields nothing more.
+Marker literals are the parser's own. The answer is the whole body after
+tool_input: through the end of the stream, as the parser reads it
+(SimpleReactKVMatch.tool_input_remainder), with the edge whitespace each
+parser drops removed incrementally: unanchored streams drop all leading
+and trailing whitespace, as SimpleReActPlanner strips the value; anchored
+streams drop one space after the marker, one newline before a body on the
+next line, and trailing newlines. A turn whose bound action names any other
+tool yields nothing. A body that is exactly one JSON string literal is
+committed as its decoded text (final_answer_text), so a body whose first
+character is a double quote is withheld until it is known: once the literal
+closes and other text follows, it streams as written; a literal that runs
+to the end of the stream is passed through decoded at finish(). Held
+partial lines, withheld whitespace runs and a withheld literal are capped;
+past the cap the stream is treated as malformed and yields nothing more.
 """
 
 import re
 from enum import Enum, auto
 
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
+from fairlib.core.json_utils import json_string_literal_text
 from fairlib.core.limits import limit
 from fairlib.core.message import FINAL_ANSWER_TOOL
+from fairlib.modules.planning.json_recovery import json_string_literal_end
 from fairlib.modules.planning.simple_react_kv import strip_chat_role_prefix
 
 # Marker literals aligned with simple_react_kv.match_simple_react_kv:
@@ -97,11 +107,16 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
         self._role_prefix_done = not anchored
         self._prefix_space_ok = anchored
         self._prefix_newline_ok = anchored
-        # The parser strips the tool_input value at both ends; mirror that
-        # incrementally. Leading whitespace is skipped, and a trailing
-        # whitespace run is withheld until later text proves it interior.
+        # The parser trims the body's edges; mirror that incrementally. The
+        # leading edge is dropped, and a trailing run is withheld until later
+        # text proves it interior.
         self._answer_started = False
         self._held_whitespace = ""
+        # A body is withheld from its first character until it is known
+        # whether it opens with a JSON string literal; _quoted holds a body
+        # that does, until the literal is settled.
+        self._opening_settled = False
+        self._quoted: str | None = None
 
     def feed(self, delta: str) -> str:
         if self._state is _FilterState.DONE:
@@ -142,92 +157,126 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             if buffer:
                 self._buffer = buffer
                 self._stream_answer(out)
-            if self._anchored and self._held_whitespace:
-                # Remainder keeps trailing spaces; only trailing newlines drop.
-                kept = self._held_whitespace.rstrip("\n")
-                if kept:
-                    out.append(kept)
-                self._held_whitespace = ""
         elif buffer and self._state is not _FilterState.DONE:
             # The stream ended on an unterminated line; the parser still
-            # resolves it, so consume it as a final line.
+            # resolves it, so consume it as a final line. The newline the
+            # line is read with is a trailing edge both modes trim.
             self._consume_line(buffer, out)
+        # A body withheld as a possible JSON string literal is passed through
+        # as the parser commits it, whichever line it started on.
+        self._flush_quoted(out)
         self._state = _FilterState.DONE
-        # Unanchored: a withheld trailing-whitespace run is dropped, as the
-        # parser strips it from the committed answer.
+        # A withheld trailing run is the body's trailing edge, which the
+        # parser drops from the committed answer.
+        self._held_whitespace = ""
         return "".join(out)
 
     # State machine internals.
 
     def _stream_answer(self, out: list[str]) -> None:
-        """Emit answer text from the buffer.
+        """Emit body text from the buffer, trimming its edges as the parser does.
 
-        Unanchored: skip leading whitespace, then pass through until the
-        answer's first newline. Anchored: mirror
-        simple_react_kv_tool_input_remainder (drop at most one leading
-        space and one leading newline, keep interior indent, strip only
-        trailing newlines).
+        The buffer holds raw text after the tool_input: marker. Unanchored:
+        skip leading whitespace, and withhold a trailing whitespace run
+        until later text proves it interior. Anchored: drop at most one
+        leading space and then one leading newline, and withhold a trailing
+        run of newlines the same way. finish() drops whatever is withheld.
         """
-        if self._anchored and (self._prefix_space_ok or self._prefix_newline_ok):
-            if self._prefix_space_ok:
-                if not self._buffer:
-                    return
-                if self._buffer.startswith(" "):
-                    self._buffer = self._buffer[1:]
-                self._prefix_space_ok = False
-            if self._prefix_newline_ok:
-                if not self._buffer:
-                    return
-                if self._buffer.startswith("\n"):
-                    self._buffer = self._buffer[1:]
-                self._prefix_newline_ok = False
-            if not self._buffer:
-                return
         if not self._answer_started:
-            if self._anchored:
-                self._answer_started = True
-            else:
-                stripped = self._buffer.lstrip()
-                if not stripped:
-                    self._buffer = ""
-                    return
-                self._buffer = stripped
-                self._answer_started = True
-        if self._anchored:
-            combined = self._held_whitespace + self._buffer
-            self._buffer = ""
-            kept = combined.rstrip("\n")
-            self._held_whitespace = combined[len(kept) :]
-            if _over_hold(self._held_whitespace):
-                self._held_whitespace = ""
-                self._state = _FilterState.DONE
-            if kept:
-                out.append(kept)
+            if not self._consume_leading_edge():
+                return
+            self._answer_started = True
+        if not self._settle_opening():
             return
-        newline = self._buffer.find("\n")
-        if newline == -1:
-            combined = self._held_whitespace + self._buffer
-            kept = combined.rstrip()
-            self._held_whitespace = combined[len(kept) :]
-            self._buffer = ""
-            if _over_hold(self._held_whitespace):
-                # A whitespace flood is not answer text; drop it and end
-                # the stream.
-                self._held_whitespace = ""
-                self._state = _FilterState.DONE
-            if kept:
-                out.append(kept)
-            return
-        combined = self._held_whitespace + self._buffer[:newline]
-        self._held_whitespace = ""
+        combined = self._held_whitespace + self._buffer
         self._buffer = ""
-        self._state = _FilterState.DONE
-        kept = combined.rstrip()
+        kept = combined.rstrip("\n") if self._anchored else combined.rstrip()
+        self._held_whitespace = combined[len(kept) :]
+        if _over_hold(self._held_whitespace):
+            # A whitespace flood is not answer text; drop it and end the
+            # stream.
+            self._held_whitespace = ""
+            self._state = _FilterState.DONE
         if kept:
             out.append(kept)
 
+    def _settle_opening(self) -> bool:
+        """Withhold a body that opens with a JSON string literal; True once it streams as written.
+
+        The body's first non-whitespace character decides: anything but a
+        double quote streams as written. A double quote starts a hold in
+        _quoted, released as written once the literal closes and other
+        text follows it, and otherwise flushed decoded by finish().
+        Whitespace ahead of the first character is held with it.
+        """
+        if self._quoted is not None:
+            self._quoted += self._buffer
+            self._buffer = ""
+        elif not self._opening_settled:
+            if not self._buffer.strip():
+                if _over_hold(self._buffer):
+                    self._buffer = ""
+                    self._state = _FilterState.DONE
+                return False
+            if not self._buffer.lstrip().startswith('"'):
+                self._opening_settled = True
+                return True
+            self._quoted, self._buffer = self._buffer, ""
+        else:
+            return True
+        body = self._quoted.lstrip()
+        end = json_string_literal_end(body)
+        if end is not None and body[end:].strip():
+            # The literal closed and more text follows: not one literal.
+            self._buffer, self._quoted = self._quoted, None
+            self._opening_settled = True
+            return True
+        if _over_hold(self._quoted):
+            self._quoted = None
+            self._state = _FilterState.DONE
+        return False
+
+    def _flush_quoted(self, out: list[str]) -> None:
+        """At end of stream, pass a withheld body through as the parser commits it."""
+        if self._quoted is None:
+            return
+        held, self._quoted = self._quoted, None
+        body = held.rstrip("\n") if self._anchored else held.rstrip()
+        decoded = json_string_literal_text(body)
+        text = body if decoded is None else decoded
+        if text:
+            out.append(text)
+
+    def _consume_leading_edge(self) -> bool:
+        """Drop the body's leading edge from the buffer; True once it is settled.
+
+        Unanchored, the edge is all leading whitespace, settled at the
+        first other character. Anchored, it is one optional space and then
+        one optional newline, each settled once a character is there to
+        decide it.
+        """
+        if not self._anchored:
+            self._buffer = self._buffer.lstrip()
+            return bool(self._buffer)
+        if self._prefix_space_ok:
+            if not self._buffer:
+                return False
+            if self._buffer.startswith(" "):
+                self._buffer = self._buffer[1:]
+            self._prefix_space_ok = False
+        if self._prefix_newline_ok:
+            if not self._buffer:
+                return False
+            if self._buffer.startswith("\n"):
+                self._buffer = self._buffer[1:]
+            self._prefix_newline_ok = False
+        return True
+
     def _consume_line(self, line: str, out: list[str]) -> None:
-        """Advance the state machine over one complete line."""
+        """Advance the state machine over one line, read as ending in a newline.
+
+        A body that starts on this line keeps that newline.
+        """
         if self._state is _FilterState.PRE_THOUGHT:
             if not self._role_prefix_done:
                 if _is_leading_role_line(line):
@@ -324,32 +373,12 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             self._state = _FilterState.DONE
 
     def _resolve_input_text(self, input_text: str, out: list[str]) -> None:
-        """Consume text following the bound tool_input: marker.
+        """Start the body at the text following the bound tool_input: marker.
 
-        A non-blank remainder on the marker's line starts the answer: for
-        unanchored streams that line is the whole answer, and anchored
-        streams continue in STREAMING so later lines join the body. A
-        blank remainder means the value follows across whitespace, so
-        STREAMING skips it and passes the answer through as it arrives.
+        The body runs from the marker through the end of the stream, so
+        the rest of the marker's line, its newline, and every later line
+        flow into STREAMING, which trims the edges.
         """
-        if input_text.strip():
-            # Drop one leading space after the marker (KV "tool_input: value").
-            body = input_text[1:] if input_text.startswith(" ") else input_text
-            if self._anchored:
-                self._answer_started = True
-                self._prefix_space_ok = False
-                self._prefix_newline_ok = False
-                self._state = _FilterState.STREAMING
-                # Re-join a newline when more lines already sit in the buffer
-                # so multi-line bodies stay intact.
-                self._buffer = body + (("\n" + self._buffer) if self._buffer else "")
-                self._stream_answer(out)
-                return
-            out.append(body.strip())
-            self._state = _FilterState.DONE
-            return
         self._state = _FilterState.STREAMING
-        # Restore the marker line's blank remainder and its consumed newline
-        # so _stream_answer sees the stream from the marker onward.
         self._buffer = input_text + "\n" + self._buffer
         self._stream_answer(out)

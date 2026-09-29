@@ -5,7 +5,7 @@ import pytest
 import sympy
 from sympy import expand, simplify
 
-from fairlib.core.errors import ToolInputValidationError
+from fairlib.core.errors import ToolInputValidationError, ToolInvocationError
 from fairlib.modules.action.tools.advanced_calculus_tool import (
     AdvancedCalculusTool,
     CalculusInput,
@@ -25,6 +25,13 @@ class TestAdvancedCalculusTool:
             self.calculus_tool.acall(CalculusInput(expression=expression))
         )
         return output.render()
+
+    def _refusal(self, expression: str) -> ToolInvocationError:
+        """Run the tool over the typed contract and return the failure it raises."""
+        with pytest.raises(ToolInvocationError) as info:
+            self._use(expression)
+        assert info.value.tool_name == "advanced_calculus_tool"
+        return info.value
 
     def _extract_expression(self, result: str) -> str:
         """Extract the mathematical expression from the tool result."""
@@ -164,8 +171,9 @@ class TestAdvancedCalculusTool:
         ]
 
         for expression in invalid_expressions:
-            result = self._use(expression)
-            assert "Error" in result
+            error = self._refusal(expression)
+            assert type(error) is ToolInputValidationError, expression
+            assert error.kind is ToolInvocationError.Kind.VALIDATION
 
     def test_integral_error_handling(self):
         """Test error handling for invalid integral expressions."""
@@ -178,8 +186,9 @@ class TestAdvancedCalculusTool:
         ]
 
         for expression in invalid_expressions:
-            result = self._use(expression)
-            assert "Error" in result
+            error = self._refusal(expression)
+            assert type(error) is ToolInputValidationError, expression
+            assert error.kind is ToolInvocationError.Kind.VALIDATION
 
     def test_unsupported_commands(self):
         """Test handling of unsupported commands."""
@@ -192,8 +201,9 @@ class TestAdvancedCalculusTool:
         ]
 
         for command in unsupported_commands:
-            result = self._use(command)
-            assert "Unsupported command" in result
+            error = self._refusal(command)
+            assert type(error) is ToolInputValidationError
+            assert "Unsupported command" in str(error)
 
     def test_whitespace_handling(self):
         """Test that the tool handles whitespace correctly."""
@@ -351,21 +361,139 @@ class TestAdvancedCalculusTool:
             )
 
     def test_error_messages(self):
-        """Test that error messages are informative."""
-        # Test malformed derivative
-        result = self._use("derivative(x**2)")
-        assert "Error" in result
-        assert "parsing" in result or "Failed to compute" in result
+        """Every failure is a typed error whose message names the problem."""
+        error = self._refusal("derivative(x**2)")
+        assert "derivative takes an expression and a variable" in str(error)
 
-        # Test malformed integral
-        result = self._use("integral(x**2, x, 0)")
-        assert "Error" in result
-        assert "Invalid number of arguments" in result or "Failed to compute" in result
+        error = self._refusal("integral(x**2, x, 0)")
+        assert "Invalid number of arguments for 'integral'" in str(error)
 
-        # Test invalid function
-        result = self._use("derivative(invalid_function(x), x)")
-        assert "Error" in result
-        assert "Failed to compute" in result or "parsing" in result
+        error = self._refusal("derivative(invalid_function(x), x)")
+        assert "Unsupported function 'invalid_function'" in str(error)
+
+    def test_a_comma_inside_a_nested_call_does_not_split_the_command(self):
+        result = self._use("derivative(log(x, 2), x)")
+        assert self._compare_expressions(result, "1/(x*log(2))"), result
+        result = self._use("integral(log(x, E), x, 1, 2)")
+        assert self._compare_expressions(result, "2*log(2) - 1"), result
+
+    def test_text_after_the_closing_parenthesis_is_refused_as_such(self):
+        for command in (
+            "integral(sin(x), x) + C",
+            "derivative(x**2, x) * 2",
+            "derivative(x**2, x",
+            "integral(sin(x)), x)",
+        ):
+            error = self._refusal(command)
+            assert type(error) is ToolInputValidationError, command
+            assert "must be the whole command" in str(error), (command, str(error))
+
+    def test_an_expression_sympy_cannot_evaluate_is_a_typed_failure(self):
+        """No closed form is a failed computation, not a validation error."""
+        for command in ("integral(x**x, x)", "integral(x**x, x, 0, 1)"):
+            error = self._refusal(command)
+            assert type(error) is ToolInvocationError, command
+            assert error.kind is ToolInvocationError.Kind.UNKNOWN
+            assert error.retryable is False
+            assert "Could not compute the integral of x**x" in str(error)
+
+    def test_no_failure_is_a_successful_observation(self):
+        """A failed command never renders as a TextResult."""
+        for command in (
+            "limit(x, x, 0)",
+            "derivative(x**2)",
+            "integral(x**x, x)",
+            "derivative(9**9**9, x)",
+        ):
+            with pytest.raises(ToolInvocationError):
+                self._use(command)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "integral(1/x, x, -1, 1)",
+            "integral(tan(x), x, 0, pi)",
+            "integral(1/(x - 1), x, 0, 2)",
+            "integral(1/0, x)",
+            "derivative(x/0, x)",
+        ],
+    )
+    def test_a_result_with_no_value_is_a_typed_failure(self, command):
+        """nan or complex infinity in SymPy's result is no value, never success."""
+        error = self._refusal(command)
+        assert type(error) is ToolInvocationError, command
+        assert error.kind is ToolInvocationError.Kind.UNKNOWN
+        assert "has no value" in str(error), str(error)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "integral(sin(x), x, 0, oo)",
+            "integral(cos(x), x, 0, oo)",
+            "integral(exp(x)*sin(x), x, 0, oo)",
+        ],
+    )
+    def test_an_oscillating_integral_does_not_converge(self, command):
+        """AccumBounds in SymPy's result is bounds on limit points, not a value."""
+        error = self._refusal(command)
+        assert type(error) is ToolInvocationError, command
+        assert error.kind is ToolInvocationError.Kind.UNKNOWN
+        assert "does not converge" in str(error), str(error)
+        assert "AccumBounds" not in str(error)
+
+    @pytest.mark.parametrize(
+        "command, what",
+        [
+            ("derivative(abs(x), x)", "derivative"),
+            ("derivative(Abs(x)**2 + x, x)", "derivative"),
+        ],
+    )
+    def test_a_partly_unevaluated_result_is_a_typed_failure(self, command, what):
+        """An Integral or Derivative anywhere in the result is no finished value."""
+        error = self._refusal(command)
+        assert type(error) is ToolInvocationError, command
+        assert f"Could not compute the {what}" in str(error), str(error)
+
+    def test_a_partly_unevaluated_integral_is_found_structurally(self, monkeypatch):
+        """An Integral inside a sum SymPy returns is refused like a bare one."""
+        from fairlib.modules.action.tools import advanced_calculus_tool as module
+
+        x = sympy.Symbol("x")
+        monkeypatch.setattr(
+            module,
+            "integrate",
+            lambda *_args: x + sympy.Integral(x**x, x),
+        )
+        error = self._refusal("integral(x, x)")
+        assert "Could not compute the integral of x" in str(error)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "integral(sin(x)/x, x, 0, zoo)",
+            "integral(nan*x, x)",
+            "derivative(I*x, x)",
+            "derivative(x**2, zoo)",
+            "derivative(GoldenRatio*x, x)",
+            "integral(TribonacciConstant*x, x)",
+        ],
+    )
+    def test_a_name_sympy_prints_for_a_constant_is_refused(self, command):
+        """A symbol named like a SymPy constant would render as that constant."""
+        error = self._refusal(command)
+        assert type(error) is ToolInputValidationError, command
+
+    @pytest.mark.parametrize(
+        "command, expected",
+        [
+            ("integral(1/x, x, 0, 1)", "oo"),
+            ("integral(exp(x), x, 0, oo)", "oo"),
+            ("integral(sin(x)/x, x, 0, oo)", "pi/2"),
+        ],
+    )
+    def test_a_divergent_or_improper_integral_keeps_its_value(self, command, expected):
+        """An integral that diverges to infinity has that value."""
+        assert self._use(command).endswith(f"is: {expected}")
 
 
 class TestExpressionAllowlist:
@@ -381,6 +509,13 @@ class TestExpressionAllowlist:
         output = asyncio.run(self.tool.acall(CalculusInput(expression=expression)))
         return output.render()
 
+    def _refusal(self, expression: str) -> str:
+        """The message of the validation error the tool raises for expression."""
+        with pytest.raises(ToolInputValidationError) as info:
+            self._use(expression)
+        assert info.value.tool_name == self.tool.name
+        return str(info.value)
+
     def test_code_in_an_expression_is_rejected_not_executed(self):
         payload = f"__import__('os').system('touch {self.marker}')"
         for command in (
@@ -389,9 +524,8 @@ class TestExpressionAllowlist:
             f"integral(x, x, 0, {payload})",
             f"integral(x, x, {payload}, 1)",
         ):
-            result = self._use(command)
-            assert result.startswith("Error parsing"), (command, result)
-            assert "Unsupported call target: Attribute" in result
+            result = self._refusal(command)
+            assert "Unsupported call target: Attribute" in result, (command, result)
         assert not self.marker.exists()
 
     @pytest.mark.parametrize(
@@ -424,8 +558,8 @@ class TestExpressionAllowlist:
             self.tool._parse_expression(expression)
         assert detail in str(info.value)
         assert info.value.tool_name == self.tool.name
-        # Through the tool, the same rejection is an error observation.
-        assert "Error parsing" in self._use(f"derivative({expression}, x)")
+        # Through the tool, the same rejection is raised typed.
+        assert detail in self._refusal(f"derivative({expression}, x)")
 
     def test_keyword_arguments_are_rejected(self):
         with pytest.raises(
@@ -435,8 +569,7 @@ class TestExpressionAllowlist:
 
     @pytest.mark.parametrize("var", ["1", "pi", "E", "a b", "x.y", ""])
     def test_variable_must_be_a_plain_identifier(self, var):
-        result = self._use(f"derivative(x**2, {var})")
-        assert "Error parsing" in result
+        result = self._refusal(f"derivative(x**2, {var})")
         assert "is not a variable name" in result
 
     def test_allowlisted_functions_and_constants_build_sympy_objects(self):
@@ -495,7 +628,7 @@ class TestExpressionAllowlist:
         with pytest.raises(ToolInputValidationError, match="too large to evaluate"):
             self.tool._parse_expression(expression)
         assert time.perf_counter() - started < 1.0
-        observation = self._use(f"derivative({expression}*x, x)")
+        observation = self._refusal(f"derivative({expression}*x, x)")
         assert "too large to evaluate" in observation
         assert "set_int_max_str_digits" not in observation
 
@@ -521,7 +654,7 @@ class TestExpressionAllowlist:
         # from that exponent, so a float past the limit is refused the same
         # way an integer is, before any conversion is paid.
         started = time.perf_counter()
-        observation = self._use(command)
+        observation = self._refusal(command)
         assert time.perf_counter() - started < 1.0
         assert "too large to evaluate" in observation, observation
         assert "set_int_max_str_digits" not in observation
@@ -569,7 +702,7 @@ class TestExpressionAllowlist:
             ("integral(x, x, 0, 10**(10**300/7))", "An exponent in the expression"),
         ):
             started = time.perf_counter()
-            observation = self._use(command)
+            observation = self._refusal(command)
             assert time.perf_counter() - started < 1.0
             assert f"{refusal} is too large to evaluate" in observation, observation
             assert "set_int_max_str_digits" not in observation
@@ -591,7 +724,7 @@ class TestExpressionAllowlist:
         with pytest.raises(ToolInputValidationError, match="too large to evaluate"):
             self.tool._parse_expression(expression)
         assert time.perf_counter() - started < 1.0
-        observation = self._use(f"integral({expression}, x, 0, 1)")
+        observation = self._refusal(f"integral({expression}, x, 0, 1)")
         assert "too large to evaluate" in observation
 
     @pytest.mark.parametrize(
@@ -623,7 +756,7 @@ class TestExpressionAllowlist:
     def test_a_result_beyond_the_limit_is_the_tools_own_refusal(self):
         # No input estimate predicts a derivative's coefficient; rendering is
         # where the interpreter's limit bites, and the tool owns that message.
-        observation = self._use("derivative(10**4298*x**4300, x)")
+        observation = self._refusal("derivative(10**4298*x**4300, x)")
         assert "The result is too large to evaluate" in observation
         assert "set_int_max_str_digits" not in observation
         with pytest.raises(ToolInputValidationError, match="The result is too large"):
@@ -635,7 +768,7 @@ class TestExpressionAllowlist:
             ToolInputValidationError, match="Only finite numeric constants"
         ):
             self.tool._parse_expression(literal)
-        assert "Only finite numeric constants" in self._use(
+        assert "Only finite numeric constants" in self._refusal(
             f"integral(x**2, x, 0, {literal})"
         )
 
@@ -652,8 +785,12 @@ class TestExpressionAllowlist:
             raise RuntimeError()
 
         monkeypatch.setattr(self.tool, "_handle_derivative", broken)
-        observation = self._use("derivative(x, x)")
-        assert observation.endswith("Details: RuntimeError")
+        with pytest.raises(ToolInvocationError) as info:
+            self._use("derivative(x, x)")
+        assert type(info.value) is ToolInvocationError
+        assert info.value.kind is ToolInvocationError.Kind.UNKNOWN
+        assert str(info.value).endswith("Details: RuntimeError")
+        assert type(info.value.__cause__) is RuntimeError
 
     def test_fractional_exponents_still_work(self):
         parse = self.tool._parse_expression
@@ -711,9 +848,10 @@ from fairlib.modules.agent.factory import AgentFactory
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from tests.modules.conftest import _wait_group_gone, linux_only
 
-# One expression of each kind the tool answers: a derivative, an indefinite
-# and a definite integral, an unsupported command, a syntax error and a power
-# the digit limit refuses.
+# One expression of each outcome the tool has: a derivative, an indefinite
+# and a definite integral it answers; an unsupported command, a syntax error
+# and a power the digit limit refuses (validation failures); and an integral
+# with no closed form (a failed computation).
 _EXPRESSIONS = [
     "derivative(x**2 + sin(x), x)",
     "integral(x**2, x)",
@@ -721,6 +859,7 @@ _EXPRESSIONS = [
     "solve(x**2, x)",
     "derivative(x**, x)",
     "derivative(9**9**9, x)",
+    "integral(x**x, x)",
 ]
 
 _SIMPLE = "derivative(x**2, x)"
@@ -729,12 +868,22 @@ _SIMPLE = "derivative(x**2, x)"
 _LONG_RUNNING = "integral(1/(x**200+1), x, 0, 1)"
 
 
-def _in_process(expression: str) -> str:
-    return AdvancedCalculusTool()._compute(expression)
+def _outcome(run) -> tuple:
+    """What one evaluation produced: its text, or its typed failure's kind and message."""
+    try:
+        return ("answer", run())
+    except ToolInvocationError as error:
+        return ("failure", error.kind, str(error))
 
 
-def _evaluate(tool: AdvancedCalculusTool, expression: str) -> str:
-    return asyncio.run(tool.acall(CalculusInput(expression=expression))).result
+def _in_process(expression: str) -> tuple:
+    return _outcome(lambda: AdvancedCalculusTool()._compute(expression))
+
+
+def _evaluate(tool: AdvancedCalculusTool, expression: str) -> tuple:
+    return _outcome(
+        lambda: asyncio.run(tool.acall(CalculusInput(expression=expression))).result
+    )
 
 
 class _StubModel:
@@ -878,10 +1027,14 @@ def _dispatch(executor: ToolExecutor, expression: str) -> str:
     )
 
 
+def _dispatched(executor: ToolExecutor, expression: str) -> tuple:
+    return _outcome(lambda: _dispatch(executor, expression))
+
+
 class TestTheBoundedChild:
     def test_a_simple_expression_renders_the_same_text(self, work_root, spawned):
         manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=30))
-        assert _dispatch(_executor(manager), _SIMPLE) == _in_process(_SIMPLE)
+        assert _dispatched(_executor(manager), _SIMPLE) == _in_process(_SIMPLE)
         assert len(spawned) == 1
 
     @pytest.mark.parametrize("expression", _EXPRESSIONS)
@@ -889,14 +1042,14 @@ class TestTheBoundedChild:
         self, work_root, spawned, expression
     ):
         manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=30))
-        assert _dispatch(_executor(manager), expression) == _in_process(expression)
+        assert _dispatched(_executor(manager), expression) == _in_process(expression)
         assert len(spawned) == 1
 
     def test_the_settings_alone_send_the_tool_to_the_child(
         self, work_root, spawned, compute
     ):
         compute(wall_seconds=30)
-        assert _dispatch(_executor(BasicSecurityManager()), _SIMPLE) == _in_process(
+        assert _dispatched(_executor(BasicSecurityManager()), _SIMPLE) == _in_process(
             _SIMPLE
         )
         assert len(spawned) == 1
@@ -917,7 +1070,7 @@ class TestTheBoundedChild:
             CapabilityBag.from_grants(tools=["advanced_calculus_tool"])
         )
         # The bag travels to the child with the dispatch.
-        assert _dispatch(_executor(clone), _SIMPLE) == _in_process(_SIMPLE)
+        assert _dispatched(_executor(clone), _SIMPLE) == _in_process(_SIMPLE)
         assert len(spawned) == 1
 
     def test_a_factory_built_agent_reaches_the_child(self, work_root, spawned, compute):
@@ -935,7 +1088,7 @@ class TestTheBoundedChild:
                 "advanced_calculus_tool", {"expression": _SIMPLE}
             )
         )
-        assert observation == _in_process(_SIMPLE)
+        assert ("answer", observation) == _in_process(_SIMPLE)
         assert len(spawned) == 1
 
 

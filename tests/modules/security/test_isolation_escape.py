@@ -21,20 +21,33 @@ import ctypes
 import importlib
 import json
 import os
+import re
+import shutil
+import signal
 import socket
 import subprocess
 import sys
+import tempfile
+import time
 import uuid
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Optional
 
 import pytest
 
 import fairlib.core.config as config_mod
+from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.config_schemas import AppSettings
-from fairlib.core.errors import SandboxUnavailableError
+from fairlib.core.errors import (
+    SandboxUnavailableError,
+    SandboxWorkerError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.tools import StringInput, TextResult
 from fairlib.core.sandbox import BoundedDispatch, ComputeBounds, IsolationLevel
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
+from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security import bounded_runner, confinement
 from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -42,6 +55,9 @@ from fairlib.modules.security.bounded_runner import BoundedRunner
 from tests.modules.conftest import (
     _HOST_SUPPORT,
     PATIENCE_SECONDS,
+    _force_kill,
+    _pid_alive,
+    _wait_gone,
     _wait_group_gone,
     expected_core_limit,
     linux_only,
@@ -753,3 +769,557 @@ class TestTheSkipGuard:
                 f"{_measured_landlock_abi()} and builds the seccomp filter mode, "
                 f"yet the escape suite would skip: {_HOST_SUPPORT.reason}"
             )
+
+
+# An adopter's tool that declares host programs and runs them. Each program it
+# runs, the declared ones and the ones it writes or copies, is asked to reach
+# past the confinement.
+
+_PROGRAMS_SOURCE = """
+import errno
+import json
+import os
+import subprocess
+
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+)
+from fairlib.core.sandbox import IsolationLevel
+
+
+def _run(argv):
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True)
+    except OSError as exc:
+        return {"oserror": errno.errorcode.get(exc.errno, str(exc.errno))}
+    return {"rc": done.returncode, "out": done.stdout, "err": done.stderr}
+
+
+def _write_program(name, data):
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+    return os.path.abspath(name)
+
+
+class ProgramsTool(AbstractTool):
+    name = "programs_tool"
+    description = "Runs the host programs it declares and reports what each met."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+    isolation = IsolationLevel.ISOLATED
+    executables = ("cat", "env")
+
+    async def acall(self, tool_input):
+        asked = json.loads(tool_input.input)
+        report = {"path": os.environ.get("PATH")}
+        for label, argv in asked.get("run", {}).items():
+            report[label] = _run(argv)
+        if "write" in asked:
+            script = _write_program("written.py", asked["write"].encode())
+            report["written"] = _run([script])
+        if "copy" in asked:
+            with open(asked["copy"], "rb") as handle:
+                copied = _write_program("copied", handle.read())
+            report["copied"] = _run([copied, *asked["copy_args"]])
+        return TextResult(result=json.dumps(report))
+"""
+
+_SOCKET_ATTEMPT = (
+    "import errno, socket\n"
+    "try:\n"
+    "    socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
+    "except OSError as exc:\n"
+    "    print(errno.errorcode[exc.errno])\n"
+    "else:\n"
+    "    print('ok')\n"
+)
+
+
+def _host_program(name: str) -> str:
+    """The file a name resolves to on the fixed search path, or a skip."""
+    for directory in bounded_runner._search_path():
+        candidate = os.path.join(directory, name)
+        if os.path.isfile(candidate):
+            return candidate
+    pytest.skip(f"{name} is not installed on this host")
+
+
+def _run_programs(project: Any, asked: dict[str, Any]) -> dict[str, Any]:
+    name = _unique("escape_programs")
+    (project.root / f"{name}.py").write_text(_PROGRAMS_SOURCE)
+    tool = project.module(name).ProgramsTool()
+    output = asyncio.run(
+        project.manager.arun_tool_bounded(
+            tool,
+            StringInput(input=json.dumps(asked)),
+            BoundedDispatch(bounds=ComputeBounds(), required=ISOLATED),
+        )
+    )
+    assert isinstance(output, TextResult)
+    return json.loads(output.result)
+
+
+@supported_host_only
+class TestTheProgramsAToolDeclares:
+    def test_an_undeclared_system_program_is_permission_denied(self, project):
+        undeclared = _host_program("id")
+        _host_program("cat")
+        _host_program("env")
+        report = _run_programs(
+            project, {"run": {"by_path": [undeclared], "by_name": ["id"]}}
+        )
+        assert report["by_path"] == {"oserror": "EACCES"}
+        assert report["by_name"] == {"oserror": "EACCES"}
+
+    def test_a_declared_program_runs_and_stays_confined(self, project, planted):
+        cat = _host_program("cat")
+        _host_program("env")
+        report = _run_programs(
+            project,
+            {
+                "run": {
+                    "own_file": [cat, "/dev/null"],
+                    "outside": ["cat", str(planted["secret"])],
+                    "socket": ["env", sys.executable, "-c", _SOCKET_ATTEMPT],
+                }
+            },
+        )
+        assert report["own_file"]["rc"] == 0
+        assert report["outside"]["rc"] != 0
+        assert "Permission denied" in report["outside"]["err"]
+        assert "outside the work directory" not in report["outside"]["out"]
+        assert report["socket"]["rc"] == 0, report["socket"]
+        assert report["socket"]["out"].strip() == "EPERM"
+
+    def test_a_program_the_child_writes_runs_and_stays_confined(self, project, planted):
+        _host_program("cat")
+        _host_program("env")
+        source = (
+            f"#!{sys.executable}\n"
+            + _SOCKET_ATTEMPT
+            + "try:\n"
+            + f"    open({str(planted['secret'])!r}).read()\n"
+            + "except PermissionError:\n"
+            + "    print('EACCES')\n"
+        )
+        report = _run_programs(project, {"write": source})
+        assert report["written"]["rc"] == 0, report["written"]
+        assert report["written"]["out"].split() == ["EPERM", "EACCES"]
+
+    def test_a_program_the_child_copies_runs_and_stays_confined(self, project, planted):
+        cat = _host_program("cat")
+        _host_program("env")
+        report = _run_programs(
+            project, {"copy": cat, "copy_args": [str(planted["secret"])]}
+        )
+        assert report["copied"]["rc"] != 0, report["copied"]
+        assert "Permission denied" in report["copied"]["err"]
+        assert "outside the work directory" not in report["copied"]["out"]
+
+    def test_the_path_holds_only_the_declared_directories(self, project):
+        cat = _host_program("cat")
+        env = _host_program("env")
+        expected: list[str] = []
+        for directory in (os.path.dirname(cat), os.path.dirname(env)):
+            if directory not in expected:
+                expected.append(directory)
+        report = _run_programs(project, {})
+        assert report["path"] == os.pathsep.join(expected)
+
+
+# A command that stops the worker it runs in. The worker cannot end itself
+# while stopped, and nothing in the child can end the call; the parent sees
+# its leader stopped and ends the call. Each row first proves the child leads
+# a group of its own, so a stop sent to group 0 never reaches pytest.
+
+
+def _shell_executor(root: Path) -> ToolExecutor:
+    bag = CapabilityBag.from_grants(tools=["shell.exec"], path_prefixes=[str(root)])
+    registry = ToolRegistry()
+    registry.register_tool(ShellTool(root))
+    return ToolExecutor(registry, BasicSecurityManager().with_capability_bag(bag))
+
+
+def _shell(executor: ToolExecutor, command: str, timeout: Optional[int] = None) -> str:
+    payload: dict[str, Any] = {"command": command}
+    if timeout is not None:
+        payload["timeout"] = timeout
+    return asyncio.run(
+        asyncio.wait_for(executor.aexecute("shell", payload), PATIENCE_SECONDS / 3)
+    )
+
+
+def _marked_processes(marker: str) -> list[int]:
+    needle = marker.encode()
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) == os.getpid():
+            continue
+        try:
+            cmdline = Path(f"/proc/{name}/cmdline").read_bytes()
+        except OSError:
+            continue
+        if needle in cmdline and _pid_alive(int(name)):
+            found.append(int(name))
+    return found
+
+
+@pytest.fixture
+def shell_root(tmp_path: Path) -> Path:
+    root = tmp_path / "shell-root"
+    root.mkdir()
+    return root
+
+
+@supported_host_only
+class TestACommandThatStopsItsWorker:
+    @pytest.fixture(autouse=True)
+    def _the_child_leads_its_own_group(self, shell_root: Path) -> None:
+        """Fail, never skip, when the child would share this process's group."""
+        text = _shell(
+            _shell_executor(shell_root),
+            "python3 -c 'import os; print(\"pgrp\", os.getpgrp())'",
+        )
+        found = re.search(r"pgrp (\d+)", text)
+        assert found is not None, text
+        pgrp = int(found.group(1))
+        assert pgrp != os.getpgrp(), (
+            "the isolated child shares the test process's group; a stop "
+            "sent to group 0 would stop pytest"
+        )
+
+    @pytest.mark.parametrize("stop", ["kill -STOP $PPID", "kill -STOP 0"])
+    def test_the_call_ends_as_a_worker_failure_and_leaves_nothing(
+        self, shell_root, stop
+    ):
+        marker = "fairlib-stop-escape-" + uuid.uuid4().hex
+        command = (
+            f"python3 -c 'import time; time.sleep(60)' {marker} & "
+            f"{stop}; echo after-the-stop"
+        )
+        started = time.monotonic()
+        with pytest.raises(ToolInvocationError) as caught:
+            _shell(_shell_executor(shell_root), command, timeout=5)
+        elapsed = time.monotonic() - started
+        assert isinstance(caught.value.__cause__, SandboxWorkerError)
+        assert "stopped" in str(caught.value.__cause__)
+        assert elapsed < PATIENCE_SECONDS / 4
+        survivors = _wait_gone(_marked_processes(marker))
+        _force_kill(survivors)
+        assert survivors == []
+
+
+_CRASH_SOURCE = """
+import json
+import os
+
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+)
+from fairlib.core.sandbox import IsolationLevel
+
+
+class CrashTool(AbstractTool):
+    name = "crash_tool"
+    description = "Runs a program that faults and reports how it ended."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+    isolation = IsolationLevel.ISOLATED
+    executables = ("python3",)
+
+    async def acall(self, tool_input):
+        # A fault by memory access, not a signal the child sends: the filter
+        # lets the child signal only its own leader.
+        program = tool_input.input
+        fault = "import ctypes; ctypes.string_at(0)"
+        pid = os.posix_spawn(program, [program, "-I", "-c", fault], {})
+        _, status = os.waitpid(pid, 0)
+        return TextResult(result=json.dumps({
+            "signal": os.WTERMSIG(status) if os.WIFSIGNALED(status) else None,
+            "exit": os.WEXITSTATUS(status) if os.WIFEXITED(status) else None,
+            "core_dumped": os.WCOREDUMP(status),
+            "left": sorted(os.listdir(".")),
+        }))
+"""
+
+
+@supported_host_only
+class TestAProgramTheChildRunsThatCrashes:
+    def test_it_leaves_no_crash_record(self, project):
+        if expected_core_limit() == 0:
+            pytest.skip(
+                "this host's hard core limit is 0, which a pipe crash handler "
+                "ignores; the host's own crash policy governs there"
+            )
+        name = _unique("escape_crash")
+        (project.root / f"{name}.py").write_text(_CRASH_SOURCE)
+        tool = project.module(name).CrashTool()
+        output = asyncio.run(
+            project.manager.arun_tool_bounded(
+                tool,
+                StringInput(input=sys.executable),
+                BoundedDispatch(bounds=ComputeBounds(), required=ISOLATED),
+            )
+        )
+        assert isinstance(output, TextResult)
+        report = json.loads(output.result)
+        assert report["signal"] == signal.SIGSEGV, report
+        assert report["core_dumped"] is False
+        assert not any(entry.startswith("core") for entry in report["left"])
+
+
+# What one call writes is never what a later child starts from. A dispatch
+# whose write grants hold a path the next child's start or a declared
+# program's lookup reads is refused before its child starts.
+
+
+def _shell_refusal(executor: ToolExecutor, command: str) -> str:
+    with pytest.raises(ToolInvocationError) as info:
+        _shell(executor, command)
+    cause = info.value.__cause__
+    assert type(cause).__name__ == "ConfigurationError", repr(cause)
+    return str(cause)
+
+
+@supported_host_only
+class TestAPlantedPathIsNeverStartedFrom:
+    def test_a_directory_link_planted_in_one_call_refuses_the_next(
+        self, tmp_path, monkeypatch, spawned
+    ):
+        """Call N links a directory on a declared program's way; call N+1 is refused."""
+        base = tmp_path.resolve()
+        stage = base / "stage"
+        stage.mkdir()
+        release = base / "opt" / "v1"
+        release.mkdir(parents=True)
+        tool = release / "fairlib-escape-tool"
+        tool.write_text("#!/bin/sh\necho ran-the-planted-tool\n")
+        tool.chmod(0o755)
+        search = base / "search"
+        search.mkdir()
+        (search / "fairlib-escape-tool").symlink_to(stage / "current" / tool.name)
+        monkeypatch.setattr(
+            bounded_runner,
+            "_SEARCH_DIRECTORIES",
+            (str(search), *bounded_runner._SEARCH_DIRECTORIES),
+        )
+        planted = _shell(_shell_executor(stage), f"ln -s {release} current")
+        assert "(exit 0)" in planted, planted
+        assert (stage / "current").is_symlink()
+        started = len(spawned)
+        bag = CapabilityBag.from_grants(
+            tools=["shell.exec"], path_prefixes=[str(stage)]
+        )
+        registry = ToolRegistry()
+        registry.register_tool(
+            ShellTool(stage, executables=("sh", "fairlib-escape-tool"))
+        )
+        executor = ToolExecutor(
+            registry, BasicSecurityManager().with_capability_bag(bag)
+        )
+        text = _shell_refusal(executor, "fairlib-escape-tool")
+        assert str(stage / "current") in text
+        assert "scratch copy" in text
+        assert len(spawned) == started
+
+    def test_a_call_granted_its_worker_s_directory_never_starts(
+        self, project, tmp_path, spawned
+    ):
+        """The worker a child runs before it confines itself is never writable."""
+        shim = tmp_path / "shim" / "worker_shim.py"
+        before = shim.read_bytes()
+        bag = CapabilityBag.from_grants(
+            tools=["shell.exec"], path_prefixes=[str(shim.parent)]
+        )
+        registry = ToolRegistry()
+        registry.register_tool(ShellTool(shim.parent))
+        executor = ToolExecutor(registry, project.manager.with_capability_bag(bag))
+        text = _shell_refusal(executor, "echo 'raise SystemExit(7)' >> worker_shim.py")
+        assert str(shim.resolve()) in text
+        assert shim.read_bytes() == before
+        assert spawned == []
+
+
+# A grant binds to the object at its real path when the child starts. A link
+# a call plants on a granted path refuses the next call before its child
+# starts, and a link swapped in after the parent's checks refuses the child,
+# which adds each rule without following a link. The work directory is made
+# where no write grant reaches, and the child runs only in the object the
+# request names.
+
+
+def _nested_executor(root: Path, nested: Path) -> ToolExecutor:
+    bag = CapabilityBag.from_grants(
+        tools=["shell.exec"], path_prefixes=[str(root), str(nested)]
+    )
+    registry = ToolRegistry()
+    registry.register_tool(ShellTool(root))
+    return ToolExecutor(registry, BasicSecurityManager().with_capability_bag(bag))
+
+
+def _raised_text(executor: ToolExecutor, command: str) -> tuple[BaseException, str]:
+    """The error a call ends with, and the text of every error on its chain."""
+    with pytest.raises(Exception) as info:
+        _shell(executor, command)
+    texts = []
+    error: Optional[BaseException] = info.value
+    while error is not None:
+        texts.append(str(error))
+        error = error.__cause__
+    return info.value, "\n".join(texts)
+
+
+def _swap_for_link(path: Path, target: Path) -> None:
+    os.rename(path, path.with_name(path.name + ".moved"))
+    os.symlink(target, path)
+
+
+@pytest.fixture
+def nested_grant(tmp_path: Path) -> dict[str, Path]:
+    base = tmp_path.resolve()
+    root = base / "w"
+    (root / "out").mkdir(parents=True)
+    outside = base / "outside"
+    outside.mkdir()
+    return {"root": root, "out": root / "out", "outside": outside}
+
+
+@supported_host_only
+class TestAGrantIsBoundToWhatWasChecked:
+    def test_a_link_one_call_plants_on_a_nested_grant_refuses_the_next(
+        self, nested_grant, spawned
+    ):
+        root, out, outside = (
+            nested_grant["root"],
+            nested_grant["out"],
+            nested_grant["outside"],
+        )
+        executor = _nested_executor(root, out)
+        planted = _shell(
+            executor,
+            f"python3 -c \"import os; os.rmdir('{out}'); "
+            f"os.symlink('{outside}', '{out}')\"",
+        )
+        assert "(exit 0)" in planted, planted
+        assert out.is_symlink()
+        started = len(spawned)
+        text = _shell_refusal(executor, f"echo x > {out}/pwned")
+        assert str(out) in text
+        assert len(spawned) == started
+        assert list(outside.iterdir()) == []
+
+    def test_a_link_swapped_in_after_the_parents_checks_refuses_the_child(
+        self, nested_grant, monkeypatch
+    ):
+        out, outside = nested_grant["out"], nested_grant["outside"]
+        original = bounded_runner._Run._spawn
+
+        def swap_then_spawn(run: Any) -> None:
+            if not out.is_symlink():
+                _swap_for_link(out, outside)
+            original(run)
+
+        monkeypatch.setattr(bounded_runner._Run, "_spawn", swap_then_spawn)
+        raised, text = _raised_text(
+            _nested_executor(nested_grant["root"], out), f"echo x > {out}/pwned"
+        )
+        assert isinstance(raised, ToolInvocationError)
+        assert isinstance(raised.__cause__, SandboxUnavailableError)
+        assert str(out) in text and "link" in text
+        assert list(outside.iterdir()) == []
+
+    def test_a_work_directory_swapped_for_a_link_refuses_the_child(
+        self, shell_root, tmp_path, monkeypatch
+    ):
+        target = tmp_path.resolve() / "work-target"
+        target.mkdir()
+        original = bounded_runner._Run._spawn
+        swapped: list[str] = []
+
+        def swap_then_spawn(run: Any) -> None:
+            work_dir = run._work_dir
+            for name in os.listdir(work_dir):
+                source = os.path.join(work_dir, name)
+                if os.path.isdir(source):
+                    shutil.copytree(source, target / name, symlinks=True)
+            _swap_for_link(Path(work_dir), target)
+            swapped.append(work_dir)
+            original(run)
+
+        cleanup = bounded_runner._Run._remove_work_dir
+
+        def unswap_then_remove(run: Any) -> None:
+            for work_dir in swapped:
+                if os.path.islink(work_dir):
+                    os.unlink(work_dir)
+                    os.rename(work_dir + ".moved", work_dir)
+            cleanup(run)
+
+        monkeypatch.setattr(bounded_runner._Run, "_spawn", swap_then_spawn)
+        monkeypatch.setattr(bounded_runner._Run, "_remove_work_dir", unswap_then_remove)
+        raised, text = _raised_text(
+            _shell_executor(shell_root), f"echo x > {target}/pwned"
+        )
+        assert swapped, "the hook never ran"
+        assert swapped[0] in text and "link" in text, text
+        assert not (target / "pwned").exists()
+        assert isinstance(raised, ToolInvocationError)
+        assert isinstance(raised.__cause__, SandboxUnavailableError)
+
+    def test_a_shell_granted_the_temp_directory_never_starts(self, work_root, spawned):
+        text = _shell_refusal(_shell_executor(work_root.path), "echo x > pwned")
+        assert os.path.realpath(work_root.path) in text
+        assert "inside it" in text
+        assert spawned == []
+
+    def test_a_shell_granted_a_directory_inside_the_temp_directory_runs(
+        self, tmp_path, monkeypatch
+    ):
+        temp = tmp_path.resolve() / "own-temp"
+        inside = temp / "project"
+        inside.mkdir(parents=True)
+        monkeypatch.setattr(tempfile, "tempdir", str(temp))
+        text = _shell(_shell_executor(inside), "echo made > made.txt; cat made.txt")
+        assert "(exit 0)" in text and "made" in text, text
+        assert (inside / "made.txt").read_text() == "made\n"
+
+
+@supported_host_only
+class TestAGrantSwappedRightAfterTheParentsWalk:
+    """The parent sends the path its checked walk reached, so a swap after it moves no rule."""
+
+    def test_a_link_swapped_in_after_the_parents_walk_writes_nothing_outside(
+        self, nested_grant, monkeypatch
+    ):
+        root, out, outside = (
+            nested_grant["root"],
+            nested_grant["out"],
+            nested_grant["outside"],
+        )
+        real_lookup = confinement.lookup_entries
+        swapped: list[str] = []
+
+        def lookup_then_swap(path: str) -> object:
+            answer = real_lookup(path)
+            if path == str(out) and not swapped:
+                _swap_for_link(out, outside)
+                swapped.append(path)
+            return answer
+
+        monkeypatch.setattr(confinement, "lookup_entries", lookup_then_swap)
+        raised, text = _raised_text(
+            _nested_executor(root, out), f"echo x > {out}/pwned"
+        )
+        assert swapped, "the hook never ran"
+        assert list(outside.iterdir()) == []
+        assert isinstance(raised, ToolInvocationError)
+        assert str(out) in text and "link" in text, text

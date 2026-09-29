@@ -51,9 +51,10 @@ prototype-grade rather than fully production-hardened.
 
 \begin{itemize}
 \item
-  \textbf{Execution-heavy workflows need harder safety boundaries.} In
-  particular, code execution should be treated as a controlled lab capability
-  unless it is moved behind proper sandboxing.
+  \textbf{Execution-heavy workflows may need harder safety boundaries.} Code
+  and shell execution run in a child one kernel confines with Landlock and
+  seccomp, on Linux only; a deployment that needs more than that boundary puts
+  the agent in a container or microVM.
 \item
   \textbf{Session handling and persistence need more infrastructure for larger
   deployments.} In-memory defaults are ideal for demos but not enough for robust
@@ -84,8 +85,8 @@ If a team wanted to push FAIR further, the roadmap is not mysterious.
   selections, observations, and final answers so behavior can be inspected and
   regressed over time.
 \item
-  \textbf{Harden execution boundaries.} Move high-risk capabilities behind
-  sandboxed or service-based isolation.
+  \textbf{Harden execution boundaries.} Put high-risk capabilities behind
+  container, microVM, or service-based isolation beyond the confined child.
 \item
   \textbf{Add persistent session and memory infrastructure.} Separate ephemeral
   conversation state from longer-lived user or tenant data.

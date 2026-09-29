@@ -351,13 +351,16 @@ class LeadingJsonRecoveredEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class ToolInputRepairedEvent(FairlibEvent):
-    """Fired when comma-separated key-value tool_input text was rewritten to a dict.
+    """Fired when a text planner read tool_input written as field=value pairs into a dict.
+
+    The text was field=value or field: value pairs (space, comma or newline
+    separated) naming the tool's declared fields.
 
     Attributes:
         provider: Short adapter or provider label.
-        tool_name: Tool whose input was repaired; empty when unknown.
-        original_text: Raw tool_input string before repair (truncated).
-        repaired_text: JSON serialization of the repaired dict (truncated).
+        tool_name: Tool whose input was read.
+        original_text: Raw tool_input string before it was read (truncated).
+        repaired_text: JSON serialization of the dict it was read into (truncated).
     """
 
     provider: str
@@ -757,13 +760,18 @@ class JobReleasedEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class JobCompletedEvent(FairlibEvent):
-    """Fired when a claimed job is marked succeeded or failed."""
+    """Fired when a claimed job is marked succeeded or failed.
+
+    result is the answer a succeeded run returned, the same value the
+    finished JobRecord stores; None on a failed completion.
+    """
 
     job_id: str
     worker_id: Optional[str]
     attempt: int
     succeeded: bool
     error: Optional[str] = None
+    result: Optional[str] = None
 
 
 @dataclass(frozen=True)

@@ -37,7 +37,9 @@ _SINGLE_TURN = {
 
 
 def _load(text: str):
-    data, _retained = load_json_with_degenerate_fallback(text, sanitizer_enabled=False)
+    data, _retained, _ = load_json_with_degenerate_fallback(
+        text, sanitizer_enabled=False
+    )
     return data
 
 
@@ -98,7 +100,7 @@ def test_fenced_degenerate_output_recovers_and_emits():
     bus = AgentEventBus()
     events: list[DegenerateOutputTrimmedEvent] = []
     bus.subscribe(DegenerateOutputTrimmedEvent, events.append)
-    data, _retained = load_json_with_degenerate_fallback(
+    data, _retained, _ = load_json_with_degenerate_fallback(
         fenced, sanitizer_enabled=True, provider="huggingface", event_bus=bus
     )
     assert data == _BATCH_TURN
@@ -116,7 +118,7 @@ def _bus_with_capture(event_type):
 def test_fence_unwrap_emits_event_on_successful_parse():
     bus, events = _bus_with_capture(MarkdownFenceStrippedEvent)
     fenced = "```json\n" + json.dumps(_BATCH_TURN) + "\n```"
-    data, _retained = load_json_with_degenerate_fallback(
+    data, _retained, _ = load_json_with_degenerate_fallback(
         fenced, sanitizer_enabled=False, provider="huggingface", event_bus=bus
     )
     assert data == _BATCH_TURN
@@ -149,7 +151,7 @@ def test_fenced_degenerate_recovery_emits_both_events():
     bus.subscribe(DegenerateOutputTrimmedEvent, trim_events.append)
     duplicated = json.dumps(_BATCH_TURN) + json.dumps(_BATCH_TURN)
     fenced = "```json\n" + duplicated + "\n```"
-    data, _retained = load_json_with_degenerate_fallback(
+    data, _retained, _ = load_json_with_degenerate_fallback(
         fenced, sanitizer_enabled=True, provider="huggingface", event_bus=bus
     )
     assert data == _BATCH_TURN
@@ -181,7 +183,7 @@ def test_role_prefixed_duplicate_json_recovers_via_sanitizer(monkeypatch):
     monkeypatch.setattr(json.JSONDecoder, "raw_decode", _no_trailing)
 
     bus, trim_events = _bus_with_capture(DegenerateOutputTrimmedEvent)
-    data, _retained = load_json_with_degenerate_fallback(
+    data, _retained, _ = load_json_with_degenerate_fallback(
         raw, sanitizer_enabled=True, provider="huggingface", event_bus=bus
     )
     assert data == _BATCH_TURN
@@ -196,7 +198,7 @@ def test_fence_and_leading_json_events_share_raw_original_length():
     bus.subscribe(LeadingJsonRecoveredEvent, leading_events.append)
     inner = json.dumps(_BATCH_TURN)
     raw = "assistant\n\n```json\n" + inner + "\n```"
-    data, leading_retained = load_json_with_degenerate_fallback(
+    data, leading_retained, _ = load_json_with_degenerate_fallback(
         raw, sanitizer_enabled=False, provider="huggingface", event_bus=bus
     )
     assert data == _BATCH_TURN
@@ -213,3 +215,35 @@ def test_fenced_garbage_still_raises_typed_from_planner():
     planner._max_actions_per_turn = 16
     with pytest.raises(PlannerParseError):
         planner._parse_response("```json\nnot json at all\n```")
+
+
+def test_the_planning_layer_keeps_one_reader_per_json_shape():
+    """The merge-base names are the readers; the escape mix rides their result."""
+    from fairlib.core.json_utils import EscapeMix
+    from fairlib.modules.planning import json_recovery
+
+    assert not hasattr(json_recovery, "load_json_response")
+    assert not hasattr(json_recovery, "try_load_leading_json")
+    data, retained, escapes = load_json_with_degenerate_fallback(
+        json.dumps(_BATCH_TURN), sanitizer_enabled=False
+    )
+    assert data == _BATCH_TURN
+    assert retained is None
+    assert isinstance(escapes, EscapeMix)
+    leading = json_recovery.try_load_leading_json_value('{"a": 1} Thought: x')
+    assert leading is not None
+    assert leading[:2] == ({"a": 1}, '{"a": 1}')
+    assert isinstance(leading[2], EscapeMix)
+
+
+def test_a_leading_value_the_decoder_refuses_is_not_read_as_no_value():
+    """A repeated key keeps its refusal; text with no leading value is None."""
+    from fairlib.modules.planning.json_recovery import try_load_leading_json_value
+
+    assert try_load_leading_json_value("Thought: no json here") is None
+    with pytest.raises(PlannerParseError, match="repeats the key"):
+        try_load_leading_json_value('{"a": 1, "a": 2}\nThought: x')
+    with pytest.raises(PlannerParseError, match="repeats the key"):
+        load_json_with_degenerate_fallback(
+            'assistant:\n{"a": 1, "a": 2} trailing', sanitizer_enabled=False
+        )

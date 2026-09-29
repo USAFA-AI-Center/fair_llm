@@ -39,7 +39,7 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
 )
 from fairlib.core.sandbox import IsolationLevel, JsonValue, bounded_entry_point
-from fairlib.core.security_context import current_security_manager
+from fairlib.core.security_context import current_isolation, current_security_manager
 from fairlib.modules.security.confinement import prctl, syscall, table_for_machine
 
 _PIPE_ATOMIC_BYTES = 4096
@@ -950,7 +950,8 @@ class SelftestTool(AbstractTool):
     size in the working directory; raise:text raises ConfigurationError;
     raise_tool:text raises ToolInputValidationError, which carries a kind;
     wrong_type returns something that is not a ToolOutput; manager reports
-    whether a security manager is bound inside the child; bag reports, as
+    whether a security manager is bound inside the child; isolation reports
+    the level current_isolation reads where the tool runs; bag reports, as
     JSON, the bound manager's type and bag, its external-call ceiling and
     the child's home directory. The grant probes take an absolute path:
     check_path asks the bound manager for it, so a bag that does not grant
@@ -1005,6 +1006,10 @@ class SelftestTool(AbstractTool):
         if command == "manager":
             bound = current_security_manager() is not None
             return TextResult(result=f"manager bound: {bound}")
+        if command == "isolation":
+            level = current_isolation()
+            shown = "None" if level is None else level.value
+            return TextResult(result=f"isolation: {shown}")
         if command == "bag":
             return TextResult(result=json.dumps(_bound_bag_view()))
         if command == "check_path":

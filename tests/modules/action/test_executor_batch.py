@@ -12,7 +12,7 @@ from typing import List
 
 import pytest
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     ToolBatchScheduledEvent,
@@ -515,3 +515,71 @@ async def test_batch_of_one_emits_scheduled_event():
 
     assert len(scheduled) == 1
     assert scheduled[0].batch_size == 1
+
+
+class _RaisingTool(AbstractTool):
+    """A read-only tool that fails with the exception it was built with."""
+
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+    description = "Fails on purpose."
+
+    def __init__(self, name: str, exc: Exception) -> None:
+        self.name = name
+        self._exc = exc
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        raise self._exc
+
+
+def _run_one(tool: AbstractTool) -> ToolCallResult:
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    (result,) = asyncio.run(
+        ToolExecutor(registry).aexecute_batch(
+            [Action(tool_name=tool.name, tool_input="x")]
+        )
+    )
+    return result
+
+
+def test_an_untyped_exception_from_a_tool_logs_at_error_with_its_traceback(caplog):
+    """A tool that raises a raw exception broke the tool contract: loud."""
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
+        result = _run_one(_RaisingTool("buggy", KeyError("missing")))
+
+    assert result.succeeded is False
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1
+    assert "buggy" in errors[0].getMessage()
+    assert "KeyError" in errors[0].getMessage()
+    assert errors[0].exc_info is not None
+
+
+def test_a_typed_tool_failure_is_not_logged_as_an_error(caplog):
+    """A ToolInvocationError is the tool's handled failure; the event carries it."""
+    import logging
+
+    failure = ToolInvocationError("no such city", tool_name="typed")
+    with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
+        result = _run_one(_RaisingTool("typed", failure))
+
+    assert result.succeeded is False
+    assert result.error is failure
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_a_typed_non_invocation_failure_from_a_tool_is_not_logged_as_an_error(caplog):
+    """Any fairlib error type is a typed failure, not a broken tool contract."""
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
+        result = _run_one(_RaisingTool("typed", ConfigurationError("not set up")))
+
+    assert result.succeeded is False
+    assert result.error is not None
+    assert "not set up" in result.observation
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

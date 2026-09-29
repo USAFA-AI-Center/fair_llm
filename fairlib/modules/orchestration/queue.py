@@ -39,7 +39,12 @@ from fairlib.core.interfaces.orchestration import (
     JobStatus,
     OrchestrationLimits,
 )
-from fairlib.core.limits import exact_isinstance, exact_str, exception_text
+from fairlib.core.limits import (
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    type_name,
+)
 from fairlib.core.posix_file_lock import PosixFileLock
 from fairlib.modules.orchestration.limits import resolve_orchestration_limits
 
@@ -358,8 +363,14 @@ class FileWorkQueue(AbstractWorkQueue):
         error: Optional[str] = None,
         worker_id: str,
         lease_token: str,
+        result: Optional[str] = None,
     ) -> JobRecord:
-        """Mark a claimed job finished; only the live claim generation may complete."""
+        """Mark a claimed job finished; only the live claim generation may complete.
+
+        A succeeded completion stores result on the finished record and the
+        JobCompletedEvent; a failed one refuses a result, and a result that
+        is not text is refused rather than stored as its repr.
+        """
         jid = _safe_job_id(job_id)
         worker = exact_str(worker_id)
         token = exact_str(lease_token)
@@ -367,6 +378,17 @@ class FileWorkQueue(AbstractWorkQueue):
             raise ConfigurationError("worker_id must be a non-empty string.")
         if not token:
             raise ConfigurationError("lease_token must be a non-empty string.")
+        if result is not None and not succeeded:
+            raise ConfigurationError(
+                "a failed completion has no result; pass result only with "
+                "succeeded=True."
+            )
+        if result is not None and not exact_isinstance(result, str):
+            raise ConfigurationError(
+                f"result is a {type_name(result)}, not text; pass the answer "
+                "text or None."
+            )
+        answer = exact_str(result) if result is not None else None
         with self._queue_lock():
             claim_marker = self._require_live_claim_unlocked(
                 jid, worker=worker, token=token
@@ -386,6 +408,7 @@ class FileWorkQueue(AbstractWorkQueue):
                 last_error=error,
                 lineage=record.lineage,
                 lease_token=None,
+                result=answer,
             )
             done_path = self._done / f"{jid}.json"
             self._write(done_path, finished)
@@ -399,6 +422,7 @@ class FileWorkQueue(AbstractWorkQueue):
                     attempt=finished.attempt,
                     succeeded=succeeded,
                     error=error,
+                    result=answer,
                 )
             )
             return finished
@@ -633,6 +657,7 @@ class FileWorkQueue(AbstractWorkQueue):
             "lease_token": record.lease_token,
             "restart_reason": record.restart_reason,
             "restart_backoff_seconds": record.restart_backoff_seconds,
+            "result": record.result,
         }
 
     def _read_or_quarantine(self, path: Path) -> Optional[JobRecord]:
@@ -722,4 +747,9 @@ class FileWorkQueue(AbstractWorkQueue):
                 else None
             ),
             restart_backoff_seconds=restart_backoff,
+            result=(
+                exact_str(data.get("result"))
+                if data.get("result") is not None
+                else None
+            ),
         )

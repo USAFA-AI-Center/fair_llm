@@ -86,7 +86,9 @@ write_dirs and write_files for one that does; all empty below the isolated
 level and without a bag), required (the isolation level the run requires, by
 its public name: bounded or isolated), collect_artifacts (true when the
 reply carries the files the entry point left, false for a tool dispatch,
-whose output is its value alone) and result_fd (a descriptor number of 3 or
+whose output is its value alone), work_dir (the real path of the directory
+the child runs in; an isolated child confines itself only when the object
+there is its working directory) and result_fd (a descriptor number of 3 or
 more). The request is parsed under the interpreter's default integer digit
 limit, so a longer integer travels as a string. The parent enforces its
 configured request cap; the child refuses only a length above
@@ -125,6 +127,7 @@ the exit code that goes with each.
 
 import base64
 import binascii
+import contextvars
 import errno
 import importlib
 import importlib.util
@@ -173,7 +176,7 @@ __all__ = [
     "result_fd_of",
 ]
 
-PROTOCOL_VERSION = 8
+PROTOCOL_VERSION = 9
 
 PREFIX_DIGITS = 8
 """Hexadecimal digits in a frame's length prefix."""
@@ -269,6 +272,7 @@ FIELD_WRITE_FILES = "write_files"
 FIELD_REQUIRED = "required"
 FIELD_COLLECT_ARTIFACTS = "collect_artifacts"
 FIELD_RESULT_FD = "result_fd"
+FIELD_WORK_DIR = "work_dir"
 FIELD_ISOLATION = "isolation"
 FIELD_PID = "pid"
 FIELD_GROUP_LEADER = "group_leader"
@@ -304,6 +308,7 @@ _REQUEST_FIELDS: frozenset[str] = frozenset(
         FIELD_REQUIRED,
         FIELD_COLLECT_ARTIFACTS,
         FIELD_RESULT_FD,
+        FIELD_WORK_DIR,
     }
 )
 
@@ -643,6 +648,7 @@ class WorkerRequest:
     required: str
     collect_artifacts: bool
     result_fd: int
+    work_dir: str
 
 
 def build_request(
@@ -663,6 +669,7 @@ def build_request(
     required: str,
     collect_artifacts: bool,
     result_fd: int,
+    work_dir: str,
 ) -> dict[str, object]:
     """Return the request message for one run, ready for encode_frame.
 
@@ -689,6 +696,7 @@ def build_request(
         FIELD_REQUIRED: required,
         FIELD_COLLECT_ARTIFACTS: collect_artifacts,
         FIELD_RESULT_FD: result_fd,
+        FIELD_WORK_DIR: work_dir,
     }
 
 
@@ -836,6 +844,9 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
     result_fd = result_fd_of(frame)
     if result_fd is None:
         return "The request's result_fd is not a descriptor number of 3 or more."
+    work_dir = frame[FIELD_WORK_DIR]
+    if type(work_dir) is not str or not os.path.isabs(work_dir):
+        return "The request's work_dir is not an absolute path."
     module, _, function = entry_point.partition(":")
     return WorkerRequest(
         entry_point=entry_point,
@@ -861,6 +872,7 @@ def parse_request(frame: Mapping[str, object]) -> Union[WorkerRequest, str]:
         required=required,
         collect_artifacts=collect,
         result_fd=result_fd,
+        work_dir=work_dir,
     )
 
 
@@ -1362,7 +1374,8 @@ class _Worker:
 
         The ruleset grants the interpreter, its libraries, the fairlib code
         packages, the origins and the path grants the request names and the
-        working directory. The child must lead its own process group, because the
+        work directory it names, which must be the directory this child runs
+        in. The child must lead its own process group, because the
         signal scope names that group. Every step is checked, and a step
         that does not take refuses the run: nothing runs half confined.
         """
@@ -1382,14 +1395,23 @@ class _Worker:
         table = module.table_for_machine(support.arch)
         if table is None:
             return f"The {support.arch} architecture has no syscall table."
+        refusal = module.work_root_refusal(table, request.work_dir)
+        if refusal is not None:
+            return refusal
         rules = module.build_rule_set(
-            os.getcwd(),
+            request.work_dir,
             module.InterpreterLayout.current(),
             read_dirs=(*request.origin_read_dirs, *request.grant_read_dirs),
             read_files=(*request.origin_read_files, *request.grant_read_files),
             list_dirs=request.origin_list_dirs,
             write_dirs=request.grant_write_dirs,
             write_files=request.grant_write_files,
+            bag_paths=(
+                *request.grant_read_dirs,
+                *request.grant_read_files,
+                *request.grant_write_dirs,
+                *request.grant_write_files,
+            ),
         )
         if isinstance(rules, str):
             return rules
@@ -1606,8 +1628,44 @@ class _Worker:
             )
         return None
 
+    def _bind_isolation(self, required: str, memory_bound: bool) -> Optional[Reply]:
+        """Bind the level this child runs under, so current_isolation reads it.
+
+        It is reached only after the confinement took, so the level the
+        request required is the level achieved. It is bound in this process
+        alone, never in the parent, and for every entry point, code runs
+        included. A fairlib that cannot bind it is a failure of the install,
+        reported as the internal status; a MemoryError under a memory bound
+        is the memory status.
+        """
+        try:
+            from fairlib.core.sandbox import IsolationLevel
+            from fairlib.core.security_context import _bind_isolation
+
+            _bind_isolation(IsolationLevel(required))
+        except MemoryError:
+            if memory_bound:
+                return Reply(STATUS_MEMORY, _MEMORY_TEXT)
+            return Reply(
+                STATUS_INTERNAL,
+                "The isolation level could not be bound in the child: it ran out "
+                "of memory.",
+            )
+        except Exception as exc:  # a broken install still owes the parent a status
+            name, _ = describe_exception(exc, 80)
+            return Reply(
+                STATUS_INTERNAL,
+                f"The isolation level could not be bound in the child: {name}.",
+            )
+        return None
+
     def _serve(self, request: WorkerRequest) -> Reply:
-        """Import the entry point, bound its CPU, call it, and describe the outcome."""
+        """Import the entry point, bound it, bind its level, call it, describe the outcome.
+
+        The level current_isolation reads is bound after every bound took,
+        in a copy of this process's context that the entry point is then
+        called in, so the binding reaches the entry point and nothing else.
+        """
         memory_bound = request.memory_bytes != 0
         target = resolve_entry_point(
             request.module,
@@ -1621,11 +1679,14 @@ class _Worker:
         refusal = self._limit_cpu(request.cpu_seconds)
         if refusal is None:
             refusal = self._arm_file_size_signal(request.file_bytes)
+        context = contextvars.copy_context()
+        if refusal is None:
+            refusal = context.run(self._bind_isolation, request.required, memory_bound)
         if refusal is not None:
             return refusal
         collect = request.collect_artifacts
         try:
-            value = target(**request.arguments)
+            value = context.run(target, **request.arguments)
         except BaseException as exc:  # whatever the entry point raised is the outcome
             if memory_bound and type(exc) is MemoryError:
                 return Reply(STATUS_MEMORY, _MEMORY_TEXT)

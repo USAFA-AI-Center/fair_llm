@@ -125,7 +125,9 @@ async def run_pre_tool_hook(
     )
     if not result.proceed:
         reason = bound_feedback(result.reason or "blocked by lifecycle hook")
-        return action, synthetic_tool_observation(action.tool_name, reason)
+        return action, synthetic_tool_observation(
+            action.tool_name, reason, dispatched=False
+        )
     if result.override_tool_input is not None:
         return Action(
             tool_name=action.tool_name,
@@ -169,7 +171,9 @@ async def apply_post_tool_hook(
     if not result.proceed:
         reason = bound_feedback(result.reason or "blocked by lifecycle hook")
         return outcome._replace(
-            observation=synthetic_tool_observation(outcome.tool_name, reason),
+            observation=synthetic_tool_observation(
+                outcome.tool_name, reason, dispatched=outcome.dispatched
+            ),
             succeeded=False,
         )
     if result.override_observation is not None:

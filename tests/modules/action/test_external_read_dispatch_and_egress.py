@@ -4,19 +4,25 @@ import asyncio
 import logging
 import time
 from typing import List, Optional
+from urllib.parse import urlparse
 
 import pytest
 from pydantic import BaseModel
 
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
+    CapabilityDeniedError,
     ConfigurationError,
     EgressPolicyDeniedError,
     NetworkEgressDeniedError,
     ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import NetworkEgressDeniedEvent, ToolBatchScheduledEvent
+from fairlib.core.events import (
+    CapabilityDeniedEvent,
+    NetworkEgressDeniedEvent,
+    ToolBatchScheduledEvent,
+)
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import (
     VERIFIED_NO_AGENT_SIDE_EGRESS,
@@ -26,9 +32,8 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
 )
 from fairlib.core.message import Action
+from fairlib.core.security_context import current_security_manager
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.builtin_tools.data_extractor import ContentFetcher
-from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
@@ -381,19 +386,38 @@ def test_malformed_network_egress_batch_path() -> None:
     assert results[0].error.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
-def test_web_searcher_declared_egress_passes_allowlist() -> None:
-    tool = WebSearcherTool(
-        {
-            "google_api_key": "test",
-            "google_search_engine_id": "test",
-        }
-    )
+class _HttpsReadTool(AbstractTool):
+    name = "https_read"
+    description = "idempotent read against one HTTPS endpoint"
+    input_schema = _HostInput
+    output_schema = TextResult
+    side_effect = SideEffect.EXTERNAL_READ
+    reaches_network = True
+    network_egress = (("api.example.com", 443),)
+
+    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        return TextResult(result=tool_input.host)
+
+
+def test_declared_https_egress_passes_a_matching_allowlist_only() -> None:
+    """An EXTERNAL_READ tool's declared host and port pass an allowlist naming that exact pair."""
+    tool = _HttpsReadTool()
     registry = ToolRegistry()
     registry.register_tool(tool)
-    mgr = BasicSecurityManager(allowed_egress=[("www.googleapis.com", 443)])
-    ex = ToolExecutor(registry, security_manager=mgr)
-    assert tool.network_egress == (("www.googleapis.com", 443),)
-    ex._check_network_egress(tool)  # does not raise
+    assert tool.side_effect is SideEffect.EXTERNAL_READ
+    allowed = ToolExecutor(
+        registry,
+        security_manager=BasicSecurityManager(
+            allowed_egress=[("api.example.com", 443)]
+        ),
+    )
+    allowed._check_network_egress(tool)  # does not raise
+    other_port = ToolExecutor(
+        registry,
+        security_manager=BasicSecurityManager(allowed_egress=[("api.example.com", 80)]),
+    )
+    with pytest.raises(NetworkEgressDeniedError):
+        other_port._check_network_egress(tool)
 
 
 def test_empty_network_egress_rejected_at_registration() -> None:
@@ -436,28 +460,6 @@ def test_verified_no_agent_side_egress_allowed_under_allowlist() -> None:
     assert asyncio.run(ex.aexecute("stdio_like", {"host": "x"})) == "ok"
 
 
-def test_content_fetcher_denies_off_allowlist_host() -> None:
-    mgr = BasicSecurityManager(allowed_egress=[("allowed.host", 443)])
-    fetcher = ContentFetcher(security_manager=mgr, tool_name="content_fetcher")
-    with pytest.raises(NetworkEgressDeniedError):
-        fetcher.fetch("https://blocked.host/path")
-
-
-def test_content_fetcher_redirect_raises_typed_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from unittest.mock import MagicMock
-
-    fetcher = ContentFetcher(tool_name="content_fetcher")
-    resp = MagicMock()
-    resp.status_code = 302
-    monkeypatch.setattr(fetcher.session, "get", lambda *a, **k: resp)
-    with pytest.raises(ToolInvocationError) as ei:
-        fetcher.fetch("https://example.com/redirect")
-    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
-    assert ei.value.retryable is False
-
-
 def test_string_side_effect_rejected_at_registration() -> None:
     registry = ToolRegistry()
 
@@ -489,16 +491,6 @@ def test_validate_network_egress_rejects_out_of_range_port() -> None:
         validate_network_egress_declaration(
             [("host.example", 70000)], tool_name="probe"
         )
-
-
-def test_web_searcher_is_external_read() -> None:
-    tool = WebSearcherTool(
-        {
-            "google_api_key": "test",
-            "google_search_engine_id": "test",
-        }
-    )
-    assert tool.side_effect is SideEffect.EXTERNAL_READ
 
 
 class _DuckRestrictiveManager:
@@ -620,49 +612,91 @@ def test_grading_tool_huggingface_adapter_allowed_under_allowlist() -> None:
     ex._check_network_egress(tool)
 
 
-def test_web_data_extractor_denied_without_static_declaration() -> None:
-    from unittest.mock import MagicMock
+class _UrlInput(BaseModel):
+    url: str
 
-    from fairlib.modules.action.tools.builtin_tools.data_extractor import (
-        WebDataExtractor,
-    )
 
-    llm = MagicMock()
-    mgr = BasicSecurityManager(allowed_egress=[("example.com", 443)])
-    tool = WebDataExtractor(llm=llm, security_manager=mgr)
+class _RuntimeHostCheckingTool(AbstractTool):
+    """Declares one host and checks each host it reaches from its input at run time."""
+
+    name = "runtime_host_reader"
+    description = "reads a URL after checking its host with the bound manager"
+    input_schema = _UrlInput
+    output_schema = TextResult
+    side_effect = SideEffect.EXTERNAL_READ
+    reaches_network = True
+    network_egress = (("allowed.host", 443),)
+
+    async def acall(self, tool_input: _UrlInput) -> ToolOutput:
+        host = urlparse(tool_input.url).hostname or ""
+        manager = current_security_manager()
+        assert manager is not None
+        try:
+            manager.validate_network_egress(host, 443)
+        except CapabilityDeniedError as exc:
+            raise NetworkEgressDeniedError(
+                str(exc), host=host, port=443, tool_name=self.name
+            ) from exc
+        except EgressPolicyDeniedError as exc:
+            raise NetworkEgressDeniedError(
+                str(exc), host=exc.host, port=exc.port, tool_name=self.name
+            ) from exc
+        return TextResult(result=f"read {host}")
+
+
+def _runtime_host_executor(
+    mgr: BasicSecurityManager,
+) -> tuple[ToolExecutor, list[NetworkEgressDeniedEvent], list[CapabilityDeniedEvent]]:
     registry = ToolRegistry()
-    registry.register_tool(tool)
-    ex = ToolExecutor(registry, security_manager=mgr)
-    with pytest.raises(ToolInvocationError) as ei:
-        ex._check_network_egress(tool)
-    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
-
-
-def test_web_data_extractor_acall_propagates_runtime_egress_denial() -> None:
-    from unittest.mock import MagicMock
-
-    from fairlib.modules.action.tools.builtin_tools.data_extractor import (
-        WebDataExtractor,
+    registry.register_tool(_RuntimeHostCheckingTool())
+    events = AgentEventBus()
+    egress: list[NetworkEgressDeniedEvent] = []
+    capability: list[CapabilityDeniedEvent] = []
+    events.subscribe(NetworkEgressDeniedEvent, egress.append)
+    events.subscribe(CapabilityDeniedEvent, capability.append)
+    return (
+        ToolExecutor(registry, security_manager=mgr, events=events),
+        egress,
+        capability,
     )
 
-    llm = MagicMock()
+
+def test_runtime_host_denial_from_acall_propagates_with_an_egress_event() -> None:
     mgr = BasicSecurityManager(allowed_egress=[("allowed.host", 443)])
-    tool = WebDataExtractor(
-        llm=llm,
-        security_manager=mgr,
-        network_egress=[("allowed.host", 443)],
+    ex, egress, capability = _runtime_host_executor(mgr)
+    assert (
+        asyncio.run(
+            ex.aexecute("runtime_host_reader", {"url": "https://allowed.host/"})
+        )
+        == "read allowed.host"
     )
-    registry = ToolRegistry()
-    registry.register_tool(tool)
-    ex = ToolExecutor(registry, security_manager=mgr)
     with pytest.raises(NetworkEgressDeniedError) as ei:
         asyncio.run(
-            ex.aexecute(
-                "web_data_extractor",
-                {"input": '{"urls": [{"url": "https://blocked.host/data.csv"}]}'},
-            )
+            ex.aexecute("runtime_host_reader", {"url": "https://blocked.host/data.csv"})
         )
-    assert ei.value.tool_name == "web_data_extractor"
+    assert ei.value.tool_name == "runtime_host_reader"
+    assert ei.value.host == "blocked.host"
+    assert [(e.host, e.port) for e in egress] == [("blocked.host", 443)]
+    assert capability == []
+
+
+def test_runtime_host_bag_denial_from_acall_is_a_capability_denied_event() -> None:
+    bag = CapabilityBag.from_grants(
+        hosts=["allowed.host:443"], tools=["runtime_host_reader"]
+    )
+    ex, egress, capability = _runtime_host_executor(
+        BasicSecurityManager(capability_bag=bag)
+    )
+    with pytest.raises(NetworkEgressDeniedError) as ei:
+        asyncio.run(
+            ex.aexecute("runtime_host_reader", {"url": "https://blocked.host/data.csv"})
+        )
+    assert ei.value.tool_name == "runtime_host_reader"
+    assert type(ei.value.__cause__) is CapabilityDeniedError
+    assert [(e.grant_kind, e.tool_name) for e in capability] == [
+        ("host", "runtime_host_reader")
+    ]
+    assert egress == []
 
 
 class _LegacyNetworkEgressManager(AbstractSecurityManager):

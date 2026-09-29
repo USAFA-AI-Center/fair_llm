@@ -44,6 +44,27 @@ _HELPER_OWNED_KWARGS = ("llm", "planner", "tool_executor", "memory")
 logger = get_logger(__name__)
 
 
+def _idle_worker_bag(
+    tool: WorkerAgentTool, security_manager: AbstractSecurityManager
+) -> Optional[CapabilityBag]:
+    """The bag a worker's executor carries outside a delegation.
+
+    When a bag governs the worker - the manager carries one, or the tool
+    attenuates under its own parent bag on every delegation - the worker is
+    fail-closed between delegations: an empty bag, replaced by the
+    attenuated child only for the duration of a delegation. Installing the
+    manager's own bag instead would let a direct worker run skip the
+    attenuation. When no bag governs the worker, no grants are enforced
+    anywhere in the team, and an empty bag would deny the worker's own
+    model call on every delegation, so the clone carries no bag either.
+    """
+    if security_manager.get_capability_bag() is not None:
+        return CapabilityBag()
+    if tool.parent_bag is not None:
+        return CapabilityBag()
+    return None
+
+
 def _propagate_security_manager(
     worker_tools: Sequence[AbstractTool],
     security_manager: Optional[AbstractSecurityManager],
@@ -54,6 +75,10 @@ def _propagate_security_manager(
 
     Each worker receives a cloned security manager so capability-bag
     attenuation on one worker cannot mutate the parent's bag mid fan-out.
+    A worker whose executor already carries its own security manager keeps
+    it: that is the adopter's policy for the worker, so the manager's is not
+    forwarded. Under a parent bag, each delegation still runs under the
+    attenuated child bag, installed on a copy of the worker's own manager.
     """
     if security_manager is None:
         return
@@ -79,18 +104,25 @@ def _propagate_security_manager(
         else:
             existing = executor.security_manager
             if existing is not None and existing is not security_manager:
-                logger.warning(
-                    "Skipping security_manager propagation for worker tool '%s': "
-                    "executor already has a security manager.",
-                    tool.name,
-                )
+                # The worker's own manager is kept on purpose, so this is
+                # reported, not warned about; the line says what governs it.
+                if tool.parent_bag is not None:
+                    logger.info(
+                        "Worker tool '%s' keeps its executor's own security "
+                        "manager; each delegation runs under the attenuated "
+                        "child bag on a copy of it.",
+                        tool.name,
+                    )
+                else:
+                    logger.info(
+                        "Worker tool '%s' keeps its executor's own security "
+                        "manager; the manager's security manager is not "
+                        "forwarded to it.",
+                        tool.name,
+                    )
             else:
-                # Clone egress/patterns but install an empty bag until
-                # WorkerAgentTool attenuates on acall. Pre-installing the
-                # manager bag would let a direct worker.arun() bypass spawn
-                # attenuation (fail-open). Empty bag is fail-closed.
                 executor.security_manager = security_manager.with_capability_bag(
-                    CapabilityBag()
+                    _idle_worker_bag(tool, security_manager)
                 )
         nested: list[AbstractTool] = []
         worker_planner = getattr(tool.worker, "planner", None)
@@ -214,7 +246,10 @@ def build_worker_manager(
             input before dispatch. The same manager is also applied to each
             nested worker agent's ToolExecutor so egress policy is enforced at
             every delegation level (set security_manager on each agent if you
-            build workers outside this helper).
+            build workers outside this helper). A worker whose executor
+            already carries a security manager keeps its own; under a
+            capability bag its delegations still run under the attenuated
+            child bag.
         capability_bag: Optional default-deny grant bag for the manager and
             attenuated onto worker tools that do not already set parent_bag.
             When set and security_manager is None, a BasicSecurityManager

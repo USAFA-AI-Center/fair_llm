@@ -267,6 +267,24 @@ def test_a_two_turn_key_value_transcript_splits_into_two_turns():
     _planner(SimpleReActPlanner, Example(TWO_KV_TURNS)).validate_examples()
 
 
+def test_a_turn_ends_at_the_observation_line_after_its_tool_input():
+    blocks = kv.simple_react_kv_blocks(TWO_KV_TURNS)
+    assert blocks[0] == "Thought: first\nAction:\ntool_name: calc\ntool_input: 1\n"
+
+
+def test_a_multi_line_tool_input_turn_followed_by_its_observation_validates():
+    text = (
+        "Thought: first\nAction:\ntool_name: calc\ntool_input: {\n"
+        '  "expression": "1 + 1"\n}\n'
+        "  Observation: 2\n"
+        "Thought: second\nAction:\ntool_name: final_answer\ntool_input: 2\n"
+    )
+    blocks = kv.simple_react_kv_blocks(text)
+    assert len(blocks) == 2
+    assert "Observation" not in blocks[0]
+    _planner(SimpleReActPlanner, Example(text)).validate_examples()
+
+
 def test_a_second_thought_line_before_the_action_stays_in_the_turn():
     # The matcher reads everything up to Action: as the thought, so the
     # splitter must not cut the turn at the second Thought: line.
@@ -470,3 +488,37 @@ def test_a_refused_example_is_reported_by_its_plain_name():
     planner = _planner(ReActPlanner, Example("no turn here", name=_HostileName("bad")))
     with pytest.raises(ConfigurationError, match=r"example 1 \('bad'\)"):
         planner.validate_examples()
+
+
+def test_a_turn_without_an_observation_before_one_with_it_splits_cleanly():
+    text = (
+        "Thought: a\nAction:\ntool_name: calc\ntool_input: 1\n"
+        "Thought: b\nAction:\ntool_name: calc\ntool_input: 2\n"
+        "Observation: 2\n"
+        "Thought: c\nAction:\ntool_name: final_answer\ntool_input: done\n"
+    )
+    blocks = kv.simple_react_kv_blocks(text)
+    assert blocks == [
+        "Thought: a\nAction:\ntool_name: calc\ntool_input: 1\n",
+        "Thought: b\nAction:\ntool_name: calc\ntool_input: 2\n",
+        "Thought: c\nAction:\ntool_name: final_answer\ntool_input: done\n",
+    ]
+    _planner(SimpleReActPlanner, Example(text)).validate_examples()
+
+
+def test_the_observation_search_scans_each_turn_once(monkeypatch):
+    """The work of finding Observation lines is linear in the text, not per turn."""
+    turn = "Thought: a\nAction:\ntool_name: calc\ntool_input: 1\n"
+    text = turn * 500 + "Observation: 1\n"
+    scanned = 0
+    real = kv._find_line_label
+
+    def counting(text_, label, start=0, *, lower=None, end=None):
+        nonlocal scanned
+        if label.startswith("Observation"):
+            scanned += (len(text_) if end is None else end) - start
+        return real(text_, label, start, lower=lower, end=end)
+
+    monkeypatch.setattr(kv, "_find_line_label", counting)
+    assert len(kv.simple_react_kv_blocks(text)) == 500
+    assert scanned <= len(text)

@@ -93,20 +93,20 @@ def test_ten_step_run_prepares_the_builder_once(monkeypatch):
     monkeypatch.setattr(PromptBuilder, "clone", counting_clone)
 
     schema_renders = {"n": 0}
-    original_render = items_mod.render_schema_fields
+    original_render = items_mod.render_schema_hint
 
     def counting_render(schema):
         schema_renders["n"] += 1
         return original_render(schema)
 
-    monkeypatch.setattr(items_mod, "render_schema_fields", counting_render)
+    monkeypatch.setattr(items_mod, "render_schema_hint", counting_render)
 
     planner = ReActPlanner(llm=None, tool_registry=_registry(12))
     for _ in range(10):
         planner._prepare_and_build_messages(HISTORY, "go")
 
     assert clone_calls["n"] == 1, "builder must be prepared once, not per step"
-    assert schema_renders["n"] <= 12, (
+    assert 1 <= schema_renders["n"] <= 12, (
         "each tool's schema renders at most once across the run"
     )
 

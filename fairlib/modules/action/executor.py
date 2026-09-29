@@ -3,7 +3,14 @@
 import asyncio
 import json
 from dataclasses import fields as dataclass_fields
-from typing import List, Optional, Sequence, Tuple
+from typing import (
+    Callable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from pydantic import BaseModel, ValidationError
 
@@ -12,6 +19,7 @@ from fairlib.core.errors import (
     CapabilityDeniedError,
     ConfigurationError,
     EgressPolicyDeniedError,
+    FairlibError,
     NetworkEgressDeniedError,
     SandboxUnavailableError,
     ToolInputValidationError,
@@ -35,17 +43,36 @@ from fairlib.core.interfaces.tools import (
     AbstractToolRegistry,
     SideEffect,
     ToolOutput,
+    is_payload_schema,
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
 )
-from fairlib.core.limits import exact_isinstance, exact_str, exception_text
+from fairlib.core.limits import (
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    exception_type_name,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action
-from fairlib.core.prompts.schema_render import render_schema_hint
+from fairlib.core.prompts.schema_render import (
+    ToolInputShape,
+    read_tool_input_text,
+    render_schema_hint,
+    undeclared_keys_message,
+)
 from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, isolation_satisfies
 from fairlib.core.security_context import (
     reset_security_manager,
     set_security_manager,
+)
+from fairlib.core.tool_input_schema import (
+    input_json_schema,
+    input_schema_required,
+    input_wire_dump,
+    is_json_text,
+    resolve_ref,
+    undeclared_input_keys,
 )
 from fairlib.core.tool_observations import synthetic_tool_observation
 
@@ -93,6 +120,39 @@ def _hold_to_declaration(
         "rather than run without it.",
         required=declared,
         available=_levels_of(manager),
+    )
+
+
+def _hold_to_class(
+    tool: AbstractTool,
+    tool_name: str,
+    manager: Optional[AbstractSecurityManager],
+) -> None:
+    """Refuse an instance whose isolation does not satisfy its class declaration.
+
+    A class that declares a level promises that guarantee for every
+    instance, so an instance may raise it but never lower it: an instance
+    value of None, or a level that does not satisfy the class level, raises
+    SandboxUnavailableError before any policy is asked, with a manager
+    bound or none. A class that declares no level, or a value that is not
+    an IsolationLevel on either side, is left to the checks that follow.
+    """
+    declared = getattr(type(tool), "isolation", None)
+    if type(declared) is not IsolationLevel:
+        return
+    held = getattr(tool, "isolation", None)
+    if held is not None and type(held) is not IsolationLevel:
+        return
+    if held is not None and isolation_satisfies(held, declared):
+        return
+    shown = "None" if held is None else held.value
+    raise SandboxUnavailableError(
+        f"Tool '{tool_name}' is a {type(tool).__name__}, whose class declares "
+        f"the {declared.value} level, and this instance's isolation is {shown}, "
+        "which does not satisfy it. An instance may raise its class's level but "
+        "never lower it, so the dispatch is refused rather than run without it.",
+        required=declared,
+        available=_levels_of(manager) if manager is not None else (),
     )
 
 
@@ -415,8 +475,9 @@ class ToolExecutor(AbstractToolExecutor):
                     reason=str(exc),
                 )
             elif exact_isinstance(exc, NetworkEgressDeniedError):
-                # Runtime host denial from a tool (e.g. data_extractor): emit
-                # CapabilityDeniedEvent when the cause is a bag denial.
+                # Runtime host denial from a tool that checks each host it
+                # reaches: emit CapabilityDeniedEvent when the cause is a bag
+                # denial.
                 cause = exc.__cause__
                 if exact_isinstance(cause, CapabilityDeniedError):
                     self._emit_capability_denied(
@@ -434,6 +495,17 @@ class ToolExecutor(AbstractToolExecutor):
                     )
             raise
         except Exception as exc:
+            if not exact_isinstance(exc, FairlibError):
+                # A tool fails by raising ToolInvocationError; an untyped
+                # exception is a defect in the tool, so it is logged loudly
+                # here, once, with its traceback. Typed failures are handled
+                # outcomes that ToolCallPostEvent carries.
+                logger.error(
+                    "Tool '%s' raised an untyped %s; the call fails with its text.",
+                    tool_name,
+                    exception_type_name(exc),
+                    exc_info=exc,
+                )
             raise ToolInvocationError.wrap(tool_name, exc) from exc
         finally:
             reset_security_manager(security_token)
@@ -451,7 +523,7 @@ class ToolExecutor(AbstractToolExecutor):
         if rendered is None:
             raise ToolInvocationError(
                 synthetic_tool_observation(
-                    tool_name, "tool returned no rendered output"
+                    tool_name, "tool returned no rendered output", dispatched=True
                 ),
                 tool_name=tool_name,
                 raw_output=type(result).__name__,
@@ -477,8 +549,13 @@ class ToolExecutor(AbstractToolExecutor):
         IsolationLevel.ISOLATED answered None, or any declared tool
         answered a required level that does not satisfy its declaration, is
         a SandboxUnavailableError, never an in-process or weaker run.
+
+        Before either, an instance whose isolation does not satisfy its
+        class declaration is refused with SandboxUnavailableError, with a
+        manager bound or none.
         """
         manager = self.security_manager
+        _hold_to_class(tool, tool_name, manager)
         if manager is not None and callable(
             getattr(manager, "compute_bounds_for", None)
         ):
@@ -654,6 +731,18 @@ class ToolExecutor(AbstractToolExecutor):
                 call_id=action.call_id,
             )
         except Exception as exc:
+            if not exact_isinstance(exc, FairlibError):
+                # A raise inside the tool was logged and wrapped where acall
+                # runs, so an untyped exception reaching here came from the
+                # dispatch path around it (a security-manager hook, an egress
+                # check): a defect, logged loudly once with its traceback.
+                logger.error(
+                    "Dispatching tool '%s' raised an untyped %s outside the tool; "
+                    "the call fails with its text.",
+                    action.tool_name,
+                    exception_type_name(exc),
+                    exc_info=exc,
+                )
             wrapped = ToolInvocationError.wrap(action.tool_name, exc)
             wrapped.__cause__ = exc
             return ToolCallResult(
@@ -969,55 +1058,52 @@ class ToolExecutor(AbstractToolExecutor):
     def _normalize_input(self, tool: AbstractTool, tool_input: object) -> BaseModel:
         """Turn the planner's raw tool_input into an instance of the tool's input schema.
 
-        The planner may hand over an already-built model, a dict, or a string.
-        A schema with no required fields accepts None, {}, or a blank string
-        as a no-argument call. A dict or JSON-object string is validated
-        against the schema directly. A string, or a dict that does not fit
-        the schema, is wrapped into the schema's single text target when it
-        has one (one field, or one required field with the rest defaulted),
-        so a tool that parses its own input receives it verbatim. The schema's
-        model_validate is the authority: anything it rejects is raised here,
-        before dispatch, as a ToolInputValidationError.
+        The conversion rules are AbstractToolExecutor's (its class
+        docstring). Every value validated here was compared first with the
+        tool's input JSON Schema (_validated, the one place model-written
+        data is validated): a dict, a model of another class (read under
+        its wire keys, input_wire_dump), a string holding one JSON object,
+        and text wrapped into the schema's single plain-text field. A blank
+        string is a no-argument call only for a schema with no required
+        field, and any other string is classified by read_tool_input_text
+        and refused or wrapped by its shape. Every refusal is a
+        ToolInputValidationError raised before dispatch, carrying the
+        schema hint the model is coached with; this class owns only the
+        wording. A schema with no input JSON Schema fails the call with
+        ToolInvocationError.
         """
         schema = tool.input_schema
-
-        if self._has_no_required_fields(schema) and (
-            tool_input is None
-            or tool_input == {}
-            or (isinstance(tool_input, str) and not tool_input.strip())
-        ):
-            return schema.model_validate({})
+        try:
+            required = input_schema_required(schema)
+        except ConfigurationError as exc:
+            raise ToolInvocationError(
+                f"Tool '{tool.name}' input_schema is refused: {exception_text(exc)}",
+                tool_name=tool.name,
+            ) from exc
 
         try:
+            if not required and (
+                tool_input is None
+                or tool_input == {}
+                or (isinstance(tool_input, str) and not tool_input.strip())
+            ):
+                return self._validated(tool, {})
             if isinstance(tool_input, schema):
                 return tool_input
             if isinstance(tool_input, BaseModel):
-                return schema.model_validate(tool_input.model_dump())
-
-            target = self._single_text_target(schema)
+                return self._model_input(tool, tool_input)
 
             if isinstance(tool_input, dict):
-                try:
-                    return schema.model_validate(tool_input)
-                except ValidationError:
-                    if target is not None:
-                        return schema.model_validate({target: json.dumps(tool_input)})
-                    raise
+                return self._object_input(
+                    tool, tool_input, lambda: json.dumps(tool_input)
+                )
 
             if isinstance(tool_input, str):
-                obj = self._maybe_json_object(tool_input)
-                if obj is not None:
-                    try:
-                        return schema.model_validate(obj)
-                    except ValidationError:
-                        # A JSON-looking blob the tool parses itself; wrap it as the text field.
-                        pass
-                if target is not None:
-                    return schema.model_validate({target: tool_input})
-                # No single target and not a JSON object: let pydantic raise a precise error.
-                return schema.model_validate_json(tool_input)
+                return self._text_input(tool, tool_input)
 
-            return schema.model_validate(tool_input)
+            # Anything else (a JSON planner's list, say) is compared like a
+            # dict would be before validation refuses or reads it.
+            return self._validated(tool, tool_input)
         except (ValidationError, ValueError, TypeError) as exc:
             # Carry the schema's field spec so the agent loop can coach the
             # model with the same shape the catalog showed up front.
@@ -1029,42 +1115,164 @@ class ToolExecutor(AbstractToolExecutor):
                 schema_hint=render_schema_hint(schema),
             ) from exc
 
-    @staticmethod
-    def _single_text_target(schema: type) -> Optional[str]:
-        """The field name a bare string should be wrapped into, or None.
-
-        A schema with exactly one field, or exactly one required field with
-        the rest defaulted, has an unambiguous home for free text. Several
-        required fields do not.
-        """
-        fields = schema.model_fields
-        if len(fields) == 1:
-            return next(iter(fields))
-        required = [name for name, field in fields.items() if field.is_required()]
-        if len(required) == 1:
-            return required[0]
-        return None
-
-    @staticmethod
-    def _has_no_required_fields(schema: type) -> bool:
-        """Whether every field on schema has a default, so an empty dict satisfies it."""
-        return not any(field.is_required() for field in schema.model_fields.values())
-
-    @staticmethod
-    def _maybe_json_object(text: str) -> Optional[dict]:
-        """Parse text as a JSON object, or return None if it is not one.
-
-        A bare JSON scalar is left alone so it takes the single-field
-        wrapping path instead.
-        """
-        stripped = text.strip()
-        if not stripped.startswith("{"):
-            return None
+    def _model_input(self, tool: AbstractTool, model: BaseModel) -> BaseModel:
+        """Convert a model of another class: checked like the object it holds, under its wire keys (input_wire_dump)."""
+        schema = tool.input_schema
         try:
-            # strict=False tolerates literal control characters inside string
-            # values, which local models emit when a payload inlines
-            # multi-line text.
-            parsed = json.loads(stripped, strict=False)
-        except json.JSONDecodeError:
+            dumped = input_wire_dump(model)
+        except ConfigurationError as exc:
+            raise ToolInputValidationError(
+                f"Input for tool '{tool.name}' is a {type(model).__name__} "
+                f"that cannot be read as a tool input: {exception_text(exc)}",
+                tool_name=tool.name,
+                raw_output=type(model).__name__,
+                schema_hint=render_schema_hint(schema),
+            ) from exc
+        if isinstance(dumped, dict):
+            return self._object_input(
+                tool, dumped, lambda: model.model_dump_json(by_alias=True)
+            )
+        if is_payload_schema(schema):
+            return self._validated(tool, {"input": model.model_dump_json()})
+        raise ToolInputValidationError(
+            f"Input for tool '{tool.name}' is a "
+            f"{type(model).__name__} that holds no object of fields; "
+            "send a JSON object with the fields below.",
+            tool_name=tool.name,
+            raw_output=model.model_dump_json(),
+            schema_hint=render_schema_hint(schema),
+        )
+
+    def _text_input(self, tool: AbstractTool, text: str) -> BaseModel:
+        """Convert tool_input text by its shape (read_tool_input_text).
+
+        Raises ValidationError, or ToolInputValidationError for a refused
+        shape, for _normalize_input to report.
+        """
+        schema = tool.input_schema
+        if not text.strip():
+            # A schema with no required field returned before this; this
+            # one needs a value the model did not give.
+            raise self._text_refusal(tool, text, "is empty")
+        read = read_tool_input_text(text, schema)
+        if read.shape is ToolInputShape.OBJECT and read.obj is not None:
+            return self._object_input(tool, read.obj, lambda: text)
+        if read.shape is ToolInputShape.FENCED:
+            raise ToolInputValidationError(
+                f"Input for tool '{tool.name}' is wrapped in a code fence; send "
+                "the value itself, or one JSON object with the fields below.",
+                tool_name=tool.name,
+                raw_output=text,
+                schema_hint=render_schema_hint(schema),
+            )
+        if read.shape is ToolInputShape.BROKEN_OBJECT:
+            raise ToolInputValidationError(
+                f"Input for tool '{tool.name}' is not one JSON object the "
+                f"tool can read ({read.reason}); send one complete JSON "
+                "object with the fields below and nothing after it.",
+                tool_name=tool.name,
+                raw_output=text,
+                schema_hint=render_schema_hint(schema),
+            )
+        if read.shape is ToolInputShape.FIELD_TEXT:
+            raise self._text_refusal(tool, text, "is written as field=value text")
+        target = self._single_text_target(schema)
+        if read.shape is ToolInputShape.TEXT_LITERAL:
+            if target is None:
+                raise self._text_refusal(tool, text, "is one quoted string")
+            return self._validated(tool, {target: read.text})
+        if target is None:
+            raise self._text_refusal(tool, text, "is plain text")
+        return self._validated(tool, {target: text})
+
+    @staticmethod
+    def _text_refusal(
+        tool: AbstractTool, text: str, what: str
+    ) -> ToolInputValidationError:
+        """The refusal of tool_input text that is not the JSON object the schema needs."""
+        return ToolInputValidationError(
+            f"Input for tool '{tool.name}' {what}; send a JSON object with the "
+            "fields below.",
+            tool_name=tool.name,
+            raw_output=text,
+            schema_hint=render_schema_hint(tool.input_schema),
+        )
+
+    def _object_input(
+        self, tool: AbstractTool, obj: dict, payload_text: Callable[[], str]
+    ) -> BaseModel:
+        """Validate a JSON object the model wrote as the tool's input.
+
+        A payload schema (StringInput, the declaration for a tool that parses
+        its own payload) takes an object without the input key as JSON text
+        (payload_text gives it), since the object is the payload. Otherwise
+        the object itself is validated (_validated), so the tool runs only
+        on what the model wrote. Raises ValidationError, or
+        ToolInputValidationError for an undeclared key, for _normalize_input
+        to report.
+        """
+        if is_payload_schema(tool.input_schema) and "input" not in obj:
+            return self._validated(tool, {"input": payload_text()})
+        return self._validated(tool, obj)
+
+    def _validated(self, tool: AbstractTool, value: object) -> BaseModel:
+        """The one validation of model-written data: value's keys compared with the tool's input JSON Schema, then value validated.
+
+        Raises ValidationError, or ToolInputValidationError naming each key
+        the schema does not declare (undeclared_input_keys), for
+        _normalize_input to report.
+        """
+        paths = undeclared_input_keys(value, tool.input_schema)
+        if paths:
+            raise ToolInputValidationError(
+                undeclared_keys_message(tool.name, paths),
+                tool_name=tool.name,
+                raw_output=json.dumps(value, default=str),
+                schema_hint=render_schema_hint(tool.input_schema),
+            )
+        return tool.input_schema.model_validate(value)
+
+    @staticmethod
+    def _single_text_target(schema: type[BaseModel]) -> Optional[str]:
+        """The wire key bare text is wrapped into, or None.
+
+        That is the schema's one property, or its one required property with
+        the rest defaulted, and only when that property takes plain text: a
+        JSON string ("type": "string", or a string or null) that is not JSON
+        text (a Json field). Several required properties, or a target of any
+        other type, take no bare text.
+        """
+        declared = input_json_schema(schema)
+        properties = declared.get("properties") or {}
+        required = declared.get("required") or []
+        if len(properties) == 1:
+            key = next(iter(properties))
+        elif len(required) == 1:
+            key = required[0]
+        else:
             return None
-        return parsed if isinstance(parsed, dict) else None
+        defs = declared.get("$defs") or {}
+        node, _ = resolve_ref(properties.get(key), defs)
+        return key if _takes_plain_text(node, defs) else None
+
+
+def _takes_plain_text(node: object, defs: Mapping[str, object]) -> bool:
+    """Whether a property's JSON Schema is plain text, alone or with null."""
+    if not isinstance(node, dict):
+        return False
+    union = node.get("anyOf")
+    if isinstance(union, list):
+        members = [resolve_ref(member, defs)[0] for member in union]
+        texts = [
+            member
+            for member in members
+            if not (isinstance(member, dict) and member.get("type") == "null")
+        ]
+        return (
+            len(texts) == 1 and len(members) <= 2 and _takes_plain_text(texts[0], defs)
+        )
+    return (
+        node.get("type") == "string"
+        and not is_json_text(node)
+        and "contentSchema" not in node
+    )

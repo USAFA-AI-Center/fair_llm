@@ -27,7 +27,13 @@ class JobStatus(Enum):
 
 @dataclass(frozen=True)
 class JobRecord:
-    """One durable work item in the orchestration queue."""
+    """One durable work item in the orchestration queue.
+
+    result is the answer the run returned when the job succeeded; it is None
+    while the job is pending or claimed and on every failed record, so a
+    caller reads what a finished job produced from the queue, not from the
+    agent that ran it.
+    """
 
     job_id: str
     payload: Mapping[str, Any]
@@ -42,6 +48,7 @@ class JobRecord:
     # Set when the job returns to pending after a crash/reclaim; consumed once.
     restart_reason: Optional[str] = None
     restart_backoff_seconds: Optional[float] = None
+    result: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -119,11 +126,20 @@ class AbstractWorkQueue(abc.ABC):
         error: Optional[str] = None,
         worker_id: str,
         lease_token: str,
+        result: Optional[str] = None,
     ) -> JobRecord:
         """Mark a claimed job finished; only the live claim generation may complete.
 
         lease_token is required and must match the active claim fence so a
         stale same-worker generation cannot finish a reclaimed job.
+
+        result is the answer of a succeeded run. The finished record stores
+        it durably (get and list_jobs return it) and JobCompletedEvent
+        carries it. A failed completion has no answer: passing result with
+        succeeded=False raises ConfigurationError and leaves the claim live.
+        A result is text or None: a result that is not text raises
+        ConfigurationError and leaves the claim live, never stored as its
+        repr.
         """
         ...
 

@@ -121,9 +121,9 @@ async def test_token_budget_triggers_llm_when_snip_not_enough():
 
     assert llm.calls == 1
     assert events[0].reason == SummarizationReason.TOKEN_BUDGET_EXCEEDED
-    assert out[1].role == "user"
-    assert out[2].role == "assistant"
-    assert "token-budget summary" in out[2].content
+    assert out[0].role == "user"
+    assert out[1].role == "assistant"
+    assert "token-budget summary" in out[1].content
 
 
 @pytest.mark.asyncio
@@ -147,10 +147,10 @@ async def test_message_limit_still_uses_llm_and_role_faithful_pair():
 
     out = await mem.aget_history()
     assert llm.calls == 1
-    assert out[1].role == "user"
-    assert out[2].role == "assistant"
-    assert "count summary" in out[2].content
-    assert len(out) == 1 + 2 + 2
+    assert out[0].role == "user"
+    assert out[1].role == "assistant"
+    assert "count summary" in out[1].content
+    assert len(out) == 2 + 2
 
 
 @pytest.mark.asyncio
@@ -306,7 +306,9 @@ async def test_pinned_tail_snip_emits_event_when_budget_stays_over():
     mem.add_message(pinned_tail)
     assert mem._over_token_budget()
     out = await mem.aget_history()
-    assert llm.calls == 1
+    # The earlier turns and the steps after the latest request are
+    # summarized apart, one call each.
+    assert llm.calls == 2
     pinned_events = [
         e for e in events if e.reason == SummarizationReason.PINNED_OBSERVATION_SNIPPED
     ]
@@ -558,11 +560,14 @@ async def test_summary_user_role_when_tail_starts_with_assistant():
         mem.add_message(Message(role="user", content=f"u{i}"))
         mem.add_message(Message(role="assistant", content=f"a{i}"))
     out = await mem.aget_history()
-    # Tail is one assistant message; summary is user so alternation holds.
+    # Tail is one assistant message and the request (u3) sits before it, so
+    # the summary is an assistant turn ahead of the request and alternation
+    # holds.
     roles = [m.role for m in out]
     for a, b in zip(roles, roles[1:]):
-        assert not (a == "assistant" and b == "assistant")
-    assert any(m.role == "user" and "Summary body." in m.content for m in out)
+        assert a != b
+    assert out[-2].content == "u3"
+    assert any(m.role == "assistant" and "Summary body." in m.content for m in out)
 
 
 def test_zero_token_estimate_falls_back_for_nonempty_text():
@@ -930,8 +935,10 @@ async def test_summary_no_consecutive_users_with_pinned_user_middle():
 async def test_summary_b7_branch_uses_ack_not_recap_request():
     """S-9: B-7 branch trailing user must acknowledge, not request a recap."""
     llm = _FakeLLM(response_text="Summary body.")
+    # A tail of three starts on an assistant turn and holds the request, so
+    # the summary sits between the pinned user turn and that assistant turn.
     mem = summ_mod.SummarizingMemory(
-        llm, max_history_length=8, messages_to_keep_at_end=1
+        llm, max_history_length=8, messages_to_keep_at_end=3
     )
     mem.add_message(Message(role="system", content="first"))
     mem.add_message(Message(role="user", content="u0"))

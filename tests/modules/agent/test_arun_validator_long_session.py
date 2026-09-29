@@ -30,6 +30,7 @@ from fairlib import (
     ResponseRepeatEvent,
     Verdict,
 )
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.message import FinalAnswer, Message
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.summarization import SummarizingMemory
@@ -80,6 +81,13 @@ class _ScriptedPlanner:
         # No-op, matching the AbstractPlanner default. The agent now binds
         # the bus on every planner unconditionally (no hasattr probe).
         pass
+
+    def capture_prompt_configuration(self):
+        # Refuses, matching the AbstractPlanner default: this planner has no
+        # prompt configuration, so the validator rewrite uses its default role.
+        raise ConfigurationError(
+            "Planner does not support prompt configuration capture."
+        )
 
     async def aplan(self, history, current_request, **kwargs):
         self._call += 1

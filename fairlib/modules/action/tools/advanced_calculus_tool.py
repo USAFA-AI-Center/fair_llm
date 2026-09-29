@@ -3,13 +3,13 @@ import asyncio
 import math
 import sys
 import threading
-from typing import Callable, Dict, Type
+from typing import Callable, Dict, Optional, Type
 
 import sympy
 from pydantic import BaseModel, Field
 from sympy import diff, integrate, symbols
 
-from fairlib.core.errors import ToolInputValidationError
+from fairlib.core.errors import ToolInputValidationError, ToolInvocationError
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -22,7 +22,7 @@ from fairlib.core.sandbox import IsolationLevel
 _LOG10_2 = math.log10(2)
 
 # The one serialization point for SymPy's process-wide caches when the tool
-# evaluates on a worker thread; the GraphingTool's plot lock is the precedent.
+# evaluates on a worker thread.
 _COMPUTE_LOCK = threading.Lock()
 
 
@@ -59,6 +59,24 @@ _CONSTANTS: Dict[str, sympy.Expr] = {
     "E": sympy.E,
     "oo": sympy.oo,
 }
+
+# Names SymPy prints for its own constants. A symbol with one of these names
+# would render exactly like the constant (a variable named zoo prints as
+# complex infinity, one named I as the imaginary unit), so a result could not
+# be read back; such a name is refused as a symbol or a variable. The names
+# in _CONSTANTS are the constants themselves.
+_SYMPY_CONSTANT_NAMES = frozenset(
+    str(value)
+    for value in (
+        sympy.zoo,
+        sympy.nan,
+        sympy.I,
+        sympy.EulerGamma,
+        sympy.Catalan,
+        sympy.GoldenRatio,
+        sympy.TribonacciConstant,
+    )
+)
 
 _FUNCTIONS: Dict[str, Callable[..., sympy.Expr]] = {
     "sin": sympy.sin,
@@ -129,6 +147,34 @@ def _exponent_over_limit(exponent: sympy.Expr, limit: int) -> bool:
     return False
 
 
+def _split_arguments(inner: str) -> Optional[list[str]]:
+    """Split a command's argument text at its top-level commas.
+
+    A comma inside parentheses or brackets belongs to a nested call such as
+    log(x, 2), so it does not end an argument; the nested text is then the
+    expression grammar's to accept or refuse. None when the brackets do not
+    balance, which means the command's own closing parenthesis does not end
+    the text (text follows the call, or the call is not closed).
+    """
+    arguments: list[str] = []
+    depth = 0
+    start = 0
+    for index, char in enumerate(inner):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif char == "," and depth == 0:
+            arguments.append(inner[start:index].strip())
+            start = index + 1
+    if depth != 0:
+        return None
+    arguments.append(inner[start:].strip())
+    return arguments
+
+
 class AdvancedCalculusTool(AbstractTool):
     """
     Symbolic differentiation and integration of single-variable expressions
@@ -137,6 +183,16 @@ class AdvancedCalculusTool(AbstractTool):
     Commands are derivative(expr, var), integral(expr, var), and
     integral(expr, var, lower, upper). Expressions use Python-style math
     syntax, for example derivative(x**2 + sin(x), x).
+
+    Every failure is raised, never returned as text: a command the tool
+    cannot read (an unsupported command, the wrong number of arguments, text
+    outside the expression grammar, a symbol named like a SymPy constant, a
+    number beyond the size limit) is a ToolInputValidationError, and an
+    expression SymPy cannot evaluate (an Integral or Derivative left anywhere
+    in the result), a result with no value (nan, complex infinity, or the
+    bounds of an integral that oscillates without converging), or an
+    error inside SymPy, is a ToolInvocationError of the unknown kind. Both
+    carry the tool's name, so the executor reports the call as failed.
 
     Expressions are parsed with the ast module and translated node by node
     into SymPy objects over a fixed allowlist of operators, constants, and
@@ -172,16 +228,16 @@ class AdvancedCalculusTool(AbstractTool):
     """
 
     name = "advanced_calculus_tool"
+    # The description shows whole commands only. A signature with placeholder
+    # arguments is copied by a model as field names, and the one field is
+    # expression.
     description = (
-        "A tool for computing derivatives and integrals using symbolic math. "
-        "Supports:\n"
-        "  - Derivatives: 'derivative(expr, x)'\n"
-        "  - Indefinite integrals: 'integral(expr, x)'\n"
-        "  - Definite integrals: 'integral(expr, x, a, b)'\n"
-        "Examples:\n"
-        "  derivative(x**2, x)\n"
-        "  integral(sin(x), x)\n"
-        "  integral(x**2, x, 0, 2)"
+        "Computes derivatives and integrals with symbolic math. The expression "
+        "field holds one whole command, for example derivative(x**2, x) for a "
+        "derivative, integral(sin(x), x) for an indefinite integral, or "
+        "integral(x**2, x, 0, 2) for the definite integral from 0 to 2. The "
+        "function, the variable and any bounds are written inside the "
+        "command, never as separate fields."
     )
     input_schema = CalculusInput
     output_schema = TextResult
@@ -194,10 +250,11 @@ class AdvancedCalculusTool(AbstractTool):
     async def acall(self, tool_input: CalculusInput) -> ToolOutput:
         """Run the calculus command and wrap its result in a TextResult.
 
-        The symbolic computation reports unsupported commands, rejected
-        syntax, and failed evaluations as descriptive observation text, which
-        the agent reads and reacts to, so those are returned as TextResult
-        rather than raised.
+        Raises:
+            ToolInputValidationError: the command is unsupported, has the
+                wrong number of arguments, or holds an expression outside the
+                grammar or the size limit.
+            ToolInvocationError: SymPy could not evaluate the expression.
 
         The expression is evaluated on a worker thread under the module
         lock. A thread cannot be cancelled: with no bounds configured a
@@ -223,95 +280,161 @@ class AdvancedCalculusTool(AbstractTool):
                 'integral(x**2, x, 0, 1)'.
 
         Returns:
-            The result of the symbolic computation, or an error message.
+            The result of the symbolic computation.
+
+        Raises:
+            ToolInputValidationError: the command cannot be read.
+            ToolInvocationError: the computation failed.
         """
         try:
             expression = expression.strip()
 
             if expression.startswith("derivative("):
                 return self._handle_derivative(expression)
-            elif expression.startswith("integral("):
+            if expression.startswith("integral("):
                 return self._handle_integral(expression)
-            else:
-                return "Error: Unsupported command. Use 'derivative(...)' or 'integral(...)'."
-        except MemoryError:
-            # Exhaustion is never error text: in the bounded child it is the
-            # memory bound, in-process it is a typed tool failure.
+            raise ToolInputValidationError(
+                "Unsupported command. Use 'derivative(...)' or 'integral(...)'.",
+                tool_name=self.name,
+            )
+        except (MemoryError, ToolInvocationError):
+            # A typed failure is already the tool's own; exhaustion is never
+            # a tool error here: in the bounded child it is the memory bound,
+            # in-process the executor makes it a typed tool failure.
             raise
         except Exception as e:
-            return (
-                "Error: Failed to compute expression. Details: "
-                f"{exception_text(e) or exception_type_name(e)}"
+            detail = exception_text(e) or exception_type_name(e)
+            raise ToolInvocationError(
+                f"Failed to compute the expression. Details: {detail}",
+                tool_name=self.name,
+                raw_output=detail,
+                kind=ToolInvocationError.Kind.UNKNOWN,
+                retryable=False,
+            ) from e
+
+    def _not_computed(self, what: str, expr_str: str) -> ToolInvocationError:
+        """The failure for an expression SymPy returned unevaluated."""
+        return ToolInvocationError(
+            f"Could not compute the {what} of {expr_str}: SymPy found no "
+            "closed form, or the expression uses functions it cannot handle.",
+            tool_name=self.name,
+            kind=ToolInvocationError.Kind.UNKNOWN,
+            retryable=False,
+        )
+
+    def _computed(self, value: sympy.Expr, what: str, expr_str: str) -> sympy.Expr:
+        """Return a SymPy result that has a value, raising for one that does not.
+
+        The check is structural, anywhere in the result: an Integral or a
+        Derivative SymPy left unevaluated (whole or as a part, such as the
+        Derivative(re(x), x) inside the derivative of abs(x)) is a
+        computation that did not finish; an AccumBounds is SymPy's bound on
+        the limit points of an integral that oscillates and does not
+        converge, as for the integral of sin(x) from 0 to oo; and nan or zoo
+        (complex infinity) is no value at all, as for the integral of 1/x
+        from -1 to 1. An infinite oo or -oo is a value: the integral diverges
+        to it.
+        """
+        if value.has(sympy.Integral, sympy.Derivative):
+            raise self._not_computed(what, expr_str)
+        if value.has(sympy.AccumBounds):
+            raise ToolInvocationError(
+                f"The {what} of {expr_str} does not converge: it oscillates, "
+                "and SymPy gives only bounds on its limit points, not a value.",
+                tool_name=self.name,
+                kind=ToolInvocationError.Kind.UNKNOWN,
+                retryable=False,
             )
+        if value.has(sympy.nan, sympy.zoo):
+            raise ToolInvocationError(
+                f"The {what} of {expr_str} has no value: SymPy's result is "
+                "undefined (nan) or complex infinity (zoo).",
+                tool_name=self.name,
+                kind=ToolInvocationError.Kind.UNKNOWN,
+                retryable=False,
+            )
+        return value
+
+    def _arguments(self, command: str, name: str, example: str) -> list[str]:
+        """The top-level arguments of a name(...) command that is the whole text."""
+        arguments = (
+            _split_arguments(command[len(name) + 1 : -1])
+            if command.endswith(")")
+            else None
+        )
+        if arguments is None:
+            raise ToolInputValidationError(
+                f"{name}(...) must be the whole command: one call whose closing "
+                f"parenthesis ends the text, for example {example}.",
+                tool_name=self.name,
+            )
+        return arguments
 
     def _handle_derivative(self, command: str) -> str:
         """
         Compute a derivative from a 'derivative(expr, var)' command.
 
         Returns:
-            The derivative, or an error message.
+            The derivative.
         """
-        try:
-            inner = command[len("derivative(") : -1]
+        arguments = self._arguments(command, "derivative", "derivative(x**2, x)")
+        if len(arguments) != 2:
+            raise ToolInputValidationError(
+                "derivative takes an expression and a variable, for example "
+                "derivative(x**2, x).",
+                tool_name=self.name,
+            )
+        expr_str, var_str = arguments
 
-            expr_str, var_str = [s.strip() for s in inner.split(",")]
+        var = self._parse_variable(var_str)
+        expr = self._parse_expression(expr_str)
+        derivative = self._text(self._computed(diff(expr, var), "derivative", expr_str))
 
-            var = self._parse_variable(var_str)
-
-            expr = self._parse_expression(expr_str)
-
-            derivative = self._text(diff(expr, var))
-
-            # A result still wrapped in Derivative(...) means SymPy could not evaluate it.
-            if derivative.startswith("Derivative("):
-                return f"Error: Failed to compute derivative of {expr_str}. The expression may contain unsupported functions."
-
-            return f"The derivative of {expr_str} with respect to {var_str} is: {derivative}"
-
-        except (ValueError, ToolInputValidationError) as e:
-            return f"Error parsing derivative expression. Details: {exception_text(e)}"
+        return (
+            f"The derivative of {expr_str} with respect to {var_str} is: {derivative}"
+        )
 
     def _handle_integral(self, command: str) -> str:
         """
         Compute an indefinite or definite integral from an 'integral(...)' command.
 
         Returns:
-            The integral, or an error message.
+            The integral.
         """
-        try:
-            inner = command[len("integral(") : -1]
+        parts = self._arguments(command, "integral", "integral(sin(x), x)")
+        if len(parts) not in (2, 4):
+            raise ToolInputValidationError(
+                "Invalid number of arguments for 'integral'. Expected 2 or 4: "
+                "integral(expression, variable) or "
+                "integral(expression, variable, lower, upper).",
+                tool_name=self.name,
+            )
 
-            parts = [s.strip() for s in inner.split(",")]
+        expr_str, var_str = parts[0], parts[1]
+        var = self._parse_variable(var_str)
+        expr = self._parse_expression(expr_str)
 
-            if len(parts) not in (2, 4):
-                return "Error: Invalid number of arguments for 'integral'. Expected 2 or 4."
+        if len(parts) == 2:
+            result = self._text(
+                self._computed(integrate(expr, var), "integral", expr_str)
+            )
+            return f"The indefinite integral of {expr_str} with respect to {var_str} is: {result}"
 
-            expr_str, var_str = parts[0], parts[1]
-            var = self._parse_variable(var_str)
-
-            expr = self._parse_expression(expr_str)
-
-            if len(parts) == 2:
-                result = self._text(integrate(expr, var))
-                # A result still wrapped in Integral(...) means SymPy could not evaluate it.
-                if result.startswith("Integral("):
-                    return f"Error: Failed to compute integral of {expr_str}. The expression may contain unsupported functions."
-                return f"The indefinite integral of {expr_str} with respect to {var_str} is: {result}"
-
-            a = self._parse_expression(parts[2])
-            b = self._parse_expression(parts[3])
-            self._check_definite_size(expr, a, b)
-            result = self._text(integrate(expr, (var, a, b)))
-            if result.startswith("Integral("):
-                return f"Error: Failed to compute integral of {expr_str}. The expression may contain unsupported functions."
-            return f"The definite integral of {expr_str} from {self._text(a)} to {self._text(b)} with respect to {var_str} is: {result}"
-
-        except (ValueError, ToolInputValidationError) as e:
-            return f"Error parsing integral expression. Details: {exception_text(e)}"
+        a = self._parse_expression(parts[2])
+        b = self._parse_expression(parts[3])
+        self._check_definite_size(expr, a, b)
+        result = self._text(
+            self._computed(integrate(expr, (var, a, b)), "integral", expr_str)
+        )
+        return f"The definite integral of {expr_str} from {self._text(a)} to {self._text(b)} with respect to {var_str} is: {result}"
 
     def _parse_variable(self, var_str: str) -> sympy.Symbol:
         """Return the Symbol for a variable name; the name must be a plain identifier."""
-        if not var_str.isidentifier() or var_str in _CONSTANTS:
+        if (
+            not var_str.isidentifier()
+            or var_str in _CONSTANTS
+            or var_str in _SYMPY_CONSTANT_NAMES
+        ):
             raise ToolInputValidationError(
                 f"'{var_str}' is not a variable name", tool_name=self.name
             )
@@ -466,6 +589,13 @@ class AdvancedCalculusTool(AbstractTool):
         if isinstance(node, ast.Name):
             if node.id in _CONSTANTS:
                 return _CONSTANTS[node.id]
+            if node.id in _SYMPY_CONSTANT_NAMES:
+                raise ToolInputValidationError(
+                    f"'{node.id}' is the name SymPy prints for one of its "
+                    "constants and cannot name a symbol; the constants are "
+                    f"{', '.join(sorted(_CONSTANTS))}.",
+                    tool_name=self.name,
+                )
             return sympy.Symbol(node.id)
 
         if isinstance(node, ast.Call):

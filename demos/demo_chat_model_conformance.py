@@ -11,11 +11,15 @@ reaching the provider payload, statelessness across identical calls,
 streaming that agrees with the one-shot call, and failures on the typed
 channel. The suite never raises; it returns a report you read.
 
-The demo loads one local Hugging Face model, hooks its tokenizer so the
-suite can see the payload each call sends, and prints the report. It then
+The demo loads one local Hugging Face model, hooks its tokenizer and its
+generation pipeline so the suite can see the whole payload each call
+sends (the messages and the generation options), and prints the report. It then
 wraps the same model in a twin that silently drops system turns - the
 classic quiet divergence the suite exists to catch - and prints that
-report. Skipped lines are honest: a live model's responses are not
+report. The twin fails two checks, both real: system_message_delivery
+(the dropped system turn) and model_invocation_event, because a wrapper
+that does not forward the event bus it is bound to onto the model it
+wraps hides every model call from the agent's observers. Skipped lines are honest: a live model's responses are not
 deterministic, so the content-comparison checks report skipped rather
 than passing on evidence they do not have.
 
@@ -37,14 +41,17 @@ from fairlib import (
     check_chat_model_conformance,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "dolphin3-qwen25-3b")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
 class SystemDroppingTwin(AbstractChatModel):
     """The same model behind a wrapper that quietly drops system turns.
 
     One adapter diverging like this is why the suite checks delivery: the
-    agent's role definition simply stops arriving, and nothing raises.
+    agent's role definition simply stops arriving, and nothing raises. The
+    twin also leaves bind_event_bus at the base behavior, so the bus lands
+    on the twin while the wrapped model keeps emitting on its own; the
+    suite reports that as a second failure.
     """
 
     def __init__(self, inner: AbstractChatModel) -> None:
@@ -80,18 +87,36 @@ def build_case(
 ) -> ChatModelConformanceCase:
     """A full case over a live model: every hook set, determinism declared off.
 
-    The recorded-request hook reads the last conversation the adapter
-    templated, and the failure hook swaps the generation pipeline for one
-    that fails the way a real out-of-memory does.
+    On this adapter one request has two halves: the chat template call
+    carries the messages, and the generation pipeline call carries the
+    output budget and the sampling options. The recorded-request hook
+    returns both, so the suite sees everything the adapter sends. The
+    failure hook swaps the generation pipeline for one that fails the way
+    a real out-of-memory does.
     """
-    recorded: list = []
+    prompts: list = []
+    generations: list = []
     templated = adapter.tokenizer.apply_chat_template
+    pipeline = adapter.generator
 
     def recording_template(conversation, *args: Any, **kwargs: Any):
-        recorded.append(conversation)
+        prompts.append(conversation)
         return templated(conversation, *args, **kwargs)
 
+    def recording_generator(*args: Any, **kwargs: Any):
+        generations.append(kwargs)
+        return pipeline(*args, **kwargs)
+
     adapter.tokenizer.apply_chat_template = recording_template
+    adapter.generator = recording_generator
+
+    def recorded_request() -> object:
+        if not prompts:
+            return None
+        return {
+            "prompt": prompts[-1],
+            "generation": generations[-1] if generations else None,
+        }
 
     def out_of_memory(*args: Any, **kwargs: Any):
         # The exception type a real exhausted GPU raises, so the adapter's
@@ -111,7 +136,7 @@ def build_case(
 
     return ChatModelConformanceCase(
         model=model,
-        recorded_request=lambda: recorded[-1] if recorded else None,
+        recorded_request=recorded_request,
         failure_mode=failure_mode,
         deterministic=False,
         label=label,

@@ -9,6 +9,534 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** bare tool_input text (a value in its own right, or one JSON
+  string literal) is wrapped only into a single plain-text target: the
+  schema's one property, or its one required property with the rest
+  defaulted, whose JSON Schema is a string, or a string or null, and not
+  JSON text. The wrapped object goes through the same undeclared-key check
+  as any object, so a `Json` field never receives text that skips it. Text
+  for a schema with no such target (several required fields, or a single
+  number, list or `Json` field) is refused with the hint ("is plain text"),
+  never parsed as JSON by validation.
+  **Migration:** send a JSON object with the fields; a tool that means to
+  take bare text declares one `str` field.
+
+- The executor validates model-written data in one place
+  (`ToolExecutor._validated`): the undeclared-key check, then the schema.
+  Objects, the `StringInput` payload, wrapped text, a list, a model of
+  another class and the no-argument call all go through it.
+
+- **Breaking:** `register_tool` refuses, with `ConfigurationError` naming the
+  tool, the class and field, and the construct, a tool whose `input_schema`
+  is outside the tool input grammar (`AbstractToolRegistry._validate_input_schema`,
+  a concrete template step after the name check; the grammar is checked on
+  pydantic's core schema, the object validation runs). Accepted: a
+  `BaseModel` with named fields made of models, TypedDicts, stdlib and
+  pydantic dataclasses; lists, tuples, sets, frozensets and deques; maps
+  keyed by plain text or integers (`str`, `int`, a `str` `Literal`, a str or
+  int `Enum`, `Any`); JSON text fields, optionals, defaults, unions in either
+  mode, tagged unions with a field discriminator, `Any`; after-validators
+  anywhere; and any validator but a plain one on a leaf value (text, a
+  number, a date, a path, an enum). Refused: a `RootModel` input schema, a
+  type pydantic has no JSON Schema for, a `NamedTuple` or `namedtuple`, an
+  `Iterable`, `Iterator` or `Generator`, a `Sequence`, `OrderedDict`,
+  `DefaultDict` or `Counter`, a before, wrap or plain validator around a
+  value with keys or items (`model_validator(mode="before")` or `"wrap"`
+  included), a `PlainValidator` anywhere, a validator with
+  `json_schema_input_type`, a map key matched by a pattern, rewritten
+  (`to_lower`, `to_upper`, `strip_whitespace`, or the config's `str_to_lower`,
+  `str_to_upper`, `str_strip_whitespace`, `coerce_numbers_to_str`) or wrapped
+  in a validator, a float, bool, date, UUID, tuple or integer-`Literal` map
+  key, an `AliasPath` of any length, an `AliasChoices` with more than one
+  choice, an aliased field under `populate_by_name`, `validate_by_name` or
+  `validate_by_alias=False`, an aliased TypedDict field, two fields that read
+  one key, a config-less TypedDict or stdlib dataclass validated under two
+  parents with different `extra` settings, a custom `__init__`, a callable
+  `Discriminator`, and a custom JSON Schema hook (`WithJsonSchema`,
+  `SkipJsonSchema`, `Examples`, a custom `__get_pydantic_json_schema__`, a
+  `json_schema_extra` that is callable or sets a structural keyword such as
+  `type`, `properties` or `additionalProperties`). `MCPToolRegistry` applies
+  the same check to each discovered tool and drops a refused one with a
+  warning. The tool conformance check `input_schema` fails with the same
+  reason. The `AbstractTool` docstring states the `input_schema` contract.
+  **Migration:** declare a `BaseModel` with named fields (a `RootModel`
+  input becomes one field of that type); a `NamedTuple` becomes a model or a
+  `Tuple`; an `Iterable`, `Iterator` or `Generator` a `List`; a `Sequence`,
+  `OrderedDict`, `DefaultDict` or `Counter` a `List` or `Dict`; a before,
+  wrap or plain validator on an object, list or map (and a before or wrap
+  `model_validator`) an after validator; a pattern, normalizing or
+  validated map key a plain `str` or `int` key, normalized in the tool; an
+  `AliasPath` or several `AliasChoices` one `alias=`; an alias under
+  `populate_by_name`, `validate_by_name` or `validate_by_alias=False` one
+  `alias=` and neither setting; an aliased TypedDict field a key named
+  itself, or a model; a config-less TypedDict or dataclass reused under
+  parents with different `extra` its own `__pydantic_config__`; a custom
+  `__init__` fields only; a JSON Schema hook `Field(description=...)`; a
+  callable `Discriminator` a field discriminator. A tool takes bare text only
+  into a single plain-text field (see the text bullet).
+
+- **Breaking:** an integer-keyed map (`Dict[int, X]`, or keyed by an
+  `IntEnum`) takes each integer once, written in plain form (`1`, `-20`) or
+  as an int: `"01"`, `"+1"`, `" 2"`, and one integer under two spellings,
+  are refused as undeclared keys. Its published JSON Schema names the keys
+  by the pattern of a plain integer (`propertyNames: {"pattern":
+  "^-?(0|[1-9][0-9]*)$"}`), standard JSON Schema an MCP client and the MCP
+  SDK's own argument check validate against.
+  **Migration:** write each map key as a plain integer.
+
+- `fairlib.core.tool_input_schema` (`input_json_schema`,
+  `input_schema_keys`, `input_schema_required`, `undeclared_input_keys`,
+  `input_wire_dump`, `resolve_ref`, `is_json_text`) builds a tool's input
+  JSON Schema once per class from pydantic's generator after the grammar
+  check, in standard JSON Schema: each property is named by the one key
+  validation reads (its alias, or its name), a dataclass field with no init
+  argument is not a property, every object level states
+  `additionalProperties` (false unless validation keeps other keys, true or
+  the extra keys' schema under `extra="allow"`; a TypedDict or stdlib
+  dataclass without its own config takes its parent's), no level has
+  `patternProperties`, and a model that refers to itself has its properties
+  at the top. `input_schema_required` reads the top-level required keys,
+  `resolve_ref` follows a local `$ref` (the renderer, the walker and the
+  executor share it), `is_json_text` tells a `Json` field, and
+  `input_wire_dump` dumps an input model under its wire keys (a `Json`
+  field as JSON text again).
+
+- The tool catalog (`render_schema_fields`, `render_schema_example`,
+  `render_schema_hint`) renders from the input JSON Schema, the schema the
+  executor checks keys against; every shipped tool's catalog text is
+  unchanged. A nested `RootModel` field renders as its root value (`env
+  (object, required)`, `jobs (array of object {cmd (string)}, required)`),
+  a nested TypedDict or dataclass expands like a nested model, a `Json`
+  field reads as a string and its example is its content's example as JSON
+  text, a fixed tuple's example has one item per position, and a model
+  nested two levels down shows its required fields, so every example call
+  has the shape and keys the executor takes. A type pydantic describes as a
+  string (a date, a UUID) reads as "string", and a field of any type as
+  "any". A recursive type renders its name where it recurs (`v (array of
+  integer or Nested, required)`), and its example stops there with an empty
+  array or object.
+
+- **Breaking:** a tool_input wrapped in a markdown code fence is refused by
+  the executor with the schema hint ("wrapped in a code fence"), whichever
+  planner read it; the value is never unwrapped from the fence. The
+  key-value planners send a fenced value whole, so the refusal comes from
+  the executor for them too.
+  **Migration:** none for a tool; a model is coached to send the value
+  itself, or one JSON object.
+
+- A tool_input that is exactly one JSON string literal
+  (`tool_input: "def add(a, b): ..."`) is its decoded value for a tool with
+  a single plain-text target, as a final answer's literal is, in every
+  planner; a literal for any other schema is refused with the hint.
+  `json_string_literal_text` lives in `fairlib.core.json_utils` and reads
+  through the one decoder: an invalid escape such as `\d` reads as a
+  literal backslash, and a literal mixing such a backslash with a letter
+  escape is not a literal (it keeps its quotes).
+
+- An MCP tool's synthesized input model names each field positionally
+  (`field_0`, ...), so no server text is a field name (a property named
+  `Config`, `schema` or `model_config` is an ordinary field); each field is
+  written under the cleaned property name the catalog shows (its
+  validation alias) and sent under the raw property name (its
+  serialization alias). A cleaned or fallback name never equals another
+  property's raw name. A schema that cannot be synthesized falls back to
+  the open bag with a warning naming the tool and the error type.
+  `MCPServer` publishes each tool's input JSON Schema
+  (`input_json_schema`).
+
+- `AbstractToolExecutor` states its conversion rules in its class
+  docstring (the module docstring of `fairlib.core.interfaces.executor`
+  names it). `ToolInputValidationError` states that an open-bag tool may
+  raise it from `acall` for a key it refuses.
+
+- The tool conformance check `catalog_from_schema` sends the catalog
+  entry's example call to the executor as text and fails when it is
+  refused; the output-backstop check sends the sample input under its wire
+  keys (`input_wire_dump`), so a field with a validation-only alias is sent
+  under the key the executor reads.
+
+- **Breaking:** `read_first_json_value` and `read_leading_json`
+  (`fairlib.core.json_utils`) raise `NoJsonValueError`, a new
+  `PlannerParseError` subclass exported from `fairlib`, for text with no JSON
+  value to read (the message names the decoder's reason), and
+  `PlannerParseError` for a value the decoder refuses (a repeated key,
+  nesting deeper than `MAX_JSON_DEPTH`, a number too long to convert); they
+  raise no `json.JSONDecodeError`. `safe_json_loads` and `read_json_value`
+  keep their contract: `json.JSONDecodeError` for text that is not one JSON
+  value, `PlannerParseError` for a refused value.
+  **Migration:** catch `PlannerParseError` from the two readers, or
+  `NoJsonValueError` for "no JSON value here" apart from a refusal.
+
+- **Breaking:** The planning layer keeps one JSON reader per shape in
+  `fairlib.modules.planning.json_recovery`: `load_json_with_degenerate_fallback`
+  (the whole response) returns `(data, leading_retained, escapes)` and
+  `try_load_leading_json_value` (a leading value) returns
+  `(parsed_value, retained_text, escapes)` or None, where `escapes` is the
+  read's `EscapeMix`; the three text planners call the two readers.
+  `load_json_with_degenerate_fallback` raises `json.JSONDecodeError` for text
+  with no JSON value and `PlannerParseError` for a value the decoder refuses;
+  `try_load_leading_json_value` returns None for text with no leading value
+  and raises `PlannerParseError` for a refused one.
+  **Migration:** unpack a third element (`data, retained, _ = ...`) from both
+  readers.
+
+- A tool call whose model call reports the output budget was reached
+  (`Usage.done_reason` is `DoneReason.LENGTH`) is refused by `SimpleAgent`,
+  never dispatched: the agent raises `PlannerParseError` carrying that usage,
+  so a cut tool call (a `write_file` whose content was cut mid-line) is never
+  run, and the length-retry path asks again (`PlannerParseErrorEvent.truncated`
+  is True; its `raw_output` renders the refused step). The rule is the agent
+  loop's, so every `AbstractPlanner` is covered; a planner carries the usage of
+  its model call on the step it returns (`ToolCallBatch.usage`), and
+  `AbstractPlanner`'s docstring states that contract. A step whose model call
+  reports no usage cannot be judged and is dispatched. A final answer cut off
+  the same way is returned with its usage.
+
+- A foreign `Final Answer:` label is refused. In the key-value tool_input
+  reader (SimpleReAct, and ReAct's key-value fallback) a `Final Answer:`
+  line, in any case, is a format label: after tool_input it refuses the turn
+  with `PlannerParseError` that states the format's own final answer (an
+  Action with `tool_name: final_answer`). A response the planner cannot read
+  that writes its answer under a `Final Answer:` line is refused with a
+  `PlannerParseError` that opens by naming the label and stating the
+  planner's own final-answer format (SimpleReAct, ReAct and MultiAction).
+
+- `GradeAggregator.aggregate_from_json` reads each grade with the core
+  decoder (`read_leading_json`, as the grading tools read a model's grade)
+  and then validates it as a `FinalGrade`: a LaTeX escape such as `\(x\)` in
+  the feedback is read, a fence and trailing prose are allowed, and an entry
+  that repeats a key is left out instead of taking the last value. A
+  left-out entry is logged with its error type.
+
+- **Breaking:** `FinalGrade` refuses a criterion name that appears more
+  than once (`grading_criterion_repeated`, located at `graded_criteria`),
+  so a grade's total and `GradeAggregator`'s per-criterion view always
+  count the same criteria. An empty `graded_criteria` is
+  refused too (`grading_no_criteria`: "The grade has no criteria; grade each
+  criterion of the rubric."): every reader of a model-written grade follows
+  from the type: `format_report` renders the `[ERROR]` report for such JSON
+  (bare or under a `{"grade": ...}` wrapper),
+  `GradeAggregator.aggregate_from_json` leaves it out of the count and
+  raises `ConfigurationError` when none remains. `run_consistent_grading`
+  raises `ConfigurationError` ("No grade was produced: none of the N grading
+  passes returned a grade.", chained from the last pass's exception) when no
+  pass returns a grade, and lets the aggregation's own `ConfigurationError`
+  through; it never returns an empty grade.
+  `GradeEssayFromRubricTool` and `GradeCodeFromRubricTool` refuse a reply
+  that grades no criterion ("The grade has no criteria") and a reply that
+  repeats a criterion; each refusal goes back to the model like the other
+  refusals, and a budget of them ends in "No grade was produced".
+  **Migration:** give each criterion one entry in a serialized or hand-built
+  grade, and grade at least one; catch `ConfigurationError` from
+  `run_consistent_grading` where its empty grade was checked.
+
+- `AdvancedCalculusTool` checks SymPy's result structurally: an `Integral`
+  or `Derivative` left anywhere in it (the derivative of `abs(x)`
+  included) is "Could not compute", and a result holding `nan` or `zoo`
+  (the integral of 1/x from -1 to 1, of tan(x) from 0 to pi) is a
+  `ToolInvocationError` saying it has no value, and one holding
+  `AccumBounds` (the integrals of sin(x), cos(x) and exp(x)*sin(x) from 0 to
+  oo) says the integral does not converge. A divergent integral keeps
+  its value `oo`. A name SymPy prints for one of its constants (`zoo`,
+  `nan`, `I`, `EulerGamma`, `Catalan`, `GoldenRatio`,
+  `TribonacciConstant`) is refused as a symbol or a variable with
+  `ToolInputValidationError`, since the result could not be read back.
+
+- **Breaking:** `CheckpointWorkRunner.run_one` completes a job whose
+  agent's `arun` returns None as succeeded with no result (`result` None);
+  an `arun` that returns anything other than text or None completes the job
+  failed with a `ConfigurationError` naming the type. `FileWorkQueue.complete`
+  refuses a `result` that is not text with `ConfigurationError` and leaves
+  the claim live; `AbstractWorkQueue.complete` states the rule.
+  **Migration:** a custom agent run by the runner returns text or None.
+
+- MCP server text reaches the model through one renderer,
+  `render_server_text` (strip invisible characters when
+  `text_hygiene.strip_invisible` is on, then bound), for a tool result, the
+  server's `isError` text and any other failure text of the call; the
+  isError detail is cleaned before its 4000-character bound.
+
+- **Breaking:** `extract_leading_markdown_fence` lives in
+  `fairlib.core.json_utils` only; `fairlib.modules.planning.json_recovery`
+  does not re-export it.
+  **Migration:** import it from `fairlib.core.json_utils`.
+
+- Every `FairlibEvent` subclass is exported from `fairlib`, including
+  `BreakerStateChangeEvent`, `DegenerateOutputTrimmedEvent`,
+  `LeadingJsonRecoveredEvent`, `MarkdownFenceStrippedEvent`,
+  `PlannerKvFallbackEvent` and `ToolInputRepairedEvent`, so a subscriber
+  imports every event it subscribes to from the package root.
+
+- **Breaking:** A dict, an already-built model of another class (read under
+  its wire keys, `input_wire_dump`), a JSON-object tool_input, or text
+  wrapped into a field, with a key the tool's input JSON Schema does not
+  take, is refused by `ToolExecutor` with `ToolInputValidationError` naming
+  the key's dotted path and carrying the schema hint, before validation and
+  never dropped: the planners pass every key the model wrote, so
+  `{"pattern": "TODO", "file_glob": "*.py"}` to grep is refused instead of
+  searching every file. Every value the executor validates goes through
+  this one check first. The input JSON Schema is
+  `fairlib.core.tool_input_schema.input_json_schema(input_schema)`, the
+  schema the tool catalog renders and an MCP server publishes, and
+  `undeclared_input_keys(value, input_schema)` compares the input with it
+  key by key at every depth, by the standard reading: an object level takes
+  the keys its properties name, and any other key unless it states
+  `additionalProperties: false` (the published schema states it at every
+  level that does not declare `extra="allow"`); a map takes any key, and an
+  integer-keyed map each integer once, in plain form; a list's, tuple's,
+  set's and deque's members are compared by position; a `Json` field's text
+  is decoded and its keys compared (`cfg.junk`); a union takes a key only
+  when every member the value could be (by its JSON type, its required keys
+  and its constant tag) declares it, and a discriminated union reads the
+  member its tag names (`job.sudo`, `jobs.1.as_root`, `op.path`,
+  `td.s.junk`, `items.0.junk`). An object where the schema takes a scalar
+  (a text, number or boolean field, or a union with no object member) has
+  each of its keys refused (`pattern.regex`), and an array there has its
+  members read against the same schema. A container that is not a dict,
+  list, tuple, set, frozenset or deque (a mapping proxy, a `UserDict`, a
+  generator, a model instance inside a dict) is refused at its path, never
+  passed unread. A refusal names at most eight keys, each quoted and
+  bounded, and counts the rest, in the one wording
+  `fairlib.core.prompts.schema_render.undeclared_keys_message` renders for
+  the executor and the MCP adapter. The walk keeps its own stack and reads
+  each container once against each schema node, so neither input depth nor
+  nested unions recurse or repeat. A tool that takes no input is refused
+  any key. A model of another class whose value is not a dict is refused
+  with the hint, or goes to a `StringInput` tool as JSON text. A
+  `StringInput` tool still receives an object without the `input` key as
+  JSON text; an object with the `input` key and other keys is refused. An
+  MCP tool's synthesized schema names the server's declared properties
+  only, so an undeclared key is refused; a tool whose schema could not be
+  synthesized is an open bag whose adapter forwards only the server's
+  declared properties and refuses any other key with
+  `ToolInputValidationError` naming the keys, its hint listing the keys the
+  server's schema declares; the server is not called.
+  `filter_tool_input_to_schema` is removed from
+  `fairlib.modules.planning.kv_repair`.
+  **Migration:** send only the tool's declared fields, each once, under the
+  key the catalog shows; a caller of `filter_tool_input_to_schema` drops the
+  call and lets the executor refuse an undeclared key; a schema that means
+  to take other keys declares `extra="allow"`; a Python caller passes a
+  dict, list or tuple, not a mapping proxy, `UserDict`, generator or nested
+  model instance.
+
+- **Breaking:** `match_simple_react_kv` in
+  `fairlib.modules.planning.simple_react_kv` returns a `SimpleReactKVMatch`
+  (its `thought` and `tool_name`), whose `tool_input_value(schema)` reads a
+  tool call's tool_input and `tool_input_remainder()` a final answer's
+  body, so no caller decides where tool_input ends;
+  `simple_react_kv_tool_input_remainder` reads the same body from a
+  response.
+  **Migration:** read `match.thought` and `match.tool_name` instead of
+  unpacking a tuple.
+
+- **Breaking:** JSON a model writes is read by one decoder in
+  `fairlib.core.json_utils` (`safe_json_loads` and `read_json_value` for one value,
+  `read_first_json_value` for the first value of a text, `read_leading_json`
+  after a leading fence; each `read_` form also returns its `EscapeMix`), which refuses a JSON object that repeats a key, at any depth, with
+  `PlannerParseError` naming the key, instead of keeping the last value, and
+  refuses nesting of arrays and objects deeper than `MAX_JSON_DEPTH` (256),
+  which keeps every fairlib consumer of the value (a deep copy, the deepest at about two frames a level, the stored-turn
+  writer and schema validation; the escape scan and the executor's key
+  check keep their own stacks)
+  well inside the interpreter's recursion limit; `safe_json_loads` and
+  `read_json_value` raise only `json.JSONDecodeError` (no JSON value) or
+  `PlannerParseError` (a repeated key, nesting too deep, or a number over
+  the interpreter's integer digit limit), and the `read_first_json_value` /
+  `read_leading_json` forms raise `NoJsonValueError` or `PlannerParseError`.
+  A read that needed the sanitized pass and also holds a letter escape
+  (`\b`, `\f`, `\n`, `\r`, `\t`, `\u`) reports, per container path, where it
+  kept backslashes literal and where it decoded letter escapes
+  (`EscapeMix.mixed_within(path)`), found by one linear scan of the JSON
+  text's tokens after the depth check, with memory linear in the text and no
+  marker characters. The executor, every text planner, the grading tools
+  and `format_report` read through it: `ToolExecutor` accepts a JSON-object tool_input with an invalid backslash
+  escape (a regex, a Windows path, LaTeX) as the planners do, refuses one
+  that also holds a letter escape (`{"pattern": "\d+\b"}` would send a
+  backspace), and refuses the decoder's refusals with the schema hint. The JSON planners
+  (ReAct, MultiAction, and SimpleReAct's JSON shape) refuse a tool call
+  whose tool_input mixes the two with `PlannerParseError`, so the model is
+  asked again; the decoder's `EscapeMix` says whether the tool call's own tool_input
+  mixes them, whatever the rest of the response holds. A
+  final answer keeps the lenient read. `MAX_QUOTED_KEY_CHARS` bounds a
+  model-written key a refusal quotes (the repeated-key refusal and the
+  executor's undeclared-key refusal). `read_first_json_value` and `read_leading_json` return `retained` as the model's own text (a prefix of the stripped
+  text, or of a leading fence's stripped inner text), never the sanitized form, so
+  `LeadingJsonRecoveredEvent.retained_length` counts characters the model
+  wrote. `sanitize_json_string` runs in linear time.
+  **Migration:** a caller that relied on the last of repeated keys receives
+  `PlannerParseError`; catch it beside `json.JSONDecodeError` from
+  `safe_json_loads`.
+
+- `read_tool_input_text(text, schema)` in
+  `fairlib.core.prompts.schema_render` (module `__all__`, with
+  `ToolInputShape` and `ToolInputText`) is the one classifier of tool_input
+  text the executor and the text planners share: text in a markdown code
+  fence (FENCED), one JSON object (OBJECT), a JSON call of the tool's fields
+  that is not one object or that the decoder refuses (BROKEN_OBJECT),
+  exactly one JSON string literal (TEXT_LITERAL, its decoded value in
+  `ToolInputText.text`), a field rendering (FIELD_TEXT), or a value in its
+  own right (FREE_TEXT). A declared key is one of the schema's wire keys
+  (`fairlib.core.tool_input_schema.input_schema_keys`).
+  `AbstractToolExecutor`'s conversion rules state it. Its reason for a
+  BROKEN_OBJECT names the cause (text follows the object, not valid JSON, a
+  repeated key, nesting too deep, a number too long, mixed escapes), and the
+  executor's refusal quotes it.
+
+- **Breaking:** A field is written under one key, its wire key: its alias
+  (`alias=`, a str `validation_alias`, or an `AliasChoices` of one choice)
+  or, with no alias, its name; a field that validation would read under a
+  second spelling (`populate_by_name`, `validate_by_name`,
+  `validate_by_alias=False`, several `AliasChoices`) is refused at
+  registration. The catalog field lines, the "Example call" line (nested
+  models included), the executor's refusal hint, the dict the field reader
+  builds, the classifier and the undeclared-key check all use that key (the
+  property names of `input_json_schema`), so no text is read under another
+  spelling. `path=...` text for an aliased field is not read.
+  `allowed_keys_for_tool` is removed from
+  `fairlib.modules.planning.kv_repair`.
+  **Migration:** write an aliased field under its alias; declare one
+  `alias=` for a field read under several spellings; a prompt snapshot of
+  a tool with an aliased field regenerates.
+
+- **Breaking:** `fairlib.core.sandbox.is_plain_name` is the one plain-name
+  predicate (a non-empty str with no slash or NUL, neither `.` nor `..`),
+  used for an artifact's file name and a tool's declared program name; it
+  replaces `is_artifact_name`.
+  **Migration:** call `is_plain_name`.
+
+- **Breaking:** `WorkingMemory(max_size=...)` refuses a `max_size` below 2
+  or one that is not an `int` with `ConfigurationError` at construction: 2
+  is the smallest window that keeps the request of the turn in progress and
+  the newest message after it, as `AbstractMemory` requires.
+  **Migration:** pass a `max_size` of at least 2 (the default is 20).
+
+- **Breaking:** `GraphingTool` (with its bounded entry point
+  `fairlib.modules.action.tools.graphing_render`) and `WebDataExtractor`
+  (`fairlib.modules.action.tools.builtin_tools.data_extractor`) are removed,
+  along with `demos/demo_web_search_plot_agent.py`. fairlib ships no plotting
+  or web data extraction tool.
+  **Migration:** take plotting and web data extraction from an MCP server's
+  tools: describe the server with `MCPServerConfig` and merge its registry
+  with the local one through `CompositeToolRegistry`, so the planner and the
+  executor see one toolbelt.
+
+- **Breaking:** `WebSearcherTool`
+  (`fairlib.modules.action.tools.builtin_tools.web_searcher`, with its
+  `WebSearchInput`, `SearchProvider` and `GooglePSEProvider`) is removed,
+  along with `demos/demo_multi_agent.py`, whose researcher worker searched
+  through it. fairlib ships no web search tool.
+  `demos/mcp/demo_multi_agent_research_team.py` takes web search from the
+  Brave Search MCP server only; without that server its researcher runs
+  without tools. `demos/demo_worker_fanout.py` is the introductory
+  manager-worker demo.
+  **Migration:** take web search from an MCP server's search tools: describe
+  the server with `MCPServerConfig` and merge its registry with the local
+  one through `CompositeToolRegistry`.
+
+- **Breaking:** Tool input normalization dispatches only input the tool's
+  schema accepts. `ToolExecutor` refuses, with `ToolInputValidationError`
+  carrying the schema hint, a dict or JSON object that fails the input
+  schema (such an object is not JSON-wrapped into a text field), and a
+  string that begins with a declared field name or alias followed by `=` or
+  `:` (so `path:run_checks.py` is refused with the hint instead of reaching
+  read_file as a file name), and a string that opens as a JSON call (an opening brace, then a quoted
+  key of any name, for a `StringInput` tool only its own key, or an unquoted
+  declared key, then a colon) but is not one JSON object with nothing after
+  it (text after the object, a trailing comma, a comment, a
+  second object), or that the JSON decoder refuses (a repeated key, nesting
+  too deep, a number too long) - a broken JSON call, refused with the hint instead of wrapped as text or
+  cut to a piece. A blank string for a schema with a required field is
+  refused (a schema with no required field still runs it as a no-argument
+  call). A tool_input that is a lone `{` is an object that never closes and is
+  refused the same way. Text that starts with a quoted declared key and a
+  colon (the fields without the braces), a JSON array opening with an object
+  keyed by a declared field, and field text whose declared key is written in
+  another case (`Pattern: def add`) are refused the same way; a declared key
+  that is not an identifier (an MCP property such as `file-path`) is
+  recognized as written. A tool whose input_schema is `StringInput`
+  receives a JSON object as text when the object has no `input` key. Every
+  text planner (SimpleReAct, ReAct and MultiAction) reads tool_input written
+  as field=value or field: value pairs (space, comma or newline separated,
+  quoted or unquoted) into a dict of the tool's declared fields in `aplan`
+  and emits `ToolInputRepairedEvent`; text naming a field the tool does not declare is not read; the executor
+  refuses it when it begins with a declared field or alias, and otherwise
+  takes it as a value of its own, wrapped into the schema's single
+  plain-text target (a string, or a string or null, not JSON text) and
+  key-checked like an object; text for any other schema is refused ("is
+  plain text"). The comma-only repair
+  helpers `repair_mangled_kv_tool_input` and `should_repair_kv_tool_input`
+  are removed; `read_field_pairs` in `fairlib.modules.planning.kv_repair` is
+  the reader. SimpleReAct and ReAct's key-value fallback read a tool call's tool_input
+  from the text after `tool_input:` through the end of the response: the
+  value starts on the label's line, or on exactly the next line when only
+  whitespace follows the label (whitespace only is the empty value); a
+  blank line before the value, or a value line that begins with `Thought:`,
+  `Action:`, `tool_name:`, `tool_input:` or `Observation:` (any case, unless
+  that name is one of the tool's declared fields), refuses the turn with
+  `PlannerParseError`, so an invented Observation or a next turn is never
+  dispatched. The indentation of the `tool_input:` line is removed from the lines after
+  it, and a value that starts on the next line also has that line's
+  indentation removed, so an indented Action block and a field block nested
+  under its label read as one at column 0. A JSON-shaped value, a field
+  rendering and plain text on one line are sent whole for the executor and
+  the field reader to decide on. Plain text on several lines refuses the
+  turn with `PlannerParseError` carrying the tool's schema hint, since the
+  key-value format cannot say where plain text ends (`cd build\nmake` never
+  dispatches `cd build`); a multi-line value opening with `{` that is not
+  one JSON object for a `StringInput` tool is such text. A final answer keeps its existing text. In every planner (a JSON planner's string
+  tool_input included) `read_field_pairs` reads a rendering only when its
+  pairs cover the text: a value's first line may start on the line right after its key (its
+  indentation there is layout, dropped with the same prefix from the value's
+  later lines; a later line indented less, or a value that is only a YAML
+  block indicator such as `|` or `>-`, is not read), and an unquoted value that runs onto a later line indented no deeper than
+  the line its key is on (not blank, not a declared field line), a value
+  after a blank line (whatever its indentation), and a comma plus a line
+  break before a field line are not read (a comma separates pairs only on
+  one line, and a comma ending the last value is kept; a rendering starts at its
+  first non-whitespace character, never a separator), since that line may be more of the value or text after it (a
+  closing sentence, an invented `Observation:` line); the executor refuses
+  the text with the hint. A quoted value may hold any lines. The
+  SimpleReAct response-format instruction states the tool_input contract
+  plainly (the value itself for a one-field tool, or a JSON object mapping
+  field names to values), and the ReAct and MultiAction format instructions
+  describe tool_input the same way instead of as a string; the ReAct format
+  instruction names no example tool (the tool_name is exactly as the tool
+  list names it). **Migration:** a
+  tool that parses its own payload declares `StringInput`; a caller of
+  `ToolExecutor.aexecute` sends a dict or JSON object that matches the
+  schema; a custom planner that passes field=value text receives the typed
+  refusal with the hint; a test pinning the planner prompt regenerates its
+  snapshot; a SimpleReAct tool call with multi-line plain-text input sends
+  it as one JSON object (`{"command": "cd build\nmake"}`); a JSON planner's
+  string tool_input may hold several lines.
+
+- Every tool catalog entry ends with an "Example call: {...}" line generated
+  from the tool's input schema by the same renderer as the executor's
+  refusal hint, so the model sees the call shape before its first call. The
+  example holds required fields as placeholders (a string field reads
+  "[field_name]", numbers meet the field's bounds) and optional fields only
+  at their concrete defaults; an optional field without one is omitted.
+  Planner prompt snapshots gain these lines.
+
+- The final_answer catalog entry of every text planner states its call
+  shape ("tool_input: the complete answer for the user as plain text, not a
+  JSON object"), and the SimpleReAct, ReAct and MultiAction format
+  instructions state the same rule from one shared definition, so a model
+  that sees a JSON example call on every other tool answers in text. New
+  `render_text_input_hint` in `fairlib.core.prompts` renders the hint line;
+  `SimpleReActPlanner`'s final_answer summary reads "Use this tool to provide
+  the final answer when the task is complete." like `ReActPlanner`'s.
+
+- A final_answer whose tool_input a planner parsed as a JSON object, list
+  or number keeps that JSON text as the answer in every text planner, never
+  a Python repr of it.
+
+- The text planners' JSON parse accepts a literal newline or tab inside a
+  string value (`safe_json_loads` and the planners' first-value decoder parse
+  with `strict=False`), so a multi-paragraph final answer or tool_input a
+  model writes with raw line breaks parses instead of failing the turn.
+
 - **Breaking:** The model-invocation and streaming seams accept only
   `CostBudget` instances (including subclasses) or `None` (issue 226).
   `bind_cost_budget`, `ModelInvocation`, and `consume_model_stream` refuse
@@ -70,40 +598,645 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `run_bounded` and `arun_bounded`); catch `SandboxUnavailableError` where the
   code may run on a host without isolation.
 
-- **Breaking:** `GraphingTool(llm=None, output_dir="./outputs",
-  allowed_libraries=None)` takes no `security_manager` (issue 228). It
-  renders through the security manager bound for the dispatch (the
-  executor binds its own) and raises `SandboxUnavailableError` when none is
-  bound. Data, column names and the title reach the renderer as JSON data,
-  never as source text, so quotes, backslashes and newlines in them are
-  drawn as the literal text they are. Template plots are drawn by the
-  shipped entry point
-  `fairlib.modules.action.tools.graphing_render:render_template` in a bounded
-  child, which exists only on Linux, so GraphingTool raises
-  `SandboxUnavailableError` on macOS and Windows; plot code the model writes
-  for `instructions` runs through `asandbox_code_execution` in an isolated
-  child, with the data, the column names and the title bound as the globals
-  `data`, `columns` and `title`. The PNG returns from the child as an
-  artifact, and the tool checks its PNG signature, calls
-  `check_path_capability` on the output path and writes it under
-  `output_dir`. Plots are saved at 150 dpi. The report names the renderer
-  (`template` or `model_code`);
-  a template report carries the title, the axis labels, the tick labels and
-  the legend entries read back from the drawn figure, and a model-code
-  report carries the model's code.
-  **Migration:** drop `security_manager=` and build the agent's executor
-  with a manager: `ToolExecutor(registry,
-  BasicSecurityManager.from_settings(settings))`. Agents built by
-  `AgentFactory` already have one. On macOS and Windows, plot outside the
-  agent until those platforms are verified.
-
 - The tool conformance suite's executor checks build their `ToolExecutor`
   with the security manager bound where the suite runs
-  (`security_manager_scope`), none when none is bound, so a tool that renders
-  through its dispatch's manager is checked by binding one around
+  (`security_manager_scope`), none when none is bound, so a tool that runs
+  work through its dispatch's manager is checked by binding one around
   `check_tool_conformance`.
 
+- **Breaking:** The executor refuses a tool instance whose isolation does not
+  satisfy its class declaration (issue 48). At the start of every dispatch,
+  with a security manager bound or none, an instance whose `isolation` is
+  `None` or a level that does not satisfy the level its class declares raises
+  `SandboxUnavailableError` naming the tool, the class level and the
+  instance's value (the cause of the call's `ToolInvocationError`); the tool
+  never runs. An instance may raise its class's level. A value that is not an
+  `IsolationLevel` keeps its `ConfigurationError`.
+  **Migration:** declare the weaker level on a subclass instead of lowering it
+  on an instance.
+
+- A bounded or isolated child whose leader is stopped by a signal (a command
+  running `kill -STOP $PPID` or `kill -STOP 0`) is detected by the parent: its process group is killed and the call ends as a
+  `SandboxWorkerError` naming the stop, with or without a wall clock, at every
+  level and under a task scope. A leader that dies of SIGALRM before its wall
+  clock has passed is a failed child (`SandboxWorkerError`), not a
+  `Bound.WALL` trip.
+
+- **Breaking:** `ShellTool(root, *, executables=DEFAULT_SHELL_EXECUTABLES)`
+  declares `IsolationLevel.ISOLATED` and runs every command as `sh -c` in an
+  isolated child (issue 48). The child writes only the paths its capability
+  bag grants, every one of them, and its scratch directory (give the shell a
+  bag that holds only its root); reads only those plus the interpreter, the
+  system libraries, fairlib's code and the declared programs; opens no network
+  or listening socket (only a connected Unix stream pair); and can still read
+  any path's metadata and see which processes exist.
+  `DEFAULT_SHELL_EXECUTABLES` (in `shell_tool`) names `sh`, `python3`,
+  `python`, `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `sort`, `uniq`, `sed`,
+  `find`, `mkdir`, `cp`, `mv`, `rm`, `ln`, `echo`, `env`, `date` and `diff`;
+  `python3` and `python` start the running interpreter as it was started,
+  whatever the interpreter's directory holds: from that directory when its
+  entry of the name resolves to the running interpreter, otherwise through a
+  script in the child's work directory; `executables=` replaces it, `sh` and `python3` are always added, a name given twice is
+  declared once, and a host lacking a declared program refuses every call, naming it. Each declared name
+  is a bare program name, never a path (`"/bin/ls"`, `"."` and `".."` are a
+  `ConfigurationError`, which shows a malformed tuple or list of plain `str`
+  by its repr and any other value by its type name; `bounded_tool_request`
+  and the isolated runner refuse a malformed carried value the same way,
+  typed). The tool's description says the command can run
+  these host programs and that any other host program fails with Permission
+  denied. The module imports on a host without `os.killpg`; a call there is
+  refused like any call outside an isolated child. It needs a `ToolExecutor`
+  whose security manager reaches `IsolationLevel.ISOLATED` and a `CapabilityBag` granting
+  `shell.exec` and its root: without the level every call is refused with
+  `SandboxUnavailableError` (a direct `acall` outside an isolated child
+  refuses the same way), without the root grant with a `ToolInvocationError`
+  saying the root is not granted or not readable by this user, and naming the
+  fix. ShellTool has no screen of its own: the executor's manager
+  screens the command in its JSON form, so a pattern anchored to the start of
+  a command or spanning a newline, tab, quote or backslash does not match it
+  the way it matches the raw text, and a policy that parses the command must
+  read the `command` field. A command holding a NUL byte, which no program
+  argument can carry, is refused by `ShellInput`, so the executor refuses it
+  with `ToolInputValidationError` before any child starts. A timeout (the call's `timeout`, at least 1, or
+  `limits.shell.default_timeout_seconds`, 0 = none; `max_timeout_seconds`,
+  0 = no ceiling, refuses a call over it or without one, and is the only
+  ceiling; a value no finite float holds, which no wait can be set to, is
+  refused by the schema and by the settings before anything runs) gives the command its full
+  time, then ends its process tree and returns `ShellResult(timed_out=True,
+  exit_code=-1)` with the partial output about a second later, even for a
+  command that ignores SIGTERM; background processes end when a call returns;
+  a `limits.compute` wall not longer than the timeout plus start-up ends it
+  first as `ResourceExhaustedError`. `ShellResult` holds its invariant: a
+  timed-out result has `exit_code` -1. Each of stdout and stderr keeps its
+  first 1 MiB, with a truncation note; stderr carries a note when output
+  collection stopped a second after the command exited because a background
+  process still held its output, when the timeout signal could not be sent,
+  and when reading a stream failed. Commands that change file metadata fail
+  (touch, chmod, cp -p/-a, tar x, install; sed -i and cp -r warn), and so do
+  job control and multiprocessing. The `timeout` command, when it fires, and
+  `kill 0` signal the group the tool's child leads, which ends the call as a
+  `SandboxWorkerError`; the description says so, and says the `timeout`
+  command is not available unless it is declared. `date` prints UTC and
+  `ls -l` numeric owners. A root of `~name` whose home directory cannot be
+  determined is a `ConfigurationError` for every rooted file tool.
+  **Migration:** drop the `security` argument (`ShellTool(root, security)`
+  raises `TypeError`) and pass a manager that reaches ISOLATED
+  (`BasicSecurityManager` or a subclass) to `ToolExecutor` with a bag granting
+  `shell.exec`, the agent's model and the root:
+  `ToolExecutor(registry, manager.with_capability_bag(CapabilityBag.from_grants(
+  tools=["shell.exec"], path_prefixes=[str(root)], models=[model_id])))`. Add a
+  program with `ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES,
+  "git"))`.
+
+- **Breaking:** `CodeExecutionTool(wall_seconds=0)` runs the tests with pytest
+  in an isolated child through the security manager's
+  `asandbox_code_execution` and returns a `CodeTestReport` (`exit_code`,
+  `passed`, `stdout`, `stderr`, `timed_out`, `tests_collected`,
+  `tests_passed`, `tests_failed`, `tests_skipped`; in `code_execution_tool`,
+  not exported from `fairlib`) (issue 48). The tool itself runs in
+  the agent's process and declares no isolation level; the student code and
+  the tests reach fairlib's fixed pytest driver as bindings, never as source
+  text. The driver runs pytest in-process in a subdirectory of the child's
+  working directory with the cache plugin off, plugin autoloading off (so
+  pytest-asyncio and anyio are not loaded) and its ini file, rootdir and
+  conftest cutoff pinned there, and counts the test outcomes with a plugin it
+  passes to `pytest.main`, each collected test once by its node id, so a
+  test's subtests count as that test and a failing subtest fails it; each of
+  stdout and stderr keeps its last 65,536 characters of text, with a truncation note. `wall_seconds` bounds each run, the child's
+  start-up included (0 = `limits.compute`), clamped to `limits.compute`; it is
+  read-only after construction, and a negative or non-finite value is a
+  `ConfigurationError`. There is no fixed
+  timeout: with no bound a hung grade never returns (the agent's run waits on
+  it until a cancel or the process ends). Exactly three outcomes are
+  a grade: the driver's report, a raise in the child (`passed` false,
+  `exit_code` -1, the raised text in `stderr`) and a run the wall bound ended
+  (`timed_out` true, `exit_code` -1). The report is `passed` only when pytest
+  exited 0, at least one test was collected, every collected test passed, and
+  none failed, errored, was skipped or was an expected failure: a
+  `pytest.skip()`, `pytest.xfail()` or `pytest.exit(returncode=0)` in the
+  student code, or a teacher's test whose `pytest.importorskip` skips, is not
+  a pass. `CodeTestReport` holds these invariants on construction. A result of
+  any other shape is never a pass. A driver that reports it cannot set the
+  run up (pytest not importable in the child, say) raises
+  `ConfigurationError`; the student code can forge that report as it can any
+  result. A worker failure (`os._exit` in the submission
+  included) propagates as `SandboxWorkerError` and is never a grade, and so do
+  `SandboxUnavailableError` and every other bound's
+  `ResourceBoundExceededError`. With no security manager bound a call raises
+  `SandboxUnavailableError`, and without pytest installed in the agent's
+  environment a `ConfigurationError` naming the install. A `MemoryError`
+  raised in a test, during collection, in pytest itself, or while the driver
+  sets the run up or builds its result ends the run instead of failing a test
+  or reading as a set-up failure: under a memory bound it is `ResourceBoundExceededError` for the
+  memory bound, never a grade, and with no memory bound it is a raise in the
+  child (`passed` false, `exit_code` -1, the `MemoryError` and, for one
+  raised while pytest ran, the tail of pytest's report, where its summary is, in `stderr`). Do not name the tool under
+  `limits.compute.tools`: it already runs its work in a child of its own.
+  Named there, it runs inside a bounded child whose manager holds only the
+  capability bag: with no bag no manager is bound there and every call is
+  refused as having none; with a bag its run starts a further child from
+  inside that one, whose `BoundedRunEvent` reaches no bus. The module function `code_execution_tool.sandbox_code_execution(code,
+  tests)` is removed. The grade is not tamper-proof: the student code shares
+  the driver's interpreter. Anything that uses multiprocessing fails in the
+  child.
+  **Migration:** run the tool through a `ToolExecutor` whose manager reaches
+  `IsolationLevel.ISOLATED` (`BasicSecurityManager.from_settings(settings)`),
+  with a bag granting `code_execution` and the agent's model when a bag is
+  used; set `wall_seconds`; read `report.passed` and the other fields instead
+  of the text.
+
+- `fairlib.utils.autograder_utils.create_agent` takes keyword-only
+  `security_manager`, the manager the agent's executor binds for every
+  dispatch (issue 48). A code-running tool is passed in `tools`: the coding
+  autograder demo builds its `CodeExecutionTool` subclass with
+  `wall_seconds=60` and passes it in `tools`, with a `BasicSecurityManager`
+  built from the settings whose capability bag grants `code_execution` and
+  the model. The role text is the planner's `role_definition`, the role
+  the model is prompted with; the agent's `role_description` reads it.
+
+- **Breaking (config):** `limits.graphing.render_wait_seconds` (the
+  `GraphingLimits` group) is removed with `GraphingTool`, and
+  `limits.extraction` (the `ExtractionLimits` group:
+  `max_llm_text_chars`, `max_context_chars`) with `WebDataExtractor`.
+  **Migration:** delete `limits.graphing` and `limits.extraction` from a
+  settings file; a file that still carries either loads and the key is
+  ignored.
+
+- **Breaking (config):** the top-level `search_engine` settings section (the
+  `SearchEngineSettings` model: `google_cse_search_api`,
+  `google_cse_search_engine_id`, `web_search_cache_ttl`,
+  `web_search_cache_max_size`, `web_search_max_results`) and the
+  `AppSettings.search_engine` field are removed with `WebSearcherTool`.
+  **Migration:** delete `search_engine` from a settings file; a file that
+  still carries it loads and the key is ignored. Search credentials belong
+  to the MCP server that provides the search tool.
+
+- `AbstractSecurityManager.validate_input` states that the `ToolExecutor`
+  passes a tool input as its JSON text, so a pattern anchored to the start of
+  a field or spanning a newline, tab, quote or backslash meets the field's
+  JSON form, and a policy that inspects one field parses the JSON (issue 48).
+  The README, `docs/SECURITY.md`, `docs/THREAT_MODEL.md` and the guide
+  chapters describe `ShellTool` and `CodeExecutionTool` in their isolated
+  children: `executables` as a grant rather than an allowlist, a
+  `SideEffect.MUTATING` isolated tool writing every path its bag grants (so
+  the shell's bag holds only its root), granting a scratch copy rather than a
+  live repository, what fails in the confined shell, and that the grade is not
+  tamper-proof. The README demo index lists `demo_sandboxed_edit_run.py`, and
+  `demo_tool_conformance.py` sets the case's `security_manager` to the
+  `BasicSecurityManager` its agent's executor holds.
+
+- **Breaking:** `SummarizingMemory` keeps the request of the turn in
+  progress (the message `AbstractMemory.current_request_index` names)
+  verbatim, with pinned messages and the verbatim tail; the opening message
+  of the history has no special standing and is summarized like every other
+  unpinned message. When compaction fires mid-turn, earlier turns are
+  summarized into one exchange before the request, framed as a recap of
+  earlier turns, and the request's own summarized steps into one exchange
+  after the request and the pinned messages that follow it (the summary
+  opens with "Steps already taken for the request above:"), so the model
+  never reads its own tool results as coming before the question. Each
+  summary is its own model call and fires its own `MemorySummarizedEvent`
+  (its `dropped` are the messages it replaced); a failure of either call
+  keeps the history verbatim and fires the one fallback event. The sync
+  `get_history` placeholder, which summarizes nothing and does not honor
+  pinning, keeps the request verbatim right after the placeholder pair,
+  before the verbatim tail. `WorkingMemory` trims the
+  oldest messages but keeps the request of the turn in progress at the head
+  of its window; its first message has no special standing.
+  **Migration:** a message that must outlive later turns (a leading system
+  instruction, a submitted answer) is added with `importance="pinned"`.
+
+- **Breaking:** `AdvancedCalculusTool` raises every failure; no failure is
+  returned as "Error: ..." text in a successful result, so the executor reports
+  the call failed (`ToolCallPostEvent.succeeded` is false) and the observation
+  is the typed error's. A command it cannot read (an unsupported command, the
+  wrong number of arguments, text outside the expression grammar, a number
+  past the size limit) is a `ToolInputValidationError`; an expression SymPy
+  returns unevaluated, or an error inside SymPy, is a `ToolInvocationError`
+  of kind `UNKNOWN`, not retryable. The shipped-tool conformance run checks
+  its typed failure.
+  **Migration:** a caller that looked for "Error" in the calculus tool's text
+  catches `ToolInvocationError` (or reads the failed `ToolCallResult` /
+  `ToolCallPostEvent`).
+
+- **Breaking:** `AbstractWorkQueue.complete` takes a keyword-only
+  `result: Optional[str] = None`, the answer of a succeeded run. The finished
+  `JobRecord.result` stores it and `JobCompletedEvent.result` carries it;
+  passing a result with `succeeded=False` raises `ConfigurationError`.
+  `CheckpointWorkRunner.run_one` completes a succeeded job with the answer
+  `arun` returned, so an adopter reads the answer from the job record or the
+  event instead of subclassing the agent. `FileWorkQueue` persists the field
+  and reads records written without it as `None`.
+  **Migration:** a custom `AbstractWorkQueue` accepts `result` in `complete`,
+  stores it on the finished `JobRecord`, and passes it to the
+  `JobCompletedEvent` it emits.
+
+- **Breaking:** `FinalGrade` and `GradingCriterion` hold their score
+  invariants at validation. A criterion's `score` lies in `0..max_score`
+  inclusive, or the grade is a pydantic `ValidationError`.
+  `FinalGrade.final_score` is a computed field, the sum of the criterion
+  scores: it is serialized with the grade but is
+  not an input field, so `FinalGrade.model_json_schema()`, the schema a
+  grader fills, has no total. A `final_score` supplied at validation (a
+  serialized grade read back, a caller that passes one) is read as a whole
+  number the way a criterion score is (`8.0` and `"8"` read as 8) and must
+  equal that sum, or the grade is a `ValidationError`: a bool or a value
+  that does not read as a whole number is refused naming its type
+  (`grading_total_not_whole`), a whole number off the sum as
+  `grading_total_mismatch`, whatever mapping the grade is read from.
+  `GradingCriterion` refuses a bool `score` or `max_score`
+  (`grading_score_not_whole`).
+  `GradeEssayFromRubricTool` and `GradeCodeFromRubricTool` never ask the
+  model for the total; they read its response leniently
+  (`read_leading_json`: a markdown fence, a raw newline inside a string and
+  trailing prose are accepted), validate it as a `FinalGrade`, and send a
+  refused response back to the model with the reason (each problem's field
+  path and message, or the JSON parse error), for three responses in all,
+  before raising `ToolInvocationError` ("No grade was produced ...").
+  `format_report` prints the grade's `final_score`, and
+  `GradeAggregator.aggregate` combines a criterion's scores only on its
+  agreed `max_score` (the most common one), leaving out a score given on
+  another scale; each criterion with a score left out gets a consistency
+  warning in `overall_feedback` naming the criterion, how many of its
+  scores were left out, the agreed `max_score`, and each left-out
+  `score/max_score`; graders split on a criterion's `max_score` with no
+  single most common value are a `ConfigurationError`, since no scale is
+  agreed.
+  **Migration:** code that builds a `FinalGrade` stops passing
+  `final_score` (a supplied one must equal the criteria sum) and keeps each
+  score within its `max_score`; a prompt or schema that asked a model for
+  the total drops it; code that parsed a drifting grade and re-summed it
+  reads `final_score` instead.
+
+- **Breaking:** The observation for a tool call with no result says so and
+  forbids stating one. `synthetic_tool_observation(tool_name, reason, *,
+  dispatched)` (`fairlib.core.tool_observations`) takes whether the tool
+  ran: a pre-tool lifecycle-hook veto reads "Tool 'x' did not run:
+  <reason>. There is no result from it; do not state or guess one.", and a
+  post-tool veto, a missing batch observation or an output that did not
+  render reads "Tool 'x' gave no result: <reason>. ..." with the same
+  second sentence. The reason is the caller's, bounded by
+  `limits.agent.max_verification_feedback_chars` for a hook veto.
+  **Migration:** a caller passes `dispatched=False` for a call that never
+  ran and `dispatched=True` for one that ran; a test matching the old
+  "synthetic result" wording matches "There is no result from it".
+
+- `read_leading_json` (`fairlib.core.json_utils`) reads the JSON object or
+  array a model wrote at the start of its text: a leading markdown fence is
+  unwrapped, the parse is lenient (a raw newline inside a string and an
+  invalid backslash escape are accepted), and trailing siblings or prose
+  are ignored with the same leniency; it returns the value, the text
+  parsed and its `EscapeMix`, or raises `NoJsonValueError` (no JSON value)
+  or `PlannerParseError` (JSON the decoder refuses).
+  `strip_markdown_fence` and `extract_leading_markdown_fence` live beside it
+  in `fairlib.core.json_utils`, so a tool below the planning layer can use
+  them; the planners' `try_load_leading_json_value` reads through it.
+  `read_first_json_value` is its first-value read, which the planners' JSON
+  recovery shares.
+
+- The field-text grammar has one home in `fairlib.core.prompts.schema_render`,
+  beside the renderers it inverts: `identifier_end` and `field_pair_head`
+  (which matches each declared wire key literally, longest first), with
+  `FIELD_PAIR_SIGNS` and `FIELD_KEY_PADDING`; the declared keys are
+  `fairlib.core.tool_input_schema.input_schema_keys`; the recognizers of a
+  field rendering and of a JSON call are private to `read_tool_input_text`;
+  `is_payload_schema` sits beside `StringInput` in
+  `fairlib.core.interfaces.tools`. `ToolExecutor` (through
+  `read_tool_input_text`) and `read_field_pairs` both answer from them.
+
+- `BaseAgent.role_description` is a property: a value set on the agent
+  (in a constructor or assigned later) wins, and unset (never set, or set
+  to `None`) it reads as the agent's `_default_role_description()`, "An AI
+  agent." on `BaseAgent`. On `SimpleAgent` it is the system message of the
+  validator rewrite, and the description a manager sees for the agent as a
+  worker when its config gives none; the agent's role in the planner's
+  prompt is the planner's `role_definition`
+  (`planner.prompt_builder.role_definition` on a text planner), which
+  `role_description` does not reach. `SimpleAgent`'s unset default is the
+  planner's `role_definition` through `capture_prompt_configuration`, or "A
+  helpful AI assistant." when the planner has none, so a validator rewrite
+  runs under the role the agent answered under. `AgentFactory`
+  (`load_agent`, `load_multi_agent` and the hot-reload `load_prompts_into`)
+  leaves `role_description` unset when the loaded prompts carry a
+  `role_definition` (clearing a value set on a hot-reloaded agent), so it
+  reads the planner's loaded role and follows a later change to it; a
+  loaded empty `role_definition` reads as "A helpful AI assistant.".
+  **Migration:** a `BaseAgent` subclass that declared `role_description` as
+  a class attribute overrides `_default_role_description` instead (or sets
+  `role_description` in its constructor).
+
+- **Breaking:** `HuggingFaceAdapter` with `do_sample=False` sends every
+  sampling field at its neutral value, so neither the adapter's defaults
+  nor the model's `generation_config.json` reach a greedy `generate`. A
+  greedy adapter declares `generation_options={"max_tokens"}`;
+  `temperature`, `top_k` or `top_p` set with `do_sample=False` (in the
+  constructor, the options, or a call) raise `ConfigurationError`, and
+  `do_sample` must be a bool.
+  **Migration:** drop sampling options from greedy adapters, or set
+  `do_sample=True`; a greedy adapter's `describe_config().adapter_kwargs`
+  carries no `temperature` or `top_p`.
+
+- **Breaking:** `MCPServer` answers a tool call that fails with a typed
+  fairlib error (any `FairlibError`: the tool's `ToolInvocationError`, or a
+  typed refusal before the tool runs, such as a registry lookup that fails)
+  with the protocol's error result (`isError: true`) carrying bounded text
+  ("Error executing tool '<name>': ..."), and `MCPClient`
+  raises `ToolInvocationError` for a result with `isError` set, rather than
+  returning the error text as tool output.
+  **Migration:** a caller that read an MCP tool's error text from its
+  output catches `ToolInvocationError`.
+
+- `build_worker_manager` reports a worker that keeps its own executor
+  security manager at INFO, naming what governs it.
+
+- `SafeCalculatorTool` evaluates numbers through its `ast.Constant` branch
+  only (Python 3.11 and later parse every number literal as
+  `ast.Constant`).
+
+### Fixed
+
+- A recursive type alias (`TypeAliasType("Nested", List[Union[int,
+  "Nested"]])`) in a tool input renders: the catalog and every refusal
+  hint name the alias where it recurs.
+
+- An integer-keyed map is called through `MCPServer`: its published
+  `propertyNames` is standard JSON Schema, so the MCP SDK's argument check
+  takes plain-integer keys.
+
+- An open-bag MCP tool's undeclared-key refusal hint lists the keys the
+  server's schema declares.
+
+- `HuggingFaceAdapter` counts a reply's completion tokens as the ids the
+  generation produced (the sequence generate built, minus the prompt), not by
+  re-tokenizing the stripped reply text, and counts the prompt the way the
+  pipeline tokenizes it. A reply the output budget cut on a whitespace token
+  reports `DoneReason.LENGTH`; a reply whose last generated id is an
+  end-of-sequence id stopped on its own and reports `DoneReason.STOP` even
+  at the budget (`usage_from_local_counts(ended_on_its_own=...)`). A
+  generation whose ids were not observed reports no completion count and no
+  stop reason.
+
+- An MCP tool property whose name pydantic reserves for the model itself
+  (`model_config`, `schema`, a `model_` or leading-underscore name) becomes
+  a positional field (`field_0`) that keeps the raw name as its alias, so
+  the synthesized schema declares it and the wire key reaches the server.
+
+- The conformance `catalog_from_schema` check requires the renderer's own
+  field lines (`render_schema_fields`) whole and in order in the tool's
+  catalog entry. The renderer names each field by its wire key, so a tool
+  whose schema validates a field only by its alias conforms.
+- `CodeExecutionTool`: for a MemoryError raised while pytest ran (no memory
+  bound), the report's stderr carries the tail of pytest's report, where
+  its summary is, cut once to fit the report's 4000-character limit.
+
+- The tool conformance check `typed_failure` judges the tool's own raise
+  whenever the dispatch policy runs the tool in-process, a declared
+  isolation level included, so a tool that raises
+  `ToolInvocationError(...) from exc` passes; a tool that runs in a child
+  is still judged through the executor by the type it raised there.
+- A standard file tool (and `ShellTool`) given a root that holds a NUL byte
+  raises `ConfigurationError` at construction instead of a raw `ValueError`.
+- The committee autograder demos print each seat's subtask and report, the
+  grade, a planner parse error's raw output and the manager's final answer
+  whole; they label submissions by their position in the batch
+  ("Submission 1", "Essay 1"), and the essay demo's delegation example names
+  only the seats that are registered (no `fact_checker` without
+  `--materials`). The agentic-search, sandboxed-edit, typed-registry,
+  bounded-evaluation, config-export, trace-export, MCP tool-calling,
+  smarter-compaction and tool-catalog demos print tool observations whole,
+  and the research-team demo prints each delegation's subtask.
+
+- `format_turn_for_memory` in all three text planners stores a final answer
+  whose text is itself one JSON string literal (such as `"hi"`) as its JSON
+  rendering, so the stored turn reads back to the same text; SimpleReAct
+  stores a tool call in the key-value form only when its tool_input is one
+  line equal to its strip that the parser would not read as a format label,
+  and in the JSON form otherwise.
+- SimpleReAct's worked-example splitter ends a turn at a line-start
+  `Observation:` after its `tool_input:` line, as well as at the next
+  `Thought:`.
+- `format_report` reads the grade with `safe_json_loads`: a grade holding a
+  LaTeX escape is read, and a repeated key, deep nesting or an over-long
+  number degrades to the "Could not parse the final AI evaluation" report.
+
+- `KVFinalAnswerStreamFilter` streams a final answer written as one JSON
+  string literal on the one-line Action form with no trailing newline
+  (`Action: tool_name: final_answer tool_input: "..."`): the literal the
+  stream withheld is flushed at the end, as the parser commits it.
+- ReAct's key-value fallback commits an empty final answer for a body of
+  whitespace only, as the anchored stream filter sends it.
+
+- `SimpleReActPlanner` keeps a multi-line key-value final answer whole: its
+  body is everything after `tool_input:` through the end of the response
+  (the rule `ReActPlanner`'s key-value fallback applies), and
+  `KVFinalAnswerStreamFilter` streams the same body in both modes.
+- `KVFinalAnswerStreamFilter(anchored=True)` keeps the newline after the
+  tool_input line when a chunk boundary falls right after it.
+- `SimpleReActPlanner`'s continuation prompt states no outcome of its own.
+  It leads with finishing (when the observations already answer every part
+  of the request, the only action is final_answer reporting that answer as
+  the observations show it), says an observation reporting an error or a
+  failed check is not a success, and asks for the next remaining step
+  without checks the user did not ask for.
+
+- Multi-agent teams loaded with `AgentFactory.load_multi` /
+  `from_multi_document` (and any `build_worker_manager` call given a
+  security manager but no capability bag) run every worker's own model
+  call. A worker executor carries the fail-closed empty bag between
+  delegations only when a bag governs it (the manager carries one or the
+  worker tool has a `parent_bag`); with no bag configured anywhere, the
+  propagated manager enforces none. Bagged teams are unchanged: default deny
+  between delegations, the attenuated child bag during one.
+- `AdvancedCalculusTool`'s description names its one field, `expression`,
+  and shows whole commands only, so no placeholder name (`expr`, `a`, `b`)
+  is shown for a model to copy as a field name.
+- `AgentRunTrace.steps` holds step-less events (`ModelInvocationEvent`, model
+  stream start and end, `BoundedRunEvent`, `MemorySummarizedEvent`): each goes
+  to the step open at its sequence (the latest `AgentStepEvent` before it;
+  after the last one, the last step). Events recorded before the first step
+  are in the new `AgentRunTrace.before_first_step` (and the saved trace's
+  `before_first_step` key). The flat `events` list is unchanged.
+
+- A `SummarizingMemory` compaction between the steps of a turn keeps the
+  request being answered verbatim, so the planner reads the question in
+  progress rather than an earlier one (the defect answered the second
+  question of `demos/demo_event_bus.py` with the first one's result).
+  `demo_event_bus.py` runs an 8-message window with a 3-message tail.
+- `CheckpointWorkRunner.run_one` completes a succeeded job with the answer
+  `arun` returned, and `demos/demo_orchestration_layer.py` reads it from the
+  job record and `JobCompletedEvent`.
+- `AdvancedCalculusTool` splits a command's arguments at top-level commas
+  only, so a nested call such as `derivative(log(x, 2), x)` is one
+  argument.
+- A final_answer tool_input that is exactly one complete JSON string
+  literal (surrounding whitespace aside) is the JSON rendering of text, and
+  every text planner (SimpleReAct, ReAct and its key-value fallback,
+  MultiAction) commits its decoded text, so the user reads the answer
+  without the quotes and escapes a model wrapped it in. Text that merely
+  contains quotes, opens with a quoted word followed by more text, holds
+  two literals, is unterminated or carries an invalid escape is kept as
+  written. `KVFinalAnswerStreamFilter` withholds a body that opens with a
+  double quote until the literal is settled: it streams as written once
+  other text follows the closing quote, and passes the decoded text at
+  `finish()` when the literal runs to the end (the withheld text counts
+  against `limits.planner.max_stream_hold_chars`).
+- The validator rewrite asks for only the rewritten answer: its request
+  states the rejection reason and asks the model not to mention the
+  previous response, the reason or the request; it carries no framing
+  sentence a model could narrate back into the answer.
+- An `MCPClient` connect failure names its real cause: each leaf of the
+  transport's exception group and the root of its cause chain, bounded,
+  instead of "unhandled errors in a TaskGroup"; the `MCPError` chains
+  the original error. The cause walk never truth-tests an exception, so
+  one whose `__bool__` raises is still followed.
+- Every observation in the agent loop logs at INFO, a failed tool call's
+  and an action-verifier rejection's included: each is a handled outcome
+  the model reads as feedback, and `ToolCallPostEvent` or
+  `ActionVerificationEvent` carries it. An untyped exception (not a
+  `FairlibError`) on a dispatch is a defect, and `ToolExecutor` logs it once
+  at ERROR with its traceback where it wraps it into `ToolInvocationError`:
+  one the tool raises where the tool runs, and one raised around it (a
+  security-manager hook, an egress check) where the call's result is built,
+  naming the dispatch.
+- `GrepTool` refuses a `glob` that pathlib refuses (such as
+  `**/*.md,**/*.txt`) with `ToolInvocationError`, where pathlib's
+  `ValueError` escaped the tool; `GlobTool` refuses a bad pattern the same
+  way. The error names the glob and says what a valid one is: one relative
+  pattern in which `**` stands alone as a path component, one pattern per
+  call.
+- The committee autograder demos
+  (`demos/demo_committee_of_agents_{coding,essay}_autograder.py`) state a
+  score only from a grade the grading tool returned: after a grading error
+  the manager calls the tool once more, and if it fails again it answers
+  that no grade was produced.
+
 ### Added
+
+- `AbstractTool.executables` (issue 48): a read+execute grant of named host
+  programs for the tool's isolated child, not a bound on what it executes; the
+  confinement is the boundary, and a program the child runs, or writes and
+  runs, is confined like the child. The declaration is a tuple of bare program
+  names, never paths; any other shape is a `ConfigurationError` when the
+  dispatch request is built. Honored and resolved at
+  `IsolationLevel.ISOLATED` only: each name is looked up on a fixed search path
+  (the interpreter's directory, `/usr/local/bin`, `/usr/bin`, `/bin`), never the
+  agent's `PATH`, `python3` and `python` name the running interpreter, and a
+  name that does not resolve to a regular executable file the child may be
+  granted refuses the run before it starts, naming it (a script's first
+  interpreter must be declared too). An isolated dispatch whose write grants
+  (the bag's paths of a mutating tool) hold, or lie inside, anything the next
+  child's start or a declared program's resolution reads (the interpreter and
+  every link and directory on its path, its `pyvenv.cfg` and the `home` that
+  file names, its library directories as the interpreter reports them and at
+  their real paths, each link at the top of a library directory (a linked
+  `.pth` file, `sitecustomize` or package) and what it reaches, fairlib's
+  package and the worker, the task scope launcher,
+  each declared program and every link and directory on its way) is refused before the child starts,
+  naming it and the grant, so one call of that dispatch cannot plant or
+  replace what its next call starts or is granted; the refusal says to grant
+  a scratch copy. The refusal sees only the write grants of the dispatch
+  being resolved: a path another manager's bag grants is outside it.
+  A grant binds to the object at its real path when the child starts: the
+  parent walks each granted path, the bag's and the origin rules' alike,
+  once and sends the path that one checked walk reached, never a second
+  lookup of it, and its startup, link and temp-directory checks read those
+  same paths; a link on a granted path's way that one of
+  the bag's paths or a write grant of the dispatch holds, for a reading
+  dispatch too (a bag holding `/w` and `/w/out` where
+  `/w/out` is, or has become, a link) is a `ConfigurationError` before the
+  child starts, naming the link and the grant (a tool module imported through
+  such a link is named as the tool's module path, and the refusal says to
+  import it from its real path), while a host link no path of the bag holds
+  is followed there. The child adds each Landlock rule from a
+  descriptor it opens without following a link at any component (`openat2`
+  with `RESOLVE_NO_SYMLINKS`, or a component-by-component `O_NOFOLLOW` walk
+  on a kernel without it), so a link put on a granted path after the
+  parent's checks refuses the child with `SandboxUnavailableError`, naming
+  the path and the link, instead of moving the grant. The child resolves
+  each path it derives itself with one walk that checks every link it
+  follows, and adds that path's rule on the path the same walk reached,
+  never on a second lookup of it. Its interpreter, its `pyvenv.cfg`, its
+  library directories and fairlib's package refuse the child when a link on
+  their way lies under one of its write grants or its work directory, or
+  when the walk cannot finish (more than 40 links, a link that cannot be
+  read). An entry beside fairlib's package or a `sys.path` directory reached
+  through a link beneath any path the bag grants the child, or its work
+  directory, gets no rule, and neither does one whose walk cannot finish;
+  the rules for the child's own code (the tool module's origin rules) do
+  not count there, so a package linked into site-packages keeps its rule.
+  The parent's check of the links on a granted path's
+  way is the same test. The work directory is made in the
+  temp directory and named in the request by its real path; a write grant
+  that is, or holds, that temp directory is a `ConfigurationError` before
+  the child starts, saying to grant a directory inside it, and the child
+  confines itself only when it runs in the object at the work directory's
+  path. The bounded protocol is version 9: a request carries `work_dir`.
+  An ELF program's loader lies under the interpreter's own library
+  directories, or in a system library directory (`/lib*`, `/usr/lib*`), whose
+  directory and its `/usr` twin are then granted read and execute, so an
+  interpreter built apart from the system's (uv, pyenv, conda, setup-python)
+  runs its declared programs; otherwise the refusal names the cause. A
+  malformed ELF header (unknown class or byte order, an extended header count,
+  a table or loader name beyond the file) is a `ConfigurationError` naming the
+  program. `python3` and `python` run from the interpreter's directory when
+  its entry of the name resolves to the running interpreter (a virtual
+  environment's `bin`), and that entry's chain is a dependency like a
+  declared program's; any other interpreter name starts the interpreter
+  through a script the parent writes into a directory of the run's own, run
+  by `sh`, which such a name also grants, and a work directory on a `noexec`
+  mount refuses the dispatch with `ConfigurationError` before the child
+  starts, saying to point `TMPDIR` at a mount that allows execution. The
+  child's `PATH` holds that script directory first, when there is one, then
+  each directory a declared name was found in, the interpreter's for a name
+  run from there, in the order of the search, so the child finds the granted
+  file first. A declared program's time bound is the dispatch wall. The tool conformance suite gains
+  an `executables` check.
+
+- `current_isolation()` in `fairlib.core.security_context` (issue 48): the
+  `IsolationLevel` the running code is confined under. Inside a bounded child
+  it is the level the child achieved, bound by the child's worker after the
+  confinement took and before the entry point runs, for tool and code runs
+  alike; it is `None` in-process and in the parent, during a dispatch and
+  after it. It is read-only, so a tool that must never run unconfined refuses
+  unless it reads the level it needs. Only fairlib's bounded worker binds it:
+  under a manager whose `arun_bounded` runs its own child without that worker
+  it stays `None`, and such a manager resolves and grants an isolated
+  request's `executables` itself or refuses the run with `ConfigurationError`
+  before the child starts.
+
+- `ToolConformanceCase` takes a keyword-only `security_manager` (issue 48).
+  A tool that runs in a child (it declares an isolation level on itself or
+  its class, or the manager's `compute_bounds_for` sends it to one) is
+  checked through a `ToolExecutor` built with that manager, the way an agent
+  dispatches it, never by an in-process `acall`; a failure raised in the child
+  passes the typed-failure check when its type is `ToolInvocationError` or a
+  subclass. Where the manager's `available_levels()` lacks the level the
+  dispatch requires, or the case has no manager, the behavioral checks are
+  skipped with the reason. An in-process tool's `acall` runs with the case's
+  manager bound, and the backstop check's executors carry it; with no manager
+  an in-process tool is checked as it is. The suite applies the executor's
+  class rule first: an instance whose isolation does not satisfy the level its
+  class declares fails `isolation_declaration` with the executor's reason, and
+  its behavioral checks meet the executor's refusal, never an in-process
+  `acall`; a dispatch policy that raises is likewise reported through the
+  executor. The suite routes the behavioral checks by asking the
+  `ToolExecutor` it dispatches through, under the name the tool is
+  registered by (a case's `label` only names its report), so the route is
+  the executor's own.
+  A new `child_construction` check runs the dispatch's own
+  pre-spawn refusal (`bounded_tool_request`) on a tool that declares an
+  isolation level or that the dispatch policy sends to a child, so a
+  constructor parameter without a default that `bounded_construction()` does
+  not supply fails the report naming the parameter; it passes a tool as
+  in-process only when the dispatch policy answered an in-process run; a
+  policy that raises or refuses, and an executor that cannot be built for the
+  tool, fail it with the reason, since whether that tool runs in a child is
+  unknown.
+  The `executables` check fails a declaration that is not a tuple of bare
+  program names and a tool that declares programs without isolation
+  `ISOLATED`, skips a program not installed on this host (and every program
+  off Linux), and fails one that is found but refused.
+  `TOOL_CHECKS` lists 16 checks.
 
 - Capability-enforcement design record for 1.0 (issue 224): enforcement is
   opt-in by design, and changing the default requires a major version.
@@ -376,7 +1509,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   isolated child's whole tree holds at once, the child's watchdog thread and
   any thread a library starts included; 0 = unlimited, the shipped value. A
   run with it set starts its child through `systemd-run --user --scope`
-  (looked up on the agent's PATH and started by its absolute path) with
+  (looked up in `/usr/bin` and `/bin` only, never the agent's `PATH`, and
+  started by its resolved path; an isolated dispatch whose write grants hold
+  it or a link on its way is refused before the child starts) with
   `TasksMax` at the bound, so the tree stays held whatever session or process
   group it moves to; a fork or a thread past it fails inside the child, which
   is the entry point's own raise, and no bound trips. With a wall clock set,
@@ -424,25 +1559,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   child's leader and its watchdog thread are two tasks before its entry
   point starts any.
 
-- `GraphingTool` takes the table from top-level `columns` and `rows` keys
-  when its input has no `data` key, turns rows given as records into lists in
-  column order, and names the `data` key in the error it raises when no table
-  is given. Its default `allowed_libraries` are matplotlib, numpy, pandas and
-  datetime, the libraries fairlib's own dependencies install.
-- `GraphingTool` draws every text of a template plot as literal text, with
-  matplotlib's math text off, so a dollar sign in a title, a label or a tick
-  is drawn as written, and gives its legend the column names itself, so a
-  column whose name starts with an underscore keeps its legend entry. It
-  checks the PNG from the child before writing anything: the header must
-  name at most 25 million pixels and every chunk must be whole, read
-  without decoding the image; a PNG that fails either is a
-  `ToolInvocationError` and nothing is written. Its declared description
-  names the input keys (`data` with `columns` and `rows`, or records, or
-  per-column lists; `title`; `instructions`) and says that `instructions`
-  runs model-written plot code in an isolated sandbox, so the generated
-  tool catalog tells the model both paths. A `CapabilityDeniedError` from a
-  child names the level the child ran at.
-
+- `AbstractMemory.current_request_index(messages)`: the index of the request
+  of the turn in progress (the latest user message not written by the
+  framework: summary exchanges, re-grounded artifacts and keyed observations
+  carry markers and are skipped), or `None`. The `AbstractMemory` contract
+  states that an implementation bounding its history keeps that message
+  verbatim; `SummarizingMemory` and `WorkingMemory` use it.
+- `JobRecord.result` and `JobCompletedEvent.result`: the answer a succeeded
+  orchestration job returned, `None` otherwise.
 
 ## [0.6.4] - 2026-09-23
 

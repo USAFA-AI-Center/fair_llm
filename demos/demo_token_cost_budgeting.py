@@ -6,7 +6,7 @@ Usage, then a later call is refused. Also shows the EXTERNAL tool-call
 ceiling on BasicSecurityManager.
 
 Requires the local extra (pip install 'fair-llm[local]') and a local model;
-defaults to HuggingFaceAdapter("dolphin3-qwen25-3b"). Set FAIR_LLM_DEMO_MODEL
+defaults to HuggingFaceAdapter("qwen25-7b"). Set FAIR_LLM_DEMO_MODEL
 to override.
 """
 
@@ -34,7 +34,7 @@ from fairlib import (
 )
 from fairlib.core.interfaces.tools import AbstractTool, ToolOutput
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "dolphin3-qwen25-3b")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
 class _Empty(BaseModel):

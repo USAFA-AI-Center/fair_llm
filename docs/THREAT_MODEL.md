@@ -88,10 +88,110 @@ remains permissive for grant checks.
   `IsolationLevel.ISOLATED` (Landlock and seccomp, Linux x86_64 with Landlock
   ABI 4 or later), and refuse with `SandboxUnavailableError` on any other
   host; nothing runs model-written code in the agent's process.
-  `CodeExecutionTool` is the exception: it runs student code with a plain
-  subprocess on the host and is not sandboxed. Where a stronger boundary than
-  one kernel's Landlock and seccomp is required, use container or microVM
-  isolation around the agent.
+  `CodeExecutionTool` runs student code and its tests through
+  `asandbox_code_execution`, and `ShellTool` declares `ISOLATED` and runs
+  every command in its isolated child, refusing anywhere else. Where a
+  stronger boundary than one kernel's Landlock and seccomp is required, use
+  container or microVM isolation around the agent.
+- A tool's `executables` is a read and execute grant of named host programs,
+  not an allowlist of what its isolated child runs. The child can run what it
+  writes (a script in its working directory or a granted path), and that
+  program is confined like the child. A multi-call binary such as busybox or
+  uutils is one file, so declaring one of its names grants every applet it
+  holds. The fixed search path starts with the interpreter's directory, so in
+  a virtual environment a script there named like a declared program (a
+  `sort` or `find` installed by a package) shadows the system one. `python3`
+  and `python` are never looked up on the search path: each starts the
+  running interpreter, as it was started. When the interpreter's directory
+  holds an entry of that name that resolves to the running interpreter (a
+  virtual environment's `bin`), the child runs it from there and that
+  entry's chain is checked like a declared program's. Otherwise the parent
+  writes a script into the child's work directory, first on the child's
+  `PATH`, run by `sh`, which such a name also grants; a work directory on a
+  `noexec` mount refuses the dispatch before the child starts. The child
+  can edit those scripts, as it can set its own `PATH`; an edited script
+  reaches only programs the child may already run, and the work directory
+  is new for each run. An isolated dispatch whose write grants (the bag's paths of a
+  `SideEffect.MUTATING` tool such as `ShellTool`) hold, or lie inside,
+  anything the next child's start or a declared program's resolution reads
+  is refused before the child starts, naming it and the grant: the
+  interpreter and every link and directory on its path, its `pyvenv.cfg`
+  and the `home` it names, its library directories as the interpreter
+  reports them and at their real paths, each link at the top of a library
+  directory (a linked `.pth` file, `sitecustomize` or top-level package) and
+  what it reaches, fairlib's package and the worker, the
+  `systemd-run` launcher when a task bound is set (looked up in `/usr/bin`
+  and `/bin` only, never the agent's `PATH`), each declared program and
+  every link and directory on its way, a script's interpreter and a
+  loader's directory. A grant binds to the object at its real path when
+  the child starts. The parent walks each granted path once, the bag's and
+  the origin rules' alike, and sends the path that one checked walk
+  reached, never a second lookup of it; its startup, link and
+  temp-directory checks read those same paths; a link on a granted
+  path's way that one of the bag's paths or a write grant of the dispatch
+  holds, whether this dispatch writes or only reads (a bag holding
+  `/w` and `/w/out` where `/w/out` is, or has become, a link) is refused
+  before the child starts, naming it, while a host link no path of the bag
+  holds (`/home` pointing elsewhere) is followed there. The child adds each
+  rule without following a link at any component, so a link put on a
+  granted path after the parent's checks refuses the child instead of
+  moving the grant. The work directory is made in the temp directory, a
+  write grant that is or holds that directory is refused before the child
+  starts (grant a directory inside it), and the child confines itself only
+  when it runs in the object at the work directory's path. One call of that
+  dispatch therefore cannot plant or replace what its next call starts,
+  nor move what it is granted. A project granted whole
+  with its in-tree virtual environment is refused; grant a scratch copy. The
+  rest of the import path is not checked and stays the caller's to keep
+  apart. The paths the child derives itself are each resolved by one walk
+  that checks every link it follows against the child's write grants and
+  work directory, and each rule is on the path that walk reached, never on
+  a second lookup, so a link put on the way after the check leaves the rule
+  on a path the no-follow open refuses. Its interpreter, its `pyvenv.cfg`,
+  its library directories and fairlib's package refuse the child when a
+  link on the way lies under one of those or the walk cannot finish (more
+  than 40 links, a link that cannot be read). An entry beside fairlib's
+  package or a `sys.path` directory reached through a link beneath any path
+  the bag grants the child, or its work directory, gets no rule, and neither
+  does one whose walk cannot finish, so a link that another dispatch under
+  the same bag may write (a reading tool beside a mutating one) moves no
+  rule either. The rules for the child's own code (the tool module's
+  origin rules) do not count there, since no dispatch writes them: a
+  package linked into site-packages keeps its rule. The refusal sees only the write grants of the dispatch being
+  resolved: a path that another manager's bag grants is outside it, and a
+  program planted there shadows a declared one as a package's script does.
+  A declared program whose loader the interpreter's
+  own library directories do not hold (an interpreter built apart from the
+  system's, as uv, pyenv, conda and setup-python install, or a host whose
+  `/usr` is not merged) is granted the loader's directory and its twin across
+  `/usr`, read and execute, when the loader lies in a system library
+  directory (`/lib`, `/lib64`, `/usr/lib` and their kin); a loader anywhere
+  else, or one under a writable path, refuses the dispatch.
+- An isolated tool that declares `SideEffect.MUTATING` writes every path its
+  manager's bag grants, not only the tool's own root. Give `ShellTool` a bag
+  that holds only its root (with `shell.exec` and the agent's model). Grant a
+  scratch copy of a project, never a live repository or a home directory:
+  git hooks, Makefiles, `.pth` files and other files the child writes there
+  may later run unconfined on the host, and a symlink it plants (such as
+  `ln -s /etc/passwd x`) may mislead a later unconfined reader of that tree.
+- The executor screens a tool input by passing its JSON text to the security
+  manager's `validate_input`. A pattern anchored to the start of a command,
+  or one spanning a newline, tab, quote or backslash, does not match the
+  JSON form the way it would the raw text, and a policy that parses a
+  command must read the `command` field from the JSON. Screening is not the
+  shell's boundary; the confinement is.
+- `CodeExecutionTool`'s grade is what the confined run reports, not a
+  tamper-proof one: the student code shares the interpreter with pytest and
+  can change what pytest reports, and can forge the driver's setup-failure
+  report, so a tampered run can also end as a `ConfigurationError` that
+  names a setup cause. A result of any shape but the driver's is never a
+  pass, and a worker failure is never a grade. A `MemoryError` raised in a
+  test or during collection ends the run, as the memory bound under one and
+  as a not-passed raise with none; student code can raise one itself to end
+  the run that way, never as a pass. With its
+  `wall_seconds` and `limits.compute.wall_seconds` both 0, the default, a
+  grade that hangs never returns: the agent's run waits on it until a cancel
+  or the end of the process. Set `wall_seconds` per assignment.
 - A custom `AbstractSecurityManager` must override `check_tool_capability`,
   `check_path_capability`, `check_model_capability`, and
   `validate_network_egress`; the interface defaults permit even when an
@@ -99,6 +199,12 @@ remains permissive for grant checks.
   `validate_network_egress`, so `check_host_capability` takes effect only if
   the manager's own `validate_network_egress` delegates to it, as
   `BasicSecurityManager`'s does.
+- A custom manager whose `arun_bounded` runs tool children without
+  fairlib's bounded worker does not bind the level `current_isolation()`
+  reads in the child: it stays `None` there, so `ShellTool` refuses under
+  that manager. Such a manager also resolves and grants an isolated
+  request's `executables` itself, or refuses the run with
+  `ConfigurationError` before the child starts; fairlib's runner does both.
 - Host checks validate declared or explicitly checked targets. They do not
   intercept sockets, provider SDK traffic, redirects, DNS changes, or
   undeclared connections automatically. Model grants authorize model identity;
@@ -119,7 +225,8 @@ remains permissive for grant checks.
 - A manager that holds a capability bag carries it into a bounded or isolated
   child, where a manager built from that bag alone checks the grants a tool
   checks in `acall`; that check is as cooperative as it is in-process. At
-  `ISOLATED` the granted path prefixes are also Landlock rules, so code in the
+  `ISOLATED` the granted path prefixes are also Landlock rules, each bound to
+  the object at the prefix's real path when the child starts, so code in the
   child reaches no host path beyond its own code, its working directory and
   those grants, even past the tool's own checks (the next item says what the
   child's code covers); at
@@ -151,7 +258,19 @@ remains permissive for grant checks.
 - Known limits of the isolated child: on kernels before 6.12 (Landlock ABI
   below 6) a seccomp rule scopes its signals to its own process group, so
   `Popen.kill()` of its own child and `subprocess.run(timeout=)` inside it
-  fail with EPERM; `multiprocessing` fails, because `/dev/shm` is not granted;
+  fail with EPERM, and in `ShellTool` so does a `kill` of a process the
+  command started. At every ABI the filter refuses a new process group, so job
+  control fails, and the `timeout` command, unable to lead a group of its own,
+  signals the group the tool's child leads; so does `kill 0`: either ends the
+  call as a `SandboxWorkerError`. The call's own timeout still ends the
+  command, from inside the child. A command that stops the child
+  (`kill -STOP $PPID` or `kill -STOP 0`) stops every thread of it, the
+  timeout's included; the agent's side finds the child stopped, kills its
+  process group and ends the call as a `SandboxWorkerError`, at every ABI and
+  with no wall clock set. The filter refuses every change of a file's
+  mode, owner or times, so `touch`, `chmod`, `cp -p`, `cp -a`, `tar x` and
+  `install` fail, and `sed -i` and `cp -r` warn; `multiprocessing` fails,
+  because `/dev/shm` is not granted;
   a MEMORY bound trip reported by an isolated child is the child's own report,
   so treat the attribution as advisory. Landlock does not govern reading file
   metadata, so the child can stat, access and readlink any path, read extended

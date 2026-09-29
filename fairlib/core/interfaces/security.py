@@ -8,7 +8,7 @@ import abc
 import importlib.util
 import inspect
 import sys
-from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, cast
 
 from pydantic import BaseModel
 
@@ -36,12 +36,17 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     JsonValue,
     is_json_value,
+    is_plain_name,
     isolation_satisfies,
     names_missing_module,
 )
 
 if TYPE_CHECKING:
     from fairlib.core.capability_bag import CapabilityBag
+
+
+_DECLARED_TEXT_CHARS = 200
+"""Characters of a tool's own declaration quoted in a refusal of it."""
 
 
 class AbstractSecurityManager(abc.ABC):
@@ -181,8 +186,15 @@ class AbstractSecurityManager(abc.ABC):
         Validates input data against a set of rules or a schema, such as a
         prompt-injection check, a type check, or a structural check.
 
+        The ToolExecutor passes a tool input as its JSON text, the
+        validated input model serialized with every field, so a pattern
+        anchored to the start of a field, or one spanning a newline, tab,
+        quote or backslash, meets that field's JSON form, not its raw text;
+        a policy that inspects one field parses the JSON and reads it.
+
         Args:
-            input_data: The data to validate (a user prompt, tool arguments).
+            input_data: The data to validate (a user prompt, or a tool
+                    input's JSON text from the executor).
             schema: An optional validation schema (a JSON Schema or Pydantic
                     model definition) the input must satisfy.
 
@@ -282,11 +294,11 @@ class AbstractSecurityManager(abc.ABC):
         The direct path for compute that is not a tool, and the primitive
         arun_tool_bounded is built on. A tool does not call it to run itself
         bounded, because the executor does that from the tool's isolation
-        declaration; a tool may call it for compute of its own, as GraphingTool
-        does for a template plot. The call blocks until the child has ended and
-        returns what its entry point produced: a BoundedResult carrying the
-        returned JSON value, or the exception the entry point raised inside the
-        child. A refusal and a tripped bound raise instead of returning.
+        declaration; a tool may call it for compute of its own. The call
+        blocks until the child has ended and returns what its entry point
+        produced: a BoundedResult carrying the returned JSON value, or the
+        exception the entry point raised inside the child. A refusal and a
+        tripped bound raise instead of returning.
 
         Args:
             entry_point: A caller constant of the form package.module:function
@@ -345,6 +357,18 @@ class AbstractSecurityManager(abc.ABC):
         thread, and a cancelled await stops the child. The default
         implementation always raises SandboxUnavailableError; it never
         degrades to an in-process call.
+
+        Two things a tool run in the child reads come from fairlib's own
+        bounded worker, not from this method's contract. The level
+        current_isolation() reads in the child is bound only by that
+        worker, once the child's confinement at that level took, so a
+        manager whose arun_bounded runs its own child without it leaves the
+        level None there, and a tool that requires a level (ShellTool
+        requires IsolationLevel.ISOLATED) refuses. The executables field of
+        an isolated tool request (see bounded_tool_request) is resolved and
+        granted by fairlib's runner before the child starts; a manager
+        that runs the request itself resolves and grants those programs, or
+        refuses the run with ConfigurationError before any child starts.
         """
         raise SandboxUnavailableError(
             f"{type(self).__name__} does not implement arun_bounded; use a "
@@ -391,7 +415,26 @@ class AbstractSecurityManager(abc.ABC):
         package), or whose class path does not resolve back to the very
         class the registered tool is; a constructor parameter that
         bounded_construction() does not supply, or a construction key the
-        constructor does not take; a construction value that is not JSON.
+        constructor does not take; a construction value that is not JSON; an
+        executables declaration that is not a tuple of bare program names;
+        and, for an isolated dispatch, a declared program name that does not
+        resolve to a program the child may be granted (the runner resolves
+        and grants each declared program before the child starts), or a
+        write grant that holds, or lies inside, anything the child starts
+        from or a declared program's lookup reads (the interpreter and its
+        environment file, its library directories, fairlib's package, the
+        worker, the task scope launcher, each declared program and every
+        link on the way), a granted path reached through a link that a
+        path of its bag or a write grant holds, a write grant that is, or
+        holds, the temp directory the child's work directory is made in,
+        or an interpreter name (python3, python) that needs a script while
+        the work directory's mount executes nothing.
+
+        In the child, current_isolation() reads the dispatch's level only
+        under fairlib's bounded worker, which binds it once the child's own
+        confinement at that level took. A manager whose arun_bounded runs
+        the child without that worker leaves it None, and a tool that
+        requires a level there, as ShellTool does, refuses.
 
         Raises:
             ToolInvocationError: What the tool raised in the child, with its
@@ -405,9 +448,17 @@ class AbstractSecurityManager(abc.ABC):
                 reach the dispatch's required level, a task bound has no
                 user systemd session to hold it, or the result reports a
                 level that does not satisfy the required one.
-            ConfigurationError: The tool cannot be rebuilt in a child, or
-                an isolated dispatch carries a bag that grants a path that
-                does not exist.
+            ConfigurationError: The tool cannot be rebuilt in a child, its
+                executables declaration is malformed, or an isolated
+                dispatch carries a bag that grants a path that does not
+                exist, declares a program that does not resolve to one the
+                child may be granted, may write what a child starts from
+                or a declared program's lookup reads, grants a path
+                through a link that a path of its bag or a write grant
+                holds, may write the temp directory the child's work
+                directory is made in, or declares an interpreter name that
+                needs a script while the work directory's mount executes
+                nothing.
 
         tool_name is the name the registry dispatches the tool under; it
         names the run on its event and in its texts. None reads the tool's
@@ -648,6 +699,14 @@ def bounded_tool_request(
     as four sorted lists of its grants, already normalized in this
     process, so the child rebuilds the same bag without expanding a path
     again against its own home and working directory.
+
+    When the tool declares host programs, the request also carries an
+    executables entry: the list of the bare program names it declares,
+    absent when it declares none. A declaration that is not a tuple of
+    bare program names is refused here. The entry point takes no such
+    argument: the backend resolves and grants the names for an isolated
+    dispatch and removes the entry before the entry point runs, as
+    fairlib's runner does for every dispatch.
     """
     tool_name = _tool_name_of(tool, tool_name)
     cls = type(tool)
@@ -742,6 +801,7 @@ def bounded_tool_request(
                     f"Tool {tool_name!r}: bounded_construction() supplies {key!r}, "
                     "which its constructor does not take."
                 )
+    programs = _declared_executables(tool, tool_name)
     request: dict[str, JsonValue] = {
         "tool": f"{module}:{qualname}",
         "construction": arguments,
@@ -749,7 +809,60 @@ def bounded_tool_request(
     }
     if capability_bag is not None:
         request["capability_bag"] = bag_to_wire(capability_bag)
+    if programs:
+        request["executables"] = programs
     return request
+
+
+def _program_names_refusal(
+    value: object, sequence_types: tuple[type, ...] = (tuple,)
+) -> Optional[str]:
+    """Why value is not a sequence of bare program names, or None when it is one.
+
+    value is held to one of sequence_types exactly, holding only names
+    is_plain_name accepts: bare program names, which the backend looks up
+    on its own search path, so a path is never a declaration. The text
+    returned says what value must be,
+    naming the first of sequence_types, and shows value by its repr only
+    when it is exactly one of sequence_types holding only plain str; any
+    other value is named by its type, since a subclass's repr may raise.
+    Each caller puts its own subject in front of the text.
+    """
+    if type(value) not in sequence_types:
+        shown = f"a {type_name(value)}"
+    else:
+        names = cast("tuple[object, ...] | list[object]", value)
+        if all(is_plain_name(name) for name in names):
+            return None
+        shown = (
+            bounded(repr(names), _DECLARED_TEXT_CHARS)
+            if all(type(name) is str for name in names)
+            else f"a {type_name(value)}"
+        )
+    return (
+        f"must be a {sequence_types[0].__name__} of bare program names, never "
+        f"paths, not {shown}. A program name holds no slash and is not empty, "
+        "'.' or '..'."
+    )
+
+
+def _declared_executables(tool: "AbstractTool", tool_name: str) -> list[JsonValue]:
+    """The host programs the tool declares, as the list the request carries.
+
+    The backend resolves them, and only for an isolated dispatch; here the
+    declaration is held to its shape, a tuple of bare program names.
+    """
+    try:
+        declared = getattr(tool, "executables", ())
+    except Exception as exc:  # an attribute that raises is the tool author's defect
+        raise ConfigurationError(
+            f"Tool {tool_name!r}: reading its executables raised "
+            f"{exception_type_name(exc)}: {exception_text(exc)}"
+        ) from exc
+    refusal = _program_names_refusal(declared)
+    if refusal is not None:
+        raise ConfigurationError(f"Tool {tool_name!r}: executables {refusal}")
+    return list(declared)
 
 
 def _bag_denies(bag: "CapabilityBag", denied: DeniedGrant) -> bool:

@@ -225,6 +225,10 @@ async def test_pre_tool_veto_skips_executor(agent_components):
         if isinstance(call.args[0], Message) and call.args[0].role == "tool"
     ]
     assert any("blocked by policy" in content for content in memory_contents)
+    (vetoed,) = [c for c in memory_contents if "blocked by policy" in c]
+    assert "Tool 'dangerous_tool' did not run" in vetoed
+    assert "There is no result from it" in vetoed
+    assert "do not state or guess one" in vetoed
     assert any(
         e.hook_point == LifecycleHookPoint.PRE_TOOL
         and e.action == LifecycleHookAction.VETO
@@ -479,6 +483,56 @@ async def test_post_tool_veto_marks_outcome_failed(agent_components):
         if isinstance(call.args[0], Message) and call.args[0].role == "tool"
     ]
     assert any("post-tool policy" in content for content in memory_contents)
+    (withheld,) = [c for c in memory_contents if "post-tool policy" in c]
+    assert "Tool 'calc' gave no result" in withheld
+    assert "There is no result from it" in withheld
+    assert "result 4" not in withheld
+
+
+@pytest.mark.asyncio
+async def test_a_post_tool_veto_of_a_pre_vetoed_call_says_it_did_not_run(
+    agent_components,
+):
+    seen_dispatched: List[bool] = []
+
+    async def block(_ctx: PreToolHookContext) -> HookResult:
+        return HookResult.veto("pre-tool policy")
+
+    async def reject(ctx: PostToolHookContext) -> HookResult:
+        seen_dispatched.append(ctx.dispatched)
+        return HookResult.veto("post-tool policy")
+
+    hooks = CallableLifecycleHooks(pre_tool=block, post_tool=reject)
+    agent = _build_agent(agent_components, lifecycle_hooks=hooks)
+    action = Action(tool_name="calc", tool_input={"expr": "2+2"})
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="compute"), actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="tool", content=observation
+        )
+    )
+    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 4")
+
+    await agent.arun("compute")
+
+    agent_components["tool_executor"].aexecute.assert_not_awaited()
+    assert seen_dispatched == [False]
+    memory_contents = [
+        call.args[0].content
+        for call in agent_components["memory"].add_message.call_args_list
+        if isinstance(call.args[0], Message) and call.args[0].role == "tool"
+    ]
+    (vetoed,) = [c for c in memory_contents if "post-tool policy" in c]
+    assert "Tool 'calc' did not run: post-tool policy." in vetoed
+    assert "gave no result" not in vetoed
 
 
 @pytest.mark.asyncio

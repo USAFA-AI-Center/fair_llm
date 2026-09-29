@@ -7,6 +7,7 @@ ToolInvocationError on failure.
 
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -69,6 +70,13 @@ def test_nonexistent_root_is_configuration_error(tmp_path):
 def test_file_as_root_is_configuration_error(tree):
     with pytest.raises(ConfigurationError):
         ListDirTool(tree / "readme.md")
+
+
+@pytest.mark.parametrize("as_path", [False, True])
+def test_a_root_holding_a_nul_byte_is_configuration_error(tmp_path, as_path):
+    root = f"{tmp_path}/\0x"
+    with pytest.raises(ConfigurationError, match="NUL"):
+        ReadFileTool(Path(root) if as_path else root)
 
 
 @pytest.mark.asyncio
@@ -253,6 +261,29 @@ async def test_grep_glob_filter_scopes_files(tree):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bad_glob", ["**/*.md,**/*.txt", "src**/*.py"])
+async def test_grep_invalid_glob_is_a_typed_error_naming_a_valid_glob(tree, bad_glob):
+    """A glob pathlib refuses is a ToolInvocationError saying what a glob is."""
+    with pytest.raises(ToolInvocationError) as caught:
+        await GrepTool(tree).acall(GrepInput(pattern="def", glob=bad_glob))
+    message = str(caught.value)
+    assert caught.value.tool_name == "grep"
+    assert f"Invalid glob '{bad_glob}'" in message
+    assert "one pattern per call" in message
+    assert "'**' stands alone" in message
+
+
+@pytest.mark.asyncio
+async def test_glob_invalid_pattern_names_a_valid_glob(tree):
+    """The glob tool refuses the same way, with the same explanation."""
+    with pytest.raises(ToolInvocationError) as caught:
+        await GlobTool(tree).acall(GlobInput(pattern="**/*.md,**/*.txt"))
+    assert caught.value.tool_name == "glob"
+    assert "Invalid glob '**/*.md,**/*.txt'" in str(caught.value)
+    assert "one pattern per call" in str(caught.value)
+
+
+@pytest.mark.asyncio
 async def test_grep_path_scopes_search(tree):
     out = await GrepTool(tree).acall(GrepInput(pattern="second", path="data"))
     assert all(m.path.startswith("data/") for m in out.matches)
@@ -351,10 +382,18 @@ def test_the_byte_cap_is_resolved_in_the_parent_not_again_in_the_child(
     assert cls(**construction).bounded_construction()["max_bytes"] == 123
 
 
-def test_a_shell_tool_is_refused_before_any_spawn(tree):
-    from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+def test_a_shell_tool_is_rebuilt_in_the_child_from_its_root_and_programs(tree):
+    from fairlib.modules.action.tools.builtin_tools.shell_tool import (
+        ShellInput,
+        ShellTool,
+    )
 
-    tool = ShellTool(tree, BasicSecurityManager())
-    with pytest.raises(ConfigurationError, match="security"):
-        bounded_tool_request(tool, StringInput(input="x"))
+    tool = ShellTool(tree)
+    request = bounded_tool_request(tool, ShellInput(command="echo x"))
+    construction = request["construction"]
+    assert construction == {
+        "root": str(tool.root),
+        "executables": list(tool.executables),
+    }
+    rebuilt = ShellTool(**construction)  # type: ignore[arg-type]
+    assert rebuilt.bounded_construction() == construction

@@ -8,6 +8,7 @@ Hierarchy:
 
     FairlibError
         PlannerParseError
+            NoJsonValueError
         AdapterError
             DegradedResponse
         MCPError
@@ -61,6 +62,7 @@ if TYPE_CHECKING:
 __all__ = [
     "FairlibError",
     "PlannerParseError",
+    "NoJsonValueError",
     "AdapterError",
     "DegradedResponse",
     "MCPError",
@@ -151,6 +153,18 @@ class PlannerParseError(FairlibError):
         )
         self.usage = usage
         self.missing_labels = tuple(missing_labels)
+
+
+class NoJsonValueError(PlannerParseError):
+    """Raised by a JSON reader when the text holds no JSON value to read.
+
+    It is the PlannerParseError for text that does not start with a JSON
+    value that parses, as against a value the decoder read and refused (a
+    repeated key, nesting too deep, a number too long), which is a plain
+    PlannerParseError. A caller that treats "no JSON here" as a normal
+    outcome catches this type; the decoder's json.JSONDecodeError is its
+    cause.
+    """
 
 
 class AdapterError(FairlibError):
@@ -826,6 +840,11 @@ class ResourceExhaustedError(ToolInvocationError):
 
 class ToolInputValidationError(ToolInvocationError):
     """Raised when tool_input fails validation against the tool's input schema before dispatch.
+
+    The executor raises it before the tool runs. A tool whose schema is an
+    open bag (extra="allow", such as an MCP tool whose server schema could
+    not be synthesized) decides on the keys it takes itself, and may raise
+    it from acall for a key it refuses.
 
     Attributes:
         schema_hint: Rendered description of the expected input fields, echoed

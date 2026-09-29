@@ -33,6 +33,7 @@ from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.errors import (
     FairlibError,
     PlannerParseError,
+    NoJsonValueError,
     AdapterError,
     DegradedResponse,
     MCPError,
@@ -107,6 +108,12 @@ from fairlib.core.events import (
     ToolCallPreEvent,
     ToolCallRetryEvent,
     UnverifiedCompletionEvent,
+    BreakerStateChangeEvent,
+    DegenerateOutputTrimmedEvent,
+    LeadingJsonRecoveredEvent,
+    MarkdownFenceStrippedEvent,
+    PlannerKvFallbackEvent,
+    ToolInputRepairedEvent,
     Validator,
     Verdict,
 )
@@ -270,10 +277,7 @@ _LAZY_LOAD_MAP = {
     # Built-in Tools
     "SafeCalculatorTool": "fairlib.modules.action.tools.builtin_tools.safe_calculator",
     "AdvancedCalculusTool": "fairlib.modules.action.tools.advanced_calculus_tool",
-    "WebSearcherTool": "fairlib.modules.action.tools.builtin_tools.web_searcher",
     "WeatherTool": "fairlib.modules.action.tools.builtin_tools.weather",
-    "GraphingTool": "fairlib.modules.action.tools.graphing_tool",
-    "WebDataExtractor": "fairlib.modules.action.tools.builtin_tools.data_extractor",
     # Standard Tools (read-only agentic search)
     "ReadFileTool": "fairlib.modules.action.tools.builtin_tools.read_file",
     "ListDirTool": "fairlib.modules.action.tools.builtin_tools.list_dir",
@@ -351,6 +355,7 @@ __all__ = [
     "attenuate",
     "FairlibError",
     "PlannerParseError",
+    "NoJsonValueError",
     "AdapterError",
     "DegradedResponse",
     "MCPError",
@@ -423,6 +428,12 @@ __all__ = [
     "ToolCallPreEvent",
     "ToolCallRetryEvent",
     "UnverifiedCompletionEvent",
+    "BreakerStateChangeEvent",
+    "DegenerateOutputTrimmedEvent",
+    "LeadingJsonRecoveredEvent",
+    "MarkdownFenceStrippedEvent",
+    "PlannerKvFallbackEvent",
+    "ToolInputRepairedEvent",
     "Validator",
     "Verdict",
     "AbstractActionVerifier",
@@ -572,10 +583,7 @@ __all__ = [
     # Built-in Tools
     "SafeCalculatorTool",
     "AdvancedCalculusTool",
-    "WebSearcherTool",
     "WeatherTool",
-    "GraphingTool",
-    "WebDataExtractor",
     # Standard Tools (read-only agentic search)
     "ReadFileTool",
     "ListDirTool",
@@ -827,17 +835,12 @@ if TYPE_CHECKING:
     )
     from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
     from fairlib.modules.action.tools.builtin_tools.weather import WeatherTool
-    from fairlib.modules.action.tools.builtin_tools.web_searcher import WebSearcherTool
     from fairlib.modules.action.tools.code_execution_tool import CodeExecutionTool
     from fairlib.modules.action.tools.grading_tool import (
         GradeCodeFromRubricTool,
         GradeEssayFromRubricTool,
     )
     from fairlib.modules.action.tools.rag_tool import RAGQueryTool
-    from fairlib.modules.action.tools.graphing_tool import GraphingTool
-    from fairlib.modules.action.tools.builtin_tools.data_extractor import (
-        WebDataExtractor,
-    )
 
     # Standard Tools (read-only agentic search)
     from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool

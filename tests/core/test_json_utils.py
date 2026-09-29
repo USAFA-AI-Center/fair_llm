@@ -4,7 +4,27 @@ import json
 
 import pytest
 
-from fairlib.core.json_utils import safe_json_loads, sanitize_json_string
+from fairlib.core.errors import NoJsonValueError, PlannerParseError
+from fairlib.core.json_utils import (
+    read_first_json_value,
+    read_json_value,
+    read_leading_json,
+    safe_json_loads,
+    sanitize_json_string,
+)
+
+
+def _first(text: str):
+    """read_first_json_value's value and retained text."""
+    value, retained, _ = read_first_json_value(text)
+    return value, retained
+
+
+def _leading(text: str):
+    """read_leading_json's value and retained text."""
+    value, retained, _ = read_leading_json(text)
+    return value, retained
+
 
 # TestSanitizeJsonString
 
@@ -449,3 +469,304 @@ def test_plain_data_can_keep_a_dataclass_as_a_leaf():
     )
     assert kept == {"p": point, "r": "capability_denied"}
     assert kept["p"] is point
+
+
+def test_safe_json_loads_accepts_a_literal_newline_inside_a_string() -> None:
+    """A model's multi-paragraph value carries raw newlines; they parse as text."""
+    assert safe_json_loads('{"answer": "first paragraph\nsecond paragraph"}') == {
+        "answer": "first paragraph\nsecond paragraph"
+    }
+
+
+class TestReadLeadingJson:
+    """read_leading_json reads the JSON value a model wrote, leniently."""
+
+    def test_a_bare_object_parses_whole(self):
+        assert _leading('{"a": 1}') == ({"a": 1}, '{"a": 1}')
+
+    def test_a_raw_newline_inside_a_string_is_accepted(self):
+        data, _ = _leading('{"a": "one\ntwo"}')
+        assert data == {"a": "one\ntwo"}
+
+    def test_a_fence_with_trailing_prose_is_unwrapped(self):
+        data, retained = _leading('```json\n{"a": 1}\n```\nDone.')
+        assert data == {"a": 1}
+        assert retained == '{"a": 1}'
+
+    def test_trailing_text_after_the_value_is_ignored(self):
+        data, retained = _leading('{"a": 1} and that is all')
+        assert data == {"a": 1}
+        assert retained == '{"a": 1}'
+
+    @pytest.mark.parametrize("text", ["Grade: 9/10", "", '{"a": ', "42 is the answer"])
+    def test_text_with_no_leading_json_value_is_a_planner_parse_error(self, text):
+        with pytest.raises(NoJsonValueError) as caught:
+            _leading(text)
+        assert caught.value.raw_output is not None
+
+    def test_a_raw_newline_with_trailing_text_is_accepted(self):
+        data, retained = _leading('{"a": "one\ntwo"} trailing')
+        assert data == {"a": "one\ntwo"}
+        assert retained == '{"a": "one\ntwo"}'
+
+    def test_an_invalid_escape_with_trailing_prose_is_accepted(self):
+        text = r'{"a": "Use \(x\) and \log_2 here"} Done.'
+        data, retained = _leading(text)
+        assert data == {"a": r"Use \(x\) and \log_2 here"}
+        assert retained == r'{"a": "Use \(x\) and \log_2 here"}'
+        assert text.startswith(retained)
+
+    def test_an_invalid_escape_in_a_broken_value_keeps_the_first_error(self):
+        with pytest.raises(PlannerParseError) as caught:
+            _leading(r'{"a": "\(x\)", } Done.')
+        assert "Invalid \\escape" in caught.value.__cause__.msg
+        assert "Invalid \\escape" in str(caught.value)
+
+    def test_deep_nesting_with_trailing_text_is_a_planner_parse_error(self):
+        with pytest.raises(PlannerParseError):
+            _leading("[" * 100000 + " trailing")
+
+
+class TestReadFirstJsonValue:
+    """read_first_json_value reads the first value of a text with safe_json_loads' leniency."""
+
+    def test_the_whole_text_is_retained_when_it_is_one_value(self):
+        assert _first(' {"a": 1} ') == ({"a": 1}, '{"a": 1}')
+
+    def test_a_scalar_first_value_is_read(self):
+        assert _first("42 is the answer") == (42, "42")
+
+    def test_an_invalid_escape_before_a_sibling_value_is_accepted(self):
+        data, _ = _first(r'{"a": "\(x\)"} {"b": 2}')
+        assert data == {"a": r"\(x\)"}
+
+
+_WRAPPERS = [safe_json_loads, _first, _leading]
+
+
+class TestTheOneDecoderRefusesTyped:
+    """Every wrapper of the one decoder raises only JSONDecodeError or PlannerParseError."""
+
+    @pytest.mark.parametrize("read", _WRAPPERS)
+    @pytest.mark.parametrize(
+        ("text", "message"),
+        [
+            ("[" * 10000, "nesting too deep"),
+            ('["\\q", ' + "[" * 10000, "nesting too deep"),
+            ('{"n": ' + "9" * 5000 + "}", "number is too long"),
+            ('{"q": "\\q", "n": ' + "9" * 5000 + "}", "number is too long"),
+            ('{"a": 1, "a": 2}', "repeats the key 'a'"),
+            ('{"x": {"a": 1, "a": 2}}', "repeats the key 'a'"),
+            ('{"a": "\\q", "a": 1}', "repeats the key 'a'"),
+        ],
+    )
+    def test_a_refused_value_is_a_planner_parse_error(self, read, text, message):
+        with pytest.raises(PlannerParseError) as caught:
+            read(text)
+        assert message in str(caught.value)
+        assert caught.value.raw_output is not None
+
+    @pytest.mark.parametrize("read", [_first, _leading])
+    def test_a_repeated_key_in_a_later_sibling_does_not_refuse_the_first_value(
+        self, read
+    ):
+        assert read('{"a": 1} {"a": 1, "a": 2}')[0] == {"a": 1}
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            r'{"a": "\(x\)"} Done.',
+            r'{"a": "\q\\\n\u0041\z"} {"b": 2}',
+            r'  ["\alpha", "\beta"]  trailing \q',
+        ],
+    )
+    def test_retained_is_the_model_text_the_value_was_read_from(self, text):
+        value, retained = _first(text)
+        assert text.lstrip().startswith(retained)
+        assert safe_json_loads(retained) == value
+
+    def test_the_sanitizer_matches_escapes_in_place(self, monkeypatch):
+        """Each backslash is matched in the text itself, never in a copy of its rest."""
+        import fairlib.core.json_utils as json_utils
+
+        text = "\\q" * 100_000
+        real = json_utils._VALID_JSON_ESCAPES
+        seen: list[bool] = []
+
+        class _Counting:
+            def match(self, candidate, position=0):
+                seen.append(candidate is text)
+                return real.match(candidate, position)
+
+        monkeypatch.setattr(json_utils, "_VALID_JSON_ESCAPES", _Counting())
+        assert sanitize_json_string(text) == "\\\\q" * 100_000
+        assert len(seen) == 100_000
+        assert all(seen)
+
+
+class TestTheDecoderBounds:
+    """The depth bound and the mixed-escape refusal of the one decoder."""
+
+    @pytest.mark.parametrize("read", _WRAPPERS)
+    def test_nesting_at_the_bound_is_read_and_one_past_it_is_refused(self, read):
+        from fairlib.core.json_utils import MAX_JSON_DEPTH
+
+        at = "[" * MAX_JSON_DEPTH + "]" * MAX_JSON_DEPTH
+        value = read(at)
+        if read is not safe_json_loads:
+            value = value[0]
+        for _ in range(MAX_JSON_DEPTH - 1):
+            value = value[0]
+        assert value == []
+        past = "[" * (MAX_JSON_DEPTH + 1) + "]" * (MAX_JSON_DEPTH + 1)
+        with pytest.raises(PlannerParseError, match="nesting too deep"):
+            read(past)
+
+    def test_an_object_deep_inside_an_object_counts_its_depth(self):
+        from fairlib.core.json_utils import MAX_JSON_DEPTH
+
+        text = '{"a": ' * (MAX_JSON_DEPTH + 1) + "1" + "}" * (MAX_JSON_DEPTH + 1)
+        with pytest.raises(PlannerParseError, match="nesting too deep"):
+            safe_json_loads(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [r'{"p": "\d+\b"}', r'{"p": "C:\dir\new.txt"}', r'{"p": "\u0041 \d"}'],
+    )
+    def test_mixed_escapes_are_reported_and_the_value_is_read(self, text):
+        assert safe_json_loads(text)
+        assert read_json_value(text)[1].mixed_within()
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (r'{"p": "\d+"}', {"p": r"\d+"}),
+            (r'{"p": "a\nb"}', {"p": "a\nb"}),
+            (r'{"p": "\\d \n"}', {"p": "\\d \n"}),
+        ],
+    )
+    def test_text_with_only_one_kind_of_backslash_is_not_mixed(self, text, expected):
+        value, escapes = read_json_value(text)
+        assert value == expected
+        assert not escapes.mixed_within()
+
+
+class TestTheDepthBoundHoldsForEveryConsumer:
+    """A value at MAX_JSON_DEPTH deep-copies, so defensive copies never share it."""
+
+    def test_a_value_at_the_bound_deep_copies(self):
+        import copy
+
+        from fairlib.core.events import defensive_copy
+        from fairlib.core.json_utils import MAX_JSON_DEPTH
+
+        value = safe_json_loads("[" * MAX_JSON_DEPTH + "]" * MAX_JSON_DEPTH)
+        assert copy.deepcopy(value) == value
+        assert defensive_copy(value) is not value
+
+    @pytest.mark.parametrize("read", _WRAPPERS)
+    def test_nesting_past_the_bound_is_refused_on_the_sanitized_read_too(self, read):
+        text = '["\\d", ' + "[" * 600 + "]" * 600 + "]"
+        with pytest.raises(PlannerParseError, match="nesting too deep"):
+            read(text)
+
+
+class TestTheEscapeMixIsPlacedByPath:
+    """The escape scan places each kind by its container path, with no in-band marks."""
+
+    @pytest.mark.parametrize("mark", ["\ue000", "\ue001"])
+    def test_a_private_use_character_in_the_text_does_not_move_the_mix(self, mark):
+        text = (
+            '{"thought": "note '
+            + mark
+            + '", "action": {"tool_input": '
+            + r'{"pattern": "\d+\b"}}}'
+        )
+        _, escapes = read_json_value(text)
+        assert escapes.mixed_within(("action", "tool_input"))
+        assert not escapes.mixed_within(("thought",))
+
+    def test_a_model_written_private_use_escape_is_a_letter_escape_where_it_is(self):
+        text = r'{"thought": "a \ue000 b", "tool_input": {"pattern": "\d+"}}'
+        value, escapes = read_json_value(text)
+        assert value["thought"] == "a \ue000 b"
+        assert escapes.mixed_within()
+        assert not escapes.mixed_within(("tool_input",))
+        assert not escapes.mixed_within(("thought",))
+
+    def test_keys_and_indexes_lead_to_the_mixed_string(self):
+        text = r'{"actions": [{"tool_input": "ok"}, {"tool_input": {"p": "\d\b"}}]}'
+        _, escapes = read_json_value(text)
+        assert escapes.mixed_within(("actions", 1, "tool_input", "p"))
+        assert not escapes.mixed_within(("actions", 0, "tool_input"))
+
+    def test_a_reply_deeper_than_the_bound_is_the_depth_refusal(self):
+        text = '{"a": "\\d\\n", "b": ' + "[" * 900 + "]" * 900 + "}"
+        with pytest.raises(PlannerParseError, match="nesting too deep"):
+            read_json_value(text)
+
+    def test_a_4mb_reply_250_deep_costs_a_small_multiple_of_the_lenient_read(self):
+        import tracemalloc
+
+        inner = ",".join([r'"\d\n"'] * 500_000)
+        text = "[" * 250 + inner + "]" * 250
+        tracemalloc.start()
+        json.loads(sanitize_json_string(text), strict=False)
+        lenient = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        tracemalloc.start()
+        _, escapes = read_json_value(text)
+        ours = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert escapes.mixed_within()
+        assert ours < 3 * lenient
+
+    def test_a_mix_nested_below_a_path_counts_for_it(self):
+        text = r'{"tool_input": {"opts": {"pattern": "\d+\b"}}, "note": "ok"}'
+        _, escapes = read_json_value(text)
+        assert escapes.mixed_within(("tool_input",))
+        assert escapes.mixed_within(("tool_input", "opts"))
+        assert not escapes.mixed_within(("note",))
+
+    def test_an_escape_in_a_key_is_placed_on_that_key(self):
+        text = r'{"a\d": "x\n", "b": "y"}'
+        _, escapes = read_json_value(text)
+        assert escapes.mixed_within(("a\\d",))
+        assert not escapes.mixed_within(("b",))
+
+
+class TestTheReadersRaiseOneType:
+    """read_first_json_value and read_leading_json raise PlannerParseError for every failure."""
+
+    @pytest.mark.parametrize("read", [_first, _leading])
+    @pytest.mark.parametrize("text", ["", "   ", "not json", '{"a": ', "}"])
+    def test_text_with_no_json_value_is_a_planner_parse_error(self, read, text):
+        with pytest.raises(NoJsonValueError) as caught:
+            read(text)
+        assert isinstance(caught.value, PlannerParseError)
+        assert "No JSON value" in str(caught.value)
+
+    @pytest.mark.parametrize("read", [_first, _leading])
+    def test_a_refused_value_is_not_a_no_json_value_error(self, read):
+        with pytest.raises(PlannerParseError) as caught:
+            read('{"a": 1, "a": 2}')
+        assert type(caught.value) is PlannerParseError
+
+    def test_safe_json_loads_keeps_its_decode_error_for_text_that_is_not_json(self):
+        with pytest.raises(json.JSONDecodeError):
+            safe_json_loads("not json")
+        with pytest.raises(json.JSONDecodeError):
+            read_json_value("not json")
+
+
+class TestTheEscapeMixOfATopLevelString:
+    """A top-level JSON string carries its own escape kinds."""
+
+    def test_a_top_level_string_mixing_escapes_is_mixed(self):
+        value, escapes = read_json_value('"\\d\\n"')
+        assert value == "\\d\n"
+        assert escapes.mixed_within()
+
+    def test_a_top_level_string_with_one_kind_is_not_mixed(self):
+        _, escapes = read_json_value('"\\d \\q"')
+        assert not escapes.mixed_within()

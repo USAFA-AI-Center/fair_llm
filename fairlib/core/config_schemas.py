@@ -3,6 +3,8 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic_core import PydanticCustomError
 
+from fairlib.core.limits import optional_float
+
 """Pydantic schemas for settings.yml; AppSettings is the validated root."""
 
 
@@ -17,20 +19,6 @@ class APIKeys(BaseModel):
 
     gemini_api_key: Optional[str] = None
     """The Google Gemini API key."""
-
-
-class SearchEngineSettings(BaseModel):
-    """Web search credentials and cache knobs."""
-
-    google_cse_search_api: Optional[str] = None
-    """The Google Custom Search API key."""
-
-    google_cse_search_engine_id: Optional[str] = None
-    """The Google Custom Search engine id."""
-
-    web_search_cache_ttl: Optional[int] = 3600
-    web_search_cache_max_size: Optional[int] = 1000
-    web_search_max_results: Optional[int] = 10
 
 
 class ModelSettings(BaseModel):
@@ -373,16 +361,6 @@ class AgentLimits(BaseModel):
     """Largest max_tokens the length retry may reach. 0 = no ceiling."""
 
 
-class ExtractionLimits(BaseModel):
-    """Caps on the web data extractor's untrusted text. 0 = unlimited."""
-
-    max_llm_text_chars: int = Field(default=0, ge=0)
-    """Characters of fetched page or document text handed to the extraction model."""
-
-    max_context_chars: int = Field(default=0, ge=0)
-    """Characters of the extraction context placed in the prompt and in result metadata."""
-
-
 class LoggingLimits(BaseModel):
     """Caps on fairlib log records. 0 = unlimited."""
 
@@ -451,21 +429,30 @@ class FileLimits(BaseModel):
 
 
 class ShellLimits(BaseModel):
-    """Timeouts for the built-in shell tool. 0 = no timeout."""
+    """Timeouts for the built-in shell tool, which runs in an isolated child.
+
+    The timeout is enforced inside that child: at the timeout the command
+    and everything it started are ended and the partial output returns
+    marked timed out. 0 = no timeout.
+    """
 
     default_timeout_seconds: int = Field(default=0, ge=0)
-    """Timeout applied when a call does not pass one."""
+    """Timeout applied when a call does not pass one; 0 = none."""
 
     max_timeout_seconds: int = Field(default=0, ge=0)
-    """Largest timeout a call may request."""
+    """Largest timeout a call may request; when set, a call left with no
+    timeout is refused too. 0 = no ceiling."""
 
-
-class GraphingLimits(BaseModel):
-    """Bounds on the built-in graphing tool. 0 = unbounded."""
-
-    render_wait_seconds: int = Field(default=0, ge=0)
-    """Seconds a render waits for the process-wide plot serialization point
-    before it fails with a typed timeout; 0 waits as long as it takes."""
+    @field_validator("default_timeout_seconds", "max_timeout_seconds")
+    @classmethod
+    def _a_number_a_wait_can_hold(cls, value: int) -> int:
+        """Refuse a value no finite float holds, which no wait can be set to."""
+        if optional_float(value) is None:
+            raise PydanticCustomError(
+                "timeout_not_representable",
+                "a shell timeout must be a number of seconds a float can hold",
+            )
+        return value
 
 
 def _task_bound(value: int) -> int:
@@ -635,7 +622,6 @@ class LimitsSettings(BaseModel):
     observation: ObservationLimits = Field(default_factory=ObservationLimits)
     planner: PlannerLimits = Field(default_factory=PlannerLimits)
     agent: AgentLimits = Field(default_factory=AgentLimits)
-    extraction: ExtractionLimits = Field(default_factory=ExtractionLimits)
     logging: LoggingLimits = Field(default_factory=LoggingLimits)
     memory: MemoryLimits = Field(default_factory=MemoryLimits)
     mcp: MCPLimits = Field(default_factory=MCPLimits)
@@ -644,7 +630,6 @@ class LimitsSettings(BaseModel):
     autograder: AutograderLimits = Field(default_factory=AutograderLimits)
     files: FileLimits = Field(default_factory=FileLimits)
     shell: ShellLimits = Field(default_factory=ShellLimits)
-    graphing: GraphingLimits = Field(default_factory=GraphingLimits)
     compute: ComputeLimits = Field(default_factory=ComputeLimits)
     events: EventLimits = Field(default_factory=EventLimits)
     budget: BudgetLimits = Field(default_factory=BudgetLimits)
@@ -682,9 +667,6 @@ class AppSettings(BaseModel):
 
     security: SecuritySettings = Field(default_factory=SecuritySettings)
     """Security settings; defaults apply when the section is absent."""
-
-    search_engine: SearchEngineSettings = Field(default_factory=SearchEngineSettings)
-    """Search engine configuration."""
 
     rag_system: Optional[RAGSystemSettings] = Field(default_factory=RAGSystemSettings)
     """RAG system configuration."""

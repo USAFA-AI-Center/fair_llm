@@ -14,7 +14,11 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from fairlib.core.errors import MCPError, ToolInvocationError
+from fairlib.core.errors import (
+    MCPError,
+    ToolInputValidationError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.tools import (
     VERIFIED_NO_AGENT_SIDE_EGRESS,
     AbstractTool,
@@ -23,15 +27,19 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
     is_verified_no_agent_side_egress,
 )
-from fairlib.core.limits import exception_text, limit
+from fairlib.core.limits import exact_str, exception_text, exception_type_name, limit
 from fairlib.core.log import get_logger
-from fairlib.core.text_hygiene import collapse_untrusted_text, strip_invisible_text
+from fairlib.core.prompts.schema_render import (
+    render_schema_hint,
+    undeclared_keys_message,
+)
+from fairlib.core.text_hygiene import collapse_untrusted_text
+from fairlib.modules.mcp.client.mcp_client import render_server_text
 
 if TYPE_CHECKING:
     from .mcp_client import MCPClient
 
 logger = get_logger(__name__)
-
 
 # JSON-schema primitive types mapped to Python types for model synthesis.
 _JSON_TYPE_MAP: Dict[str, type] = {
@@ -54,22 +62,21 @@ def _config_cap(config: object, field: str) -> int:
     return value if isinstance(value, int) and value > 0 else 0
 
 
-def _safe_field_name(raw_name: str, index: int, taken: set[str]) -> str:
-    """Return a rendered-safe field name for a server-declared property.
+def _display_name(raw_name: str, index: int, taken: set[str]) -> str:
+    """Return the key the catalog shows, and the model writes, for a server-declared property.
 
     The raw JSON property name is server-controlled and reaches the tool
-    catalog prompt through the synthesized model's field names, so it is
-    untrusted text on the same footing as the description: it is cleaned
-    to one bounded visible line. A name that cleans to nothing, or that
-    collides with one already used, gets a positional fallback so every
-    property still maps to a distinct field. The raw name is preserved
-    separately as the field alias for wire dispatch.
+    catalog prompt, so it is untrusted text on the same footing as the
+    description: it is cleaned to one bounded visible line. A name that is
+    already clean is its own key. Any other name gets its cleaned text, or
+    a positional fallback when that is empty, suffixed until it differs
+    from every raw property name and every key already chosen, so no two
+    properties share a key and no key is another property's wire name.
     """
     cleaned = collapse_untrusted_text(raw_name, _schema_text_cap())
+    if cleaned == raw_name and cleaned:
+        return cleaned
     candidate = cleaned or f"field_{index}"
-    # Disambiguate until unique: a single suffix can itself collide with an
-    # earlier literal field, and a dropped collision would silently strand
-    # one property's wire-key alias.
     suffix = index
     unique = candidate
     while unique in taken:
@@ -88,18 +95,19 @@ def _model_from_json_schema(
 
     Each declared property becomes a field; a property listed in required is a
     required field, the rest default to None. Unknown property types fall back
-    to Any, and extra keys are allowed so a schema this synthesis does not
-    capture exactly still round-trips. The field name is the cleaned property
-    name (server-declared text that reaches the catalog prompt), while the raw
-    property name is kept as the field alias so the exact wire key still
-    reaches the server; populate_by_name lets the planner fill fields by the
-    cleaned name it sees in the catalog. If the schema cannot be turned into a
-    model, or declares more than max_properties properties or required
-    entries (per-property cleaning is bounded, so only a cardinality cap on
-    both server-declared collections bounds the total synthesis cost against
-    a hostile server), a permissive extra-allow model is used instead, so an
-    MCP tool is never stranded by an unusual schema; acall's allowlist still
-    forwards keys the raw schema declares.
+    to Any. A key outside the declared properties is not a field, so the
+    executor refuses it by name. Field names are positional (field_0,
+    field_1, ...), so no server text is ever a field name; each field is
+    written under its display name (its validation alias: the cleaned
+    property name the catalog shows) and sent under the raw property name
+    (its serialization alias), the exact wire key the server declared. If the
+    schema cannot be turned into a model, or declares more than
+    max_properties properties or required entries (per-property cleaning is
+    bounded, so only a cardinality cap on both server-declared collections
+    bounds the total synthesis cost against a hostile server), a permissive
+    extra-allow model is used instead, with a warning naming the tool, so an
+    MCP tool is never stranded by an unusual schema; acall forwards the keys
+    the raw schema declares and refuses any other key.
     """
     properties = schema.get("properties") if isinstance(schema, dict) else None
     if not isinstance(properties, dict):
@@ -113,6 +121,7 @@ def _model_from_json_schema(
     required_len = (
         len(required_raw) if isinstance(required_raw, (list, tuple, set)) else 0
     )
+    open_bag = ConfigDict(extra="allow")
     if max_properties > 0 and (
         len(properties) > max_properties or required_len > max_properties
     ):
@@ -124,9 +133,7 @@ def _model_from_json_schema(
             required_len,
             max_properties,
         )
-        return create_model(
-            model_name, __config__=ConfigDict(extra="allow", populate_by_name=True)
-        )
+        return create_model(model_name, __config__=open_bag)
     # Element-wise guard: a hostile "required" list can hold unhashable
     # entries, and set() over those must not escape as a TypeError.
     required = (
@@ -134,10 +141,15 @@ def _model_from_json_schema(
         if isinstance(required_raw, (list, tuple, set))
         else set()
     )
-    config = ConfigDict(extra="allow", populate_by_name=True)
+    # Keys outside the declared properties are not part of a model with
+    # fields: the executor refuses them, and acall forwards declared keys
+    # only. A model with no fields is the permissive open bag, whose keys
+    # acall checks against the raw schema.
     try:
         fields: Dict[str, Any] = {}
-        taken: set[str] = set()
+        # Every raw name is taken before any display name is chosen, so a
+        # cleaned or fallback name never equals another property's wire key.
+        taken: set[str] = {str(name) for name in properties}
         for index, (prop_name, prop_def) in enumerate(properties.items()):
             if not isinstance(prop_def, dict):
                 prop_def = {}
@@ -157,19 +169,51 @@ def _model_from_json_schema(
                 if raw_description is None
                 else collapse_untrusted_text(raw_description, _schema_text_cap())
             )
-            field_name = _safe_field_name(str(prop_name), index, taken)
-            # Alias carries the exact server key only when cleaning changed
-            # the name, so a well-formed schema keeps a plain field.
-            alias = str(prop_name) if field_name != prop_name else None
+            wire_key = str(prop_name)
             default = ... if prop_name in required else None
             annotation = py_type if prop_name in required else Optional[py_type]
-            fields[field_name] = (
+            fields[f"field_{index}"] = (
                 annotation,
-                Field(default, description=description, alias=alias),
+                Field(
+                    default,
+                    description=description,
+                    validation_alias=_display_name(wire_key, index, taken),
+                    serialization_alias=wire_key,
+                ),
             )
-        return create_model(model_name, __config__=config, **fields)
-    except Exception:
-        return create_model(model_name, __config__=config)
+        if not fields:
+            return create_model(model_name, __config__=open_bag)
+        return create_model(model_name, **fields)
+    except Exception as exc:
+        logger.warning(
+            "MCP schema for %s could not be turned into an input model (%s); "
+            "using the permissive input model.",
+            model_name,
+            exception_type_name(exc),
+        )
+        return create_model(model_name, __config__=open_bag)
+
+
+# How many of a permissive tool's raw schema keys a refusal's hint lists.
+_HINT_KEYS = 32
+
+
+def _declared_keys_hint(keys: frozenset[str]) -> str:
+    """The hint of a permissive input model's refusal: the keys the server's raw schema declares.
+
+    Each key is server text, so it is cleaned to one bounded visible line;
+    the first _HINT_KEYS are listed in sorted order and the rest counted.
+    """
+    if not keys:
+        return "    (no input)"
+    ordered = sorted(keys)
+    lines = [
+        f"    {collapse_untrusted_text(key, _schema_text_cap())} (declared by the server)"
+        for key in ordered[:_HINT_KEYS]
+    ]
+    if len(ordered) > _HINT_KEYS:
+        lines.append(f"    and {len(ordered) - _HINT_KEYS} more keys")
+    return "\n".join(lines)
 
 
 def _mcp_static_egress(mcp_client: "MCPClient") -> object:
@@ -285,28 +329,34 @@ class MCPToolAdapter(AbstractTool):
         as a TextResult.
 
         The input model is turned back into the arguments dict the MCP server
-        expects (unset optional fields are dropped). Only keys declared on the
-        synthesized input schema (or, when synthesis produced an empty model,
-        on the original JSON-schema properties) are forwarded, so extra=allow
-        validation cannot smuggle undeclared attacker keys to the remote
-        server. If neither source declares fields but the dump still has keys,
-        the call is refused rather than forwarding an open bag. The server is
-        then called and its result is returned as a TextResult. The result is
-        a data channel from the same untrusted server as the schema text: line
-        structure is preserved, but invisible control and format characters
-        are stripped and the length is capped before it enters the
-        observation.
+        expects (unset optional fields are dropped), keyed by the raw wire
+        names the server declared. Only keys declared on the synthesized input
+        schema (or, when synthesis produced an empty model, on the original
+        JSON-schema properties) are forwarded, so extra=allow validation
+        cannot smuggle undeclared attacker keys to the remote server. A key
+        outside both sources is never forwarded and never dropped: the call
+        is refused with ToolInputValidationError naming the undeclared keys
+        (a schemaless tool declares none, so any key is refused), with the
+        schema hint the executor's own refusal carries, or, for the
+        permissive model, a hint listing the keys the raw schema declares.
+        The server is then called and its result is returned as a
+        TextResult. The result is a data channel from the same untrusted
+        server as the schema text, and so is the text of a failed call,
+        the server's own isError text included: both are rendered by
+        render_server_text, which keeps line structure but strips invisible
+        control and format characters, and the executor caps the length of
+        the observation.
 
         Raises:
-            ToolInvocationError: when the MCP call fails or undeclared
-                arguments would be forwarded for a schemaless tool.
+            ToolInputValidationError: when the input has keys the tool does
+                not declare.
+            ToolInvocationError: when the MCP call fails.
         """
-        # Dump by alias so the exact server wire keys are sent even when a
-        # property name was cleaned for the catalog; the allowlist is built
-        # in the same alias namespace.
+        # Dump by alias so the exact server wire keys are sent; the
+        # allowlist is built in the same wire namespace.
         arguments = tool_input.model_dump(exclude_none=True, by_alias=True)
         declared = frozenset(
-            field.alias if field.alias is not None else name
+            field.serialization_alias if field.serialization_alias is not None else name
             for name, field in type(tool_input).model_fields.items()
         )
         # The raw schema is server-declared and can be any JSON shape
@@ -324,40 +374,31 @@ class MCPToolAdapter(AbstractTool):
             else frozenset()
         )
         allowlist = declared or fallback
-        if allowlist:
-            filtered = {
-                key: value for key, value in arguments.items() if key in allowlist
-            }
-            dropped = sorted(set(arguments) - set(filtered))
-            if dropped:
-                # Key names only - values may be secrets. The keys reach
-                # this log line from the model's tool_input through the
-                # permissive fallback model, so they are collapsed like any
-                # other untrusted text before they can forge a log record.
-                logger.warning(
-                    "MCPToolAdapter: dropped undeclared argument keys for %s: %s",
-                    self.name,
-                    ", ".join(collapse_untrusted_text(key, 128) for key in dropped),
-                )
-            arguments = filtered
-        elif arguments:
-            raise ToolInvocationError(
-                f"MCP tool '{self._mcp_tool_name}' has no declared input "
-                "fields; refusing to forward undeclared arguments.",
+        undeclared = [key for key in arguments if key not in allowlist]
+        if undeclared:
+            # Key names only - values may be secrets.
+            paths = [exact_str(key) for key in undeclared]
+            raise ToolInputValidationError(
+                undeclared_keys_message(self.name, paths),
                 tool_name=self.name,
-                raw_output="undeclared keys present on schemaless tool",
+                raw_output=", ".join(paths),
+                schema_hint=(
+                    render_schema_hint(self.input_schema)
+                    if declared
+                    else _declared_keys_hint(fallback)
+                ),
             )
         try:
             result = await self._client.call_tool(self._mcp_tool_name, arguments)
         except Exception as e:
-            text = exception_text(e)
+            text = render_server_text(exception_text(e))
             raise ToolInvocationError(
                 f"Error calling MCP tool '{self._mcp_tool_name}': {text}",
                 tool_name=self.name,
                 raw_output=text,
             ) from e
         text = result if isinstance(result, str) else str(result)
-        return TextResult(result=strip_invisible_text(text))
+        return TextResult(result=render_server_text(text))
 
     @property
     def raw_input_schema(self) -> Dict[str, Any]:

@@ -1,12 +1,25 @@
 """No shipped path runs code it was handed as text in the agent's process.
 
 An AST scan of fairlib/: the only reference to exec, eval or compile - by
-bare name (called or bound to another name), as an attribute of builtins
-under any alias, imported from builtins under any name, or through getattr
-on builtins - is in modules/security/code_run.py, whose entry point refuses to run unless its
-process is confined. runpy and code are never imported in fairlib/, and
+bare name (called or bound to another name), as an attribute or item of
+builtins however the module is reached (an import alias, a name it is
+assigned to, sys.modules, an import by a constant name, vars or __dict__),
+imported from builtins under any name, or through getattr on builtins with
+any name, a computed one included - is in modules/security/code_run.py,
+whose entry point refuses to run unless its process is confined. runpy and code are never imported in fairlib/, and
 pickle and marshal never in the security package or core/sandbox.py, the
-code that reads what a child sends back.
+code that reads what a child sends back. pytest is never imported in
+fairlib/: the code execution tool's driver imports it inside the isolated
+child, from source text the scan does not parse. A module is loaded from a
+file path (spec_from_file_location, exec_module, run_path) only by the
+sandbox worker, which loads fairlib's own confinement module.
+
+Starting a process is held to a fixed set of files: the bounded runner that
+spawns every child, the selftest tool that proves a child's confinement,
+and the shell tool, which starts its command only inside its own isolated
+child. The shipped tools that run model-written text reach it only through
+a child; the code execution tool hands it to the manager's
+asandbox_code_execution and starts nothing itself.
 """
 
 from __future__ import annotations
@@ -23,16 +36,88 @@ FAIRLIB = Path(fairlib.__file__).resolve().parent
 EXEC_NAMES = frozenset({"exec", "eval", "compile"})
 BUILTINS_NAMES = frozenset({"builtins", "__builtins__"})
 ALLOWED_EXEC_FILES = frozenset({Path("modules/security/code_run.py")})
-BANNED_EVERYWHERE = frozenset({"runpy", "code"})
+BANNED_EVERYWHERE = frozenset({"runpy", "code", "pytest", "_pytest"})
+FILE_LOAD_NAMES = frozenset({"spec_from_file_location", "exec_module", "run_path"})
+ALLOWED_FILE_LOAD_FILES = frozenset({Path("modules/security/sandbox_worker.py")})
+IMPORT_FUNCTIONS = frozenset({"__import__", "import_module"})
 BANNED_IN_SANDBOX_CODE = frozenset({"pickle", "marshal"})
+
+PROCESS_MODULES = frozenset({"subprocess", "multiprocessing", "pty"})
+PROCESS_CALLS = frozenset(
+    {
+        "fork",
+        "forkpty",
+        "system",
+        "popen",
+        "posix_spawn",
+        "posix_spawnp",
+        "execl",
+        "execle",
+        "execlp",
+        "execlpe",
+        "execv",
+        "execve",
+        "execvp",
+        "execvpe",
+        "spawnl",
+        "spawnle",
+        "spawnlp",
+        "spawnlpe",
+        "spawnv",
+        "spawnve",
+        "spawnvp",
+        "spawnvpe",
+        "create_subprocess_exec",
+        "create_subprocess_shell",
+        "subprocess_exec",
+        "subprocess_shell",
+        "ProcessPoolExecutor",
+    }
+)
+ALLOWED_PROCESS_FILES = frozenset(
+    {
+        Path("modules/security/bounded_runner.py"),
+        Path("modules/security/sandbox_selftest.py"),
+        Path("modules/action/tools/builtin_tools/shell_tool.py"),
+    }
+)
 
 
 def _sources() -> list[Path]:
     return sorted(FAIRLIB.rglob("*.py"))
 
 
+def _is_builtins(node: ast.AST, modules: frozenset[str]) -> bool:
+    """Whether node reaches the builtins module or its namespace.
+
+    modules are the names the module is bound to. sys.modules["builtins"],
+    an import of it by a constant name, and vars or __dict__ of it reach it
+    too.
+    """
+    if isinstance(node, ast.Name):
+        return node.id in modules
+    if isinstance(node, ast.Subscript):
+        return isinstance(node.slice, ast.Constant) and node.slice.value == "builtins"
+    if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+        return _is_builtins(node.value, modules)
+    if isinstance(node, ast.Call):
+        if _constant_import(node) == "builtins":
+            return True
+        return (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "vars"
+            and len(node.args) == 1
+            and _is_builtins(node.args[0], modules)
+        )
+    return False
+
+
 def _builtins_aliases(tree: ast.AST) -> frozenset[str]:
-    """The names the builtins module is reachable by in tree, aliases included."""
+    """The names the builtins module is reachable by in tree.
+
+    The import aliases, and every name a reference to the module is
+    assigned to, followed until no new name appears.
+    """
     names = set(BUILTINS_NAMES)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -41,6 +126,22 @@ def _builtins_aliases(tree: ast.AST) -> frozenset[str]:
                 for alias in node.names
                 if alias.name == "builtins" and alias.asname
             )
+    assignments: list[tuple[ast.expr, list[ast.expr]]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            assignments.append((node.value, node.targets))
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value:
+            assignments.append((node.value, [node.target]))
+    grown = True
+    while grown:
+        grown = False
+        for value, targets in assignments:
+            if not _is_builtins(value, frozenset(names)):
+                continue
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id not in names:
+                    names.add(target.id)
+                    grown = True
     return frozenset(names)
 
 
@@ -49,7 +150,8 @@ def _exec_calls(tree: ast.AST) -> list[tuple[int, str]]:
 
     A reference is enough: exec bound to another name, or imported from
     builtins under another name, runs text as code when the new name is
-    called.
+    called. A getattr on builtins whose name is computed is a reference
+    too, since the scan cannot tell which name it reads.
     """
     modules = _builtins_aliases(tree)
     found: list[tuple[int, str]] = []
@@ -59,10 +161,18 @@ def _exec_calls(tree: ast.AST) -> list[tuple[int, str]]:
         elif (
             isinstance(node, ast.Attribute)
             and node.attr in EXEC_NAMES
-            and isinstance(node.value, ast.Name)
-            and node.value.id in modules
+            and _is_builtins(node.value, modules)
         ):
-            found.append((node.lineno, f"{node.value.id}.{node.attr}"))
+            found.append((node.lineno, f"{ast.unparse(node.value)}.{node.attr}"))
+        elif (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.slice, ast.Constant)
+            and node.slice.value in EXEC_NAMES
+            and _is_builtins(node.value, modules)
+        ):
+            found.append(
+                (node.lineno, f"{ast.unparse(node.value)}[{node.slice.value!r}]")
+            )
         elif isinstance(node, ast.ImportFrom) and node.module == "builtins":
             found.extend(
                 (node.lineno, f"from builtins import {alias.name}")
@@ -74,12 +184,13 @@ def _exec_calls(tree: ast.AST) -> list[tuple[int, str]]:
             and isinstance(node.func, ast.Name)
             and node.func.id == "getattr"
             and len(node.args) >= 2
-            and isinstance(node.args[0], ast.Name)
-            and node.args[0].id in modules
-            and isinstance(node.args[1], ast.Constant)
-            and node.args[1].value in EXEC_NAMES
+            and _is_builtins(node.args[0], modules)
         ):
-            found.append((node.lineno, f"getattr(builtins, {node.args[1].value!r})"))
+            name = node.args[1]
+            if not isinstance(name, ast.Constant):
+                found.append((node.lineno, "getattr(builtins, <computed>)"))
+            elif name.value in EXEC_NAMES:
+                found.append((node.lineno, f"getattr(builtins, {name.value!r})"))
     return found
 
 
@@ -90,7 +201,50 @@ def _imported_roots(tree: ast.AST) -> list[tuple[int, str]]:
             roots.extend((node.lineno, a.name.split(".")[0]) for a in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             roots.append((node.lineno, node.module.split(".")[0]))
+        else:
+            name = _constant_import(node)
+            if name is not None:
+                roots.append((node.lineno, name.split(".")[0]))
     return roots
+
+
+def _constant_import(node: ast.AST) -> "str | None":
+    """The module a call of __import__ or import_module names by a constant, or None."""
+    if not isinstance(node, ast.Call) or not node.args:
+        return None
+    func = node.func
+    called = (
+        func.id
+        if isinstance(func, ast.Name)
+        else func.attr
+        if isinstance(func, ast.Attribute)
+        else None
+    )
+    first = node.args[0]
+    if (
+        called in IMPORT_FUNCTIONS
+        and isinstance(first, ast.Constant)
+        and isinstance(first.value, str)
+    ):
+        return first.value
+    return None
+
+
+def _file_loads(tree: ast.AST) -> list[tuple[int, str]]:
+    """Every reference that loads a module from a file path, with its spelling."""
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in FILE_LOAD_NAMES:
+            found.append((node.lineno, f".{node.attr}"))
+        elif isinstance(node, ast.Name) and node.id in FILE_LOAD_NAMES:
+            found.append((node.lineno, node.id))
+        elif isinstance(node, ast.ImportFrom):
+            found.extend(
+                (node.lineno, f"from {node.module} import {alias.name}")
+                for alias in node.names
+                if alias.name in FILE_LOAD_NAMES
+            )
+    return found
 
 
 def test_the_scan_sees_the_whole_package() -> None:
@@ -131,6 +285,22 @@ def test_code_run_calls_exec_on_compiled_source_once() -> None:
         ("import builtins as b\nb.exec(text)", "b.exec"),
         ("import builtins as b\ngetattr(b, 'eval')(text)", "getattr(builtins, 'eval')"),
         ("e = exec\ne(text)", "exec"),
+        ("__builtins__['eval'](text)", "__builtins__['eval']"),
+        ("b = builtins\nb.eval(text)", "b.eval"),
+        ("b = builtins\nc = b\nc.exec(text)", "c.exec"),
+        ("sys.modules['builtins'].eval(text)", "sys.modules['builtins'].eval"),
+        ("vars(builtins)['eval'](text)", "vars(builtins)['eval']"),
+        ("builtins.__dict__['exec'](text)", "builtins.__dict__['exec']"),
+        (
+            "importlib.import_module('builtins').eval(text)",
+            "importlib.import_module('builtins').eval",
+        ),
+        ("__import__('builtins').exec(text)", "__import__('builtins').exec"),
+        ("getattr(builtins, 'ex' + 'ec')(text)", "getattr(builtins, <computed>)"),
+        (
+            "getattr(sys.modules['builtins'], 'eval')(text)",
+            "getattr(builtins, 'eval')",
+        ),
     ],
 )
 def test_the_scan_catches_every_spelling(source: str, spelling: str) -> None:
@@ -138,11 +308,56 @@ def test_the_scan_catches_every_spelling(source: str, spelling: str) -> None:
 
 
 def test_the_scan_leaves_method_calls_of_the_same_name_alone() -> None:
-    source = "import re\nre.compile('x')\npattern.exec()\n"
+    source = (
+        "import re\nre.compile('x')\npattern.exec()\n"
+        "table['eval'](x)\ngetattr(obj, name)\nb = other\nb.exec()\n"
+    )
     assert _exec_calls(ast.parse(source)) == []
 
 
-def test_runpy_and_code_are_never_imported() -> None:
+@pytest.mark.parametrize(
+    "source, root",
+    [
+        ("import pytest", "pytest"),
+        ("from _pytest.config import main", "_pytest"),
+        ("__import__('pytest')", "pytest"),
+        ("importlib.import_module('runpy')", "runpy"),
+        ("import_module('_pytest.main')", "_pytest"),
+    ],
+)
+def test_the_import_scan_catches_every_spelling(source: str, root: str) -> None:
+    assert [name for _, name in _imported_roots(ast.parse(source))] == [root]
+
+
+def test_only_the_sandbox_worker_loads_a_module_from_a_file() -> None:
+    loading = {
+        path.relative_to(FAIRLIB)
+        for path in _sources()
+        if _file_loads(ast.parse(path.read_text(), str(path)))
+    }
+    assert loading == ALLOWED_FILE_LOAD_FILES
+
+
+@pytest.mark.parametrize(
+    "source, spelling",
+    [
+        (
+            "importlib.util.spec_from_file_location('m', p)",
+            ".spec_from_file_location",
+        ),
+        ("spec.loader.exec_module(module)", ".exec_module"),
+        ("runpy.run_path(p)", ".run_path"),
+        (
+            "from importlib.util import spec_from_file_location",
+            "from importlib.util import spec_from_file_location",
+        ),
+    ],
+)
+def test_the_file_load_scan_catches_every_spelling(source: str, spelling: str) -> None:
+    assert [name for _, name in _file_loads(ast.parse(source))] == [spelling]
+
+
+def test_runpy_code_and_pytest_are_never_imported() -> None:
     offenders = [
         f"{path.relative_to(FAIRLIB)}:{line}: {root}"
         for path in _sources()
@@ -162,3 +377,76 @@ def test_pickle_and_marshal_stay_out_of_the_sandbox_code() -> None:
         if root in BANNED_IN_SANDBOX_CODE
     ]
     assert offenders == []
+
+
+def _process_sites(tree: ast.AST) -> list[tuple[int, str]]:
+    """Every import of a process module and every reference that starts a process."""
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.extend(
+                (node.lineno, f"import {alias.name}")
+                for alias in node.names
+                if alias.name.split(".")[0] in PROCESS_MODULES
+            )
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            if node.module.split(".")[0] in PROCESS_MODULES:
+                found.append((node.lineno, f"from {node.module}"))
+            found.extend(
+                (node.lineno, f"from {node.module} import {alias.name}")
+                for alias in node.names
+                if alias.name in PROCESS_CALLS
+            )
+        elif isinstance(node, ast.Attribute) and node.attr in PROCESS_CALLS:
+            found.append((node.lineno, f".{node.attr}"))
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and node.args[1].value in PROCESS_CALLS
+        ):
+            found.append((node.lineno, f"getattr({node.args[1].value!r})"))
+        else:
+            name = _constant_import(node)
+            if name is not None and name.split(".")[0] in PROCESS_MODULES:
+                found.append((node.lineno, f"import {name}"))
+    return found
+
+
+def test_only_the_known_files_start_processes() -> None:
+    starting = {
+        path.relative_to(FAIRLIB)
+        for path in _sources()
+        if _process_sites(ast.parse(path.read_text(), str(path)))
+    }
+    assert starting == ALLOWED_PROCESS_FILES
+
+
+@pytest.mark.parametrize(
+    "source, spelling",
+    [
+        ("import subprocess", "import subprocess"),
+        ("import multiprocessing.pool", "import multiprocessing.pool"),
+        ("from subprocess import run", "from subprocess"),
+        ("import pty", "import pty"),
+        ("os.fork()", ".fork"),
+        ("os.system('x')", ".system"),
+        ("os.posix_spawn('x', [], {})", ".posix_spawn"),
+        ("os.execv('x', [])", ".execv"),
+        ("from os import spawnv", "from os import spawnv"),
+        ("asyncio.create_subprocess_exec('x')", ".create_subprocess_exec"),
+        ("loop.subprocess_exec(factory, 'x')", ".subprocess_exec"),
+        (
+            "from concurrent.futures import ProcessPoolExecutor",
+            "from concurrent.futures import ProcessPoolExecutor",
+        ),
+        ("getattr(os, 'fork')()", "getattr('fork')"),
+        ("getattr(os, 'posix_spawn')('x', [], {})", "getattr('posix_spawn')"),
+        ("__import__('subprocess').run(['x'])", "import subprocess"),
+        ("importlib.import_module('multiprocessing')", "import multiprocessing"),
+    ],
+)
+def test_the_process_scan_catches_every_spelling(source: str, spelling: str) -> None:
+    assert [name for _, name in _process_sites(ast.parse(source))] == [spelling]
