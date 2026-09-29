@@ -137,6 +137,9 @@ class AbstractWorkQueue(abc.ABC):
         it durably (get and list_jobs return it) and JobCompletedEvent
         carries it. A failed completion has no answer: passing result with
         succeeded=False raises ConfigurationError and leaves the claim live.
+        A result is text or None: a result that is not text raises
+        ConfigurationError and leaves the claim live, never stored as its
+        repr.
         """
         ...
 

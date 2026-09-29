@@ -172,9 +172,11 @@ from fairlib.utils.document_processor import DocumentProcessor
 
 
 def _delegation_text(tool_input: object) -> str:
-    """A delegation's input as the text a worker receives: the subtask alone."""
+    """A delegation's input as the model wrote it: the subtask alone, or JSON."""
     if isinstance(tool_input, dict) and set(tool_input) == {"subtask"}:
         return str(tool_input["subtask"])
+    if isinstance(tool_input, (dict, list)):
+        return json.dumps(tool_input)
     return str(tool_input)
 
 

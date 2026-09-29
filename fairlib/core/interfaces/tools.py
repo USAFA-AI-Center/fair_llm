@@ -25,7 +25,7 @@ from typing import (
     cast,
 )
 
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from fairlib.core.errors import (
     AmbiguousToolError,
@@ -135,6 +135,11 @@ class StringInput(BaseModel):
 def is_payload_schema(schema: object) -> bool:
     """Whether schema is StringInput or a subclass: a tool that parses its own payload."""
     return isinstance(schema, type) and issubclass(schema, StringInput)
+
+
+def is_root_schema(schema: object) -> bool:
+    """Whether schema is a RootModel: its input is the root value itself, with no field keys."""
+    return isinstance(schema, type) and issubclass(schema, RootModel)
 
 
 def accepts_undeclared_keys(schema: object) -> bool:

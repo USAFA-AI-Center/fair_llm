@@ -21,21 +21,27 @@ loop awaits it, and tools are async by contract.
 
 Conversion never dispatches input the schema rejects, never drops or picks
 from what the model wrote, and never guesses where a value ends. A dict, an
-already-built model of another class (read as the dict it holds) and a
-string holding one JSON object are checked key by key: every key, at every
-level the schema describes with a model (nested, or held in a list, a
-dict's values, an Optional or a Union), must be one that level validates by
-(fairlib.core.prompts.schema_render.schema_key_names), and no field may be
-written under two of its spellings. An undeclared key or a field given
-twice is refused with ToolInputValidationError naming its dotted path. A
-level whose model declares extra="allow"
+already-built model of another class (read as the dict it holds; one that
+holds no dict is refused) and a string holding one JSON object are
+validated by the schema, and the input is then compared with the validated
+value by fairlib.core.prompts.schema_render.input_key_refusals: every dict
+that validated into a model is compared with the model validation chose (a
+nested one, one in a list, tuple or dict value, the member of a Union or a
+discriminated union, an Optional or Annotated one), a TypedDict's or dict's
+key that validation dropped counts, and a dataclass is compared with its
+fields. A key that model does not validate by
+(fairlib.core.prompts.schema_render.schema_key_names), or a field written
+under two of its spellings, is refused with ToolInputValidationError naming
+its dotted path. A model that declares extra="allow"
 (fairlib.core.interfaces.tools.accepts_undeclared_keys) takes keys it does
-not name: that is its own declaration, and its tool decides on them. A
-StringInput schema takes an object without the input key as JSON text in
-input, since the object is its payload. The checked object is then
-validated by the schema, and a failure is refused. A blank string is a
-no-argument call for a schema with no required field and is refused for
-any other schema. Any other string is classified against the schema
+not name at its own level. A set's or a lazily validated iterable's members
+have no order to pair and are not compared. A RootModel schema's input is
+its root value (a RootModel of a dict takes any keys, and the models it
+holds are compared). A StringInput schema takes an object without the
+input key, or a model holding no dict, as JSON text in input, since it is
+its payload. A blank string is a no-argument call for a schema with no
+required field and is refused for any other schema. Any other string is
+classified against the schema
 (fairlib.core.prompts.schema_render.read_tool_input_text, the classifier
 the text planners share) and converted by its shape. One JSON object with
 nothing after it is converted as that dict. Text that opens as a JSON call
@@ -47,7 +53,8 @@ the fields written without the braces, or a JSON array of such objects is
 refused. Text beginning with a declared key, in any case, and = or : is a
 rendering of the schema, not a value, and is refused. Any other text is
 wrapped only into a single text target: a schema with one field, or with
-one required field and the rest defaulted.
+one required field and the rest defaulted; a RootModel schema validates
+the text as its root value.
 
 Every refusal is a ToolInputValidationError raised before dispatch, with
 the schema hint. The hint and the catalog name each field by the key the

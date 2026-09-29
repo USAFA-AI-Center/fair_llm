@@ -26,7 +26,12 @@ from fairlib import (
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.json_utils import safe_json_loads
-from fairlib.core.limits import bounded, limit
+from fairlib.core.limits import (
+    bounded,
+    exception_text,
+    exception_type_name,
+    limit,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import RoleDefinition
 from fairlib.core.text_hygiene import (
@@ -631,39 +636,47 @@ async def run_consistent_grading(
         aggregation_method: Method for GradeAggregator.aggregate.
         consistency_threshold: As for GradeAggregator.aggregate.
 
+    A pass that raises is logged and the next pass runs; a pass that
+    returns no text is left out.
+
     Returns:
-        The aggregated FinalGrade, or an empty zero-score grade when every
-        pass fails or aggregation fails.
+        The aggregated FinalGrade.
+
+    Raises:
+        ConfigurationError: when no pass produced a grade (every pass raised
+            or returned no text; chained from the last raise), or when the
+            grades cannot be aggregated (none validates as a FinalGrade, or
+            the graders disagree on a criterion's max_score with no
+            majority). A grade is never made up for a run that has none.
     """
 
     set_global_seed(42)
 
     results = []
+    last_failure: Optional[Exception] = None
     for i in range(num_runs):
         try:
             result = await grading_function(submission, rubric)
             if result and result.strip():
                 results.append(result)
         except Exception as e:
-            logger.warning(f"Grading attempt {i + 1} failed: {e}")
+            last_failure = e
+            logger.warning(
+                "Grading attempt %d failed: %s: %s",
+                i + 1,
+                exception_type_name(e),
+                exception_text(e),
+            )
             continue
 
     if not results:
-        return FinalGrade(
-            graded_criteria=[],
-            overall_feedback="All grading attempts failed",
-        )
+        raise ConfigurationError(
+            f"No grade was produced: none of the {num_runs} grading passes "
+            "returned a grade."
+        ) from last_failure
 
-    try:
-        aggregated_grade = GradeAggregator.aggregate_from_json(
-            results,
-            method=aggregation_method,
-            consistency_threshold=consistency_threshold,
-        )
-        return aggregated_grade
-    except Exception as e:
-        logger.error(f"Failed to aggregate grading results: {e}")
-        return FinalGrade(
-            graded_criteria=[],
-            overall_feedback=f"Failed to aggregate results: {e}",
-        )
+    return GradeAggregator.aggregate_from_json(
+        results,
+        method=aggregation_method,
+        consistency_threshold=consistency_threshold,
+    )

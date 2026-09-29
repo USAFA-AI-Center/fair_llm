@@ -2,8 +2,6 @@
 
 import asyncio
 import json
-from collections.abc import Mapping
-from collections.abc import Sequence as SequenceABC
 from dataclasses import fields as dataclass_fields
 from typing import (
     Callable,
@@ -11,9 +9,6 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
-    TypeGuard,
-    get_args,
-    get_origin,
 )
 
 from pydantic import BaseModel, ValidationError
@@ -47,8 +42,8 @@ from fairlib.core.interfaces.tools import (
     AbstractToolRegistry,
     SideEffect,
     ToolOutput,
-    accepts_undeclared_keys,
     is_payload_schema,
+    is_root_schema,
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
 )
@@ -64,9 +59,9 @@ from fairlib.core.log import get_logger
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import (
     ToolInputShape,
+    input_key_refusals,
     read_tool_input_text,
     render_schema_hint,
-    schema_key_names,
     schema_wire_keys,
 )
 from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, isolation_satisfies
@@ -82,119 +77,16 @@ logger = get_logger(__name__)
 _KEYS_LISTED = 8
 
 
-def _listed(paths: List[str]) -> str:
-    """The refused key paths, each quoted and bounded, the first few named."""
-    named = ", ".join(
-        repr(bounded(path, MAX_QUOTED_KEY_CHARS)) for path in paths[:_KEYS_LISTED]
-    )
-    rest = len(paths) - _KEYS_LISTED
+def _listed(items: Sequence[str]) -> str:
+    """The refused items, the first few named, and a count of the rest."""
+    named = ", ".join(items[:_KEYS_LISTED])
+    rest = len(items) - _KEYS_LISTED
     return named if rest <= 0 else f"{named} and {rest} more"
 
 
-def _is_model(annotation: object) -> TypeGuard[type[BaseModel]]:
-    """Whether annotation is a model class."""
-    return isinstance(annotation, type) and issubclass(annotation, BaseModel)
-
-
-def _check_keys(
-    schema: type,
-    obj: dict,
-    prefix: str,
-    undeclared: List[str],
-    repeated: List[str],
-) -> None:
-    """Collect the dotted paths of obj's undeclared keys and of fields written twice.
-
-    Each value is then checked against its field's annotation
-    (_check_value), so a nested model, or one held in a list, a dict's
-    values, an Optional or a Union, is checked the same way.
-    """
-    names = schema_key_names(schema)
-    open_bag = accepts_undeclared_keys(schema)
-    spelled: dict = {}
-    for key, value in obj.items():
-        path = f"{prefix}{exact_str(key)}"
-        field_name = names.get(key) if exact_isinstance(key, str) else None
-        if field_name is None:
-            if not open_bag:
-                undeclared.append(path)
-            continue
-        if field_name in spelled:
-            repeated.append(f"{spelled[field_name]} and {path}")
-            continue
-        spelled[field_name] = path
-        _check_value(
-            schema.model_fields[field_name].annotation,
-            value,
-            path,
-            undeclared,
-            repeated,
-        )
-
-
-def _check_value(
-    annotation: object,
-    value: object,
-    path: str,
-    undeclared: List[str],
-    repeated: List[str],
-) -> None:
-    """Check a value against the annotation that describes it.
-
-    A model checks a dict's keys; a list, tuple or set annotation checks
-    each element against its element annotation; a dict annotation checks
-    each value; a Union or Optional checks against the one member that fits
-    the value's kind, and a dict several models could describe against
-    their keys together, one level deep. Anything else holds no keys to
-    check.
-    """
-    if _is_model(annotation):
-        if exact_isinstance(value, dict):
-            _check_keys(annotation, value, f"{path}.", undeclared, repeated)
-        return
-    origin = get_origin(annotation)
-    args = get_args(annotation)
-    if origin in (list, set, frozenset, tuple, SequenceABC):
-        elements = [arg for arg in args if arg is not Ellipsis]
-        if exact_isinstance(value, list) and len(elements) == 1:
-            for index, item in enumerate(value):
-                _check_value(elements[0], item, f"{path}.{index}", undeclared, repeated)
-        return
-    if origin in (dict, Mapping):
-        if exact_isinstance(value, dict) and len(args) == 2:
-            for key, item in value.items():
-                _check_value(
-                    args[1], item, f"{path}.{exact_str(key)}", undeclared, repeated
-                )
-        return
-    if not args:
-        return
-    members = [arg for arg in args if arg is not type(None)]
-    if exact_isinstance(value, dict):
-        models = [member for member in members if _is_model(member)]
-        mappings = [
-            member for member in members if get_origin(member) in (dict, Mapping)
-        ]
-        if len(models) == 1 and not mappings:
-            _check_value(models[0], value, path, undeclared, repeated)
-        elif len(mappings) == 1 and not models:
-            _check_value(mappings[0], value, path, undeclared, repeated)
-        elif len(models) > 1 and not mappings:
-            if not any(accepts_undeclared_keys(model) for model in models):
-                known: set = set()
-                for model in models:
-                    known.update(schema_key_names(model))
-                undeclared.extend(
-                    f"{path}.{exact_str(key)}" for key in value if key not in known
-                )
-    elif exact_isinstance(value, list):
-        sequences = [
-            member
-            for member in members
-            if get_origin(member) in (list, set, frozenset, tuple, SequenceABC)
-        ]
-        if len(sequences) == 1:
-            _check_value(sequences[0], value, path, undeclared, repeated)
+def _quoted(path: str) -> str:
+    """A model-written key path, quoted and bounded."""
+    return repr(bounded(path, MAX_QUOTED_KEY_CHARS))
 
 
 # Appended to an observation cut at max_observation_chars; the cap counts it.
@@ -1177,26 +1069,15 @@ class ToolExecutor(AbstractToolExecutor):
     def _normalize_input(self, tool: AbstractTool, tool_input: object) -> BaseModel:
         """Turn the planner's raw tool_input into an instance of the tool's input schema.
 
-        The planner may hand over an already-built model, a dict, or a string.
-        A schema with no required fields accepts None, {}, or a blank string
-        as a no-argument call. A dict is validated against the schema
-        directly; one the schema rejects is refused, unless the schema is
-        StringInput (a tool that parses its own payload) and the object has
-        no input key, in which case the object arrives in input as JSON text.
-        A blank string for a schema with a required field is refused: the
-        model gave no value. Any other string is classified by
-        read_tool_input_text, the classifier the text planners share: one
-        JSON object with nothing after it is validated as that dict; text
-        that opens as a JSON object of the tool's fields but is not one
-        (text after the object, a trailing comma, an unquoted key) or that
-        the decoder refuses (a repeated key, nesting too deep, a number too
-        long, literal backslashes mixed with letter escapes) is refused, as
-        is a rendering of the schema's own fields as field=value or field:
-        value text. Any other string is wrapped into the schema's single
-        text target when it has one (one field, or one required field with
-        the rest defaulted). Every refusal is a ToolInputValidationError
-        raised before dispatch, carrying the schema hint the model is
-        coached with.
+        The conversion rules are AbstractToolExecutor's (the module docstring
+        of fairlib.core.interfaces.executor): a dict, a model of another
+        class and a string holding one JSON object are validated and then
+        compared with the validated value (input_key_refusals), a blank
+        string is a no-argument call only for a schema with no required
+        field, and any other string is classified by read_tool_input_text
+        and refused or wrapped by its shape. Every refusal is a
+        ToolInputValidationError raised before dispatch, carrying the schema
+        hint the model is coached with; this class owns only the wording.
         """
         schema = tool.input_schema
 
@@ -1214,8 +1095,24 @@ class ToolExecutor(AbstractToolExecutor):
                 # A model of another class is checked like the object it
                 # holds, so a field the tool does not declare is refused.
                 model = tool_input
-                return self._object_input(
-                    tool, model.model_dump(), lambda: model.model_dump_json()
+                dumped = model.model_dump()
+                if isinstance(dumped, dict):
+                    return self._object_input(
+                        tool, dumped, lambda: model.model_dump_json()
+                    )
+                if is_payload_schema(schema):
+                    return schema.model_validate({"input": model.model_dump_json()})
+                if not is_root_schema(schema):
+                    raise ToolInputValidationError(
+                        f"Input for tool '{tool.name}' is a "
+                        f"{type(model).__name__} that holds no object of fields; "
+                        "send a JSON object with the fields below.",
+                        tool_name=tool.name,
+                        raw_output=model.model_dump_json(),
+                        schema_hint=render_schema_hint(schema),
+                    )
+                return self._refuse_dropped_keys(
+                    tool, dumped, schema.model_validate(dumped)
                 )
 
             if isinstance(tool_input, dict):
@@ -1255,6 +1152,9 @@ class ToolExecutor(AbstractToolExecutor):
                         raw_output=tool_input,
                         schema_hint=render_schema_hint(schema),
                     )
+                if is_root_schema(schema):
+                    # The whole input is the root value.
+                    return schema.model_validate(tool_input)
                 target = self._single_text_target(schema)
                 if target is not None:
                     key = schema_wire_keys(schema)[target]
@@ -1262,7 +1162,9 @@ class ToolExecutor(AbstractToolExecutor):
                 # No single target and not a JSON object: let pydantic raise a precise error.
                 return schema.model_validate_json(tool_input)
 
-            return schema.model_validate(tool_input)
+            return self._refuse_dropped_keys(
+                tool, tool_input, schema.model_validate(tool_input)
+            )
         except (ValidationError, ValueError, TypeError) as exc:
             # Carry the schema's field spec so the agent loop can coach the
             # model with the same shape the catalog showed up front.
@@ -1282,40 +1184,49 @@ class ToolExecutor(AbstractToolExecutor):
         A payload schema (StringInput, the declaration for a tool that parses
         its own payload) takes an object without the input key as JSON text
         (payload_text gives it), since the object is the payload. Otherwise
-        every key, at every level the schema describes with a model, must be
-        one that level declares (schema_key_names), and no field may be
-        written under two of its spellings: an undeclared key or a field
-        given twice is refused, naming the dotted path, never dropped or
-        picked from, so the tool runs only on what the model wrote. A level
-        whose model accepts undeclared keys (accepts_undeclared_keys) takes
-        them; its tool decides on them. Raises ValidationError, or
+        the object is validated, and input_key_refusals compares it with
+        the validated value: a key validation dropped or a field it chose
+        between two spellings of is refused, naming the dotted path, so the
+        tool runs only on what the model wrote. Raises ValidationError, or
         ToolInputValidationError for a refused key, for _normalize_input to
         report.
         """
         schema = tool.input_schema
         if is_payload_schema(schema) and "input" not in obj:
             return schema.model_validate({"input": payload_text()})
-        undeclared: List[str] = []
-        repeated: List[str] = []
-        _check_keys(schema, obj, "", undeclared, repeated)
-        if undeclared or repeated:
-            problems = []
-            if undeclared:
-                problems.append(
-                    f"has keys the tool does not declare: {_listed(undeclared)}"
-                )
-            if repeated:
-                problems.append(
-                    f"gives one field under two spellings: {_listed(repeated)}"
-                )
-            raise ToolInputValidationError(
-                f"Input for tool '{tool.name}' {'; and '.join(problems)}; send each "
-                "field below once, under one of its keys.",
-                tool_name=tool.name,
-                raw_output=json.dumps(obj, default=str),
-                schema_hint=render_schema_hint(schema),
+        return self._refuse_dropped_keys(tool, obj, schema.model_validate(obj))
+
+    @staticmethod
+    def _refuse_dropped_keys(
+        tool: AbstractTool, given: object, validated: BaseModel
+    ) -> BaseModel:
+        """validated, or a refusal naming the keys of given that validation dropped or chose between (input_key_refusals)."""
+        refusals = input_key_refusals(given, validated)
+        if not refusals:
+            return validated
+        problems = []
+        if refusals.undeclared:
+            problems.append(
+                "has keys the tool does not declare: "
+                + _listed([_quoted(path) for path in refusals.undeclared])
             )
-        return schema.model_validate(obj)
+        if refusals.repeated:
+            problems.append(
+                "gives one field under two spellings: "
+                + _listed(
+                    [
+                        f"{_quoted(one)} and {_quoted(two)}"
+                        for one, two in refusals.repeated
+                    ]
+                )
+            )
+        raise ToolInputValidationError(
+            f"Input for tool '{tool.name}' {'; and '.join(problems)}; send each "
+            "field below once, under one of its keys.",
+            tool_name=tool.name,
+            raw_output=json.dumps(given, default=str),
+            schema_hint=render_schema_hint(tool.input_schema),
+        )
 
     @staticmethod
     def _single_text_target(schema: type) -> Optional[str]:

@@ -73,6 +73,7 @@ RUN:
 """
 
 import asyncio
+import json
 import os
 import sys
 import time
@@ -133,9 +134,11 @@ from fairlib.core.message import OBSERVATION_PREFIX
 
 
 def _delegation_text(tool_input: object) -> str:
-    """A delegation's input as the text a worker receives: the subtask alone."""
+    """A delegation's input as the model wrote it: the subtask alone, or JSON."""
     if isinstance(tool_input, dict) and set(tool_input) == {"subtask"}:
         return str(tool_input["subtask"])
+    if isinstance(tool_input, (dict, list)):
+        return json.dumps(tool_input)
     return str(tool_input)
 
 
@@ -198,6 +201,7 @@ def create_worker_agent(
     use_simple_planner: bool = False,
     mcp_registry=None,
     max_steps: int = 5,
+    role: Optional[str] = None,
 ):
     """
     Factory function to create a specialized worker agent.
@@ -222,6 +226,7 @@ def create_worker_agent(
         use_simple_planner: If True, use SimpleReActPlanner (better for small models)
         mcp_registry:       Optional MCPToolRegistry to merge with local tools
         max_steps:          Max reasoning steps before the agent gives up
+        role:               Optional role definition for the worker's planner
     """
     # Step 1: Create a local tool registry
     local_registry = ToolRegistry()
@@ -239,6 +244,8 @@ def create_worker_agent(
         planner = SimpleReActPlanner(llm, registry)
     else:
         planner = ReActPlanner(llm, registry)
+    if role is not None:
+        planner.prompt_builder.role_definition = RoleDefinition(role)
 
     # Step 4: Create the executor
     executor = ToolExecutor(registry)
@@ -397,6 +404,10 @@ async def build_research_team(llm):
     writer = create_worker_agent(
         llm,
         [],  # No tools!
+        role=(
+            "You are a writer. You write the note the request asks for from the "
+            "figures and facts the request itself gives, and from nothing else."
+        ),
     )
     print("    Writer agent ready [no tools, LLM only]")
 

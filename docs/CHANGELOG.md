@@ -12,20 +12,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `FinalGrade` refuses a criterion name that appears more
   than once (`grading_criterion_repeated`, located at `graded_criteria`),
   so a grade's total and `GradeAggregator`'s per-criterion view always
-  count the same criteria. An empty `graded_criteria` still validates and
-  totals 0 when a `FinalGrade` is built directly.
+  count the same criteria. An empty `graded_criteria` is
+  refused too (`grading_no_criteria`: "The grade has no criteria; grade each
+  criterion of the rubric."): every reader of a model-written grade follows
+  from the type: `format_report` renders the `[ERROR]` report for such JSON
+  (bare or under a `{"grade": ...}` wrapper),
+  `GradeAggregator.aggregate_from_json` leaves it out of the count and
+  raises `ConfigurationError` when none remains. `run_consistent_grading`
+  raises `ConfigurationError` ("No grade was produced: none of the N grading
+  passes returned a grade.", chained from the last pass's exception) when no
+  pass returns a grade, and lets the aggregation's own `ConfigurationError`
+  through; it never returns an empty grade.
   `GradeEssayFromRubricTool` and `GradeCodeFromRubricTool` refuse a reply
   that grades no criterion ("The grade has no criteria") and a reply that
   repeats a criterion; each refusal goes back to the model like the other
   refusals, and a budget of them ends in "No grade was produced".
-  **Migration:** give each criterion one entry in a serialized or
-  hand-built grade.
+  **Migration:** give each criterion one entry in a serialized or hand-built
+  grade, and grade at least one; catch `ConfigurationError` from
+  `run_consistent_grading` where its empty grade was checked.
 
 - `AdvancedCalculusTool` checks SymPy's result structurally: an `Integral`
   or `Derivative` left anywhere in it (the derivative of `abs(x)`
   included) is "Could not compute", and a result holding `nan` or `zoo`
   (the integral of 1/x from -1 to 1, of tan(x) from 0 to pi) is a
-  `ToolInvocationError` saying it has no value. A divergent integral keeps
+  `ToolInvocationError` saying it has no value, and one holding
+  `AccumBounds` (the integrals of sin(x), cos(x) and exp(x)*sin(x) from 0 to
+  oo) says the integral does not converge. A divergent integral keeps
   its value `oo`. A name SymPy prints for one of its constants (`zoo`,
   `nan`, `I`, `EulerGamma`, `Catalan`, `GoldenRatio`,
   `TribonacciConstant`) is refused as a symbol or a variable with
@@ -36,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an `arun` that returns anything other than text or None completes the job
   failed with a `ConfigurationError` naming the type. `FileWorkQueue.complete`
   refuses a `result` that is not text with `ConfigurationError` and leaves
-  the claim live.
+  the claim live; `AbstractWorkQueue.complete` states the rule.
   **Migration:** a custom agent run by the runner returns text or None.
 
 - MCP server text reaches the model through one renderer,
@@ -62,14 +74,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ToolExecutor` with `ToolInputValidationError` naming the key's dotted
   path and carrying the schema hint, never dropped: the planners pass every
   key the model wrote, so `{"pattern": "TODO", "file_glob": "*.py"}` to grep
-  is refused instead of searching every file. The check covers every level
-  the schema describes with a model (a nested model, or one held in a list,
-  a dict's values, an Optional or a Union: `job.sudo`, `jobs.1.as_root`),
-  and a field written under two of its spellings (`{"path": "a",
-  "file_path": "b"}` under `populate_by_name`, or two `AliasChoices`
-  strings) is refused naming both. A refusal names at most eight keys, each
-  bounded, and counts the rest. A tool that takes no input is refused any
-  key. A `StringInput` tool still receives an object without the `input` key
+  is refused instead of searching every file. The input is validated, and then compared with the validated value by
+  `input_key_refusals` (`fairlib.core.prompts.schema_render`, returning
+  `KeyRefusals`): every dict that validated into a model is compared with
+  the model validation actually chose (a nested model, one in a list, tuple
+  or dict value, the member of a Union or a discriminated union, an Optional
+  or Annotated one: `job.sudo`, `jobs.1.as_root`, `op.path`); a key a
+  TypedDict's or dict's validation dropped counts, and a dataclass is
+  compared with its fields; a set's or a lazily validated iterable's members
+  are not compared. A field written under two of its spellings (`{"path":
+  "a", "file_path": "b"}` under `populate_by_name`, or two `AliasChoices`
+  strings) is refused naming each spelling. A refusal names at most eight
+  keys, each quoted and bounded, and counts the rest. The walk keeps its own
+  stack, so no input depth recurses. A tool that takes no input is refused any key. A model of another class
+  whose value is not a dict (a RootModel of a list) is refused with the
+  hint, or goes to a `StringInput` tool as JSON text. A `RootModel` input
+  schema takes its root value as the whole input: a `RootModel` of a dict
+  takes any keys and the models it holds are compared, a `RootModel` of a
+  string takes free text, and the catalog line and example call show the
+  root value, not a `root` field
+  (`fairlib.core.interfaces.tools.is_root_schema`). A `StringInput` tool still receives an object without the `input` key
   as JSON text; an object with the `input` key and other keys is refused. A
   schema (or nested model) that declares `extra="allow"` takes keys it does
   not name at its own level: that is its declaration, and its tool decides
@@ -77,7 +101,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the rule. An MCP tool's synthesized schema names the server's declared
   properties only, so an undeclared key is refused; a tool whose schema
   could not be synthesized is an open bag whose adapter forwards only the
-  server's declared properties and refuses any other key.
+  server's declared properties and refuses any other key
+  with `ToolInputValidationError` naming the keys; the server is not
+  called.
   `filter_tool_input_to_schema` is removed from
   `fairlib.modules.planning.kv_repair`.
   **Migration:** send only the tool's declared fields, each once; a caller of
@@ -96,36 +122,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unpacking a tuple.
 
 - **Breaking:** JSON a model writes is read by one decoder in
-  `fairlib.core.json_utils` (`safe_json_loads`, `load_first_json_value`,
-  `load_leading_json`), which refuses a JSON object that repeats a key, at any depth, with
+  `fairlib.core.json_utils` (`safe_json_loads` and `read_json_value` for one value,
+  `read_first_json_value` for the first value of a text, `read_leading_json`
+  after a leading fence; each `read_` form also returns its `EscapeMix`), which refuses a JSON object that repeats a key, at any depth, with
   `PlannerParseError` naming the key, instead of keeping the last value, and
   refuses nesting of arrays and objects deeper than `MAX_JSON_DEPTH` (256),
-  which keeps every fairlib consumer of the value (a deep copy, the deepest
-  at about two frames a level, the stored-turn writer, schema validation)
+  which keeps every fairlib consumer of the value (a deep copy, the deepest at about two frames a level, the stored-turn
+  writer and schema validation; the escape scan and the executor's key
+  comparison keep their own stacks)
   well inside the interpreter's recursion limit; it raises only `json.JSONDecodeError`
   (no JSON value) or `PlannerParseError` (a repeated key, nesting too deep,
   or a number over the interpreter's integer digit limit).
-  `safe_json_loads(text, refuse_mixed_escapes=True)` also refuses text that
-  decodes only once its invalid escapes' backslashes are doubled while it
-  holds a letter escape (`\b`, `\f`, `\n`, `\r`, `\t`, `\u`), where the
-  lenient read would keep some backslashes literal and decode others. The executor, every text planner, the grading tools
+  A read that needed the sanitized pass and also holds a letter escape
+  (`\b`, `\f`, `\n`, `\r`, `\t`, `\u`) reports, per container path, where it
+  kept backslashes literal and where it decoded letter escapes
+  (`EscapeMix.mixed_within(path)`), found by one linear scan of the JSON
+  text's tokens after the depth check, with memory linear in the text and no
+  marker characters. The executor, every text planner, the grading tools
   and `format_report` read through it: `ToolExecutor` accepts a JSON-object tool_input with an invalid backslash
   escape (a regex, a Windows path, LaTeX) as the planners do, refuses one
   that also holds a letter escape (`{"pattern": "\d+\b"}` would send a
   backspace), and refuses the decoder's refusals with the schema hint. The JSON planners
   (ReAct, MultiAction, and SimpleReAct's JSON shape) refuse a tool call
   whose tool_input mixes the two with `PlannerParseError`, so the model is
-  asked again; the decoder reports where it mixed them (`EscapeMix`, from
-  `read_json_value`, `read_first_json_value` and `read_leading_json`). A
+  asked again; the decoder's `EscapeMix` says whether the tool call's own tool_input
+  mixes them, whatever the rest of the response holds. A
   final answer keeps the lenient read. `MAX_QUOTED_KEY_CHARS` bounds a
   model-written key a refusal quotes (the repeated-key refusal and the
-  executor's undeclared-key refusal). `load_first_json_value` and `load_leading_json`
-  return `retained` as the model's own text (a prefix of the stripped
+  executor's undeclared-key refusal). `read_first_json_value` and `read_leading_json` return `retained` as the model's own text (a prefix of the stripped
   text), never the sanitized form, so
   `LeadingJsonRecoveredEvent.retained_length` counts characters the model
   wrote. `sanitize_json_string` runs in linear time.
   **Migration:** a caller that relied on the last of repeated keys receives
   `PlannerParseError`; catch it beside `json.JSONDecodeError`.
+  `load_first_json_value(text)` is `read_first_json_value(text)[:2]` and
+  `load_leading_json(text)` is `read_leading_json(text)[:2]`.
 
 - `read_tool_input_text(text, schema)` in
   `fairlib.core.prompts.schema_render` (module `__all__`, with `ToolInputShape`, `ToolInputText` and
@@ -485,7 +516,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or reading as a set-up failure: under a memory bound it is `ResourceBoundExceededError` for the
   memory bound, never a grade, and with no memory bound it is a raise in the
   child (`passed` false, `exit_code` -1, the `MemoryError` and, for one
-  raised while pytest ran, the head of pytest's report in `stderr`). Do not name the tool under
+  raised while pytest ran, the tail of pytest's report, where its summary is, in `stderr`). Do not name the tool under
   `limits.compute.tools`: it already runs its work in a child of its own.
   Named there, it runs inside a bounded child whose manager holds only the
   capability bag: with no bag no manager is bound there and every call is
@@ -584,7 +615,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   invariants at validation. A criterion's `score` lies in `0..max_score`
   inclusive, or the grade is a pydantic `ValidationError`.
   `FinalGrade.final_score` is a computed field, the sum of the criterion
-  scores (an empty rubric totals 0): it is serialized with the grade but is
+  scores: it is serialized with the grade but is
   not an input field, so `FinalGrade.model_json_schema()`, the schema a
   grader fills, has no total. A `final_score` supplied at validation (a
   serialized grade read back, a caller that passes one) is read as a whole
@@ -597,7 +628,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`grading_score_not_whole`).
   `GradeEssayFromRubricTool` and `GradeCodeFromRubricTool` never ask the
   model for the total; they read its response leniently
-  (`load_leading_json`: a markdown fence, a raw newline inside a string and
+  (`read_leading_json`: a markdown fence, a raw newline inside a string and
   trailing prose are accepted), validate it as a `FinalGrade`, and send a
   refused response back to the model with the reason (each problem's field
   path and message, or the JSON parse error), for three responses in all,
@@ -630,19 +661,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ran and `dispatched=True` for one that ran; a test matching the old
   "synthetic result" wording matches "There is no result from it".
 
-- `load_leading_json` (`fairlib.core.json_utils`) reads the JSON object or
-  array a model wrote at the start of its text: a leading markdown fence
-  is unwrapped, the parse is lenient (`safe_json_loads`: a raw newline
-  inside a string and an invalid backslash escape are accepted), and
-  trailing siblings or prose are ignored with the same leniency; it returns
-  the value and the text parsed, or raises `json.JSONDecodeError` (no JSON
+- `read_leading_json` (`fairlib.core.json_utils`) reads the JSON object or
+  array a model wrote at the start of its text: a leading markdown fence is
+  unwrapped, the parse is lenient (a raw newline inside a string and an
+  invalid backslash escape are accepted), and trailing siblings or prose
+  are ignored with the same leniency; it returns the value, the text
+  parsed and its `EscapeMix`, or raises `json.JSONDecodeError` (no JSON
   value) or `PlannerParseError` (JSON the decoder refuses).
-  `strip_markdown_fence` and
-  `extract_leading_markdown_fence` live beside it in
-  `fairlib.core.json_utils`, so a tool below the planning layer can use
-  them; the planners' `try_load_leading_json_value` reads through
-  `load_leading_json`. `load_first_json_value` is its first-value read,
-  which the planners' JSON recovery shares.
+  `strip_markdown_fence` and `extract_leading_markdown_fence` live beside it
+  in `fairlib.core.json_utils`, so a tool below the planning layer can use
+  them; the planners' `try_load_leading_json_value` reads through it.
+  `read_first_json_value` is its first-value read, which the planners' JSON
+  recovery shares.
 
 - The field-text grammar has one home in `fairlib.core.prompts.schema_render`,
   beside the renderers it inverts: `schema_key_names` (every name a field is written under), `identifier_end` and `field_pair_head` (which matches each declared
@@ -703,17 +733,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An MCP tool property whose name pydantic reserves for the model itself
+  (`model_config`, `schema`, a `model_` or leading-underscore name) becomes
+  a positional field (`field_0`) that keeps the raw name as its alias, so
+  the synthesized schema declares it and the wire key reaches the server.
+
 - The conformance `catalog_from_schema` check requires the renderer's own
   field lines (`render_schema_fields`) whole and in order in the tool's
-  catalog entry.
+  catalog entry. The renderer names each field by its wire key, so a tool
+  whose schema validates a field only by its alias conforms.
 - `CodeExecutionTool`: for a MemoryError raised while pytest ran (no memory
   bound), the report's stderr carries the tail of pytest's report, where
   its summary is, cut once to fit the report's 4000-character limit.
 
-- The tool conformance check `catalog_from_schema` looks for each input
-  field under its wire key (`schema_wire_keys`), the key the catalog renders
-  it by, as the start of a field line, so a tool whose schema validates a
-  field only by its alias conforms.
 - The tool conformance check `typed_failure` judges the tool's own raise
   whenever the dispatch policy runs the tool in-process, a declared
   isolation level included, so a tool that raises

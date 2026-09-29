@@ -403,6 +403,22 @@ class TestGradeAggregator:
         assert len(result.graded_criteria) == 2
         assert result.final_score == 15
 
+    def test_aggregate_from_json_never_counts_a_grade_with_no_criteria(self):
+        """An empty grade is not an evaluation: it is left out of the count."""
+        grades = self.create_test_grades()
+        empty = '{"graded_criteria": [], "overall_feedback": "Nothing."}'
+        json_list = [grade.model_dump_json() for grade in grades] + [empty, empty]
+
+        result = GradeAggregator.aggregate_from_json(json_list, method="median")
+
+        assert f"from {len(grades)} evaluations" in result.overall_feedback
+
+    def test_aggregate_from_json_of_only_empty_grades_raises(self):
+        """Grades that grade nothing aggregate to no grade, a typed error."""
+        empty = '{"graded_criteria": [], "overall_feedback": "Nothing."}'
+        with pytest.raises(ConfigurationError, match="No valid grades"):
+            GradeAggregator.aggregate_from_json([empty, empty])
+
     def test_calculate_grade_statistics(self):
         """Test grade statistics calculation."""
         grades = self.create_test_grades()
@@ -529,6 +545,22 @@ class TestFormatReport:
         result = format_report(drifting, "test_essay.txt")
 
         assert "[ERROR]" in result
+        assert "FINAL SCORE" not in result
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            '{"graded_criteria": [], "overall_feedback": "Looks fine."}',
+            '{"grade": {"graded_criteria": [], "overall_feedback": "Looks fine."}}',
+        ],
+        ids=["bare", "wrapped"],
+    )
+    def test_format_report_of_a_grade_with_no_criteria_is_an_error(self, raw):
+        """A grade that grades no criterion is reported as an error, never 0 / 0."""
+        result = format_report(raw, "test_essay.txt")
+
+        assert "[ERROR]" in result
+        assert "has no criteria" in result
         assert "FINAL SCORE" not in result
 
     def test_format_report_error_json(self):
@@ -771,21 +803,43 @@ class TestRunConsistentGrading:
 
     @pytest.mark.asyncio
     async def test_run_consistent_grading_failure(self):
-        """Test consistent grading with failing function."""
+        """Every pass failing is a typed error chained to the last failure, never a grade."""
+        calls = []
 
         async def failing_grading_function(submission, rubric):
-            raise Exception("Grading failed")
+            calls.append(submission)
+            raise ValueError(f"Grading failed {len(calls)}")
 
-        submission = "Test submission"
-        rubric = "Test rubric"
+        with pytest.raises(ConfigurationError, match="No grade was produced") as caught:
+            await run_consistent_grading(
+                failing_grading_function, "Test submission", "Test rubric", num_runs=2
+            )
+        assert len(calls) == 2
+        assert str(caught.value.__cause__) == "Grading failed 2"
 
-        # Should return a fallback grade instead of raising an exception
-        result = await run_consistent_grading(
-            failing_grading_function, submission, rubric, num_runs=2
-        )
-        assert isinstance(result, FinalGrade)
-        assert result.overall_feedback == "All grading attempts failed"
-        assert result.final_score == 0
+    @pytest.mark.asyncio
+    async def test_run_consistent_grading_with_no_text_is_a_typed_error(self):
+        """Passes that return no text produce no grade and raise."""
+
+        async def blank_grading_function(submission, rubric):
+            return "  "
+
+        with pytest.raises(ConfigurationError, match="No grade was produced"):
+            await run_consistent_grading(
+                blank_grading_function, "Test submission", "Test rubric", num_runs=2
+            )
+
+    @pytest.mark.asyncio
+    async def test_run_consistent_grading_of_grades_with_no_criteria_raises(self):
+        """Replies that grade no criterion never aggregate into an empty grade."""
+
+        async def empty_grading_function(submission, rubric):
+            return '{"graded_criteria": [], "overall_feedback": "Nothing."}'
+
+        with pytest.raises(ConfigurationError, match="No valid grades"):
+            await run_consistent_grading(
+                empty_grading_function, "Test submission", "Test rubric", num_runs=2
+            )
 
 
 class TestIntegration:

@@ -426,6 +426,22 @@ class TestAdvancedCalculusTool:
         assert "has no value" in str(error), str(error)
 
     @pytest.mark.parametrize(
+        "command",
+        [
+            "integral(sin(x), x, 0, oo)",
+            "integral(cos(x), x, 0, oo)",
+            "integral(exp(x)*sin(x), x, 0, oo)",
+        ],
+    )
+    def test_an_oscillating_integral_does_not_converge(self, command):
+        """AccumBounds in SymPy's result is bounds on limit points, not a value."""
+        error = self._refusal(command)
+        assert type(error) is ToolInvocationError, command
+        assert error.kind is ToolInvocationError.Kind.UNKNOWN
+        assert "does not converge" in str(error), str(error)
+        assert "AccumBounds" not in str(error)
+
+    @pytest.mark.parametrize(
         "command, what",
         [
             ("derivative(abs(x), x)", "derivative"),
@@ -458,6 +474,8 @@ class TestAdvancedCalculusTool:
             "integral(nan*x, x)",
             "derivative(I*x, x)",
             "derivative(x**2, zoo)",
+            "derivative(GoldenRatio*x, x)",
+            "integral(TribonacciConstant*x, x)",
         ],
     )
     def test_a_name_sympy_prints_for_a_constant_is_refused(self, command):

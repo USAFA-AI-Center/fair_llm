@@ -506,8 +506,8 @@ async def demonstrate_live_registry_swap(agent: SimpleAgent):
     print(f"'weather' in catalog after swap:  {'weather' in catalog_after}")
 
     agent.memory.clear()
-    response = await agent.arun("What is the weather in Denver?")
     print("\nQuery: What is the weather in Denver?")
+    response = await agent.arun("What is the weather in Denver?")
     print(f"Response: {response}")
 
 

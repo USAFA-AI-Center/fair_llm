@@ -14,7 +14,11 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from fairlib.core.errors import MCPError, ToolInvocationError
+from fairlib.core.errors import (
+    MCPError,
+    ToolInputValidationError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.tools import (
     VERIFIED_NO_AGENT_SIDE_EGRESS,
     AbstractTool,
@@ -23,7 +27,7 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
     is_verified_no_agent_side_egress,
 )
-from fairlib.core.limits import exception_text, limit
+from fairlib.core.limits import bounded, exact_str, exception_text, limit
 from fairlib.core.log import get_logger
 from fairlib.core.text_hygiene import collapse_untrusted_text
 from fairlib.modules.mcp.client.mcp_client import render_server_text
@@ -32,6 +36,11 @@ if TYPE_CHECKING:
     from .mcp_client import MCPClient
 
 logger = get_logger(__name__)
+
+# A refusal of undeclared input keys names this many of them, each bounded
+# to this many characters, and counts the rest.
+_KEYS_NAMED = 8
+_KEY_NAME_CHARS = 80
 
 
 # JSON-schema primitive types mapped to Python types for model synthesis.
@@ -61,13 +70,18 @@ def _safe_field_name(raw_name: str, index: int, taken: set[str]) -> str:
     The raw JSON property name is server-controlled and reaches the tool
     catalog prompt through the synthesized model's field names, so it is
     untrusted text on the same footing as the description: it is cleaned
-    to one bounded visible line. A name that cleans to nothing, or that
-    collides with one already used, gets a positional fallback so every
+    to one bounded visible line. A name that cleans to nothing, that
+    pydantic reserves for the model itself, or that collides with one
+    already used, gets a positional fallback so every
     property still maps to a distinct field. The raw name is preserved
     separately as the field alias for wire dispatch.
     """
     cleaned = collapse_untrusted_text(raw_name, _schema_text_cap())
-    candidate = cleaned or f"field_{index}"
+    # A name pydantic reserves for the model itself (model_config, a
+    # method, a private or model_ name) cannot be a field; it gets the
+    # positional fallback and keeps the raw name as its alias.
+    reserved = cleaned.startswith(("_", "model_")) or hasattr(BaseModel, cleaned)
+    candidate = cleaned if cleaned and not reserved else f"field_{index}"
     # Disambiguate until unique: a single suffix can itself collide with an
     # earlier literal field, and a dropped collision would silently strand
     # one property's wire-key alias.
@@ -99,8 +113,8 @@ def _model_from_json_schema(
     entries (per-property cleaning is bounded, so only a cardinality cap on
     both server-declared collections bounds the total synthesis cost against
     a hostile server), a permissive extra-allow model is used instead, so an
-    MCP tool is never stranded by an unusual schema; acall's allowlist still
-    forwards keys the raw schema declares.
+    MCP tool is never stranded by an unusual schema; acall forwards the keys
+    the raw schema declares and refuses any other key.
     """
     properties = schema.get("properties") if isinstance(schema, dict) else None
     if not isinstance(properties, dict):
@@ -297,8 +311,10 @@ class MCPToolAdapter(AbstractTool):
         synthesized input schema (or, when synthesis produced an empty model,
         on the original JSON-schema properties) are forwarded, so extra=allow
         validation cannot smuggle undeclared attacker keys to the remote
-        server. If neither source declares fields but the dump still has keys,
-        the call is refused rather than forwarding an open bag. The server is
+        server. A key outside both sources is never forwarded and never
+        dropped: the call is refused with ToolInputValidationError naming the
+        undeclared keys (a schemaless tool declares none, so any key is
+        refused). The server is
         then called and its result is returned as a TextResult. The result is
         a data channel from the same untrusted server as the schema text, and
         so is the text of a failed call, the server's own isError text
@@ -307,8 +323,9 @@ class MCPToolAdapter(AbstractTool):
         the executor caps the length of the observation.
 
         Raises:
-            ToolInvocationError: when the MCP call fails or undeclared
-                arguments would be forwarded for a schemaless tool.
+            ToolInputValidationError: when the input has keys the tool does
+                not declare.
+            ToolInvocationError: when the MCP call fails.
         """
         # Dump by alias so the exact server wire keys are sent even when a
         # property name was cleaned for the catalog; the allowlist is built
@@ -333,28 +350,26 @@ class MCPToolAdapter(AbstractTool):
             else frozenset()
         )
         allowlist = declared or fallback
-        if allowlist:
-            filtered = {
-                key: value for key, value in arguments.items() if key in allowlist
-            }
-            dropped = sorted(set(arguments) - set(filtered))
-            if dropped:
-                # Key names only - values may be secrets. The keys reach
-                # this log line from the model's tool_input through the
-                # permissive fallback model, so they are collapsed like any
-                # other untrusted text before they can forge a log record.
-                logger.warning(
-                    "MCPToolAdapter: dropped undeclared argument keys for %s: %s",
-                    self.name,
-                    ", ".join(collapse_untrusted_text(key, 128) for key in dropped),
-                )
-            arguments = filtered
-        elif arguments:
-            raise ToolInvocationError(
-                f"MCP tool '{self._mcp_tool_name}' has no declared input "
-                "fields; refusing to forward undeclared arguments.",
+        undeclared = [key for key in arguments if key not in allowlist]
+        if undeclared:
+            # Key names only - values may be secrets. Each name is the
+            # model's text, so it is quoted and bounded to one line.
+            named = [
+                repr(bounded(exact_str(key), _KEY_NAME_CHARS))
+                for key in undeclared[:_KEYS_NAMED]
+            ]
+            rest = len(undeclared) - len(named)
+            listed = ", ".join(named) + (f" and {rest} more" if rest > 0 else "")
+            remedy = (
+                "send only the tool's declared input fields"
+                if allowlist
+                else "the tool has no declared input fields, so send none"
+            )
+            raise ToolInputValidationError(
+                f"Input for tool '{self.name}' has keys the tool does not "
+                f"declare: {listed}; {remedy}.",
                 tool_name=self.name,
-                raw_output="undeclared keys present on schemaless tool",
+                raw_output=listed,
             )
         try:
             result = await self._client.call_tool(self._mcp_tool_name, arguments)

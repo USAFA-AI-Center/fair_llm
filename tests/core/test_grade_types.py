@@ -77,13 +77,20 @@ class TestFinalGradeTotal:
                 final_score=declared,
             )
 
-    def test_an_empty_rubric_totals_zero(self):
-        grade = FinalGrade(graded_criteria=[], overall_feedback="None.", final_score=0)
-        assert grade.final_score == 0
+    @pytest.mark.parametrize("declared", [{}, {"final_score": 0}, {"final_score": 5}])
+    def test_a_grade_with_no_criteria_is_refused(self, declared):
+        with pytest.raises(ValidationError) as caught:
+            FinalGrade(graded_criteria=[], overall_feedback="None.", **declared)
+        (error,) = caught.value.errors(include_url=False, include_input=False)
+        assert error["type"] == "grading_no_criteria"
+        assert error["loc"] == ("graded_criteria",)
+        assert "has no criteria" in error["msg"]
 
-    def test_an_empty_rubric_with_a_nonzero_total_is_refused(self):
-        with pytest.raises(ValidationError, match="sum of the criterion scores"):
-            FinalGrade(graded_criteria=[], overall_feedback="None.", final_score=5)
+    def test_a_grade_with_no_criteria_is_refused_from_json(self):
+        with pytest.raises(ValidationError, match="has no criteria"):
+            FinalGrade.model_validate_json(
+                '{"graded_criteria": [], "overall_feedback": "Looks fine."}'
+            )
 
     def test_a_nested_criterion_over_its_max_is_refused(self):
         with pytest.raises(ValidationError, match="above its max_score"):

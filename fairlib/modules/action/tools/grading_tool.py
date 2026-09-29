@@ -17,7 +17,7 @@ from fairlib import AbstractTool, FinalGrade
 from fairlib.core.errors import PlannerParseError, ToolInvocationError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
-from fairlib.core.json_utils import load_leading_json
+from fairlib.core.json_utils import read_leading_json
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
@@ -88,13 +88,6 @@ def _wire_grading_network_egress(
 _GRADE_ATTEMPTS = 3
 
 
-# The refusal for a grade that grades no criterion: an empty list is no
-# grade of the submission, however it totals.
-_NO_CRITERIA = (
-    "graded_criteria: The grade has no criteria; grade each criterion of the rubric."
-)
-
-
 def _grade_schema_text() -> str:
     """The FinalGrade schema a grader fills; the total is not part of it."""
     return json.dumps(FinalGrade.model_json_schema(), indent=2)
@@ -124,10 +117,9 @@ async def _generate_grade(
 ) -> GradeResult:
     """Ask the model for a FinalGrade, returning each refusal to it to correct.
 
-    The response is read leniently (load_leading_json: a markdown fence,
+    The response is read leniently (read_leading_json: a markdown fence,
     raw newlines inside strings and trailing prose are accepted) and then
-    validated as a FinalGrade. A grade with no criteria is refused as well,
-    since it grades nothing. A refused response goes back to the model
+    validated as a FinalGrade. A refused response goes back to the model
     with the reason, up to the attempt budget.
     """
     messages = [Message(role="system", content=prompt)]
@@ -147,14 +139,10 @@ async def _generate_grade(
             ) from exc
         response_text = exact_str(response.content)
         try:
-            data, _ = load_leading_json(response_text)
-            grade = FinalGrade.model_validate(data)
+            data, _, _ = read_leading_json(response_text)
+            return GradeResult(grade=FinalGrade.model_validate(data))
         except (ValidationError, json.JSONDecodeError, PlannerParseError) as exc:
             reason = _refusal_reason(exc)
-        else:
-            if grade.graded_criteria:
-                return GradeResult(grade=grade)
-            reason = _NO_CRITERIA
         logger.warning(
             f"{tool.name}: grade refused (attempt {attempt}/{_GRADE_ATTEMPTS}): "
             f"{reason}"

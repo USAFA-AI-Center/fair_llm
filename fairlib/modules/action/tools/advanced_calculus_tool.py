@@ -189,7 +189,8 @@ class AdvancedCalculusTool(AbstractTool):
     outside the expression grammar, a symbol named like a SymPy constant, a
     number beyond the size limit) is a ToolInputValidationError, and an
     expression SymPy cannot evaluate (an Integral or Derivative left anywhere
-    in the result), a result with no value (nan or complex infinity), or an
+    in the result), a result with no value (nan, complex infinity, or the
+    bounds of an integral that oscillates without converging), or an
     error inside SymPy, is a ToolInvocationError of the unknown kind. Both
     carry the tool's name, so the executor reports the call as failed.
 
@@ -327,12 +328,23 @@ class AdvancedCalculusTool(AbstractTool):
         The check is structural, anywhere in the result: an Integral or a
         Derivative SymPy left unevaluated (whole or as a part, such as the
         Derivative(re(x), x) inside the derivative of abs(x)) is a
-        computation that did not finish, and nan or zoo (complex infinity)
-        is no value at all, as for the integral of 1/x from -1 to 1. An
-        infinite oo or -oo is a value: the integral diverges to it.
+        computation that did not finish; an AccumBounds is SymPy's bound on
+        the limit points of an integral that oscillates and does not
+        converge, as for the integral of sin(x) from 0 to oo; and nan or zoo
+        (complex infinity) is no value at all, as for the integral of 1/x
+        from -1 to 1. An infinite oo or -oo is a value: the integral diverges
+        to it.
         """
         if value.has(sympy.Integral, sympy.Derivative):
             raise self._not_computed(what, expr_str)
+        if value.has(sympy.AccumBounds):
+            raise ToolInvocationError(
+                f"The {what} of {expr_str} does not converge: it oscillates, "
+                "and SymPy gives only bounds on its limit points, not a value.",
+                tool_name=self.name,
+                kind=ToolInvocationError.Kind.UNKNOWN,
+                retryable=False,
+            )
         if value.has(sympy.nan, sympy.zoo):
             raise ToolInvocationError(
                 f"The {what} of {expr_str} has no value: SymPy's result is "

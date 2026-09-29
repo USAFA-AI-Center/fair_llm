@@ -1807,3 +1807,25 @@ def test_the_catalog_check_matches_whole_lines_not_a_substring(monkeypatch):
     monkeypatch.setattr(conformance_tools, "render_schema_fields", partial)
     report = check_tool_conformance(ToolConformanceCase(tool=EchoTool()))
     assert _status(report, "catalog_from_schema") is CheckStatus.FAILED
+
+
+def test_the_catalog_check_requires_the_field_lines_in_their_order(monkeypatch):
+    """The field lines present but reordered do not match the renderer's block."""
+    from fairlib.conformance import tools as conformance_tools
+
+    class _TwoFieldInput(BaseModel):
+        first: str = Field(description="The first.")
+        second: str = Field(description="The second.")
+
+    class _TwoFieldTool(EchoTool):
+        name = "two_fields"
+        input_schema = _TwoFieldInput
+
+    real = conformance_tools.render_schema_fields
+
+    def reordered(schema):
+        return "\n".join(reversed(real(schema).splitlines()))
+
+    monkeypatch.setattr(conformance_tools, "render_schema_fields", reordered)
+    report = check_tool_conformance(ToolConformanceCase(tool=_TwoFieldTool()))
+    assert _status(report, "catalog_from_schema") is CheckStatus.FAILED

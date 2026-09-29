@@ -764,7 +764,7 @@ def test_letter_escapes_in_the_thought_beside_a_literal_backslash_are_read(kind)
     assert _only_input(step) == {"pattern": r"\d+", "path": "."}
 
 
-@pytest.mark.parametrize("kind", ["react", "multi"])
+@pytest.mark.parametrize("kind", sorted(_PLANNERS))
 def test_a_json_final_answer_mixing_escapes_keeps_the_lenient_read(kind):
     answer = r'"Line one\nThe root is \(x\)."'
     action = f'{{"tool_name": "final_answer", "tool_input": {answer}}}'
@@ -776,3 +776,66 @@ def test_a_json_final_answer_mixing_escapes_keeps_the_lenient_read(kind):
     step, _, _ = _plan(kind, text)
     assert isinstance(step, FinalAnswer)
     assert step.text == "Line one\nThe root is \\(x\\)."
+
+
+@pytest.mark.parametrize("kind", sorted(_PLANNERS))
+@pytest.mark.parametrize("mark", ["\ue000", "\ue001"])
+def test_a_private_use_character_in_the_thought_does_not_switch_off_the_refusal(
+    kind, mark
+):
+    error = _parse_error(kind, _json_call(kind, _MIXED_PATTERN, thought=f"note {mark}"))
+    assert "mixes literal backslashes" in str(error)
+
+
+@pytest.mark.parametrize("kind", sorted(_PLANNERS))
+def test_a_model_written_private_use_escape_is_not_a_false_refusal(kind):
+    text = _json_call(kind, r'{"pattern": "\d+", "path": "."}', thought=r"a \ue000 b")
+    step, _, _ = _plan(kind, text)
+    assert _only_input(step) == {"pattern": r"\d+", "path": "."}
+
+
+@pytest.mark.parametrize("kind", ["react", "multi"])
+def test_a_json_reply_nested_past_the_bound_is_the_typed_depth_refusal(kind):
+    deep = "[" * 900 + "]" * 900
+    error = _parse_error(
+        kind, _json_call(kind, r'{"pattern": "\d\n", "path": ' + deep + "}")
+    )
+    assert "nesting too deep" in str(error)
+
+
+def _plan_with_sanitizer(kind: str, text: str):
+    planner = _PLANNERS[kind](
+        llm=ReplyModel(text),
+        tool_registry=_registry(),
+        provider="test",
+        stream=False,
+        sanitizer_enabled=True,
+    )
+    return asyncio.run(planner.aplan([], "go"))
+
+
+@pytest.mark.parametrize("kind", ["react", "multi"])
+@pytest.mark.parametrize(
+    "shape",
+    ["role", "role_then_fence", "degenerate_duplicate"],
+)
+def test_a_recovered_json_tool_call_whose_tool_input_mixes_escapes_is_refused(
+    kind, shape
+):
+    call = _json_call(kind, _MIXED_PATTERN)
+    text = {
+        "role": f"assistant:\n{call}",
+        "role_then_fence": f"assistant:\n```json\n{call}\n```",
+        "degenerate_duplicate": call + call,
+    }[shape]
+    with pytest.raises(PlannerParseError, match="mixes literal backslashes"):
+        _plan_with_sanitizer(kind, text)
+
+
+@pytest.mark.parametrize("kind", sorted(_PLANNERS))
+def test_a_literal_backslash_in_the_thought_beside_a_letter_escape_in_tool_input_is_read(
+    kind,
+):
+    text = _json_call(kind, r'{"pattern": "a\tb", "path": "."}', thought=r"x \d y")
+    step, _, _ = _plan(kind, text)
+    assert _only_input(step) == {"pattern": "a\tb", "path": "."}

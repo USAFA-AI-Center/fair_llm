@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
-from typing import Any, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 
 import pytest
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, RootModel
+from typing_extensions import TypedDict
 
 from fairlib.core.errors import ToolInputValidationError
 from fairlib.core.interfaces.tools import (
@@ -468,10 +470,10 @@ class _Choices(BaseModel):
 @pytest.mark.parametrize(
     ("schema", "tool_input", "named"),
     [
-        (_ByBoth, {"path": "a", "file_path": "b"}, "'path and file_path'"),
-        (_ByBoth, {"file_path": "b", "path": "a"}, "'file_path and path'"),
-        (_Choices, {"file_path": "a", "p": "b"}, "'file_path and p'"),
-        (_ByBoth, '{"path": "a", "file_path": "b"}', "'path and file_path'"),
+        (_ByBoth, {"path": "a", "file_path": "b"}, "'path' and 'file_path'"),
+        (_ByBoth, {"file_path": "b", "path": "a"}, "'file_path' and 'path'"),
+        (_Choices, {"file_path": "a", "p": "b"}, "'file_path' and 'p'"),
+        (_ByBoth, '{"path": "a", "file_path": "b"}', "'path' and 'file_path'"),
     ],
 )
 def test_one_field_under_two_spellings_is_refused_naming_both(
@@ -593,3 +595,278 @@ def test_the_fields_in_a_loose_shape_are_refused_not_run_as_a_value(text, reason
 def test_a_value_that_only_looks_like_json_or_holds_a_field_name_is_the_value(text):
     tool, _ = _run(GrepInput, text)
     assert tool.received[0].pattern == text
+
+
+class _Move(BaseModel):
+    src: str
+    dst: str
+
+
+class _Delete(BaseModel):
+    path: str
+
+
+class _UnionOp(BaseModel):
+    op: Union[_Move, _Delete]
+
+
+class _KindA(BaseModel):
+    kind: Literal["a"]
+    x: int
+    inner: Optional[_Job] = None
+
+
+class _KindB(BaseModel):
+    kind: Literal["b"]
+    y: int
+
+
+class _Discriminated(BaseModel):
+    op: Annotated[Union[_KindA, _KindB], Field(discriminator="kind")]
+
+
+class _Pair(BaseModel):
+    pair: Tuple[_Move, _Delete]
+
+
+class _Annotated(BaseModel):
+    job: Annotated[_Job, Field(description="The job.")]
+
+
+class _Keyed(BaseModel):
+    by_id: Dict[int, _Job]
+
+
+class _TypedJob(TypedDict):
+    cmd: str
+
+
+class _WithTypedDict(BaseModel):
+    job: _TypedJob
+
+
+@dataclasses.dataclass
+class _PlainJob:
+    cmd: str
+
+
+class _WithDataclass(BaseModel):
+    job: _PlainJob
+
+
+@pytest.mark.parametrize(
+    ("schema", "tool_input", "path"),
+    [
+        (_UnionOp, {"op": {"path": "a", "src": "b", "dst": "c"}}, "'op.path'"),
+        (_UnionOp, {"op": {"path": "a", "src": "b"}}, "'op.src'"),
+        (_Discriminated, {"op": {"kind": "a", "x": 1, "zz": 2}}, "'op.zz'"),
+        (
+            _Discriminated,
+            {"op": {"kind": "a", "x": 1, "inner": {"cmd": "ls", "sudo": True}}},
+            "'op.inner.sudo'",
+        ),
+        (
+            _Pair,
+            {"pair": [{"src": "a", "dst": "b", "q": 1}, {"path": "p"}]},
+            "'pair.0.q'",
+        ),
+        (_Annotated, {"job": {"cmd": "ls", "sudo": True}}, "'job.sudo'"),
+        (_Keyed, {"by_id": {"1": {"cmd": "ls", "sudo": True}}}, "'by_id.1.sudo'"),
+        (_WithTypedDict, {"job": {"cmd": "ls", "sudo": True}}, "'job.sudo'"),
+        (_WithDataclass, {"job": {"cmd": "ls", "sudo": True}}, "'job.sudo'"),
+    ],
+)
+def test_a_key_the_chosen_model_does_not_declare_is_refused(schema, tool_input, path):
+    error = _refused(schema, tool_input)
+    assert path in str(error)
+
+
+def test_each_union_member_takes_its_own_keys():
+    tool, _ = _run(_UnionOp, {"op": {"path": "a"}})
+    assert tool.received[0].op == _Delete(path="a")
+    tool, _ = _run(_UnionOp, {"op": {"src": "a", "dst": "b"}})
+    assert tool.received[0].op == _Move(src="a", dst="b")
+
+
+class _Node(BaseModel):
+    name: str
+    child: Optional["_Node"] = None
+
+
+def _chain(depth: int) -> dict:
+    given: dict = {"name": "leaf", "extra": 1}
+    for level in range(depth):
+        given = {"name": f"n{level}", "child": given}
+    return given
+
+
+def test_a_deep_programmatic_input_is_walked_without_recursion():
+    """The walk keeps its own stack, so a recursion limit below the depth does not stop it."""
+    import sys
+
+    from fairlib.core.prompts.schema_render import input_key_refusals
+
+    given = _chain(150)
+    validated = _Node.model_validate(given)
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(80)
+    try:
+        refusals = input_key_refusals(given, validated)
+    finally:
+        sys.setrecursionlimit(limit)
+    assert refusals.undeclared == (".".join(["child"] * 150 + ["extra"]),)
+    assert "'child.child." in str(_refused(_Node, given))
+
+
+def test_an_input_deeper_than_validation_takes_is_refused_typed():
+    error = _refused(_Node, _chain(900))
+    assert "did not match its schema" in str(error)
+
+
+class _Env(RootModel[Dict[str, str]]):
+    """The environment variables to set."""
+
+
+class _Jobs(RootModel[Dict[str, _Job]]):
+    """Jobs by name."""
+
+
+class _Text(RootModel[str]):
+    """A line of text."""
+
+
+def test_a_root_model_schema_takes_its_root_value():
+    tool, _ = _run(_Env, {"A": "1", "B": "2"})
+    assert tool.received[0].root == {"A": "1", "B": "2"}
+    tool, _ = _run(_Env, '{"A": "1"}')
+    assert tool.received[0].root == {"A": "1"}
+    tool, _ = _run(_Text, "hello there")
+    assert tool.received[0].root == "hello there"
+
+
+def test_a_root_model_walks_the_models_it_holds():
+    error = _refused(_Jobs, {"build": {"cmd": "make", "sudo": True}})
+    assert "'build.sudo'" in str(error)
+
+
+def test_a_root_model_renders_its_root_value_not_a_root_field():
+    from fairlib.core.prompts import render_schema_hint
+
+    hint = render_schema_hint(_Env)
+    assert "root" not in hint
+    assert "(the input is one object value, not fields)" in hint
+    assert "Example call: {}" in hint
+
+
+class _ListRoot(RootModel[List[int]]):
+    pass
+
+
+def test_a_model_input_that_holds_no_object_is_refused_typed():
+    error = _refused(GrepInput, _ListRoot([1]))
+    assert "holds no object of fields" in str(error)
+
+
+def test_a_payload_tool_takes_a_model_input_that_holds_no_object_as_json_text():
+    tool, _ = _run(StringInput, _ListRoot([1, 2]))
+    assert tool.received[0].input == "[1,2]"
+
+
+def test_the_key_comparison_lives_in_core_and_names_both_spellings():
+    from fairlib.core.prompts.schema_render import input_key_refusals
+
+    clean = input_key_refusals({"path": "a"}, _ByBoth(path="a"))
+    assert not clean
+    refusals = input_key_refusals(
+        {"path": "a", "file_path": "b"}, _ByBoth.model_validate({"file_path": "b"})
+    )
+    assert refusals.repeated == (("path", "file_path"),)
+
+
+class _TwoJobs(BaseModel):
+    pair: Tuple[_Job, _Job]
+
+
+class _JobOrMap(BaseModel):
+    x: Union[_Job, Dict[str, str]]
+
+
+class _OptionalContainers(BaseModel):
+    maybe_jobs: Optional[List[_Job]] = None
+    maybe_named: Optional[Dict[str, _Job]] = None
+    either_open: Union[_Job, _OpenJob, None] = None
+
+
+@pytest.mark.parametrize(
+    ("schema", "tool_input", "path"),
+    [
+        (
+            _TwoJobs,
+            {"pair": [{"cmd": "a", "sudo": True}, {"cmd": "b"}]},
+            "'pair.0.sudo'",
+        ),
+        (_JobOrMap, {"x": {"cmd": "a", "sudo": 1}}, "'x.sudo'"),
+        (
+            _OptionalContainers,
+            {"maybe_jobs": [{"cmd": "a", "sudo": 1}]},
+            "'maybe_jobs.0.sudo'",
+        ),
+        (
+            _OptionalContainers,
+            {"maybe_named": {"k": {"cmd": "a", "sudo": 1}}},
+            "'maybe_named.k.sudo'",
+        ),
+    ],
+)
+def test_a_key_under_a_fixed_tuple_a_union_with_a_map_or_an_optional_container_is_refused(
+    schema, tool_input, path
+):
+    assert path in str(_refused(schema, tool_input))
+
+
+def test_a_map_member_of_a_union_takes_its_own_keys():
+    tool, _ = _run(_JobOrMap, {"x": {"a": "1", "b": "2"}})
+    assert tool.received[0].x == {"a": "1", "b": "2"}
+
+
+class _OpenTagged(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    tag: Literal["open"]
+
+
+class _JobOrOpen(BaseModel):
+    x: Union[_Job, _OpenTagged]
+
+
+def test_an_open_union_member_takes_extra_keys_only_when_it_is_the_one_chosen():
+    tool, _ = _run(_JobOrOpen, {"x": {"tag": "open", "extra": 1}})
+    assert tool.received[0].x.model_dump() == {"tag": "open", "extra": 1}
+    # Validation chooses the closed member here, so the extra key is refused.
+    assert "'either_open.extra'" in str(
+        _refused(_OptionalContainers, {"either_open": {"cmd": "a", "extra": 1}})
+    )
+
+
+def test_a_lone_bracket_is_free_text_never_an_index_error():
+    for text in ("[", "[ "):
+        tool, _ = _run(GrepInput, text)
+        assert tool.received[0].pattern == text
+
+
+def test_a_quoted_undeclared_key_and_a_colon_is_free_text():
+    tool, _ = _run(GrepInput, '"hello": world')
+    assert tool.received[0].pattern == '"hello": world'
+
+
+def test_the_longest_declared_key_opens_a_broken_call():
+    from fairlib.core.prompts.schema_render import ToolInputShape, read_tool_input_text
+
+    class _PathFirst(BaseModel):
+        path: str
+        path_glob: str = "*"
+
+    assert (
+        read_tool_input_text('{path_glob: "*.py"', _PathFirst).shape
+        is ToolInputShape.BROKEN_OBJECT
+    )

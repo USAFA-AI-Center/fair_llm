@@ -575,3 +575,14 @@ def test_the_longest_declared_key_at_a_position_is_read():
         "path": "src",
         "path_glob": "*.py",
     }
+
+
+def test_a_quoted_value_run_into_the_next_key_is_not_read():
+    assert read_field_pairs('pattern: "abc"path: src', GrepInput) is None
+
+
+def test_a_blank_line_inside_a_laid_out_value_is_kept():
+    assert read_field_pairs("path: a.py\ncontent:\n  a\n\n  b", WriteFileInput) == {
+        "path": "a.py",
+        "content": "a\n\nb",
+    }

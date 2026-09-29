@@ -11,20 +11,25 @@ grammar below it is the one the planners' field reader uses.
 
 from __future__ import annotations
 
+import dataclasses
 import enum
 import json
 import types
 from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Any, Literal, Optional, Union, get_args, get_origin
+from typing import Any, Literal, Optional, Union, cast, get_args, get_origin
 
-from pydantic import AliasChoices, BaseModel
+from pydantic import AliasChoices, BaseModel, RootModel
 from pydantic.fields import FieldInfo
 from pydantic_core import to_jsonable_python
 
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.interfaces.tools import is_payload_schema
-from fairlib.core.json_utils import safe_json_loads
+from fairlib.core.interfaces.tools import (
+    accepts_undeclared_keys,
+    is_payload_schema,
+    is_root_schema,
+)
+from fairlib.core.json_utils import MIXED_ESCAPES_MESSAGE, read_json_value
 from fairlib.core.limits import exception_text
 
 __all__ = [
@@ -39,6 +44,8 @@ __all__ = [
     "ToolInputShape",
     "ToolInputText",
     "read_tool_input_text",
+    "KeyRefusals",
+    "input_key_refusals",
     "identifier_end",
     "field_pair_head",
 ]
@@ -141,8 +148,16 @@ def render_schema_fields(schema: type[BaseModel]) -> str:
     """Render one indented "key (type, requiredness): description" line per schema field.
 
     Each field is named by its wire key. A schema with no fields renders a
-    single "(no input)" line.
+    single "(no input)" line, and a RootModel one line naming the type of
+    the value that is its whole input.
     """
+    if is_root_schema(schema):
+        root = schema.model_fields["root"]
+        description = root.description or schema.__doc__ or "no description"
+        return (
+            f"{_HINT_INDENT}(the input is one {_type_label(root.annotation)} "
+            f"value, not fields): {description.strip()}"
+        )
     fields = schema.model_fields
     if not fields:
         return f"{_HINT_INDENT}(no input)"
@@ -269,8 +284,11 @@ def render_schema_example(schema: type[BaseModel]) -> str:
     changes nothing the tool would otherwise do. An optional field with no
     concrete default is left out: any value there would be invented. Each
     field is keyed by its wire key, so the schema accepts the example as
-    written.
+    written. A RootModel's example is a value of its root type.
     """
+    if is_root_schema(schema):
+        root = schema.model_fields["root"]
+        return json.dumps(_example_value(root.annotation, "value", root))
     keys = schema_wire_keys(schema)
     example = {}
     for field_name, field in schema.model_fields.items():
@@ -284,7 +302,7 @@ def render_schema_example(schema: type[BaseModel]) -> str:
 
 def render_schema_hint(schema: type[BaseModel]) -> str:
     """The field lines plus an example call, as the tool catalog and the validation-error observation both show them."""
-    if not schema.model_fields:
+    if not schema.model_fields and not is_root_schema(schema):
         return render_schema_fields(schema)
     return (
         f"{render_schema_fields(schema)}\n"
@@ -346,10 +364,13 @@ def schema_key_names(schema: type[BaseModel]) -> dict[str, str]:
     each string of an AliasChoices) when the schema validates by alias, and
     under its name when the schema validates by name. The
     reader, the classifier and the executor's undeclared-key check all use
-    these keys, so no text is read under a spelling validation refuses.
+    these keys, so no text is read under a spelling validation refuses. A
+    RootModel has no keys: its input is its root value.
     """
     by_name, by_alias = _validates_by(schema)
     names: dict[str, str] = {}
+    if is_root_schema(schema):
+        return names
     for field_name, field in schema.model_fields.items():
         spellings = _alias_spellings(field)
         if not spellings or by_name:
@@ -371,6 +392,8 @@ def schema_wire_keys(schema: type[BaseModel]) -> dict[str, str]:
     """
     by_name, _by_alias = _validates_by(schema)
     keys: dict[str, str] = {}
+    if is_root_schema(schema):
+        return keys
     for field_name, field in schema.model_fields.items():
         spellings = _alias_spellings(field)
         keys[field_name] = spellings[0] if spellings and not by_name else field_name
@@ -534,7 +557,7 @@ def read_tool_input_text(text: str, schema: Optional[type[BaseModel]]) -> ToolIn
     """Classify tool_input text against the tool's input schema.
 
     Text that starts with an opening brace (edge whitespace aside) is read
-    by the core JSON decoder (safe_json_loads): one JSON object with only
+    by the core JSON decoder (read_json_value): one JSON object with only
     whitespace after it is OBJECT. It is BROKEN_OBJECT when the decoder
     refuses it (a repeated key, nesting too deep, a number too long, or
     invalid escapes beside letter escapes such as \\b, which the lenient
@@ -559,7 +582,9 @@ def read_tool_input_text(text: str, schema: Optional[type[BaseModel]]) -> ToolIn
         )
     if stripped.startswith("{"):
         try:
-            value = safe_json_loads(stripped, refuse_mixed_escapes=True)
+            value, escapes = read_json_value(stripped)
+            if escapes.mixed_within():
+                raise PlannerParseError(MIXED_ESCAPES_MESSAGE, raw_output=stripped)
         except PlannerParseError as exc:
             return ToolInputText(
                 ToolInputShape.BROKEN_OBJECT, reason=str(exc).rstrip(".")
@@ -594,3 +619,119 @@ def _decode_error_reason(exc: json.JSONDecodeError) -> str:
     if exc.msg == "Extra data":
         return "text follows the JSON object"
     return f"not valid JSON: {exception_text(exc)}"
+
+
+@dataclass(frozen=True)
+class KeyRefusals:
+    """The keys of a tool input that its validation dropped or chose between.
+
+    undeclared holds the dotted path of each key no model at its level
+    validates by; repeated holds each pair of paths that give one field
+    under two of its spellings. Both empty means every key the input holds
+    reached the validated value.
+    """
+
+    undeclared: tuple[str, ...] = ()
+    repeated: tuple[tuple[str, str], ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.undeclared or self.repeated)
+
+
+# A parent chain for a key path: (parent, key). The dotted string is built
+# only for a refused key.
+_Where = Optional[tuple[Any, Any]]
+
+
+def _dotted(where: _Where, key: object) -> str:
+    parts = [str(key)]
+    while where is not None:
+        where, part = where
+        parts.append(str(part))
+    return ".".join(reversed(parts))
+
+
+def input_key_refusals(value: object, validated: object) -> KeyRefusals:
+    """Compare a tool input with what validation made of it: the keys it dropped or chose between.
+
+    value is the input as the model wrote it (dicts and lists) and
+    validated the result of validating it. The two are walked side by side,
+    so every dict that validated into a model is compared with the class
+    validation actually chose - a nested model, a list, tuple or dict
+    value's model, the member of a Union or a discriminated union, an
+    Optional or Annotated one - by that class's key spellings
+    (schema_key_names). A key the class does not validate by is undeclared
+    unless the class accepts undeclared keys (accepts_undeclared_keys); a
+    field written under two spellings is repeated. A dict validated into a
+    dict (a Dict[str, X], a TypedDict) is paired key by key, and a key the
+    validated dict lacks was dropped by validation, so it is undeclared
+    too; a dataclass is compared with its fields. A RootModel is compared
+    through its root. A set's or a lazily validated iterable's members have
+    no order to pair and are not compared. The walk keeps its own stack, so
+    no depth recurses, and a key's dotted path is built only when the key
+    is refused.
+    """
+    undeclared: list[str] = []
+    repeated: list[tuple[str, str]] = []
+    stack: list[tuple[object, object, _Where]] = [(value, validated, None)]
+    while stack:
+        given, result, where = stack.pop()
+        if isinstance(result, RootModel):
+            stack.append((given, result.root, where))
+            continue
+        if isinstance(result, BaseModel) or dataclasses.is_dataclass(result):
+            if not isinstance(given, dict):
+                continue
+            names, open_bag, attribute = _validated_keys(result)
+            spelled: dict[str, object] = {}
+            for key, item in given.items():
+                field_name = names.get(key) if isinstance(key, str) else None
+                if field_name is None:
+                    if not open_bag:
+                        undeclared.append(_dotted(where, key))
+                    continue
+                if field_name in spelled:
+                    repeated.append(
+                        (_dotted(where, spelled[field_name]), _dotted(where, key))
+                    )
+                    continue
+                spelled[field_name] = key
+                stack.append((item, attribute(field_name), (where, key)))
+        elif isinstance(result, dict) and isinstance(given, dict):
+            if len(result) == len(given):
+                # Keys may be coerced (a JSON "1" to an int key); order holds.
+                for (key, item), kept in zip(given.items(), result.values()):
+                    stack.append((item, kept, (where, key)))
+            else:
+                for key, item in given.items():
+                    if key in result:
+                        stack.append((item, result[key], (where, key)))
+                    else:
+                        undeclared.append(_dotted(where, key))
+        elif isinstance(result, (list, tuple)) and isinstance(given, (list, tuple)):
+            if len(result) == len(given):
+                for index, (item, kept) in enumerate(zip(given, result)):
+                    stack.append((item, kept, (where, index)))
+    return KeyRefusals(tuple(undeclared), tuple(repeated))
+
+
+def _validated_keys(result: object) -> tuple[dict[str, str], bool, Any]:
+    """The key spellings of a validated model or dataclass, whether it takes other keys, and its field reader."""
+    if isinstance(result, BaseModel):
+        model_class = type(result)
+        return (
+            schema_key_names(model_class),
+            accepts_undeclared_keys(model_class),
+            lambda name: getattr(result, name, None),
+        )
+    pydantic_fields = getattr(type(result), "__pydantic_fields__", None)
+    names: dict[str, str] = {}
+    if isinstance(pydantic_fields, dict):
+        for field_name, field in pydantic_fields.items():
+            names[field_name] = field_name
+            for spelling in _alias_spellings(field):
+                names.setdefault(spelling, field_name)
+    else:
+        for field in dataclasses.fields(cast(Any, result)):
+            names[field.name] = field.name
+    return names, False, lambda name: getattr(result, name, None)
