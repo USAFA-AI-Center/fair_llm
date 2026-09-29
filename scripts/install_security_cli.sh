@@ -5,7 +5,8 @@ set -euo pipefail
 
 DEST="${1:-${DEST:-.tools/bin}}"
 mkdir -p "$DEST"
-DEST="$(cd "$DEST" && pwd)"
+# CDPATH is cleared so a relative DEST resolves against this directory only.
+DEST="$(CDPATH= cd -- "$DEST" && pwd)"
 
 GITLEAKS_VER="8.30.1"
 GITLEAKS_TGZ="gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz"

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `make qa-fast` runs `ruff check .` and `ruff format --check .`, so the
+  whole tree (stubs and README code blocks included) is the lint gate;
+  `make package-smoke` holds the installed wheel's pyright type completeness
+  to the committed floor in `scripts/pyright-floor.txt`
+  (`pyright_baseline.py check-verifytypes --floor`); the CI step label names
+  the type gate; `scripts/install_security_cli.sh` resolves its directory
+  with CDPATH cleared.
+
 - Semgrep is green over the tree and runs in CI (the `semgrep.yml`
   workflow): the exec exclusion names `fairlib/modules/security/code_run.py`,
   the one place model-written code runs, confined; the test files that run

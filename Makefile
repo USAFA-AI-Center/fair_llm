@@ -26,8 +26,8 @@ GITLEAKS_FULL_HISTORY ?= 0
 
 qa-fast:
 	git diff --check $(BASE_SHA)
-	$(RUFF) check fairlib/ tests/ demos/ scripts/
-	$(RUFF) format --check fairlib/ tests/ demos/ scripts/
+	$(RUFF) check .
+	$(RUFF) format --check .
 
 # pyright (standard mode) on fairlib/ against scripts/pyright-baseline.txt.
 # Needs the [all,test] install: missing optional packages change inferred types.
@@ -126,7 +126,8 @@ package-smoke:
 		PYRIGHT_PYTHON_IGNORE_WARNINGS=1 "$$py" -m pyright --verifytypes fairlib \
 		--ignoreexternal --outputjson > "$$tmpdir/verifytypes.json" ) || true; \
 	"$$py" "$$root/scripts/pyright_baseline.py" check-verifytypes \
-		"$$tmpdir/verifytypes.json" "$$tmpdir/venv"; \
+		"$$tmpdir/verifytypes.json" "$$tmpdir/venv" \
+		--floor "$$root/scripts/pyright-floor.txt"; \
 	"$$tmpdir/venv/bin/pip" install -q \
 		"pytest==$$("$$py" -c 'import pytest; print(pytest.__version__)')"; \
 	escape="$$tmpdir/escape"; \

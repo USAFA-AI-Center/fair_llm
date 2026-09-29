@@ -6,8 +6,6 @@ wrappers (faiss/class_wrappers.py), so the signatures below are the ones a
 caller actually gets.
 """
 
-from typing import Any
-
 import numpy as np
 import numpy.typing as npt
 

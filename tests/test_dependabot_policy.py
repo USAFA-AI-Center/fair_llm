@@ -274,3 +274,25 @@ def test_gitleaks_scans_full_history_on_manual_dispatch() -> None:
         (ROOT / "Makefile").read_text(encoding="utf-8"), "qa-gitleaks"
     )
     assert "GITLEAKS_FULL_HISTORY" in block
+
+
+def test_ruff_gates_the_whole_tree() -> None:
+    """qa-fast lints and format-checks every tracked Python and Markdown code block."""
+    block = _makefile_recipe((ROOT / "Makefile").read_text(encoding="utf-8"), "qa-fast")
+    assert "$(RUFF) check ." in block
+    assert "$(RUFF) format --check ." in block
+
+
+def test_install_security_cli_resolves_dest_without_cdpath() -> None:
+    """A CDPATH in the environment cannot redirect the install directory."""
+    text = (ROOT / "scripts" / "install_security_cli.sh").read_text(encoding="utf-8")
+    assert 'DEST="$(CDPATH= cd -- "$DEST" && pwd)"' in text
+
+
+def test_qa_step_label_names_the_type_gate() -> None:
+    """The CI step that runs make qa says it includes the type check."""
+    data = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    )
+    names = [step.get("name", "") for step in data["jobs"]["unit-tests"]["steps"]]
+    assert any(name.startswith("make qa (") and "types" in name for name in names)

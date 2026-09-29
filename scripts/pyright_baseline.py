@@ -15,7 +15,10 @@ With --update the file is rewritten to record fixes. Adding an entry also needs
 --accept-new, so growth is a deliberate, visible diff; while any contract-layer
 error exists nothing is written. The check-verifytypes subcommand reads a
 pyright --verifytypes JSON report and confirms that the package inside a given
-venv ships its py.typed marker, then prints the completeness score.
+venv ships its py.typed marker, then prints the completeness score; with
+--floor it also refuses a score below the committed floor
+(scripts/pyright-floor.txt), which is raised by hand as completeness improves
+and never lowered.
 
 Exit codes: 0 pass, 1 gate failure, 2 unusable input (pyright produced no
 usable report, or the baseline file is missing or malformed).
@@ -34,6 +37,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE_FILE = Path(__file__).resolve().parent / "pyright-baseline.txt"
+FLOOR_FILE = Path(__file__).resolve().parent / "pyright-floor.txt"
 CONTRACT_PREFIX = "fairlib/core/interfaces/"
 CONTRACT_FILE = "fairlib/__init__.py"
 HEADER = (
@@ -144,6 +148,34 @@ def check_verifytypes(report: object, venv: Path) -> tuple[float | None, str | N
     return float(score), None
 
 
+def parse_floor(text: str) -> tuple[float | None, str | None]:
+    """Parse the floor file: one completeness fraction in (0, 1], comments allowed."""
+    values = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    if len(values) != 1:
+        return None, "the floor file must hold exactly one completeness fraction"
+    try:
+        floor = float(values[0])
+    except ValueError:
+        return None, f"the floor is not a number: {values[0]!r}"
+    if not 0 < floor <= 1:
+        return None, f"the floor must be a fraction in (0, 1]: {values[0]!r}"
+    return floor, None
+
+
+def compare_to_floor(score: float, floor: float) -> str | None:
+    """An error when score is below floor; None when it holds or improves."""
+    if score < floor:
+        return (
+            f"type completeness {score:.4f} is below the committed floor "
+            f"{floor:.4f}; complete the types that regressed"
+        )
+    return None
+
+
 def run_pyright() -> tuple[object | None, str | None]:
     """Run pyright on the configured include set and return its JSON report."""
     cmd = [
@@ -201,12 +233,23 @@ def _verify_command(argv: list[str]) -> int:
     )
     parser.add_argument("report", type=Path)
     parser.add_argument("venv", type=Path)
+    parser.add_argument(
+        "--floor",
+        type=Path,
+        default=None,
+        help="refuse a completeness score below the fraction in this file",
+    )
     args = parser.parse_args(argv)
     text, error = _read_file(args.report)
     data, error = (None, error) if text is None else load_json(text)
     score, error = (
         (None, error) if error is not None else check_verifytypes(data, args.venv)
     )
+    if error is None and score is not None and args.floor is not None:
+        floor_text, error = _read_file(args.floor)
+        floor, error = (None, error) if floor_text is None else parse_floor(floor_text)
+        if error is None and floor is not None:
+            error = compare_to_floor(score, floor)
     if error is not None or score is None:
         sys.stderr.write(f"check-verifytypes: {error}\n")
         return 1

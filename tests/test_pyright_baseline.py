@@ -335,3 +335,44 @@ def test_a_baseline_that_cannot_be_written_exits_2(tmp_path: Path) -> None:
     ]
     assert main(argv) == 2
     assert not unwritable.exists()
+
+
+def test_floor_comparison_refuses_a_drop_and_accepts_equal_or_higher() -> None:
+    from scripts.pyright_baseline import compare_to_floor
+
+    assert compare_to_floor(0.874, 0.874) is None
+    assert compare_to_floor(0.9, 0.874) is None
+    error = compare_to_floor(0.8, 0.874)
+    assert error is not None and "below the committed floor" in error
+
+
+def test_floor_file_parses_one_fraction_and_refuses_anything_else() -> None:
+    from scripts.pyright_baseline import parse_floor
+
+    assert parse_floor("# comment\n0.5\n") == (0.5, None)
+    for bad in ("", "abc\n", "1.5\n", "-0.1\n", "0.5\n0.6\n", "nan\n"):
+        value, error = parse_floor(bad)
+        assert value is None and error is not None
+
+
+def test_check_verifytypes_holds_the_score_to_a_floor_file(tmp_path: Path) -> None:
+    venv = tmp_path / "venv"
+    report = _write_report(tmp_path, _verifytypes(venv))
+    floor = tmp_path / "floor.txt"
+    floor.write_text("0.87\n", encoding="utf-8")
+    assert (
+        main(["check-verifytypes", str(report), str(venv), "--floor", str(floor)]) == 0
+    )
+    floor.write_text("0.9\n", encoding="utf-8")
+    assert (
+        main(["check-verifytypes", str(report), str(venv), "--floor", str(floor)]) == 1
+    )
+
+
+def test_the_committed_floor_file_parses_and_package_smoke_reads_it() -> None:
+    from scripts.pyright_baseline import FLOOR_FILE, parse_floor
+
+    value, error = parse_floor(FLOOR_FILE.read_text(encoding="utf-8"))
+    assert error is None and value is not None and 0 < value <= 1
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "scripts/pyright-floor.txt" in makefile
