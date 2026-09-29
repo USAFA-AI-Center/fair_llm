@@ -11,7 +11,11 @@ from fairlib.core.events import (
     MarkdownFenceStrippedEvent,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.json_utils import load_leading_json, strip_markdown_fence
+from fairlib.core.json_utils import (
+    load_first_json_value,
+    load_leading_json,
+    strip_markdown_fence,
+)
 from fairlib.core.limits import bounded, limit
 from fairlib.modules.mal.degenerate_output import sanitize_degenerate_output
 from fairlib.modules.planning.simple_react_kv import strip_chat_role_prefix
@@ -163,16 +167,6 @@ def load_json_with_degenerate_fallback(
     def _loads(candidate: str) -> Any:
         return safe_json_loads(candidate.strip())
 
-    def _loads_first_value(candidate: str) -> Tuple[Any, str]:
-        """Parse the first JSON value; ignore trailing siblings."""
-        text = candidate.strip()
-        try:
-            return safe_json_loads(text), text
-        except json.JSONDecodeError:
-            decoder = json.JSONDecoder(strict=False)
-            data, end = decoder.raw_decode(text)
-            return data, text[:end]
-
     try:
         data = _loads(unfenced)
     except json.JSONDecodeError as exc:
@@ -196,7 +190,7 @@ def load_json_with_degenerate_fallback(
                 if role_unfenced.strip().startswith(
                     "{"
                 ) or role_unfenced.strip().startswith("["):
-                    data, recovered_retained = _loads_first_value(role_unfenced)
+                    data, recovered_retained = load_first_json_value(role_unfenced)
             except (json.JSONDecodeError, ValueError):
                 data = None
         else:
@@ -208,7 +202,7 @@ def load_json_with_degenerate_fallback(
                 role_on_unfenced.startswith("{") or role_on_unfenced.startswith("[")
             ):
                 try:
-                    data, recovered_retained = _loads_first_value(role_on_unfenced)
+                    data, recovered_retained = load_first_json_value(role_on_unfenced)
                 except (json.JSONDecodeError, ValueError):
                     data = None
 
@@ -223,7 +217,7 @@ def load_json_with_degenerate_fallback(
                 cleaned_unfenced = strip_markdown_fence(cleaned_role)
                 if cleaned_unfenced != cleaned_role:
                     fence_changed = True
-                data, recovered_retained = _loads_first_value(cleaned_unfenced)
+                data, recovered_retained = load_first_json_value(cleaned_unfenced)
             except (json.JSONDecodeError, ValueError):
                 raise original_error
 

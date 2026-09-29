@@ -389,11 +389,16 @@ class AgentFactory:
             security_manager=worker_security,
             budget=worker_budget,
         )
-        self._sync_role_description_from_content(manager, doc.manager.prompts.content)
+        self._derive_role_description_from_planner(manager, doc.manager.prompts.content)
         return manager
 
     def load_prompts_into(self, agent: SimpleAgent, path: str) -> None:
-        """Hot-reload prompt content from a config file into a running agent."""
+        """Hot-reload prompt content from a config file into a running agent.
+
+        When the file gives a role_definition, the agent's role_description
+        reads the planner's role from then on, replacing a value set on the
+        agent.
+        """
         doc = self.read_document(path)
         if isinstance(doc, MultiAgentConfigDocument):
             raise ConfigurationError(
@@ -403,7 +408,7 @@ class AgentFactory:
             )
         content = doc.prompts.content
         agent.planner.apply_prompt_configuration(content)
-        self._sync_role_description_from_content(agent, content)
+        self._derive_role_description_from_planner(agent, content)
         agent.events.emit(
             PromptsReloadedEvent(
                 agent_type=agent.__class__.__name__,
@@ -558,7 +563,7 @@ class AgentFactory:
             else False,
             budget=budget,
         )
-        self._sync_role_description_from_content(agent, doc.prompts.content)
+        self._derive_role_description_from_planner(agent, doc.prompts.content)
         return agent
 
     def _resolve_cost_budget(
@@ -671,14 +676,19 @@ class AgentFactory:
                 f"Cannot construct planner {planner_type!r}: {exception_text(exc)}"
             ) from exc
 
-    def _sync_role_description_from_content(
+    def _derive_role_description_from_planner(
         self,
         agent: SimpleAgent,
         content: PromptContent,
     ) -> None:
-        """Align agent.role_description with loaded prompt content when present."""
+        """Let agent.role_description follow the planner's loaded role.
+
+        When the loaded content carries a role_definition, the value set on
+        the agent is cleared, so role_description reads the planner's
+        role_definition: the loaded one, and any later change to it.
+        """
         if content.role_definition is not None:
-            agent.role_description = content.role_definition
+            agent.role_description = None
 
     def _force_worker_stateless(
         self,

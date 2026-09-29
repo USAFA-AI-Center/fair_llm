@@ -151,8 +151,7 @@ async def main() -> None:
         planner = SimpleReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a build assistant. Use read_file to read the files the user "
-            'names. Call it with only the path, for example {"path": "notes.txt"}: '
-            "it returns the whole file. Then answer in one short plain sentence. "
+            "names. Then answer in one short plain sentence. "
             "When the user asks you to answer from memory, do not call any tool."
         )
 

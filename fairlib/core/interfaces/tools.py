@@ -132,6 +132,11 @@ class StringInput(BaseModel):
     input: str
 
 
+def is_payload_schema(schema: object) -> bool:
+    """Whether schema is StringInput or a subclass: a tool that parses its own payload."""
+    return isinstance(schema, type) and issubclass(schema, StringInput)
+
+
 # Sentinel for a tool verified to make no agent-side TCP connections (stdio MCP).
 VERIFIED_NO_AGENT_SIDE_EGRESS = object()
 

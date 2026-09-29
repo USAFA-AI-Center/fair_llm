@@ -10,7 +10,8 @@ from __future__ import annotations
 import enum
 import json
 import types
-from typing import Literal, Union, get_args, get_origin
+from collections.abc import Collection
+from typing import Literal, Optional, Union, get_args, get_origin
 
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
@@ -21,6 +22,12 @@ __all__ = [
     "render_schema_example",
     "render_schema_hint",
     "render_text_input_hint",
+    "FIELD_KEY_PADDING",
+    "FIELD_PAIR_SIGNS",
+    "schema_key_names",
+    "identifier_end",
+    "field_pair_head",
+    "starts_with_field_rendering",
 ]
 
 # The indent of every hint line under a catalog entry's summary line.
@@ -269,3 +276,66 @@ def render_text_input_hint(shape: str) -> str:
     with no example call, so the model is never shown an object to copy.
     """
     return f"{_HINT_INDENT}tool_input: {shape}"
+
+
+# The inverse of the renderings above: recognizing a schema's fields written
+# as text. The executor refuses such text and the text planners read it, so
+# both answer from this one grammar.
+
+# Characters allowed between a field name and its = or : sign.
+FIELD_KEY_PADDING = frozenset(" \t")
+FIELD_PAIR_SIGNS = frozenset("=:")
+
+
+def schema_key_names(schema: type[BaseModel]) -> dict[str, str]:
+    """Map every name a field can be written under (its name and its alias) to the field name."""
+    names: dict[str, str] = {}
+    for field_name, field in schema.model_fields.items():
+        names[field_name] = field_name
+        if isinstance(field.alias, str) and field.alias:
+            names[field.alias] = field_name
+    return names
+
+
+def identifier_end(text: str, start: int) -> int:
+    """End of the ASCII identifier starting at start, or start when there is none."""
+    if start >= len(text):
+        return start
+    first = text[start]
+    if not (first.isascii() and (first.isalpha() or first == "_")):
+        return start
+    end = start + 1
+    while end < len(text):
+        char = text[end]
+        if not (char.isascii() and (char.isalnum() or char == "_")):
+            break
+        end += 1
+    return end
+
+
+def field_pair_head(
+    text: str, start: int, names: Collection[str]
+) -> Optional[tuple[str, int]]:
+    """Read "NAME [spaces] SIGN" at start: the name as written and the index after the sign.
+
+    NAME is an ASCII identifier matched exactly (case included) against
+    names; only spaces or tabs may sit between it and the = or : sign.
+    None when text at start is not such a head.
+    """
+    end = identifier_end(text, start)
+    if end == start:
+        return None
+    key = text[start:end]
+    if key not in names:
+        return None
+    position = end
+    while position < len(text) and text[position] in FIELD_KEY_PADDING:
+        position += 1
+    if position >= len(text) or text[position] not in FIELD_PAIR_SIGNS:
+        return None
+    return key, position + 1
+
+
+def starts_with_field_rendering(text: str, names: Collection[str]) -> bool:
+    """Whether text begins, at its first character, with a name from names and = or :."""
+    return field_pair_head(text, 0, names) is not None

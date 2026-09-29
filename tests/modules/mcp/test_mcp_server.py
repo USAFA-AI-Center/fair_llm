@@ -7,6 +7,8 @@ pytest.importorskip("mcp")
 
 from mcp import types
 
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
@@ -15,19 +17,24 @@ from fairlib.modules.mcp.server.mcp_server import MCPServer
 
 
 async def _call(server: MCPServer, name: str, arguments: dict) -> types.CallToolResult:
-    handler = server._server.request_handlers[types.CallToolRequest]
-    request = types.CallToolRequest(
-        method="tools/call",
-        params=types.CallToolRequestParams(name=name, arguments=arguments),
-    )
-    result = await handler(request)
-    return result.root
+    """Call a server tool as an MCP client does, over in-memory streams."""
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    async with create_connected_server_and_client_session(server._server) as session:
+        return await session.call_tool(name, arguments)
 
 
 def _server() -> MCPServer:
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     return MCPServer(registry)
+
+
+class _UnavailableRegistry(ToolRegistry):
+    """A registry whose lookup by name fails with a typed error of its own."""
+
+    def get_by_name(self, name: str) -> AbstractTool:
+        raise ConfigurationError("the tool store is unavailable: " + "z" * 10_000)
 
 
 @pytest.mark.asyncio
@@ -49,6 +56,22 @@ async def test_unknown_tool_is_reported_as_a_protocol_error():
     result = await _call(_server(), "no_such_tool", {})
     assert result.isError is True
     assert "no_such_tool" in result.content[0].text
+
+
+@pytest.mark.asyncio
+async def test_a_typed_failure_that_is_not_a_tool_error_is_a_protocol_error():
+    registry = _UnavailableRegistry()
+    registry.register_tool(SafeCalculatorTool())
+    result = await _call(
+        MCPServer(registry), "safe_calculator", {"expression": "2 + 3"}
+    )
+    assert result.isError is True
+    text = result.content[0].text
+    assert text.startswith(
+        "Error executing tool 'safe_calculator': the tool store is unavailable"
+    )
+    assert len(text) <= 4000
+    assert text.endswith("...")
 
 
 @pytest.mark.asyncio

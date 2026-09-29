@@ -148,7 +148,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
                 break
 
             line, self._buffer = self._buffer[:newline], self._buffer[newline + 1 :]
-            self._consume_line(line, out, terminated=True)
+            self._consume_line(line, out)
         return "".join(out)
 
     def finish(self) -> str:
@@ -159,11 +159,14 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             if buffer:
                 self._buffer = buffer
                 self._stream_answer(out)
-            self._flush_quoted(out)
         elif buffer and self._state is not _FilterState.DONE:
             # The stream ended on an unterminated line; the parser still
-            # resolves it, so consume it as a final line.
-            self._consume_line(buffer, out, terminated=False)
+            # resolves it, so consume it as a final line. The newline the
+            # line is read with is a trailing edge both modes trim.
+            self._consume_line(buffer, out)
+        # A body withheld as a possible JSON string literal is passed through
+        # as the parser commits it, whichever line it started on.
+        self._flush_quoted(out)
         self._state = _FilterState.DONE
         # A withheld trailing run is the body's trailing edge, which the
         # parser drops from the committed answer.
@@ -271,11 +274,10 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             self._prefix_newline_ok = False
         return True
 
-    def _consume_line(self, line: str, out: list[str], *, terminated: bool) -> None:
-        """Advance the state machine over one line.
+    def _consume_line(self, line: str, out: list[str]) -> None:
+        """Advance the state machine over one line, read as ending in a newline.
 
-        terminated says whether a newline ended the line in the stream; a
-        body that starts on this line keeps that newline.
+        A body that starts on this line keeps that newline.
         """
         if self._state is _FilterState.PRE_THOUGHT:
             if not self._role_prefix_done:
@@ -296,7 +298,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             # simple_react_kv._find_line_label.
             line_match = _ACTION_LINE_RE.match(line)
             if line_match is not None:
-                self._scan_for_action(line, out, terminated=terminated)
+                self._scan_for_action(line, out)
             return
         if self._state is _FilterState.ACTIONED:
             if not line.strip():
@@ -306,14 +308,14 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
                 # Non-whitespace between Action: and tool_name: breaks the
                 # binding; the parser backtracks to a later Action:.
                 self._state = _FilterState.SCANNING
-                self._consume_line(line, out, terminated=terminated)
+                self._consume_line(line, out)
                 return
-            self._bind_name_text(line[match.end() :], out, terminated=terminated)
+            self._bind_name_text(line[match.end() :], out)
             return
         if self._state is _FilterState.NAME_PENDING:
             if not line.strip():
                 return
-            self._bind_name_text(line, out, terminated=terminated)
+            self._bind_name_text(line, out)
             return
         if self._state is _FilterState.ARMED:
             if not line.strip():
@@ -321,16 +323,14 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
                 return
             match = _TOOL_INPUT_START_RE.match(line)
             if match is not None:
-                self._resolve_input_text(
-                    line[match.end() :], out, terminated=terminated
-                )
+                self._resolve_input_text(line[match.end() :], out)
                 return
             # A non-whitespace line here joins the captured name, so the
             # committed name is not the bare sentinel.
             self._state = _FilterState.DONE
             return
 
-    def _scan_for_action(self, text: str, out: list[str], *, terminated: bool) -> None:
+    def _scan_for_action(self, text: str, out: list[str]) -> None:
         """Bind one Action: at the start of text.
 
         A non-binding Action: does not hunt for a later Action: on the
@@ -345,16 +345,12 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             return
         name_match = _TOOL_NAME_START_RE.match(remainder)
         if name_match is not None:
-            self._bind_name_text(
-                remainder[name_match.end() :], out, terminated=terminated
-            )
+            self._bind_name_text(remainder[name_match.end() :], out)
             return
         self._state = _FilterState.SCANNING
         return
 
-    def _bind_name_text(
-        self, name_text: str, out: list[str], *, terminated: bool
-    ) -> None:
+    def _bind_name_text(self, name_text: str, out: list[str]) -> None:
         """Consume text following a bound tool_name: marker.
 
         The parser captures the name up to the first tool_input: literal
@@ -365,9 +361,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
         if input_match is not None:
             name = name_text[: input_match.start()].strip().lower()
             if name == FINAL_ANSWER_TOOL:
-                self._resolve_input_text(
-                    name_text[input_match.end() :], out, terminated=terminated
-                )
+                self._resolve_input_text(name_text[input_match.end() :], out)
             else:
                 self._state = _FilterState.DONE
             return
@@ -380,16 +374,13 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             # A bound tool-call turn: no user-facing text will follow.
             self._state = _FilterState.DONE
 
-    def _resolve_input_text(
-        self, input_text: str, out: list[str], *, terminated: bool
-    ) -> None:
+    def _resolve_input_text(self, input_text: str, out: list[str]) -> None:
         """Start the body at the text following the bound tool_input: marker.
 
         The body runs from the marker through the end of the stream, so
-        the rest of the marker's line, its newline when the stream carried
-        one, and every later line flow into STREAMING, which trims the
-        edges.
+        the rest of the marker's line, its newline, and every later line
+        flow into STREAMING, which trims the edges.
         """
         self._state = _FilterState.STREAMING
-        self._buffer = input_text + ("\n" if terminated else "") + self._buffer
+        self._buffer = input_text + "\n" + self._buffer
         self._stream_answer(out)

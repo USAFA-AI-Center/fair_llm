@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from typing import Optional
 
 import pytest
@@ -14,6 +13,7 @@ from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import CalculatorInput
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput
+from fairlib.modules.planning import kv_repair
 from fairlib.modules.planning.kv_repair import read_field_pairs
 
 
@@ -154,6 +154,16 @@ def test_reads_a_comma_inside_a_value_when_every_key_is_declared():
     }
 
 
+class _NameNotesInput(BaseModel):
+    name: str
+    notes: str
+
+
+def test_a_comma_inside_a_value_is_not_read_when_a_key_is_undeclared():
+    text = "name=John Doe, notes=hello, world, active=true"
+    assert read_field_pairs(text, _NameNotesInput) is None
+
+
 @pytest.mark.parametrize(
     ("text", "schema", "expected"),
     [
@@ -272,10 +282,19 @@ def test_an_unquoted_value_is_split_before_a_declared_key():
         "path=" + "p=" * 32768,
     ],
 )
-def test_adversarial_input_reads_in_linear_time(text: str):
-    started = time.perf_counter()
+def test_adversarial_input_reads_in_linear_time(text: str, monkeypatch):
+    """Each position is looked at for a pair head at most once, so the work is linear."""
+    calls = 0
+    real_head = kv_repair.field_pair_head
+
+    def counting_head(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_head(*args, **kwargs)
+
+    monkeypatch.setattr(kv_repair, "field_pair_head", counting_head)
     read_field_pairs(text, ReadFileInput)
-    assert time.perf_counter() - started < 1.0
+    assert 0 < calls <= len(text)
 
 
 def test_no_value_is_left_with_trailing_separators():
@@ -291,3 +310,65 @@ def test_an_empty_value_before_the_next_pair_reads_as_empty():
         "offset": "3",
         "limit": None,
     }
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "path: a.py\nold_string: x\nnew_string: import os\ndef main():\n    pass",
+        "path: a.py\nold_string: x\nnew_string: done\n\nThis fixes the bug.",
+        "path: a.py\nold_string: x\nnew_string:\nfirst line\nsecond line",
+    ],
+)
+def test_an_unquoted_value_running_onto_a_column_zero_line_is_not_read(text: str):
+    assert read_field_pairs(text, EditFileInput) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "path: a.py\nold_string: x\nnew_string: def f():\n    return 1\n\n    # end",
+            {
+                "path": "a.py",
+                "old_string": "x",
+                "new_string": "def f():\n    return 1\n\n    # end",
+            },
+        ),
+        (
+            "path: a.py\r\nold_string: x\r\nnew_string: a\r\n\tb\r\n",
+            {"path": "a.py", "old_string": "x", "new_string": "a\r\n\tb"},
+        ),
+        (
+            'path: a.py\nold_string: x\nnew_string: "import os\ndef main():\n    pass"',
+            {
+                "path": "a.py",
+                "old_string": "x",
+                "new_string": "import os\ndef main():\n    pass",
+            },
+        ),
+    ],
+)
+def test_indented_blank_and_quoted_continuations_are_read(text: str, expected):
+    assert read_field_pairs(text, EditFileInput) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("path:\nrun.py offset=0", {"path": "run.py", "offset": "0"}),
+        ("path:\n'run.py'\noffset:\n0", {"path": "run.py", "offset": "0"}),
+    ],
+)
+def test_a_value_on_the_line_after_its_key_is_read(text: str, expected):
+    assert read_field_pairs(text, ReadFileInput) == expected
+
+
+def test_a_blank_line_between_a_key_and_prose_is_not_read_as_the_value():
+    text = "path: a.py\nold_string: x\nnew_string:\n\nThis fixes the bug."
+    assert read_field_pairs(text, EditFileInput) is None
+
+
+@pytest.mark.parametrize("text", ["path:\n  'a.py'", 'path:\r\n\t"a.py"'])
+def test_an_indented_quoted_value_on_the_next_line_is_read(text: str):
+    assert read_field_pairs(text, ReadFileInput) == {"path": "a.py"}

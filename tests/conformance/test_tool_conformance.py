@@ -42,6 +42,7 @@ from fairlib.core.sandbox import (
     ComputeBounds,
     IsolationLevel,
     JsonValue,
+    RaisedInChild,
 )
 from fairlib.core.security_context import (
     current_security_manager,
@@ -1289,8 +1290,8 @@ def test_a_bounded_tool_with_a_manager_is_checked_through_the_executor():
     assert "executor" in _detail(report, "returns_output_schema")
 
 
-class _ManagerReportingTool(EchoTool):
-    """Reports the security manager bound where its acall runs."""
+class _ManagerShowingTool(EchoTool):
+    """Shows the security manager bound where its acall runs, or none."""
 
     async def acall(self, tool_input: StringInput) -> ToolOutput:
         if tool_input.input == "fail":
@@ -1301,6 +1302,19 @@ class _ManagerReportingTool(EchoTool):
         return TextResult(result=f"bound manager: {shown} " * 4)
 
 
+class _ManagerReportingTool(_ManagerShowingTool):
+    """Reports the bound security manager, and fails typed when none is bound.
+
+    Every behavioral check calls acall, so each of them holds the binding:
+    a call that meets no manager fails the check that made it.
+    """
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        if current_security_manager() is None:
+            raise ToolInvocationError("no security manager", tool_name=self.name)
+        return await super().acall(tool_input)
+
+
 def test_an_in_process_tool_meets_the_case_manager_in_its_acall():
     case = _case(
         _ManagerReportingTool(),
@@ -1309,15 +1323,85 @@ def test_an_in_process_tool_meets_the_case_manager_in_its_acall():
     )
     report = check_tool_conformance(case)
     assert report.ok, report.render()
+    assert not {f.check for f in report.skipped} & _BEHAVIOURAL_CHECKS, report.render()
     assert "executor" not in _detail(report, "returns_output_schema")
 
 
 def test_an_in_process_tool_without_a_manager_is_called_directly():
     report = check_tool_conformance(
-        _case(_ManagerReportingTool(), expected_fragment=None)
+        _case(_ManagerShowingTool(), expected_fragment="bound manager: none")
     )
     assert report.ok, report.render()
     assert "executor" not in _detail(report, "returns_output_schema")
+
+
+class _ChildReportingManager(BasicSecurityManager):
+    """Stands in for a child run of a tool: echoes its input, or reports a raise.
+
+    The failing input comes back as the child reports an exception raised
+    in it, under the type name given, so the typed-failure check reads the
+    in-child arm without starting a child.
+    """
+
+    def __init__(self, raised_type: str, kind: Optional[str] = None) -> None:
+        super().__init__()
+        self.raised_type = raised_type
+        self.kind = kind
+        self.calls: list[str] = []
+
+    def available_levels(self) -> frozenset[IsolationLevel]:
+        return frozenset(IsolationLevel)
+
+    async def arun_bounded(
+        self,
+        entry_point: str,
+        arguments: Mapping[str, JsonValue],
+        *,
+        bounds: Optional[ComputeBounds] = None,
+        required: IsolationLevel = IsolationLevel.BOUNDED,
+        tool_name: Optional[str] = None,
+    ) -> BoundedResult:
+        tool_input = arguments["tool_input"]
+        text = tool_input["input"] if isinstance(tool_input, dict) else ""
+        self.calls.append(str(text))
+        await asyncio.sleep(0.06)
+        failing = text == "fail"
+        return BoundedResult(
+            value=None if failing else {"result": f"echo: {text} " * 4},
+            raised=(
+                RaisedInChild(self.raised_type, "asked to fail", kind=self.kind)
+                if failing
+                else None
+            ),
+            stdout="",
+            stderr="",
+            truncated=frozenset(),
+            isolation=required,
+            exit_status=0,
+            duration_seconds=0.06,
+        )
+
+
+def test_an_untyped_failure_reported_by_the_child_fails_the_typed_failure_check():
+    manager = _ChildReportingManager("RuntimeError")
+    report = check_tool_conformance(
+        _case(_IsolatedEchoTool(), security_manager=manager)
+    )
+    assert _status(report, "typed_failure") is CheckStatus.FAILED, report.render()
+    detail = _detail(report, "typed_failure")
+    assert "RuntimeError" in detail and "in its child" in detail
+    assert "fail" in manager.calls
+
+
+def test_a_typed_failure_reported_by_the_child_passes_the_typed_failure_check():
+    manager = _ChildReportingManager("ToolInvocationError", kind="unknown")
+    report = check_tool_conformance(
+        _case(_IsolatedEchoTool(), security_manager=manager)
+    )
+    assert report.ok, report.render()
+    assert not {f.check for f in report.skipped} & _BEHAVIOURAL_CHECKS, report.render()
+    detail = _detail(report, "typed_failure")
+    assert detail == "ToolInvocationError kind=unknown, raised in the tool's child"
 
 
 class _ChildAnsweringManager(BasicSecurityManager):

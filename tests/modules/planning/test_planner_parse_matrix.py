@@ -31,7 +31,6 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.kv_repair import read_field_pairs
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_kv import match_simple_react_kv
@@ -128,17 +127,6 @@ def test_react_planner_valid_json_tool_call():
     step = planner._parse_response(payload)
     assert isinstance(step, ToolCallBatch)
     assert step.actions[0].tool_input == {"host": "ok-plc", "port": 502}
-
-
-def test_simple_react_aplan_reads_comma_field_text():
-    text = (
-        "Thought: probe\n"
-        "Action:\n"
-        "tool_name: ics_port_probe\n"
-        "tool_input: host=ok-plc, port=502"
-    )
-    step = plan_text(SimpleReActPlanner, _probe_registry(), text)
-    assert step.actions[0].tool_input == {"host": "ok-plc", "port": "502"}
 
 
 def test_react_planner_aplan_reads_field_text_string_in_json():
@@ -324,11 +312,6 @@ def test_react_planner_anchored_kv_rejects_mid_prose_format_description():
         planner._parse_response(prose)
 
 
-def test_nested_key_prefix_is_read_once():
-    read = read_field_pairs("host=host=ok-plc, port=502", _ProbeInput)
-    assert read == {"host": "ok-plc", "port": "502"}
-
-
 def test_simple_react_aplan_reads_whole_blob_in_tool_input():
     text = (
         "Thought: probe slow\n"
@@ -502,13 +485,6 @@ def test_simple_react_json_fallback_accepts_fenced_json():
     assert isinstance(step, ToolCallBatch)
 
 
-def test_string_input_tool_text_is_not_read():
-    blob = "host=10.0.0.5, port=502"
-    text = f"Thought: echo\nAction:\ntool_name: echo_tool\ntool_input: {blob}"
-    step = plan_text(SimpleReActPlanner, _echo_registry(), text)
-    assert step.actions[0].tool_input == blob
-
-
 def test_react_string_input_tool_text_is_not_read():
     blob = "host=10.0.0.5, port=502"
     payload = json.dumps(
@@ -519,30 +495,6 @@ def test_react_string_input_tool_text_is_not_read():
     )
     step = plan_text(ReActPlanner, _echo_registry(), payload)
     assert step.actions[0].tool_input == blob
-
-
-class _PersonInput(BaseModel):
-    name: str
-    notes: str
-    active: bool
-
-
-class _NameNotesInput(BaseModel):
-    name: str
-    notes: str
-
-
-def test_comma_in_value_reads_when_every_key_is_declared():
-    """name=John Doe, notes=hello, world, active=true reads notes='hello, world'
-    when the schema declares name, notes and active; it is not read when any
-    key is undeclared."""
-    original = "name=John Doe, notes=hello, world, active=true"
-    assert read_field_pairs(original, _PersonInput) == {
-        "name": "John Doe",
-        "notes": "hello, world",
-        "active": "true",
-    }
-    assert read_field_pairs(original, _NameNotesInput) is None
 
 
 def test_aplan_read_emits_tool_input_repaired_event():

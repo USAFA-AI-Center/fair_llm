@@ -117,6 +117,7 @@ _NOT_LITERALS = [
     '"bad escape \\q here"',
     '"',
     '"42"x',
+    '"\\ud800"',
 ]
 
 

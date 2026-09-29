@@ -19,6 +19,7 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -2129,6 +2130,28 @@ class TestTheLinkWalk:
         assert walk.rule_path is None
         assert walk.unfinished is not None
         assert "more than 40 links" in walk.reason
+
+    def test_a_link_that_cannot_be_read_is_unfinished(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        base = tmp_path.resolve()
+        (base / "end").mkdir()
+        (base / "l").symlink_to(base / "end")
+        real_readlink = os.readlink
+
+        def readlink(path: Any, *args: Any, **kwargs: Any) -> Any:
+            if os.fspath(path) == str(base / "l"):
+                raise PermissionError(errno.EACCES, "refused", str(path))
+            return real_readlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(confinement.os, "readlink", readlink)
+        walked = confinement.lookup_entries(str(base / "l" / "f"))
+        assert walked == (
+            f"the link {base / 'l'} could not be read: {os.strerror(errno.EACCES)}"
+        )
+        walk = confinement.link_walk(str(base / "l" / "f"), ())
+        assert walk.rule_path is None
+        assert walk.unfinished == walked
 
     def test_a_relative_path_is_unfinished(self) -> None:
         walk = confinement.link_walk("lib/python3", ())

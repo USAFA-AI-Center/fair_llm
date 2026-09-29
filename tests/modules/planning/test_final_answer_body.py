@@ -93,6 +93,11 @@ CASES = [
         HEAD + 'tool_input: "Paris is the capital.\n',
         '"Paris is the capital.',
     ),
+    (
+        "lone_surrogate_literal_is_kept_as_written",
+        HEAD + 'tool_input: "\\ud800"\n',
+        '"\\ud800"',
+    ),
 ]
 
 
@@ -157,7 +162,7 @@ def test_both_planners_commit_the_same_body(text):
     assert _react_parse(text).text == _simple_parse(text).text
 
 
-def test_a_json_shaped_final_answer_streams_nothing_and_the_run_returns_it():
+def test_a_json_shaped_final_answer_streams_nothing_and_both_parsers_return_it():
     text = json.dumps(
         {
             "thought": "done",
@@ -175,3 +180,42 @@ def test_a_prose_preamble_does_not_change_the_unanchored_body():
     assert _simple_parse(text).text == CASES[1][2]
     for chunks in _chunkings(text):
         assert _stream(text, chunks, anchored=False) == CASES[1][2], chunks
+
+
+ONE_LINE_HEAD = "Thought: done\nAction: tool_name: final_answer tool_input:"
+
+
+def _one_line_variants() -> list[tuple[str, str]]:
+    """Every CASES body behind the one-line Action head, with and without a final newline."""
+    variants = []
+    for case_id, text, _ in CASES:
+        body = text[len(HEAD) + len("tool_input:") :]
+        for suffix_id, completion in (
+            ("newline", ONE_LINE_HEAD + body),
+            ("no_newline", ONE_LINE_HEAD + body.rstrip("\n")),
+        ):
+            variants.append((f"{case_id}-{suffix_id}", completion))
+    return variants
+
+
+@pytest.mark.parametrize(
+    "text",
+    [v[1] for v in _one_line_variants()],
+    ids=[v[0] for v in _one_line_variants()],
+)
+def test_one_line_action_head_streams_what_each_parser_commits(text):
+    simple = _simple_parse(text).text
+    anchored = _react_parse(text).text
+    for chunks in _chunkings(text):
+        assert _stream(text, chunks, anchored=False) == simple, chunks
+        assert _stream(text, chunks, anchored=True) == anchored, chunks
+
+
+@pytest.mark.parametrize("body", [" \t\n", "\t\n", "   ", "\n\n"])
+def test_a_whitespace_only_body_commits_what_both_streams_send(body):
+    text = HEAD + "tool_input:" + body
+    assert _react_parse(text).text == ""
+    assert _simple_parse(text).text == ""
+    for chunks in _chunkings(text):
+        assert _stream(text, chunks, anchored=False) == ""
+        assert _stream(text, chunks, anchored=True) == ""

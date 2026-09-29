@@ -71,6 +71,7 @@ def test_executor_none_render_raises_typed_failure():
     with pytest.raises(ToolInvocationError) as excinfo:
         asyncio.run(ex.aexecute("null_render", "hello"))
     assert "no result from it" in str(excinfo.value).lower()
+    assert "Tool 'null_render' gave no result" in str(excinfo.value)
     assert excinfo.value.tool_name == "null_render"
 
 
@@ -81,6 +82,7 @@ def test_executor_batch_none_render_marks_failure():
     )
     assert len(results) == 1
     assert "no result from it" in results[0].observation.lower()
+    assert "Tool 'null_render' gave no result" in results[0].observation
     assert results[0].succeeded is False
 
 
@@ -118,6 +120,7 @@ async def test_agent_applies_synthetic_when_aexecute_returns_none(
     assert isinstance(observation, str)
     assert observation.startswith("Error in tool")
     assert "no result from it" in observation.lower()
+    assert "Tool 'calc' gave no result" in observation
     assert post_events[0].succeeded is False
 
     memory_calls = [
@@ -215,3 +218,4 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
     calc_obs = committed[0]
     assert calc_obs.startswith("Error in tool")
     assert "no result from it" in calc_obs.lower()
+    assert "Tool 'calc' gave no result" in calc_obs

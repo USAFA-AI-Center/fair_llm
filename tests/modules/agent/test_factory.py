@@ -99,6 +99,57 @@ def test_load_agent_full_config_applies_role(tmp_path) -> None:
     assert agent.role_description == "Configured role."
 
 
+def test_a_role_change_after_a_load_reaches_role_description(tmp_path) -> None:
+    from fairlib.core.prompts import RoleDefinition
+
+    config = tmp_path / "agent.json"
+    config.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "agent",
+                "prompts": {"role_definition": "Configured role."},
+                "agent": {"tools": [], "max_steps": 3},
+            }
+        )
+    )
+    agent = load_agent(str(config), _FakeLLM())
+
+    agent.planner.prompt_builder.role_definition = RoleDefinition("Changed role.")
+
+    assert agent.role_description == "Changed role."
+
+
+def test_a_manager_role_change_after_a_load_reaches_role_description(
+    tmp_path,
+) -> None:
+    from fairlib.core.prompts import RoleDefinition
+
+    config = tmp_path / "team.json"
+    config.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "manager": {"prompts": {"role_definition": "Coordinates the team."}},
+                "workers": {
+                    "Researcher": {
+                        "prompts": {"role_definition": "Researches."},
+                        "agent": {"tools": [], "max_steps": 3},
+                    }
+                },
+                "max_delegation_steps": 5,
+            }
+        )
+    )
+    manager = load_multi_agent(str(config), _FakeLLM())
+    assert manager.role_description == "Coordinates the team."
+
+    manager.planner.prompt_builder.role_definition = RoleDefinition("Leads.")
+
+    assert manager.role_description == "Leads."
+
+
 def test_load_multi_agent_partial_worker_prompts_replace(tmp_path) -> None:
     """The worker path (AgentFactory.load / load_multi_agent) obeys the same replace
     contract as load_agent: a role-less worker prompts section clears the

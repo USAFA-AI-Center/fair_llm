@@ -93,8 +93,7 @@ class TestCreateAgent:
 
         assert agent.tool_executor.security_manager is manager
 
-    @pytest.mark.parametrize("wall", [0, 45])
-    def test_a_grading_wall_adds_the_code_execution_tool(self, wall):
+    def test_a_code_tool_passed_in_tools_runs_under_the_given_manager(self):
         from fairlib.modules.action.tools.code_execution_tool import (
             CodeExecutionTool,
         )
@@ -102,24 +101,28 @@ class TestCreateAgent:
             BasicSecurityManager,
         )
 
+        manager = BasicSecurityManager()
         agent = create_agent(
             self._llm(),
             "a QA engineer",
-            security_manager=BasicSecurityManager(),
-            grading_wall_seconds=wall,
+            [CodeExecutionTool(wall_seconds=60)],
+            security_manager=manager,
         )
 
         tool = agent.tool_executor.tool_registry.get_by_name("run_code_with_tests")
         assert isinstance(tool, CodeExecutionTool)
-        assert tool.wall_seconds == wall
+        assert tool.wall_seconds == 60
+        assert agent.tool_executor.security_manager is manager
 
-    def test_a_grading_wall_with_no_manager_is_refused_at_build_time(self):
-        from fairlib.core.errors import ConfigurationError
+    def test_the_keyword_only_parameters_are_the_security_manager_alone(self):
+        import inspect
 
-        with pytest.raises(ConfigurationError, match="security_manager"):
-            create_agent(self._llm(), "a QA engineer", grading_wall_seconds=45)
+        params = inspect.signature(create_agent).parameters.values()
+        keyword_only = [p.name for p in params if p.kind is p.KEYWORD_ONLY]
 
-    def test_no_grading_wall_adds_no_tool(self):
+        assert keyword_only == ["security_manager"]
+
+    def test_no_tools_and_no_manager_build_an_empty_executor(self):
         agent = create_agent(self._llm(), "a poet")
 
         assert agent.tool_executor.security_manager is None
@@ -1055,3 +1058,30 @@ class TestAggregatorScoreScale:
         assert criterion.score == 7
         assert result.final_score == 7
         assert "2 evaluations" in criterion.justification
+
+    def test_a_score_left_out_is_named_in_a_consistency_warning(self):
+        """The warning names the criterion, the agreed max_score and each
+        score left out; the aggregate is unchanged by it."""
+        grades = [self._grade(10, 10), self._grade(9, 10), self._grade(1, 5)]
+
+        result = GradeAggregator.aggregate(
+            grades, method="mean", consistency_threshold=0.5
+        )
+
+        assert result.final_score == 10
+        (criterion,) = result.graded_criteria
+        assert "2 evaluations" in criterion.justification
+        assert result.overall_feedback == (
+            "CONSISTENCY WARNINGS:\n"
+            "'Thesis': 1 of 3 scores left out, not on the agreed max_score "
+            "10: 1/5\n"
+            "\n"
+            "Aggregated grade from 3 evaluations using mean method."
+        )
+
+    def test_scores_on_one_scale_raise_no_scale_warning(self):
+        grades = [self._grade(8, 10), self._grade(8, 10)]
+
+        result = GradeAggregator.aggregate(grades, method="median")
+
+        assert "left out" not in result.overall_feedback

@@ -15,6 +15,7 @@ own group.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -353,6 +354,31 @@ def test_a_bounded_binding_refuses_naming_the_level(root):
 
     with pytest.raises(SandboxUnavailableError, match="bounded"):
         contextvars.copy_context().run(asyncio.run, scenario())
+
+
+def test_a_child_without_sh_on_its_path_refuses_naming_it(root, monkeypatch):
+    import contextvars
+
+    from fairlib.core.security_context import _bind_isolation
+
+    looked_up: list[str] = []
+
+    def which(name: str, *args: Any, **kwargs: Any) -> Optional[str]:
+        looked_up.append(name)
+        return None
+
+    monkeypatch.setattr(shell_mod.shutil, "which", which)
+    marker = root / "should_not_exist.txt"
+
+    async def scenario() -> None:
+        _bind_isolation(IsolationLevel.ISOLATED)
+        await ShellTool(root).acall(ShellInput(command=f"echo x > {marker.name}"))
+
+    with pytest.raises(ToolInvocationError, match="sh could not be found") as caught:
+        contextvars.copy_context().run(asyncio.run, scenario())
+    assert caught.value.tool_name == "shell"
+    assert looked_up == ["sh"]
+    assert not marker.exists()
 
 
 class _ScreenRecorder(BasicSecurityManager):
@@ -936,6 +962,54 @@ def test_a_timeout_a_float_cannot_hold_is_refused_by_the_schema(root, timeout):
         schema.model_validate({"command": "echo hi", "timeout": timeout})
     with pytest.raises(ValidationError):
         schema.model_validate_json(f'{{"command": "echo hi", "timeout": {timeout}}}')
+
+
+class _DispatchRecorder(BasicSecurityManager):
+    """A manager reaching ISOLATED that records each bounded dispatch it is asked for."""
+
+    def __init__(self, bag: CapabilityBag) -> None:
+        super().__init__(capability_bag=bag)
+        self.dispatched: list[str] = []
+
+    async def arun_tool_bounded(
+        self, tool: Any, tool_input: Any, dispatch: Any, *, tool_name: Any = None
+    ) -> Any:
+        self.dispatched.append(tool.name)
+        raise SandboxWorkerError("the recorder starts no child")
+
+
+@pytest.mark.parametrize("command", ["echo a\0b", "\0", "ls\0 -la"])
+def test_a_command_holding_a_nul_byte_is_refused_by_the_schema(root, command):
+    from pydantic import ValidationError
+
+    schema = ShellTool(root).input_schema
+    with pytest.raises(ValidationError, match="NUL byte"):
+        schema.model_validate({"command": command})
+    with pytest.raises(ValidationError, match="NUL byte"):
+        schema.model_validate_json(json.dumps({"command": command}))
+
+
+def test_a_command_holding_a_nul_byte_is_refused_before_any_child_starts(root):
+    from fairlib.core.errors import ToolInputValidationError
+
+    tool = ShellTool(root)
+    bag = CapabilityBag.from_grants(tools=["shell.exec"], path_prefixes=[str(root)])
+    manager = _DispatchRecorder(bag)
+    with pytest.raises(ToolInputValidationError, match="NUL byte") as caught:
+        _shell(_executor(tool, manager=manager), "echo a\0b > made.txt")
+    assert caught.value.tool_name == "shell"
+    assert manager.dispatched == []
+    assert not (root / "made.txt").exists()
+    with pytest.raises(ToolInvocationError):
+        _shell(_executor(tool, manager=manager), "echo ab > made.txt")
+    assert manager.dispatched == ["shell"]
+
+
+def test_a_program_named_twice_is_declared_once(root):
+    tool = ShellTool(root, executables=("ls", "ls", "sh", "cat", "ls"))
+    assert tool.executables == ("python3", "ls", "sh", "cat")
+    assert "ls, ls" not in tool.description
+    assert ShellTool(root, executables=["sh", "sh"]).executables == ("python3", "sh")
 
 
 def test_the_description_names_both_interpreter_names(root):

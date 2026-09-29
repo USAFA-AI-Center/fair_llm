@@ -4,7 +4,7 @@ LaTeX such as \\(x\\) or \\log_2 is not a valid JSON escape, so json.loads
 rejects it. The sanitizer doubles those backslashes before a retry so the
 structure is recovered without losing content. load_leading_json reads the
 JSON value a model wrote, unwrapping a markdown fence and ignoring trailing
-text. plain_data is the one conversion fairlib's JSON writers use to turn
+text; load_first_json_value is its first-value read with the same leniency. plain_data is the one conversion fairlib's JSON writers use to turn
 dataclasses, mappings and enum members into plain data.
 """
 
@@ -242,14 +242,53 @@ def load_leading_json(text: str) -> Tuple[Any, str]:
     fenced_inner = extract_leading_markdown_fence(candidate)
     if fenced_inner is not None:
         candidate = fenced_inner.strip()
-    else:
-        candidate = strip_markdown_fence(candidate).strip()
     if not candidate.startswith(("{", "[")):
         raise json.JSONDecodeError(
             "Expected a JSON object or array at the start of the text", candidate, 0
         )
+    return load_first_json_value(candidate)
+
+
+def load_first_json_value(text: str) -> Tuple[Any, str]:
+    """Parse the first JSON value in text, with the leniency of safe_json_loads.
+
+    The whole text is tried first (safe_json_loads). When text follows the
+    value, the first value is read and the rest ignored, with the same
+    leniency: a raw newline inside a string is accepted, and an invalid
+    backslash escape is accepted by reading the text with those backslashes
+    doubled (sanitize_json_string).
+
+    Returns:
+        (value, retained), where retained is the text that was decoded: a
+        prefix of text, or of its sanitized form when the escapes needed it.
+
+    Raises:
+        json.JSONDecodeError: when text does not start with a JSON value
+            that parses.
+        PlannerParseError: when the value is nested too deeply to parse.
+    """
+    text = text.strip()
     try:
-        return safe_json_loads(candidate), candidate
+        return safe_json_loads(text), text
     except json.JSONDecodeError:
-        data, end = json.JSONDecoder(strict=False).raw_decode(candidate)
-        return data, candidate[:end]
+        pass
+    decoder = json.JSONDecoder(strict=False)
+    try:
+        try:
+            data, end = decoder.raw_decode(text)
+            return data, text[:end]
+        except json.JSONDecodeError as first_value_error:
+            if "\\" not in text:
+                raise
+            original_error = first_value_error
+        sanitized = sanitize_json_string(text)
+        try:
+            data, end = decoder.raw_decode(sanitized)
+        except json.JSONDecodeError:
+            raise original_error from None
+        return data, sanitized[:end]
+    except RecursionError as exc:
+        raise PlannerParseError(
+            "JSON nesting too deep to parse safely.",
+            raw_output=text,
+        ) from exc

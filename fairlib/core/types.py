@@ -6,6 +6,8 @@ from pydantic import (
     BaseModel,
     Field,
     ModelWrapValidatorHandler,
+    TypeAdapter,
+    ValidationError,
     computed_field,
     model_validator,
 )
@@ -36,6 +38,9 @@ class Document:
 
 # Marks a FinalGrade validated without a supplied total.
 _NO_TOTAL = object()
+
+# Reads a supplied final_score by the rule GradingCriterion.score is read.
+_WHOLE_NUMBER = TypeAdapter(int)
 
 
 class GradingCriterion(BaseModel):
@@ -85,8 +90,10 @@ class FinalGrade(BaseModel):
     The total, final_score, is computed from the criterion scores; a grader
     writes the criteria and the overall feedback, never the total. An empty
     rubric totals 0. A final_score supplied at validation, such as one read
-    back from a serialized grade, must equal that sum exactly or the grade
-    is refused.
+    back from a serialized grade, is read as a whole number the way a
+    criterion score is (8.0 and "8" read as 8) and must equal that sum
+    exactly or the grade is refused; a bool or any value that does not read
+    as a whole number is refused naming its type.
     """
 
     graded_criteria: List[GradingCriterion] = Field(
@@ -111,12 +118,26 @@ class FinalGrade(BaseModel):
         if supplied is _NO_TOTAL:
             return grade
         total = grade.final_score
-        if type(supplied) is not int or supplied != total:
+        whole: Optional[int] = None
+        if not isinstance(supplied, bool):
+            try:
+                whole = _WHOLE_NUMBER.validate_python(supplied)
+            except ValidationError:
+                whole = None
+        if whole is None:
+            raise PydanticCustomError(
+                "grading_total_not_whole",
+                "final_score is a {type_name}, not a whole number; "
+                "final_score must equal the sum of the criterion scores "
+                "({total}).",
+                {"type_name": type(supplied).__name__, "total": total},
+            )
+        if whole != total:
             raise PydanticCustomError(
                 "grading_total_mismatch",
                 "final_score {final_score} is not the sum of the criterion "
                 "scores ({total}); final_score must equal that sum.",
-                {"final_score": supplied, "total": total},
+                {"final_score": whole, "total": total},
             )
         return grade
 

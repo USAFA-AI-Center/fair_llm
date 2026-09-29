@@ -265,7 +265,31 @@ def test_load_prompts_into_agent_clears_stale_role_description(tmp_path):
     path.write_text(json.dumps(config), encoding="utf-8")
     load_prompts_into_agent(str(path), agent)
     assert agent.planner.prompt_builder.role_definition is None
-    assert agent.role_description == ""
+    assert agent.role_description == "A helpful AI assistant."
+
+
+def test_a_role_change_after_a_hot_reload_reaches_role_description(tmp_path):
+    llm = _mock_llm()
+    planner = SimpleReActPlanner(llm, ToolRegistry())
+    planner.prompt_builder.role_definition = RoleDefinition("Original role.")
+    agent = SimpleAgent(
+        llm,
+        planner,
+        _real_executor(planner=planner),
+        _ListMemory(),
+        role_description="Set on the agent.",
+    )
+    path = tmp_path / "config.json"
+    save_agent_config(agent, str(path))
+
+    config = _read_config(str(path))
+    config["prompts"]["content"]["role_definition"] = "Loaded role."
+    path.write_text(json.dumps(config), encoding="utf-8")
+    load_prompts_into_agent(str(path), agent)
+    assert agent.role_description == "Loaded role."
+
+    agent.planner.prompt_builder.role_definition = RoleDefinition("Later role.")
+    assert agent.role_description == "Later role."
 
 
 def test_extract_config_cycle_raises_configuration_error():

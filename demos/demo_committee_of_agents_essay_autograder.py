@@ -136,11 +136,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from fairlib import (
     AgentEventBus,
     Example,
+    FinalGrade,
     GradeEssayFromRubricTool,
     HuggingFaceAdapter,
     PromptBuilder,
@@ -579,9 +580,7 @@ async def grade_single_essay(
         [
             "After those reports are in, delegate to the `content_analyst` "
             "tool; it receives the essay and the reports on file.",
-            "Once every report is in, call `grade_essay_from_rubric` with an "
-            "empty tool_input; it grades from the rubric, the essay and the "
-            "reports on file.",
+            "Once every report is in, call `grade_essay_from_rubric`.",
             "STOP CONDITION: once grade_essay_from_rubric returns a grade, "
             "do NOT delegate again; your next turn is the single final_answer "
             "action stating that grade's final_score. If "
@@ -625,12 +624,14 @@ async def grade_single_essay(
         )
 
 
-def _score_line(report: str) -> str:
-    """The report's FINAL SCORE line, or the error it reports instead."""
-    for line in report.splitlines():
-        if line.startswith("FINAL SCORE:"):
-            return line
-    return "[ERROR] no grade, see the report"
+def _score_line(grade_json: str) -> str:
+    """The typed grade's final score, or an error line when there is no grade."""
+    try:
+        grade = FinalGrade.model_validate_json(grade_json)
+    except ValidationError:
+        return "[ERROR] no grade, see the report"
+    out_of = sum(item.max_score for item in grade.graded_criteria)
+    return f"FINAL SCORE: {grade.final_score} / {out_of}"
 
 
 # Main execution block
@@ -695,7 +696,7 @@ async def main(essays_dir, rubric_path, output_dir, materials_dir):
             report_content = format_report(grade_json, name)
             report_filepath.write_text(report_content, encoding="utf-8")
             logger.info(f"Grade report saved to: {report_filepath}")
-            summary.append(f"{label} ({name}): {_score_line(report_content)}")
+            summary.append(f"{label} ({name}): {_score_line(grade_json)}")
         except Exception as e:
             logger.error(
                 f"A critical error occurred while processing {name}. Skipping. Error: {e}",

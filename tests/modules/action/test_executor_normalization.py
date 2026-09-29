@@ -7,7 +7,7 @@ import json
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInputValidationError
 from fairlib.core.interfaces.tools import (
@@ -220,3 +220,23 @@ def test_brace_text_that_is_not_a_broken_schema_object_is_wrapped(
 ):
     tool, _ = _run(schema, text)
     assert getattr(tool.received[0], field) == text
+
+
+class _AliasedInput(BaseModel):
+    """Two required fields, one written under an alias only."""
+
+    file_path: str = Field(alias="path")
+    mode: str
+
+
+@pytest.mark.parametrize("text", ["path=x.py mode=r", "path: x.py\nmode: r"])
+def test_text_written_under_a_field_alias_is_refused(text: str):
+    error = _refused(_AliasedInput, text)
+    assert "field=value" in str(error)
+    assert error.schema_hint
+
+
+def test_broken_json_keyed_by_a_field_alias_is_refused():
+    error = _refused(_AliasedInput, '{"path": "x.py", "mode": ')
+    assert "not valid JSON" in str(error)
+    assert error.schema_hint

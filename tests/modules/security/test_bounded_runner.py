@@ -1954,6 +1954,17 @@ _WRITER = "fairlib.modules.action.tools.builtin_tools.write_file:WriteFileTool"
 _READER = "fairlib.modules.security.sandbox_selftest:SelftestTool"
 
 
+@pytest.fixture
+def writer_imported() -> None:
+    """Import the writer tool's module, as the parent has when it builds a request.
+
+    The runner reads a dispatch's side effect from the tool class already
+    imported, so a writer dispatch whose module is not imported reads as a
+    reading one.
+    """
+    importlib.import_module(_WRITER.partition(":")[0])
+
+
 def _carrying(tool: str, *prefixes: str) -> dict[str, Any]:
     return {
         "tool": tool,
@@ -1992,10 +2003,10 @@ class TestTheBagsPathGrantsAtTheIsolatedLevel:
             "write_files": [],
         }
 
+    @pytest.mark.usefixtures("writer_imported")
     def test_a_mutating_tool_gets_write_rules_on_its_grants(self, tmp_path, grant_tree):
         # The runner reads the side effect from the class the parent already
         # imported to dispatch it, so this test imports it the same way.
-        importlib.import_module(_WRITER.partition(":")[0])
         seen = _report(
             tmp_path,
             BOUNDED_TOOL_ENTRY_POINT,
@@ -3154,10 +3165,10 @@ class TestTheProgramsInTheRequest:
         assert seen["path"] is None
         assert seen["grants"]["read_files"] == []
 
+    @pytest.mark.usefixtures("writer_imported")
     def test_a_mutating_tool_still_gets_its_programs_as_read_rules(
         self, tmp_path, search_dir
     ):
-        importlib.import_module(_WRITER.partition(":")[0])
         program = _script(search_dir / "fairlib-probe-tool", _INTERPRETER)
         arguments = _declaring("fairlib-probe-tool")
         arguments["tool"] = _WRITER
@@ -3364,10 +3375,10 @@ class TestAProgramUnderAWriteGrant:
         assert os.path.realpath(_INTERPRETER_DIR) in text
         assert "scratch copy" in text
 
+    @pytest.mark.usefixtures("writer_imported")
     def test_a_mutating_dispatch_refuses_a_program_under_its_bag_before_any_spawn(
         self, tmp_path, search_dir, spawned
     ):
-        importlib.import_module(_WRITER.partition(":")[0])
         _script(search_dir / "fairlib-probe-tool", _INTERPRETER)
         arguments = _carrying(_WRITER, str(search_dir.parent))
         arguments["executables"] = ["fairlib-probe-tool"]
@@ -3563,14 +3574,19 @@ def _crafted_elf(
     table: int = 64,
     count: int = 1,
     loader_offset: Optional[int] = None,
+    order: int = 1,
 ) -> Path:
-    """A 64-bit little-endian ELF image with one PT_INTERP, its fields as given."""
+    """A 64-bit little-endian ELF image with one PT_INTERP, its fields as given.
+
+    order is the byte-order byte of the identification; the fields are
+    written little-endian whatever it says.
+    """
     import struct
 
     header_size, entry_size = 64, 56
     loader_bytes = _loader().encode() + b"\0"
     offset = header_size + entry_size if loader_offset is None else loader_offset
-    ident = b"\x7fELF" + bytes([klass, 1, 1]) + bytes(9)
+    ident = b"\x7fELF" + bytes([klass, order, 1]) + bytes(9)
     header = ident + struct.pack(
         "<HHIQQQIHHHHHH", 2, 62, 1, 0, table, 0, 0, 64, entry_size, count, 0, 0, 0
     )
@@ -3596,6 +3612,8 @@ class TestAMalformedProgramHeader:
             {"count": 0xFFFF},
             {"klass": 3},
             {"klass": 0},
+            {"order": 3},
+            {"order": 0},
         ],
         ids=[
             "table_at_2_63",
@@ -3606,6 +3624,8 @@ class TestAMalformedProgramHeader:
             "extended_header_count",
             "class_3",
             "class_0",
+            "byte_order_3",
+            "byte_order_0",
         ],
     )
     def test_it_is_a_configuration_error_naming_the_program(self, search_dir, fields):
@@ -4034,6 +4054,7 @@ class TestAWriteGrantOnWhatAChildStartsFrom:
         monkeypatch.setattr(sys, "executable", str(base / "g" / "current" / "python"))
         _refused_before_the_spawn(spawned, str(base / "g"), str(base / "g" / "current"))
 
+    @pytest.mark.usefixtures("writer_imported")
     def test_a_directory_link_on_a_declared_program_s_way(
         self, tmp_path, spawned, search_dir
     ):
@@ -4046,7 +4067,6 @@ class TestAWriteGrantOnWhatAChildStartsFrom:
         with pytest.raises(ConfigurationError) as info:
             _resolved_under(["fairlib-probe-tool"], (str(base / "p"),))
         assert str(base / "p" / "current") in str(info.value)
-        importlib.import_module(_WRITER.partition(":")[0])
         arguments = _carrying(_WRITER, str(base / "p"))
         arguments["executables"] = ["fairlib-probe-tool"]
         with pytest.raises(ConfigurationError, match="fairlib-probe-tool"):
@@ -4058,6 +4078,7 @@ class TestAWriteGrantOnWhatAChildStartsFrom:
             )
         assert spawned == []
 
+    @pytest.mark.usefixtures("writer_imported")
     def test_a_scratch_directory_is_accepted(self, tmp_path):
         scratch = _made(tmp_path / "scratch").resolve()
         seen = _report_programs(
@@ -4073,8 +4094,8 @@ class TestAWriteGrantOnWhatAChildStartsFrom:
         )
         assert seen["grants"]["write_dirs"] == []
 
+    @pytest.mark.usefixtures("writer_imported")
     def test_a_bounded_dispatch_is_not_checked(self, tmp_path):
-        importlib.import_module(_WRITER.partition(":")[0])
         seen = _report_programs(
             tmp_path, _carrying(_WRITER, _INTERPRETER_DIR), IsolationLevel.BOUNDED
         )
@@ -4278,6 +4299,7 @@ class TestTheTaskScopeLauncher:
         assert os.path.realpath(scope.launcher) != os.path.realpath(planted)
         assert not scope.launcher.startswith(str(tmp_path))
 
+    @pytest.mark.usefixtures("writer_imported")
     @linux_only
     def test_a_write_grant_holding_the_launcher_is_refused_before_the_spawn(
         self, tmp_path, spawned, monkeypatch
@@ -4289,7 +4311,6 @@ class TestTheTaskScopeLauncher:
             "_task_scope",
             lambda: bounded_runner._TaskScope(str(launcher), str(tmp_path)),
         )
-        importlib.import_module(_WRITER.partition(":")[0])
         with pytest.raises(ConfigurationError) as info:
             BoundedRunner(isolation_probe=_supported).run(
                 BOUNDED_TOOL_ENTRY_POINT,
@@ -4403,15 +4424,16 @@ class TestALinkOnAGrantsPath:
         assert str(link) in str(info.value)
         assert spawned == []
 
+    @pytest.mark.usefixtures("writer_imported")
     def test_a_nested_grant_that_is_a_real_directory_is_accepted(
         self, linked_grants, tmp_path
     ):
         root = linked_grants["w"]
         nested = _made(root / "out")
-        importlib.import_module(_WRITER.partition(":")[0])
         seen = _report_work_dir(tmp_path, _carrying(_WRITER, str(root), str(nested)))
         assert seen["grants"]["write_dirs"] == [str(root), str(nested)]
 
+    @pytest.mark.usefixtures("writer_imported")
     def test_a_host_link_the_dispatch_cannot_write_is_resolved_once(
         self, linked_grants, tmp_path
     ):
@@ -4419,7 +4441,6 @@ class TestALinkOnAGrantsPath:
         base, root = linked_grants["base"], linked_grants["w"]
         alias = base / "alias"
         alias.symlink_to(root)
-        importlib.import_module(_WRITER.partition(":")[0])
         seen = _report_work_dir(tmp_path, _carrying(_WRITER, str(alias)))
         assert seen["grants"]["write_dirs"] == [str(root)]
 
@@ -4511,11 +4532,11 @@ class TestTheTempDirectoryUnderAWriteGrant:
         seen = _report_work_dir(tmp_path, _carrying(_READER, str(work_root.path)))
         assert seen["grants"]["read_dirs"] == [os.path.realpath(work_root.path)]
 
+    @pytest.mark.usefixtures("writer_imported")
     def test_a_grant_inside_the_temp_directory_is_accepted(self, tmp_path, monkeypatch):
         temp = _made(tmp_path.resolve() / "own-temp")
         inside = _made(temp / "project")
         monkeypatch.setattr(tempfile, "tempdir", str(temp))
-        importlib.import_module(_WRITER.partition(":")[0])
         seen = _report_work_dir(tmp_path, _carrying(_WRITER, str(inside)))
         assert seen["grants"]["write_dirs"] == [str(inside)]
         assert sorted(p.name for p in temp.iterdir()) == ["project"]
@@ -4715,12 +4736,12 @@ def _sent_paths(seen: dict[str, Any]) -> list[str]:
 class TestTheParentSendsThePathItsCheckedWalkReached:
     """No path the parent sends comes from a lookup after the one it checked."""
 
+    @pytest.mark.usefixtures("writer_imported")
     def test_a_write_grant_swapped_for_a_link_after_its_walk_sends_the_reached_path(
         self, linked_grants, tmp_path, monkeypatch
     ):
         root, outside = linked_grants["w"], linked_grants["outside"]
         nested = _made(root / "out")
-        importlib.import_module(_WRITER.partition(":")[0])
         done = _swap_after_lookup(monkeypatch, nested, outside)
         seen = _report_work_dir(tmp_path, _carrying(_WRITER, str(root), str(nested)))
         assert done, "the swap never ran"
@@ -4771,6 +4792,7 @@ class TestTheParentSendsThePathItsCheckedWalkReached:
             for path in paths:
                 assert not path.startswith(str(outside)), path
 
+    @pytest.mark.usefixtures("writer_imported")
     def test_the_startup_and_temp_checks_read_the_reached_write_grants(
         self, linked_grants, tmp_path, monkeypatch
     ):
@@ -4785,7 +4807,6 @@ class TestTheParentSendsThePathItsCheckedWalkReached:
             return real_refusal(dependencies, write_grants)
 
         monkeypatch.setattr(bounded_runner, "_dependency_refusal", spy)
-        importlib.import_module(_WRITER.partition(":")[0])
         seen = _report_work_dir(tmp_path, _carrying(_WRITER, str(alias)))
         assert seen["grants"]["write_dirs"] == [str(root)]
         assert checked, "no dependency check ran"

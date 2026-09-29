@@ -334,6 +334,7 @@ def test_a_driver_setup_failure_is_a_configuration_error():
 def test_the_driver_reports_a_setup_failure_before_the_student_code(
     tmp_path, monkeypatch
 ):
+    import os
     import sys
 
     monkeypatch.chdir(tmp_path)
@@ -346,6 +347,7 @@ def test_the_driver_reports_a_setup_failure_before_the_student_code(
     assert set(scope["result"]) == {"setup_error"}
     assert "pytest" in scope["result"]["setup_error"]
     assert "student_code" not in sys.modules
+    assert os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
 
 
 def test_the_report_holds_its_invariants():
@@ -659,6 +661,28 @@ class TestInTheIsolatedChild:
         assert cet._TRUNCATED in text
         assert len(text) < 3 * cet._REPORT_CAP_CHARS
 
+    def test_an_async_test_is_not_run_so_it_is_not_passed(self):
+        tests = (
+            "import pytest\n\nfrom student_code import add\n\n\n"
+            "@pytest.mark.asyncio\n"
+            "async def test_add():\n"
+            "    assert add(1, 2) == 3\n"
+        )
+        assert importlib.util.find_spec("pytest_asyncio") is not None
+        status, text = _grade(_executor(), GOOD_ADD, tests)
+        assert status.endswith("not passed"), text
+        assert "1 collected, 0 passed" in text
+
+    def test_the_cache_plugin_is_not_loaded(self):
+        tests = (
+            "import os\n\n\n"
+            "def test_no_cache(request):\n"
+            "    assert not request.config.pluginmanager.hasplugin('cacheprovider')\n"
+            "    assert not os.path.exists('.pytest_cache')\n"
+        )
+        status, text = _grade(_executor(), GOOD_ADD, tests)
+        assert status == "exit 0, passed", text
+
     def test_concurrent_submissions_are_graded_against_their_own_tests(self):
         executor = _executor()
 
@@ -722,6 +746,122 @@ def test_a_memory_error_while_the_driver_sets_up_propagates(
         exec(compile(cet._DRIVER, "<driver>", "exec"), scope)
     assert "result" not in scope
     assert "student_code" not in sys.modules
+
+
+class _StubPytest:
+    """A stand-in pytest module whose main records its call and runs a scenario."""
+
+    def __init__(self, scenario: Any = None) -> None:
+        self.scenario = scenario
+        self.calls: list[dict[str, Any]] = []
+
+    def main(self, args: list[str], plugins: list[Any]) -> int:
+        import os
+
+        self.calls.append(
+            {
+                "args": list(args),
+                "cwd": os.getcwd(),
+                "autoload": os.environ.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD"),
+            }
+        )
+        if self.scenario is not None:
+            return self.scenario(plugins[0])
+        return 0
+
+
+def _drive(tmp_path: Path, monkeypatch: Any, stub: _StubPytest) -> dict[str, Any]:
+    """Run the driver in tmp_path with stub as its pytest; its globals after the run."""
+    import sys
+    import types
+
+    module = types.ModuleType("pytest")
+    module.main = stub.main  # type: ignore[attr-defined]
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setitem(sys.modules, "pytest", module)
+    monkeypatch.delitem(sys.modules, "student_code", raising=False)
+    scope: dict[str, Any] = {"student_code": GOOD_ADD, "test_code": TESTS_ADD}
+    exec(compile(cet._DRIVER, "<driver>", "exec"), scope)
+    return scope
+
+
+class TestTheDriverAroundPytest:
+    """The driver's own steps around pytest.main, run against a stub pytest."""
+
+    def test_pytest_runs_pinned_to_the_run_directory_without_its_cache(
+        self, tmp_path, monkeypatch
+    ):
+        stub = _StubPytest()
+        _drive(tmp_path, monkeypatch, stub)
+        run = str(tmp_path / "run")
+        assert stub.calls == [
+            {
+                "args": [
+                    "-q",
+                    "-p",
+                    "no:cacheprovider",
+                    "-c",
+                    str(tmp_path / "run" / "pytest.ini"),
+                    "--rootdir",
+                    run,
+                    "--confcutdir",
+                    run,
+                    "test_submission.py",
+                ],
+                "cwd": run,
+                "autoload": "1",
+            }
+        ]
+        assert (tmp_path / "run" / "pytest.ini").read_text() == ""
+
+    def test_a_clean_run_leaves_the_driver_s_result(self, tmp_path, monkeypatch):
+        def scenario(counter: Any) -> int:
+            print("1 passed")
+            return 0
+
+        scope = _drive(tmp_path, monkeypatch, _StubPytest(scenario))
+        assert scope["result"] == {
+            "exit_code": 0,
+            "report": "1 passed\n",
+            "stderr": "",
+            "collected": 0,
+            "passed": 0,
+            "failed": 0,
+            "skipped": 0,
+        }
+
+    def test_the_report_keeps_only_its_marked_tail(self, tmp_path, monkeypatch):
+        def scenario(counter: Any) -> int:
+            import sys
+
+            print("HEAD" + "y" * (2 * cet._REPORT_CAP_CHARS) + "TAIL", end="")
+            sys.stderr.write("E" * (cet._REPORT_CAP_CHARS + 1))
+            return 1
+
+        scope = _drive(tmp_path, monkeypatch, _StubPytest(scenario))
+        report = scope["result"]["report"]
+        assert report.startswith(cet._TRUNCATED)
+        assert report.endswith("TAIL")
+        assert "HEAD" not in report
+        assert len(report) == len(cet._TRUNCATED) + cet._REPORT_CAP_CHARS
+        stderr = scope["result"]["stderr"]
+        assert stderr == cet._TRUNCATED + "E" * cet._REPORT_CAP_CHARS
+
+    def test_a_memory_error_pytest_noted_is_raised_after_it_returns(
+        self, tmp_path, monkeypatch
+    ):
+        def scenario(counter: Any) -> int:
+            print("FAILED test_submission.py::test_add - MemoryError")
+            counter.memory_error = True
+            return 1
+
+        with pytest.raises(MemoryError) as caught:
+            _drive(tmp_path, monkeypatch, _StubPytest(scenario))
+        text = str(caught.value)
+        assert text.startswith("pytest's run raised MemoryError; pytest's report:")
+        assert "FAILED test_submission.py::test_add - MemoryError" in text
 
 
 def _counter() -> Any:

@@ -132,7 +132,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from fairlib import (
     AbstractSecurityManager,
@@ -142,6 +142,7 @@ from fairlib import (
     CapabilityBag,
     CodeExecutionTool,
     Example,
+    FinalGrade,
     GradeCodeFromRubricTool,
     HuggingFaceAdapter,
     PromptBuilder,
@@ -507,10 +508,9 @@ async def grade_single_submission(
         runner_bus.subscribe(ToolCallPostEvent, _file_test_report)
         code_runner = create_grader(
             llm,
-            "A QA Engineer. Call the 'run_code_with_tests' tool once, with "
-            "the empty tool_input {}; it runs the submission under review "
-            "against the assignment's tests. Then report how many tests passed and failed, "
-            "and which, as your final answer.",
+            "A QA Engineer. Call the 'run_code_with_tests' tool once. Then "
+            "report how many tests passed and failed, and which, as your "
+            "final answer.",
             [RunCaseTestsTool(case, GRADING_WALL_SECONDS)],
             events=runner_bus,
             security_manager=security.with_capability_bag(bag),
@@ -614,11 +614,7 @@ async def grade_single_submission(
         workflow_steps.insert(
             0, "Delegate to `code_runner` to run the submission against the tests."
         )
-    workflow_steps.append(
-        "Once every review is in, call `grade_code_from_rubric` with an empty "
-        "tool_input; it grades from the rubric, the code, the test results "
-        "and the reviews on file."
-    )
+    workflow_steps.append("Once every review is in, call `grade_code_from_rubric`.")
     workflow_steps.append(
         "STOP CONDITION: once grade_code_from_rubric returns a grade, do NOT "
         "delegate again; your next turn is the single final_answer action "
@@ -659,12 +655,14 @@ async def grade_single_submission(
         )
 
 
-def _score_line(report: str) -> str:
-    """The report's FINAL SCORE line, or the error it reports instead."""
-    for line in report.splitlines():
-        if line.startswith("FINAL SCORE:"):
-            return line
-    return "[ERROR] no grade, see the report"
+def _score_line(grade_json: str) -> str:
+    """The typed grade's final score, or an error line when there is no grade."""
+    try:
+        grade = FinalGrade.model_validate_json(grade_json)
+    except ValidationError:
+        return "[ERROR] no grade, see the report"
+    out_of = sum(item.max_score for item in grade.graded_criteria)
+    return f"FINAL SCORE: {grade.final_score} / {out_of}"
 
 
 async def main(
@@ -750,7 +748,7 @@ async def main(
             report_filepath.write_text(report_content, encoding="utf-8")
             logger.info(f"Grade report saved to: {report_filepath}")
             summary.append(
-                f"{labels[filename]} ({filename}): {_score_line(report_content)}"
+                f"{labels[filename]} ({filename}): {_score_line(grade_json)}"
             )
         except Exception as e:
             logger.error(

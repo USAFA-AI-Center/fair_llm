@@ -11,7 +11,8 @@ import json
 
 import pytest
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import AdapterError, ToolInvocationError
+from fairlib.core.limits import exception_text
 from fairlib.core.message import Message
 from fairlib.modules.action.tools.grading_tool import (
     GradeCodeFromRubricTool,
@@ -288,3 +289,50 @@ def test_the_retry_carries_a_parse_error_back_to_the_model(tool_cls, tool_input)
     assert result.grade.final_score == 9
     feedback = llm.calls[1][2].content
     assert "not valid JSON" in feedback
+
+
+class _FailingLLM:
+    """Raises the given error from every call, recording each one."""
+
+    def __init__(self, error: Exception) -> None:
+        self.calls = []
+        self._error = error
+
+    async def ainvoke(self, messages, **kwargs):
+        self.calls.append(messages)
+        raise self._error
+
+
+@_TOOLS
+def test_a_model_call_that_fails_is_a_typed_failure_without_a_retry(
+    tool_cls, tool_input
+):
+    """The model's own failure is the tool's typed error, carrying it; never retried."""
+    error = AdapterError("the provider is unreachable", provider="stub")
+    llm = _FailingLLM(error)
+    tool = tool_cls(llm)
+
+    with pytest.raises(ToolInvocationError) as caught:
+        asyncio.run(tool.acall(tool_input()))
+
+    assert caught.value.tool_name == tool.name
+    assert caught.value.raw_output == exception_text(error)
+    assert caught.value.__cause__ is error
+    assert len(llm.calls) == 1
+
+
+@_TOOLS
+def test_a_latex_escape_before_trailing_prose_is_read(tool_cls, tool_input):
+    """A LaTeX escape in a justification and an unfenced closing sentence both pass."""
+    body = (
+        '{"graded_criteria": [{"criterion": "Correctness", "score": 4,'
+        ' "max_score": 5, "justification": "The bound \\(x \\le 2\\) holds."}],'
+        ' "overall_feedback": "f"}'
+    )
+    llm = _SequenceLLM([f"{body}\nI hope this helps."])
+
+    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+
+    assert len(llm.calls) == 1
+    assert result.grade.final_score == 4
+    assert "\\(x \\le 2\\)" in result.grade.graded_criteria[0].justification

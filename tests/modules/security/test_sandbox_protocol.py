@@ -304,10 +304,11 @@ class TestRequest:
         del frame[field]
         assert field in self._refused(frame)
 
-    def test_another_protocol_version_is_refused(self):
+    @pytest.mark.parametrize("offset", [-1, 1], ids=["older", "newer"])
+    def test_another_protocol_version_is_refused(self, offset):
         frame = _request()
-        frame["protocol"] = protocol.PROTOCOL_VERSION + 1
-        self._refused(frame)
+        frame["protocol"] = protocol.PROTOCOL_VERSION + offset
+        assert "protocol" in self._refused(frame)
 
     @pytest.mark.parametrize(
         "entry_point",

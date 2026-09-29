@@ -1560,6 +1560,25 @@ class TestConnectFailureCause:
         assert text.endswith("...")
 
     @pytest.mark.asyncio
+    async def test_an_implicit_context_is_followed_to_the_root(self):
+        class ReadError(Exception):
+            pass
+
+        try:
+            try:
+                raise ConnectionResetError(104, "Connection reset by peer")
+            except ConnectionResetError:
+                raise ReadError("the stream ended")
+        except ReadError as err:
+            leaf = err
+        assert leaf.__cause__ is None
+        assert isinstance(leaf.__context__, ConnectionResetError)
+        text = str(await _connect_failure(ExceptionGroup("wrapper", [leaf])))
+        assert "ReadError: the stream ended" in text
+        assert "ConnectionResetError" in text
+        assert "Connection reset by peer" in text
+
+    @pytest.mark.asyncio
     async def test_plain_error_keeps_its_own_text(self):
         text = str(await _connect_failure(OSError("no route to host")))
         assert "OSError: no route to host" in text

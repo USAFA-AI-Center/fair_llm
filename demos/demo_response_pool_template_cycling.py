@@ -79,20 +79,15 @@ class TutorRedirectTool(AbstractTool):
         self.pool = pool
 
     async def acall(self, tool_input: HintInput) -> ToolOutput:
-        redirect = self.pool.render(hint=tool_input.hint)
-        return TextResult(
-            result=(
-                f"The redirect to send is: {redirect}\n"
-                "Send this redirect, word for word, as your final answer."
-            )
-        )
+        return TextResult(result=self.pool.render(hint=tool_input.hint))
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
     """Print one tool call: the tool, the hint the agent chose, and the redirect."""
     status = "ok" if event.succeeded else "failed"
-    first_line = event.observation.splitlines()[0] if event.observation else ""
-    print(f"  [{event.tool_name}] {event.tool_input!r} -> {status}: {first_line}")
+    print(
+        f"  [{event.tool_name}] {event.tool_input!r} -> {status}: {event.observation}"
+    )
 
 
 def on_loop_guard(event: LoopGuardTrippedEvent) -> None:
@@ -125,9 +120,9 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
     planner.prompt_builder.role_definition = RoleDefinition(
         "You help a math teacher phrase redirects for stuck students. For each "
         "request, call tutor_redirect once with a short hint topic of a few words "
-        "(the next small step the student should try). The tool returns the "
-        "redirect sentence. Your final answer is that redirect sentence, copied "
-        "word for word from the tool's result. Never solve the student's problem."
+        "(the next small step the student should try). Your final answer is "
+        "the redirect sentence from the tool's result, copied word for word. "
+        "Never solve the student's problem."
     )
     agent = SimpleAgent(
         llm=llm,

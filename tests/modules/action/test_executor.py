@@ -493,3 +493,18 @@ def test_typed_error_with_a_hostile_message_renders_on_both_paths() -> None:
     assert results[0].succeeded is False
     assert type(results[0].observation) is str
     assert "unrenderable" in results[0].observation
+
+
+def test_an_untyped_raise_on_the_dispatch_path_logs_once_at_error(caplog) -> None:
+    """A manager hook defect outside the tool is logged loudly, once, naming the dispatch."""
+    import logging
+
+    executor = ToolExecutor(_cap_registry(), security_manager=_RaisingManager())
+    with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
+        with pytest.raises(ToolInvocationError):
+            asyncio.run(executor.aexecute("big", "go"))
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1
+    assert "Dispatching tool 'big'" in errors[0].getMessage()
+    assert "RuntimeError" in errors[0].getMessage()
+    assert errors[0].exc_info is not None

@@ -4,7 +4,9 @@ import json
 
 import pytest
 
+from fairlib.core.errors import PlannerParseError
 from fairlib.core.json_utils import (
+    load_first_json_value,
     load_leading_json,
     safe_json_loads,
     sanitize_json_string,
@@ -486,3 +488,36 @@ class TestLoadLeadingJson:
     def test_text_with_no_leading_json_value_raises(self, text):
         with pytest.raises(json.JSONDecodeError):
             load_leading_json(text)
+
+    def test_a_raw_newline_with_trailing_text_is_accepted(self):
+        data, retained = load_leading_json('{"a": "one\ntwo"} trailing')
+        assert data == {"a": "one\ntwo"}
+        assert retained == '{"a": "one\ntwo"}'
+
+    def test_an_invalid_escape_with_trailing_prose_is_accepted(self):
+        data, retained = load_leading_json(r'{"a": "Use \(x\) and \log_2 here"} Done.')
+        assert data == {"a": r"Use \(x\) and \log_2 here"}
+        assert retained == r'{"a": "Use \\(x\\) and \\log_2 here"}'
+
+    def test_an_invalid_escape_in_a_broken_value_keeps_the_first_error(self):
+        with pytest.raises(json.JSONDecodeError) as caught:
+            load_leading_json(r'{"a": "\(x\)", } Done.')
+        assert "Invalid \\escape" in caught.value.msg
+
+    def test_deep_nesting_with_trailing_text_is_a_planner_parse_error(self):
+        with pytest.raises(PlannerParseError):
+            load_leading_json("[" * 100000 + " trailing")
+
+
+class TestLoadFirstJsonValue:
+    """load_first_json_value reads the first value of a text with safe_json_loads' leniency."""
+
+    def test_the_whole_text_is_retained_when_it_is_one_value(self):
+        assert load_first_json_value(' {"a": 1} ') == ({"a": 1}, '{"a": 1}')
+
+    def test_a_scalar_first_value_is_read(self):
+        assert load_first_json_value("42 is the answer") == (42, "42")
+
+    def test_an_invalid_escape_before_a_sibling_value_is_accepted(self):
+        data, _ = load_first_json_value(r'{"a": "\(x\)"} {"b": 2}')
+        assert data == {"a": r"\(x\)"}

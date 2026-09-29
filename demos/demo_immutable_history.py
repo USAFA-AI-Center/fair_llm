@@ -19,7 +19,7 @@ The run is traced with TraceRecorder, and the exported trace records the
 compaction reason as its plain string value, the stable wire form of an
 enum member.
 
-Requires a local model; set FAIR_LLM_DEMO_MODEL (default qwen25-7b).
+Requires a local model; set FAIR_LLM_DEMO_MODEL (default qwen25-14b).
 """
 
 import asyncio
@@ -134,9 +134,12 @@ def show_trace_reasons(trace) -> None:
 
 
 async def main() -> None:
-    model = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+    # The 14B model carries a running total across turns where the 7B one
+    # drifts, and greedy decoding (do_sample=False) gives the same arithmetic
+    # on every run instead of a sampled one.
+    model = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
     print(f"Loading {model}...\n")
-    llm = HuggingFaceAdapter(model)
+    llm = HuggingFaceAdapter(model, do_sample=False)
 
     bus = AgentEventBus()
     recorder = TraceRecorder(bus)
@@ -172,7 +175,7 @@ async def main() -> None:
         print(f"You: {text}")
         try:
             answer = await agent.arun(turn)
-            print(f"Agent: {str(answer)[:200]}\n")
+            print(f"Agent: {answer}\n")
         except Exception as exc:
             print(f"Agent could not finish: {type(exc).__name__}: {exc}\n")
 

@@ -8,6 +8,7 @@ import json
 import pytest
 from pydantic import BaseModel
 
+from fairlib.core.errors import ToolInputValidationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolInputRepairedEvent
 from fairlib.core.interfaces.tools import (
@@ -18,6 +19,7 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
 )
 from fairlib.core.message import FinalAnswer, ToolCallBatch
+from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileInput
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput
@@ -203,10 +205,7 @@ def _kv_turn(tool_name: str, tool_input: str) -> str:
 
 
 @pytest.mark.parametrize("kind", ["simple", "react"])
-@pytest.mark.parametrize(
-    "tool_input",
-    [_EDIT_BLOCK, _EDIT_BLOCK + "\n", _EDIT_BLOCK + "\n\nThis fixes the bug."],
-)
+@pytest.mark.parametrize("tool_input", [_EDIT_BLOCK, _EDIT_BLOCK + "\n"])
 def test_a_multi_line_field_block_is_folded_and_read(kind, tool_input):
     step, events, _ = _plan(kind, _kv_turn("edit_file", tool_input))
     assert _only_input(step) == _EDIT_DICT
@@ -274,3 +273,71 @@ def test_no_bus_bound_still_reads():
     )
     step = asyncio.run(planner.aplan([], "go"))
     assert _only_input(step) == {"pattern": "def"}
+
+
+# A value that runs onto a column-0 line is ambiguous (more of the value, or
+# text after it), so the text is not read and the executor refuses it.
+_COLUMN_ZERO_INPUTS = [
+    _EDIT_BLOCK + "\n\nThis fixes the bug.",
+    "path: app.py\nold_string: pass\nnew_string:\n\nThis fixes the bug.",
+    (
+        "path: app.py\n"
+        "old_string: pass\n"
+        "new_string: import os\n"
+        "def main():\n"
+        "    print(os.getcwd())\n"
+        "\n"
+        "main()"
+    ),
+    (
+        "path: notes.md\n"
+        "old_string: x\n"
+        "new_string: # Title\n"
+        "Second paragraph at column 0.\n"
+        "Third line."
+    ),
+]
+
+
+def _refusal(tool_name: str, tool_input: object) -> ToolInputValidationError:
+    with pytest.raises(ToolInputValidationError) as caught:
+        asyncio.run(ToolExecutor(_registry()).aexecute(tool_name, tool_input))
+    return caught.value
+
+
+@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("tool_input", _COLUMN_ZERO_INPUTS)
+def test_a_value_running_onto_a_column_zero_line_is_refused_not_cut(kind, tool_input):
+    step, events, _ = _plan(kind, _kv_turn("edit_file", tool_input))
+    sent = _only_input(step)
+    assert sent == tool_input
+    assert events == []
+    refusal = _refusal("edit_file", sent)
+    assert refusal.schema_hint
+
+
+@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize(
+    ("tool_input", "expected"),
+    [
+        ('{"path": "a.txt", "offset": 1}', {"path": "a.txt", "offset": 1}),
+        ('{\n  "path": "a.txt",\n  "offset": 1\n}', {"path": "a.txt", "offset": 1}),
+        ("path: a.txt\noffset: 1", {"path": "a.txt", "offset": "1"}),
+        ("path=a.txt offset=1", {"path": "a.txt", "offset": "1"}),
+    ],
+)
+def test_a_tool_input_on_the_line_after_its_label_is_read(kind, tool_input, expected):
+    text = f"Thought: read\nAction:\ntool_name: read_file\ntool_input:\n{tool_input}"
+    step, _, _ = _plan(kind, text)
+    sent = _only_input(step)
+    assert (json.loads(sent) if isinstance(sent, str) else sent) == expected
+
+
+def test_a_json_turn_with_a_raw_newline_and_trailing_prose_parses():
+    text = (
+        '{"thought": "x", "action": {"tool_name": "final_answer", '
+        '"tool_input": "line one\nline two"}}\nDone.'
+    )
+    step, _, _ = _plan("react", text)
+    assert isinstance(step, FinalAnswer)
+    assert step.text == "line one\nline two"

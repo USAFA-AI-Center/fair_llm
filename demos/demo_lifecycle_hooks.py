@@ -113,11 +113,9 @@ async def main() -> None:
         "You are an expert mathematical calculator. Your job is to perform "
         "mathematical calculations.\n"
         "You reason step-by-step to determine the best course of action. "
-        "When you call safe_calculator, pass only a pure arithmetic "
-        "expression in the expression field (for example '12 * 7'), with "
-        "no words or question marks. For a weather question, call "
-        "weather_lookup. If a tool call is blocked, say so in your final "
-        "answer. Keep final answers short."
+        "Use safe_calculator for the arithmetic. For a weather question, "
+        "call weather_lookup. If a tool call is blocked, say so in your "
+        "final answer. Keep final answers short."
     )
 
     hooks = CallableLifecycleHooks(
@@ -152,7 +150,7 @@ async def main() -> None:
         print("  Observations this turn, as memory holds them:")
         for message in agent.memory.get_history():
             if message.content.startswith(OBSERVATION_PREFIX):
-                print(f"    {message.content[:160]}")
+                print(f"    {message.content}")
         print(f"Agent: {answer}")
     print("\nLifecycle hooks demo complete.")
 

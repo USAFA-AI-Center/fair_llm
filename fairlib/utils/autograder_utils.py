@@ -15,7 +15,6 @@ from pydantic import ValidationError
 from fairlib import (
     AgentEventBus,
     ChromaDBVectorStore,
-    CodeExecutionTool,
     LongTermMemory,
     ReActPlanner,
     SentenceTransformerEmbedder,
@@ -113,7 +112,6 @@ def create_agent(
     events: Optional[AgentEventBus] = None,
     *,
     security_manager: Optional[AbstractSecurityManager] = None,
-    grading_wall_seconds: Optional[float] = None,
 ) -> SimpleAgent:
     """Build a SimpleAgent with a ReActPlanner, ToolExecutor, and WorkingMemory.
 
@@ -128,31 +126,10 @@ def create_agent(
             needs one that reaches IsolationLevel.ISOLATED. The agent binds
             it for its whole run, so a capability bag on it grants the
             agent's model as well as its tools.
-        grading_wall_seconds: When set, the agent also gets a
-            CodeExecutionTool whose runs are bounded by this many seconds
-            (0 leaves the bound to limits.compute, whose 0 is unlimited).
-            None adds no code execution tool.
-
-    Raises:
-        ConfigurationError: grading_wall_seconds is set with no
-            security_manager, so the tool could never run a grade.
     """
-    if grading_wall_seconds is not None and security_manager is None:
-        raise ConfigurationError(
-            "create_agent was given grading_wall_seconds without a "
-            "security_manager, and CodeExecutionTool runs every grade in an "
-            "isolated child through the executor's manager. Pass "
-            "security_manager=BasicSecurityManager.from_settings(settings) "
-            "with a capability bag granting code_execution and the agent's "
-            "model, since the agent binds that manager for its whole run."
-        )
     tool_registry = ToolRegistry()
     for tool in tools or []:
         tool_registry.register_tool(tool)
-    if grading_wall_seconds is not None:
-        tool_registry.register_tool(
-            CodeExecutionTool(wall_seconds=grading_wall_seconds)
-        )
     return SimpleAgent(
         llm,
         ReActPlanner(llm, tool_registry),
@@ -338,10 +315,22 @@ class GradeAggregator:
 
             # Graders should agree on max_score; the most common value is the
             # criterion's scale. A score out of another max_score is not on
-            # that scale, so it is left out rather than averaged in.
+            # that scale, so it is left out rather than averaged in, and a
+            # consistency warning names every score left out.
             max_scores = [entry.max_score for entry in entries]
             max_score = max(set(max_scores), key=max_scores.count)
             scores = [entry.score for entry in entries if entry.max_score == max_score]
+            dropped = [
+                f"{entry.score}/{entry.max_score}"
+                for entry in entries
+                if entry.max_score != max_score
+            ]
+            if dropped:
+                consistency_warnings.append(
+                    f"'{criterion_name}': {len(dropped)} of {len(entries)} "
+                    f"scores left out, not on the agreed max_score "
+                    f"{max_score}: {', '.join(dropped)}"
+                )
 
             if method == "median":
                 aggregated_score = GradeAggregator._calculate_median(scores)

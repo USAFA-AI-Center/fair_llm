@@ -71,14 +71,14 @@ from fairlib.core.model_invocation import reply_usage
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
 from fairlib.core.prompts.items import entry_name
 from fairlib.core.prompts.models import PromptCapture, PromptContent
-from fairlib.core.prompts.schema_render import render_text_input_hint
+from fairlib.core.prompts.schema_render import render_text_input_hint, schema_key_names
 from fairlib.core.streaming import consume_model_stream
 from fairlib.modules.planning.example_turns import json_example_turns
 from fairlib.modules.planning.json_recovery import (
     event_text,
     json_string_literal_text,
 )
-from fairlib.modules.planning.kv_repair import read_field_pairs, schema_key_names
+from fairlib.modules.planning.kv_repair import read_field_pairs
 from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
     sanitizer_enabled_from_settings,

@@ -34,7 +34,7 @@ from fairlib import (
     WorkingMemory,
 )
 
-# --- Step 2: Import the additional tools we want this agent to use ---
+# Step 2: Import the additional tools we want this agent to use
 # NOTE: SafeCalculatorTool is a built-in tool while AdvancedCalculusTool
 # is a tool we built to extend beyond our basic built-in tools.
 from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool

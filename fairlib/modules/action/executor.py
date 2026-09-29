@@ -35,8 +35,8 @@ from fairlib.core.interfaces.tools import (
     AbstractTool,
     AbstractToolRegistry,
     SideEffect,
-    StringInput,
     ToolOutput,
+    is_payload_schema,
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
 )
@@ -48,7 +48,11 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action
-from fairlib.core.prompts.schema_render import render_schema_hint
+from fairlib.core.prompts.schema_render import (
+    render_schema_hint,
+    schema_key_names,
+    starts_with_field_rendering,
+)
 from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, isolation_satisfies
 from fairlib.core.security_context import (
     reset_security_manager,
@@ -711,6 +715,18 @@ class ToolExecutor(AbstractToolExecutor):
                 call_id=action.call_id,
             )
         except Exception as exc:
+            if not exact_isinstance(exc, FairlibError):
+                # A raise inside the tool was logged and wrapped where acall
+                # runs, so an untyped exception reaching here came from the
+                # dispatch path around it (a security-manager hook, an egress
+                # check): a defect, logged loudly once with its traceback.
+                logger.error(
+                    "Dispatching tool '%s' raised an untyped %s outside the tool; "
+                    "the call fails with its text.",
+                    action.tool_name,
+                    exception_type_name(exc),
+                    exc_info=exc,
+                )
             wrapped = ToolInvocationError.wrap(action.tool_name, exc)
             wrapped.__cause__ = exc
             return ToolCallResult(
@@ -1112,16 +1128,12 @@ class ToolExecutor(AbstractToolExecutor):
     def _takes_object_as_payload(schema: type, obj: dict) -> bool:
         """Whether an object the schema rejects is delivered as JSON text instead.
 
-        Only a StringInput schema, the declaration for a tool that parses its
-        own payload, takes it, and only when the object does not use the
-        input key itself (then the object was meant as the schema's own
-        shape and its failure is reported).
+        Only a payload schema (StringInput, the declaration for a tool that
+        parses its own payload) takes it, and only when the object does not
+        use the input key itself (then the object was meant as the schema's
+        own shape and its failure is reported).
         """
-        return (
-            isinstance(schema, type)
-            and issubclass(schema, StringInput)
-            and "input" not in obj
-        )
+        return is_payload_schema(schema) and "input" not in obj
 
     @staticmethod
     def _opens_as_schema_json(text: str, schema: type) -> bool:
@@ -1145,11 +1157,7 @@ class ToolExecutor(AbstractToolExecutor):
         close = stripped.find(quote, position + 1)
         if close == -1:
             return False
-        name = stripped[position + 1 : close]
-        if not any(
-            name == field_name or name == field.alias
-            for field_name, field in schema.model_fields.items()
-        ):
+        if stripped[position + 1 : close] not in schema_key_names(schema):
             return False
         position = close + 1
         while position < len(stripped) and stripped[position] in " \t\r\n":
@@ -1158,32 +1166,8 @@ class ToolExecutor(AbstractToolExecutor):
 
     @staticmethod
     def _starts_with_field_rendering(text: str, schema: type) -> bool:
-        """Whether text begins with a declared field name or alias followed by = or :.
-
-        Only the leading identifier is read, in one pass: the name must
-        match exactly (case included), and only spaces or tabs may sit
-        between it and the sign.
-        """
-        stripped = text.lstrip()
-        end = 0
-        while end < len(stripped):
-            char = stripped[end]
-            if not (char.isascii() and (char.isalnum() or char == "_")):
-                break
-            end += 1
-        if end == 0 or stripped[0].isdigit():
-            return False
-        name = stripped[:end]
-        declared = any(
-            name == field_name or name == field.alias
-            for field_name, field in schema.model_fields.items()
-        )
-        if not declared:
-            return False
-        position = end
-        while position < len(stripped) and stripped[position] in " \t":
-            position += 1
-        return position < len(stripped) and stripped[position] in "=:"
+        """Whether text, after leading whitespace, begins with a declared field name or alias and = or :."""
+        return starts_with_field_rendering(text.lstrip(), schema_key_names(schema))
 
     @staticmethod
     def _single_text_target(schema: type) -> Optional[str]:

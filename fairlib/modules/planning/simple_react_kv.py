@@ -7,7 +7,7 @@ import re
 from typing import List, Optional, Tuple
 
 from fairlib.core.limits import limit
-from fairlib.modules.planning.kv_repair import starts_with_field
+from fairlib.core.prompts.schema_render import starts_with_field_rendering
 
 _CHAT_ROLE_PREFIX_RE = re.compile(r"(?is)^(?:\s|assistant|user|system|tool|:|\*)+\n+")
 
@@ -299,51 +299,39 @@ def simple_react_kv_tool_input_remainder(
     return rest.rstrip("\n")
 
 
-def extend_tool_input(
-    first_line: str, remainder: str, field_names: frozenset[str]
-) -> str:
-    """Extend a tool call's first tool_input line with the lines that belong to it.
+def extend_tool_input(remainder: str, field_names: frozenset[str]) -> str:
+    """The tool_input a tool call carries, read from all text after tool_input:.
 
-    first_line is the tool_input text the matcher kept (its first line);
-    remainder is all text after tool_input:, from
-    simple_react_kv_tool_input_remainder. Three cases:
+    remainder is that text (simple_react_kv_tool_input_remainder); the value
+    may start on the label's line or on a later one. Its first non-blank
+    line decides:
 
-    A first line opening a JSON object that does not close on that line
-    extends to the whole object, read from remainder; text after the
-    object is dropped.
+    A line opening a JSON object is that object: the line itself when the
+    object closes on it, else the whole object read from the text, with
+    text after the object dropped (a JSON object has an unambiguous end).
 
-    A first line beginning with a field name from field_names and = or :
-    extends over the following lines that begin with a field name and a
-    sign, begin with whitespace, or are blank, up to the first line at
-    column 0 that is none of those; trailing blank lines are dropped.
+    A line beginning with a field name from field_names and = or : is a
+    field rendering, and the format ends tool_input only at the end of the
+    response, so the whole text is returned: where the rendering ends is
+    for read_field_pairs to decide, and it declines text it cannot read
+    whole.
 
-    Any other first line is returned unchanged. A final answer is not
-    extended here: its body is simple_react_kv_tool_input_remainder.
+    Any other line is returned alone. A final answer is not extended here:
+    its body is simple_react_kv_tool_input_remainder.
     """
-    stripped = first_line.strip()
-    if stripped.startswith("{"):
+    body = remainder.strip()
+    newline = body.find("\n")
+    first = (body if newline < 0 else body[:newline]).strip()
+    if first.startswith("{"):
         try:
-            json.loads(stripped, strict=False)
+            json.loads(first, strict=False)
         except json.JSONDecodeError:
-            source = remainder.lstrip()
             try:
-                _, end = json.JSONDecoder(strict=False).raw_decode(source)
+                _, end = json.JSONDecoder(strict=False).raw_decode(body)
             except json.JSONDecodeError:
-                return first_line
-            return source[:end]
-        return first_line
-    if not starts_with_field(stripped, field_names):
-        return first_line
-    lines = [stripped]
-    for line in remainder.split("\n")[1:]:
-        if (
-            not line.strip()
-            or line[0].isspace()
-            or starts_with_field(line, field_names)
-        ):
-            lines.append(line.rstrip("\r"))
-            continue
-        break
-    while len(lines) > 1 and not lines[-1].strip():
-        lines.pop()
-    return "\n".join(lines)
+                return first
+            return body[:end]
+        return first
+    if starts_with_field_rendering(first, field_names):
+        return body
+    return first

@@ -2,6 +2,7 @@
 
 from typing import Any, Dict, List, Optional, Union
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractMemory, AbstractVectorStore
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
@@ -17,6 +18,24 @@ class WorkingMemory(AbstractMemory):
     """
 
     def __init__(self, max_size: int = 20):
+        """Hold at most max_size messages.
+
+        Raises:
+            ConfigurationError: max_size is not a whole number of at least 2,
+                the smallest window that holds the request of the turn in
+                progress and the newest message after it.
+        """
+        if type(max_size) is not int:
+            raise ConfigurationError(
+                f"WorkingMemory max_size must be an int, got a "
+                f"{type(max_size).__name__}."
+            )
+        if max_size < 2:
+            raise ConfigurationError(
+                f"WorkingMemory max_size must be at least 2, got {max_size}: "
+                "the window keeps the request of the turn in progress and the "
+                "newest message after it."
+            )
         self.history: List[Message] = []
         self.max_size = max_size
 
@@ -32,7 +51,7 @@ class WorkingMemory(AbstractMemory):
             return
         request_at = self.current_request_index(self.history)
         newest_start = len(self.history) - self.max_size
-        if request_at is None or request_at >= newest_start or self.max_size < 2:
+        if request_at is None or request_at >= newest_start:
             self.history = self.history[newest_start:]
             return
         self.history = [self.history[request_at]] + self.history[newest_start + 1 :]

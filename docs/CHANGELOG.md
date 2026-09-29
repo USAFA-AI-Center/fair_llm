@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `WorkingMemory(max_size=...)` refuses a `max_size` below 2
+  or one that is not an `int` with `ConfigurationError` at construction: 2
+  is the smallest window that keeps the request of the turn in progress and
+  the newest message after it, as `AbstractMemory` requires.
+  **Migration:** pass a `max_size` of at least 2 (the default is 20).
+
 - **Breaking:** `GraphingTool` (with its bounded entry point
   `fairlib.modules.action.tools.graphing_render`) and `WebDataExtractor`
   (`fairlib.modules.action.tools.builtin_tools.data_extractor`) are removed,
@@ -49,10 +55,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declare is not read, and the executor refuses it. The comma-only repair
   helpers `repair_mangled_kv_tool_input` and `should_repair_kv_tool_input`
   are removed; `read_field_pairs` in `fairlib.modules.planning.kv_repair` is
-  the reader. SimpleReAct and ReAct's key-value fallback keep a multi-line
-  JSON tool_input whole, and fold the continuation lines of a multi-line
-  field rendering (indented, blank, or another field line), instead of
-  keeping the first line only; a final answer keeps its existing text. The
+  the reader. SimpleReAct and ReAct's key-value fallback read a tool call's tool_input
+  from all text after `tool_input:`, on the label's line or the next: a
+  multi-line JSON object is kept whole, and a field rendering is kept whole
+  through the end of the response, instead of the first line only; a final
+  answer keeps its existing text. In every planner (a JSON planner's string
+  tool_input included) `read_field_pairs` reads a rendering only when its
+  pairs cover the text: a value's first line may start on the line right
+  after its key, and an unquoted value that runs onto a later line starting
+  at column 0 (not blank, not indented, not a declared field line) is not
+  read, since that line may be more of the value or text after it (a
+  closing sentence, an invented `Observation:` line); the executor refuses
+  the text with the hint. A quoted value may hold any lines. The
   SimpleReAct response-format instruction states the tool_input contract
   plainly (the value itself for a one-field tool, or a JSON object mapping
   field names to values), and the ReAct and MultiAction format instructions
@@ -190,8 +204,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `python3` and `python` start the running interpreter as it was started,
   whatever the interpreter's directory holds: from that directory when its
   entry of the name resolves to the running interpreter, otherwise through a
-  script in the child's work directory; `executables=` replaces it, `sh` and `python3` are always added, and a host
-  lacking a declared program refuses every call, naming it. Each declared name
+  script in the child's work directory; `executables=` replaces it, `sh` and `python3` are always added, a name given twice is
+  declared once, and a host lacking a declared program refuses every call, naming it. Each declared name
   is a bare program name, never a path (`"/bin/ls"`, `"."` and `".."` are a
   `ConfigurationError`, which shows a malformed tuple or list of plain `str`
   by its repr and any other value by its type name; `bounded_tool_request`
@@ -209,7 +223,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   screens the command in its JSON form, so a pattern anchored to the start of
   a command or spanning a newline, tab, quote or backslash does not match it
   the way it matches the raw text, and a policy that parses the command must
-  read the `command` field. A timeout (the call's `timeout`, at least 1, or
+  read the `command` field. A command holding a NUL byte, which no program
+  argument can carry, is refused by `ShellInput`, so the executor refuses it
+  with `ToolInputValidationError` before any child starts. A timeout (the call's `timeout`, at least 1, or
   `limits.shell.default_timeout_seconds`, 0 = none; `max_timeout_seconds`,
   0 = no ceiling, refuses a call over it or without one, and is the only
   ceiling; a value no finite float holds, which no wait can be set to, is
@@ -298,12 +314,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the text.
 
 - `fairlib.utils.autograder_utils.create_agent` takes keyword-only
-  `security_manager` (bound by the agent's executor) and `grading_wall_seconds`
-  (when set, the agent also gets `CodeExecutionTool(wall_seconds=...)`; None
-  adds none) (issue 48). `grading_wall_seconds` set with no `security_manager`
-  is a `ConfigurationError` when the agent is built. The coding autograder
-  demo passes a `BasicSecurityManager` built from the settings with a bag granting
-  `code_execution` and the model, and a 60 s wall.
+  `security_manager`, the manager the agent's executor binds for every
+  dispatch (issue 48). A code-running tool is passed in `tools`: the coding
+  autograder demo builds its `CodeExecutionTool` subclass with
+  `wall_seconds=60` and passes it in `tools`, with a `BasicSecurityManager`
+  built from the settings whose capability bag grants `code_execution` and
+  the model.
 
 - **Breaking (config):** `limits.graphing.render_wait_seconds` (the
   `GraphingLimits` group) is removed with `GraphingTool`, and
@@ -343,7 +359,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unpinned message. When summarized messages come before
   the request, the summary exchange sits just before it; when they all
   belong to the request's own turn, it follows the request. The sync
-  `get_history` placeholder follows the same rule. `WorkingMemory` trims the
+  `get_history` placeholder, which summarizes nothing and does not honor
+  pinning, keeps the request verbatim right after the placeholder pair,
+  before the verbatim tail. `WorkingMemory` trims the
   oldest messages but keeps the request of the turn in progress at the head
   of its window; its first message has no special standing.
   **Migration:** a message that must outlive later turns (a leading system
@@ -381,8 +399,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scores (an empty rubric totals 0): it is serialized with the grade but is
   not an input field, so `FinalGrade.model_json_schema()`, the schema a
   grader fills, has no total. A `final_score` supplied at validation (a
-  serialized grade read back, a caller that passes one) must be a whole
-  number equal to that sum, or the grade is a `ValidationError`.
+  serialized grade read back, a caller that passes one) is read as a whole
+  number the way a criterion score is (`8.0` and `"8"` read as 8) and must
+  equal that sum, or the grade is a `ValidationError`: a bool or a value
+  that does not read as a whole number is refused naming its type
+  (`grading_total_not_whole`), a whole number off the sum as
+  `grading_total_mismatch`.
   `GradeEssayFromRubricTool` and `GradeCodeFromRubricTool` never ask the
   model for the total; they read its response leniently
   (`load_leading_json`: a markdown fence, a raw newline inside a string and
@@ -393,7 +415,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `format_report` prints the grade's `final_score`, and
   `GradeAggregator.aggregate` combines a criterion's scores only on its
   agreed `max_score` (the most common one), leaving out a score given on
-  another scale.
+  another scale; each criterion with a score left out gets a consistency
+  warning in `overall_feedback` naming the criterion, how many of its
+  scores were left out, the agreed `max_score`, and each left-out
+  `score/max_score`.
   **Migration:** code that builds a `FinalGrade` stops passing
   `final_score` (a supplied one must equal the criteria sum) and keeps each
   score within its `max_score`; a prompt or schema that asked a model for
@@ -415,13 +440,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `load_leading_json` (`fairlib.core.json_utils`) reads the JSON object or
   array a model wrote at the start of its text: a leading markdown fence
-  is unwrapped, the parse is lenient (`safe_json_loads`), and trailing
-  siblings or prose are ignored; it returns the value and the text parsed,
+  is unwrapped, the parse is lenient (`safe_json_loads`: a raw newline
+  inside a string and an invalid backslash escape are accepted), and
+  trailing siblings or prose are ignored with the same leniency; it returns the value and the text parsed,
   or raises `json.JSONDecodeError`. `strip_markdown_fence` and
   `extract_leading_markdown_fence` live beside it in
   `fairlib.core.json_utils`, so a tool below the planning layer can use
   them; the planners' `try_load_leading_json_value` reads through
-  `load_leading_json`.
+  `load_leading_json`. `load_first_json_value` is its first-value read,
+  which the planners' JSON recovery shares.
+
+- The field-text grammar has one home in `fairlib.core.prompts.schema_render`,
+  beside the renderers it inverts: `schema_key_names` (every name a field is
+  written under), `identifier_end`, `field_pair_head` and
+  `starts_with_field_rendering`, with `FIELD_PAIR_SIGNS` and
+  `FIELD_KEY_PADDING`; `is_payload_schema` sits beside `StringInput` in
+  `fairlib.core.interfaces.tools`. `ToolExecutor`'s field-text refusal and
+  `read_field_pairs` both answer from them.
 
 - `BaseAgent.role_description` is a property: a value set on the agent
   (in a constructor or assigned later) wins, and unset (never set, or set
@@ -434,7 +469,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `role_description` does not reach. `SimpleAgent`'s unset default is the
   planner's `role_definition` through `capture_prompt_configuration`, or "A
   helpful AI assistant." when the planner has none, so a validator rewrite
-  runs under the role the agent answered under.
+  runs under the role the agent answered under. `AgentFactory`
+  (`load_agent`, `load_multi_agent` and the hot-reload `load_prompts_into`)
+  leaves `role_description` unset when the loaded prompts carry a
+  `role_definition` (clearing a value set on a hot-reloaded agent), so it
+  reads the planner's loaded role and follows a later change to it; a
+  loaded empty `role_definition` reads as "A helpful AI assistant.".
   **Migration:** a `BaseAgent` subclass that declared `role_description` as
   a class attribute overrides `_default_role_description` instead (or sets
   `role_description` in its constructor).
@@ -450,8 +490,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `do_sample=True`; a greedy adapter's `describe_config().adapter_kwargs`
   carries no `temperature` or `top_p`.
 
-- **Breaking:** `MCPServer` answers a failed tool call with the protocol's
-  error result (`isError: true`) carrying bounded text, and `MCPClient`
+- **Breaking:** `MCPServer` answers a tool call that fails with a typed
+  fairlib error (any `FairlibError`: the tool's `ToolInvocationError`, or a
+  typed refusal before the tool runs, such as a registry lookup that fails)
+  with the protocol's error result (`isError: true`) carrying bounded text
+  ("Error executing tool '<name>': ..."), and `MCPClient`
   raises `ToolInvocationError` for a result with `isError` set, rather than
   returning the error text as tool output.
   **Migration:** a caller that read an MCP tool's error text from its
@@ -465,6 +508,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ast.Constant`).
 
 ### Fixed
+
+- `KVFinalAnswerStreamFilter` streams a final answer written as one JSON
+  string literal on the one-line Action form with no trailing newline
+  (`Action: tool_name: final_answer tool_input: "..."`): the literal the
+  stream withheld is flushed at the end, as the parser commits it, where
+  the stream sent nothing.
+- ReAct's key-value fallback commits an empty final answer for a body of
+  whitespace only, as the anchored stream filter sends it.
 
 - `SimpleReActPlanner` keeps a multi-line key-value final answer whole: its
   body is everything after `tool_input:` through the end of the response
@@ -531,10 +582,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every observation in the agent loop logs at INFO, a failed tool call's
   and an action-verifier rejection's included: each is a handled outcome
   the model reads as feedback, and `ToolCallPostEvent` or
-  `ActionVerificationEvent` carries it. A tool that raises an untyped
-  exception (not a `FairlibError`) breaks the tool contract, and
-  `ToolExecutor` logs that once at ERROR with its traceback where it wraps
-  the exception into `ToolInvocationError`.
+  `ActionVerificationEvent` carries it. An untyped exception (not a
+  `FairlibError`) on a dispatch is a defect, and `ToolExecutor` logs it once
+  at ERROR with its traceback where it wraps it into `ToolInvocationError`:
+  one the tool raises where the tool runs, and one raised around it (a
+  security-manager hook, an egress check) where the call's result is built,
+  naming the dispatch.
 - `GrepTool` refuses a `glob` that pathlib refuses (such as
   `**/*.md,**/*.txt`) with `ToolInvocationError`, where pathlib's
   `ValueError` escaped the tool; `GlobTool` refuses a bad pattern the same

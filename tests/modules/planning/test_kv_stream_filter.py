@@ -282,6 +282,25 @@ def test_streaming_whitespace_flood_is_capped(restore_settings_singleton):
     assert stream_filter._buffer == ""
 
 
+def test_anchored_whitespace_flood_before_the_body_is_capped(
+    restore_settings_singleton,
+):
+    """Whitespace right after the marker, before any body character, counts
+    against the hold cap; past it the filter is inert."""
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.planner.max_stream_hold_chars = 65536
+    stream_filter = KVFinalAnswerStreamFilter(anchored=True)
+    head = "Thought: x\nAction:\ntool_name: final_answer\ntool_input:"
+    out = stream_filter.feed(head)
+    for _ in range(4):
+        out += stream_filter.feed(" " * (1 << 20))
+    out += stream_filter.feed("never emitted")
+    out += stream_filter.finish()
+    assert out == ""
+    assert stream_filter.feed("tool_input: again\n") == ""
+
+
 def test_used_filter_is_inert():
     stream_filter = KVFinalAnswerStreamFilter()
     stream_filter.feed(FINAL_TURN)
@@ -360,7 +379,6 @@ def test_a_withheld_quoted_body_is_capped(restore_settings_singleton):
     out += stream_filter.feed('"')
     out += stream_filter.finish()
     assert out == ""
-    assert stream_filter._quoted is None
 
 
 def test_a_quoted_word_releases_the_body_as_soon_as_more_text_follows():

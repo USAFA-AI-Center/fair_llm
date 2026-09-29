@@ -47,6 +47,7 @@ from fairlib import (
     WriteFileTool,
     settings,
 )
+from fairlib.core.config_schemas import ShellLimits
 
 MODEL_NAME = "Qwen/Qwen2.5-14B-Instruct"
 
@@ -143,7 +144,14 @@ async def main():
             "Isolation levels this host reaches: "
             + ", ".join(sorted(level.value for level in security.available_levels()))
         )
-        settings.limits.shell.default_timeout_seconds = SHELL_TIMEOUT_SECONDS
+        # The live settings object is the configured seam the shell's isolated
+        # child reads, so the timeout is set there, validated as ShellLimits.
+        settings.limits.shell = ShellLimits.model_validate(
+            {
+                **settings.limits.shell.model_dump(),
+                "default_timeout_seconds": SHELL_TIMEOUT_SECONDS,
+            }
+        )
         print(f"Each shell call runs under a {SHELL_TIMEOUT_SECONDS} s timeout.")
         print(CONFINEMENT_CLAIM)
 

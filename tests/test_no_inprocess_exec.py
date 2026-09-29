@@ -1,10 +1,12 @@
 """No shipped path runs code it was handed as text in the agent's process.
 
 An AST scan of fairlib/: the only reference to exec, eval or compile - by
-bare name (called or bound to another name), as an attribute of builtins
-under any alias, imported from builtins under any name, or through getattr
-on builtins - is in modules/security/code_run.py, whose entry point refuses to run unless its
-process is confined. runpy and code are never imported in fairlib/, and
+bare name (called or bound to another name), as an attribute or item of
+builtins however the module is reached (an import alias, a name it is
+assigned to, sys.modules, an import by a constant name, vars or __dict__),
+imported from builtins under any name, or through getattr on builtins with
+any name, a computed one included - is in modules/security/code_run.py,
+whose entry point refuses to run unless its process is confined. runpy and code are never imported in fairlib/, and
 pickle and marshal never in the security package or core/sandbox.py, the
 code that reads what a child sends back. pytest is never imported in
 fairlib/: the code execution tool's driver imports it inside the isolated
@@ -85,8 +87,37 @@ def _sources() -> list[Path]:
     return sorted(FAIRLIB.rglob("*.py"))
 
 
+def _is_builtins(node: ast.AST, modules: frozenset[str]) -> bool:
+    """Whether node reaches the builtins module or its namespace.
+
+    modules are the names the module is bound to. sys.modules["builtins"],
+    an import of it by a constant name, and vars or __dict__ of it reach it
+    too.
+    """
+    if isinstance(node, ast.Name):
+        return node.id in modules
+    if isinstance(node, ast.Subscript):
+        return isinstance(node.slice, ast.Constant) and node.slice.value == "builtins"
+    if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+        return _is_builtins(node.value, modules)
+    if isinstance(node, ast.Call):
+        if _constant_import(node) == "builtins":
+            return True
+        return (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "vars"
+            and len(node.args) == 1
+            and _is_builtins(node.args[0], modules)
+        )
+    return False
+
+
 def _builtins_aliases(tree: ast.AST) -> frozenset[str]:
-    """The names the builtins module is reachable by in tree, aliases included."""
+    """The names the builtins module is reachable by in tree.
+
+    The import aliases, and every name a reference to the module is
+    assigned to, followed until no new name appears.
+    """
     names = set(BUILTINS_NAMES)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -95,6 +126,22 @@ def _builtins_aliases(tree: ast.AST) -> frozenset[str]:
                 for alias in node.names
                 if alias.name == "builtins" and alias.asname
             )
+    assignments: list[tuple[ast.expr, list[ast.expr]]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            assignments.append((node.value, node.targets))
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value:
+            assignments.append((node.value, [node.target]))
+    grown = True
+    while grown:
+        grown = False
+        for value, targets in assignments:
+            if not _is_builtins(value, frozenset(names)):
+                continue
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id not in names:
+                    names.add(target.id)
+                    grown = True
     return frozenset(names)
 
 
@@ -103,7 +150,8 @@ def _exec_calls(tree: ast.AST) -> list[tuple[int, str]]:
 
     A reference is enough: exec bound to another name, or imported from
     builtins under another name, runs text as code when the new name is
-    called.
+    called. A getattr on builtins whose name is computed is a reference
+    too, since the scan cannot tell which name it reads.
     """
     modules = _builtins_aliases(tree)
     found: list[tuple[int, str]] = []
@@ -113,10 +161,18 @@ def _exec_calls(tree: ast.AST) -> list[tuple[int, str]]:
         elif (
             isinstance(node, ast.Attribute)
             and node.attr in EXEC_NAMES
-            and isinstance(node.value, ast.Name)
-            and node.value.id in modules
+            and _is_builtins(node.value, modules)
         ):
-            found.append((node.lineno, f"{node.value.id}.{node.attr}"))
+            found.append((node.lineno, f"{ast.unparse(node.value)}.{node.attr}"))
+        elif (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.slice, ast.Constant)
+            and node.slice.value in EXEC_NAMES
+            and _is_builtins(node.value, modules)
+        ):
+            found.append(
+                (node.lineno, f"{ast.unparse(node.value)}[{node.slice.value!r}]")
+            )
         elif isinstance(node, ast.ImportFrom) and node.module == "builtins":
             found.extend(
                 (node.lineno, f"from builtins import {alias.name}")
@@ -128,12 +184,13 @@ def _exec_calls(tree: ast.AST) -> list[tuple[int, str]]:
             and isinstance(node.func, ast.Name)
             and node.func.id == "getattr"
             and len(node.args) >= 2
-            and isinstance(node.args[0], ast.Name)
-            and node.args[0].id in modules
-            and isinstance(node.args[1], ast.Constant)
-            and node.args[1].value in EXEC_NAMES
+            and _is_builtins(node.args[0], modules)
         ):
-            found.append((node.lineno, f"getattr(builtins, {node.args[1].value!r})"))
+            name = node.args[1]
+            if not isinstance(name, ast.Constant):
+                found.append((node.lineno, "getattr(builtins, <computed>)"))
+            elif name.value in EXEC_NAMES:
+                found.append((node.lineno, f"getattr(builtins, {name.value!r})"))
     return found
 
 
@@ -228,6 +285,22 @@ def test_code_run_calls_exec_on_compiled_source_once() -> None:
         ("import builtins as b\nb.exec(text)", "b.exec"),
         ("import builtins as b\ngetattr(b, 'eval')(text)", "getattr(builtins, 'eval')"),
         ("e = exec\ne(text)", "exec"),
+        ("__builtins__['eval'](text)", "__builtins__['eval']"),
+        ("b = builtins\nb.eval(text)", "b.eval"),
+        ("b = builtins\nc = b\nc.exec(text)", "c.exec"),
+        ("sys.modules['builtins'].eval(text)", "sys.modules['builtins'].eval"),
+        ("vars(builtins)['eval'](text)", "vars(builtins)['eval']"),
+        ("builtins.__dict__['exec'](text)", "builtins.__dict__['exec']"),
+        (
+            "importlib.import_module('builtins').eval(text)",
+            "importlib.import_module('builtins').eval",
+        ),
+        ("__import__('builtins').exec(text)", "__import__('builtins').exec"),
+        ("getattr(builtins, 'ex' + 'ec')(text)", "getattr(builtins, <computed>)"),
+        (
+            "getattr(sys.modules['builtins'], 'eval')(text)",
+            "getattr(builtins, 'eval')",
+        ),
     ],
 )
 def test_the_scan_catches_every_spelling(source: str, spelling: str) -> None:
@@ -235,7 +308,10 @@ def test_the_scan_catches_every_spelling(source: str, spelling: str) -> None:
 
 
 def test_the_scan_leaves_method_calls_of_the_same_name_alone() -> None:
-    source = "import re\nre.compile('x')\npattern.exec()\n"
+    source = (
+        "import re\nre.compile('x')\npattern.exec()\n"
+        "table['eval'](x)\ngetattr(obj, name)\nb = other\nb.exec()\n"
+    )
     assert _exec_calls(ast.parse(source)) == []
 
 

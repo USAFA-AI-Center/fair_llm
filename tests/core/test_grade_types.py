@@ -152,3 +152,45 @@ class TestFinalGradeDerivedTotal:
                 overall_feedback="f",
                 final_score=supplied,
             )
+
+    @pytest.mark.parametrize("supplied", [8.0, "8"])
+    def test_a_supplied_total_read_as_a_whole_number_like_a_score_validates(
+        self, supplied
+    ):
+        grade = FinalGrade(
+            graded_criteria=[_criterion(8, 10)],
+            overall_feedback="f",
+            final_score=supplied,
+        )
+        assert grade.final_score == 8
+
+    @pytest.mark.parametrize(
+        "supplied,type_name",
+        [(True, "bool"), (None, "NoneType"), (8.5, "float"), ("eight", "str")],
+    )
+    def test_a_supplied_total_that_is_not_a_whole_number_is_refused_by_type(
+        self, supplied, type_name
+    ):
+        with pytest.raises(ValidationError) as caught:
+            FinalGrade(
+                graded_criteria=[_criterion(8, 10)],
+                overall_feedback="f",
+                final_score=supplied,
+            )
+        (error,) = caught.value.errors()
+        assert error["type"] == "grading_total_not_whole"
+        assert error["msg"] == (
+            f"final_score is a {type_name}, not a whole number; final_score "
+            "must equal the sum of the criterion scores (8)."
+        )
+
+    def test_a_whole_number_total_off_the_sum_names_the_mismatch(self):
+        with pytest.raises(ValidationError) as caught:
+            FinalGrade(
+                graded_criteria=[_criterion(8, 10)],
+                overall_feedback="f",
+                final_score="7",
+            )
+        (error,) = caught.value.errors()
+        assert error["type"] == "grading_total_mismatch"
+        assert error["msg"].startswith("final_score 7 is not the sum")

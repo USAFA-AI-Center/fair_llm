@@ -26,7 +26,17 @@ import os
 import shutil
 import signal
 from pathlib import Path
-from typing import Any, Callable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+    cast,
+)
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
@@ -144,6 +154,21 @@ class ShellInput(BaseModel):
         ),
     )
 
+    @field_validator("command")
+    @classmethod
+    def _a_command_a_program_argument_can_carry(cls, value: str) -> str:
+        """Refuse a command holding a NUL byte, which no program argument carries.
+
+        The command is passed to sh as one argument, and an argument ends at
+        its first NUL, so such a command could never start.
+        """
+        if "\0" in value:
+            raise PydanticCustomError(
+                "command_not_executable",
+                "command holds a NUL byte, which no program argument can carry",
+            )
+        return value
+
     @field_validator("timeout")
     @classmethod
     def _a_number_a_wait_can_hold(cls, value: Optional[int]) -> Optional[int]:
@@ -229,13 +254,15 @@ def _declared_programs(executables: object) -> Tuple[str, ...]:
     """The programs a ShellTool declares: sh and the interpreter, then the rest.
 
     The constructor takes a tuple, or the list bounded_construction carries
-    to the child; each entry is a bare program name, never a path.
+    to the child; each entry is a bare program name, never a path. A name
+    given twice is declared once, where it first appears.
     """
     refusal = _program_names_refusal(executables, (tuple, list))
     if refusal is not None:
         raise ConfigurationError(f"ShellTool executables {refusal}")
     given: Tuple[str, ...] = tuple(executables)  # type: ignore[arg-type]
-    return tuple(name for name in _ALWAYS_DECLARED if name not in given) + given
+    always = tuple(name for name in _ALWAYS_DECLARED if name not in given)
+    return tuple(dict.fromkeys(always + given))
 
 
 def _require_isolated_child(tool_name: str) -> None:
@@ -466,7 +493,9 @@ async def _run_command(
                 f"[output collection stopped {grace:g} s after the command "
                 "exited: a background process still held its output]"
             )
-        returncode = transport.get_returncode()
+        # Without a timeout, exited has resolved, and the transport records
+        # the return code before it calls process_exited, so it holds one.
+        exit_code = -1 if timed_out else cast(int, transport.get_returncode())
     finally:
         _release(transport)
     stderr = capture.stderr.text()
@@ -474,7 +503,7 @@ async def _run_command(
         stderr = f"{stderr}\n{note}" if stderr else note
     return ShellResult(
         command=command,
-        exit_code=-1 if timed_out or returncode is None else returncode,
+        exit_code=exit_code,
         stdout=capture.stdout.text(),
         stderr=stderr,
         timed_out=timed_out,

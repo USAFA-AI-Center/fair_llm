@@ -197,14 +197,14 @@ class ReActPlanner(BaseTextPlanner):
                 response_text, anchored=True
             )
             if remainder is not None:
-                tool_input = remainder
+                # A body of whitespace only is empty, as the anchored stream
+                # filter sends it; any other body keeps its edges.
+                tool_input = remainder if remainder.strip() else ""
             self._emit_or_log_kv_fallback(response_text, tool_name)
             return FinalAnswer(text=final_answer_text(tool_input))
         remainder = simple_react_kv_tool_input_remainder(response_text, anchored=True)
         if remainder is not None:
-            tool_input = extend_tool_input(
-                tool_input, remainder, self._tool_field_names(tool_name)
-            )
+            tool_input = extend_tool_input(remainder, self._tool_field_names(tool_name))
         tool_input = self._filter_tool_input(tool_name, tool_input)
         self._emit_or_log_kv_fallback(response_text, tool_name)
         return ToolCallBatch(

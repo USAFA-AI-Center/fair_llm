@@ -75,13 +75,25 @@ async def check_budget_result(ctx: VerificationContext) -> VerificationResult:
     return VerificationResult.approve()
 
 
-def _on_verification(event: ActionVerificationEvent) -> None:
-    status = "passed" if event.passed else f"failed ({event.feedback})"
-    print(f"  [verify] tool={event.tool_name!r} step={event.step} {status}")
+# The observation each tool call returned, keyed by loop step and tool name,
+# so the verification handler can show what the verifier judged.
+_observations: dict[tuple[int | None, str], str] = {}
 
 
 def _on_tool_call(event: ToolCallPostEvent) -> None:
+    _observations[(event.step, event.tool_name)] = event.observation
     print(f"  [tool] {event.tool_name} {event.tool_input!r} -> {event.observation}")
+
+
+def _on_verification(event: ActionVerificationEvent) -> None:
+    status = "passed" if event.passed else "failed"
+    print(f"  [verify] tool={event.tool_name!r} step={event.step} {status}")
+    if not event.passed:
+        # A failed check appends its feedback to the observation, and the
+        # agent reads both on its next step.
+        observation = _observations.get((event.step, event.tool_name), "")
+        print(f"    observation the agent read: {observation}")
+        print(f"    with the verifier's feedback: {event.feedback}")
 
 
 async def main() -> None:
@@ -96,9 +108,7 @@ async def main() -> None:
         "You are a budget assistant. Your job is to perform the budget "
         "calculations the user asks for.\n"
         "You reason step-by-step to determine the best course of action. "
-        "When you call safe_calculator, pass only a pure arithmetic "
-        "expression in the expression field (for example '45 * 11'), with "
-        "no words or question marks. Keep final answers short."
+        "Use safe_calculator for the arithmetic. Keep final answers short."
     )
 
     agent = SimpleAgent(
@@ -120,15 +130,8 @@ async def main() -> None:
     for question in questions:
         print(f"\nYou: {question}")
         print("Running gather -> act -> verify...")
-        seen = len(agent.memory.get_history())
         answer = await agent.arun(question)
         print(f"Agent: {answer}")
-        # The observation committed to memory is what the agent read on its
-        # next step, including any verifier feedback appended to it.
-        for message in agent.memory.get_history()[seen:]:
-            if "Verification failed" in message.content:
-                print(f"  (observation the agent read: {message.content!r})")
-                break
     print("\nPost-action verification demo complete.")
 
 

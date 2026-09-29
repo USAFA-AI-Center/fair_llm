@@ -267,17 +267,16 @@ class SimpleReActPlanner(BaseTextPlanner):
 
         A final answer's body is everything after tool_input: through the
         end of the response (simple_react_kv_tool_input_remainder), the
-        text KVFinalAnswerStreamFilter streams. Any other tool's first line
-        is extended by extend_tool_input.
+        text KVFinalAnswerStreamFilter streams. Any other tool's tool_input
+        is read from the same text by extend_tool_input; first_line, the
+        matcher's value, stands only when there is no such text.
         """
         remainder = simple_react_kv_tool_input_remainder(response_text)
         if remainder is None:
             return first_line
         if self._is_final_answer_name(tool_name):
             return remainder
-        return extend_tool_input(
-            first_line, remainder, self._tool_field_names(tool_name)
-        )
+        return extend_tool_input(remainder, self._tool_field_names(tool_name))
 
     @staticmethod
     def _kv_shape_error_text(missing: tuple[str, ...]) -> str:

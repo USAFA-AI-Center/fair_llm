@@ -9,6 +9,7 @@ summarized like any other unpinned message once a later request exists.
 
 import pytest
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent
 from fairlib.core.interfaces.memory import AbstractMemory
@@ -236,6 +237,23 @@ class TestMidTurnCompaction:
         assert current in history
         assert history[_genuine_requests(history)[-1]] is current
 
+    def test_the_sync_placeholder_of_a_single_long_turn_precedes_its_request(self):
+        """The sync placeholder summarizes nothing: the placeholder pair comes
+        first, then the request verbatim, then the verbatim tail."""
+        memory = self._memory()
+        request = _user("one long task")
+        memory.add_message(request)
+        for step in range(6):
+            memory.add_message(_call(f"step {step}"))
+            memory.add_message(_observation(str(step)))
+
+        history = memory.get_history()
+
+        assert [m.role for m in history[:2]] == ["user", "assistant"]
+        assert history[1].content == "...summary..."
+        assert history[2] is request
+        assert history[3:] == memory.history[-4:]
+
 
 @pytest.mark.asyncio
 async def test_a_sixty_five_turn_session_keeps_the_contract():
@@ -287,3 +305,30 @@ def test_working_memory_trimming_keeps_the_request():
     assert len(history) == 4
     assert history[0] is request
     assert history[-1].content == "Observation: 3"
+
+
+@pytest.mark.parametrize("max_size", [1, 0, -1])
+def test_a_working_memory_window_too_small_for_the_request_is_refused(max_size):
+    with pytest.raises(ConfigurationError, match="at least 2"):
+        WorkingMemory(max_size=max_size)
+
+
+@pytest.mark.parametrize("max_size", [2.0, True, "3"])
+def test_a_working_memory_max_size_that_is_not_an_int_is_refused(max_size):
+    with pytest.raises(ConfigurationError, match="must be an int"):
+        WorkingMemory(max_size=max_size)
+
+
+def test_the_smallest_working_memory_window_keeps_the_request_and_the_newest():
+    memory = WorkingMemory(max_size=2)
+    request = _user("the task")
+    memory.add_message(request)
+    for step in range(3):
+        memory.add_message(_call(str(step)))
+        memory.add_message(_observation(str(step)))
+
+    history = memory.get_history()
+
+    assert history[0] is request
+    assert history[1].content == "Observation: 2"
+    assert len(history) == 2

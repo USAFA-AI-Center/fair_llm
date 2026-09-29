@@ -860,7 +860,7 @@ async def test_rejects_non_user_role_message(real_memory_components, build_agent
         await agent.arun(bad, validator=_validator, max_retries=2)
 
 
-# -- The rewrite request asks for the answer alone ----------------------
+# The rewrite request asks for the answer alone.
 
 
 async def _rewrite_messages(components, build_agent, **agent_kwargs):
@@ -893,7 +893,7 @@ async def test_the_rewrite_request_asks_for_the_answer_alone(
     assert "they are correct" not in request
 
 
-# -- The rewrite's system message --------------------------------------
+# The rewrite's system message.
 
 
 def _planner_with_role(components, role_definition):
