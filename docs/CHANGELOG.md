@@ -9,6 +9,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** JSON a model writes is read by one decoder in
+  `fairlib.core.json_utils` (`safe_json_loads`, `load_first_json_value`,
+  `load_leading_json`), which refuses a JSON object that repeats a key, at
+  any depth, with `PlannerParseError` naming the key, instead of keeping the
+  last value; it raises only `json.JSONDecodeError` (no JSON value) or
+  `PlannerParseError` (nesting too deep, or a number over the interpreter's
+  integer digit limit). The executor, every text planner, the grading tools
+  and `format_report` read through it: `ToolExecutor` accepts a JSON-object
+  tool_input with an invalid backslash escape (a regex, a Windows path,
+  LaTeX) exactly as the planners do, and refuses the decoder's refusals
+  with the schema hint. `load_first_json_value` and `load_leading_json`
+  return `retained` as the model's own text (a prefix of the stripped
+  text), never the sanitized form, so
+  `LeadingJsonRecoveredEvent.retained_length` counts characters the model
+  wrote. `sanitize_json_string` runs in linear time.
+  **Migration:** a caller that relied on the last of repeated keys receives
+  `PlannerParseError`; catch it beside `json.JSONDecodeError`.
+
+- `read_tool_input_text(text, schema)` in
+  `fairlib.core.prompts.schema_render` (module `__all__`, with
+  `ToolInputShape`, `ToolInputText`, `opens_as_schema_json` and
+  `schema_wire_keys`) is the one classifier of tool_input text the executor
+  and the text planners share: one JSON object (OBJECT), a JSON call of the
+  tool's fields that is not one object or that the decoder refuses
+  (BROKEN_OBJECT), a field rendering (FIELD_TEXT), or a value in its own
+  right (FREE_TEXT). `AbstractToolExecutor`'s conversion rules state it.
+
+- **Breaking:** A field that the input schema validates only by its alias
+  is named by that alias (its wire key, `schema_wire_keys`) everywhere the
+  model reads it: the catalog field lines, the "Example call" line (nested
+  models included), the executor's refusal hint, and the dict the field
+  reader builds; a schema that validates by name keeps the field name.
+  `schema_key_names` covers every spelling (the field name, the alias, the
+  validation alias and each string of an `AliasChoices`), and the ReAct and
+  SimpleReAct JSON filter keeps a key written under any of them.
+  `allowed_keys_for_tool` is removed from `fairlib.modules.planning.kv_repair`
+  and `filter_tool_input_to_schema` takes the key set (an empty set filters
+  nothing).
+  **Migration:** pass `schema_key_names(schema)` keys to
+  `filter_tool_input_to_schema`; a prompt snapshot of a tool with an
+  alias-only field regenerates.
+
+- **Breaking:** `fairlib.core.sandbox.is_plain_name` is the one plain-name
+  predicate (a non-empty str with no slash or NUL, neither `.` nor `..`),
+  used for an artifact's file name and a tool's declared program name; it
+  replaces `is_artifact_name`.
+  **Migration:** call `is_plain_name`.
+
 - **Breaking:** `WorkingMemory(max_size=...)` refuses a `max_size` below 2
   or one that is not an `int` with `ConfigurationError` at construction: 2
   is the smallest window that keeps the request of the turn in progress and
@@ -45,8 +93,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   string that begins with a declared field name or alias followed by `=` or
   `:` (so `path:run_checks.py` is refused with the hint instead of reaching
   read_file as a file name), and a string that opens as a JSON object keyed
-  by a declared field but does not parse (a broken JSON call, refused with
-  the hint instead of wrapped as text). A tool whose input_schema is `StringInput`
+  by a declared field (quoted or unquoted) but is not one JSON object with
+  nothing after it (text after the object, a trailing comma, a comment, a
+  second object), or that the JSON decoder refuses (a repeated key, nesting
+  too deep, a number too long) - a broken JSON call, refused with the hint
+  instead of wrapped as text or cut to a piece. A tool whose input_schema is `StringInput`
   receives a JSON object as text when the object has no `input` key. Every
   text planner (SimpleReAct, ReAct and MultiAction) reads tool_input written
   as field=value or field: value pairs (space, comma or newline separated,
@@ -56,15 +107,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   helpers `repair_mangled_kv_tool_input` and `should_repair_kv_tool_input`
   are removed; `read_field_pairs` in `fairlib.modules.planning.kv_repair` is
   the reader. SimpleReAct and ReAct's key-value fallback read a tool call's tool_input
-  from all text after `tool_input:`, on the label's line or the next: a
-  multi-line JSON object is kept whole, and a field rendering is kept whole
-  through the end of the response, instead of the first line only; a final
-  answer keeps its existing text. In every planner (a JSON planner's string
+  from the text after `tool_input:` through the end of the response: the
+  value starts on the label's line, or on exactly the next line when only
+  whitespace follows the label (whitespace only is the empty value); a
+  blank line before the value, or a value line that begins with `Thought:`,
+  `Action:`, `tool_name:`, `tool_input:` or `Observation:` (any case, unless
+  that name is one of the tool's declared fields), refuses the turn with
+  `PlannerParseError`, so an invented Observation or a next turn is never
+  dispatched. The indentation of the `tool_input:` line is removed from the
+  lines after it, so an indented Action block reads as one at column 0. A
+  JSON-shaped value and a field rendering are sent whole for the executor
+  and the field reader to decide on; any other text keeps only its first
+  line. A final answer keeps its existing text. In every planner (a JSON planner's string
   tool_input included) `read_field_pairs` reads a rendering only when its
   pairs cover the text: a value's first line may start on the line right
   after its key, and an unquoted value that runs onto a later line starting
-  at column 0 (not blank, not indented, not a declared field line) is not
-  read, since that line may be more of the value or text after it (a
+  at column 0 (not blank, not indented, not a declared field line), a value
+  after a blank line (whatever its indentation), and a comma plus a line
+  break before a field line are not read (a comma separates pairs only on
+  one line, and a comma ending the last value is kept), since that line may be more of the value or text after it (a
   closing sentence, an invented `Observation:` line); the executor refuses
   the text with the hint. A quoted value may hold any lines. The
   SimpleReAct response-format instruction states the tool_input contract
@@ -319,7 +380,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   autograder demo builds its `CodeExecutionTool` subclass with
   `wall_seconds=60` and passes it in `tools`, with a `BasicSecurityManager`
   built from the settings whose capability bag grants `code_execution` and
-  the model.
+  the model. The role text is the planner's `role_definition`, the role
+  the model is prompted with; the agent's `role_description` reads it.
 
 - **Breaking (config):** `limits.graphing.render_wait_seconds` (the
   `GraphingLimits` group) is removed with `GraphingTool`, and
@@ -404,7 +466,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   equal that sum, or the grade is a `ValidationError`: a bool or a value
   that does not read as a whole number is refused naming its type
   (`grading_total_not_whole`), a whole number off the sum as
-  `grading_total_mismatch`.
+  `grading_total_mismatch`, whatever mapping the grade is read from.
+  `GradingCriterion` refuses a bool `score` or `max_score`
+  (`grading_score_not_whole`).
   `GradeEssayFromRubricTool` and `GradeCodeFromRubricTool` never ask the
   model for the total; they read its response leniently
   (`load_leading_json`: a markdown fence, a raw newline inside a string and
@@ -418,7 +482,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another scale; each criterion with a score left out gets a consistency
   warning in `overall_feedback` naming the criterion, how many of its
   scores were left out, the agreed `max_score`, and each left-out
-  `score/max_score`.
+  `score/max_score`; graders split on a criterion's `max_score` with no
+  single most common value are a `ConfigurationError`, since no scale is
+  agreed.
   **Migration:** code that builds a `FinalGrade` stops passing
   `final_score` (a supplied one must equal the criteria sum) and keeps each
   score within its `max_score`; a prompt or schema that asked a model for
@@ -509,6 +575,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `format_turn_for_memory` in all three text planners stores a final answer
+  whose text is itself one JSON string literal (such as `"hi"`) as its JSON
+  rendering, so the stored turn reads back to the same text; SimpleReAct
+  stores a tool call in the key-value form only when its tool_input is one
+  line equal to its strip that the parser would not read as a format label,
+  and in the JSON form otherwise.
+- SimpleReAct's worked-example splitter ends a turn at a line-start
+  `Observation:` after its `tool_input:` line, as well as at the next
+  `Thought:`.
+- `format_report` reads the grade with `safe_json_loads`: a grade holding a
+  LaTeX escape is read, and a repeated key, deep nesting or an over-long
+  number degrades to the "Could not parse the final AI evaluation" report.
+
 - `KVFinalAnswerStreamFilter` streams a final answer written as one JSON
   string literal on the one-line Action form with no trailing newline
   (`Action: tool_name: final_answer tool_input: "..."`): the literal the
@@ -578,7 +657,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `MCPClient` connect failure names its real cause: each leaf of the
   transport's exception group and the root of its cause chain, bounded,
   where it read "unhandled errors in a TaskGroup"; the `MCPError` chains
-  the original error.
+  the original error. The cause walk never truth-tests an exception, so
+  one whose `__bool__` raises is still followed.
 - Every observation in the agent loop logs at INFO, a failed tool call's
   and an action-verifier rejection's included: each is a handled outcome
   the model reads as feedback, and `ToolCallPostEvent` or

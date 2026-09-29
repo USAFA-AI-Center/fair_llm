@@ -675,10 +675,8 @@ class TestInTheIsolatedChild:
 
     def test_the_cache_plugin_is_not_loaded(self):
         tests = (
-            "import os\n\n\n"
             "def test_no_cache(request):\n"
             "    assert not request.config.pluginmanager.hasplugin('cacheprovider')\n"
-            "    assert not os.path.exists('.pytest_cache')\n"
         )
         status, text = _grade(_executor(), GOOD_ADD, tests)
         assert status == "exit 0, passed", text

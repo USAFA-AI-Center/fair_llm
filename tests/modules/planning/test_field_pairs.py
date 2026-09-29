@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Optional
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from fairlib.core.interfaces.tools import StringInput
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileInput
@@ -13,6 +13,7 @@ from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import CalculatorInput
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput
+from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileInput
 from fairlib.modules.planning import kv_repair
 from fairlib.modules.planning.kv_repair import read_field_pairs
 
@@ -136,6 +137,28 @@ def test_an_alias_stays_the_alias_when_the_schema_validates_by_alias_only():
     assert read == {"file_path": "x.py", "mode": "w"}
     assert read is not None
     _AliasOnlyInput.model_validate(read)
+
+
+class _ValidationAliasInput(BaseModel):
+    path: str = Field(validation_alias="file")
+
+
+class _AliasChoicesInput(BaseModel):
+    path: str = Field(validation_alias=AliasChoices("file", "filename"))
+
+
+@pytest.mark.parametrize(
+    ("text", "schema", "expected"),
+    [
+        ("file=x.py", _ValidationAliasInput, {"file": "x.py"}),
+        ("filename=x.py", _AliasChoicesInput, {"file": "x.py"}),
+        ("file=x.py", _AliasChoicesInput, {"file": "x.py"}),
+    ],
+)
+def test_a_validation_alias_spelling_reads_into_the_wire_key(text, schema, expected):
+    read = read_field_pairs(text, schema)
+    assert read == expected
+    assert schema.model_validate(read).path == "x.py"
 
 
 def test_reads_a_nested_key_prefix_once():
@@ -297,11 +320,44 @@ def test_adversarial_input_reads_in_linear_time(text: str, monkeypatch):
     assert 0 < calls <= len(text)
 
 
-def test_no_value_is_left_with_trailing_separators():
+def test_a_one_line_comma_run_separates_pairs_and_trailing_whitespace_is_dropped():
     read: Optional[dict[str, object]] = read_field_pairs(
-        "path=x.py ,\n offset=3 ,\n", ReadFileInput
+        "path=x.py , offset=3 \n", ReadFileInput
     )
     assert read == {"path": "x.py", "offset": "3"}
+
+
+@pytest.mark.parametrize(
+    ("text", "schema", "expected"),
+    [
+        ("command: echo a,", ShellInput, {"command": "echo a,"}),
+        (
+            "path: a.csv content: a,b,",
+            WriteFileInput,
+            {"path": "a.csv", "content": "a,b,"},
+        ),
+        (
+            "path: a.py\ncontent: x = [1,\n    2,",
+            WriteFileInput,
+            {"path": "a.py", "content": "x = [1,\n    2,"},
+        ),
+        ("path=x.py offset=3 ,", ReadFileInput, {"path": "x.py", "offset": "3 ,"}),
+    ],
+)
+def test_a_comma_ending_the_last_value_is_part_of_it(text: str, schema, expected):
+    assert read_field_pairs(text, schema) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "path: m.py\nold_string: x = [1, 2,\nnew_string: x = [1, 2",
+        "path: m.py ,\nold_string: a\nnew_string: b",
+        "path: m.py\n,\nold_string: a\nnew_string: b",
+    ],
+)
+def test_a_comma_and_a_line_break_before_a_field_line_are_not_read(text: str):
+    assert read_field_pairs(text, EditFileInput) is None
 
 
 def test_an_empty_value_before_the_next_pair_reads_as_empty():
@@ -367,6 +423,51 @@ def test_a_value_on_the_line_after_its_key_is_read(text: str, expected):
 def test_a_blank_line_between_a_key_and_prose_is_not_read_as_the_value():
     text = "path: a.py\nold_string: x\nnew_string:\n\nThis fixes the bug."
     assert read_field_pairs(text, EditFileInput) is None
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "new_string:\n\n    return 1",
+        'new_string:\n\n    "y"',
+        "new_string:\n  \n  return 1",
+        "new_string:\r\n\r\n    return 1",
+    ],
+)
+def test_an_indented_value_after_a_blank_line_is_not_read(tail: str):
+    assert read_field_pairs(f"path: a.py\nold_string: x\n{tail}", EditFileInput) is None
+
+
+class _CodeInput(BaseModel):
+    code: str
+
+
+def test_a_quoted_value_after_a_blank_line_is_not_read():
+    assert read_field_pairs("code:\n\n  'x'", _CodeInput) is None
+
+
+def test_a_comma_line_at_column_zero_declines_and_an_indented_one_is_read():
+    assert read_field_pairs("code: a\n,\n  b", _CodeInput) is None
+    assert read_field_pairs("code: a\n  ,\n  b", _CodeInput) == {"code": "a\n  ,\n  b"}
+
+
+class _NoteInput(BaseModel):
+    text: str
+    count: int = 1
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "text=meeting at 10:30 tomorrow count=2",
+            {"text": "meeting at 10:30 tomorrow", "count": "2"},
+        ),
+        ("text=solve 2x=4 count=2", {"text": "solve 2x=4", "count": "2"}),
+    ],
+)
+def test_a_digit_led_word_and_sign_inside_a_value_is_not_a_field(text, expected):
+    assert read_field_pairs(text, _NoteInput) == expected
 
 
 @pytest.mark.parametrize("text", ["path:\n  'a.py'", 'path:\r\n\t"a.py"'])

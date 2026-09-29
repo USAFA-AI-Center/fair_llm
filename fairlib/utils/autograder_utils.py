@@ -23,10 +23,12 @@ from fairlib import (
     ToolRegistry,
     WorkingMemory,
 )
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.json_utils import safe_json_loads
 from fairlib.core.limits import bounded, limit
 from fairlib.core.log import get_logger
+from fairlib.core.prompts import RoleDefinition
 from fairlib.core.text_hygiene import (
     collapse_untrusted_text,
     strip_invisible_text,
@@ -115,6 +117,9 @@ def create_agent(
 ) -> SimpleAgent:
     """Build a SimpleAgent with a ReActPlanner, ToolExecutor, and WorkingMemory.
 
+    role_description is the planner's role definition, so it is the role the
+    model is prompted with, and the agent's role_description reads it.
+
     A toolless agent still gets a ToolExecutor over an empty ToolRegistry.
     Stateless suits committee workers that plan every delegation fresh.
     Passing events shares one bus between the agent and its executor so
@@ -130,13 +135,16 @@ def create_agent(
     tool_registry = ToolRegistry()
     for tool in tools or []:
         tool_registry.register_tool(tool)
+    planner = ReActPlanner(llm, tool_registry)
+    # The role is the planner's role_definition, the text the model's prompt
+    # carries; the agent's role_description reads it from there.
+    planner.prompt_builder.role_definition = RoleDefinition(role_description)
     return SimpleAgent(
         llm,
-        ReActPlanner(llm, tool_registry),
+        planner,
         ToolExecutor(tool_registry, security_manager, events=events),
         WorkingMemory(),
         stateless=stateless,
-        role_description=role_description,
         events=events,
     )
 
@@ -154,7 +162,7 @@ def format_report(grade_json_str: str, filename: str) -> str:
     safe_name = collapse_untrusted_text(filename, _name_cap())
     safe_raw = _safe_display(grade_json_str)
     try:
-        raw_data = json.loads(grade_json_str)
+        raw_data = safe_json_loads(grade_json_str)
 
         # A bare score or list parses as JSON but is not an evaluation.
         if not isinstance(raw_data, dict):
@@ -217,14 +225,12 @@ def format_report(grade_json_str: str, filename: str) -> str:
             f"Could not validate the final AI evaluation against the expected format. Details: {e}\n\n"
             f"Raw Output:\n{safe_raw}"
         )
-    except (ValueError, TypeError) as e:
-        # ValueError, not just json.JSONDecodeError: json.loads raises a bare
-        # ValueError (not the JSONDecodeError subclass) when a JSON integer
-        # literal exceeds CPython's int-string digit limit, which a grading
-        # model can emit under prompt steering. Both are parse failures of
-        # the same json.loads call, so they degrade to the same report.
-        # ValidationError is caught above this, so widening here does not
-        # steal it.
+    except (json.JSONDecodeError, PlannerParseError, TypeError) as e:
+        # safe_json_loads raises JSONDecodeError for text that is not JSON
+        # and PlannerParseError for JSON it refuses (a repeated key, nesting
+        # too deep, a number too long to convert), which a grading model can
+        # emit under prompt steering; TypeError is a payload that is not
+        # text. Each degrades to the same report.
         logger.error(
             "Could not parse the final JSON evaluation for %s. Error: %s. "
             "Raw output: %s",
@@ -236,16 +242,6 @@ def format_report(grade_json_str: str, filename: str) -> str:
             f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
             f"Could not parse the final AI evaluation. Details: {e}\n\n"
             f"Raw Output:\n{safe_raw}"
-        )
-    except RecursionError:
-        # A pathologically nested payload (deep bracket text echoed by the
-        # model) must degrade to a report error like any other bad output,
-        # not escape as a bare RecursionError. The raw payload is withheld:
-        # re-rendering something that deep helps nobody.
-        logger.error("Grade JSON for %s is nested too deeply to parse.", safe_name)
-        return (
-            f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
-            f"The AI evaluation was nested too deeply to parse safely."
         )
     except Exception as e:
         # This function renders untrusted grading-model output and its
@@ -316,9 +312,19 @@ class GradeAggregator:
             # Graders should agree on max_score; the most common value is the
             # criterion's scale. A score out of another max_score is not on
             # that scale, so it is left out rather than averaged in, and a
-            # consistency warning names every score left out.
+            # consistency warning names every score left out. With no single
+            # most common value there is no agreed scale to keep.
             max_scores = [entry.max_score for entry in entries]
-            max_score = max(set(max_scores), key=max_scores.count)
+            counts = {value: max_scores.count(value) for value in max_scores}
+            top = max(counts.values())
+            leaders = sorted(value for value, count in counts.items() if count == top)
+            if len(leaders) > 1:
+                raise ConfigurationError(
+                    f"Graders disagree on the max_score of '{criterion_name}' "
+                    f"with no majority ({', '.join(str(v) for v in leaders)}); "
+                    "the scores cannot be combined."
+                )
+            max_score = leaders[0]
             scores = [entry.score for entry in entries if entry.max_score == max_score]
             dropped = [
                 f"{entry.score}/{entry.max_score}"

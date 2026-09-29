@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-import json
 import re
+from collections.abc import Collection
 from typing import List, Optional, Tuple
 
+from pydantic import BaseModel
+
+from fairlib.core.errors import PlannerParseError
 from fairlib.core.limits import limit
-from fairlib.core.prompts.schema_render import starts_with_field_rendering
+from fairlib.core.message import OBSERVATION_PREFIX
+from fairlib.core.prompts.schema_render import (
+    ToolInputShape,
+    read_tool_input_text,
+    schema_key_names,
+)
 
 _CHAT_ROLE_PREFIX_RE = re.compile(r"(?is)^(?:\s|assistant|user|system|tool|:|\*)+\n+")
 
@@ -44,7 +52,12 @@ def _only_whitespace_to_line_start(text: str, idx: int) -> bool:
 
 
 def _find_line_label(
-    text: str, label: str, start: int = 0, *, lower: Optional[str] = None
+    text: str,
+    label: str,
+    start: int = 0,
+    *,
+    lower: Optional[str] = None,
+    end: Optional[int] = None,
 ) -> int:
     """Find label at start-of-line with optional indent, case-insensitive.
 
@@ -53,14 +66,16 @@ def _find_line_label(
     quote precedes the key name. lower, when given, is text.lower(): a
     caller that searches the same text many times passes it, so the text
     is lowercased once and each search costs only the distance it covers.
-    The other finders take lower the same way.
+    The other finders take lower the same way. end, when given, bounds the
+    search to text[:end].
     """
     if lower is None:
         lower = text.lower()
     needle = label.lower()
+    stop = len(lower) if end is None else end
     pos = start
     while True:
-        idx = lower.find(needle, pos)
+        idx = lower.find(needle, pos, stop)
         if idx < 0:
             return -1
         if _only_whitespace_to_line_start(text, idx):
@@ -193,6 +208,28 @@ SIMPLE_REACT_KV_LABELS: Tuple[str, ...] = (
     "tool_input:",
 )
 
+# The labels that structure a transcript: the response's own lines and the
+# Observation: line the framework writes after a tool call.
+_OBSERVATION_LABEL = OBSERVATION_PREFIX.strip()
+_SCAFFOLDING_LABELS: Tuple[str, ...] = SIMPLE_REACT_KV_LABELS + (_OBSERVATION_LABEL,)
+
+
+def kv_scaffolding_label(line: str, field_names: Collection[str]) -> Optional[str]:
+    """The format label line begins with (after whitespace, in any case), or None.
+
+    The labels are Thought:, Action:, tool_name:, tool_input: and
+    Observation:. A label whose name, as the line writes it, is one of
+    field_names is the tool's own field line, not scaffolding.
+    """
+    stripped = line.lstrip()
+    lowered = stripped.lower()
+    for label in _SCAFFOLDING_LABELS:
+        if lowered.startswith(label.lower()):
+            if stripped[: len(label) - 1] in field_names:
+                return None
+            return label
+    return None
+
 
 def missing_simple_react_kv_labels(response_text: str) -> Tuple[str, ...]:
     """Return the wire-format labels a response omits, in contract order.
@@ -218,10 +255,11 @@ def simple_react_kv_blocks(text: str) -> List[str]:
     the matcher's own walk, so its Action:, tool_name:, and tool_input:
     are found exactly as a live response's are, and a further Thought:
     line before the Action: stays inside the turn's thought. A turn ends at
-    the next line-start Thought: after its tool_input: line; a turn missing
-    a label runs to the end of the text, so the parser can say what is
-    wrong with it. Text over the KV matching cap is not searched and comes
-    back whole, and the parser declines it under the same bound.
+    the next line-start Thought: or Observation: after its tool_input:
+    line, and the next turn starts at that Thought:; a turn missing a label
+    runs to the end of the text, so the parser can say what is wrong with
+    it. Text over the KV matching cap is not searched and comes back whole,
+    and the parser declines it under the same bound.
     """
     if not _within_kv_cap(text):
         return [text]
@@ -237,7 +275,16 @@ def simple_react_kv_blocks(text: str) -> List[str]:
             blocks.append(text[start:])
             break
         following = _find_line_label(text, "Thought:", line_end, lower=lower)
-        blocks.append(text[start:] if following < 0 else text[start:following])
+        # Searched only up to the next turn, so the walk stays linear.
+        observation = _find_line_label(
+            text,
+            _OBSERVATION_LABEL,
+            line_end,
+            lower=lower,
+            end=following if following >= 0 else None,
+        )
+        turn_end = observation if observation >= 0 else following
+        blocks.append(text[start:] if turn_end < 0 else text[start:turn_end])
         start = following
     return blocks
 
@@ -299,39 +346,79 @@ def simple_react_kv_tool_input_remainder(
     return rest.rstrip("\n")
 
 
-def extend_tool_input(remainder: str, field_names: frozenset[str]) -> str:
-    """The tool_input a tool call carries, read from all text after tool_input:.
+def simple_react_kv_tool_input_value(
+    response_text: str,
+    schema: Optional[type[BaseModel]],
+    *,
+    anchored: bool = False,
+) -> Optional[str]:
+    """The tool_input a key-value tool call carries, or None without the KV shape.
 
-    remainder is that text (simple_react_kv_tool_input_remainder); the value
-    may start on the label's line or on a later one. Its first non-blank
-    line decides:
+    The format ends tool_input at the end of the response, so the value is
+    the text after tool_input: through the end, read by these rules:
 
-    A line opening a JSON object is that object: the line itself when the
-    object closes on it, else the whole object read from the text, with
-    text after the object dropped (a JSON object has an unambiguous end).
+    It starts on the label's line when there is text after the label, else
+    on exactly the next line. Only whitespace after the label is the empty
+    value; a blank next line with more text after it is refused, since the
+    value's start is then a guess.
 
-    A line beginning with a field name from field_names and = or : is a
-    field rendering, and the format ends tool_input only at the end of the
-    response, so the whole text is returned: where the rendering ends is
-    for read_field_pairs to decide, and it declines text it cannot read
-    whole.
+    The indentation of the label's own line is removed from each following
+    line that starts with it, so an indented Action block reads as one
+    written at column 0.
 
-    Any other line is returned alone. A final answer is not extended here:
-    its body is simple_react_kv_tool_input_remainder.
+    A value line that begins with a format label (Thought:, Action:,
+    tool_name:, tool_input: or Observation:, in any case) is refused: the
+    response must end after tool_input, and such a line is the model going
+    on with a turn of its own. A label that is one of the tool's declared
+    field names is a field line.
+
+    The value is then classified against schema (read_tool_input_text):
+    JSON-shaped text and a field rendering are sent whole, for the
+    executor and the field reader to decide on; free text is sent as its
+    first line. A final answer is not read here: its body is
+    simple_react_kv_tool_input_remainder.
+
+    Raises:
+        PlannerParseError: when the value starts after a blank line or a
+            value line is a format label. The response rides on raw_output.
     """
-    body = remainder.strip()
-    newline = body.find("\n")
-    first = (body if newline < 0 else body[:newline]).strip()
-    if first.startswith("{"):
-        try:
-            json.loads(first, strict=False)
-        except json.JSONDecodeError:
-            try:
-                _, end = json.JSONDecoder(strict=False).raw_decode(body)
-            except json.JSONDecodeError:
-                return first
-            return body[:end]
-        return first
-    if starts_with_field_rendering(first, field_names):
-        return body
-    return first
+    located = _locate_kv_fields(response_text, anchored=anchored)
+    if located is None:
+        return None
+    text, _after_thought, _action_at, _after_tool_name, tool_input_at = located
+    label_line_start = text.rfind("\n", 0, tool_input_at) + 1
+    label_line = text[label_line_start:tool_input_at]
+    indent = label_line[: len(label_line) - len(label_line.lstrip(" \t"))]
+    first, newline, following = text[tool_input_at + len("tool_input:") :].partition(
+        "\n"
+    )
+    lines = following.split("\n") if newline else []
+    if indent:
+        lines = [
+            line[len(indent) :] if line.startswith(indent) else line for line in lines
+        ]
+    if first.strip():
+        value_lines = [first.lstrip(), *lines]
+    elif not any(line.strip() for line in lines):
+        return ""
+    elif not lines[0].strip():
+        raise PlannerParseError(
+            "tool_input's value must start on its line or the next; it starts "
+            "after a blank line.",
+            raw_output=response_text,
+        )
+    else:
+        value_lines = lines
+    names = () if schema is None else schema_key_names(schema)
+    for line in value_lines:
+        label = kv_scaffolding_label(line, names)
+        if label is not None:
+            raise PlannerParseError(
+                f"The response goes on after tool_input with a '{label}' line; "
+                "the response must end right after the tool_input value.",
+                raw_output=response_text,
+            )
+    value = "\n".join(value_lines).strip()
+    if read_tool_input_text(value, schema).shape is ToolInputShape.FREE_TEXT:
+        return value.split("\n", 1)[0].strip()
+    return value

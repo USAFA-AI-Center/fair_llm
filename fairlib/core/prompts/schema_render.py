@@ -1,8 +1,12 @@
-"""Render a Pydantic tool-input schema into model-readable text.
+"""Render a Pydantic tool-input schema into model-readable text, and read it back.
 
 The prompt catalog and the executor's validation-error observation both use
 these functions, so the model is coached from the same field grammar the
-executor enforces.
+executor enforces. Every rendering names a field by its wire key
+(schema_wire_keys), the key the schema validates by. The inverse half reads
+tool_input text against a schema: read_tool_input_text is the one
+classifier the executor and the text planners share, and the field-pair
+grammar below it is the one the planners' field reader uses.
 """
 
 from __future__ import annotations
@@ -11,11 +15,16 @@ import enum
 import json
 import types
 from collections.abc import Collection
-from typing import Literal, Optional, Union, get_args, get_origin
+from dataclasses import dataclass
+from typing import Any, Literal, Optional, Union, get_args, get_origin
 
-from pydantic import BaseModel
+from pydantic import AliasChoices, BaseModel
 from pydantic.fields import FieldInfo
 from pydantic_core import to_jsonable_python
+
+from fairlib.core.errors import PlannerParseError
+from fairlib.core.json_utils import safe_json_loads
+from fairlib.core.limits import exception_text
 
 __all__ = [
     "render_schema_fields",
@@ -25,6 +34,11 @@ __all__ = [
     "FIELD_KEY_PADDING",
     "FIELD_PAIR_SIGNS",
     "schema_key_names",
+    "schema_wire_keys",
+    "ToolInputShape",
+    "ToolInputText",
+    "read_tool_input_text",
+    "opens_as_schema_json",
     "identifier_end",
     "field_pair_head",
     "starts_with_field_rendering",
@@ -89,8 +103,9 @@ def _type_label(annotation: object, _depth: int = 0) -> str:
         and issubclass(annotation, BaseModel)
         and _depth == 0
     ):
+        keys = schema_wire_keys(annotation)
         inner = ", ".join(
-            f"{field_name} ({_type_label(field.annotation, _depth + 1)})"
+            f"{keys[field_name]} ({_type_label(field.annotation, _depth + 1)})"
             for field_name, field in annotation.model_fields.items()
         )
         return f"object {{{inner}}}" if inner else "object"
@@ -124,18 +139,21 @@ def _field_qualifier(field: FieldInfo) -> str:
 
 
 def render_schema_fields(schema: type[BaseModel]) -> str:
-    """Render one indented "name (type, requiredness): description" line per schema field.
+    """Render one indented "key (type, requiredness): description" line per schema field.
 
-    A schema with no fields renders a single "(no input)" line.
+    Each field is named by its wire key. A schema with no fields renders a
+    single "(no input)" line.
     """
     fields = schema.model_fields
     if not fields:
         return f"{_HINT_INDENT}(no input)"
+    keys = schema_wire_keys(schema)
     lines = []
     for field_name, field in fields.items():
         description = field.description or "no description"
         lines.append(
-            f"{_HINT_INDENT}{field_name} ({_field_qualifier(field)}): {description}"
+            f"{_HINT_INDENT}{keys[field_name]} ({_field_qualifier(field)}): "
+            f"{description}"
         )
     return "\n".join(lines)
 
@@ -188,7 +206,7 @@ def _example_value(
     Mirrors _type_label: first Union member, first Literal or Enum choice, a
     one-element array, or a nested example object one level deep. A string
     reads as its field's name in brackets, the slot the model fills in, and a
-    number meets the field's bounds.
+    number meets the field's bounds. Keys and slots are wire keys.
     """
     origin = get_origin(annotation)
     if origin is Union or isinstance(annotation, types.UnionType):
@@ -216,8 +234,11 @@ def _example_value(
         and issubclass(annotation, BaseModel)
         and _depth < 1
     ):
+        keys = schema_wire_keys(annotation)
         return {
-            field_name: _example_value(inner.annotation, field_name, inner, _depth + 1)
+            keys[field_name]: _example_value(
+                inner.annotation, keys[field_name], inner, _depth + 1
+            )
             for field_name, inner in annotation.model_fields.items()
         }
     if annotation is bool:
@@ -247,14 +268,18 @@ def render_schema_example(schema: type[BaseModel]) -> str:
     Every required field appears with a placeholder, and every optional field
     with a concrete default appears at that default, so copying the example
     changes nothing the tool would otherwise do. An optional field with no
-    concrete default is left out: any value there would be invented.
+    concrete default is left out: any value there would be invented. Each
+    field is keyed by its wire key, so the schema accepts the example as
+    written.
     """
+    keys = schema_wire_keys(schema)
     example = {}
     for field_name, field in schema.model_fields.items():
+        key = keys[field_name]
         if field.is_required():
-            example[field_name] = _example_value(field.annotation, field_name, field)
+            example[key] = _example_value(field.annotation, key, field)
         elif _has_concrete_default(field):
-            example[field_name] = _default_example(field.default)
+            example[key] = _default_example(field.default)
     return json.dumps(example)
 
 
@@ -287,14 +312,55 @@ FIELD_KEY_PADDING = frozenset(" \t")
 FIELD_PAIR_SIGNS = frozenset("=:")
 
 
+def _alias_spellings(field: FieldInfo) -> list[str]:
+    """The string aliases a field validates by, validation_alias first."""
+    spellings: list[str] = []
+    validation_alias = field.validation_alias
+    if isinstance(validation_alias, str) and validation_alias:
+        spellings.append(validation_alias)
+    elif isinstance(validation_alias, AliasChoices):
+        spellings.extend(
+            choice for choice in validation_alias.choices if isinstance(choice, str)
+        )
+    if isinstance(field.alias, str) and field.alias and field.alias not in spellings:
+        spellings.append(field.alias)
+    return [spelling for spelling in spellings if spelling]
+
+
 def schema_key_names(schema: type[BaseModel]) -> dict[str, str]:
-    """Map every name a field can be written under (its name and its alias) to the field name."""
+    """Map every key a field can be written under to the field name.
+
+    The keys are the field name, its alias, and its validation alias (each
+    string of an AliasChoices). A reader recognizes any of them; which one
+    the schema accepts is the schema's own validation to decide.
+    """
     names: dict[str, str] = {}
     for field_name, field in schema.model_fields.items():
         names[field_name] = field_name
-        if isinstance(field.alias, str) and field.alias:
-            names[field.alias] = field_name
+        for spelling in _alias_spellings(field):
+            names.setdefault(spelling, field_name)
     return names
+
+
+def schema_wire_keys(schema: type[BaseModel]) -> dict[str, str]:
+    """Map each field name to its wire key: the key the schema validates it by.
+
+    That is the field's first alias spelling (its string validation alias,
+    the first string of an AliasChoices, or its string alias) when the
+    schema validates by alias and not by name, and the field name
+    otherwise. Every rendering of the schema and the field reader use this
+    key, so text the model copies from the prompt validates as written.
+    """
+    config = schema.model_config
+    by_name = bool(config.get("populate_by_name") or config.get("validate_by_name"))
+    by_alias = config.get("validate_by_alias", True) is not False
+    keys: dict[str, str] = {}
+    for field_name, field in schema.model_fields.items():
+        spellings = _alias_spellings(field)
+        keys[field_name] = (
+            spellings[0] if spellings and by_alias and not by_name else field_name
+        )
+    return keys
 
 
 def identifier_end(text: str, start: int) -> int:
@@ -339,3 +405,102 @@ def field_pair_head(
 def starts_with_field_rendering(text: str, names: Collection[str]) -> bool:
     """Whether text begins, at its first character, with a name from names and = or :."""
     return field_pair_head(text, 0, names) is not None
+
+
+def opens_as_schema_json(text: str, names: Collection[str]) -> bool:
+    """Whether text opens as a JSON object whose first key is one of names.
+
+    Read in one pass: an opening brace, then a key that matches a name
+    exactly, quoted with ' or " or unquoted, then a colon, with only
+    whitespace between. Text that opens this way is a JSON call of those
+    fields, whatever follows (a shell group such as "{ ls; }" does not open
+    this way).
+    """
+    stripped = text.lstrip()
+    if not stripped.startswith("{"):
+        return False
+    position = _skip_json_space(stripped, 1)
+    if position >= len(stripped):
+        return False
+    quote = stripped[position]
+    if quote in "\"'":
+        close = stripped.find(quote, position + 1)
+        if close == -1 or stripped[position + 1 : close] not in names:
+            return False
+        position = close + 1
+    else:
+        end = identifier_end(stripped, position)
+        if end == position or stripped[position:end] not in names:
+            return False
+        position = end
+    position = _skip_json_space(stripped, position)
+    return position < len(stripped) and stripped[position] == ":"
+
+
+def _skip_json_space(text: str, start: int) -> int:
+    position = start
+    while position < len(text) and text[position] in " \t\r\n":
+        position += 1
+    return position
+
+
+class ToolInputShape(enum.Enum):
+    """What tool_input text is, read against the tool's schema.
+
+    OBJECT is one JSON object and nothing else. BROKEN_OBJECT opens as a
+    JSON object of the tool's fields but is not one JSON object with
+    nothing after it, or is one the decoder refuses. FIELD_TEXT is the
+    schema's fields written as field=value or field: value text. FREE_TEXT
+    is anything else, a value in its own right.
+    """
+
+    OBJECT = "object"
+    BROKEN_OBJECT = "broken_object"
+    FIELD_TEXT = "field_text"
+    FREE_TEXT = "free_text"
+
+
+@dataclass(frozen=True)
+class ToolInputText:
+    """The classification of tool_input text.
+
+    obj is the decoded object for OBJECT. reason says why a BROKEN_OBJECT
+    is not one JSON object.
+    """
+
+    shape: ToolInputShape
+    obj: Optional[dict[str, Any]] = None
+    reason: str = ""
+
+
+def read_tool_input_text(text: str, schema: Optional[type[BaseModel]]) -> ToolInputText:
+    """Classify tool_input text against the tool's input schema.
+
+    Text that starts with an opening brace (edge whitespace aside) is read
+    by the core JSON decoder (safe_json_loads): one JSON object with only
+    whitespace after it is OBJECT. It is BROKEN_OBJECT when the decoder
+    refuses it (a repeated key, nesting too deep, a number too long), or
+    when it does not decode whole and opens with a declared key, quoted or
+    unquoted (opens_as_schema_json). Text that begins with a declared key
+    and = or : is FIELD_TEXT. Everything else is FREE_TEXT, including a
+    brace that opens no declared key, such as "{ ls; }". schema None
+    declares no keys.
+    """
+    stripped = text.strip()
+    names: Collection[str] = () if schema is None else schema_key_names(schema)
+    if stripped.startswith("{"):
+        try:
+            value = safe_json_loads(stripped)
+        except PlannerParseError as exc:
+            return ToolInputText(ToolInputShape.BROKEN_OBJECT, reason=str(exc))
+        except json.JSONDecodeError as exc:
+            if opens_as_schema_json(stripped, names):
+                return ToolInputText(
+                    ToolInputShape.BROKEN_OBJECT, reason=exception_text(exc)
+                )
+        else:
+            if isinstance(value, dict):
+                return ToolInputText(ToolInputShape.OBJECT, obj=value)
+    if starts_with_field_rendering(stripped, names):
+        return ToolInputText(ToolInputShape.FIELD_TEXT)
+    return ToolInputText(ToolInputShape.FREE_TEXT)

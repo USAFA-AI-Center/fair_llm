@@ -619,7 +619,7 @@ async def grade_single_submission(
         "STOP CONDITION: once grade_code_from_rubric returns a grade, do NOT "
         "delegate again; your next turn is the single final_answer action "
         "stating that grade's final_score. If grade_code_from_rubric reports "
-        "an error, call it once more with an empty tool_input; if it fails "
+        "an error, call it once more; if it fails "
         "again, your final_answer says that no grade was produced and states "
         "no score."
     )

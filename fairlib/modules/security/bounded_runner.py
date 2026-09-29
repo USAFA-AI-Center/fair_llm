@@ -126,7 +126,7 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
     SandboxWorkerError,
 )
-from fairlib.core.interfaces.security import _is_program_name, _program_names_refusal
+from fairlib.core.interfaces.security import _program_names_refusal
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.limits import (
     bounded,
@@ -145,6 +145,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     JsonValue,
     RaisedInChild,
+    is_plain_name,
     isolation_satisfies,
     names_missing_module,
 )
@@ -846,7 +847,7 @@ def _find_program(name: str) -> Optional[str]:
 def missing_executables(names: Sequence[str]) -> tuple[str, ...]:
     """The program names that are not on this host's fixed search path at all."""
     return tuple(
-        name for name in names if _is_program_name(name) and _find_program(name) is None
+        name for name in names if is_plain_name(name) and _find_program(name) is None
     )
 
 

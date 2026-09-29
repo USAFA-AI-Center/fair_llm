@@ -300,14 +300,13 @@ class DelegationReporter:
     def on_delegation_done(self, event: ToolCallPostEvent) -> None:
         started = self.starts.pop((event.step, event.call_index), None)
         duration = time.perf_counter() - started if started is not None else 0.0
-        snippet = event.observation[:90].replace("\n", " ")
         self.log.append(
             f"step {event.step} call {event.call_index} {event.tool_name}: "
             f"{duration:.1f}s ok={event.succeeded}"
         )
         print(
             f"  [result]   step {event.step} call {event.call_index}: "
-            f"{event.tool_name} in {duration:.1f}s -> {snippet}"
+            f"{event.tool_name} in {duration:.1f}s ->\n{event.observation}"
         )
 
 

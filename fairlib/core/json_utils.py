@@ -2,22 +2,28 @@
 
 LaTeX such as \\(x\\) or \\log_2 is not a valid JSON escape, so json.loads
 rejects it. The sanitizer doubles those backslashes before a retry so the
-structure is recovered without losing content. load_leading_json reads the
-JSON value a model wrote, unwrapping a markdown fence and ignoring trailing
-text; load_first_json_value is its first-value read with the same leniency. plain_data is the one conversion fairlib's JSON writers use to turn
-dataclasses, mappings and enum members into plain data.
+structure is recovered without losing content. Every read of model JSON
+goes through one decoder: safe_json_loads reads text that is one JSON
+value, load_first_json_value reads the first value and ignores what follows
+it, and load_leading_json unwraps a leading markdown fence first. Each one
+accepts a raw control character inside a string, retries once on the
+sanitized text, refuses an object that repeats a key, and raises only
+json.JSONDecodeError (no JSON value here) or PlannerParseError (a JSON value
+it refuses to read). plain_data is the one conversion fairlib's JSON
+writers use to turn dataclasses, mappings and enum members into plain data.
 """
 
 import copy
 import json
 import re
+from bisect import bisect_left
 from dataclasses import fields, is_dataclass
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
-from fairlib.core.limits import exact_isinstance, exception_text
+from fairlib.core.limits import bounded, exact_isinstance, exception_text
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
@@ -30,28 +36,41 @@ def sanitize_json_string(text: str) -> str:
     """Double every backslash that does not start a valid JSON escape.
 
     LaTeX such as \\(x\\) becomes \\\\(x\\\\); valid escapes like \\n and
-    \\" are left untouched.
+    \\" are left untouched. The scan is linear in the text.
+    """
+    return _sanitize_with_insertions(text)[0]
+
+
+def _sanitize_with_insertions(text: str) -> Tuple[str, List[int]]:
+    """The sanitized text, and the index in it of each backslash the sanitizer added.
+
+    A read of the sanitized text maps an index back onto text by
+    subtracting the insertions before it.
     """
     if "\\" not in text:
-        return text
-
-    result = []
-    i = 0
-    while i < len(text):
-        if text[i] == "\\":
-            remaining = text[i:]
-            match = _VALID_JSON_ESCAPES.match(remaining)
-            if match:
-                result.append(match.group())
-                i += match.end()
-            else:
-                result.append("\\\\")
-                i += 1
+        return text, []
+    parts: List[str] = []
+    inserted: List[int] = []
+    length = 0
+    position = 0
+    while True:
+        backslash = text.find("\\", position)
+        if backslash < 0:
+            parts.append(text[position:])
+            break
+        parts.append(text[position:backslash])
+        length += backslash - position
+        match = _VALID_JSON_ESCAPES.match(text, backslash)
+        if match is not None:
+            parts.append(match.group())
+            length += match.end() - backslash
+            position = match.end()
         else:
-            result.append(text[i])
-            i += 1
-
-    return "".join(result)
+            inserted.append(length)
+            parts.append("\\\\")
+            length += 2
+            position = backslash + 1
+    return "".join(parts), inserted
 
 
 def plain_data(
@@ -138,12 +157,99 @@ def _plain(
         active.discard(marker)
 
 
-def safe_json_loads(text: str) -> Any:
-    """Parse JSON, retrying once on sanitized text when the first pass fails.
+# The longest key a repeated-key refusal quotes.
+_KEY_QUOTE_CHARS = 80
 
-    Literal control characters (a raw newline or tab) inside a string value
-    are accepted: a model writing a multi-paragraph value emits them, and
-    they carry no ambiguity.
+
+def _refusing_repeated_keys(
+    text: str,
+) -> Callable[[List[Tuple[str, Any]]], Dict[str, Any]]:
+    """An object_pairs_hook that builds each object and refuses a repeated key."""
+
+    def build(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        result: Dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise PlannerParseError(
+                    "The JSON object repeats the key "
+                    f"{bounded(key, _KEY_QUOTE_CHARS)!r}, so which value is "
+                    "meant is not known.",
+                    raw_output=text,
+                )
+            result[key] = value
+        return result
+
+    return build
+
+
+def _decode_once(candidate: str, first_only: bool, text: str) -> Tuple[Any, int]:
+    """One decoder pass over candidate: the value and the index just past it.
+
+    text is the model's text a refusal carries on raw_output.
+    """
+    decoder = json.JSONDecoder(
+        strict=False, object_pairs_hook=_refusing_repeated_keys(text)
+    )
+    if first_only:
+        return decoder.raw_decode(candidate)
+    return decoder.decode(candidate), len(candidate)
+
+
+def _decode(text: str, *, first_only: bool) -> Tuple[Any, int]:
+    """The one decoder for JSON a model wrote: the value and where it ends in text.
+
+    A raw control character inside a string is accepted: a model writing a
+    multi-paragraph value emits them, and they carry no ambiguity. When the
+    text does not decode and holds a backslash, it is read once more with
+    every invalid escape's backslash doubled (sanitize_json_string), and the
+    end is mapped back onto text, so text[:end] is always the model's own
+    text. first_only reads the first value and ignores what follows it;
+    otherwise the text must be one value with only whitespace around it.
+
+    Raises:
+        json.JSONDecodeError: when there is no JSON value to read, even on
+            the sanitized text (the error is the one for text itself).
+        PlannerParseError: when the value is refused - an object repeats a
+            key, the nesting is too deep to parse, or a number is too long
+            to convert safely - so the typed error routes the model's text
+            through the retry path the caller already has.
+    """
+    try:
+        try:
+            return _decode_once(text, first_only, text)
+        except ValueError as exc:
+            if not exact_isinstance(exc, json.JSONDecodeError) or "\\" not in text:
+                raise
+            text_error = exc
+        sanitized, inserted = _sanitize_with_insertions(text)
+        try:
+            value, end = _decode_once(sanitized, first_only, text)
+        except ValueError as exc:
+            if exact_isinstance(exc, json.JSONDecodeError):
+                raise text_error from None
+            raise
+        logger.debug("Recovered JSON after sanitizing invalid backslash escapes")
+        return value, end - bisect_left(inserted, end)
+    except RecursionError as exc:
+        raise PlannerParseError(
+            "JSON nesting too deep to parse safely.", raw_output=text
+        ) from exc
+    except ValueError as exc:
+        if exact_isinstance(exc, json.JSONDecodeError):
+            raise
+        # The decoder's only other ValueError is the interpreter's limit on
+        # the digits of an integer it converts.
+        raise PlannerParseError(
+            "A JSON number is too long to parse safely.", raw_output=text
+        ) from exc
+
+
+def safe_json_loads(text: str) -> Any:
+    """Parse text that is one JSON value, with the leniency of the one decoder.
+
+    A raw control character inside a string is accepted, an invalid
+    backslash escape is read as a literal backslash (sanitize_json_string),
+    and an object that repeats a key is refused.
 
     Args:
         text: JSON string to parse.
@@ -152,32 +258,13 @@ def safe_json_loads(text: str) -> Any:
         The parsed JSON value.
 
     Raises:
-        json.JSONDecodeError: If the text cannot be parsed even after sanitization.
-        PlannerParseError: If the text is nested too deeply to parse; the typed
-            error routes model output through the planner retry path instead
-            of a bare RecursionError.
+        json.JSONDecodeError: If the text is not one JSON value, even after
+            sanitization.
+        PlannerParseError: If the value is refused: a repeated key, nesting
+            too deep, or a number too long to convert. The typed error
+            routes model output through the planner retry path.
     """
-    # One RecursionError handler covers both parse attempts.
-    try:
-        try:
-            return json.loads(text, strict=False)
-        except json.JSONDecodeError as original_error:
-            if "\\" in text:
-                sanitized = sanitize_json_string(text)
-                try:
-                    result = json.loads(sanitized, strict=False)
-                    logger.debug(
-                        "Recovered JSON after sanitizing invalid backslash escapes"
-                    )
-                    return result
-                except json.JSONDecodeError:
-                    pass
-            raise original_error
-    except RecursionError as exc:
-        raise PlannerParseError(
-            "JSON nesting too deep to parse safely.",
-            raw_output=text,
-        ) from exc
+    return _decode(text, first_only=False)[0]
 
 
 # Leading fence only (opening line + body + closing fence). Trailing text after
@@ -222,21 +309,22 @@ def load_leading_json(text: str) -> Tuple[Any, str]:
     """Parse the JSON object or array a model wrote at the start of its text.
 
     A leading markdown fence is unwrapped (trailing text after the closing
-    fence is allowed), the parse is lenient (safe_json_loads: a raw newline
-    inside a string value and an invalid backslash escape are accepted),
-    and when the whole text is not one JSON value the first value is read
-    and trailing siblings or prose are ignored.
+    fence is allowed), and the first value is read with the leniency of
+    load_first_json_value: trailing siblings or prose are ignored.
 
     Args:
         text: The model's text.
 
     Returns:
-        (value, retained), where retained is the literal text parsed.
+        (value, retained), where retained is the text the value was read
+        from, as the model wrote it: a prefix of the stripped text, or of
+        the fence's stripped inner text when a fence was unwrapped.
 
     Raises:
         json.JSONDecodeError: when the text does not start with a JSON
             object or array, or that value does not parse.
-        PlannerParseError: when the value is nested too deeply to parse.
+        PlannerParseError: when the value is refused (a repeated key,
+            nesting too deep, or a number too long to convert).
     """
     candidate = text.strip()
     fenced_inner = extract_leading_markdown_fence(candidate)
@@ -250,45 +338,23 @@ def load_leading_json(text: str) -> Tuple[Any, str]:
 
 
 def load_first_json_value(text: str) -> Tuple[Any, str]:
-    """Parse the first JSON value in text, with the leniency of safe_json_loads.
+    """Parse the first JSON value in text, ignoring what follows it.
 
-    The whole text is tried first (safe_json_loads). When text follows the
-    value, the first value is read and the rest ignored, with the same
-    leniency: a raw newline inside a string is accepted, and an invalid
-    backslash escape is accepted by reading the text with those backslashes
-    doubled (sanitize_json_string).
+    The read has the leniency of safe_json_loads: a raw newline inside a
+    string is accepted, an invalid backslash escape is read as a literal
+    backslash, and an object that repeats a key is refused.
 
     Returns:
-        (value, retained), where retained is the text that was decoded: a
-        prefix of text, or of its sanitized form when the escapes needed it.
+        (value, retained), where retained is the model's own text the value
+        was read from: always a prefix of text with its edge whitespace
+        stripped, never the sanitized form.
 
     Raises:
         json.JSONDecodeError: when text does not start with a JSON value
             that parses.
-        PlannerParseError: when the value is nested too deeply to parse.
+        PlannerParseError: when the value is refused (a repeated key,
+            nesting too deep, or a number too long to convert).
     """
     text = text.strip()
-    try:
-        return safe_json_loads(text), text
-    except json.JSONDecodeError:
-        pass
-    decoder = json.JSONDecoder(strict=False)
-    try:
-        try:
-            data, end = decoder.raw_decode(text)
-            return data, text[:end]
-        except json.JSONDecodeError as first_value_error:
-            if "\\" not in text:
-                raise
-            original_error = first_value_error
-        sanitized = sanitize_json_string(text)
-        try:
-            data, end = decoder.raw_decode(sanitized)
-        except json.JSONDecodeError:
-            raise original_error from None
-        return data, sanitized[:end]
-    except RecursionError as exc:
-        raise PlannerParseError(
-            "JSON nesting too deep to parse safely.",
-            raw_output=text,
-        ) from exc
+    value, end = _decode(text, first_only=True)
+    return value, text[:end]

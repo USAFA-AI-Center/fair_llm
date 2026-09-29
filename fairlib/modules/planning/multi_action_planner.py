@@ -40,6 +40,7 @@ from fairlib.modules.planning.base_text_planner import (
     FINAL_ANSWER_INPUT_RULE,
     BaseTextPlanner,
     final_answer_text,
+    final_answer_tool_input,
 )
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
@@ -138,11 +139,20 @@ class MultiActionReActPlanner(BaseTextPlanner):
     def format_turn_for_memory(
         self, step: Union[ToolCallBatch, FinalAnswer]
     ) -> Message:
-        """Serialize a step as the JSON shape this planner's parser round-trips."""
+        """Serialize a step as the JSON shape this planner's parser round-trips.
+
+        A final answer is stored through final_answer_tool_input, so it
+        reparses to the same text.
+        """
         if isinstance(step, FinalAnswer):
             payload = {
                 "thought": "(final answer)",
-                "actions": [{"tool_name": FINAL_ANSWER_TOOL, "tool_input": step.text}],
+                "actions": [
+                    {
+                        "tool_name": FINAL_ANSWER_TOOL,
+                        "tool_input": final_answer_tool_input(step.text),
+                    }
+                ],
             }
         else:
             payload = {

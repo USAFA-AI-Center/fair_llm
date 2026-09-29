@@ -36,6 +36,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     JsonValue,
     is_json_value,
+    is_plain_name,
     isolation_satisfies,
     names_missing_module,
 )
@@ -813,28 +814,15 @@ def bounded_tool_request(
     return request
 
 
-def _is_program_name(name: object) -> bool:
-    """Whether name is a bare program name: a non-empty str with no slash or NUL.
-
-    "." and ".." name directories, not programs. A tool's executables
-    declaration holds only such names; the backend looks each one up on its
-    own search path, so a path is never a declaration.
-    """
-    return (
-        type(name) is str
-        and name not in ("", ".", "..")
-        and "/" not in name
-        and "\0" not in name
-    )
-
-
 def _program_names_refusal(
     value: object, sequence_types: tuple[type, ...] = (tuple,)
 ) -> Optional[str]:
     """Why value is not a sequence of bare program names, or None when it is one.
 
     value is held to one of sequence_types exactly, holding only names
-    _is_program_name accepts. The text returned says what value must be,
+    is_plain_name accepts: bare program names, which the backend looks up
+    on its own search path, so a path is never a declaration. The text
+    returned says what value must be,
     naming the first of sequence_types, and shows value by its repr only
     when it is exactly one of sequence_types holding only plain str; any
     other value is named by its type, since a subclass's repr may raise.
@@ -844,7 +832,7 @@ def _program_names_refusal(
         shown = f"a {type_name(value)}"
     else:
         names = cast("tuple[object, ...] | list[object]", value)
-        if all(_is_program_name(name) for name in names):
+        if all(is_plain_name(name) for name in names):
             return None
         shown = (
             bounded(repr(names), _DECLARED_TEXT_CHARS)

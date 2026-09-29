@@ -185,7 +185,8 @@ COMMITTEE_SEATS = frozenset(
 # delegation must be planned fresh, not against the history of the previous
 # essay's delegations. The manager model learns what each grader is for from
 # the WorkerAgentTool description in its rendered tool catalog, so the
-# role_description shapes only the grader itself.
+# role_description is the grader's own role definition, the role its model is
+# prompted with.
 def create_grader(
     llm: AbstractChatModel,
     role_description: str,
@@ -584,8 +585,8 @@ async def grade_single_essay(
             "STOP CONDITION: once grade_essay_from_rubric returns a grade, "
             "do NOT delegate again; your next turn is the single final_answer "
             "action stating that grade's final_score. If "
-            "grade_essay_from_rubric reports an error, call it once more with "
-            "an empty tool_input; if it fails again, your final_answer says "
+            "grade_essay_from_rubric reports an error, call it once more; if "
+            "it fails again, your final_answer says "
             "that no grade was produced and states no score.",
         ]
     )

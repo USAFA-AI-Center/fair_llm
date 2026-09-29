@@ -30,6 +30,7 @@ from fairlib.modules.planning.base_text_planner import (
     FINAL_ANSWER_INPUT_RULE,
     BaseTextPlanner,
     final_answer_text,
+    final_answer_tool_input,
 )
 from fairlib.modules.planning.example_turns import (
     json_example_turns,
@@ -40,13 +41,10 @@ from fairlib.modules.planning.json_recovery import (
     load_json_with_degenerate_fallback,
     try_load_leading_json_value,
 )
-from fairlib.modules.planning.kv_repair import (
-    allowed_keys_for_tool,
-    filter_tool_input_to_schema,
-)
+from fairlib.modules.planning.kv_repair import filter_tool_input_to_schema
 from fairlib.modules.planning.simple_react_kv import (
     SIMPLE_REACT_KV_LABELS,
-    extend_tool_input,
+    kv_scaffolding_label,
     match_simple_react_kv,
     missing_simple_react_kv_labels,
     simple_react_kv_blocks,
@@ -202,13 +200,18 @@ class SimpleReActPlanner(BaseTextPlanner):
 
         The final_answer case uses the same scaffolding as intermediate
         tool calls so a raw-prose assistant message never teaches the
-        model to drop the format. A multi-line answer, and a tool call's
-        tool_input the KV block cannot round-trip (a newline in it, or a
-        non-string value), serialize through the parser's secondary JSON
-        shape, so every stored turn reparses to the step that produced it.
+        model to drop the format. A final answer is stored through
+        final_answer_tool_input, so text that is itself a JSON string
+        literal reads back unchanged. A multi-line answer, and a tool call's
+        tool_input the KV block cannot carry exactly (a non-string value, or
+        a string that is not one line equal to its strip, or a line the
+        parser would read as a format label), serialize through the parser's
+        secondary JSON shape, so every stored turn reparses to the step that
+        produced it.
         """
         if isinstance(step, FinalAnswer):
-            if "\n" in step.text:
+            stored = final_answer_tool_input(step.text)
+            if "\n" in stored:
                 return Message(
                     role="assistant",
                     usage=step.usage,
@@ -217,7 +220,7 @@ class SimpleReActPlanner(BaseTextPlanner):
                             "thought": "(final answer)",
                             "action": {
                                 "tool_name": FINAL_ANSWER_TOOL,
-                                "tool_input": step.text,
+                                "tool_input": stored,
                             },
                         }
                     ),
@@ -229,12 +232,12 @@ class SimpleReActPlanner(BaseTextPlanner):
                     f"Thought: (final answer)\n"
                     f"Action:\n"
                     f"tool_name: {FINAL_ANSWER_TOOL}\n"
-                    f"tool_input: {step.text}"
+                    f"tool_input: {stored}"
                 ),
             )
         action = step.actions[0]
         tool_input = action.tool_input
-        if not isinstance(tool_input, str) or "\n" in tool_input:
+        if not self._kv_form_carries(action.tool_name, tool_input):
             return Message(
                 role="assistant",
                 usage=step.usage,
@@ -260,23 +263,32 @@ class SimpleReActPlanner(BaseTextPlanner):
             ),
         )
 
-    def _kv_tool_input(
-        self, response_text: str, tool_name: str, first_line: str
-    ) -> str:
-        """The tool_input a key-value turn carries, with the lines that belong to it.
+    def _kv_form_carries(self, tool_name: str, tool_input: object) -> bool:
+        """Whether a tool call's tool_input reparses unchanged from the KV form.
+
+        Only a one-line string equal to its strip, and not a format label
+        line, does.
+        """
+        return (
+            isinstance(tool_input, str)
+            and "\n" not in tool_input
+            and tool_input == tool_input.strip()
+            and kv_scaffolding_label(tool_input, self._tool_field_names(tool_name))
+            is None
+        )
+
+    def _kv_tool_input(self, response_text: str, tool_name: str) -> str:
+        """The tool_input a key-value turn carries.
 
         A final answer's body is everything after tool_input: through the
         end of the response (simple_react_kv_tool_input_remainder), the
         text KVFinalAnswerStreamFilter streams. Any other tool's tool_input
-        is read from the same text by extend_tool_input; first_line, the
-        matcher's value, stands only when there is no such text.
+        is read by _kv_call_input.
         """
-        remainder = simple_react_kv_tool_input_remainder(response_text)
-        if remainder is None:
-            return first_line
         if self._is_final_answer_name(tool_name):
-            return remainder
-        return extend_tool_input(remainder, self._tool_field_names(tool_name))
+            remainder = simple_react_kv_tool_input_remainder(response_text)
+            return "" if remainder is None else remainder
+        return self._kv_call_input(response_text, tool_name)
 
     @staticmethod
     def _kv_shape_error_text(missing: tuple[str, ...]) -> str:
@@ -365,10 +377,8 @@ class SimpleReActPlanner(BaseTextPlanner):
             kv_match = match_simple_react_kv(response_text)
 
             if kv_match is not None:
-                thought_text, tool_name, tool_input = kv_match
-                tool_input = self._kv_tool_input(
-                    response_text, tool_name.strip(), tool_input
-                )
+                thought_text, tool_name, _first_line = kv_match
+                tool_input = self._kv_tool_input(response_text, tool_name.strip())
             else:
                 # Secondary accepted shape: JSON object.
                 try:
@@ -411,10 +421,8 @@ class SimpleReActPlanner(BaseTextPlanner):
         if isinstance(tool_input, str):
             tool_input = tool_input.strip()
         elif isinstance(tool_input, dict) and not self._is_final_answer_name(tool_name):
-            registry = getattr(self, "_tool_registry", None)
             tool_input = filter_tool_input_to_schema(
-                tool_input,
-                allowed_keys_for_tool(tool_name, registry),
+                tool_input, self._tool_field_names(tool_name)
             )
 
         if not tool_name:

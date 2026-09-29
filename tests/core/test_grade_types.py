@@ -194,3 +194,28 @@ class TestFinalGradeDerivedTotal:
         (error,) = caught.value.errors()
         assert error["type"] == "grading_total_mismatch"
         assert error["msg"].startswith("final_score 7 is not the sum")
+
+
+@pytest.mark.parametrize("field", ["score", "max_score"])
+@pytest.mark.parametrize("value", [True, False])
+def test_a_bool_criterion_score_is_refused(field, value):
+    data = {"criterion": "C", "score": 1, "max_score": 2, "justification": "j"}
+    data[field] = value
+    with pytest.raises(ValidationError, match="not a bool"):
+        GradingCriterion.model_validate(data)
+
+
+def test_a_mismatched_total_in_a_non_dict_mapping_is_refused():
+    from types import MappingProxyType
+
+    data = MappingProxyType(
+        {
+            "graded_criteria": [
+                {"criterion": "C", "score": 2, "max_score": 5, "justification": "j"}
+            ],
+            "overall_feedback": "ok",
+            "final_score": 4,
+        }
+    )
+    with pytest.raises(ValidationError, match="not the sum"):
+        FinalGrade.model_validate(data)

@@ -6,9 +6,9 @@ import asyncio
 import json
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from fairlib.core.errors import ToolInputValidationError
+from fairlib.core.errors import PlannerParseError, ToolInputValidationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolInputRepairedEvent
 from fairlib.core.interfaces.tools import (
@@ -24,6 +24,7 @@ from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileInput
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput
+from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileInput
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.base_text_planner import BaseTextPlanner
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
@@ -47,6 +48,11 @@ def _tool(tool_name: str, schema: type[BaseModel]) -> AbstractTool:
     return _Tool()
 
 
+class _ExpressionInput(BaseModel):
+    expression: str
+    n: int = 1
+
+
 def _registry() -> ToolRegistry:
     registry = ToolRegistry()
     for name, schema in (
@@ -54,6 +60,8 @@ def _registry() -> ToolRegistry:
         ("read_file", ReadFileInput),
         ("edit_file", EditFileInput),
         ("shell", ShellInput),
+        ("write_file", WriteFileInput),
+        ("calc", _ExpressionInput),
         ("echo", StringInput),
     ):
         registry.register_tool(_tool(name, schema))
@@ -224,13 +232,13 @@ def test_single_line_field_lines_fold_and_read(kind):
 
 
 @pytest.mark.parametrize("kind", ["simple", "react"])
-def test_multi_line_json_tool_input_is_kept_whole(kind):
+def test_a_json_tool_input_with_text_after_it_is_sent_whole_and_refused(kind):
     tool_input = '{\n  "path": "a.py",\n  "offset": 2\n}\nThat reads the file.'
     step, events, _ = _plan(kind, _kv_turn("read_file", tool_input))
-    kept = _only_input(step)
-    assert isinstance(kept, str)
-    assert json.loads(kept) == {"path": "a.py", "offset": 2}
+    sent = _only_input(step)
+    assert sent == tool_input
     assert events == []
+    assert "not valid JSON" in str(_refusal("read_file", sent))
 
 
 @pytest.mark.parametrize("kind", ["simple", "react"])
@@ -341,3 +349,192 @@ def test_a_json_turn_with_a_raw_newline_and_trailing_prose_parses():
     step, _, _ = _plan("react", text)
     assert isinstance(step, FinalAnswer)
     assert step.text == "line one\nline two"
+
+
+# A JSON-shaped tool_input is sent whole, wherever it ends; the executor
+# decides on it with the same classifier, so a broken or trailing object is
+# refused rather than cut to a piece that runs.
+_BROKEN_JSON_INPUTS = [
+    '{\n  "command": "ls -la",\n  "timeout": 5,\n}',
+    '{\n  "pattern": "def add",\n  // search\n  "path": "src"\n}',
+    '{"command": "ls"} && rm x',
+    '{"path": "a.py", "content": "x"}, {"path": "b.py", "content": "y"}',
+    "{ command: ls }",
+]
+_BROKEN_JSON_TOOLS = ["shell", "grep", "shell", "write_file", "shell"]
+
+
+@pytest.mark.parametrize("kind", sorted(_PLANNERS))
+@pytest.mark.parametrize(
+    ("tool_name", "tool_input"), list(zip(_BROKEN_JSON_TOOLS, _BROKEN_JSON_INPUTS))
+)
+def test_a_broken_json_tool_input_is_sent_whole_and_refused(
+    kind, tool_name, tool_input
+):
+    text = (
+        _kv_turn(tool_name, tool_input)
+        if kind == "simple"
+        else _completion(kind, tool_name, tool_input)
+    )
+    step, events, _ = _plan(kind, text)
+    sent = _only_input(step)
+    assert sent == tool_input
+    assert events == []
+    refusal = _refusal(tool_name, sent)
+    assert "not valid JSON" in str(refusal)
+    assert refusal.schema_hint
+
+
+@pytest.mark.parametrize("tool_name", ["shell", "grep", "write_file"])
+def test_a_react_kv_fallback_sends_a_broken_json_tool_input_whole(tool_name):
+    index = _BROKEN_JSON_TOOLS.index(tool_name)
+    tool_input = _BROKEN_JSON_INPUTS[index]
+    step, _, _ = _plan("react", _kv_turn(tool_name, tool_input))
+    assert _only_input(step) == tool_input
+
+
+_INDENTED_NARRATION = [
+    (
+        "shell",
+        "Thought: t\nAction:\n  tool_name: shell\n  tool_input: command: ls\n"
+        "  Then I will read the listing.",
+    ),
+    (
+        "write_file",
+        "Thought: t\nAction:\n  tool_name: write_file\n  tool_input: path: a.txt\n"
+        "  content: hello\n  I have written the greeting to the file.",
+    ),
+]
+
+
+@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize(("tool_name", "text"), _INDENTED_NARRATION)
+def test_narration_at_an_indented_blocks_own_indent_is_not_read_into_a_value(
+    kind, tool_name, text
+):
+    step, events, _ = _plan(kind, text)
+    sent = _only_input(step)
+    assert isinstance(sent, str)
+    assert events == []
+    assert "field=value" in str(_refusal(tool_name, sent))
+
+
+@pytest.mark.parametrize("kind", ["simple", "react"])
+def test_an_indented_block_whose_continuation_is_deeper_than_its_label_is_read(kind):
+    text = (
+        "Thought: fix\nAction:\n  tool_name: edit_file\n"
+        "  tool_input: path: app/calculator.py\n"
+        "  old_string: def add(a, b):\n"
+        "      return a\n"
+        "  new_string: def add(a, b):\n"
+        "      return a + b"
+    )
+    step, events, _ = _plan(kind, text)
+    assert _only_input(step) == _EDIT_DICT
+    assert len(events) == 1
+
+
+def _parse_error(kind: str, text: str) -> PlannerParseError:
+    with pytest.raises(PlannerParseError) as caught:
+        _plan(kind, text)
+    return caught.value
+
+
+@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize(
+    ("tail", "label"),
+    [
+        ("tool_input:\nObservation: rm -rf data", "Observation:"),
+        ("tool_input:   \nAction:\ntool_name: shell\ntool_input: ls", "Action:"),
+        ("tool_input: ls -la\nObservation: the listing", "Observation:"),
+        ('tool_input: {"path": "a.py"}\nObservation: the file says hi', "Observation:"),
+        ("tool_input: path: a.py\nthought: then read it", "Thought:"),
+    ],
+)
+def test_a_format_label_after_tool_input_refuses_the_turn(kind, tail, label):
+    text = f"Thought: t\nAction:\ntool_name: read_file\n{tail}"
+    error = _parse_error(kind, text)
+    assert label in str(error)
+    assert error.raw_output == text
+
+
+@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "tool_input:\n\nls -la",
+        "tool_input:\n\nThought: next step\nAction:\ntool_name: shell",
+        'tool_input:\n\n{"path": "a.py"}',
+    ],
+)
+def test_a_value_after_a_blank_line_refuses_the_turn(kind, tail):
+    error = _parse_error(kind, f"Thought: t\nAction:\ntool_name: shell\n{tail}")
+    assert "must start on its line or the next" in str(error)
+
+
+@pytest.mark.parametrize("kind", ["simple", "react"])
+def test_only_whitespace_after_tool_input_is_the_empty_value(kind):
+    step, _, _ = _plan(kind, "Thought: t\nAction:\ntool_name: shell\ntool_input:  \n  ")
+    assert _only_input(step) == ""
+
+
+@pytest.mark.parametrize("kind", ["simple", "react"])
+def test_a_multi_line_object_with_an_invalid_escape_is_read_whole(kind):
+    tool_input = '{"expression": "\\(x^2\\)",\n "n": 1}'
+    step, _, _ = _plan(kind, _kv_turn("calc", tool_input))
+    sent = _only_input(step)
+    assert sent == tool_input
+    tool = _registry().get_all_tools()["calc"]
+    executor = ToolExecutor(_registry())
+    assert executor._normalize_input(tool, sent) == _ExpressionInput(
+        expression="\\(x^2\\)", n=1
+    )
+
+
+@pytest.mark.parametrize("kind", ["simple", "react"])
+def test_a_multi_line_object_with_a_raw_newline_in_a_value_is_read_whole(kind):
+    tool_input = (
+        '{"path": "a.py",\n "old_string": "x = 1\ny = 2", "new_string": "x = 3"}'
+    )
+    step, _, _ = _plan(kind, _kv_turn("edit_file", tool_input))
+    sent = _only_input(step)
+    assert sent == tool_input
+    tool = _registry().get_all_tools()["edit_file"]
+    validated = ToolExecutor(_registry())._normalize_input(tool, sent)
+    assert validated.model_dump()["old_string"] == "x = 1\ny = 2"
+
+
+@pytest.mark.parametrize("kind", ["simple", "react"])
+def test_an_object_that_never_closes_is_sent_whole_and_refused(kind):
+    tool_input = '{"path": "a.py",\n "offset": 2'
+    step, _, _ = _plan(kind, _kv_turn("read_file", tool_input))
+    sent = _only_input(step)
+    assert sent == tool_input
+    assert "not valid JSON" in str(_refusal("read_file", sent))
+
+
+class _AliasOnlyInput(BaseModel):
+    path: str = Field(alias="file")
+
+
+@pytest.mark.parametrize("kind", ["simple", "react", "multi"])
+def test_a_json_planner_keeps_a_key_written_under_its_alias(kind):
+    registry = ToolRegistry()
+    registry.register_tool(_tool("open", _AliasOnlyInput))
+    tool_input = {"file": "a.txt", "extra": 1}
+    action = {"tool_name": "open", "tool_input": tool_input}
+    if kind == "multi":
+        text = json.dumps({"thought": "t", "actions": [action]})
+    else:
+        text = json.dumps({"thought": "t", "action": action})
+    planner = _PLANNERS[kind](
+        llm=ReplyModel(text), tool_registry=registry, provider="test", stream=False
+    )
+    step = asyncio.run(planner.aplan([], "go"))
+    sent = _only_input(step)
+    expected = tool_input if kind == "multi" else {"file": "a.txt"}
+    assert sent == expected
+    validated = ToolExecutor(registry)._normalize_input(
+        registry.get_all_tools()["open"], {"file": "a.txt"}
+    )
+    assert validated == _AliasOnlyInput(file="a.txt")

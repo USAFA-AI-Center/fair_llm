@@ -240,3 +240,90 @@ def test_broken_json_keyed_by_a_field_alias_is_refused():
     error = _refused(_AliasedInput, '{"path": "x.py", "mode": ')
     assert "not valid JSON" in str(error)
     assert error.schema_hint
+
+
+@pytest.mark.parametrize(
+    ("schema", "text", "expected"),
+    [
+        (GrepInput, r'{"pattern": "\d+", "path": "."}', {"pattern": r"\d+"}),
+        (ReadFileInput, r'{"path": "C:\dir\x.py"}', {"path": r"C:\dir\x.py"}),
+        (ShellInput, r'{"command": "echo \$HOME"}', {"command": r"echo \$HOME"}),
+    ],
+)
+def test_a_json_object_with_an_invalid_escape_is_read_like_the_planners_read_it(
+    schema, text: str, expected: dict
+):
+    tool, _ = _run(schema, text)
+    received = tool.received[0]
+    for field, value in expected.items():
+        assert getattr(received, field) == value
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ('{"command": ' + "[" * 10000, "nesting too deep"),
+        ('{"command": "ls", "timeout": ' + "9" * 5000 + "}", "number is too long"),
+        ('{"command": "ls", "command": "rm -rf x"}', "repeats the key 'command'"),
+        ("{ command: ls }", "not valid JSON"),
+        ('{"command": "ls"} && rm x', "not valid JSON"),
+        ('{\n  "command": "ls -la",\n  "timeout": 5,\n}', "not valid JSON"),
+        ('{"command": "ls"}\nThat lists the files.', "not valid JSON"),
+    ],
+)
+def test_json_the_decoder_refuses_or_with_text_after_it_is_refused_typed(
+    text: str, reason: str, caplog
+):
+    with caplog.at_level("DEBUG"):
+        error = _refused(ShellInput, text)
+    assert "not valid JSON" in str(error)
+    assert reason in str(error)
+    assert error.raw_output == text
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+@pytest.mark.parametrize(
+    ("schema", "text"),
+    [
+        (ShellInput, "\ncommand=ls\nrm -rf build"),
+        (ReadFileInput, "  path=x.py"),
+    ],
+)
+def test_a_field_rendering_after_leading_whitespace_is_refused(schema, text: str):
+    error = _refused(schema, text)
+    assert "field=value" in str(error)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"command" : "ls", "timeout": ',
+        '{\n  "command"\n  : "rm -rf out",\n  "timeout": 5',
+    ],
+)
+def test_broken_json_with_space_between_a_key_and_its_colon_is_refused(text: str):
+    error = _refused(ShellInput, text)
+    assert "not valid JSON" in str(error)
+
+
+class _AliasOnlyInput(BaseModel):
+    """One field the schema accepts only under its alias."""
+
+    path: str = Field(alias="file")
+
+
+def test_an_alias_only_field_is_accepted_under_its_alias_and_named_by_it():
+    tool, _ = _run(_AliasOnlyInput, '{"file": "a.txt"}')
+    assert tool.received[0].path == "a.txt"
+    tool, _ = _run(_AliasOnlyInput, {"file": "b.txt"})
+    assert tool.received[0].path == "b.txt"
+    tool, _ = _run(_AliasOnlyInput, "c.txt")
+    assert tool.received[0].path == "c.txt"
+
+
+def test_an_alias_only_field_under_its_name_is_refused_with_a_hint_naming_the_alias():
+    error = _refused(_AliasOnlyInput, '{"path": "a.txt"}')
+    assert error.schema_hint is not None
+    assert "file (string, required)" in error.schema_hint
+    assert '{"file": "[file]"}' in error.schema_hint
+    assert "path (" not in error.schema_hint

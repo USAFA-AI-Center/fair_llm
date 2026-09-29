@@ -892,7 +892,35 @@ class TestFormatReportHardening:
         pathological = ("[" * depth) + ("]" * depth)
         report = format_report(pathological, "essay1.txt")
         assert "[ERROR]" in report
-        assert "nested too deeply" in report
+        assert "nesting too deep" in report
+
+    @pytest.mark.parametrize(
+        ("payload", "reason"),
+        [
+            ('{"final_score": ' + "9" * 5000 + "}", "number is too long"),
+            (
+                '{"overall_feedback": "a", "overall_feedback": "b"}',
+                "repeats the key 'overall_feedback'",
+            ),
+        ],
+    )
+    def test_json_the_decoder_refuses_degrades_to_report_error(self, payload, reason):
+        from fairlib.utils.autograder_utils import format_report
+
+        report = format_report(payload, "essay1.txt")
+        assert "[ERROR]" in report
+        assert "Could not parse the final AI evaluation" in report
+        assert reason in report
+
+    def test_a_latex_escape_in_the_grade_is_read(self):
+        from fairlib.utils.autograder_utils import format_report
+
+        payload = self._grade_payload()
+        payload["overall_feedback"] = "Shows \\(x^2\\) correctly."
+        text = json.dumps(payload).replace("\\\\", "\\")
+        report = format_report(text, "essay1.txt")
+        assert "[ERROR]" not in report
+        assert "Shows \\(x^2\\) correctly." in report
 
 
 class TestFormatReportTextHygiene:
@@ -1085,3 +1113,26 @@ class TestAggregatorScoreScale:
         result = GradeAggregator.aggregate(grades, method="median")
 
         assert "left out" not in result.overall_feedback
+
+
+@pytest.mark.parametrize("scales", [[(1, 7), (30, 40), (3, 5)], [(8, 10), (80, 100)]])
+def test_graders_split_on_max_score_with_no_majority_are_refused(scales):
+    grades = [TestAggregatorScoreScale._grade(score, top) for score, top in scales]
+    with pytest.raises(ConfigurationError, match="no majority"):
+        GradeAggregator.aggregate(grades, method="median")
+
+
+def test_the_role_reaches_the_planner_prompt():
+    """The role text is the planner's role definition, the text the model is prompted with."""
+    from unittest.mock import MagicMock
+
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+
+    llm = MagicMock(spec=AbstractChatModel)
+    llm.describe_config.return_value = ModelDescription(
+        adapter="Mock", model_name="mock", provider="mal", adapter_kwargs={}
+    )
+    agent = create_agent(llm, "You are a strict QA engineer.")
+    builder = agent.planner.prompt_builder
+    assert builder.role_definition.text == "You are a strict QA engineer."
+    assert agent.role_description == "You are a strict QA engineer."

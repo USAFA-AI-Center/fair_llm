@@ -495,9 +495,11 @@ class TestLoadLeadingJson:
         assert retained == '{"a": "one\ntwo"}'
 
     def test_an_invalid_escape_with_trailing_prose_is_accepted(self):
-        data, retained = load_leading_json(r'{"a": "Use \(x\) and \log_2 here"} Done.')
+        text = r'{"a": "Use \(x\) and \log_2 here"} Done.'
+        data, retained = load_leading_json(text)
         assert data == {"a": r"Use \(x\) and \log_2 here"}
-        assert retained == r'{"a": "Use \\(x\\) and \\log_2 here"}'
+        assert retained == r'{"a": "Use \(x\) and \log_2 here"}'
+        assert text.startswith(retained)
 
     def test_an_invalid_escape_in_a_broken_value_keeps_the_first_error(self):
         with pytest.raises(json.JSONDecodeError) as caught:
@@ -521,3 +523,66 @@ class TestLoadFirstJsonValue:
     def test_an_invalid_escape_before_a_sibling_value_is_accepted(self):
         data, _ = load_first_json_value(r'{"a": "\(x\)"} {"b": 2}')
         assert data == {"a": r"\(x\)"}
+
+
+_WRAPPERS = [safe_json_loads, load_first_json_value, load_leading_json]
+
+
+class TestTheOneDecoderRefusesTyped:
+    """Every wrapper of the one decoder raises only JSONDecodeError or PlannerParseError."""
+
+    @pytest.mark.parametrize("read", _WRAPPERS)
+    @pytest.mark.parametrize(
+        ("text", "message"),
+        [
+            ("[" * 10000, "nesting too deep"),
+            ('["\\q", ' + "[" * 10000, "nesting too deep"),
+            ('{"n": ' + "9" * 5000 + "}", "number is too long"),
+            ('{"q": "\\q", "n": ' + "9" * 5000 + "}", "number is too long"),
+            ('{"a": 1, "a": 2}', "repeats the key 'a'"),
+            ('{"x": {"a": 1, "a": 2}}', "repeats the key 'a'"),
+            ('{"a": "\\q", "a": 1}', "repeats the key 'a'"),
+        ],
+    )
+    def test_a_refused_value_is_a_planner_parse_error(self, read, text, message):
+        with pytest.raises(PlannerParseError) as caught:
+            read(text)
+        assert message in str(caught.value)
+        assert caught.value.raw_output is not None
+
+    @pytest.mark.parametrize("read", [load_first_json_value, load_leading_json])
+    def test_a_repeated_key_in_a_later_sibling_does_not_refuse_the_first_value(
+        self, read
+    ):
+        assert read('{"a": 1} {"a": 1, "a": 2}')[0] == {"a": 1}
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            r'{"a": "\(x\)"} Done.',
+            r'{"a": "\q\\\n\u0041\z"} {"b": 2}',
+            r'  ["\alpha", "\beta"]  trailing \q',
+        ],
+    )
+    def test_retained_is_the_model_text_the_value_was_read_from(self, text):
+        value, retained = load_first_json_value(text)
+        assert text.lstrip().startswith(retained)
+        assert safe_json_loads(retained) == value
+
+    def test_the_sanitizer_matches_escapes_in_place(self, monkeypatch):
+        """Each backslash is matched in the text itself, never in a copy of its rest."""
+        import fairlib.core.json_utils as json_utils
+
+        text = "\\q" * 100_000
+        real = json_utils._VALID_JSON_ESCAPES
+        seen: list[bool] = []
+
+        class _Counting:
+            def match(self, candidate, position=0):
+                seen.append(candidate is text)
+                return real.match(candidate, position)
+
+        monkeypatch.setattr(json_utils, "_VALID_JSON_ESCAPES", _Counting())
+        assert sanitize_json_string(text) == "\\\\q" * 100_000
+        assert len(seen) == 100_000
+        assert all(seen)

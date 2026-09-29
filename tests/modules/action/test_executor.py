@@ -13,7 +13,11 @@ from typing import Any, Optional
 import pytest
 from pydantic import BaseModel
 
-from fairlib.core.errors import ToolInputValidationError, ToolInvocationError
+from fairlib.core.errors import (
+    ConfigurationError,
+    ToolInputValidationError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -493,6 +497,23 @@ def test_typed_error_with_a_hostile_message_renders_on_both_paths() -> None:
     assert results[0].succeeded is False
     assert type(results[0].observation) is str
     assert "unrenderable" in results[0].observation
+
+
+class _TypedRaisingManager(_StringOnlyManager):
+    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
+        raise ConfigurationError("security manager is not configured")
+
+
+def test_a_typed_raise_on_the_dispatch_path_is_not_logged_as_an_error(caplog) -> None:
+    """A fairlib error type outside the tool is a typed failure, not a defect."""
+    import logging
+
+    executor = ToolExecutor(_cap_registry(), security_manager=_TypedRaisingManager())
+    with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
+        with pytest.raises(ToolInvocationError) as info:
+            asyncio.run(executor.aexecute("big", "go"))
+    assert "not configured" in str(info.value)
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
 def test_an_untyped_raise_on_the_dispatch_path_logs_once_at_error(caplog) -> None:

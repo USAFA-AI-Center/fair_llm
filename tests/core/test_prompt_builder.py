@@ -6,10 +6,11 @@ and some hand-added items and printed it; here we build the same shape and asser
 rendered string, so the behaviour runs in CI instead of only when someone runs the module.
 """
 
+import json
 from typing import Literal, Optional
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import (
@@ -581,3 +582,56 @@ def test_text_input_hint_uses_the_catalog_hint_indent() -> None:
         == field_line[: len(field_line) - len(field_line.lstrip())]
     )
     assert "Example call" not in hint
+
+
+class _AliasOnlyPath(BaseModel):
+    path: str = Field(alias="file", description="The file.")
+
+
+class _AliasByName(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    path: str = Field(alias="file", description="The file.")
+
+
+class _AliasChoicesPath(BaseModel):
+    path: str = Field(validation_alias=AliasChoices("filename", "file"))
+
+
+class _WithNestedAlias(BaseModel):
+    target: _AliasOnlyPath
+
+
+def test_an_alias_only_field_is_rendered_and_exemplified_by_its_alias() -> None:
+    from fairlib.core.prompts import render_schema_hint
+
+    hint = render_schema_hint(_AliasOnlyPath)
+    assert "    file (string, required): The file." in hint
+    assert 'Example call: {"file": "[file]"}' in hint
+    assert "path" not in hint
+    _AliasOnlyPath.model_validate(json.loads(hint.split("Example call: ")[1]))
+
+
+def test_a_field_accepted_by_name_is_rendered_by_its_name() -> None:
+    from fairlib.core.prompts import render_schema_hint
+
+    hint = render_schema_hint(_AliasByName)
+    assert "    path (string, required): The file." in hint
+    assert 'Example call: {"path": "[path]"}' in hint
+
+
+def test_an_alias_choices_field_is_rendered_by_its_first_choice() -> None:
+    from fairlib.core.prompts import render_schema_example
+
+    example = json.loads(render_schema_example(_AliasChoicesPath))
+    assert example == {"filename": "[filename]"}
+    _AliasChoicesPath.model_validate(example)
+
+
+def test_a_nested_models_fields_are_rendered_by_their_wire_keys() -> None:
+    from fairlib.core.prompts import render_schema_example, render_schema_fields
+
+    assert "object {file (string)}" in render_schema_fields(_WithNestedAlias)
+    example = json.loads(render_schema_example(_WithNestedAlias))
+    assert example == {"target": {"file": "[file]"}}
+    _WithNestedAlias.model_validate(example)

@@ -42,8 +42,8 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     JsonValue,
     RaisedInChild,
-    is_artifact_name,
     is_json_value,
+    is_plain_name,
     isolation_satisfies,
 )
 from fairlib.modules.security import sandbox_worker as protocol
@@ -479,7 +479,7 @@ class ReplyReader:
             raise self._refuse("a result's artifacts are not an object")
         artifacts: dict[str, bytes] = {}
         for name, text in carried.items():
-            if not is_artifact_name(name):
+            if not is_plain_name(name):
                 raise self._refuse(
                     "a result names an artifact that is not a plain file name"
                 )

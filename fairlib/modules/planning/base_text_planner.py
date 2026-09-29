@@ -83,6 +83,7 @@ from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
     sanitizer_enabled_from_settings,
 )
+from fairlib.modules.planning.simple_react_kv import simple_react_kv_tool_input_value
 
 logger = get_logger(__name__)
 
@@ -119,6 +120,18 @@ def final_answer_text(tool_input: object) -> str:
         decoded = json_string_literal_text(text)
         return text if decoded is None else decoded
     return json.dumps(tool_input, ensure_ascii=False, default=str)
+
+
+def final_answer_tool_input(text: str) -> str:
+    """The tool_input that stores a final answer so final_answer_text reads it back.
+
+    Text that is itself one JSON string literal is stored as its JSON
+    rendering, since final_answer_text decodes one literal layer; any other
+    text is stored as written.
+    """
+    if json_string_literal_text(text) is not None:
+        return json.dumps(text, ensure_ascii=False)
+    return text
 
 
 class _FinalAnswerEntry(ToolInstruction):
@@ -626,20 +639,53 @@ class BaseTextPlanner(AbstractPlanner):
             return step
         return dataclasses.replace(step, actions=tuple(actions))
 
-    def _tool_field_names(self, tool_name: str) -> frozenset[str]:
-        """Every name the registered tool's input fields can be written under (names and aliases).
+    def _tool_schema(self, tool_name: str) -> Optional[type]:
+        """The registered tool's input schema, or None.
 
-        Empty when no registry is bound or the tool is not registered.
+        None when no registry is bound or the tool is not registered.
         """
         # The parsers call this; a planner built without __init__ (as some
         # parser tests do) has no registry slot.
         registry = getattr(self, "_tool_registry", None)
         if registry is None:
-            return frozenset()
+            return None
         tool = registry.get_all_tools().get(tool_name)
         if tool is None:
+            return None
+        return tool.input_schema
+
+    def _tool_field_names(self, tool_name: str) -> frozenset[str]:
+        """Every key the registered tool's fields can be written under (schema_key_names).
+
+        Empty when no registry is bound or the tool is not registered.
+        """
+        schema = self._tool_schema(tool_name)
+        if schema is None:
             return frozenset()
-        return frozenset(schema_key_names(tool.input_schema))
+        return frozenset(schema_key_names(schema))
+
+    def _kv_call_input(
+        self, response_text: str, tool_name: str, *, anchored: bool = False
+    ) -> str:
+        """The tool_input a key-value tool call carries (simple_react_kv_tool_input_value).
+
+        The value is read against the named tool's schema.
+
+        Raises:
+            PlannerParseError: when the response has no key-value Action
+                block, the value starts after a blank line, or a value line
+                is a format label.
+        """
+        value = simple_react_kv_tool_input_value(
+            response_text, self._tool_schema(tool_name), anchored=anchored
+        )
+        if value is None:
+            raise PlannerParseError(
+                f"{type(self).__name__}: the response has no key-value Action "
+                "block to read a tool_input from.",
+                raw_output=response_text,
+            )
+        return value
 
     def _is_final_answer_name(self, tool_name: str) -> bool:
         """Sentinel match: case-insensitive and whitespace-tolerant.

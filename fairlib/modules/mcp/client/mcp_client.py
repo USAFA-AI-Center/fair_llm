@@ -98,7 +98,9 @@ def _root_cause(error: BaseException) -> BaseException:
     seen = {id(error)}
     current = error
     for _ in range(_MAX_FAILURE_NODES):
-        following = _EXC_CAUSE.__get__(current) or _EXC_CONTEXT.__get__(current)
+        following = _EXC_CAUSE.__get__(current)
+        if following is None:
+            following = _EXC_CONTEXT.__get__(current)
         if following is None or id(following) in seen:
             break
         seen.add(id(following))

@@ -49,9 +49,10 @@ from fairlib.core.limits import (
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import (
+    ToolInputShape,
+    read_tool_input_text,
     render_schema_hint,
-    schema_key_names,
-    starts_with_field_rendering,
+    schema_wire_keys,
 )
 from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, isolation_satisfies
 from fairlib.core.security_context import (
@@ -1044,18 +1045,21 @@ class ToolExecutor(AbstractToolExecutor):
 
         The planner may hand over an already-built model, a dict, or a string.
         A schema with no required fields accepts None, {}, or a blank string
-        as a no-argument call. A dict or JSON-object string is validated
-        against the schema directly; one the schema rejects is refused,
-        unless the schema is StringInput (a tool that parses its own
-        payload) and the object has no input key, in which case the object
-        arrives in input as JSON text. A string that begins with a declared
-        field name (or alias) followed by = or : is a rendering of the
-        schema's own fields, not a value, and is refused, as is a string that
-        opens as a JSON object keyed by a declared field but does not parse. Any other string is
-        wrapped into the schema's single text target when it has one (one
-        field, or one required field with the rest defaulted). Every refusal
-        is a ToolInputValidationError raised before dispatch, carrying the
-        schema hint the model is coached with.
+        as a no-argument call. A dict is validated against the schema
+        directly; one the schema rejects is refused, unless the schema is
+        StringInput (a tool that parses its own payload) and the object has
+        no input key, in which case the object arrives in input as JSON text.
+        A string is classified by read_tool_input_text, the classifier the
+        text planners share: one JSON object with nothing after it is
+        validated as that dict; text that opens as a JSON object of the
+        tool's fields but is not one (text after the object, a trailing
+        comma, an unquoted key, a repeated key, nesting too deep, a number
+        too long) is refused, as is a rendering of the schema's own fields
+        as field=value or field: value text. Any other string is wrapped into
+        the schema's single text target when it has one (one field, or one
+        required field with the rest defaulted). Every refusal is a
+        ToolInputValidationError raised before dispatch, carrying the schema
+        hint the model is coached with.
         """
         schema = tool.input_schema
 
@@ -1081,24 +1085,25 @@ class ToolExecutor(AbstractToolExecutor):
                     raise
 
             if isinstance(tool_input, str):
-                obj = self._maybe_json_object(tool_input)
-                if obj is not None:
+                read = read_tool_input_text(tool_input, schema)
+                if read.shape is ToolInputShape.OBJECT and read.obj is not None:
                     try:
-                        return schema.model_validate(obj)
+                        return schema.model_validate(read.obj)
                     except ValidationError:
-                        if self._takes_object_as_payload(schema, obj):
+                        if self._takes_object_as_payload(schema, read.obj):
                             return schema.model_validate({"input": tool_input})
                         raise
-                if self._opens_as_schema_json(tool_input, schema):
+                if read.shape is ToolInputShape.BROKEN_OBJECT:
                     raise ToolInputValidationError(
                         f"Input for tool '{tool.name}' opens as a JSON object of "
-                        "its fields but is not valid JSON; send one complete JSON "
-                        "object with the fields below.",
+                        f"its fields but is not valid JSON ({read.reason}); send "
+                        "one complete JSON object with the fields below and "
+                        "nothing after it.",
                         tool_name=tool.name,
                         raw_output=tool_input,
                         schema_hint=render_schema_hint(schema),
                     )
-                if self._starts_with_field_rendering(tool_input, schema):
+                if read.shape is ToolInputShape.FIELD_TEXT:
                     raise ToolInputValidationError(
                         f"Input for tool '{tool.name}' is written as field=value "
                         "text; send a JSON object with the fields below.",
@@ -1108,7 +1113,8 @@ class ToolExecutor(AbstractToolExecutor):
                     )
                 target = self._single_text_target(schema)
                 if target is not None:
-                    return schema.model_validate({target: tool_input})
+                    key = schema_wire_keys(schema)[target]
+                    return schema.model_validate({key: tool_input})
                 # No single target and not a JSON object: let pydantic raise a precise error.
                 return schema.model_validate_json(tool_input)
 
@@ -1136,40 +1142,6 @@ class ToolExecutor(AbstractToolExecutor):
         return is_payload_schema(schema) and "input" not in obj
 
     @staticmethod
-    def _opens_as_schema_json(text: str, schema: type) -> bool:
-        """Whether text opens as a JSON object whose first key is a declared field.
-
-        Read in one pass: an opening brace, then a quoted key that matches a
-        field name or alias exactly, then a colon, with only whitespace
-        between. Text that opens this way and still failed to parse is a
-        broken JSON call, not a free-text value (a shell group such as
-        "{ ls; }" does not open this way).
-        """
-        stripped = text.lstrip()
-        if not stripped.startswith("{"):
-            return False
-        position = 1
-        while position < len(stripped) and stripped[position] in " \t\r\n":
-            position += 1
-        if position >= len(stripped) or stripped[position] not in "\"'":
-            return False
-        quote = stripped[position]
-        close = stripped.find(quote, position + 1)
-        if close == -1:
-            return False
-        if stripped[position + 1 : close] not in schema_key_names(schema):
-            return False
-        position = close + 1
-        while position < len(stripped) and stripped[position] in " \t\r\n":
-            position += 1
-        return position < len(stripped) and stripped[position] == ":"
-
-    @staticmethod
-    def _starts_with_field_rendering(text: str, schema: type) -> bool:
-        """Whether text, after leading whitespace, begins with a declared field name or alias and = or :."""
-        return starts_with_field_rendering(text.lstrip(), schema_key_names(schema))
-
-    @staticmethod
     def _single_text_target(schema: type) -> Optional[str]:
         """The field name a bare string should be wrapped into, or None.
 
@@ -1189,22 +1161,3 @@ class ToolExecutor(AbstractToolExecutor):
     def _has_no_required_fields(schema: type) -> bool:
         """Whether every field on schema has a default, so an empty dict satisfies it."""
         return not any(field.is_required() for field in schema.model_fields.values())
-
-    @staticmethod
-    def _maybe_json_object(text: str) -> Optional[dict]:
-        """Parse text as a JSON object, or return None if it is not one.
-
-        A bare JSON scalar is left alone so it takes the single-field
-        wrapping path instead.
-        """
-        stripped = text.strip()
-        if not stripped.startswith("{"):
-            return None
-        try:
-            # strict=False tolerates literal control characters inside string
-            # values, which local models emit when a payload inlines
-            # multi-line text.
-            parsed = json.loads(stripped, strict=False)
-        except json.JSONDecodeError:
-            return None
-        return parsed if isinstance(parsed, dict) else None

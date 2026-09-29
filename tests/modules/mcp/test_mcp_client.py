@@ -1579,6 +1579,20 @@ class TestConnectFailureCause:
         assert "Connection reset by peer" in text
 
     @pytest.mark.asyncio
+    async def test_a_cause_whose_truth_test_raises_is_still_followed(self):
+        class Falsy(Exception):
+            def __bool__(self) -> bool:
+                raise RuntimeError("no truth value")
+
+        root = Falsy("the root")
+        try:
+            raise OSError("outer") from root
+        except OSError as err:
+            leaf = err
+        text = str(await _connect_failure(leaf))
+        assert "the root" in text
+
+    @pytest.mark.asyncio
     async def test_plain_error_keeps_its_own_text(self):
         text = str(await _connect_failure(OSError("no route to host")))
         assert "OSError: no route to host" in text

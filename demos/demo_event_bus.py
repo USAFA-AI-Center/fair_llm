@@ -178,9 +178,19 @@ class FlightRecorder:
             summary = event.summary.content.replace("\n", " ")
             return (
                 f"reason={event.reason.value} dropped={len(event.dropped)} "
-                f"kept={len(event.kept)} summary={summary[:120]!r}"
+                f"kept={len(event.kept)} summary={summary!r}"
             )
-        return repr(event)[:200]
+        if isinstance(event, PlannerParseErrorEvent):
+            return (
+                f"step={event.step} attempt={event.attempt} "
+                f"will_retry={event.will_retry} raw_output={event.raw_output!r}"
+            )
+        if isinstance(event, LoopGuardTrippedEvent):
+            return (
+                f"step={event.step} guard={event.guard_type.value} "
+                f"count={event.count} threshold={event.threshold}"
+            )
+        return repr(event)
 
 
 async def main() -> None:

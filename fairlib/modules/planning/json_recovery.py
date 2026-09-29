@@ -1,4 +1,4 @@
-"""JSON recovery helpers for planner text (fence, role prefix, raw_decode)."""
+"""JSON recovery helpers for planner text (fence, role prefix, first-value read)."""
 
 from __future__ import annotations
 
@@ -116,9 +116,11 @@ def try_load_leading_json_value(
     with optional trailing siblings, a leading markdown fence with
     trailing text after it, and an optional chat role label before either.
 
-    Returns (parsed_value, retained_text), where retained_text is the
-    literal substring parsed, or None. Does not invoke the sanitizer.
-    When emit_events is True, LeadingJsonRecoveredEvent fires when the
+    The read is lenient (load_leading_json: a raw newline inside a string
+    and an invalid backslash escape are accepted, a repeated key is
+    refused). Returns (parsed_value, retained_text), where retained_text
+    is the model's own text the value was read from, never its sanitized
+    form, or None when no leading value parses. When emit_events is True, LeadingJsonRecoveredEvent fires when the
     retained text differs from the original; callers that may abandon the
     value pass emit_events=False and emit only after accepting it.
     """
@@ -145,17 +147,20 @@ def load_json_with_degenerate_fallback(
     """Parse JSON from planner text, optionally retrying after degenerate trim.
 
     Raw text is parsed first. On failure, a leading chat role prefix is
-    stripped and a whole-response markdown fence is unwrapped, and
-    raw_decode recovers the first JSON value so trailing siblings are
-    ignored. Only when that still fails, and only when the sanitizer is
+    stripped and a whole-response markdown fence is unwrapped, and the
+    first-value read (load_first_json_value) recovers the first JSON value
+    so trailing siblings are ignored. Only when that still fails, and only when the sanitizer is
     enabled, a trimmed copy is attempted; success emits
     DegenerateOutputTrimmedEvent. A fence unwrap that changed the text
     emits MarkdownFenceStrippedEvent.
 
     Returns (data, leading_retained), where leading_retained is the
-    literal substring parsed when trailing content was discarded, else
-    None. This helper does not emit LeadingJsonRecoveredEvent; callers
-    emit it after accepting the value as a plan step.
+    model's own text the value was read from when trailing content was
+    discarded (never its sanitized form), else None. A value the core
+    decoder refuses (a repeated key, nesting too deep, a number too long)
+    raises its PlannerParseError. This helper does not emit
+    LeadingJsonRecoveredEvent; callers emit it after accepting the value as
+    a plan step.
     """
     from fairlib.core.json_utils import safe_json_loads
 
@@ -175,8 +180,9 @@ def load_json_with_degenerate_fallback(
 
         # Role prefix first, then whole-response fence: a fenced block
         # behind a role line only starts with a fence once the role line is
-        # dropped. raw_decode runs only after a real role-prefix strip so
-        # bare fenced duplicates still reach the sanitizer.
+        # dropped. The first-value read runs only after a real role-prefix
+        # strip so bare fenced duplicates still reach the degenerate-output
+        # sanitizer.
         role_stripped = strip_chat_role_prefix(response_text).strip()
         role_changed = role_stripped != response_text.strip()
         if role_changed:
@@ -191,19 +197,19 @@ def load_json_with_degenerate_fallback(
                     "{"
                 ) or role_unfenced.strip().startswith("["):
                     data, recovered_retained = load_first_json_value(role_unfenced)
-            except (json.JSONDecodeError, ValueError):
+            except json.JSONDecodeError:
                 data = None
         else:
             # The fence is already unwrapped; try a role strip on it. No
-            # raw_decode here, which would bypass sanitizer recovery for
-            # duplicated objects inside one fence.
+            # first-value read here, which would bypass the degenerate-output
+            # sanitizer for duplicated objects inside one fence.
             role_on_unfenced = strip_chat_role_prefix(unfenced).strip()
             if role_on_unfenced != unfenced.strip() and (
                 role_on_unfenced.startswith("{") or role_on_unfenced.startswith("[")
             ):
                 try:
                     data, recovered_retained = load_first_json_value(role_on_unfenced)
-                except (json.JSONDecodeError, ValueError):
+                except json.JSONDecodeError:
                     data = None
 
         if data is None:
@@ -218,7 +224,7 @@ def load_json_with_degenerate_fallback(
                 if cleaned_unfenced != cleaned_role:
                     fence_changed = True
                 data, recovered_retained = load_first_json_value(cleaned_unfenced)
-            except (json.JSONDecodeError, ValueError):
+            except json.JSONDecodeError:
                 raise original_error
 
             if event_bus is not None:

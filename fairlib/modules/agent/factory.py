@@ -389,7 +389,6 @@ class AgentFactory:
             security_manager=worker_security,
             budget=worker_budget,
         )
-        self._derive_role_description_from_planner(manager, doc.manager.prompts.content)
         return manager
 
     def load_prompts_into(self, agent: SimpleAgent, path: str) -> None:
@@ -563,7 +562,6 @@ class AgentFactory:
             else False,
             budget=budget,
         )
-        self._derive_role_description_from_planner(agent, doc.prompts.content)
         return agent
 
     def _resolve_cost_budget(

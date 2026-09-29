@@ -1,5 +1,6 @@
 """General-purpose data types shared across the framework, such as the RAG Document."""
 
+from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
 from pydantic import (
@@ -9,6 +10,7 @@ from pydantic import (
     TypeAdapter,
     ValidationError,
     computed_field,
+    field_validator,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
@@ -46,8 +48,9 @@ _WHOLE_NUMBER = TypeAdapter(int)
 class GradingCriterion(BaseModel):
     """One criterion in a grading rubric.
 
-    Validation holds 0 <= score <= max_score, both whole numbers; a score
-    outside that range is a validation error, never clamped.
+    Validation holds 0 <= score <= max_score, both whole numbers (8.0 and
+    "8" read as 8, a bool is refused); a score outside that range is a
+    validation error, never clamped.
     """
 
     criterion: str = Field(
@@ -64,6 +67,18 @@ class GradingCriterion(BaseModel):
         ...,
         description="A detailed justification for the score, citing specific examples from the submission.",
     )
+
+    @field_validator("score", "max_score", mode="before")
+    @classmethod
+    def _not_a_bool(cls, value: Any) -> Any:
+        """Refuse a bool: True and False are not scores."""
+        if isinstance(value, bool):
+            raise PydanticCustomError(
+                "grading_score_not_whole",
+                "A score is a whole number, not a bool ({value}).",
+                {"value": value},
+            )
+        return value
 
     @model_validator(mode="after")
     def _score_within_bounds(self) -> "GradingCriterion":
@@ -111,7 +126,7 @@ class FinalGrade(BaseModel):
     ) -> "FinalGrade":
         """Refuse a supplied final_score that is not the criteria sum."""
         supplied: Any = _NO_TOTAL
-        if isinstance(data, dict) and "final_score" in data:
+        if isinstance(data, Mapping) and "final_score" in data:
             data = dict(data)
             supplied = data.pop("final_score")
         grade = handler(data)

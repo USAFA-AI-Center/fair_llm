@@ -38,6 +38,7 @@ from fairlib.modules.planning.base_text_planner import (
     FINAL_ANSWER_INPUT_RULE,
     BaseTextPlanner,
     final_answer_text,
+    final_answer_tool_input,
 )
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
@@ -45,12 +46,8 @@ from fairlib.modules.planning.json_recovery import (
     load_json_with_degenerate_fallback,
     try_load_leading_json_value,
 )
-from fairlib.modules.planning.kv_repair import (
-    allowed_keys_for_tool,
-    filter_tool_input_to_schema,
-)
+from fairlib.modules.planning.kv_repair import filter_tool_input_to_schema
 from fairlib.modules.planning.simple_react_kv import (
-    extend_tool_input,
     match_simple_react_kv,
     simple_react_kv_tool_input_remainder,
 )
@@ -94,15 +91,15 @@ class ReActPlanner(BaseTextPlanner):
     def _filter_tool_input(self, tool_name: str, tool_input: object) -> object:
         """Drop undeclared keys from a dict tool_input and strip a string one.
 
+        Every key a field can be written under is kept (an alias included).
         A final answer passes through untouched. Field text in a string is
         read later, for every text planner, by BaseTextPlanner.
         """
         if self._is_final_answer_name(tool_name):
             return tool_input
         if isinstance(tool_input, dict):
-            registry = getattr(self, "_tool_registry", None)
             return filter_tool_input_to_schema(
-                tool_input, allowed_keys_for_tool(tool_name, registry)
+                tool_input, self._tool_field_names(tool_name)
             )
         if isinstance(tool_input, str):
             return tool_input.strip()
@@ -153,14 +150,15 @@ class ReActPlanner(BaseTextPlanner):
 
         Stored history then reinforces the format the model is expected to
         emit. A batch here is always a batch of one, serialized to the
-        single-action payload the prompt teaches.
+        single-action payload the prompt teaches. A final answer is stored
+        through final_answer_tool_input, so it reparses to the same text.
         """
         if isinstance(step, FinalAnswer):
             payload = {
                 "thought": "(final answer)",
                 "action": {
                     "tool_name": FINAL_ANSWER_TOOL,
-                    "tool_input": step.text,
+                    "tool_input": final_answer_tool_input(step.text),
                 },
             }
         else:
@@ -202,9 +200,7 @@ class ReActPlanner(BaseTextPlanner):
                 tool_input = remainder if remainder.strip() else ""
             self._emit_or_log_kv_fallback(response_text, tool_name)
             return FinalAnswer(text=final_answer_text(tool_input))
-        remainder = simple_react_kv_tool_input_remainder(response_text, anchored=True)
-        if remainder is not None:
-            tool_input = extend_tool_input(remainder, self._tool_field_names(tool_name))
+        tool_input = self._kv_call_input(response_text, tool_name, anchored=True)
         tool_input = self._filter_tool_input(tool_name, tool_input)
         self._emit_or_log_kv_fallback(response_text, tool_name)
         return ToolCallBatch(

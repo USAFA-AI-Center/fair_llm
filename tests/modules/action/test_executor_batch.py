@@ -12,7 +12,7 @@ from typing import List
 
 import pytest
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     ToolBatchScheduledEvent,
@@ -569,4 +569,17 @@ def test_a_typed_tool_failure_is_not_logged_as_an_error(caplog):
 
     assert result.succeeded is False
     assert result.error is failure
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_a_typed_non_invocation_failure_from_a_tool_is_not_logged_as_an_error(caplog):
+    """Any fairlib error type is a typed failure, not a broken tool contract."""
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
+        result = _run_one(_RaisingTool("typed", ConfigurationError("not set up")))
+
+    assert result.succeeded is False
+    assert result.error is not None
+    assert "not set up" in result.observation
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

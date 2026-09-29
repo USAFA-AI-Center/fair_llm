@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Set
-from typing import TYPE_CHECKING, Optional
+from typing import Optional
 
 from pydantic import BaseModel
 
@@ -14,60 +14,30 @@ from fairlib.core.prompts.schema_render import (
     field_pair_head,
     identifier_end,
     schema_key_names,
+    schema_wire_keys,
 )
-
-if TYPE_CHECKING:
-    from fairlib.core.interfaces.tools import AbstractToolRegistry
-
 
 # Characters that separate one field pair from the next. A newline counts,
 # so a multi-line rendering reads the same as a one-line one.
 _SEPARATORS = frozenset(" \t\r\n,")
+_WHITESPACE = " \t\r\n"
 _NULL_WORDS = frozenset({"None", "null"})
-
-
-def allowed_keys_for_tool(
-    tool_name: str,
-    tool_registry: Optional[AbstractToolRegistry],
-) -> Optional[frozenset[str]]:
-    """Return declared input_schema field names, or None when unavailable."""
-    if tool_registry is None:
-        return None
-    tool = tool_registry.get_all_tools().get(tool_name)
-    if tool is None:
-        return None
-    fields = getattr(tool.input_schema, "model_fields", None)
-    if not fields:
-        return None
-    return frozenset(fields)
 
 
 def filter_tool_input_to_schema(
     tool_input: object,
-    allowed_keys: Optional[Set[str]],
+    allowed_keys: Set[str],
 ) -> object:
-    """Drop undeclared keys from a dict tool_input when allowed_keys is set.
+    """Drop undeclared keys from a dict tool_input.
 
-    Applies to JSON-shaped tool_input so extras never reach the Action.
+    allowed_keys is every key the tool's fields can be written under
+    (schema_key_names), so an alias is kept. An empty set means no schema
+    is known, and nothing is dropped. Applies to JSON-shaped tool_input so
+    extras never reach the Action.
     """
-    if allowed_keys is None or not isinstance(tool_input, dict):
+    if not allowed_keys or not isinstance(tool_input, dict):
         return tool_input
     return {key: value for key, value in tool_input.items() if key in allowed_keys}
-
-
-def _output_keys(schema: type[BaseModel]) -> dict[str, str]:
-    """The dict key each field is read into: the key the schema validates by.
-
-    That is the field name, unless the field has an alias and the schema
-    does not accept field names, in which case it is the alias.
-    """
-    config = schema.model_config
-    by_name = bool(config.get("populate_by_name") or config.get("validate_by_name"))
-    keys: dict[str, str] = {}
-    for field_name, field in schema.model_fields.items():
-        alias = field.alias if isinstance(field.alias, str) and field.alias else None
-        keys[field_name] = alias if alias is not None and not by_name else field_name
-    return keys
 
 
 def _skip_separators(text: str, start: int) -> int:
@@ -142,9 +112,13 @@ def _read_unquoted(
     """Read an unquoted value: up to a separator run followed by a declared pair, or the end.
 
     A separator run followed by an undeclared name written as a field
-    returns None: the text names a field the tool does not have. Each
-    separator run is skipped as a whole after one look at what follows it,
-    so the scan is linear in the text.
+    returns None: the text names a field the tool does not have. So does a
+    run before a declared pair that holds both a comma and a line break: a
+    comma ending a line is as often the value's own (code, CSV) as a
+    separator, so where the value ends is not known. At the end of the text
+    the value runs to the end, trailing separators included. Each separator
+    run is skipped as a whole after one look at what follows it, so the
+    scan is linear in the text.
     """
     position = start
     while position < len(text):
@@ -152,7 +126,12 @@ def _read_unquoted(
             position += 1
             continue
         after = _skip_separators(text, position)
-        if after >= len(text) or field_pair_head(text, after, names) is not None:
+        if after >= len(text):
+            return text[start:], len(text)
+        if field_pair_head(text, after, names) is not None:
+            run = text[position:after]
+            if "," in run and "\n" in run:
+                return None
             return text[start:position], position
         if _names_an_undeclared_field(text, after, names):
             return None
@@ -163,9 +142,8 @@ def _read_unquoted(
 def _unquoted_value(raw: str, key: str) -> Optional[str]:
     """Normalize an unquoted value: a null word, one nested key prefix, one leading line break.
 
-    A value may start on the line right after its key; a blank line before
-    it leaves a leading line break, so the value's text runs onto a later
-    line at column 0 and is not read.
+    A value may start on the line right after its key; read_field_pairs
+    declines a value after a blank line before this runs.
     """
     value = raw[_one_line_break(raw, 0) :]
     if value in _NULL_WORDS:
@@ -175,6 +153,17 @@ def _unquoted_value(raw: str, key: str) -> Optional[str]:
         if value.startswith(prefix):
             return value[len(prefix) :]
     return value
+
+
+def _starts_after_a_blank_line(raw: str) -> bool:
+    """Whether an unquoted value, after its one line break, opens with a blank line.
+
+    Only a blank line with more of the value after it counts: it leaves the
+    later line's place in the value unknown, whatever its indentation.
+    """
+    body = raw[_one_line_break(raw, 0) :]
+    first, newline, _rest = body.partition("\n")
+    return bool(newline) and not first.strip()
 
 
 def _continues_at_column_zero(value: str) -> bool:
@@ -191,25 +180,31 @@ def read_field_pairs(text: str, schema: type[BaseModel]) -> Optional[dict[str, o
     """Read tool_input written as field=value or field: value pairs into a dict.
 
     Pairs are separated by whitespace (newlines included) or commas. A key
-    is a declared field name or alias, matched exactly, followed by = or :.
-    A value is quoted with ' or " (a backslash escapes a backslash or the
-    quote), or unquoted, running up to the next separator that is followed
-    by a declared key and its sign; None and null read as None. Values stay
-    strings otherwise, and the schema's own validation coerces them.
+    is any spelling of a declared field (schema_key_names), matched exactly,
+    followed by = or :, and each value is read into the field's wire key
+    (schema_wire_keys). A value is quoted with ' or " (a backslash escapes a
+    backslash or the quote), or unquoted, running up to the next separator
+    run that is followed by a declared key and its sign; None and null read
+    as None. Values stay strings otherwise, and the schema's own validation
+    coerces them. Only whitespace is dropped from the end of an unquoted
+    value, so a comma that ends it is kept.
 
     The dict is returned only when the pairs cover the whole text, every
     key is declared, no field repeats, and either every required field is
     present or there are at least two pairs. An undeclared name written as
     a field (name= or name: after a separator) inside an unquoted value
     means the text names a field the tool does not have, so it is not read.
-    A value's first line may start on the line right after its key (one
-    line break). An unquoted value that runs onto a later line starting at
-    column 0 (not blank, not indented, not a declared field line; a line of
-    separators only is part of the separator run) is not read: that
-    line may be more of the value or text after it (code and prose look
-    alike), so the text is left for the executor to refuse; a quoted value
-    may hold any lines. Anything else returns None, and a payload schema
-    (StringInput) is never read.
+    A comma separates pairs only on one line ("a, b=1"); a separator run
+    holding a comma and a line break before a declared key is not read. A
+    value's first line may start on the line right after its key (one line
+    break); a value after a blank line is not read, whatever its
+    indentation. An unquoted value that runs onto a later line starting at
+    column 0 (not blank, not indented, not a declared field line) is not
+    read, and a line holding only commas at column 0 counts as such a line:
+    that line may be more of the value or text after it (code and prose
+    look alike), so the text is left for the executor to refuse. A quoted
+    value may hold any lines. Anything else returns None, and a payload
+    schema (StringInput) is never read.
 
     Known limits: an unquoted value containing a separator, a declared key
     and a sign is split there; one containing a separator, then any other
@@ -221,7 +216,7 @@ def read_field_pairs(text: str, schema: type[BaseModel]) -> Optional[dict[str, o
     names = schema_key_names(schema)
     if not names:
         return None
-    output_keys = _output_keys(schema)
+    wire_keys = schema_wire_keys(schema)
     read: dict[str, object] = {}
     seen: set[str] = set()
     position = _skip_separators(text, 0)
@@ -261,10 +256,12 @@ def read_field_pairs(text: str, schema: type[BaseModel]) -> Optional[dict[str, o
             if unquoted is None:
                 return None
             raw, position = unquoted
-            value = _unquoted_value(raw.rstrip("".join(_SEPARATORS)), key)
+            if _starts_after_a_blank_line(raw):
+                return None
+            value = _unquoted_value(raw.rstrip(_WHITESPACE), key)
             if value is not None and _continues_at_column_zero(value):
                 return None
-        read[output_keys[field_name]] = value
+        read[wire_keys[field_name]] = value
         position = _skip_separators(text, position)
     required = {
         name for name, field in schema.model_fields.items() if field.is_required()

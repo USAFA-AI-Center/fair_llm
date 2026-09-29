@@ -336,3 +336,33 @@ def test_a_latex_escape_before_trailing_prose_is_read(tool_cls, tool_input):
     assert len(llm.calls) == 1
     assert result.grade.final_score == 4
     assert "\\(x \\le 2\\)" in result.grade.graded_criteria[0].justification
+
+
+@_TOOLS
+@pytest.mark.parametrize(
+    ("refused", "reason"),
+    [
+        (
+            '{"graded_criteria": [], "overall_feedback": "f", "final_score": '
+            + "9" * 5000
+            + "}",
+            "number is too long",
+        ),
+        ('{"graded_criteria": ' + "[" * 10000, "nesting too deep"),
+        (
+            '{"overall_feedback": "a", "overall_feedback": "b", "graded_criteria": []}',
+            "repeats the key 'overall_feedback'",
+        ),
+    ],
+)
+def test_json_the_decoder_refuses_goes_back_to_the_model(
+    tool_cls, tool_input, refused, reason
+):
+    """A reply the core decoder refuses is fed back like any other refusal."""
+    llm = _SequenceLLM([refused, _GRADE_JSON])
+
+    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+
+    assert result.grade.final_score == 9
+    assert len(llm.calls) == 2
+    assert reason in llm.calls[1][2].content

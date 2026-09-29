@@ -96,7 +96,7 @@ async def run(
         # bus has already said why, one event per attempt.
         print(f"the run ended with {type(exc).__name__}: the planner turn was cut off")
     else:
-        print(f"answer: {answer[:160]!r}")
+        print(f"answer: {answer!r}")
     print("model calls seen on the bus:")
     for event in events:
         print(describe(event))
