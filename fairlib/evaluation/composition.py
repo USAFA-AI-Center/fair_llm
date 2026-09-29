@@ -7,8 +7,8 @@ default) that ModelManager builds, so a route is configuration, never a
 provider class named in code. Each task gets a fresh registry holding only
 its tools, the file and shell tools rooted at the task's fixture directory,
 an executor whose security manager carries a capability bag granting
-exactly those tools' capabilities, that root and the route's model, and a
-WorkingMemory.
+exactly those tools (by capability tag, or by name for a tool that declares
+none), that root and the route's model, and a WorkingMemory.
 """
 
 from __future__ import annotations
@@ -156,9 +156,10 @@ class GridComposition:
                 )
             tool = build(root)
             registry.register_tool(tool)
+            # The bag grants a tool by its declared capability tag, or by its
+            # name when it declares none.
             capability: Optional[str] = tool.required_capability
-            if capability:
-                capabilities.append(capability)
+            capabilities.append(capability or tool_name)
         bag = CapabilityBag.from_grants(
             tools=capabilities,
             path_prefixes=[str(root)],

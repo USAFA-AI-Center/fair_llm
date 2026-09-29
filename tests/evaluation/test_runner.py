@@ -329,3 +329,25 @@ def test_the_packaged_routes_document_names_the_six_routes() -> None:
     ]
     for name in ("hf-qwen25-14b", "ollama-llama31-8b"):
         assert routes.models[name].kwargs["capture_rendered_prompt"] is True
+
+
+def test_a_tool_that_declares_no_capability_is_granted_by_name(
+    tmp_path: Path, fake_provider
+) -> None:
+    routes = tmp_path / "routes.yml"
+    routes.write_text(_ROUTES)
+    composition = GridComposition(load_routes(routes))
+    root = tmp_path / "root"
+    root.mkdir()
+    agent = composition.build_agent(
+        llm=composition.route("fake-route"),
+        planner_name="react",
+        task=task_by_id("T09"),
+        root=root,
+        bus=AgentEventBus(),
+    )
+    observation = asyncio.run(
+        agent.tool_executor.aexecute("safe_calculator", {"expression": "2 + 3"})
+    )
+    assert "5" in str(observation)
+    assert "not granted" not in str(observation)
