@@ -28,7 +28,13 @@ from fairlib.core.json_utils import (
     read_json_value,
 )
 from fairlib.core.limits import bounded, exact_isinstance, exception_text
-from fairlib.core.tool_input_schema import input_json_schema, input_schema_keys
+from fairlib.core.tool_input_schema import (
+    input_json_schema,
+    input_schema_keys,
+    input_schema_required,
+    is_json_text,
+    resolve_ref,
+)
 
 __all__ = [
     "render_schema_fields",
@@ -64,43 +70,30 @@ class _Schema:
         root = input_json_schema(schema)
         defs = root.get("$defs")
         self.defs: Mapping[str, Any] = defs if isinstance(defs, dict) else {}
-        top = self.resolve(root)
-        properties = top.get("properties")
-        required = top.get("required")
+        properties = root.get("properties")
         self.properties: Mapping[str, Any] = (
             properties if isinstance(properties, dict) else {}
         )
-        self.required: frozenset[str] = frozenset(
-            required if isinstance(required, list) else ()
-        )
+        self.required: frozenset[str] = frozenset(input_schema_required(schema))
 
-    def resolve(self, node: object) -> dict[str, Any]:
-        """node with its $ref followed; a schema that is not an object reads as {} (any value)."""
-        for _ in range(len(self.defs) + 1):
-            if not isinstance(node, dict):
-                return {}
-            ref = node.get("$ref")
-            if not isinstance(ref, str):
-                return node
-            node = self.defs.get(ref.rsplit("/", 1)[-1])
-        return node if isinstance(node, dict) else {}
+    def resolve(self, node: object) -> tuple[dict[str, Any], Optional[str]]:
+        """node with its $ref followed, and the definition's name; a schema that is not an object reads as {} (any value)."""
+        resolved, name = resolve_ref(node, self.defs)
+        return (resolved if isinstance(resolved, dict) else {}), name
 
-    def members(self, node: Mapping[str, Any]) -> Optional[list[dict[str, Any]]]:
-        """A union's members other than null, resolved, or None when node is no union."""
+    def members(self, node: Mapping[str, Any]) -> Optional[list[object]]:
+        """A union's members other than null, unresolved, or None when node is no union."""
         union = node.get("anyOf", node.get("oneOf"))
         if not isinstance(union, list):
             return None
-        resolved = [self.resolve(member) for member in union]
-        return [member for member in resolved if member.get("type") != "null"]
+        return [
+            member for member in union if self.resolve(member)[0].get("type") != "null"
+        ]
 
 
 def _json_type(node: Mapping[str, Any]) -> Optional[str]:
     declared = node.get("type")
     return declared if isinstance(declared, str) else None
-
-
-def _is_json_text(node: Mapping[str, Any]) -> bool:
-    return node.get("contentMediaType") == "application/json"
 
 
 def _choices(node: Mapping[str, Any]) -> Optional[list[object]]:
@@ -111,7 +104,9 @@ def _choices(node: Mapping[str, Any]) -> Optional[list[object]]:
     return list(values) if isinstance(values, list) else None
 
 
-def _type_label(schema: _Schema, raw: object, depth: int = 0) -> str:
+def _type_label(
+    schema: _Schema, raw: object, depth: int = 0, on_path: frozenset[str] = frozenset()
+) -> str:
     """A short, model-readable name for a property's type.
 
     A union reads as its members other than null joined by "or", a fixed set
@@ -119,24 +114,32 @@ def _type_label(schema: _Schema, raw: object, depth: int = 0) -> str:
     reads as "array of <item>", and an object with named properties expands
     one level into "object {key (type), ...}"; deeper it reads as its
     title. A map reads as "object", a JSON string field as "string", and a
-    schema that allows any value as "any".
+    schema that allows any value as "any". A definition met again inside
+    itself (a recursive type) reads as its title, or its name.
     """
-    node = schema.resolve(raw)
+    node, name = schema.resolve(raw)
+    if name is not None:
+        if name in on_path:
+            title = node.get("title")
+            return title if isinstance(title, str) and title else name
+        on_path = on_path | {name}
     members = schema.members(node)
     if members is not None:
         if members:
-            return " or ".join(_type_label(schema, member, depth) for member in members)
+            return " or ".join(
+                _type_label(schema, member, depth, on_path) for member in members
+            )
         return "null"
     choices = _choices(node)
     if choices is not None:
         return "one of " + ", ".join(_format_default(value) for value in choices)
     kind = _json_type(node)
-    if _is_json_text(node):
+    if is_json_text(node):
         return "string"
     if kind == "array":
         items = node.get("items")
         if "prefixItems" not in node and isinstance(items, dict) and items:
-            return f"array of {_type_label(schema, items, depth)}"
+            return f"array of {_type_label(schema, items, depth, on_path)}"
         return "array"
     properties = node.get("properties")
     if isinstance(properties, dict):
@@ -144,7 +147,7 @@ def _type_label(schema: _Schema, raw: object, depth: int = 0) -> str:
             title = node.get("title")
             return title if isinstance(title, str) and title else "object"
         inner = ", ".join(
-            f"{key} ({_type_label(schema, value, depth + 1)})"
+            f"{key} ({_type_label(schema, value, depth + 1, on_path)})"
             for key, value in properties.items()
         )
         return f"object {{{inner}}}" if inner else "object"
@@ -238,7 +241,13 @@ def _numeric_example(node: Mapping[str, Any], integer: bool) -> object:
     return int(chosen) if integer else float(chosen)
 
 
-def _example_value(schema: _Schema, raw: object, slot: str, depth: int = 0) -> object:
+def _example_value(
+    schema: _Schema,
+    raw: object,
+    slot: str,
+    depth: int = 0,
+    on_path: frozenset[str] = frozenset(),
+) -> object:
     """A structurally valid placeholder value for a property's schema.
 
     Mirrors _type_label: the first union member, the first allowed value, a
@@ -246,28 +255,47 @@ def _example_value(schema: _Schema, raw: object, slot: str, depth: int = 0) -> o
     one level down with every property; deeper, an object shows its required
     properties. A string reads as its property's key in brackets, the slot
     the model fills in, a number meets its bounds, and a JSON string field
-    holds its content's example as JSON text.
+    holds its content's example as JSON text. A definition met again inside
+    itself (a recursive type) is an empty array or object, by its type or
+    its first union member's, or the slot.
     """
-    node = schema.resolve(raw)
+    node, name = schema.resolve(raw)
+    if name is not None:
+        if name in on_path:
+            members = schema.members(node)
+            shown = schema.resolve(members[0])[0] if members else node
+            kind = _json_type(shown)
+            if kind == "array":
+                return []
+            if kind == "object":
+                return {}
+            return f"[{slot}]"
+        on_path = on_path | {name}
     members = schema.members(node)
     if members is not None:
-        return _example_value(schema, members[0], slot, depth) if members else None
+        return (
+            _example_value(schema, members[0], slot, depth, on_path)
+            if members
+            else None
+        )
     choices = _choices(node)
     if choices is not None:
         return choices[0] if choices else f"[{slot}]"
-    if _is_json_text(node):
+    if is_json_text(node):
         content = node.get("contentSchema")
         if content is None:
             return f"[{slot}]"
-        return json.dumps(_example_value(schema, content, slot, depth))
+        return json.dumps(_example_value(schema, content, slot, depth, on_path))
     kind = _json_type(node)
     if kind == "array":
         leading = node.get("prefixItems")
         if isinstance(leading, list):
-            return [_example_value(schema, item, slot, depth) for item in leading]
+            return [
+                _example_value(schema, item, slot, depth, on_path) for item in leading
+            ]
         items = node.get("items")
         if isinstance(items, dict) and items:
-            return [_example_value(schema, items, slot, depth)]
+            return [_example_value(schema, items, slot, depth, on_path)]
         return []
     properties = node.get("properties")
     if isinstance(properties, dict):
@@ -284,7 +312,7 @@ def _example_value(schema: _Schema, raw: object, slot: str, depth: int = 0) -> o
             }
         )
         return {
-            key: _example_value(schema, value, key, depth + 1)
+            key: _example_value(schema, value, key, depth + 1, on_path)
             for key, value in shown.items()
         }
     if kind == "object":

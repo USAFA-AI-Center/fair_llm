@@ -189,3 +189,123 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
         assistant_msgs = [m for m in history if m.role == "assistant"]
         assert assistant_msgs[0].content == "[fake-step]think|echo|payload"
         assert assistant_msgs[1].content == "[fake-final]done"
+
+
+class _RecordingTool:
+    """Builds a registered write_file-shaped tool that records each input it runs."""
+
+    @staticmethod
+    def build():
+        from pydantic import BaseModel
+
+        from fairlib.core.interfaces.tools import (
+            AbstractTool,
+            SideEffect,
+            TextResult,
+        )
+
+        class _In(BaseModel):
+            content: str
+
+        class _Tool(AbstractTool):
+            name = "write_file"
+            description = "Writes a file."
+            input_schema = _In
+            output_schema = TextResult
+            side_effect = SideEffect.MUTATING
+
+            def __init__(self) -> None:
+                self.received: List[BaseModel] = []
+
+            async def acall(self, tool_input: _In) -> TextResult:
+                self.received.append(tool_input)
+                return TextResult(result="written")
+
+        tool = _Tool()
+        registry = ToolRegistry()
+        registry.register_tool(tool)
+        return registry, tool
+
+
+class TestALengthCutBatchIsNeverDispatched:
+    """The agent refuses a tool call whose model call stopped on the output budget.
+
+    The rule is the agent loop's, so any AbstractPlanner that carries the
+    usage of its model call on the step is covered without writing it.
+    """
+
+    @staticmethod
+    def _cut_batch(done_reason):
+        from fairlib.core.message import Usage
+
+        return ToolCallBatch(
+            thought=Thought(text="write it"),
+            actions=(Action("write_file", {"content": "def f():\n    retu"}),),
+            usage=Usage(prompt_tokens=5, completion_tokens=8, done_reason=done_reason),
+        )
+
+    def _agent(self, steps, registry, bus=None):
+        from fairlib.core.event_bus import AgentEventBus
+
+        return SimpleAgent(
+            llm=_DummyLLM(),
+            planner=_FakePlanner(steps),
+            tool_executor=ToolExecutor(registry),
+            memory=WorkingMemory(),
+            events=bus if bus is not None else AgentEventBus(),
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_length_cut_batch_is_retried_and_the_tool_never_runs(self):
+        from fairlib.core.event_bus import AgentEventBus
+        from fairlib.core.events import PlannerParseErrorEvent
+        from fairlib.core.message import DoneReason
+
+        registry, tool = _RecordingTool.build()
+        bus = AgentEventBus()
+        errors: List[PlannerParseErrorEvent] = []
+        bus.subscribe(PlannerParseErrorEvent, errors.append)
+        agent = self._agent(
+            [self._cut_batch(DoneReason.LENGTH), FinalAnswer(text="done")],
+            registry,
+            bus,
+        )
+
+        assert await agent.arun("Write a.py.") == "done"
+
+        assert tool.received == []
+        assert len(errors) == 1
+        assert errors[0].truncated is True
+        assert errors[0].will_retry is True
+        assert "retu" in (errors[0].raw_output or "")
+        history = await agent.memory.aget_history()
+        corrections = [m.content for m in history if m.role == "system"]
+        assert any("cut off by the output budget" in c for c in corrections)
+
+    @pytest.mark.asyncio
+    async def test_a_length_cut_batch_on_every_attempt_raises_with_its_usage(self):
+        from fairlib.core.errors import PlannerParseError
+        from fairlib.core.message import DoneReason
+
+        registry, tool = _RecordingTool.build()
+        cut = self._cut_batch(DoneReason.LENGTH)
+        agent = self._agent([cut, cut, cut, cut], registry)
+
+        with pytest.raises(PlannerParseError, match="cut off") as caught:
+            await agent.arun("Write a.py.")
+
+        assert tool.received == []
+        assert caught.value.usage == cut.usage
+
+    @pytest.mark.asyncio
+    async def test_a_batch_that_stopped_normally_is_dispatched(self):
+        from fairlib.core.message import DoneReason
+
+        registry, tool = _RecordingTool.build()
+        agent = self._agent(
+            [self._cut_batch(DoneReason.STOP), FinalAnswer(text="done")], registry
+        )
+
+        assert await agent.arun("Write a.py.") == "done"
+
+        assert [t.content for t in tool.received] == ["def f():\n    retu"]

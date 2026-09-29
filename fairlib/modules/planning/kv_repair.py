@@ -14,7 +14,7 @@ from fairlib.core.prompts.schema_render import (
     field_pair_head,
     identifier_end,
 )
-from fairlib.core.tool_input_schema import input_json_schema, input_schema_keys
+from fairlib.core.tool_input_schema import input_schema_keys, input_schema_required
 
 # Characters that separate one field pair from the next. A newline counts,
 # so a multi-line rendering reads the same as a one-line one.
@@ -298,7 +298,7 @@ def read_field_pairs(text: str, schema: type[BaseModel]) -> Optional[dict[str, o
             value = _unquoted_value(laid_out, key)
         read[key] = value
         position = _skip_separators(text, position)
-    required = set(input_json_schema(schema).get("required", ()))
+    required = set(input_schema_required(schema))
     if not required <= seen and len(read) < 2:
         return None
     return read

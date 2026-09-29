@@ -9,40 +9,97 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking:** `register_tool` refuses, with `ConfigurationError` naming the
-  tool and the reason, a tool whose `input_schema` has no input JSON Schema
-  (`AbstractToolRegistry._validate_input_schema`, a concrete template step
-  after the name check): a schema that is not a `BaseModel` with named
-  fields (a `RootModel` input schema is refused), a type pydantic has no
-  JSON Schema for, a field read from a nested path (`AliasPath` with more
-  than one step), two fields that read one key (a field whose alias is
-  another field's name under `populate_by_name`, two equal aliases), and a
-  map keyed by anything other than text or an integer (`Dict[float, X]`,
-  `Dict[bool, X]`, an integer `Literal` or `Enum`). `MCPToolRegistry`
-  applies the same check to each discovered tool and drops a refused one
-  with a warning. The tool conformance check `input_schema` fails with the
-  same reason. The `AbstractTool` docstring states the `input_schema`
-  contract.
-  **Migration:** declare a `BaseModel` with named fields (a `RootModel`
-  input becomes one field of that type); give each field its own key; read
-  a nested value through a nested model; key a map by `str` or `int`.
+- **Breaking:** bare tool_input text (a value in its own right, or one JSON
+  string literal) is wrapped only into a single plain-text target: the
+  schema's one property, or its one required property with the rest
+  defaulted, whose JSON Schema is a string, or a string or null, and not
+  JSON text. The wrapped object goes through the same undeclared-key check
+  as any object, so a `Json` field never receives text that skips it. Text
+  for a schema with no such target (several required fields, or a single
+  number, list or `Json` field) is refused with the hint ("is plain text"),
+  never parsed as JSON by validation.
+  **Migration:** send a JSON object with the fields; a tool that means to
+  take bare text declares one `str` field.
 
-- **Breaking:** an integer-keyed map (`Dict[int, X]`) takes each integer
-  once, written in plain form (`1`, `-20`) or as an int: `"01"`, `"+1"`,
-  `" 2"`, and one integer under two spellings, are refused as undeclared
-  keys. Its JSON Schema carries `propertyNames: {"type": "integer"}`.
+- The executor validates model-written data in one place
+  (`ToolExecutor._validated`): the undeclared-key check, then the schema.
+  Objects, the `StringInput` payload, wrapped text, a list, a model of
+  another class and the no-argument call all go through it.
+
+- **Breaking:** `register_tool` refuses, with `ConfigurationError` naming the
+  tool, the class and field, and the construct, a tool whose `input_schema`
+  is outside the tool input grammar (`AbstractToolRegistry._validate_input_schema`,
+  a concrete template step after the name check; the grammar is checked on
+  pydantic's core schema, the object validation runs). Accepted: a
+  `BaseModel` with named fields made of models, TypedDicts, stdlib and
+  pydantic dataclasses; lists, tuples, sets, frozensets and deques; maps
+  keyed by plain text or integers (`str`, `int`, a `str` `Literal`, a str or
+  int `Enum`, `Any`); JSON text fields, optionals, defaults, unions in either
+  mode, tagged unions with a field discriminator, `Any`; after-validators
+  anywhere; and any validator but a plain one on a leaf value (text, a
+  number, a date, a path, an enum). Refused: a `RootModel` input schema, a
+  type pydantic has no JSON Schema for, a `NamedTuple` or `namedtuple`, an
+  `Iterable`, `Iterator` or `Generator`, a `Sequence`, `OrderedDict`,
+  `DefaultDict` or `Counter`, a before, wrap or plain validator around a
+  value with keys or items (`model_validator(mode="before")` or `"wrap"`
+  included), a `PlainValidator` anywhere, a validator with
+  `json_schema_input_type`, a map key matched by a pattern, rewritten
+  (`to_lower`, `to_upper`, `strip_whitespace`, or the config's `str_to_lower`,
+  `str_to_upper`, `str_strip_whitespace`, `coerce_numbers_to_str`) or wrapped
+  in a validator, a float, bool, date, UUID, tuple or integer-`Literal` map
+  key, an `AliasPath` of any length, an `AliasChoices` with more than one
+  choice, an aliased field under `populate_by_name`, `validate_by_name` or
+  `validate_by_alias=False`, an aliased TypedDict field, two fields that read
+  one key, a config-less TypedDict or stdlib dataclass validated under two
+  parents with different `extra` settings, a custom `__init__`, a callable
+  `Discriminator`, and a custom JSON Schema hook (`WithJsonSchema`,
+  `SkipJsonSchema`, `Examples`, a custom `__get_pydantic_json_schema__`, a
+  `json_schema_extra` that is callable or sets a structural keyword such as
+  `type`, `properties` or `additionalProperties`). `MCPToolRegistry` applies
+  the same check to each discovered tool and drops a refused one with a
+  warning. The tool conformance check `input_schema` fails with the same
+  reason. The `AbstractTool` docstring states the `input_schema` contract.
+  **Migration:** declare a `BaseModel` with named fields (a `RootModel`
+  input becomes one field of that type); a `NamedTuple` becomes a model or a
+  `Tuple`; an `Iterable`, `Iterator` or `Generator` a `List`; a `Sequence`,
+  `OrderedDict`, `DefaultDict` or `Counter` a `List` or `Dict`; a before,
+  wrap or plain validator on an object, list or map (and a before or wrap
+  `model_validator`) an after validator; a pattern, normalizing or
+  validated map key a plain `str` or `int` key, normalized in the tool; an
+  `AliasPath` or several `AliasChoices` one `alias=`; an alias under
+  `populate_by_name`, `validate_by_name` or `validate_by_alias=False` one
+  `alias=` and neither setting; an aliased TypedDict field a key named
+  itself, or a model; a config-less TypedDict or dataclass reused under
+  parents with different `extra` its own `__pydantic_config__`; a custom
+  `__init__` fields only; a JSON Schema hook `Field(description=...)`; a
+  callable `Discriminator` a field discriminator. A tool takes bare text only
+  into a single plain-text field (see the text bullet).
+
+- **Breaking:** an integer-keyed map (`Dict[int, X]`, or keyed by an
+  `IntEnum`) takes each integer once, written in plain form (`1`, `-20`) or
+  as an int: `"01"`, `"+1"`, `" 2"`, and one integer under two spellings,
+  are refused as undeclared keys. Its published JSON Schema names the keys
+  by the pattern of a plain integer (`propertyNames: {"pattern":
+  "^-?(0|[1-9][0-9]*)$"}`), standard JSON Schema an MCP client and the MCP
+  SDK's own argument check validate against.
   **Migration:** write each map key as a plain integer.
 
 - `fairlib.core.tool_input_schema` (`input_json_schema`,
-  `input_schema_keys`, `undeclared_input_keys`) builds a tool's input JSON
-  Schema once per class from pydantic's generator, correcting where
-  pydantic's schema would misstate validation: each property is named by
-  the key validation reads (a schema with `validate_by_alias=False` by the
-  field name), a dataclass field with no init argument is not a property,
-  an object level takes other keys exactly when validation keeps them (a
-  TypedDict or stdlib dataclass without its own config takes its parent
-  model's), and a model that refers to itself has its properties at the
-  top. A `$ref` that does not resolve inside the schema is refused.
+  `input_schema_keys`, `input_schema_required`, `undeclared_input_keys`,
+  `input_wire_dump`, `resolve_ref`, `is_json_text`) builds a tool's input
+  JSON Schema once per class from pydantic's generator after the grammar
+  check, in standard JSON Schema: each property is named by the one key
+  validation reads (its alias, or its name), a dataclass field with no init
+  argument is not a property, every object level states
+  `additionalProperties` (false unless validation keeps other keys, true or
+  the extra keys' schema under `extra="allow"`; a TypedDict or stdlib
+  dataclass without its own config takes its parent's), no level has
+  `patternProperties`, and a model that refers to itself has its properties
+  at the top. `input_schema_required` reads the top-level required keys,
+  `resolve_ref` follows a local `$ref` (the renderer, the walker and the
+  executor share it), `is_json_text` tells a `Json` field, and
+  `input_wire_dump` dumps an input model under its wire keys (a `Json`
+  field as JSON text again).
 
 - The tool catalog (`render_schema_fields`, `render_schema_example`,
   `render_schema_hint`) renders from the input JSON Schema, the schema the
@@ -53,9 +110,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   field reads as a string and its example is its content's example as JSON
   text, a fixed tuple's example has one item per position, and a model
   nested two levels down shows its required fields, so every example call
-  is one the executor takes as written. A type pydantic describes as a
+  has the shape and keys the executor takes. A type pydantic describes as a
   string (a date, a UUID) reads as "string", and a field of any type as
-  "any".
+  "any". A recursive type renders its name where it recurs (`v (array of
+  integer or Nested, required)`), and its example stops there with an empty
+  array or object.
 
 - **Breaking:** a tool_input wrapped in a markdown code fence is refused by
   the executor with the schema hint ("wrapped in a code fence"), whichever
@@ -67,10 +126,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A tool_input that is exactly one JSON string literal
   (`tool_input: "def add(a, b): ..."`) is its decoded value for a tool with
-  a single text target, as a final answer's literal is, in every planner; a
-  literal for a schema with several required fields is refused with the
-  hint. `json_string_literal_text` lives in `fairlib.core.json_utils` and
-  reads through the one decoder: an invalid escape such as `\d` reads as a
+  a single plain-text target, as a final answer's literal is, in every
+  planner; a literal for any other schema is refused with the hint.
+  `json_string_literal_text` lives in `fairlib.core.json_utils` and reads
+  through the one decoder: an invalid escape such as `\d` reads as a
   literal backslash, and a literal mixing such a backslash with a letter
   escape is not a literal (it keeps its quotes).
 
@@ -92,8 +151,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The tool conformance check `catalog_from_schema` sends the catalog
   entry's example call to the executor as text and fails when it is
-  refused; the output-backstop check sends the sample input as the dict of
-  its wire keys.
+  refused; the output-backstop check sends the sample input under its wire
+  keys (`input_wire_dump`), so a field with a validation-only alias is sent
+  under the key the executor reads.
 
 - **Breaking:** `read_first_json_value` and `read_leading_json`
   (`fairlib.core.json_utils`) raise `NoJsonValueError`, a new
@@ -120,14 +180,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Migration:** unpack a third element (`data, retained, _ = ...`) from both
   readers.
 
-- A plan step whose model call stopped on the output budget
-  (`Usage.done_reason` is `DoneReason.LENGTH`) is refused when it calls tools:
-  the text planners raise `PlannerParseError` carrying that usage instead of
-  returning the `ToolCallBatch`, so a cut tool call (a `write_file` whose
-  content was cut mid-line) is never run, and `SimpleAgent`'s length-retry
-  path asks again (`PlannerParseErrorEvent.truncated` is True).
-  `AbstractPlanner`'s docstring states the rule. A final answer cut off the
-  same way is returned with its usage.
+- A tool call whose model call reports the output budget was reached
+  (`Usage.done_reason` is `DoneReason.LENGTH`) is refused by `SimpleAgent`,
+  never dispatched: the agent raises `PlannerParseError` carrying that usage,
+  so a cut tool call (a `write_file` whose content was cut mid-line) is never
+  run, and the length-retry path asks again (`PlannerParseErrorEvent.truncated`
+  is True; its `raw_output` renders the refused step). The rule is the agent
+  loop's, so every `AbstractPlanner` is covered; a planner carries the usage of
+  its model call on the step it returns (`ToolCallBatch.usage`), and
+  `AbstractPlanner`'s docstring states that contract. A step whose model call
+  reports no usage cannot be judged and is dispatched. A final answer cut off
+  the same way is returned with its usage.
 
 - A foreign `Final Answer:` label is refused. In the key-value tool_input
   reader (SimpleReAct, and ReAct's key-value fallback) a `Final Answer:`
@@ -204,28 +267,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PlannerKvFallbackEvent` and `ToolInputRepairedEvent`, so a subscriber
   imports every event it subscribes to from the package root.
 
-- **Breaking:** A dict, an already-built model of another class (read as the
-  dict it dumps by alias) or a JSON-object tool_input with a key the tool's
-  input JSON Schema does not take is refused by `ToolExecutor` with
-  `ToolInputValidationError` naming the key's dotted path and carrying the
-  schema hint, before validation and never dropped: the planners pass every
-  key the model wrote, so `{"pattern": "TODO", "file_glob": "*.py"}` to grep
-  is refused instead of searching every file. The input JSON Schema is
+- **Breaking:** A dict, an already-built model of another class (read under
+  its wire keys, `input_wire_dump`), a JSON-object tool_input, or text
+  wrapped into a field, with a key the tool's input JSON Schema does not
+  take, is refused by `ToolExecutor` with `ToolInputValidationError` naming
+  the key's dotted path and carrying the schema hint, before validation and
+  never dropped: the planners pass every key the model wrote, so
+  `{"pattern": "TODO", "file_glob": "*.py"}` to grep is refused instead of
+  searching every file. Every value the executor validates goes through
+  this one check first. The input JSON Schema is
   `fairlib.core.tool_input_schema.input_json_schema(input_schema)`, the
   schema the tool catalog renders and an MCP server publishes, and
   `undeclared_input_keys(value, input_schema)` compares the input with it
-  key by key at every depth: an object level takes the keys its properties
-  name, and any key when it declares `additionalProperties` (a model,
-  TypedDict or pydantic dataclass with `extra="allow"`, or a TypedDict or
-  stdlib dataclass whose parent model allows them); a map takes any key,
-  and an integer-keyed map each integer once, in plain form; a list's,
-  tuple's, set's and deque's members are compared by position; a `Json`
-  field's text is decoded and its keys compared (`cfg.junk`); a union takes
-  a key only when every member the value could be (by its JSON type, its
-  required keys and its constant tag) declares it, and a discriminated
-  union reads the member its tag names (`job.sudo`, `jobs.1.as_root`,
-  `op.path`, `td.s.junk`, `items.0.junk`). A refusal names at most eight
-  keys, each quoted and bounded, and counts the rest, in the one wording
+  key by key at every depth, by the standard reading: an object level takes
+  the keys its properties name, and any other key unless it states
+  `additionalProperties: false` (the published schema states it at every
+  level that does not declare `extra="allow"`); a map takes any key, and an
+  integer-keyed map each integer once, in plain form; a list's, tuple's,
+  set's and deque's members are compared by position; a `Json` field's text
+  is decoded and its keys compared (`cfg.junk`); a union takes a key only
+  when every member the value could be (by its JSON type, its required keys
+  and its constant tag) declares it, and a discriminated union reads the
+  member its tag names (`job.sudo`, `jobs.1.as_root`, `op.path`,
+  `td.s.junk`, `items.0.junk`). An object where the schema takes a scalar
+  (a text, number or boolean field, or a union with no object member) has
+  each of its keys refused (`pattern.regex`), and an array there has its
+  members read against the same schema. A container that is not a dict,
+  list, tuple, set, frozenset or deque (a mapping proxy, a `UserDict`, a
+  generator, a model instance inside a dict) is refused at its path, never
+  passed unread. A refusal names at most eight keys, each quoted and
+  bounded, and counts the rest, in the one wording
   `fairlib.core.prompts.schema_render.undeclared_keys_message` renders for
   the executor and the MCP adapter. The walk keeps its own stack and reads
   each container once against each schema node, so neither input depth nor
@@ -238,13 +309,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only, so an undeclared key is refused; a tool whose schema could not be
   synthesized is an open bag whose adapter forwards only the server's
   declared properties and refuses any other key with
-  `ToolInputValidationError` naming the keys, with the schema hint; the
-  server is not called. `filter_tool_input_to_schema` is removed from
+  `ToolInputValidationError` naming the keys, its hint listing the keys the
+  server's schema declares; the server is not called.
+  `filter_tool_input_to_schema` is removed from
   `fairlib.modules.planning.kv_repair`.
   **Migration:** send only the tool's declared fields, each once, under the
   key the catalog shows; a caller of `filter_tool_input_to_schema` drops the
   call and lets the executor refuse an undeclared key; a schema that means
-  to take other keys declares `extra="allow"`.
+  to take other keys declares `extra="allow"`; a Python caller passes a
+  dict, list or tuple, not a mapping proxy, `UserDict`, generator or nested
+  model instance.
 
 - **Breaking:** `match_simple_react_kv` in
   `fairlib.modules.planning.simple_react_kv` returns a `SimpleReactKVMatch`
@@ -309,20 +383,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repeated key, nesting too deep, a number too long, mixed escapes), and the
   executor's refusal quotes it.
 
-- **Breaking:** An aliased field is written under one key, its wire key:
-  its alias (the first string of an `AliasChoices`) when the schema
-  validates by alias, and its name only when the schema sets
-  `validate_by_alias=False`. The catalog field lines, the "Example call"
-  line (nested models included), the executor's refusal hint, the dict the
-  field reader builds, the classifier and the undeclared-key check all use
-  that key (the property names of `input_json_schema`), so no text is read
-  under another spelling: the field's name under `populate_by_name` or
-  `validate_by_name`, and a second `AliasChoices` string, are refused as
-  undeclared keys, with the hint naming the key to use. `path=...` text for
-  an aliased field is not read. `allowed_keys_for_tool` is removed from
+- **Breaking:** A field is written under one key, its wire key: its alias
+  (`alias=`, a str `validation_alias`, or an `AliasChoices` of one choice)
+  or, with no alias, its name; a field that validation would read under a
+  second spelling (`populate_by_name`, `validate_by_name`,
+  `validate_by_alias=False`, several `AliasChoices`) is refused at
+  registration. The catalog field lines, the "Example call" line (nested
+  models included), the executor's refusal hint, the dict the field reader
+  builds, the classifier and the undeclared-key check all use that key (the
+  property names of `input_json_schema`), so no text is read under another
+  spelling. `path=...` text for an aliased field is not read.
+  `allowed_keys_for_tool` is removed from
   `fairlib.modules.planning.kv_repair`.
-  **Migration:** write an aliased field under its alias; a prompt snapshot
-  of a tool with an aliased field regenerates.
+  **Migration:** write an aliased field under its alias; declare one
+  `alias=` for a field read under several spellings; a prompt snapshot of
+  a tool with an aliased field regenerates.
 
 - **Breaking:** `fairlib.core.sandbox.is_plain_name` is the one plain-name
   predicate (a non-empty str with no slash or NUL, neither `.` nor `..`),
@@ -386,8 +461,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quoted or unquoted) into a dict of the tool's declared fields in `aplan`
   and emits `ToolInputRepairedEvent`; text naming a field the tool does not declare is not read; the executor
   refuses it when it begins with a declared field or alias, and otherwise
-  takes it as a value of its own, wrapped into the schema's single text
-  target. The comma-only repair
+  takes it as a value of its own, wrapped into the schema's single
+  plain-text target (a string, or a string or null, not JSON text) and
+  key-checked like an object; text for any other schema is refused ("is
+  plain text"). The comma-only repair
   helpers `repair_mangled_kv_tool_input` and `should_repair_kv_tool_input`
   are removed; `read_field_pairs` in `fairlib.modules.planning.kv_repair` is
   the reader. SimpleReAct and ReAct's key-value fallback read a tool call's tool_input
@@ -877,6 +954,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ast.Constant`).
 
 ### Fixed
+
+- A recursive type alias (`TypeAliasType("Nested", List[Union[int,
+  "Nested"]])`) in a tool input renders: the catalog and every refusal
+  hint name the alias where it recurs.
+
+- An integer-keyed map is called through `MCPServer`: its published
+  `propertyNames` is standard JSON Schema, so the MCP SDK's argument check
+  takes plain-integer keys.
+
+- An open-bag MCP tool's undeclared-key refusal hint lists the keys the
+  server's schema declares.
+
+- `HuggingFaceAdapter` counts a reply's completion tokens as the ids the
+  generation produced (the sequence generate built, minus the prompt), not by
+  re-tokenizing the stripped reply text, and counts the prompt the way the
+  pipeline tokenizes it. A reply the output budget cut on a whitespace token
+  reports `DoneReason.LENGTH`; a reply whose last generated id is an
+  end-of-sequence id stopped on its own and reports `DoneReason.STOP` even
+  at the budget (`usage_from_local_counts(ended_on_its_own=...)`). A
+  generation whose ids were not observed reports no completion count and no
+  stop reason.
 
 - An MCP tool property whose name pydantic reserves for the model itself
   (`model_config`, `schema`, a `model_` or leading-underscore name) becomes

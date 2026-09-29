@@ -68,24 +68,28 @@ class AbstractToolExecutor(ABC):
 
     Conversion never dispatches input the schema rejects, never drops or
     picks from what the model wrote, and never guesses where a value ends.
-    A dict, an already-built model of another class (read as the dict it
-    dumps by alias; one that holds no dict is refused) and a string holding
-    one JSON object are compared, before validation, with the tool's input
-    JSON Schema (fairlib.core.tool_input_schema.input_json_schema, the
-    schema the catalog renders), key by key at every depth
-    (undeclared_input_keys): an object level takes the keys its properties
-    name; a level declaring additionalProperties true (extra="allow") takes
-    any key and the tool decides; a map takes any key, and an
-    integer-keyed map each integer once, written in plain form; a Json
-    string field's text is read as JSON and its keys compared; a union
-    takes a key only when every member the value could be declares it, and
-    a discriminated union reads the member its tag names. Any other key is
-    refused with ToolInputValidationError naming its dotted path, before the
-    tool runs; the input is then validated by the schema. A StringInput
-    schema takes an object without the input key, or a model holding no
-    dict, as JSON text in input, since it is its payload. A blank string is
-    a no-argument call for a schema with no required field and is refused
-    for any other schema.
+    Every value validated is compared first, key by key at every depth,
+    with the tool's input JSON Schema (fairlib.core.tool_input_schema,
+    input_json_schema, the standard JSON Schema the catalog renders;
+    undeclared_input_keys): a dict, an already-built model of another class
+    (read under its wire keys, input_wire_dump; one that holds no dict is
+    refused), a string holding one JSON object, and text wrapped into a
+    field. An object level takes the keys its properties name and no other
+    unless it declares additionalProperties (extra="allow": any key, and
+    the tool decides); a map takes any key, and an integer-keyed map each
+    integer once, written in plain form; a Json string field's text is read
+    as JSON and its keys compared; a union takes a key only when every
+    member the value could be declares it, and a discriminated union reads
+    the member its tag names. Where the schema takes no object (a text,
+    number or boolean field), every key of an object given there is
+    refused; where it takes no array, an array's members are read against
+    it; a container that is not a dict, list, tuple, set, frozenset or
+    deque is refused. Any refused key is named by its dotted path in a
+    ToolInputValidationError, before the tool runs; the input is then
+    validated by the schema. A StringInput schema takes an object without
+    the input key, or a model holding no dict, as JSON text in input, since
+    it is its payload. A blank string is a no-argument call for a schema
+    with no required field and is refused for any other schema.
 
     Any other string is classified against the schema
     (fairlib.core.prompts.schema_render.read_tool_input_text, the classifier
@@ -101,16 +105,18 @@ class AbstractToolExecutor(ABC):
     refused. Text beginning with a declared key, in any case, and = or : is
     a rendering of the schema, not a value, and is refused. Text that is
     exactly one JSON string literal is its decoded value, and any other
-    text the value as written; either is wrapped only into a single text
-    target (a schema with one field, or with one required field and the
-    rest defaulted), and a literal for any other schema is refused.
+    text the value as written; either is wrapped only into a single plain
+    text target (a schema with one field, or with one required field and
+    the rest defaulted, whose JSON Schema is a string, or a string or null,
+    and not JSON text) and key-checked like any object. A literal or plain
+    text for any other schema is refused.
 
     Every refusal is a ToolInputValidationError raised before dispatch, with
     the schema hint. The hint and the catalog name each field by its wire
-    key, the key the schema validates it by (its alias, or its name when
-    the schema sets validate_by_alias=False). A tool whose input_schema has
-    no input JSON Schema (a registry that bypassed register_tool) fails the
-    call with ToolInvocationError, not an input error.
+    key, the one key the schema validates it by (its alias, or its name). A
+    tool whose input_schema has no input JSON Schema (a registry that
+    bypassed register_tool) fails the call with ToolInvocationError, not an
+    input error.
 
     A turn's tool calls are dispatched through aexecute_batch, which
     schedules calls by their declared side-effect class and returns one

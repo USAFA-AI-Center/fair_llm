@@ -498,11 +498,16 @@ class _UnenforcedRequiredTool(EchoTool):
 
 
 def test_a_required_field_the_schema_does_not_enforce_is_a_finding():
+    # A before validator that fills a required field is outside the tool
+    # input grammar, so the schema fails the check before the probe runs.
     report = check_tool_conformance(
         _case(_UnenforcedRequiredTool(), sample_input=_FillingInput(input="hello"))
     )
     assert _status(report, "input_schema") is CheckStatus.FAILED
-    assert "is not enforced" in _detail(report, "input_schema")
+    assert (
+        "_FillingInput has a class validator that runs before or around its fields' validation"
+        in _detail(report, "input_schema")
+    )
 
 
 def test_backstop_check_fails_when_the_executor_stops_capping(monkeypatch):
@@ -664,14 +669,17 @@ class _RejectsProbeTool(EchoTool):
     input_schema = _RejectsProbe
 
 
-def test_required_field_probe_is_skipped_when_another_error_masks_it():
-    # The validator rejects the probe for its own reason, so whether pydantic
-    # would have enforced the field is unobserved: skipped, never passed.
+def test_a_before_validator_that_rejects_the_probe_fails_the_schema_check():
+    # A before validator could reject the probe for its own reason; it is
+    # outside the tool input grammar, so the schema fails, never passes.
     report = check_tool_conformance(
         _case(_RejectsProbeTool(), sample_input=_RejectsProbe(a="x", b="y"))
     )
-    assert _status(report, "input_schema") is CheckStatus.SKIPPED
-    assert "another validation error masks it" in _detail(report, "input_schema")
+    assert _status(report, "input_schema") is CheckStatus.FAILED
+    assert (
+        "_RejectsProbe has a class validator that runs before or around its fields' validation"
+        in _detail(report, "input_schema")
+    )
 
 
 class _TwoFieldFilling(BaseModel):
@@ -694,9 +702,12 @@ def test_required_field_probe_counts_only_a_missing_error_for_that_field():
     report = check_tool_conformance(
         _case(_TwoFieldTool(), sample_input=_TwoFieldFilling(text="hello", mode="m"))
     )
-    # text is filled by the validator: the missing error for it never appears.
+    # text would be filled by the before validator, which the grammar refuses.
     assert _status(report, "input_schema") is CheckStatus.FAILED
-    assert "'text' is not enforced" in _detail(report, "input_schema")
+    assert (
+        "_TwoFieldFilling has a class validator that runs before or around its fields' validation"
+        in _detail(report, "input_schema")
+    )
 
 
 class _NeStr(str):
@@ -816,7 +827,7 @@ class _AliasedTool(EchoTool):
 
 
 class _ChoicesInput(BaseModel):
-    value: str = Field(validation_alias=AliasChoices("Value", "val"))
+    value: str = Field(validation_alias=AliasChoices("val"))
 
 
 class _ChoicesTool(EchoTool):
@@ -840,10 +851,9 @@ class _CollidingAliasTool(EchoTool):
 
 
 def test_an_alias_collision_cannot_claim_another_fields_missing_error():
-    # sneaky validates only through sneaky_real_key, which a validator
-    # fills; its declared alias naming victim's key must not let victim's
-    # missing error read as sneaky's enforcement. An aliased field is
-    # unobservable, so the honest verdict is skipped, never passed.
+    # sneaky validates only through sneaky_real_key, which a before
+    # validator fills; the grammar refuses the validator, so victim's
+    # missing error can never read as sneaky's enforcement.
     report = check_tool_conformance(
         _case(
             _CollidingAliasTool(),
@@ -852,8 +862,11 @@ def test_an_alias_collision_cannot_claim_another_fields_missing_error():
             failing_input=None,
         )
     )
-    assert _status(report, "input_schema") is CheckStatus.SKIPPED
-    assert "'sneaky' is unobserved" in _detail(report, "input_schema")
+    assert _status(report, "input_schema") is CheckStatus.FAILED
+    assert (
+        "_CollidingAliasInput has a class validator that runs before or around its fields' validation"
+        in _detail(report, "input_schema")
+    )
 
 
 class _PathAliasInput(BaseModel):
@@ -876,7 +889,7 @@ def test_a_field_read_from_a_nested_path_fails_the_input_schema_check():
         )
     )
     assert _status(report, "input_schema") is CheckStatus.FAILED
-    assert "nested path" in _detail(report, "input_schema")
+    assert "reads its value from a path (AliasPath)" in _detail(report, "input_schema")
 
 
 def test_an_aliased_required_field_is_unobserved_never_failed():
@@ -913,9 +926,8 @@ class _MaskedByAliasedSiblingTool(EchoTool):
 
 
 def test_an_aliased_siblings_error_masks_a_plain_fields_verdict():
-    # plain's channel shows no missing error, but the error set holds an
-    # aliased sibling's loc the probe cannot attribute: degrade to skipped
-    # rather than rule on a set that is not fully interpreted.
+    # plain would be filled by a before validator, which the grammar
+    # refuses, so no verdict on plain is read from the probe.
     report = check_tool_conformance(
         _case(
             _MaskedByAliasedSiblingTool(),
@@ -924,9 +936,11 @@ def test_an_aliased_siblings_error_masks_a_plain_fields_verdict():
             failing_input=None,
         )
     )
-    assert _status(report, "input_schema") is CheckStatus.SKIPPED
-    assert "'plain' is unobserved" in _detail(report, "input_schema")
-    assert "masks it" in _detail(report, "input_schema")
+    assert _status(report, "input_schema") is CheckStatus.FAILED
+    assert (
+        "_MaskedByAliasedSiblingInput has a class validator that runs before or around its fields' validation"
+        in _detail(report, "input_schema")
+    )
 
 
 class _ChoicesCollisionInput(BaseModel):
@@ -964,10 +978,9 @@ class _ConfigInertAliasTool(EchoTool):
 
 def test_no_alias_construction_reads_an_unenforced_field_as_passed():
     # Two hostile shapes: an AliasChoices whose first choice names the
-    # sibling's key while a validator fills the second, which is refused
-    # because two fields read one key, and a config that makes a declared
-    # alias inert so the field really validates by name, whose aliased
-    # field stays skipped, never passed.
+    # sibling's key while a validator fills the second, and a config that
+    # makes a declared alias inert so the field really validates by name.
+    # Both fail the check, never pass.
     report = check_tool_conformance(
         _case(
             _ChoicesCollisionTool(),
@@ -977,7 +990,10 @@ def test_no_alias_construction_reads_an_unenforced_field_as_passed():
         )
     )
     assert _status(report, "input_schema") is CheckStatus.FAILED, report.render()
-    assert "'victim' is read by two fields" in _detail(report, "input_schema")
+    assert (
+        "_ChoicesCollisionInput has a class validator that runs before or around its fields' validation"
+        in _detail(report, "input_schema")
+    )
     report = check_tool_conformance(
         _case(
             _ConfigInertAliasTool(),
@@ -986,8 +1002,11 @@ def test_no_alias_construction_reads_an_unenforced_field_as_passed():
             failing_input=None,
         )
     )
-    assert _status(report, "input_schema") is CheckStatus.SKIPPED, report.render()
-    assert "'sneaky' is unobserved" in _detail(report, "input_schema")
+    assert _status(report, "input_schema") is CheckStatus.FAILED, report.render()
+    assert (
+        "_ConfigInertAliasInput has a class validator that runs before or around its fields' validation"
+        in _detail(report, "input_schema")
+    )
 
 
 _VALIDATE_CALLS: list = []
@@ -1731,15 +1750,15 @@ class _AliasOnlyInput(BaseModel):
     destination_dir: str = Field(alias="dest", description="Where to move it.")
 
 
-class _AliasOrNameInput(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+class _NameInput(BaseModel):
+    model_config = ConfigDict(validate_by_name=True)
 
-    destination_dir: str = Field(alias="dest", description="Where to move it.")
+    destination_dir: str = Field(description="Where to move it.")
 
 
 @pytest.mark.parametrize(
     ("schema", "key"),
-    [(_AliasOnlyInput, "dest"), (_AliasOrNameInput, "dest")],
+    [(_AliasOnlyInput, "dest"), (_NameInput, "destination_dir")],
 )
 def test_the_catalog_check_names_each_field_by_its_wire_key(schema, key):
     """A field is found in the catalog under the key the schema validates it by."""
@@ -1887,3 +1906,31 @@ def test_a_catalog_example_call_the_executor_refuses_fails_the_catalog_check():
     report = check_tool_conformance(ToolConformanceCase(tool=_NoPlaceholderTool()))
     assert _status(report, "catalog_from_schema") is CheckStatus.FAILED
     assert "example call" in _detail(report, "catalog_from_schema")
+
+
+class _WireKeyInput(BaseModel):
+    query: str = Field(validation_alias="q", description="What to echo.")
+
+
+class _WireKeyEchoTool(EchoTool):
+    input_schema = _WireKeyInput
+
+    async def acall(self, tool_input: _WireKeyInput) -> ToolOutput:  # type: ignore[override]
+        await asyncio.sleep(0.06)
+        if tool_input.query == "fail":
+            raise ToolInvocationError("asked to fail", tool_name=self.name)
+        return TextResult(result=f"echo: {tool_input.query} " * 4)
+
+
+def test_the_backstop_sends_the_sample_under_its_wire_keys():
+    """A validation-only alias is the key the executor reads, so the sample is sent under it."""
+    report = check_tool_conformance(
+        _case(
+            _WireKeyEchoTool(),
+            sample_input=_WireKeyInput(q="hello"),
+            failing_input=_WireKeyInput(q="fail"),
+        )
+    )
+    assert _status(report, "observation_backstop") is CheckStatus.PASSED, (
+        report.render()
+    )

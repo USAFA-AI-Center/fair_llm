@@ -7,10 +7,11 @@ rendered string, so the behaviour runs in CI instead of only when someone runs t
 """
 
 import json
-from typing import Literal, Optional
+from typing import List, Literal, Optional, Union
 
 import pytest
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from typing_extensions import TypeAliasType
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import (
@@ -588,14 +589,8 @@ class _AliasOnlyPath(BaseModel):
     path: str = Field(alias="file", description="The file.")
 
 
-class _AliasByName(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    path: str = Field(alias="file", description="The file.")
-
-
 class _AliasChoicesPath(BaseModel):
-    path: str = Field(validation_alias=AliasChoices("filename", "file"))
+    path: str = Field(validation_alias=AliasChoices("filename"))
 
 
 class _WithNestedAlias(BaseModel):
@@ -612,16 +607,7 @@ def test_an_alias_only_field_is_rendered_and_exemplified_by_its_alias() -> None:
     _AliasOnlyPath.model_validate(json.loads(hint.split("Example call: ")[1]))
 
 
-def test_a_field_also_accepted_by_name_is_rendered_by_its_alias() -> None:
-    from fairlib.core.prompts import render_schema_hint
-
-    hint = render_schema_hint(_AliasByName)
-    assert "    file (string, required): The file." in hint
-    assert 'Example call: {"file": "[file]"}' in hint
-    assert "path" not in hint
-
-
-def test_an_alias_choices_field_is_rendered_by_its_first_choice() -> None:
+def test_an_alias_choices_field_is_rendered_by_its_one_choice() -> None:
     from fairlib.core.prompts import render_schema_example
 
     example = json.loads(render_schema_example(_AliasChoicesPath))
@@ -638,25 +624,21 @@ def test_a_nested_models_fields_are_rendered_by_their_wire_keys() -> None:
     _WithNestedAlias.model_validate(example)
 
 
+class _NameReadPath(BaseModel):
+    model_config = ConfigDict(validate_by_name=True)
+
+    path: str
+
+
 @pytest.mark.parametrize(
-    ("config", "wire"),
-    [
-        (ConfigDict(populate_by_name=True), "file"),
-        (ConfigDict(validate_by_name=True), "file"),
-        (ConfigDict(validate_by_alias=False, validate_by_name=True), "path"),
-    ],
+    ("schema", "wire"), [(_AliasOnlyPath, "file"), (_NameReadPath, "path")]
 )
-def test_an_aliased_field_is_rendered_and_read_by_its_one_wire_key(
-    config, wire
-) -> None:
+def test_a_field_is_rendered_and_read_by_its_one_wire_key(schema, wire) -> None:
     from fairlib.core.prompts import render_schema_example
     from fairlib.core.tool_input_schema import input_schema_keys
     from fairlib.modules.planning.kv_repair import read_field_pairs
 
-    class _ByName(BaseModel):
-        model_config = config
-        path: str = Field(alias="file")
-
+    _ByName = schema
     example = json.loads(render_schema_example(_ByName))
     assert example == {wire: f"[{wire}]"}
     _ByName.model_validate(example)
@@ -666,6 +648,25 @@ def test_an_aliased_field_is_rendered_and_read_by_its_one_wire_key(
     _ByName.model_validate(read)
     other = "path" if wire == "file" else "file"
     assert read_field_pairs(f"{other}=a.txt", _ByName) is None
+
+
+Nested = TypeAliasType("Nested", List[Union[int, "Nested"]])
+Later = TypeAliasType("Later", Union[List["Later"], int])
+
+
+class _Recursive(BaseModel):
+    v: Nested  # type: ignore[valid-type]
+    w: Later  # type: ignore[valid-type]
+
+
+def test_a_recursive_type_alias_renders_its_name_where_it_recurs() -> None:
+    from fairlib.core.prompts import render_schema_hint
+
+    assert render_schema_hint(_Recursive) == (
+        "    v (array of integer or Nested, required): no description\n"
+        "    w (array of Later or integer, required): no description\n"
+        '    Example call: {"v": [0], "w": [[]]}'
+    )
 
 
 # The catalog hint of every shipped tool input schema, captured before the

@@ -442,7 +442,7 @@ def test_an_mcp_tools_schema_refuses_undeclared_keys_and_its_field_text():
         },
     )
     schema = adapter.input_schema
-    assert "additionalProperties" not in input_json_schema(schema)
+    assert input_json_schema(schema)["additionalProperties"] is False
     error = _refused(schema, {"file-path": "a.txt", "extra": 1})
     assert "extra" in str(error)
     error = _refused(schema, "file-path: a.txt")
@@ -469,15 +469,31 @@ class _Choices(BaseModel):
     path: str = Field(validation_alias=AliasChoices("file_path", "p"))
 
 
+@pytest.mark.parametrize("schema", [_ByBoth, _Choices])
+def test_a_field_read_under_two_spellings_is_refused_at_registration(schema):
+    from fairlib.core.errors import ConfigurationError
+
+    with pytest.raises(ConfigurationError, match=f"{schema.__name__}.path"):
+        ToolRegistry().register_tool(_recording_tool("probe", schema))
+
+
+class _Aliased(BaseModel):
+    path: str = Field(alias="file_path")
+
+
+class _OneChoice(BaseModel):
+    path: str = Field(validation_alias=AliasChoices("file_path"))
+
+
 @pytest.mark.parametrize(
     ("schema", "tool_input", "named"),
     [
-        (_ByBoth, {"path": "a", "file_path": "b"}, "'path'"),
-        (_ByBoth, {"file_path": "b", "path": "a"}, "'path'"),
-        (_Choices, {"file_path": "a", "p": "b"}, "'p'"),
-        (_ByBoth, '{"path": "a", "file_path": "b"}', "'path'"),
-        (_ByBoth, {"path": "a"}, "'path'"),
-        (_Choices, {"p": "a"}, "'p'"),
+        (_Aliased, {"path": "a", "file_path": "b"}, "'path'"),
+        (_Aliased, {"file_path": "b", "path": "a"}, "'path'"),
+        (_OneChoice, {"file_path": "a", "p": "b"}, "'p'"),
+        (_Aliased, '{"path": "a", "file_path": "b"}', "'path'"),
+        (_Aliased, {"path": "a"}, "'path'"),
+        (_OneChoice, {"p": "a"}, "'p'"),
     ],
 )
 def test_a_field_is_read_only_under_its_wire_key_and_another_spelling_is_refused(
@@ -491,7 +507,7 @@ def test_a_field_is_read_only_under_its_wire_key_and_another_spelling_is_refused
 
 @pytest.mark.parametrize(
     ("schema", "tool_input"),
-    [(_ByBoth, {"file_path": "a"}), (_Choices, {"file_path": "a"})],
+    [(_Aliased, {"file_path": "a"}), (_OneChoice, {"file_path": "a"})],
 )
 def test_an_aliased_field_is_read_under_its_alias(schema, tool_input):
     tool, _ = _run(schema, tool_input)
@@ -965,8 +981,6 @@ def test_a_deques_members_are_compared():
 
 
 class _TwoFieldsOneKey(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
     src: str = Field(alias="dst")
     dst: str
 
@@ -1056,8 +1070,9 @@ def test_every_schema_accepts_its_own_example_call_as_text():
 def test_a_list_tool_input_is_refused_typed():
     error = _refused(GrepInput, [{"pattern": "a"}])
     assert "did not match its schema" in str(error)
+    # Where the schema takes no array, each member is read against it.
     error = _refused(GrepInput, [{"pattern": "a", "junk": 1}])
-    assert "did not match its schema" in str(error)
+    assert "'0.junk'" in str(error)
 
 
 class _AliasedOther(BaseModel):
@@ -1115,3 +1130,75 @@ def test_a_refused_input_schema_reached_past_registration_fails_the_call():
     assert not isinstance(caught.value, ToolInputValidationError)
     assert "RootModel" in str(caught.value)
     assert tool.received == []
+
+
+# Text is wrapped only into a single plain-text field, and every wrapped
+# value is key-checked like an object.
+
+
+class _JsonItem(BaseModel):
+    n: int
+
+
+class _JsonItems(BaseModel):
+    items: Json[List[_JsonItem]]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['[{"n": 1, "zz": 2}]', '"[{\\"n\\": 1, \\"zz\\": 2}]"', '[{"n": 1}]'],
+)
+def test_text_for_a_single_json_field_is_refused_as_plain_text(text):
+    error = _refused(_JsonItems, text)
+    assert "is plain text" in str(error) or "one quoted string" in str(error)
+
+
+def test_the_json_field_takes_its_text_in_an_object_and_checks_its_keys():
+    tool, _ = _run(_JsonItems, {"items": '[{"n": 1}]'})
+    assert tool.received[0].items == [_JsonItem(n=1)]
+    error = _refused(_JsonItems, {"items": '[{"n": 1, "zz": 2}]'})
+    assert "'items.0.zz'" in str(error)
+
+
+class _MaybeText(BaseModel):
+    q: Optional[str] = None
+
+
+def test_a_single_optional_text_field_takes_bare_text():
+    tool, _ = _run(_MaybeText, "find the thing")
+    assert tool.received[0].q == "find the thing"
+
+
+class _Count(BaseModel):
+    count: int
+
+
+@pytest.mark.parametrize(
+    ("schema", "text"), [(CodeExecutionInput, "print(1)"), (_Count, "three")]
+)
+def test_bare_text_with_no_plain_text_target_is_refused_with_the_hint(schema, text):
+    error = _refused(schema, text)
+    assert "is plain text" in str(error)
+
+
+class _ValidationOnlyOther(BaseModel):
+    text: str = Field(validation_alias="pattern")
+
+
+def test_a_model_of_another_class_is_read_under_its_wire_keys():
+    """The key a field is read by, not the name it dumps by, is what the model would write."""
+    tool, _ = _run(GrepInput, _ValidationOnlyOther(pattern="needle"))
+    assert tool.received[0].pattern == "needle"
+
+
+def test_an_object_where_a_field_takes_text_is_refused_naming_its_keys():
+    error = _refused(GrepInput, {"pattern": {"regex": "a", "flags": "i"}})
+    assert "'pattern.regex'" in str(error)
+    assert "'pattern.flags'" in str(error)
+
+
+def test_a_mapping_that_is_not_a_dict_is_refused_never_read():
+    import types
+
+    error = _refused(GrepInput, types.MappingProxyType({"pattern": "a"}))
+    assert "mappingproxy value" in str(error)

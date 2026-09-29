@@ -221,17 +221,25 @@ class AbstractTool(ABC):
     the returned output, so a tool never sees a raw string and never returns
     one.
 
-    input_schema is a pydantic BaseModel with named fields, not a RootModel.
-    Its JSON Schema as fairlib.core.tool_input_schema.input_json_schema
-    builds it declares every key the tool takes, at every depth: the tool
-    catalog renders it and the executor refuses any other key before the
-    tool runs. An aliased field is written under its alias (under its name
-    when the schema sets validate_by_alias=False); a model, TypedDict or
-    pydantic dataclass that declares extra="allow" takes other keys at its
-    own level, and the tool decides on them. Registration refuses, with
-    ConfigurationError, a schema pydantic cannot describe, one that reads a
-    key from a nested path (AliasPath), one where two fields read one key,
-    and one with a map keyed by anything other than text or an integer.
+    input_schema is a pydantic BaseModel with named fields, not a RootModel,
+    built from the tool input grammar fairlib.core.tool_input_schema states:
+    models, TypedDicts and dataclasses; lists, tuples, sets, frozensets and
+    deques; maps keyed by plain text or integers; JSON text fields,
+    optionals, unions and tagged unions with a field discriminator, Any;
+    after-validators anywhere and any validator but a plain one on a leaf
+    value. Its JSON Schema as input_json_schema builds it, standard JSON
+    Schema, declares every key the tool takes, at every depth: the tool
+    catalog renders it, an MCP server publishes it, and the executor
+    refuses any other key before the tool runs. A field is written under
+    one key, its alias or its name; a model, TypedDict or pydantic
+    dataclass that declares extra="allow" takes other keys at its own
+    level, and the tool decides on them. Registration refuses, with
+    ConfigurationError naming the class, the field and the construct, any
+    other shape: among them a NamedTuple, an Iterable or Sequence, a
+    before, wrap or plain validator around a value with keys or items, a
+    map key that is matched by a pattern, rewritten or validated, an
+    AliasPath, several AliasChoices, an alias beside name reading, and a
+    custom JSON Schema hook.
     """
 
     name: str
@@ -430,10 +438,10 @@ class AbstractToolRegistry(ABC):
 
         Raises:
             ConfigurationError: naming the tool and the reason: the schema is
-                not a BaseModel with named fields (a RootModel is not), pydantic
-                cannot generate its JSON Schema, it reads a key from a nested
-                path, two fields read one key, or a map is keyed by anything
-                other than text or an integer.
+                not a BaseModel with named fields (a RootModel is not), it
+                uses a shape outside the tool input grammar (naming the
+                class, the field and the construct), or pydantic cannot
+                generate its JSON Schema.
         """
         name = getattr(tool, "name", None)
         label = exact_str(name) if exact_isinstance(name, str) else type_name(tool)

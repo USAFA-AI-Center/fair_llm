@@ -401,6 +401,11 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         body = next(m for m in framed if m.metadata.get(SUMMARY_BODY_KEY))
         assert "BODY-2" in body.content
         assert "steps already taken" in body.content.lower()
+        # The request is the user turn before the steps summary, so the
+        # summary answers it and the steps acknowledgement continues it.
+        assert [m.role for m in framed] == ["assistant", "user"]
+        assert framed[0] is body
+        assert framed[1].content == summarization._STEPS_SUMMARY_ACK_PROMPT
         assert "recap of our earlier conversation" not in " ".join(
             m.content for m in framed
         )
@@ -440,8 +445,50 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         history = await memory.aget_history()
 
         assert pinned in history
-        assert history.index(q2) < history.index(pinned)
+        recap_body, steps_body = self._summary_bodies(history)
+        assert (
+            history.index(recap_body)
+            < history.index(q2)
+            < history.index(pinned)
+            < history.index(steps_body)
+        )
+        assert "BODY-1" in recap_body.content
+        assert "BODY-2" in steps_body.content
         assert all(pinned not in event.dropped for event in events)
+
+    @staticmethod
+    def _summary_bodies(history):
+        from fairlib.core.message import SUMMARY_BODY_KEY
+
+        bodies = [m for m in history if m.metadata.get(SUMMARY_BODY_KEY)]
+        assert len(bodies) == 2
+        return bodies[0], bodies[1]
+
+    @pytest.mark.asyncio
+    async def test_a_pinned_step_before_the_steps_summary_gets_the_steps_prompt(self):
+        """With no tail, the steps summary is asked for by the steps prompt, not the recap."""
+        from fairlib.modules.memory import summarization
+
+        memory = SummarizingMemory(
+            _NumberedLLM(), max_history_length=8, messages_to_keep_at_end=0
+        )
+        q1, a1, q2, steps = self._history(pinned_step=True)
+        pinned = steps[2]
+        for message in (q1, a1, q2, *steps):
+            memory.add_message(message)
+
+        history = await memory.aget_history()
+
+        recap_body, steps_body = self._summary_bodies(history)
+        at = history.index(pinned)
+        assert history[at - 1] is q2
+        assert history[at + 1].role == "user"
+        assert history[at + 1].content == summarization._STEPS_SUMMARY_USER_PROMPT
+        assert history[at + 2] is steps_body
+        assert history[at + 2 :] == [steps_body]
+        assert summarization._STEPS_SUMMARY_LEAD in steps_body.content
+        assert history[0].content == summarization._SUMMARY_USER_PROMPT
+        assert history[1] is recap_body
 
     @pytest.mark.asyncio
     async def test_a_single_long_turn_frames_its_summary_as_steps_taken(self):

@@ -97,10 +97,10 @@ def test_properties_named_config_and_query_synthesize_two_fields():
     )
     assert len(schema.model_fields) == 2
     assert input_json_schema(schema)["properties"].keys() == {"Config", "query"}
-    assert "additionalProperties" not in input_json_schema(schema)
+    assert input_json_schema(schema)["additionalProperties"] is False
 
 
-def test_a_fallback_display_name_never_takes_another_propertys_wire_key():
+def test_a_fallback_display_name_never_takes_another_propertys_wire_key(hygiene_on):
     adapter, client = _adapter(
         {
             "properties": {
@@ -110,8 +110,7 @@ def test_a_fallback_display_name_never_takes_another_propertys_wire_key():
         }
     )
     keys = list(input_json_schema(adapter.input_schema)["properties"])
-    assert keys[1] == "field_0"
-    assert keys[0] != "field_0"
+    assert keys == ["field_0_0", "field_0"]
     registry = ToolRegistry()
     registry.register_tool(adapter)
     asyncio.run(ToolExecutor(registry).aexecute("odd", {"field_0": "X"}))
@@ -144,4 +143,40 @@ def test_an_open_bag_refusal_quotes_a_long_key_bounded_with_the_hint():
     assert caught.value.schema_hint == mcp_tool_adapter.render_schema_hint(
         adapter.input_schema
     )
+    assert client.call_tool.await_count == 0
+
+
+def test_two_raw_names_that_clean_alike_each_reach_their_own_key(hygiene_on):
+    adapter, client = _adapter(
+        {"properties": {"x\ny": {"type": "string"}, "x y": {"type": "string"}}}
+    )
+    keys = list(input_json_schema(adapter.input_schema)["properties"])
+    assert keys == ["x y_0", "x y"]
+    registry = ToolRegistry()
+    registry.register_tool(adapter)
+    asyncio.run(ToolExecutor(registry).aexecute("odd", {"x y_0": "A", "x y": "B"}))
+    client.call_tool.assert_awaited_once_with("odd", {"x\ny": "A", "x y": "B"})
+
+
+def test_an_open_bag_refusal_hint_lists_the_keys_the_server_declares(monkeypatch):
+    from fairlib.modules.mcp.client import mcp_tool_adapter
+
+    monkeypatch.setattr(mcp_tool_adapter, "_config_cap", lambda config, field: 2)
+    adapter, client = _adapter(
+        {
+            "properties": {
+                "path": {"type": "string"},
+                "mode": {"type": "string"},
+                "depth": {"type": "integer"},
+            }
+        }
+    )
+    assert adapter.input_schema.model_fields == {}
+    tool_input = adapter.input_schema.model_validate({"path": "x", "colour": "red"})
+    with pytest.raises(ToolInputValidationError, match="'colour'") as caught:
+        asyncio.run(adapter.acall(tool_input))
+    hint = caught.value.schema_hint
+    assert "(no input)" not in hint
+    for key in ("path", "mode", "depth"):
+        assert f"    {key} (declared by the server)" in hint
     assert client.call_tool.await_count == 0

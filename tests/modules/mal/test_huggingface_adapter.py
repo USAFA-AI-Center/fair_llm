@@ -2557,3 +2557,95 @@ class TestGreedyDecoding:
         assert exported == {"max_new_tokens": 64, "do_sample": False}
         rebuilt, _ = _make_adapter(**exported)
         assert rebuilt.default_gen_kwargs == adapter.default_gen_kwargs
+
+
+class _Ids:
+    """A fake id tensor: the shape and the last row the generation observer reads."""
+
+    def __init__(self, length: int, last_id: int = 7) -> None:
+        self.shape = (1, length)
+        self._row = [0] * (length - 1) + [last_id]
+
+    def __getitem__(self, index: int) -> list:
+        return self._row
+
+
+def _generating(prompt_length: int, generated: int, text: str, last_id: int = 7):
+    """A fake pipeline call that runs its stopping criteria once per generated token."""
+
+    def run(prompt, **kwargs):
+        for step in range(1, generated + 1):
+            for criterion in kwargs.get("stopping_criteria") or ():
+                criterion(_Ids(prompt_length + step, last_id), None)
+        return [{"generated_text": text}]
+
+    return run
+
+
+class TestCompletionCountFromGeneratedIds:
+    """The completion count is the generated ids, not the reply re-tokenized."""
+
+    @staticmethod
+    def _adapter(max_new_tokens: int):
+        adapter, mocks = _make_adapter(max_new_tokens=max_new_tokens)
+        mocks["tokenizer"].encode.side_effect = lambda text, **kw: text.split()
+        mocks["tokenizer"].apply_chat_template.return_value = "p1 p2 p3"
+        return adapter, mocks
+
+    @pytest.mark.parametrize("v5", [True, False])
+    def test_a_reply_cut_on_a_whitespace_token_at_the_budget_is_length(self, v5):
+        from fairlib.core.message import DoneReason
+
+        adapter, mocks = self._adapter(max_new_tokens=3)
+        # Three tokens were generated; the last is a newline the reply strips,
+        # so the stripped reply re-tokenizes to two.
+        mocks["generator"].side_effect = _generating(3, 3, "a b\n")
+        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", v5):
+            reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.content == "a b"
+        assert reply.usage.completion_tokens == 3
+        assert reply.usage.prompt_tokens == 3
+        assert reply.usage.done_reason is DoneReason.LENGTH
+
+    @pytest.mark.parametrize("v5", [True, False])
+    def test_a_reply_that_ended_below_the_budget_is_stop(self, v5):
+        from fairlib.core.message import DoneReason
+
+        adapter, mocks = self._adapter(max_new_tokens=8)
+        # Re-tokenizing the text would count four; five ids were generated.
+        mocks["generator"].side_effect = _generating(3, 5, "one two three four")
+        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", v5):
+            reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.completion_tokens == 5
+        assert reply.usage.done_reason is DoneReason.STOP
+
+    @pytest.mark.parametrize("v5", [True, False])
+    def test_a_reply_whose_end_id_lands_on_the_budget_is_stop(self, v5):
+        """The model stopped on its own at the last budget token: not cut off."""
+        from fairlib.core.message import DoneReason
+
+        adapter, mocks = self._adapter(max_new_tokens=3)
+        mocks["tokenizer"].eos_token_id = 2
+        mocks["generator"].side_effect = _generating(3, 3, "a b", last_id=2)
+        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", v5):
+            reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.completion_tokens == 3
+        assert reply.usage.done_reason is DoneReason.STOP
+
+    def test_a_reply_at_the_budget_whose_last_id_does_not_end_it_is_length(self):
+        from fairlib.core.message import DoneReason
+
+        adapter, mocks = self._adapter(max_new_tokens=3)
+        mocks["tokenizer"].eos_token_id = 2
+        mocks["generator"].side_effect = _generating(3, 3, "a b c", last_id=5)
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.done_reason is DoneReason.LENGTH
+
+    def test_a_generation_that_reports_no_ids_has_no_completion_count(self):
+        """A run whose ids were never seen is not guessed from its text."""
+        adapter, mocks = self._adapter(max_new_tokens=2)
+        mocks["generator"].return_value = [{"generated_text": "a b"}]
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.usage.completion_tokens is None
+        assert reply.usage.done_reason is None
+        assert reply.usage.prompt_tokens == 3

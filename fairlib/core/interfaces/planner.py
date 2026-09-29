@@ -29,13 +29,16 @@ class AbstractPlanner(abc.ABC):
     the LLM response contains nothing usable, so the agent loop can route to
     a retry path rather than treating garbage as a valid plan step.
 
-    A truncated step is refused, never dispatched: when the model call that
-    produced a step stopped on the output budget (its Usage.done_reason is
-    DoneReason.LENGTH), a step that would call tools is not a complete tool
-    call, and the planner raises PlannerParseError carrying that usage
-    instead of returning the ToolCallBatch. The agent's length-retry path
-    reads the usage and asks again. A final answer cut off the same way is
-    returned with its usage; it reaches the caller, not a tool.
+    A planner carries the Usage of the model call that produced a step on
+    the step it returns (ToolCallBatch.usage, FinalAnswer.usage) and on a
+    PlannerParseError it raises. The agent loop judges the step by it: a
+    step whose model call reports done_reason LENGTH is refused when it
+    would call tools, never dispatched, because its last value runs to
+    where the model was stopped; the agent's length-retry path asks again.
+    A final answer cut off the same way is returned with its usage; it
+    reaches the caller, not a tool. A step with no usage cannot be judged,
+    so an adapter whose stream reports no usage leaves a cut tool call
+    undetected.
     """
 
     @property

@@ -194,6 +194,28 @@ def _model_from_json_schema(
         return create_model(model_name, __config__=open_bag)
 
 
+# How many of a permissive tool's raw schema keys a refusal's hint lists.
+_HINT_KEYS = 32
+
+
+def _declared_keys_hint(keys: frozenset[str]) -> str:
+    """The hint of a permissive input model's refusal: the keys the server's raw schema declares.
+
+    Each key is server text, so it is cleaned to one bounded visible line;
+    the first _HINT_KEYS are listed in sorted order and the rest counted.
+    """
+    if not keys:
+        return "    (no input)"
+    ordered = sorted(keys)
+    lines = [
+        f"    {collapse_untrusted_text(key, _schema_text_cap())} (declared by the server)"
+        for key in ordered[:_HINT_KEYS]
+    ]
+    if len(ordered) > _HINT_KEYS:
+        lines.append(f"    and {len(ordered) - _HINT_KEYS} more keys")
+    return "\n".join(lines)
+
+
 def _mcp_static_egress(mcp_client: "MCPClient") -> object:
     """Return the tool's static egress: the SSE host and port when the URL names
     one, the verified-no-egress sentinel for stdio, and None when unknown."""
@@ -315,13 +337,15 @@ class MCPToolAdapter(AbstractTool):
         outside both sources is never forwarded and never dropped: the call
         is refused with ToolInputValidationError naming the undeclared keys
         (a schemaless tool declares none, so any key is refused), with the
-        schema hint the executor's own refusal carries. The server is then
-        called and its result is returned as a TextResult. The result is a
-        data channel from the same untrusted server as the schema text, and
-        so is the text of a failed call, the server's own isError text
-        included: both are rendered by render_server_text, which keeps line
-        structure but strips invisible control and format characters, and
-        the executor caps the length of the observation.
+        schema hint the executor's own refusal carries, or, for the
+        permissive model, a hint listing the keys the raw schema declares.
+        The server is then called and its result is returned as a
+        TextResult. The result is a data channel from the same untrusted
+        server as the schema text, and so is the text of a failed call,
+        the server's own isError text included: both are rendered by
+        render_server_text, which keeps line structure but strips invisible
+        control and format characters, and the executor caps the length of
+        the observation.
 
         Raises:
             ToolInputValidationError: when the input has keys the tool does
@@ -358,7 +382,11 @@ class MCPToolAdapter(AbstractTool):
                 undeclared_keys_message(self.name, paths),
                 tool_name=self.name,
                 raw_output=", ".join(paths),
-                schema_hint=render_schema_hint(self.input_schema),
+                schema_hint=(
+                    render_schema_hint(self.input_schema)
+                    if declared
+                    else _declared_keys_hint(fallback)
+                ),
             )
         try:
             result = await self._client.call_tool(self._mcp_tool_name, arguments)

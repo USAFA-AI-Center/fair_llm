@@ -7,6 +7,7 @@ from typing import Optional
 import pytest
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import StringInput
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileInput
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput
@@ -124,13 +125,10 @@ def test_reads_a_multi_line_unquoted_value():
     }
 
 
-def test_an_alias_is_read_under_the_alias_when_the_schema_also_accepts_names():
-    assert read_field_pairs("file_path=x.py mode=w", _AliasInput) == {
-        "file_path": "x.py",
-        "mode": "w",
-    }
-    _AliasInput.model_validate({"file_path": "x.py", "mode": "w"})
-    assert read_field_pairs("path=x.py mode=w", _AliasInput) is None
+def test_an_alias_under_name_reading_has_no_field_grammar():
+    """A field read under two spellings is refused at registration, so no text reads into it."""
+    with pytest.raises(ConfigurationError, match="_AliasInput.path has an alias"):
+        read_field_pairs("file_path=x.py mode=w", _AliasInput)
 
 
 def test_an_alias_stays_the_alias_when_the_schema_validates_by_alias_only():
@@ -145,6 +143,10 @@ class _ValidationAliasInput(BaseModel):
 
 
 class _AliasChoicesInput(BaseModel):
+    path: str = Field(validation_alias=AliasChoices("file"))
+
+
+class _TwoChoicesInput(BaseModel):
     path: str = Field(validation_alias=AliasChoices("file", "filename"))
 
 
@@ -161,8 +163,10 @@ def test_a_validation_alias_spelling_reads_into_the_wire_key(text, schema, expec
     assert schema.model_validate(read).path == "x.py"
 
 
-def test_a_second_alias_choice_is_not_read():
+def test_a_second_alias_choice_is_refused_with_its_schema():
     assert read_field_pairs("filename=x.py", _AliasChoicesInput) is None
+    with pytest.raises(ConfigurationError, match="several spellings"):
+        read_field_pairs("filename=x.py", _TwoChoicesInput)
 
 
 def test_reads_a_nested_key_prefix_once():
@@ -560,8 +564,6 @@ def test_a_broken_layout_or_a_yaml_block_indicator_is_not_read(text):
 
 
 class _DashedInput(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
     file_path: str = Field(alias="file-path")
 
 

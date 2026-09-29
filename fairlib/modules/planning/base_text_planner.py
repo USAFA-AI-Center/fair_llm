@@ -68,7 +68,6 @@ from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
-    DoneReason,
     FinalAnswer,
     Message,
     ToolCallBatch,
@@ -551,10 +550,9 @@ class BaseTextPlanner(AbstractPlanner):
         provider-neutral generation options (max_tokens, temperature, ...)
         forwarded to the model as keyword arguments. A parse failure
         carries the usage of the call that produced the text, so a caller
-        can tell a truncated turn from a malformed one. A tool call whose
-        model call stopped on LENGTH is refused the same way, never
-        returned for dispatch; a final answer cut off on LENGTH is returned
-        with that usage.
+        can tell a truncated turn from a malformed one. A step the parser
+        reads is returned carrying that usage, so the agent can judge a
+        tool call whose model call reports done_reason LENGTH.
         """
         prepared = self._prepare_and_build_messages(messages, user_input)
         options: Dict[str, Any] = checked_generation_options(
@@ -593,26 +591,12 @@ class BaseTextPlanner(AbstractPlanner):
             if exc.usage is None:
                 exc.usage = usage
             raise
-        if (
-            isinstance(step, ToolCallBatch)
-            and usage is not None
-            and usage.done_reason is DoneReason.LENGTH
-        ):
-            # A reply the output budget cut off is not a complete tool call:
-            # its last value runs to where the model was stopped, not to
-            # where it ended the call.
-            raise PlannerParseError(
-                f"{type(self).__name__}: the model's reply was cut off by the "
-                "output budget inside a tool call, so the call is incomplete "
-                "and is not run.",
-                raw_output=content,
-                usage=usage,
-            )
         step = self._read_tool_input_fields(step)
         if usage is None:
             return step
         # The step carries the usage of the call that produced it, so the
-        # turn stored in memory (format_turn_for_memory) keeps the record.
+        # turn stored in memory (format_turn_for_memory) keeps the record and
+        # the agent refuses a tool call the output budget cut off.
         return dataclasses.replace(step, usage=usage)
 
     # Shared helpers.

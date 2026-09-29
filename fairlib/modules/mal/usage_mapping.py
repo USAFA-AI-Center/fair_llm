@@ -263,19 +263,27 @@ def usage_from_local_counts(
     completion_tokens: object,
     max_new_tokens: object,
     model: object,
+    ended_on_its_own: bool = False,
 ) -> Optional[Usage]:
     """Build the Usage of a model run in-process, from the runtime's own counts.
 
     A local runtime is its own provider: the counts come from the model's
     tokenizer, and the stop reason is LENGTH when the completion filled the
-    configured generation budget and STOP otherwise. The raw reason is the
-    same word, since there is no provider string to preserve.
+    configured generation budget and STOP otherwise; ended_on_its_own (the
+    last generated id ends a reply) makes it STOP even at the budget. The
+    raw reason is the same word, since there is no provider string to
+    preserve.
     """
     completion = optional_int(completion_tokens)
     budget = optional_int(max_new_tokens)
     raw_done: Optional[str] = None
     if completion is not None:
-        hit_budget = budget is not None and budget > 0 and completion >= budget
+        hit_budget = (
+            not ended_on_its_own
+            and budget is not None
+            and budget > 0
+            and completion >= budget
+        )
         raw_done = "length" if hit_budget else "stop"
     return build_usage(
         prompt_tokens=prompt_tokens,

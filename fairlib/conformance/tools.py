@@ -110,7 +110,11 @@ from fairlib.core.security_context import (
     security_manager_scope,
 )
 from fairlib.core.text_hygiene import log_safe
-from fairlib.core.tool_input_schema import input_json_schema, input_schema_keys
+from fairlib.core.tool_input_schema import (
+    input_json_schema,
+    input_schema_keys,
+    input_wire_dump,
+)
 from fairlib.modules.action.executor import (
     OBSERVATION_TRUNCATION_MARKER,
     ToolExecutor,
@@ -1194,9 +1198,12 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
         return _failed(check, f"registration refused: {exception_text(exc)}")
     composite = CompositeToolRegistry([local])
     # The dict shape is what a planner hands the executor, keyed by the wire
-    # keys the catalog shows, so this arm also proves the declared input
-    # schema round-trips through normalization.
-    payload = case.sample_input.model_dump(by_alias=True)
+    # keys the catalog shows (input_wire_dump), so this arm also proves the
+    # declared input schema round-trips through normalization.
+    try:
+        payload = input_wire_dump(case.sample_input)
+    except ConfigurationError as exc:
+        return _failed(check, f"sample_input cannot be dumped: {exception_text(exc)}")
     try:
         case.prepare()
         direct = exact_str(

@@ -5,10 +5,13 @@ import pytest
 
 pytest.importorskip("mcp")
 
+from typing import Dict
+
 from mcp import types
+from pydantic import BaseModel
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
@@ -138,3 +141,41 @@ async def test_client_bounds_a_server_reported_error_text():
         await client.call_tool("render", {})
     assert len(str(info.value)) < 5_000
     assert len(info.value.raw_output) <= 4_000
+
+
+class _ScoresInput(BaseModel):
+    scores: Dict[int, str]
+
+
+class _ScoresTool(AbstractTool):
+    name = "scores"
+    description = "Echoes a map of scores."
+    input_schema = _ScoresInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: _ScoresInput) -> TextResult:
+        return TextResult(result=repr(sorted(tool_input.scores.items())))
+
+
+def _scores_server() -> MCPServer:
+    registry = ToolRegistry()
+    registry.register_tool(_ScoresTool())
+    return MCPServer(registry)
+
+
+@pytest.mark.asyncio
+async def test_an_integer_keyed_map_is_called_through_the_published_schema():
+    """The SDK validates each call against the published inputSchema, so that schema is standard JSON Schema."""
+    result = await _call(_scores_server(), "scores", {"scores": {"1": "a", "-2": "b"}})
+    assert result.isError is False, result.content[0].text
+    assert "(-2, 'b'), (1, 'a')" in result.content[0].text
+
+
+@pytest.mark.asyncio
+async def test_a_key_the_published_schema_closes_is_refused_by_a_standard_validator():
+    result = await _call(_scores_server(), "scores", {"scores": {}, "extra": 1})
+    assert result.isError is True
+    assert "extra" in result.content[0].text
+    result = await _call(_scores_server(), "scores", {"scores": {"01": "a"}})
+    assert result.isError is True

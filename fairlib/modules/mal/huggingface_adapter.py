@@ -82,6 +82,7 @@ from fairlib.core.limits import (
     exact_isinstance,
     exception_text,
     exception_type_name,
+    optional_int,
     type_name,
 )
 from fairlib.core.log import get_logger
@@ -127,6 +128,45 @@ class _StopOnEvent:
                 dtype=torch.bool,
             )
         return done
+
+
+class _GeneratedLength:
+    """Record the length of the sequence generate is building; never stops it.
+
+    Run as a stopping criterion, it is called after each generation step with
+    the ids so far, so its last reading is the prompt plus every generated id,
+    including one the decoded reply later drops (a trailing whitespace token),
+    and the last id generated (an end-of-sequence id when the model stopped on
+    its own).
+    """
+
+    def __init__(self) -> None:
+        self.length: Optional[int] = None
+        self.last_id: Optional[int] = None
+
+    def __repr__(self) -> str:
+        # A request's generation arguments render the same on every call.
+        return f"{type(self).__name__}()"
+
+    def __call__(
+        self, input_ids: Any = None, scores: Any = None, **_kwargs: Any
+    ) -> Any:
+        shape = getattr(input_ids, "shape", None)
+        if shape is not None:
+            self.length = optional_int(shape[-1])
+            try:
+                self.last_id = optional_int(int(input_ids[0][-1]))
+            except Exception:  # noqa: BLE001 - the id tensor is plugin data
+                self.last_id = None
+        # StoppingCriteriaList ORs BoolTensors; False keeps every row going.
+        if TORCH_INSTALLED and shape is not None:
+            return torch.full(
+                (shape[0],),
+                False,
+                device=getattr(input_ids, "device", "cpu"),
+                dtype=torch.bool,
+            )
+        return False
 
 
 def _start_stream_worker(
@@ -987,6 +1027,13 @@ class HuggingFaceAdapter(AbstractChatModel):
                 prompt_string, used_chat_template = self._format_prompt(messages)
                 add_special_tokens = not used_chat_template
                 budget = self._generation_kwargs(kwargs).get("max_new_tokens")
+                # The pipeline tokenizes the prompt this same way, so the
+                # generated count is the observed sequence minus this length.
+                prompt_tokens = self._token_count(
+                    prompt_string, add_special_tokens=add_special_tokens
+                )
+                observed = _GeneratedLength()
+                stopping_criteria = transformers.StoppingCriteriaList([observed])
                 if TRANSFORMERS_V5:
                     from transformers import GenerationConfig
 
@@ -1002,25 +1049,38 @@ class HuggingFaceAdapter(AbstractChatModel):
                         generation_config=gen_config,
                         return_full_text=False,
                         add_special_tokens=add_special_tokens,
+                        stopping_criteria=stopping_criteria,
                     )
                 else:
                     generation_args = {
                         **self._generation_kwargs(kwargs),
                         "return_full_text": False,
                         "add_special_tokens": add_special_tokens,
+                        "stopping_criteria": stopping_criteria,
                     }
                     if self.timeout is not None:
                         generation_args.setdefault("max_time", self.timeout)
                     result = self.generator(prompt_string, **generation_args)
                 assistant_reply = result[0]["generated_text"].strip()
+                # The completion is counted in generated ids, never by
+                # re-tokenizing the stripped reply: stripping drops a trailing
+                # whitespace token and re-tokenizing can merge tokens, which
+                # would report a reply cut at the budget as STOP.
+                completion_tokens = (
+                    observed.length - prompt_tokens
+                    if observed.length is not None and prompt_tokens is not None
+                    else None
+                )
                 return Message(
                     role="assistant",
                     content=assistant_reply,
                     usage=usage_from_local_counts(
-                        prompt_tokens=self._token_count(prompt_string),
-                        completion_tokens=self._token_count(assistant_reply),
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
                         max_new_tokens=budget,
                         model=self.model_name,
+                        ended_on_its_own=observed.last_id is not None
+                        and observed.last_id in self._end_ids(),
                     ),
                 )
             except ConfigurationError:
@@ -1032,7 +1092,21 @@ class HuggingFaceAdapter(AbstractChatModel):
         finally:
             self._release_generation()
 
-    def _token_count(self, text: str) -> Optional[int]:
+    def _end_ids(self) -> frozenset[int]:
+        """The ids that end a reply: the tokenizer's and the model's end-of-sequence ids."""
+        ids: set[int] = set()
+        model = getattr(self.generator, "model", None)
+        config = getattr(model, "generation_config", None)
+        for value in (
+            getattr(self.tokenizer, "eos_token_id", None),
+            getattr(config, "eos_token_id", None),
+        ):
+            for item in value if isinstance(value, (list, tuple)) else (value,):
+                if exact_isinstance(item, int):
+                    ids.add(item)
+        return frozenset(ids)
+
+    def _token_count(self, text: str, *, add_special_tokens: bool) -> Optional[int]:
         """Count text with the model's own tokenizer; None when it cannot count.
 
         Usage is best-effort telemetry: a tokenizer that fails to encode
@@ -1040,7 +1114,9 @@ class HuggingFaceAdapter(AbstractChatModel):
         that was already generated.
         """
         try:
-            return len(self.tokenizer.encode(text))
+            return len(
+                self.tokenizer.encode(text, add_special_tokens=add_special_tokens)
+            )
         except Exception:  # noqa: BLE001 - the tokenizer is plugin code
             return None
 

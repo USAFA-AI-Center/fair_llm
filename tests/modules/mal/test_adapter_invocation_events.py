@@ -8,6 +8,7 @@ call, so they emit one event, not two.
 import asyncio
 import contextlib
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -222,7 +223,16 @@ def _hf_adapter(max_new_tokens=None):
         tokenizer.encode.side_effect = lambda text, **kwargs: list(text.split())
         mock_tok_cls.from_pretrained.return_value = tokenizer
         generator = MagicMock()
-        generator.return_value = [{"generated_text": "four five"}]
+
+        def generate(prompt, **kwargs):
+            # The prompt is three ids; two are generated, one criteria
+            # call after each, as transformers' generate makes them.
+            for length in (4, 5):
+                for criterion in kwargs.get("stopping_criteria") or ():
+                    criterion(SimpleNamespace(shape=(1, length)), None)
+            return [{"generated_text": "four five"}]
+
+        generator.side_effect = generate
         mock_pipeline.return_value = generator
 
         from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter

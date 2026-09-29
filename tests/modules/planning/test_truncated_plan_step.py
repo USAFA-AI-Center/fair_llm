@@ -149,21 +149,47 @@ def _plan(kind: str, text: str, usage: Optional[Usage], stream: bool):
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("kind", sorted(_PLANNERS))
-def test_a_tool_call_cut_off_on_length_is_refused_with_its_usage(kind, stream):
-    with pytest.raises(PlannerParseError, match="cut off") as caught:
-        _plan(kind, _call(kind, "write_file", _WRITE), _CUT, stream)
-    assert caught.value.usage == _CUT
-    assert caught.value.raw_output is not None
+def test_a_tool_call_cut_off_on_length_carries_its_usage(kind, stream):
+    """The planner parses; the step carries the usage the agent judges it by."""
+    step = _plan(kind, _call(kind, "write_file", _WRITE), _CUT, stream)
+    assert isinstance(step, ToolCallBatch)
+    assert step.usage == _CUT
 
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("kind", ["simple", "react"])
-def test_a_kv_tool_call_with_cut_content_is_refused(kind, stream):
-    """The cut write_file body never becomes a tool call."""
-    with pytest.raises(PlannerParseError) as caught:
-        _plan(kind, _KV_CUT_CALL, _CUT, stream)
-    assert caught.value.usage is not None
-    assert caught.value.usage.done_reason is DoneReason.LENGTH
+def test_a_kv_tool_call_with_cut_content_carries_its_usage(kind, stream):
+    step = _plan(kind, _KV_CUT_CALL, _CUT, stream)
+    assert isinstance(step, ToolCallBatch)
+    assert step.usage is not None
+    assert step.usage.done_reason is DoneReason.LENGTH
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("kind", sorted(_PLANNERS))
+def test_a_tool_call_cut_off_on_length_is_refused_by_the_agent(kind, stream):
+    """The cut call never runs; the refusal is a truncated parse error with its usage."""
+    registry, tool = _registry()
+    cut = _call(kind, "write_file", _WRITE)
+    llm = _UsageModel([(cut, _CUT), (cut, _CUT)])
+    bus = AgentEventBus()
+    errors: List[PlannerParseErrorEvent] = []
+    bus.subscribe(PlannerParseErrorEvent, errors.append)
+    agent = SimpleAgent(
+        llm=llm,
+        planner=_PLANNERS[kind](llm, registry, stream=stream),
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+        events=bus,
+    )
+
+    with pytest.raises(PlannerParseError, match="cut off") as caught:
+        asyncio.run(agent.arun("Write a.py."))
+
+    assert caught.value.usage == _CUT
+    assert tool.received == []
+    assert [e.truncated for e in errors] == [True, True]
+    assert all("write_file" in (e.raw_output or "") for e in errors)
 
 
 @pytest.mark.parametrize("stream", [False, True])

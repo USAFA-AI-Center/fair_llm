@@ -75,7 +75,7 @@ from fairlib.core.limits import (
     optional_int,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Action, DoneReason, FinalAnswer, Message
+from fairlib.core.message import Action, DoneReason, FinalAnswer, Message, ToolCallBatch
 from fairlib.core.security_context import (
     reset_security_manager,
     set_security_manager,
@@ -408,7 +408,10 @@ class SimpleAgent(BaseAgent):
             PlannerParseError: when the planner fails to produce a
                 parsable response on two consecutive attempts during
                 the first ReAct cycle. Not raised from validator
-                retries - those bypass the planner.
+                retries - those bypass the planner. A tool-calling step
+                whose model call reports done_reason LENGTH counts as
+                such a failure and is never dispatched; a step whose
+                model call reports no usage cannot be judged.
             AdapterError: when the LLM provider itself fails (timeout,
                 quota, malformed response) on any attempt.
             MaxStepsExceeded: when the first ReAct cycle reaches
@@ -683,6 +686,7 @@ class SimpleAgent(BaseAgent):
                     step=step,
                     generation_options=run_options,
                 )
+                self._refuse_length_cut_batch(plan_result)
                 # A final answer ends the turn as it is; any other plan is
                 # normalized to its thought and its batch of actions.
                 turn_outcome = (
@@ -1113,6 +1117,35 @@ class SimpleAgent(BaseAgent):
                 f"{exception_type_name(exc)}: {exception_text(exc)}.",
                 attempt=attempt,
             ) from exc
+
+    @staticmethod
+    def _refuse_length_cut_batch(plan_result: object) -> None:
+        """Refuse a tool-calling step whose model call reports done_reason LENGTH.
+
+        A reply the output budget cut off is not a complete tool call: its
+        last value runs to where the model was stopped, not to where it ended
+        the call. The step is never dispatched; the PlannerParseError carries
+        the step's usage, so the length-retry path treats it as a truncated
+        turn. A step with no usage cannot be judged and is dispatched. A
+        final answer cut off the same way is returned; it reaches the caller,
+        not a tool.
+        """
+        if not isinstance(plan_result, ToolCallBatch):
+            return
+        # ToolCallBatch and Usage are fairlib's own frozen records.
+        usage = plan_result.usage
+        if usage is None or usage.done_reason is not DoneReason.LENGTH:
+            return
+        lines = [f"Thought: {plan_result.thought.text}"]
+        for action in plan_result.actions:
+            lines.append(f"tool_name: {action.tool_name}")
+            lines.append(f"tool_input: {action.tool_input!r}")
+        raise PlannerParseError(
+            "The model's reply was cut off by the output budget inside a tool "
+            "call, so the call is incomplete and is not run.",
+            raw_output="\n".join(lines),
+            usage=usage,
+        )
 
     @staticmethod
     def _turn_was_truncated(exc: PlannerParseError) -> bool:
