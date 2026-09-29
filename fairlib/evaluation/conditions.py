@@ -13,11 +13,13 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Dict, Iterator, Mapping, Tuple
 
 from pydantic import BaseModel, ValidationError
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import exception_text
 
 __all__ = ["CONDITIONS", "Condition", "applied", "condition_by_name"]
 
@@ -30,12 +32,18 @@ class Condition:
         name: The id reports use (C0, ...).
         description: What the condition measures, in one line.
         overlay: Dotted settings paths (section.field, or deeper) and the
-            values they take for the run.
+            values they take for the run; held read-only, and left out of
+            the condition's hash and equality beyond its name.
     """
 
     name: str
     description: str
-    overlay: Mapping[str, object] = field(default_factory=dict)
+    overlay: Mapping[str, object] = field(
+        default_factory=dict, hash=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "overlay", MappingProxyType(dict(self.overlay)))
 
 
 CONDITIONS: Tuple[Condition, ...] = (
@@ -85,7 +93,7 @@ def _with_value(section: BaseModel, path: Tuple[str, ...], value: object) -> Bas
     except ValidationError as exc:
         raise ConfigurationError(
             f"Condition value for {'.'.join(path)!r} is refused by the settings "
-            f"schema: {exc}"
+            f"schema: {exception_text(exc)}"
         ) from exc
 
 

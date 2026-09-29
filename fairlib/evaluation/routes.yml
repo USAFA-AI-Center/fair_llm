@@ -2,8 +2,9 @@
 # fairlib.evaluation.composition through ModelManager. Every section left out
 # takes its schema default. Decoding is greedy on every route: do_sample off on
 # HuggingFace, temperature 0 with a fixed seed on Ollama and Gemini. The local
-# adapters capture the exact text they send (capture_rendered_prompt) so each
-# call's rendered prompt reaches the grid on ModelRequestEvent.
+# adapters capture the exact prompt text their model reads
+# (capture_rendered_prompt) so each call's rendered prompt reaches the grid on
+# ModelRequestEvent.
 # gemini-flash reads its key from GEMINI_API_KEY in the environment.
 
 api_keys:

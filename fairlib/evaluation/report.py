@@ -1,17 +1,19 @@
 """Aggregate a grid's evidence into the per-cell SUMMARY table and a DIFF between two runs.
 
-The report reads only the tasks.jsonl files the runner wrote. A cell is one
+The report reads only the tasks.jsonl and cell.json files the runner wrote,
+and refuses a row with a missing or ill-typed field. A cell is one
 (condition, route, planner); a cell run more than once (a route that is not
 deterministic at temperature 0) is reported by its worse repetition: fewer
-successes, then more parse retries. A task whose run ended on a provider
-failure is a gap: it is excluded from its cell's success and parse counts
-and reported beside them, and a cell with more than MAX_GAPS gaps is marked
-incomplete.
+successes, then more parse retries. A task whose run met a provider failure
+is a gap: it is excluded from its cell's success and parse counts and
+reported beside them. A cell with more than MAX_GAPS gaps, or one that did
+not finish (no cell.json, or fewer rows than it records), is incomplete.
 
 A cell regresses from one run to another when its successes fall by more
 than SUCCESS_MARGIN tasks, or its parse retries rise by more than
 RETRY_MARGIN while its successes are unchanged; tasks that are a gap in
-either run are left out of both sides of that comparison.
+either run are left out of both sides of that comparison. A cell present in
+only one run is MISSING, which a reader treats as failing the comparison.
 """
 
 from __future__ import annotations
@@ -19,7 +21,16 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from fairlib.core.errors import ConfigurationError
 
@@ -46,10 +57,37 @@ RETRY_MARGIN = 3
 
 CellKey = Tuple[str, str, str]
 
+_COUNT_KEYS = (
+    "model_calls",
+    "first_attempt_parse_failures",
+    "parse_retries",
+    "truncated_turns",
+    "repaired_inputs",
+    "refused_inputs",
+    "tool_errors",
+    "steps",
+    "prompt_tokens",
+    "completion_tokens",
+)
+_IDENTITY_KEYS = ("condition", "route", "planner", "repetition")
+
+
+class TaskOutcome(NamedTuple):
+    """One non-gap task as the DIFF compares it."""
+
+    task_id: str
+    success: bool
+    parse_retries: int
+    steps: int
+
 
 @dataclass(frozen=True)
 class CellSummary:
-    """One cell's totals over its tasks (gaps excluded from every count but gaps)."""
+    """One cell's totals: tasks counts every row, every other count excludes gaps.
+
+    expected_tasks is the task count the runner recorded in cell.json when
+    the cell finished; None when it never finished.
+    """
 
     condition: str
     route: str
@@ -71,8 +109,8 @@ class CellSummary:
     batch_sizes: Tuple[int, ...]
     prompt_tokens: int
     completion_tokens: int
-    outcomes: Tuple[Tuple[str, bool, int, int], ...] = ()
-    """(task_id, success, parse retries, steps) per non-gap task."""
+    outcomes: Tuple[TaskOutcome, ...] = ()
+    expected_tasks: Optional[int] = None
 
     @property
     def key(self) -> CellKey:
@@ -80,7 +118,12 @@ class CellSummary:
 
     @property
     def incomplete(self) -> bool:
-        return self.gaps > MAX_GAPS
+        """Too many gaps, or the cell did not finish every task it started."""
+        return (
+            self.gaps > MAX_GAPS
+            or self.expected_tasks is None
+            or self.expected_tasks != self.tasks
+        )
 
     @property
     def first_attempt_failure_rate(self) -> float:
@@ -105,78 +148,167 @@ def _rows(path: Path) -> List[Dict[str, object]]:
             ) from exc
         if not isinstance(row, dict):
             raise ConfigurationError(f"{path}:{number} is not a JSON object")
+        _check_row(row, f"{path}:{number}")
         rows.append(row)
     return rows
 
 
-def _int(row: Mapping[str, object], key: str) -> int:
-    value = row.get(key, 0)
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
-def summarize(rows: Sequence[Mapping[str, object]]) -> CellSummary:
-    """One cell's summary from its task rows."""
+def _check_row(row: Mapping[str, object], where: str) -> None:
+    """Refuse a task row with a missing or ill-typed field, naming where and which."""
+    problems = [key for key in _COUNT_KEYS if not _is_int(row.get(key))]
+    problems += [
+        key for key in ("success", "gap") if not isinstance(row.get(key), bool)
+    ]
+    problems += [
+        key
+        for key in ("task_id", "condition", "route", "planner")
+        if not isinstance(row.get(key), str)
+    ]
+    if not _is_int(row.get("repetition")):
+        problems.append("repetition")
+    sizes = row.get("batch_sizes")
+    if not isinstance(sizes, list) or not all(_is_int(size) for size in sizes):
+        problems.append("batch_sizes")
+    if problems:
+        raise ConfigurationError(
+            f"{where} is not a task row: missing or ill-typed {', '.join(problems)}"
+        )
+
+
+def _count(row: Mapping[str, object], key: str) -> int:
+    value = row[key]
+    return value if isinstance(value, int) else 0
+
+
+def summarize(
+    rows: Sequence[Mapping[str, object]], *, expected_tasks: Optional[int] = None
+) -> CellSummary:
+    """One cell's summary from its checked task rows.
+
+    Raises:
+        ConfigurationError: When there are no rows, or the rows name more
+            than one cell.
+    """
     if not rows:
         raise ConfigurationError("A cell with no task rows cannot be summarized.")
     first = rows[0]
-    kept = [row for row in rows if not row.get("gap")]
-    gaps = tuple(str(row.get("task_id")) for row in rows if row.get("gap"))
+    identity = tuple(first[key] for key in _IDENTITY_KEYS)
+    for row in rows[1:]:
+        if tuple(row[key] for key in _IDENTITY_KEYS) != identity:
+            raise ConfigurationError(
+                f"Task rows of one cell name two cells: {identity} and "
+                f"{tuple(row[key] for key in _IDENTITY_KEYS)}."
+            )
+    kept = [row for row in rows if not row["gap"]]
     batch: List[int] = []
     for row in kept:
-        sizes = row.get("batch_sizes")
+        sizes = row["batch_sizes"]
         if isinstance(sizes, list):
-            batch.extend(size for size in sizes if isinstance(size, int))
+            batch.extend(size for size in sizes if _is_int(size))
     return CellSummary(
-        condition=str(first.get("condition")),
-        route=str(first.get("route")),
-        planner=str(first.get("planner")),
-        repetition=_int(first, "repetition"),
+        condition=str(first["condition"]),
+        route=str(first["route"]),
+        planner=str(first["planner"]),
+        repetition=_count(first, "repetition"),
         tasks=len(rows),
-        successes=sum(1 for row in kept if row.get("success") is True),
-        gaps=len(gaps),
-        gap_tasks=gaps,
+        successes=sum(1 for row in kept if row["success"] is True),
+        gaps=len(rows) - len(kept),
+        gap_tasks=tuple(str(row["task_id"]) for row in rows if row["gap"]),
         failed_tasks=tuple(
-            str(row.get("task_id")) for row in kept if row.get("success") is not True
+            str(row["task_id"]) for row in kept if row["success"] is not True
         ),
-        model_calls=sum(_int(row, "model_calls") for row in kept),
+        model_calls=sum(_count(row, "model_calls") for row in kept),
         first_attempt_parse_failures=sum(
-            _int(row, "first_attempt_parse_failures") for row in kept
+            _count(row, "first_attempt_parse_failures") for row in kept
         ),
-        parse_retries=sum(_int(row, "parse_retries") for row in kept),
-        truncated_turns=sum(_int(row, "truncated_turns") for row in kept),
-        repaired_inputs=sum(_int(row, "repaired_inputs") for row in kept),
-        refused_inputs=sum(_int(row, "refused_inputs") for row in kept),
-        tool_errors=sum(_int(row, "tool_errors") for row in kept),
-        steps=sum(_int(row, "steps") for row in kept),
+        parse_retries=sum(_count(row, "parse_retries") for row in kept),
+        truncated_turns=sum(_count(row, "truncated_turns") for row in kept),
+        repaired_inputs=sum(_count(row, "repaired_inputs") for row in kept),
+        refused_inputs=sum(_count(row, "refused_inputs") for row in kept),
+        tool_errors=sum(_count(row, "tool_errors") for row in kept),
+        steps=sum(_count(row, "steps") for row in kept),
         batch_sizes=tuple(batch),
-        prompt_tokens=sum(_int(row, "prompt_tokens") for row in kept),
-        completion_tokens=sum(_int(row, "completion_tokens") for row in kept),
+        prompt_tokens=sum(_count(row, "prompt_tokens") for row in kept),
+        completion_tokens=sum(_count(row, "completion_tokens") for row in kept),
         outcomes=tuple(
-            (
-                str(row.get("task_id")),
-                row.get("success") is True,
-                _int(row, "parse_retries"),
-                _int(row, "steps"),
+            TaskOutcome(
+                str(row["task_id"]),
+                row["success"] is True,
+                _count(row, "parse_retries"),
+                _count(row, "steps"),
             )
             for row in kept
         ),
+        expected_tasks=expected_tasks,
     )
+
+
+def _expected_tasks(directory: Path) -> Optional[int]:
+    """The task count cell.json records, or None when the cell never finished."""
+    path = directory / "cell.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ConfigurationError(f"{path} is not JSON: {exc.msg}") from exc
+    tasks = data.get("tasks") if isinstance(data, dict) else None
+    if not _is_int(tasks):
+        raise ConfigurationError(f"{path} records no task count.")
+    return tasks if isinstance(tasks, int) else None
 
 
 def load_cells(root: Path) -> List[CellSummary]:
     """Every cell under root, one summary per repetition, in path order.
 
+    A cell whose tasks.jsonl holds no rows (it stopped before its first
+    task finished) is summarized from its path as an empty, incomplete cell.
+
     Raises:
-        ConfigurationError: When root holds no tasks.jsonl, or one is malformed.
+        ConfigurationError: When root holds no tasks.jsonl, or a row or a
+            cell.json is malformed.
     """
     paths = sorted(Path(root).glob("*/*/*/rep*/tasks.jsonl"))
     if not paths:
         raise ConfigurationError(f"No grid evidence (tasks.jsonl) under {root}.")
     cells = []
     for path in paths:
+        directory = path.parent
+        expected = _expected_tasks(directory)
         rows = _rows(path)
         if rows:
-            cells.append(summarize(rows))
+            cells.append(summarize(rows, expected_tasks=expected))
+            continue
+        repetition = directory.name[len("rep") :]
+        cells.append(
+            CellSummary(
+                condition=directory.parents[2].name,
+                route=directory.parents[1].name,
+                planner=directory.parent.name,
+                repetition=int(repetition) if repetition.isdigit() else 0,
+                tasks=0,
+                successes=0,
+                gaps=0,
+                gap_tasks=(),
+                failed_tasks=(),
+                model_calls=0,
+                first_attempt_parse_failures=0,
+                parse_retries=0,
+                truncated_turns=0,
+                repaired_inputs=0,
+                refused_inputs=0,
+                tool_errors=0,
+                steps=0,
+                batch_sizes=(),
+                prompt_tokens=0,
+                completion_tokens=0,
+                expected_tasks=expected if expected else None,
+            )
+        )
     return cells
 
 
@@ -230,11 +362,11 @@ def render_summary(cells: Sequence[CellSummary], *, title: str = "Grid summary")
 def _compared(cell: CellSummary, excluded: Iterable[str]) -> Tuple[int, int, int]:
     """(successes, parse retries, steps) over the cell's tasks not in excluded."""
     skip = set(excluded)
-    kept = [o for o in cell.outcomes if o[0] not in skip]
+    kept = [o for o in cell.outcomes if o.task_id not in skip]
     return (
-        sum(1 for o in kept if o[1]),
-        sum(o[2] for o in kept),
-        sum(o[3] for o in kept),
+        sum(1 for o in kept if o.success),
+        sum(o.parse_retries for o in kept),
+        sum(o.steps for o in kept),
     )
 
 
@@ -255,6 +387,13 @@ def render_diff(
     The two runs may use different condition names (a baseline against a
     later condition); cells are matched on route and planner.
     """
+    for side, cells in (("before", before), ("after", after)):
+        conditions = sorted({cell.condition for cell in cells})
+        if len(conditions) > 1:
+            raise ConfigurationError(
+                f"The {side} run holds conditions {', '.join(conditions)}; a DIFF "
+                "compares one condition per run directory."
+            )
     old = {(c.route, c.planner): c for c in _worse(before).values()}
     new = {(c.route, c.planner): c for c in _worse(after).values()}
     lines = [
@@ -276,7 +415,7 @@ def render_diff(
                 f"| {key[0]} | {key[1]} | "
                 f"{a.successes if a else '-'} | {b.successes if b else '-'} | "
                 f"{a.parse_retries if a else '-'} | {b.parse_retries if b else '-'} | "
-                f"{a.steps if a else '-'} | {b.steps if b else '-'} | unmatched |"
+                f"{a.steps if a else '-'} | {b.steps if b else '-'} | MISSING |"
             )
             continue
         # A task that is a gap on either side is left out of both.

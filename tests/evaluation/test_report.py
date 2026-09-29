@@ -39,7 +39,14 @@ def _row(task_id: str, success: bool, **counts) -> Dict[str, object]:
 
 
 def _write(
-    root: Path, condition: str, route: str, planner: str, rep: int, rows: List[dict]
+    root: Path,
+    condition: str,
+    route: str,
+    planner: str,
+    rep: int,
+    rows: List[dict],
+    *,
+    finished: bool = True,
 ) -> None:
     cell = root / condition / route / planner / f"rep{rep}"
     cell.mkdir(parents=True)
@@ -52,6 +59,8 @@ def _write(
     with (cell / "tasks.jsonl").open("w") as handle:
         for row in rows:
             handle.write(json.dumps({**identity, **row}) + "\n")
+    if finished:
+        (cell / "cell.json").write_text(json.dumps({**identity, "tasks": len(rows)}))
 
 
 def _baseline(root: Path) -> None:
@@ -162,4 +171,84 @@ def test_an_empty_or_malformed_evidence_directory_is_refused(tmp_path: Path) -> 
     cell.mkdir(parents=True)
     (cell / "tasks.jsonl").write_text("{not json\n")
     with pytest.raises(ConfigurationError, match="not a JSON line"):
+        load_cells(tmp_path)
+
+
+def _diff_row(tmp_path: Path, before_rows: List[dict], after_rows: List[dict]) -> str:
+    before, after = tmp_path / "before", tmp_path / "after"
+    _write(before, "C0", "r", "p", 1, before_rows)
+    _write(after, "C1", "r", "p", 1, after_rows)
+    table = render_diff(load_cells(before), load_cells(after))
+    return table.splitlines()[-1]
+
+
+def test_a_success_drop_of_exactly_the_margin_is_ok(tmp_path: Path) -> None:
+    before = [_row("T01", True), _row("T02", True), _row("T03", True)]
+    after = [_row("T01", True), _row("T02", True), _row("T03", False)]
+    assert _diff_row(tmp_path, before, after).endswith("| ok |")
+
+
+def test_a_retry_rise_of_exactly_the_margin_is_ok(tmp_path: Path) -> None:
+    before = [_row("T01", True)]
+    after = [_row("T01", True, parse_retries=3)]
+    assert _diff_row(tmp_path, before, after).endswith("| ok |")
+
+
+def test_a_retry_rise_with_a_success_drop_inside_the_margin_is_ok(
+    tmp_path: Path,
+) -> None:
+    before = [_row("T01", True), _row("T02", True)]
+    after = [_row("T01", True, parse_retries=9), _row("T02", False)]
+    assert _diff_row(tmp_path, before, after).endswith("| ok |")
+
+
+def test_a_cell_in_one_run_only_is_missing(tmp_path: Path) -> None:
+    before, after = tmp_path / "before", tmp_path / "after"
+    _write(before, "C0", "r", "p", 1, [_row("T01", True)])
+    _write(after, "C1", "r", "q", 1, [_row("T01", True)])
+    table = render_diff(load_cells(before), load_cells(after))
+    assert table.count("| MISSING |") == 2
+
+
+def test_a_diff_refuses_a_run_holding_two_conditions(tmp_path: Path) -> None:
+    before, after = tmp_path / "before", tmp_path / "after"
+    _write(before, "C0", "r", "p", 1, [_row("T01", True)])
+    _write(after, "C1", "r", "p", 1, [_row("T01", True)])
+    _write(after, "C2", "r", "p", 1, [_row("T01", True)])
+    with pytest.raises(ConfigurationError, match="one condition"):
+        render_diff(load_cells(before), load_cells(after))
+
+
+def test_the_worse_repetition_breaks_a_success_tie_on_retries(tmp_path: Path) -> None:
+    _write(tmp_path, "C0", "api", "react", 1, [_row("T01", True, parse_retries=1)])
+    _write(tmp_path, "C0", "api", "react", 2, [_row("T01", True, parse_retries=5)])
+    assert "| C0 | api | react | 2 | 1/1 | 0 | 0.00 (0/3) | 5 |" in render_summary(
+        load_cells(tmp_path)
+    )
+
+
+def test_an_unfinished_cell_is_incomplete(tmp_path: Path) -> None:
+    _write(tmp_path, "C0", "r", "p", 1, [_row("T01", True)], finished=False)
+    (cell,) = load_cells(tmp_path)
+    assert cell.incomplete
+    empty = tmp_path / "C0" / "r" / "q" / "rep1"
+    empty.mkdir(parents=True)
+    (empty / "tasks.jsonl").write_text("")
+    cells = {c.planner: c for c in load_cells(tmp_path)}
+    assert cells["q"].tasks == 0 and cells["q"].incomplete
+
+
+def test_a_row_with_a_missing_or_ill_typed_field_is_refused(tmp_path: Path) -> None:
+    row = _row("T01", True)
+    del row["parse_retries"]
+    _write(tmp_path, "C0", "r", "p", 1, [row])
+    with pytest.raises(ConfigurationError, match="parse_retries"):
+        load_cells(tmp_path)
+
+
+def test_rows_naming_two_cells_are_refused(tmp_path: Path) -> None:
+    _write(
+        tmp_path, "C0", "r", "p", 1, [_row("T01", True), _row("T02", True, route="x")]
+    )
+    with pytest.raises(ConfigurationError, match="two cells"):
         load_cells(tmp_path)

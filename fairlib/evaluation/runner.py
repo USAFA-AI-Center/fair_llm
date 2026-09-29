@@ -4,12 +4,14 @@ A cell is one route (a chat model), one planner and one condition over a set
 of tasks. The runner is typed against fairlib's contracts only: it takes an
 AbstractChatModel, a planner name, and an EvaluationComposition that builds
 each task's agent over a fresh fixture directory; every concrete class lives
-in the composition. Every number the report prints is read from a typed
-event on the agent's bus (AgentEventBus.subscribe), never inferred from
-memory or text: ModelRequestEvent opens a call record and carries the role
-sequence and, when the adapter captures it, the rendered prompt;
-ModelInvocationEvent joins it by request_digest with the usage and outcome;
-the planner, tool and agent events that follow belong to that call.
+in the composition. Every count in a task row is read from a typed event on
+the agent's bus (AgentEventBus.subscribe), never inferred from memory; the
+verdict is the task's deterministic checker over the answer and the fixture
+root. ModelRequestEvent opens a call record and carries the role sequence
+and, when the adapter captures it, the rendered prompt; ModelInvocationEvent
+joins it by request_digest with the usage and outcome; the AgentStepEvent
+that starts a step opens the next call's events, and the planner and tool
+events after a reply belong to the call that produced it.
 
 Output per cell, under the cell directory:
     calls.jsonl  one line per model call, with the events that followed it
@@ -22,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import re
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -42,6 +45,11 @@ from typing import (
 from pydantic import BaseModel
 
 from fairlib.core.base_agent import BaseAgent
+from fairlib.core.errors import (
+    AdapterError,
+    ConfigurationError,
+    ToolInputValidationError,
+)
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AgentStepEvent,
@@ -67,6 +75,7 @@ from fairlib.evaluation.conditions import Condition, applied
 from fairlib.evaluation.tasks import TaskSpec, copy_fixtures
 
 __all__ = [
+    "MAX_RERUN_WAIT_SECONDS",
     "CellResult",
     "EvaluationComposition",
     "TaskResult",
@@ -75,6 +84,11 @@ __all__ = [
 ]
 
 logger = get_logger(__name__)
+
+MAX_RERUN_WAIT_SECONDS = 300.0
+"""The longest a gap task waits for a provider's retry_after before its re-run."""
+
+_PLAIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 RECORDED_EVENTS: Tuple[type, ...] = (
     ModelRequestEvent,
@@ -137,11 +151,18 @@ class TaskResult:
     prompt_tokens: int
     completion_tokens: int
     wall_seconds: float
+    provider_failed: bool = False
+    attempts: int = 1
+    first_attempt_error_type: Optional[str] = None
 
     @property
     def gap(self) -> bool:
-        """A provider failure (a DegradedResponseEvent) makes the task a gap, not a miss."""
-        return self.degraded > 0
+        """A provider failure makes the task a gap, not a miss.
+
+        The failure is a DegradedResponseEvent on the bus, or a typed
+        provider error (AdapterError) that ended the run.
+        """
+        return self.degraded > 0 or self.provider_failed
 
 
 @dataclass(frozen=True)
@@ -163,7 +184,24 @@ class CellResult:
 def cell_directory(
     out_dir: Path, condition: str, route: str, planner: str, repetition: int
 ) -> Path:
-    """The directory one cell writes: out_dir/condition/route/planner/rep<k>."""
+    """The directory one cell writes: out_dir/condition/route/planner/rep<k>.
+
+    Raises:
+        ConfigurationError: When a name is not a plain path component
+            (letters, digits, dot, dash, underscore; not starting with a dot),
+            so a route alias from a routes document cannot write outside
+            out_dir.
+    """
+    for label, name in (
+        ("condition", condition),
+        ("route", route),
+        ("planner", planner),
+    ):
+        if not _PLAIN_NAME.match(name):
+            raise ConfigurationError(
+                f"The {label} name {name!r} is not a plain name (letters, digits, "
+                "'.', '-', '_', not starting with '.'); it names an evidence directory."
+            )
     return out_dir / condition / route / planner / f"rep{repetition}"
 
 
@@ -203,9 +241,9 @@ class _CallRecorder:
 
     A ModelRequestEvent opens a call; the ModelInvocationEvent with the same
     request_digest completes it; every other event lands on the open call.
-    Events before the first call (the first step's AgentStepEvent) wait and
-    open the first call's event list. An adapter that publishes no request
-    event still gets one record per invocation.
+    An AgentStepEvent, and any event before the first call, waits and opens
+    the next call's event list. An adapter that publishes no request event
+    still gets one record per invocation.
     """
 
     def __init__(self) -> None:
@@ -246,7 +284,9 @@ class _CallRecorder:
             call["invocation"] = _event_record(event)
             return
         record = _event_record(event)
-        if self._open is None:
+        # A step's AgentStepEvent precedes that step's model call, so it
+        # waits and opens the next call's events.
+        if self._open is None or isinstance(event, AgentStepEvent):
             self._pending.append(record)
         else:
             self._open["events"].append(record)
@@ -276,9 +316,7 @@ def _task_result(
     refused = sum(
         1
         for e in posts
-        if not e.succeeded
-        and e.error is not None
-        and type(e.error).__name__ == "ToolInputValidationError"
+        if not e.succeeded and isinstance(e.error, ToolInputValidationError)
     )
     failed = sum(1 for e in posts if not e.succeeded)
     invocations = [e for e in events if isinstance(e, ModelInvocationEvent)]
@@ -310,6 +348,7 @@ def _task_result(
             (e.usage.completion_tokens or 0) for e in invocations if e.usage is not None
         ),
         wall_seconds=wall_seconds,
+        provider_failed=isinstance(error, AdapterError),
     )
 
 
@@ -318,24 +357,33 @@ async def _run_task(
     llm: AbstractChatModel,
     planner_name: str,
     task: TaskSpec,
+    task_timeout_seconds: float,
 ) -> Tuple[TaskResult, List[Dict[str, Any]]]:
+    """Run one task on a fresh fixture copy and return its result and call records.
+
+    A failure of the run, or of the checker, is a recorded result (its type
+    and text on the row, and a warning); a failure to build the agent is the
+    harness's own and propagates.
+    """
     recorder = _CallRecorder()
     bus = AgentEventBus()
     for kind in RECORDED_EVENTS:
         bus.subscribe(kind, recorder)
     with tempfile.TemporaryDirectory(prefix="fairlib-eval-") as tmp:
         root = copy_fixtures(Path(tmp).resolve() / "workspace")
+        agent = composition.build_agent(
+            llm=llm, planner_name=planner_name, task=task, root=root, bus=bus
+        )
         answer: Optional[str] = None
         error: Optional[BaseException] = None
         started = time.monotonic()
         try:
-            agent = composition.build_agent(
-                llm=llm, planner_name=planner_name, task=task, root=root, bus=bus
-            )
-            answer = await agent.arun(task.prompt)
+            run = agent.arun(task.prompt)
+            if task_timeout_seconds > 0:
+                answer = await asyncio.wait_for(run, timeout=task_timeout_seconds)
+            else:
+                answer = await run
         except Exception as exc:  # noqa: BLE001 - a failed task is a recorded result
-            # Every failure is kept on the task's row (its type and text) and
-            # logged; the grid goes on to the next task.
             error = exc
             logger.warning(
                 "task %s ended with %s: %s",
@@ -344,7 +392,18 @@ async def _run_task(
                 exception_text(exc),
             )
         wall = time.monotonic() - started
-        success = answer is not None and task.check(answer, root)
+        success = False
+        if answer is not None:
+            try:
+                success = bool(task.check(answer, root))
+            except Exception as exc:  # noqa: BLE001 - a checker failure is a miss
+                error = exc
+                logger.warning(
+                    "task %s checker raised %s: %s",
+                    task.task_id,
+                    exception_type_name(exc),
+                    exception_text(exc),
+                )
     calls = recorder.finish()
     return _task_result(task, recorder, answer, error, success, wall), calls
 
@@ -366,16 +425,23 @@ async def run_cell(
     out_dir: Path,
     repetition: int = 1,
     task_delay_seconds: float = 0.0,
+    task_timeout_seconds: float = 0.0,
 ) -> CellResult:
     """Run tasks as one cell under condition and write its evidence under out_dir.
 
-    A task that ends on a provider failure (a DegradedResponseEvent) is a
-    gap: it is re-run once after the provider's retry_after (or
-    task_delay_seconds) and its result is the second run's. task_delay_seconds
-    also paces consecutive tasks, for a route whose quota counts requests.
+    A task that fails and whose run met a provider failure is a gap: it is
+    re-run once after the longer of the provider's retry_after (at most
+    MAX_RERUN_WAIT_SECONDS) and task_delay_seconds, and its verdict is the
+    second run's; both attempts' calls are written, each tagged with its
+    attempt, and the row records the attempts and the first attempt's error.
+    task_delay_seconds also paces consecutive tasks, for a route whose quota
+    counts requests. task_timeout_seconds bounds one run (0 = unbounded); a
+    run past it is a miss whose error is the timeout.
 
     Raises:
-        ConfigurationError: When the condition's overlay is refused.
+        ConfigurationError: When a name is not a plain path component, the
+            condition's overlay is refused, or the composition cannot build
+            a task's agent.
     """
     directory = cell_directory(out_dir, condition.name, route, planner_name, repetition)
     directory.mkdir(parents=True, exist_ok=True)
@@ -386,11 +452,28 @@ async def run_cell(
         for index, task in enumerate(tasks):
             if index and task_delay_seconds > 0:
                 await asyncio.sleep(task_delay_seconds)
-            result, calls = await _run_task(composition, llm, planner_name, task)
-            if result.gap:
-                delay = max(task_delay_seconds, _retry_after(calls))
+            identity = {
+                "route": route,
+                "planner": planner_name,
+                "condition": condition.name,
+                "repetition": repetition,
+                "task_id": task.task_id,
+            }
+            result, calls = await _run_task(
+                composition, llm, planner_name, task, task_timeout_seconds
+            )
+            _write_jsonl(
+                directory / "calls.jsonl",
+                [{**identity, "attempt": 1, **call} for call in calls],
+            )
+            if result.gap and not result.success:
+                first_error = result.error_type
+                delay = max(
+                    task_delay_seconds,
+                    min(_retry_after(calls), MAX_RERUN_WAIT_SECONDS),
+                )
                 logger.warning(
-                    "task %s on %s/%s hit a provider failure; re-running once "
+                    "task %s on %s/%s met a provider failure; re-running once "
                     "after %.1fs",
                     task.task_id,
                     route,
@@ -399,17 +482,16 @@ async def run_cell(
                 )
                 if delay > 0:
                     await asyncio.sleep(delay)
-                result, calls = await _run_task(composition, llm, planner_name, task)
-            identity = {
-                "route": route,
-                "planner": planner_name,
-                "condition": condition.name,
-                "repetition": repetition,
-                "task_id": task.task_id,
-            }
-            _write_jsonl(
-                directory / "calls.jsonl", [{**identity, **call} for call in calls]
-            )
+                result, calls = await _run_task(
+                    composition, llm, planner_name, task, task_timeout_seconds
+                )
+                result = dataclasses.replace(
+                    result, attempts=2, first_attempt_error_type=first_error
+                )
+                _write_jsonl(
+                    directory / "calls.jsonl",
+                    [{**identity, "attempt": 2, **call} for call in calls],
+                )
             row = cast(Dict[str, object], _jsonable(result))
             _write_jsonl(
                 directory / "tasks.jsonl", [{**identity, **row, "gap": result.gap}]

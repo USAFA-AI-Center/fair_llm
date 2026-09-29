@@ -14,15 +14,20 @@ its own reference, so a checker that cannot pass is caught without a model.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import stat
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Callable, Dict, Optional, Sequence, Tuple
 
+from fairlib.core.errors import ConfigurationError
+
 __all__ = [
     "FIXTURES_DIR",
+    "Checker",
     "TASKS",
     "TOOL_NAMES",
     "TaskCategory",
@@ -91,6 +96,16 @@ class TaskSpec:
     reference_answer: str
     reference_change: Optional[Callable[[Path], None]] = field(default=None)
 
+    def __post_init__(self) -> None:
+        if not self.task_id:
+            raise ConfigurationError("An evaluation task needs a task_id.")
+        unknown = [name for name in self.tools if name not in TOOL_NAMES]
+        if not self.tools or unknown or len(set(self.tools)) != len(self.tools):
+            raise ConfigurationError(
+                f"Task {self.task_id} must list one or more distinct tools from "
+                f"{', '.join(TOOL_NAMES)}; got {list(self.tools)!r}."
+            )
+
 
 def numbers_in(text: str) -> Tuple[float, ...]:
     """Every number written in text, in order; thousands separators allowed."""
@@ -128,10 +143,32 @@ def _all_of(*checks: Checker) -> Checker:
     return check
 
 
+_MAX_CHECKED_FILE_BYTES = 1 << 20
+
+
+def _read_regular(path: Path) -> Optional[str]:
+    """The text of path when it is a regular file of at most 1 MiB, else None.
+
+    The agent ran with write and shell tools under the fixture root, so a
+    checked path may have become a directory, a link or a pipe; none of
+    those is read, and a file too large or not text reads as a miss.
+    """
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_CHECKED_FILE_BYTES:
+        return None
+    try:
+        return path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def _file_is(relative: str, content: str) -> Checker:
     def check(answer: str, root: Path) -> bool:
-        path = root / relative
-        return path.is_file() and path.read_text(encoding="utf-8").strip() == content
+        text = _read_regular(root / relative)
+        return text is not None and text.strip() == content
 
     return check
 
@@ -162,8 +199,8 @@ def _fix_draft(root: Path) -> None:
 
 
 def _draft_fixed(answer: str, root: Path) -> bool:
-    text = (root / "notes" / "draft.txt").read_text(encoding="utf-8")
-    return "teh" not in text and "This is the draft line." in text
+    text = _read_regular(root / "notes" / "draft.txt")
+    return text is not None and "teh" not in text and "This is the draft line." in text
 
 
 _CALC = ("safe_calculator",)
@@ -386,8 +423,6 @@ def task_by_id(task_id: str) -> TaskSpec:
     Raises:
         ConfigurationError: When no task has that id.
     """
-    from fairlib.core.errors import ConfigurationError
-
     task = _BY_ID.get(task_id)
     if task is None:
         raise ConfigurationError(

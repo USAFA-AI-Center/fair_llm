@@ -99,3 +99,57 @@ def test_selecting_tasks_keeps_report_order() -> None:
     chosen = select_tasks(["T05", "T01"])
     assert [task.task_id for task in chosen] == ["T01", "T05"]
     assert select_tasks(None) == TASKS
+
+
+def test_no_fixture_file_is_ignored_by_git() -> None:
+    """A fixture the repository ignores would ship from this disk and nowhere else."""
+    import shutil
+    import subprocess
+
+    root = FIXTURES_DIR.parents[2]
+    if shutil.which("git") is None or not (root / ".git").exists():
+        pytest.skip("not a git checkout")
+    on_disk = [
+        str(path.relative_to(root))
+        for path in FIXTURES_DIR.rglob("*")
+        if path.is_file()
+    ]
+    ignored = subprocess.run(
+        ["git", "check-ignore", "--no-index", *on_disk],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.split()
+    assert on_disk
+    assert ignored == []
+
+
+@pytest.mark.parametrize(
+    "tools",
+    [(), ("no_such_tool",), ("read_file", "read_file")],
+    ids=["empty", "unknown", "duplicate"],
+)
+def test_a_task_refuses_a_tool_list_the_composition_cannot_build(tools) -> None:
+    from fairlib.evaluation.tasks import TaskCategory, TaskSpec
+
+    with pytest.raises(ConfigurationError):
+        TaskSpec(
+            "T99",
+            TaskCategory.DEPENDENT_CHAIN,
+            "prompt",
+            tools,
+            lambda answer, root: True,
+            "answer",
+        )
+
+
+def test_a_checker_reading_a_file_the_agent_replaced_is_a_miss(tmp_path: Path) -> None:
+    root = copy_fixtures(tmp_path / "workspace")
+    draft = root / "notes" / "draft.txt"
+    draft.unlink()
+    draft.mkdir()
+    assert task_by_id("T16").check("This is the draft line", root) is False
+    hello = root / "out" / "hello.txt"
+    hello.symlink_to(root / "notes" / "a.txt")
+    assert task_by_id("T15").check("hello agent", root) is False

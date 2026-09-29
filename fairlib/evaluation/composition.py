@@ -14,17 +14,20 @@ none), that root and the route's model, and a WorkingMemory.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable, Dict, Optional, Tuple, Union
+from types import MappingProxyType
+from typing import Callable, Dict, Mapping, Optional, Tuple, Union
 
+import fairlib.core.config as config_mod
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.capability_bag import CapabilityBag
-from fairlib.core.config import load_settings, settings
+from fairlib.core.config import load_settings
 from fairlib.core.config_schemas import AppSettings
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.evaluation.runner import cell_directory
 from fairlib.evaluation.tasks import TaskSpec
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
@@ -63,11 +66,13 @@ MAX_STEPS = 12
 
 PlannerFactory = Callable[[AbstractChatModel, AbstractToolRegistry], AbstractPlanner]
 
-PLANNERS: Dict[str, PlannerFactory] = {
-    "simple_react": SimpleReActPlanner,
-    "react": ReActPlanner,
-    "multi_action": MultiActionReActPlanner,
-}
+PLANNERS: Mapping[str, PlannerFactory] = MappingProxyType(
+    {
+        "simple_react": SimpleReActPlanner,
+        "react": ReActPlanner,
+        "multi_action": MultiActionReActPlanner,
+    }
+)
 """The planners the grid compares, by the name reports use."""
 
 _TOOLS: Dict[str, Callable[[Path], AbstractTool]] = {
@@ -98,9 +103,16 @@ class GridComposition:
 
     Args:
         routes: The settings document whose models section names the routes.
+
+    Raises:
+        ConfigurationError: When a route alias is not a plain name (it names
+            the route's evidence directory).
     """
 
     def __init__(self, routes: AppSettings) -> None:
+        for name in routes.models:
+            # A route alias names its evidence directory.
+            cell_directory(Path("."), "C0", name, "react", 1)
         self._routes = routes
         self._manager = ModelManager(routes)
 
@@ -165,7 +177,11 @@ class GridComposition:
             path_prefixes=[str(root)],
             models=[llm.describe_config().model_name],
         )
-        security = BasicSecurityManager.from_settings(settings).with_capability_bag(bag)
+        # The live settings singleton, read when the agent is built, so a
+        # condition's overlay applies.
+        security = BasicSecurityManager.from_settings(
+            config_mod.settings
+        ).with_capability_bag(bag)
         executor = ToolExecutor(registry, security)
         planner = planner_class(llm, registry)
         return SimpleAgent(

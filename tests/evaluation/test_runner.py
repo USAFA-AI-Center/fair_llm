@@ -351,3 +351,176 @@ def test_a_tool_that_declares_no_capability_is_granted_by_name(
     )
     assert "5" in str(observation)
     assert "not granted" not in str(observation)
+
+
+def test_each_call_holds_the_step_event_of_its_own_step(tmp_path: Path) -> None:
+    llm = ScriptedChatModel([_call("100 - 3 * 17"), _final("49")])
+    _run(llm, [task_by_id("T01")], tmp_path)
+    calls = _lines(
+        cell_directory(tmp_path, "C0", "scripted", "simple_react", 1) / "calls.jsonl"
+    )
+    steps = [
+        [e["step"] for e in call["events"] if e["event"] == "AgentStepEvent"]
+        for call in calls
+    ]
+    assert steps == [[0], [1]]
+
+
+def test_a_schema_refused_input_counts_as_refused_not_as_a_tool_error(
+    tmp_path: Path,
+) -> None:
+    refused = (
+        "Thought: compute\nAction:\ntool_name: safe_calculator\n"
+        'tool_input: {"formula": "1 + 1"}'
+    )
+    llm = ScriptedChatModel([refused, _final("48")])
+    (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
+    assert result.refused_inputs == 1
+    assert result.tool_errors == 0
+
+
+def _rate_limited(retry_after: float) -> DegradedResponse:
+    return DegradedResponse.for_kind(
+        DegradedResponse.Kind.RATE_LIMIT,
+        "slow down",
+        provider="fake",
+        retry_after=retry_after,
+    )
+
+
+def _record_sleeps(monkeypatch) -> List[float]:
+    from fairlib.evaluation import runner as runner_mod
+
+    slept: List[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(runner_mod.asyncio, "sleep", fake_sleep)
+    return slept
+
+
+def test_a_provider_failure_then_success_keeps_both_attempts(
+    tmp_path: Path, monkeypatch
+) -> None:
+    slept = _record_sleeps(monkeypatch)
+    llm = ScriptedChatModel([_rate_limited(2.5), _final("49")])
+    (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
+    assert result.success is True
+    assert result.gap is False
+    assert slept == [2.5]
+    directory = cell_directory(tmp_path, "C0", "scripted", "simple_react", 1)
+    (row,) = _lines(directory / "tasks.jsonl")
+    assert row["attempts"] == 2
+    assert row["first_attempt_error_type"] == "DegradedResponse"
+    attempts = [call["attempt"] for call in _lines(directory / "calls.jsonl")]
+    assert attempts == [1, 2]
+
+
+def test_a_provider_wait_is_capped(tmp_path: Path, monkeypatch) -> None:
+    from fairlib.evaluation.runner import MAX_RERUN_WAIT_SECONDS
+
+    slept = _record_sleeps(monkeypatch)
+    llm = ScriptedChatModel([_rate_limited(10_000.0), _final("49")])
+    _run(llm, [task_by_id("T01")], tmp_path)
+    assert slept == [MAX_RERUN_WAIT_SECONDS]
+
+
+def test_task_delay_paces_between_tasks_only(tmp_path: Path, monkeypatch) -> None:
+    slept = _record_sleeps(monkeypatch)
+    llm = ScriptedChatModel([_final("49")])
+    _run(llm, [task_by_id("T01"), task_by_id("T02")], tmp_path, task_delay_seconds=1.5)
+    assert slept == [1.5]
+
+
+class _SilentScriptedModel(ScriptedChatModel):
+    def _emit_request(self, messages, roles, rendered=None) -> None:
+        return None
+
+
+def test_a_model_that_publishes_no_request_event_gets_one_record_per_call(
+    tmp_path: Path,
+) -> None:
+    llm = _SilentScriptedModel([_call("100 - 3 * 17"), _final("49")])
+    _run(llm, [task_by_id("T01")], tmp_path)
+    calls = _lines(
+        cell_directory(tmp_path, "C0", "scripted", "simple_react", 1) / "calls.jsonl"
+    )
+    assert len(calls) == 2
+    assert all(call["roles"] is None and call["invocation"] for call in calls)
+
+
+def test_a_checker_that_raises_is_a_miss_with_the_error_recorded(
+    tmp_path: Path,
+) -> None:
+    def broken(answer: str, root: Path) -> bool:
+        raise OSError("the agent removed the file")
+
+    task = TaskSpec(
+        "T01",
+        task_by_id("T01").category,
+        "anything",
+        ("safe_calculator",),
+        broken,
+        "49",
+    )
+    (result,) = _run(ScriptedChatModel([_final("49")]), [task], tmp_path).tasks
+    assert result.success is False
+    assert result.error_type == "OSError"
+
+
+def test_a_composition_error_aborts_the_cell(tmp_path: Path) -> None:
+    class Broken(CalculatorComposition):
+        def build_agent(self, **kwargs):
+            raise ConfigurationError("the composition is wrong")
+
+    with pytest.raises(ConfigurationError, match="composition is wrong"):
+        asyncio.run(
+            run_cell(
+                Broken(),
+                ScriptedChatModel([_final("49")]),
+                route="scripted",
+                planner_name="simple_react",
+                condition=condition_by_name("C0"),
+                tasks=[task_by_id("T01")],
+                out_dir=tmp_path,
+            )
+        )
+
+
+class _SlowScriptedModel(ScriptedChatModel):
+    async def ainvoke(self, messages, **kwargs):
+        await asyncio.sleep(5)
+        return await super().ainvoke(messages, **kwargs)
+
+
+def test_a_task_past_its_deadline_is_a_timed_out_miss(tmp_path: Path) -> None:
+    (result,) = _run(
+        _SlowScriptedModel([_final("49")]),
+        [task_by_id("T01")],
+        tmp_path,
+        task_timeout_seconds=0.2,
+    ).tasks
+    assert result.success is False
+    assert result.error_type == "TimeoutError"
+    assert result.gap is False
+
+
+@pytest.mark.parametrize("name", ["../escape", "a/b", "", ".hidden"])
+def test_a_cell_path_component_must_be_a_plain_name(tmp_path: Path, name) -> None:
+    with pytest.raises(ConfigurationError):
+        cell_directory(tmp_path, "C0", name, "react", 1)
+
+
+def test_a_route_alias_that_is_not_a_plain_name_is_refused(tmp_path: Path) -> None:
+    routes = tmp_path / "routes.yml"
+    routes.write_text(_ROUTES.replace("fake-route", "../escape"))
+    with pytest.raises(ConfigurationError, match="plain name"):
+        GridComposition(load_routes(routes))
+
+
+def test_the_planner_table_is_read_only() -> None:
+    from fairlib.evaluation.composition import PLANNERS
+
+    with pytest.raises(TypeError):
+        PLANNERS["extra"] = object()  # type: ignore[index]

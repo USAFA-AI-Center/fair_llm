@@ -290,3 +290,33 @@ class TestRenderedPrompt:
 
         with pytest.raises(ConfigurationError, match="capture_rendered_prompt"):
             OllamaAdapter(model_name="m", capture_rendered_prompt="yes")
+
+
+class TestEmitRequestSafety:
+    def _scripted(self):
+        from tests.conformance.test_chat_model_conformance import ConformingFakeModel
+
+        return ConformingFakeModel()
+
+    def test_a_role_outside_the_vocabulary_is_not_published(self, caplog):
+        model = self._scripted()
+        requests, _ = _bound(model)
+        with caplog.at_level("WARNING"):
+            model._emit_request(CONVERSATION, ("system", "model"))
+        assert requests == []
+        assert "Role vocabulary" in caplog.text
+
+    def test_a_bus_that_raises_never_fails_the_call(self, caplog):
+        model = self._scripted()
+
+        class _Exploding(AgentEventBus):
+            def emit(self, event):
+                if isinstance(event, ModelRequestEvent):
+                    raise RuntimeError("subscriber crashed")
+                super().emit(event)
+
+        model.bind_event_bus(_Exploding())
+        with caplog.at_level("WARNING"):
+            reply = asyncio.run(model.ainvoke(CONVERSATION))
+        assert reply.content
+        assert "ModelRequestEvent was not delivered" in caplog.text

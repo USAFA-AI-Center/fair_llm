@@ -60,9 +60,15 @@ def _parser() -> argparse.ArgumentParser:
         help="seconds between tasks, for a route with a request quota",
     )
     run.add_argument(
+        "--task-timeout",
+        type=float,
+        default=0.0,
+        help="seconds one task run may take before it is a timed-out miss (0 = none)",
+    )
+    run.add_argument(
         "--dry-run",
         action="store_true",
-        help="validate the selection and write plan.json; build no model",
+        help="validate the selection and write the plan file; build no model",
     )
     report = commands.add_parser("report", help="write SUMMARY.md (and DIFF.md)")
     report.add_argument("root", type=Path, help="evidence directory of a run")
@@ -99,6 +105,7 @@ async def _run(args: argparse.Namespace) -> int:
         "tasks": [task.task_id for task in tasks],
         "repeat": args.repeat,
         "task_delay_seconds": args.task_delay,
+        "task_timeout_seconds": args.task_timeout,
     }
     (args.out / f"plan_{condition.name}_{'_'.join(routes)}.json").write_text(
         json.dumps(plan, indent=2) + "\n", encoding="utf-8"
@@ -124,6 +131,7 @@ async def _run(args: argparse.Namespace) -> int:
                     out_dir=args.out,
                     repetition=repetition,
                     task_delay_seconds=args.task_delay,
+                    task_timeout_seconds=args.task_timeout,
                 )
                 logger.info(
                     "cell %s/%s/%s rep%d: %d/%d",

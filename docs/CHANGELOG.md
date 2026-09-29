@@ -1155,14 +1155,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `fairlib.conformance`: a typed set of 24 multi-step tasks with
   deterministic checkers over packaged fixtures (dependent chains,
   independent calls, lookup then compute, write then read, erroring tools,
-  the shell and calculus tools); named settings conditions applied and
-  restored around a run (`C0`, the baseline); a runner typed against
+  enumerating tools; file, shell, calculator and calculus tools); named
+  settings conditions applied and restored around a run (`C0`, the baseline); a runner typed against
   fairlib's contracts that records every model call's request (the
   `ModelRequestEvent` roles and, when captured, the rendered prompt), its
   accounting and the events that followed it as JSONL per (route, planner,
-  condition), every count read from a typed event; a report that renders
-  the per-cell SUMMARY table and a DIFF between two runs with the
-  regression rule; routes as model aliases in a settings document
+  condition), every count read from a typed event and every verdict from
+  the task's deterministic checker, a provider failure recorded as a gap
+  and re-run once with both attempts kept; a report that refuses malformed
+  evidence and renders the per-cell SUMMARY table and a DIFF between two
+  runs with the regression rule; routes as model aliases in a settings document
   (`fairlib/evaluation/routes.yml`) built by `ModelManager`; and
   `python -m fairlib.evaluation run|report`. `make package-smoke` checks the
   fixtures and routes ship in the wheel.
@@ -1178,8 +1180,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   publish the exact text the model reads (Ollama asks the server for its
   template render with a render-only request); it is off by default and
   bounded by `limits.mal.max_rendered_prompt_chars` (0 = unlimited).
-  Conformance check `request_event`; a full chat-model report spends one
-  more call (27).
+  Conformance check `request_event`; a full chat-model report spends up to
+  27 calls.
 
 - `AbstractTool.executables` (issue 48): a read+execute grant of named host
   programs for the tool's isolated child, not a bound on what it executes; the

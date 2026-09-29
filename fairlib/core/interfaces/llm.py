@@ -21,6 +21,7 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
+    get_args,
 )
 
 from fairlib.core.budget import CostBudget, require_cost_budget
@@ -51,7 +52,7 @@ from fairlib.core.security_context import enforce_model_capability_for_llm
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
 
-from ..message import Message
+from ..message import Message, Role
 
 logger = get_logger(__name__)
 
@@ -67,6 +68,8 @@ class ModelDescription:
 
 
 _CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision")
+
+_ROLE_VOCABULARY = frozenset(get_args(Role))
 
 
 def _normalize_option_key(key: str) -> str:
@@ -722,7 +725,8 @@ class AbstractChatModel(abc.ABC):
         """Publish the request an adapter built as one ModelRequestEvent on the bound bus.
 
         Concrete adapters call it once per call they send (a one-shot call
-        or a stream), after turning messages into the provider's payload and
+        or a stream; a transport retry inside that call is not another
+        request), after turning messages into the provider's payload and
         before the transport call, with roles as the provider receives them
         in fairlib's Role vocabulary (system, user, assistant, tool): a
         provider's own role name is mapped back, a system instruction sent
@@ -733,7 +737,9 @@ class AbstractChatModel(abc.ABC):
         reads, passed only by an adapter constructed to capture it; it is
         bounded by limits.mal.max_rendered_prompt_chars. With no bus bound
         nothing is computed. Publishing is observability, so a failure to
-        build or deliver the event is logged and never fails the call.
+        build or deliver the event is logged and never fails the call; a
+        role outside the vocabulary is logged and the event is not
+        published, since it would misstate the request.
         """
         bus = self._event_bus
         identity = self._invocation_identity
@@ -741,6 +747,19 @@ class AbstractChatModel(abc.ABC):
             return
         try:
             model_name, provider = identity
+            names = tuple(exact_str(role) for role in roles)
+            foreign = [name for name in names if name not in _ROLE_VOCABULARY]
+            if foreign:
+                # The event promises fairlib's vocabulary; an adapter that
+                # passes a provider's own name has a defect of its own, which
+                # the conformance check request_event reports.
+                logger.warning(
+                    "%s published roles outside fairlib's Role vocabulary (%s); "
+                    "the ModelRequestEvent was not published",
+                    type(self).__name__,
+                    ", ".join(foreign),
+                )
+                return
             text = (
                 None
                 if rendered is None
@@ -753,7 +772,7 @@ class AbstractChatModel(abc.ABC):
                     model_name=model_name,
                     provider=provider,
                     request_digest=request_digest(messages),
-                    roles=tuple(exact_str(role) for role in roles),
+                    roles=names,
                     rendered=text,
                 )
             )

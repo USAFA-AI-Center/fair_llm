@@ -1120,13 +1120,31 @@ class _UnjoinedRequestEventModel(ConformingFakeModel):
 
 
 class _ProviderRoleModel(ConformingFakeModel):
-    """Publishes the provider's own role name instead of fairlib's."""
+    """Passes the provider's own role name; the shared helper refuses to publish it."""
 
     def _emit_request(self, messages, roles, rendered=None) -> None:
         super()._emit_request(
             messages,
             tuple("model" if r == "assistant" else r for r in roles) + ("model",),
             rendered,
+        )
+
+
+class _DirectProviderRoleModel(ConformingFakeModel):
+    """Publishes its own event, bypassing the helper, with a provider role name."""
+
+    def _emit_request(self, messages, roles, rendered=None) -> None:
+        from fairlib.core.events import ModelRequestEvent
+        from fairlib.core.model_invocation import request_digest
+
+        assert self._event_bus is not None and self._invocation_identity
+        self._event_bus.emit(
+            ModelRequestEvent(
+                model_name=self._invocation_identity[0],
+                provider=self._invocation_identity[1],
+                request_digest=request_digest(messages),
+                roles=("system", "model"),
+            )
         )
 
 
@@ -1141,7 +1159,8 @@ def test_request_event_passes_a_conforming_model():
         (_NoRequestEventModel, "0 ModelRequestEvent"),
         (_DoubleRequestEventModel, "2 ModelRequestEvent"),
         (_UnjoinedRequestEventModel, "request_digest"),
-        (_ProviderRoleModel, "Role vocabulary"),
+        (_ProviderRoleModel, "0 ModelRequestEvent"),
+        (_DirectProviderRoleModel, "Role vocabulary"),
     ],
 )
 def test_request_event_fails_a_broken_twin(model_class, fragment):

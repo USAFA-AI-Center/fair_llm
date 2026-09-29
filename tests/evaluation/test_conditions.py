@@ -71,3 +71,10 @@ def test_a_bad_overlay_is_a_configuration_error_and_changes_nothing(
 def test_an_unknown_condition_is_a_configuration_error() -> None:
     with pytest.raises(ConfigurationError, match="C9"):
         condition_by_name("C9")
+
+
+def test_a_condition_overlay_cannot_be_mutated_after_construction() -> None:
+    condition = Condition("X", "test", {"llm.timeout": 30})
+    with pytest.raises(TypeError):
+        condition.overlay["llm.timeout"] = 60  # type: ignore[index]
+    assert hash(condition) == hash(Condition("X", "test", {"llm.timeout": 99}))
