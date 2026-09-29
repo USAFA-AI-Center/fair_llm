@@ -692,3 +692,20 @@ class TestBoundedRunEventLevels:
 
         with pytest.raises(ConfigurationError, match="required"):
             _bounded_run_event(required=None)
+
+
+def test_every_event_class_is_in_the_events_module_all() -> None:
+    """events.__all__ names every FairlibEvent subclass the module defines."""
+    import inspect
+
+    import fairlib.core.events as events_mod
+
+    defined = {
+        name
+        for name, value in vars(events_mod).items()
+        if inspect.isclass(value)
+        and issubclass(value, events_mod.FairlibEvent)
+        and value.__module__ == events_mod.__name__
+    }
+    assert "ToolCallRetryEvent" in defined
+    assert defined - set(events_mod.__all__) == set()

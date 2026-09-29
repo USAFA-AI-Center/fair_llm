@@ -70,6 +70,7 @@ __all__ = [
     "CapabilityDeniedEvent",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
+    "ToolCallRetryEvent",
     "UnverifiedCompletionEvent",
     "Validator",
     "Verdict",

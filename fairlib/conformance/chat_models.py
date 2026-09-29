@@ -45,7 +45,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
-import threading
 import time
 from dataclasses import dataclass, fields
 from enum import Enum
@@ -63,12 +62,11 @@ from typing import (
     cast,
 )
 
+from fairlib.conformance._bounded import CallDeadlineError, bounded_await, off_loop
 from fairlib.conformance.tools import (
-    CallDeadlineError,
     CheckStatus,
     ConformanceFinding,
     ConformanceReport,
-    bounded_await,
 )
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -221,67 +219,9 @@ def _suite_cancelled() -> bool:
     return task is not None and bool(task.cancelling())
 
 
-def _close_stray(value: object) -> None:
-    """Close a coroutine nobody will await; other values need no teardown.
-
-    An unstarted async generator is collected quietly, so only a coroutine
-    needs the explicit close.
-    """
-    if asyncio.iscoroutine(value):
-        value.close()
-
-
 async def _off_loop(case: ChatModelConformanceCase, read: Callable[[], _T]) -> _T:
-    """One synchronous touch of the model, off the loop thread, under the bound.
-
-    The whole closure runs on its own daemon thread, the attribute lookup
-    included, so a member that blocks when it is read stalls that thread,
-    never the loop; the bound fires, and because the thread is a daemon
-    outside any executor, neither loop shutdown nor interpreter exit waits
-    on an abandoned touch.
-    """
-    loop = asyncio.get_running_loop()
-    future: asyncio.Future[_T] = loop.create_future()
-
-    def _worker() -> None:
-        error: Optional[BaseException] = None
-        result: object = None
-        try:
-            result = read()
-        except BaseException as exc:
-            error = exc
-
-        def _deliver() -> None:
-            if future.cancelled():
-                # The bound already fired; a result delivered too late is
-                # closed so it does not warn at collection.
-                _close_stray(result)
-            elif error is not None:
-                future.set_exception(error)
-            else:
-                # The closure's real return type is pinned by the caller's
-                # own annotation on read.
-                future.set_result(cast(_T, result))
-
-        try:
-            loop.call_soon_threadsafe(_deliver)
-        except RuntimeError:
-            # The loop is already closed; a touch that outlived the report
-            # has nobody left to deliver to.
-            _close_stray(result)
-
-    threading.Thread(
-        target=_worker, name="fairlib-conformance-touch", daemon=True
-    ).start()
-    try:
-        return await case.call(future)
-    except BaseException:
-        # The deadline can fire in the same loop iteration that delivered
-        # the result, in which case the future holds a value nobody will
-        # read; it is closed here so it cannot leak.
-        if future.done() and not future.cancelled() and future.exception() is None:
-            _close_stray(future.result())
-        raise
+    """One synchronous touch of the model, off the loop thread, under the case's bound."""
+    return await off_loop(read, case.call)
 
 
 async def _acall(

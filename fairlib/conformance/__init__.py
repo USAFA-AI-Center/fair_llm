@@ -9,6 +9,7 @@ AbstractChatModel contract. fairlib runs both over everything it ships,
 and an author runs one over their own implementation by declaring a case.
 """
 
+from fairlib.conformance._bounded import CallDeadlineError
 from fairlib.conformance.chat_models import (
     CHAT_MODEL_CHECKS,
     ChatModelConformanceCase,
@@ -18,7 +19,6 @@ from fairlib.conformance.chat_models import (
 )
 from fairlib.conformance.tools import (
     TOOL_CHECKS,
-    CallDeadlineError,
     CheckStatus,
     ConformanceFinding,
     ConformanceReport,

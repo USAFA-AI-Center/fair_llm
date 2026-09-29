@@ -1934,3 +1934,48 @@ def test_the_backstop_sends_the_sample_under_its_wire_keys():
     assert _status(report, "observation_backstop") is CheckStatus.PASSED, (
         report.render()
     )
+
+
+def test_a_blocking_declared_attribute_is_a_timed_out_finding_not_a_hung_loop():
+    """Every static read runs off the loop under timeout_seconds."""
+    import threading
+
+    release = threading.Event()
+
+    class _BlockingNameTool(EchoTool):
+        @property
+        def name(self) -> str:  # type: ignore[override]
+            release.wait(30)
+            return "echo"
+
+    async def _run() -> tuple:
+        ticks = 0
+
+        async def ticker() -> None:
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        task = asyncio.create_task(ticker())
+        started = time.perf_counter()
+        report = await acheck_tool_conformance(
+            ToolConformanceCase(
+                tool=_BlockingNameTool(), timeout_seconds=0.2, label="blocking"
+            )
+        )
+        elapsed = time.perf_counter() - started
+        task.cancel()
+        return report, elapsed, ticks
+
+    try:
+        report, elapsed, ticks = asyncio.run(_run())
+    finally:
+        release.set()
+    by_check = {f.check: f for f in report.findings}
+    assert by_check["name"].status is CheckStatus.FAILED
+    assert "timeout_seconds" in by_check["name"].detail
+    assert by_check["description"].status is CheckStatus.PASSED
+    # The loop kept running while the reads blocked on their own threads.
+    assert ticks > 10
+    assert elapsed < 15

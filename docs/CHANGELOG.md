@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The tool conformance suite runs every static check, and every declared
+  attribute a behavioral check reads, on a worker thread under the case's
+  `timeout_seconds`, so a tool property that blocks is a timed-out finding
+  instead of a hung event loop; both suites share one bound
+  (`fairlib.conformance._bounded`), and the worker thread runs in a copy of
+  the caller's context, so a security manager bound where the suite runs is
+  bound there too.
+
 - `make qa-fast` runs `ruff check .` and `ruff format --check .`, so the
   whole tree (stubs and README code blocks included) is the lint gate;
   `make package-smoke` holds the installed wheel's pyright type completeness
@@ -983,6 +991,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ast.Constant`).
 
 ### Fixed
+
+- `ToolCallRetryEvent` is exported from `fairlib.core.events` (`__all__`).
 
 - A recursive type alias (`TypeAliasType("Nested", List[Union[int,
   "Nested"]])`) in a tool input renders: the catalog and every refusal
