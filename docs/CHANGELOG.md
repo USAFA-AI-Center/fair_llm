@@ -9,6 +9,142 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `register_tool` refuses, with `ConfigurationError` naming the
+  tool and the reason, a tool whose `input_schema` has no input JSON Schema
+  (`AbstractToolRegistry._validate_input_schema`, a concrete template step
+  after the name check): a schema that is not a `BaseModel` with named
+  fields (a `RootModel` input schema is refused), a type pydantic has no
+  JSON Schema for, a field read from a nested path (`AliasPath` with more
+  than one step), two fields that read one key (a field whose alias is
+  another field's name under `populate_by_name`, two equal aliases), and a
+  map keyed by anything other than text or an integer (`Dict[float, X]`,
+  `Dict[bool, X]`, an integer `Literal` or `Enum`). `MCPToolRegistry`
+  applies the same check to each discovered tool and drops a refused one
+  with a warning. The tool conformance check `input_schema` fails with the
+  same reason. The `AbstractTool` docstring states the `input_schema`
+  contract.
+  **Migration:** declare a `BaseModel` with named fields (a `RootModel`
+  input becomes one field of that type); give each field its own key; read
+  a nested value through a nested model; key a map by `str` or `int`.
+
+- **Breaking:** an integer-keyed map (`Dict[int, X]`) takes each integer
+  once, written in plain form (`1`, `-20`) or as an int: `"01"`, `"+1"`,
+  `" 2"`, and one integer under two spellings, are refused as undeclared
+  keys. Its JSON Schema carries `propertyNames: {"type": "integer"}`.
+  **Migration:** write each map key as a plain integer.
+
+- `fairlib.core.tool_input_schema` (`input_json_schema`,
+  `input_schema_keys`, `undeclared_input_keys`) builds a tool's input JSON
+  Schema once per class from pydantic's generator, correcting where
+  pydantic's schema would misstate validation: each property is named by
+  the key validation reads (a schema with `validate_by_alias=False` by the
+  field name), a dataclass field with no init argument is not a property,
+  an object level takes other keys exactly when validation keeps them (a
+  TypedDict or stdlib dataclass without its own config takes its parent
+  model's), and a model that refers to itself has its properties at the
+  top. A `$ref` that does not resolve inside the schema is refused.
+
+- The tool catalog (`render_schema_fields`, `render_schema_example`,
+  `render_schema_hint`) renders from the input JSON Schema, the schema the
+  executor checks keys against; every shipped tool's catalog text is
+  unchanged. A nested `RootModel` field renders as its root value (`env
+  (object, required)`, `jobs (array of object {cmd (string)}, required)`),
+  a nested TypedDict or dataclass expands like a nested model, a `Json`
+  field reads as a string and its example is its content's example as JSON
+  text, a fixed tuple's example has one item per position, and a model
+  nested two levels down shows its required fields, so every example call
+  is one the executor takes as written. A type pydantic describes as a
+  string (a date, a UUID) reads as "string", and a field of any type as
+  "any".
+
+- **Breaking:** a tool_input wrapped in a markdown code fence is refused by
+  the executor with the schema hint ("wrapped in a code fence"), whichever
+  planner read it; the value is never unwrapped from the fence. The
+  key-value planners send a fenced value whole, so the refusal comes from
+  the executor for them too.
+  **Migration:** none for a tool; a model is coached to send the value
+  itself, or one JSON object.
+
+- A tool_input that is exactly one JSON string literal
+  (`tool_input: "def add(a, b): ..."`) is its decoded value for a tool with
+  a single text target, as a final answer's literal is, in every planner; a
+  literal for a schema with several required fields is refused with the
+  hint. `json_string_literal_text` lives in `fairlib.core.json_utils` and
+  reads through the one decoder: an invalid escape such as `\d` reads as a
+  literal backslash, and a literal mixing such a backslash with a letter
+  escape is not a literal (it keeps its quotes).
+
+- An MCP tool's synthesized input model names each field positionally
+  (`field_0`, ...), so no server text is a field name (a property named
+  `Config`, `schema` or `model_config` is an ordinary field); each field is
+  written under the cleaned property name the catalog shows (its
+  validation alias) and sent under the raw property name (its
+  serialization alias). A cleaned or fallback name never equals another
+  property's raw name. A schema that cannot be synthesized falls back to
+  the open bag with a warning naming the tool and the error type.
+  `MCPServer` publishes each tool's input JSON Schema
+  (`input_json_schema`).
+
+- `AbstractToolExecutor` states its conversion rules in its class
+  docstring (the module docstring of `fairlib.core.interfaces.executor`
+  names it). `ToolInputValidationError` states that an open-bag tool may
+  raise it from `acall` for a key it refuses.
+
+- The tool conformance check `catalog_from_schema` sends the catalog
+  entry's example call to the executor as text and fails when it is
+  refused; the output-backstop check sends the sample input as the dict of
+  its wire keys.
+
+- **Breaking:** `read_first_json_value` and `read_leading_json`
+  (`fairlib.core.json_utils`) raise `NoJsonValueError`, a new
+  `PlannerParseError` subclass exported from `fairlib`, for text with no JSON
+  value to read (the message names the decoder's reason), and
+  `PlannerParseError` for a value the decoder refuses (a repeated key,
+  nesting deeper than `MAX_JSON_DEPTH`, a number too long to convert); they
+  raise no `json.JSONDecodeError`. `safe_json_loads` and `read_json_value`
+  keep their contract: `json.JSONDecodeError` for text that is not one JSON
+  value, `PlannerParseError` for a refused value.
+  **Migration:** catch `PlannerParseError` from the two readers, or
+  `NoJsonValueError` for "no JSON value here" apart from a refusal.
+
+- **Breaking:** The planning layer keeps one JSON reader per shape in
+  `fairlib.modules.planning.json_recovery`: `load_json_with_degenerate_fallback`
+  (the whole response) returns `(data, leading_retained, escapes)` and
+  `try_load_leading_json_value` (a leading value) returns
+  `(parsed_value, retained_text, escapes)` or None, where `escapes` is the
+  read's `EscapeMix`; the three text planners call the two readers.
+  `load_json_with_degenerate_fallback` raises `json.JSONDecodeError` for text
+  with no JSON value and `PlannerParseError` for a value the decoder refuses;
+  `try_load_leading_json_value` returns None for text with no leading value
+  and raises `PlannerParseError` for a refused one.
+  **Migration:** unpack a third element (`data, retained, _ = ...`) from both
+  readers.
+
+- A plan step whose model call stopped on the output budget
+  (`Usage.done_reason` is `DoneReason.LENGTH`) is refused when it calls tools:
+  the text planners raise `PlannerParseError` carrying that usage instead of
+  returning the `ToolCallBatch`, so a cut tool call (a `write_file` whose
+  content was cut mid-line) is never run, and `SimpleAgent`'s length-retry
+  path asks again (`PlannerParseErrorEvent.truncated` is True).
+  `AbstractPlanner`'s docstring states the rule. A final answer cut off the
+  same way is returned with its usage.
+
+- A foreign `Final Answer:` label is refused. In the key-value tool_input
+  reader (SimpleReAct, and ReAct's key-value fallback) a `Final Answer:`
+  line, in any case, is a format label: after tool_input it refuses the turn
+  with `PlannerParseError` that states the format's own final answer (an
+  Action with `tool_name: final_answer`). A response the planner cannot read
+  that writes its answer under a `Final Answer:` line is refused with a
+  `PlannerParseError` that opens by naming the label and stating the
+  planner's own final-answer format (SimpleReAct, ReAct and MultiAction).
+
+- `GradeAggregator.aggregate_from_json` reads each grade with the core
+  decoder (`read_leading_json`, as the grading tools read a model's grade)
+  and then validates it as a `FinalGrade`: a LaTeX escape such as `\(x\)` in
+  the feedback is read, a fence and trailing prose are allowed, and an entry
+  that repeats a key is left out instead of taking the last value. A
+  left-out entry is logged with its error type.
+
 - **Breaking:** `FinalGrade` refuses a criterion name that appears more
   than once (`grading_criterion_repeated`, located at `graded_criteria`),
   so a grade's total and `GradeAggregator`'s per-criterion view always
@@ -69,47 +205,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   imports every event it subscribes to from the package root.
 
 - **Breaking:** A dict, an already-built model of another class (read as the
-  dict it holds) or a JSON-object tool_input with a key the tool's input
-  schema does not validate by (`schema_key_names`) is refused by
-  `ToolExecutor` with `ToolInputValidationError` naming the key's dotted
-  path and carrying the schema hint, never dropped: the planners pass every
+  dict it dumps by alias) or a JSON-object tool_input with a key the tool's
+  input JSON Schema does not take is refused by `ToolExecutor` with
+  `ToolInputValidationError` naming the key's dotted path and carrying the
+  schema hint, before validation and never dropped: the planners pass every
   key the model wrote, so `{"pattern": "TODO", "file_glob": "*.py"}` to grep
-  is refused instead of searching every file. The input is validated, and then compared with the validated value by
-  `input_key_refusals` (`fairlib.core.prompts.schema_render`, returning
-  `KeyRefusals`): every dict that validated into a model is compared with
-  the model validation actually chose (a nested model, one in a list, tuple
-  or dict value, the member of a Union or a discriminated union, an Optional
-  or Annotated one: `job.sudo`, `jobs.1.as_root`, `op.path`); a key a
-  TypedDict's or dict's validation dropped counts, and a dataclass is
-  compared with its fields; a set's or a lazily validated iterable's members
-  are not compared. A field written under two of its spellings (`{"path":
-  "a", "file_path": "b"}` under `populate_by_name`, or two `AliasChoices`
-  strings) is refused naming each spelling. A refusal names at most eight
-  keys, each quoted and bounded, and counts the rest. The walk keeps its own
-  stack, so no input depth recurses. A tool that takes no input is refused any key. A model of another class
-  whose value is not a dict (a RootModel of a list) is refused with the
-  hint, or goes to a `StringInput` tool as JSON text. A `RootModel` input
-  schema takes its root value as the whole input: a `RootModel` of a dict
-  takes any keys and the models it holds are compared, a `RootModel` of a
-  string takes free text, and the catalog line and example call show the
-  root value, not a `root` field
-  (`fairlib.core.interfaces.tools.is_root_schema`). A `StringInput` tool still receives an object without the `input` key
-  as JSON text; an object with the `input` key and other keys is refused. A
-  schema (or nested model) that declares `extra="allow"` takes keys it does
-  not name at its own level: that is its declaration, and its tool decides
-  on them; `fairlib.core.interfaces.tools.accepts_undeclared_keys` states
-  the rule. An MCP tool's synthesized schema names the server's declared
-  properties only, so an undeclared key is refused; a tool whose schema
-  could not be synthesized is an open bag whose adapter forwards only the
-  server's declared properties and refuses any other key
-  with `ToolInputValidationError` naming the keys; the server is not
-  called.
-  `filter_tool_input_to_schema` is removed from
+  is refused instead of searching every file. The input JSON Schema is
+  `fairlib.core.tool_input_schema.input_json_schema(input_schema)`, the
+  schema the tool catalog renders and an MCP server publishes, and
+  `undeclared_input_keys(value, input_schema)` compares the input with it
+  key by key at every depth: an object level takes the keys its properties
+  name, and any key when it declares `additionalProperties` (a model,
+  TypedDict or pydantic dataclass with `extra="allow"`, or a TypedDict or
+  stdlib dataclass whose parent model allows them); a map takes any key,
+  and an integer-keyed map each integer once, in plain form; a list's,
+  tuple's, set's and deque's members are compared by position; a `Json`
+  field's text is decoded and its keys compared (`cfg.junk`); a union takes
+  a key only when every member the value could be (by its JSON type, its
+  required keys and its constant tag) declares it, and a discriminated
+  union reads the member its tag names (`job.sudo`, `jobs.1.as_root`,
+  `op.path`, `td.s.junk`, `items.0.junk`). A refusal names at most eight
+  keys, each quoted and bounded, and counts the rest, in the one wording
+  `fairlib.core.prompts.schema_render.undeclared_keys_message` renders for
+  the executor and the MCP adapter. The walk keeps its own stack and reads
+  each container once against each schema node, so neither input depth nor
+  nested unions recurse or repeat. A tool that takes no input is refused
+  any key. A model of another class whose value is not a dict is refused
+  with the hint, or goes to a `StringInput` tool as JSON text. A
+  `StringInput` tool still receives an object without the `input` key as
+  JSON text; an object with the `input` key and other keys is refused. An
+  MCP tool's synthesized schema names the server's declared properties
+  only, so an undeclared key is refused; a tool whose schema could not be
+  synthesized is an open bag whose adapter forwards only the server's
+  declared properties and refuses any other key with
+  `ToolInputValidationError` naming the keys, with the schema hint; the
+  server is not called. `filter_tool_input_to_schema` is removed from
   `fairlib.modules.planning.kv_repair`.
-  **Migration:** send only the tool's declared fields, each once; a caller of
-  `filter_tool_input_to_schema` drops the call and lets the executor refuse
-  an undeclared key; a schema that means to take other keys declares
-  `extra="allow"`.
+  **Migration:** send only the tool's declared fields, each once, under the
+  key the catalog shows; a caller of `filter_tool_input_to_schema` drops the
+  call and lets the executor refuse an undeclared key; a schema that means
+  to take other keys declares `extra="allow"`.
 
 - **Breaking:** `match_simple_react_kv` in
   `fairlib.modules.planning.simple_react_kv` returns a `SimpleReactKVMatch`
@@ -129,10 +264,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses nesting of arrays and objects deeper than `MAX_JSON_DEPTH` (256),
   which keeps every fairlib consumer of the value (a deep copy, the deepest at about two frames a level, the stored-turn
   writer and schema validation; the escape scan and the executor's key
-  comparison keep their own stacks)
-  well inside the interpreter's recursion limit; it raises only `json.JSONDecodeError`
-  (no JSON value) or `PlannerParseError` (a repeated key, nesting too deep,
-  or a number over the interpreter's integer digit limit).
+  check keep their own stacks)
+  well inside the interpreter's recursion limit; `safe_json_loads` and
+  `read_json_value` raise only `json.JSONDecodeError` (no JSON value) or
+  `PlannerParseError` (a repeated key, nesting too deep, or a number over
+  the interpreter's integer digit limit), and the `read_first_json_value` /
+  `read_leading_json` forms raise `NoJsonValueError` or `PlannerParseError`.
   A read that needed the sanitized pass and also holds a letter escape
   (`\b`, `\f`, `\n`, `\r`, `\t`, `\u`) reports, per container path, where it
   kept backslashes literal and where it decoded letter escapes
@@ -150,42 +287,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   final answer keeps the lenient read. `MAX_QUOTED_KEY_CHARS` bounds a
   model-written key a refusal quotes (the repeated-key refusal and the
   executor's undeclared-key refusal). `read_first_json_value` and `read_leading_json` return `retained` as the model's own text (a prefix of the stripped
-  text), never the sanitized form, so
+  text, or of a leading fence's stripped inner text), never the sanitized form, so
   `LeadingJsonRecoveredEvent.retained_length` counts characters the model
   wrote. `sanitize_json_string` runs in linear time.
   **Migration:** a caller that relied on the last of repeated keys receives
-  `PlannerParseError`; catch it beside `json.JSONDecodeError`.
-  `load_first_json_value(text)` is `read_first_json_value(text)[:2]` and
-  `load_leading_json(text)` is `read_leading_json(text)[:2]`.
+  `PlannerParseError`; catch it beside `json.JSONDecodeError` from
+  `safe_json_loads`.
 
 - `read_tool_input_text(text, schema)` in
-  `fairlib.core.prompts.schema_render` (module `__all__`, with `ToolInputShape`, `ToolInputText` and
-  `schema_wire_keys`) is the one classifier of tool_input text the executor
-  and the text planners share: one JSON object (OBJECT), a JSON call of the
-  tool's fields that is not one object or that the decoder refuses
-  (BROKEN_OBJECT), a field rendering (FIELD_TEXT), or a value in its own
-  right (FREE_TEXT). `AbstractToolExecutor`'s conversion rules state it. Its
-  reason for a BROKEN_OBJECT names the cause (text follows the object, not
-  valid JSON, a repeated key, nesting too deep, a number too long, mixed
-  escapes), and the executor's refusal quotes it.
+  `fairlib.core.prompts.schema_render` (module `__all__`, with
+  `ToolInputShape` and `ToolInputText`) is the one classifier of tool_input
+  text the executor and the text planners share: text in a markdown code
+  fence (FENCED), one JSON object (OBJECT), a JSON call of the tool's fields
+  that is not one object or that the decoder refuses (BROKEN_OBJECT),
+  exactly one JSON string literal (TEXT_LITERAL, its decoded value in
+  `ToolInputText.text`), a field rendering (FIELD_TEXT), or a value in its
+  own right (FREE_TEXT). A declared key is one of the schema's wire keys
+  (`fairlib.core.tool_input_schema.input_schema_keys`).
+  `AbstractToolExecutor`'s conversion rules state it. Its reason for a
+  BROKEN_OBJECT names the cause (text follows the object, not valid JSON, a
+  repeated key, nesting too deep, a number too long, mixed escapes), and the
+  executor's refusal quotes it.
 
-- **Breaking:** A field that the input schema validates only by its alias
-  is named by that alias (its wire key, `schema_wire_keys`) everywhere the
-  model reads it: the catalog field lines, the "Example call" line (nested
-  models included), the executor's refusal hint, and the dict the field
-  reader builds; a schema that validates by name keeps the field name.
-  `schema_key_names` covers every spelling the schema validates a field by:
-  its alias spellings (the alias, the validation alias, each string of an
-  `AliasChoices`) when the schema validates by alias, and its name when the
-  schema validates by name (`populate_by_name` or `validate_by_name`) or the
-  field has no alias. The field reader, the classifier and the executor's
-  undeclared-key check use it, so no text is read under a spelling
-  validation refuses: for an alias-only field, `path=...` text is not read
-  and `{"path": ...}` is refused as an undeclared key naming the alias to
-  use. `allowed_keys_for_tool` is removed from
+- **Breaking:** An aliased field is written under one key, its wire key:
+  its alias (the first string of an `AliasChoices`) when the schema
+  validates by alias, and its name only when the schema sets
+  `validate_by_alias=False`. The catalog field lines, the "Example call"
+  line (nested models included), the executor's refusal hint, the dict the
+  field reader builds, the classifier and the undeclared-key check all use
+  that key (the property names of `input_json_schema`), so no text is read
+  under another spelling: the field's name under `populate_by_name` or
+  `validate_by_name`, and a second `AliasChoices` string, are refused as
+  undeclared keys, with the hint naming the key to use. `path=...` text for
+  an aliased field is not read. `allowed_keys_for_tool` is removed from
   `fairlib.modules.planning.kv_repair`.
-  **Migration:** a prompt snapshot of a tool with an alias-only field
-  regenerates.
+  **Migration:** write an aliased field under its alias; a prompt snapshot
+  of a tool with an aliased field regenerates.
 
 - **Breaking:** `fairlib.core.sandbox.is_plain_name` is the one plain-name
   predicate (a non-empty str with no slash or NUL, neither `.` nor `..`),
@@ -575,9 +712,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   progress (the message `AbstractMemory.current_request_index` names)
   verbatim, with pinned messages and the verbatim tail; the opening message
   of the history has no special standing and is summarized like every other
-  unpinned message. When summarized messages come before
-  the request, the summary exchange sits just before it; when they all
-  belong to the request's own turn, it follows the request. The sync
+  unpinned message. When compaction fires mid-turn, earlier turns are
+  summarized into one exchange before the request, framed as a recap of
+  earlier turns, and the request's own summarized steps into one exchange
+  after the request and the pinned messages that follow it (the summary
+  opens with "Steps already taken for the request above:"), so the model
+  never reads its own tool results as coming before the question. Each
+  summary is its own model call and fires its own `MemorySummarizedEvent`
+  (its `dropped` are the messages it replaced); a failure of either call
+  keeps the history verbatim and fires the one fallback event. The sync
   `get_history` placeholder, which summarizes nothing and does not honor
   pinning, keeps the request verbatim right after the placeholder pair,
   before the verbatim tail. `WorkingMemory` trims the
@@ -666,8 +809,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unwrapped, the parse is lenient (a raw newline inside a string and an
   invalid backslash escape are accepted), and trailing siblings or prose
   are ignored with the same leniency; it returns the value, the text
-  parsed and its `EscapeMix`, or raises `json.JSONDecodeError` (no JSON
-  value) or `PlannerParseError` (JSON the decoder refuses).
+  parsed and its `EscapeMix`, or raises `NoJsonValueError` (no JSON value)
+  or `PlannerParseError` (JSON the decoder refuses).
   `strip_markdown_fence` and `extract_leading_markdown_fence` live beside it
   in `fairlib.core.json_utils`, so a tool below the planning layer can use
   them; the planners' `try_load_leading_json_value` reads through it.
@@ -675,12 +818,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recovery shares.
 
 - The field-text grammar has one home in `fairlib.core.prompts.schema_render`,
-  beside the renderers it inverts: `schema_key_names` (every name a field is written under), `identifier_end` and `field_pair_head` (which matches each declared
-  spelling literally, longest first), with `FIELD_PAIR_SIGNS` and `FIELD_KEY_PADDING`;
-  the recognizers of a field rendering and of a JSON call are private to
-  `read_tool_input_text`; `is_payload_schema` sits beside `StringInput` in
-  `fairlib.core.interfaces.tools`. `ToolExecutor` (through `read_tool_input_text`) and `read_field_pairs`
-  both answer from them.
+  beside the renderers it inverts: `identifier_end` and `field_pair_head`
+  (which matches each declared wire key literally, longest first), with
+  `FIELD_PAIR_SIGNS` and `FIELD_KEY_PADDING`; the declared keys are
+  `fairlib.core.tool_input_schema.input_schema_keys`; the recognizers of a
+  field rendering and of a JSON call are private to `read_tool_input_text`;
+  `is_payload_schema` sits beside `StringInput` in
+  `fairlib.core.interfaces.tools`. `ToolExecutor` (through
+  `read_tool_input_text`) and `read_field_pairs` both answer from them.
 
 - `BaseAgent.role_description` is a property: a value set on the agent
   (in a constructor or assigned later) wins, and unset (never set, or set

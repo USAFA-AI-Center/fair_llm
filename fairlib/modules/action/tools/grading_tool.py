@@ -119,8 +119,9 @@ async def _generate_grade(
 
     The response is read leniently (read_leading_json: a markdown fence,
     raw newlines inside strings and trailing prose are accepted) and then
-    validated as a FinalGrade. A refused response goes back to the model
-    with the reason, up to the attempt budget.
+    validated as a FinalGrade. A refused response (no JSON value, a value
+    the reader refuses, or a grade that fails validation) goes back to the
+    model with the reason, up to the attempt budget.
     """
     messages = [Message(role="system", content=prompt)]
     reason = ""
@@ -141,7 +142,7 @@ async def _generate_grade(
         try:
             data, _, _ = read_leading_json(response_text)
             return GradeResult(grade=FinalGrade.model_validate(data))
-        except (ValidationError, json.JSONDecodeError, PlannerParseError) as exc:
+        except (ValidationError, PlannerParseError) as exc:
             reason = _refusal_reason(exc)
         logger.warning(
             f"{tool.name}: grade refused (attempt {attempt}/{_GRADE_ATTEMPTS}): "

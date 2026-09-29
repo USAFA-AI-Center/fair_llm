@@ -9,9 +9,12 @@ ignores what follows it, and read_leading_json unwraps a leading markdown
 fence first; the read_ forms also return where the read mixed literal
 backslashes with decoded escapes (EscapeMix). Each one accepts a raw
 control character inside a string, retries once on the sanitized text,
-refuses an object that repeats a key or nests deeper than MAX_JSON_DEPTH,
-and raises only json.JSONDecodeError (no JSON value here) or
-PlannerParseError (a JSON value it refuses to read). plain_data is the one
+and refuses an object that repeats a key or nests deeper than
+MAX_JSON_DEPTH. safe_json_loads and read_json_value raise only
+json.JSONDecodeError (no JSON value here) or PlannerParseError (a JSON
+value it refuses to read); read_first_json_value and read_leading_json
+raise NoJsonValueError (a PlannerParseError) when there is no JSON value to
+read and PlannerParseError for a value they refuse. plain_data is the one
 conversion fairlib's JSON writers use to turn dataclasses, mappings and
 enum members into plain data.
 """
@@ -25,7 +28,11 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from fairlib.core.errors import ConfigurationError, PlannerParseError
+from fairlib.core.errors import (
+    ConfigurationError,
+    NoJsonValueError,
+    PlannerParseError,
+)
 from fairlib.core.limits import bounded, exact_isinstance, exception_text
 from fairlib.core.log import get_logger
 
@@ -179,7 +186,7 @@ MAX_QUOTED_KEY_CHARS = 80
 # a level and fails near 500 levels at the default limit of 1000 from a
 # shallow stack, so 256 leaves room for the agent loop's own frames; the
 # stored-turn writer and schema validation need less, and the escape scan
-# here and the executor's key walk (input_key_refusals) keep their own
+# here and the tool-input key check (undeclared_input_keys) keep their own
 # stacks. Deeper JSON is refused as too deep.
 MAX_JSON_DEPTH = 256
 _TOO_DEEP = "JSON nesting too deep to parse safely."
@@ -273,23 +280,17 @@ class EscapeMix:
     sanitized pass and the text also holds a letter escape.
     """
 
-    __slots__ = ("_root", "_everywhere")
+    __slots__ = ("_root",)
 
-    def __init__(
-        self, root: Optional[_EscapeNode] = None, *, everywhere: bool = False
-    ) -> None:
+    def __init__(self, root: Optional[_EscapeNode] = None) -> None:
         self._root = root
-        self._everywhere = everywhere
 
     def mixed_within(self, path: JsonPath = ()) -> bool:
         """Whether the value at path holds both a literal backslash and a decoded letter escape.
 
         Such a value mixes two readings of one backslash, so what the model
-        meant (\\b a word boundary or a backspace) is not known. A read whose
-        escapes could not be placed is mixed at every path.
+        meant (\\b a word boundary or a backspace) is not known.
         """
-        if self._everywhere:
-            return True
         node = self._root
         for part in path:
             if node is None:
@@ -298,8 +299,6 @@ class EscapeMix:
         return node is not None and node.literal and node.decoded
 
     def __repr__(self) -> str:
-        if self._everywhere:
-            return "EscapeMix(everywhere)"
         return f"EscapeMix(mixed={self.mixed_within()})"
 
 
@@ -325,10 +324,14 @@ class _Frame:
 
 
 def _string_escapes(text: str, start: int) -> Tuple[int, bool, bool]:
-    """Scan the string token opening at start: the index after it, and its literal and letter escapes."""
+    """Scan the string token opening at start: the index after it, and its literal and letter escapes.
+
+    The scan runs only over text the decoder has read, so the string closes
+    within text.
+    """
     literal = decoded = False
     position = start + 1
-    while position < len(text):
+    while True:
         char = text[position]
         if char == "\\":
             match = _VALID_JSON_ESCAPES.match(text, position)
@@ -342,7 +345,6 @@ def _string_escapes(text: str, start: int) -> Tuple[int, bool, bool]:
         if char == '"':
             return position + 1, literal, decoded
         position += 1
-    return position, literal, decoded
 
 
 def _escape_mix(text: str) -> EscapeMix:
@@ -351,9 +353,14 @@ def _escape_mix(text: str) -> EscapeMix:
     One linear scan over the JSON text's tokens, keeping the open containers
     on a stack: each string's escape kinds are recorded on the string's own
     node, keyed by the object key or array index that leads to it, and on
-    its container, which hands them to its parent when it closes. It stops where the first value ends. Memory is
-    one node per container and per string that holds an escape. Text the
-    scan cannot follow is mixed everywhere.
+    its container, which hands them to its parent when it closes. It stops
+    where the first value ends. Memory is one node per container and per
+    string that holds an escape.
+
+    text is the model's own text of one value the decoder has just read
+    (sanitized), so every string closes, every key reads back, and every
+    closing bracket has its opener; the scan relies on that and checks none
+    of it again.
     """
     root = _EscapeNode()
     frames: List[_Frame] = []
@@ -367,12 +374,9 @@ def _escape_mix(text: str) -> EscapeMix:
                 break
             frame = frames[-1]
             if frame.is_object and frame.expecting_key:
-                try:
-                    frame.slot = json.loads(
-                        sanitize_json_string(text[position:end]), strict=False
-                    )
-                except ValueError:
-                    return EscapeMix(everywhere=True)
+                frame.slot = json.loads(
+                    sanitize_json_string(text[position:end]), strict=False
+                )
                 frame.expecting_key = False
             if literal or decoded:
                 leaf = frame.node.child(frame.slot)
@@ -386,8 +390,6 @@ def _escape_mix(text: str) -> EscapeMix:
             node = root if not frames else frames[-1].node.child(frames[-1].slot)
             frames.append(_Frame(node, char == "{"))
         elif char in "}]":
-            if not frames:
-                return EscapeMix(everywhere=True)
             closed = frames.pop().node
             if not frames:
                 break
@@ -563,8 +565,8 @@ def read_leading_json(text: str) -> Tuple[Any, str, EscapeMix]:
         and escapes its EscapeMix.
 
     Raises:
-        json.JSONDecodeError: when the text does not start with a JSON
-            object or array, or that value does not parse.
+        NoJsonValueError: when the text does not start with a JSON object
+            or array that parses.
         PlannerParseError: when the value is refused (a repeated key,
             nesting too deep, or a number too long to convert).
     """
@@ -573,8 +575,10 @@ def read_leading_json(text: str) -> Tuple[Any, str, EscapeMix]:
     if fenced_inner is not None:
         candidate = fenced_inner.strip()
     if not candidate.startswith(("{", "[")):
-        raise json.JSONDecodeError(
-            "Expected a JSON object or array at the start of the text", candidate, 0
+        raise NoJsonValueError(
+            "No JSON value could be read: the text does not start with a JSON "
+            "object or array.",
+            raw_output=candidate,
         )
     return read_first_json_value(candidate)
 
@@ -593,11 +597,48 @@ def read_first_json_value(text: str) -> Tuple[Any, str, EscapeMix]:
         EscapeMix.
 
     Raises:
-        json.JSONDecodeError: when text does not start with a JSON value
-            that parses.
+        NoJsonValueError: when text does not start with a JSON value that
+            parses (the decoder's json.JSONDecodeError is its cause).
         PlannerParseError: when the value is refused (a repeated key,
             nesting too deep, or a number too long to convert).
     """
     text = text.strip()
-    value, end, mix = _decode(text, first_only=True)
+    try:
+        value, end, mix = _decode(text, first_only=True)
+    except json.JSONDecodeError as exc:
+        raise NoJsonValueError(_no_json_value_message(exc), raw_output=text) from exc
     return value, text[:end], mix
+
+
+def _no_json_value_message(error: json.JSONDecodeError) -> str:
+    """The refusal for text with no JSON value to read, naming the decoder's reason."""
+    return f"No JSON value could be read: {exception_text(error)}."
+
+
+def json_string_literal_text(text: str) -> Optional[str]:
+    """The decoded text when text is exactly one complete JSON string literal, else None.
+
+    Surrounding whitespace is ignored, and the literal is read by the one
+    decoder (read_json_value), so a raw control character is accepted and an
+    invalid escape such as \\d reads as a literal backslash. Anything else is
+    not a literal: text that is not one JSON string (quotes inside a longer
+    text, two literals, an unterminated one), a string that mixes literal
+    backslashes with letter escapes such as \\n (what the model meant is not
+    known), or one decoding to a lone surrogate that cannot be encoded. The
+    value is decoded once: a literal whose text is itself quoted keeps its
+    inner quotes.
+    """
+    candidate = text.strip()
+    if not candidate.startswith('"'):
+        return None
+    try:
+        value, escapes = read_json_value(candidate)
+    except (json.JSONDecodeError, PlannerParseError):
+        return None
+    if not exact_isinstance(value, str) or escapes.mixed_within():
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return value

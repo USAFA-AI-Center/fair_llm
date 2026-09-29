@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import dataclasses
 import json
-from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
+from typing import Annotated, Any, Deque, Dict, List, Literal, Optional, Tuple, Union
 
 import pytest
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, RootModel
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, Json, RootModel
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 from typing_extensions import TypedDict
 
 from fairlib.core.errors import ToolInputValidationError
@@ -423,7 +425,7 @@ def test_a_schema_declaring_extra_allow_takes_keys_it_does_not_name():
 def test_an_mcp_tools_schema_refuses_undeclared_keys_and_its_field_text():
     from unittest.mock import MagicMock
 
-    from fairlib.core.interfaces.tools import accepts_undeclared_keys
+    from fairlib.core.tool_input_schema import input_json_schema
     from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 
     client = MagicMock()
@@ -440,7 +442,7 @@ def test_an_mcp_tools_schema_refuses_undeclared_keys_and_its_field_text():
         },
     )
     schema = adapter.input_schema
-    assert not accepts_undeclared_keys(schema)
+    assert "additionalProperties" not in input_json_schema(schema)
     error = _refused(schema, {"file-path": "a.txt", "extra": 1})
     assert "extra" in str(error)
     error = _refused(schema, "file-path: a.txt")
@@ -470,25 +472,28 @@ class _Choices(BaseModel):
 @pytest.mark.parametrize(
     ("schema", "tool_input", "named"),
     [
-        (_ByBoth, {"path": "a", "file_path": "b"}, "'path' and 'file_path'"),
-        (_ByBoth, {"file_path": "b", "path": "a"}, "'file_path' and 'path'"),
-        (_Choices, {"file_path": "a", "p": "b"}, "'file_path' and 'p'"),
-        (_ByBoth, '{"path": "a", "file_path": "b"}', "'path' and 'file_path'"),
+        (_ByBoth, {"path": "a", "file_path": "b"}, "'path'"),
+        (_ByBoth, {"file_path": "b", "path": "a"}, "'path'"),
+        (_Choices, {"file_path": "a", "p": "b"}, "'p'"),
+        (_ByBoth, '{"path": "a", "file_path": "b"}', "'path'"),
+        (_ByBoth, {"path": "a"}, "'path'"),
+        (_Choices, {"p": "a"}, "'p'"),
     ],
 )
-def test_one_field_under_two_spellings_is_refused_naming_both(
+def test_a_field_is_read_only_under_its_wire_key_and_another_spelling_is_refused(
     schema, tool_input, named
 ):
     error = _refused(schema, tool_input)
-    assert "two spellings" in str(error)
+    assert "does not declare" in str(error)
     assert named in str(error)
+    assert '"file_path"' in error.schema_hint
 
 
 @pytest.mark.parametrize(
     ("schema", "tool_input"),
-    [(_ByBoth, {"path": "a"}), (_ByBoth, {"file_path": "a"}), (_Choices, {"p": "a"})],
+    [(_ByBoth, {"file_path": "a"}), (_Choices, {"file_path": "a"})],
 )
-def test_one_spelling_of_a_field_is_read(schema, tool_input):
+def test_an_aliased_field_is_read_under_its_alias(schema, tool_input):
     tool, _ = _run(schema, tool_input)
     assert tool.received[0].path == "a"
 
@@ -591,7 +596,7 @@ def test_the_fields_in_a_loose_shape_are_refused_not_run_as_a_value(text, reason
     assert reason in str(error)
 
 
-@pytest.mark.parametrize("text", ["[abc]+", '"quoted phrase"', "def add path: src"])
+@pytest.mark.parametrize("text", ["[abc]+", '"quoted" phrase', "def add path: src"])
 def test_a_value_that_only_looks_like_json_or_holds_a_field_name_is_the_value(text):
     tool, _ = _run(GrepInput, text)
     assert tool.received[0].pattern == text
@@ -704,22 +709,25 @@ def test_a_deep_programmatic_input_is_walked_without_recursion():
     """The walk keeps its own stack, so a recursion limit below the depth does not stop it."""
     import sys
 
-    from fairlib.core.prompts.schema_render import input_key_refusals
+    from fairlib.core.tool_input_schema import input_json_schema, undeclared_input_keys
 
     given = _chain(150)
-    validated = _Node.model_validate(given)
+    input_json_schema(_Node)
     limit = sys.getrecursionlimit()
     sys.setrecursionlimit(80)
     try:
-        refusals = input_key_refusals(given, validated)
+        refused = undeclared_input_keys(given, _Node)
     finally:
         sys.setrecursionlimit(limit)
-    assert refusals.undeclared == (".".join(["child"] * 150 + ["extra"]),)
+    assert refused == (".".join(["child"] * 150 + ["extra"]),)
     assert "'child.child." in str(_refused(_Node, given))
 
 
 def test_an_input_deeper_than_validation_takes_is_refused_typed():
-    error = _refused(_Node, _chain(900))
+    given: dict = {"name": "leaf"}
+    for level in range(900):
+        given = {"name": f"n{level}", "child": given}
+    error = _refused(_Node, given)
     assert "did not match its schema" in str(error)
 
 
@@ -735,27 +743,36 @@ class _Text(RootModel[str]):
     """A line of text."""
 
 
-def test_a_root_model_schema_takes_its_root_value():
-    tool, _ = _run(_Env, {"A": "1", "B": "2"})
-    assert tool.received[0].root == {"A": "1", "B": "2"}
-    tool, _ = _run(_Env, '{"A": "1"}')
-    assert tool.received[0].root == {"A": "1"}
-    tool, _ = _run(_Text, "hello there")
-    assert tool.received[0].root == "hello there"
+@pytest.mark.parametrize("schema", [_Env, _Jobs, _Text])
+def test_a_root_model_input_schema_is_refused_at_registration(schema):
+    from fairlib.core.errors import ConfigurationError
+
+    with pytest.raises(ConfigurationError, match="RootModel") as caught:
+        ToolRegistry().register_tool(_recording_tool("probe", schema))
+    assert "Tool 'probe' input_schema is refused" in str(caught.value)
 
 
-def test_a_root_model_walks_the_models_it_holds():
-    error = _refused(_Jobs, {"build": {"cmd": "make", "sudo": True}})
-    assert "'build.sudo'" in str(error)
+class _WithRootFields(BaseModel):
+    env: _Env
+    jobs: _Jobs
 
 
-def test_a_root_model_renders_its_root_value_not_a_root_field():
-    from fairlib.core.prompts import render_schema_hint
+def test_a_root_model_field_renders_and_reads_as_its_root_value():
+    from fairlib.core.prompts import render_schema_example, render_schema_hint
 
-    hint = render_schema_hint(_Env)
+    hint = render_schema_hint(_WithRootFields)
     assert "root" not in hint
-    assert "(the input is one object value, not fields)" in hint
-    assert "Example call: {}" in hint
+    example = render_schema_example(_WithRootFields)
+    tool, _ = _run(_WithRootFields, example)
+    assert tool.received[0].env.root == {}
+    tool, _ = _run(
+        _WithRootFields, {"env": {"A": "1"}, "jobs": {"build": {"cmd": "make"}}}
+    )
+    assert tool.received[0].jobs.root["build"].cmd == "make"
+    error = _refused(
+        _WithRootFields, {"env": {}, "jobs": {"build": {"cmd": "make", "sudo": 1}}}
+    )
+    assert "'jobs.build.sudo'" in str(error)
 
 
 class _ListRoot(RootModel[List[int]]):
@@ -770,17 +787,6 @@ def test_a_model_input_that_holds_no_object_is_refused_typed():
 def test_a_payload_tool_takes_a_model_input_that_holds_no_object_as_json_text():
     tool, _ = _run(StringInput, _ListRoot([1, 2]))
     assert tool.received[0].input == "[1,2]"
-
-
-def test_the_key_comparison_lives_in_core_and_names_both_spellings():
-    from fairlib.core.prompts.schema_render import input_key_refusals
-
-    clean = input_key_refusals({"path": "a"}, _ByBoth(path="a"))
-    assert not clean
-    refusals = input_key_refusals(
-        {"path": "a", "file_path": "b"}, _ByBoth.model_validate({"file_path": "b"})
-    )
-    assert refusals.repeated == (("path", "file_path"),)
 
 
 class _TwoJobs(BaseModel):
@@ -870,3 +876,242 @@ def test_the_longest_declared_key_opens_a_broken_call():
         read_tool_input_text('{path_glob: "*.py"', _PathFirst).shape
         is ToolInputShape.BROKEN_OBJECT
     )
+
+
+# The key check reads the tool's input JSON Schema, so every shape pydantic
+# normalizes (TypedDict order, dataclass config, JSON text, deques) is
+# compared the way validation reads it.
+
+
+class _Sub(BaseModel):
+    x: int
+
+
+class _OrderedTypedDict(TypedDict):
+    a: int
+    s: _Sub
+
+
+class _WithOrderedTypedDict(BaseModel):
+    td: _OrderedTypedDict
+
+
+def test_a_typed_dict_written_out_of_order_is_compared_key_by_key():
+    error = _refused(_WithOrderedTypedDict, {"td": {"s": {"x": 1, "junk": 2}, "a": 1}})
+    assert "'td.s.junk'" in str(error)
+    tool, _ = _run(_WithOrderedTypedDict, {"td": {"s": {"x": 1}, "a": 1}})
+    assert tool.received[0].td == {"a": 1, "s": _Sub(x=1)}
+
+
+@pydantic_dataclass
+class _AliasedData:
+    path: str = Field(alias="file")
+
+
+@pydantic_dataclass(config=ConfigDict(extra="allow"))
+class _OpenData:
+    path: str
+
+
+class _WithData(BaseModel):
+    aliased: Optional[_AliasedData] = None
+    open_data: Optional[_OpenData] = None
+
+
+def test_a_pydantic_dataclass_is_read_by_its_own_config():
+    error = _refused(_WithData, {"aliased": {"path": "a"}})
+    assert "'aliased.path'" in str(error)
+    tool, _ = _run(_WithData, {"aliased": {"file": "a"}})
+    assert tool.received[0].aliased.path == "a"
+    tool, _ = _run(_WithData, {"open_data": {"path": "a", "mode": "fast"}})
+    assert tool.received[0].open_data.mode == "fast"
+
+
+class _WithJson(BaseModel):
+    cfg: Json[_Sub]
+    many: Json[List[_Sub]] = "[]"
+
+
+@pytest.mark.parametrize(
+    ("tool_input", "path"),
+    [
+        ({"cfg": '{"x": 1, "junk": 2}'}, "'cfg.junk'"),
+        (
+            {"cfg": '{"x": 1}', "many": '[{"x": 1}, {"x": 2, "junk": 3}]'},
+            "'many.1.junk'",
+        ),
+        ({"cfg": '{"x": 1, "x": 2}'}, "'cfg'"),
+    ],
+)
+def test_a_json_text_field_is_read_as_json_and_its_keys_compared(tool_input, path):
+    assert path in str(_refused(_WithJson, tool_input))
+
+
+def test_a_clean_json_text_field_is_read():
+    tool, _ = _run(_WithJson, {"cfg": '{"x": 1}', "many": '[{"x": 2}]'})
+    assert tool.received[0].many == [_Sub(x=2)]
+
+
+class _WithDeque(BaseModel):
+    items: Deque[_Sub]
+
+
+def test_a_deques_members_are_compared():
+    assert "'items.0.junk'" in str(
+        _refused(_WithDeque, {"items": [{"x": 1, "junk": 2}]})
+    )
+    error = _refused(_WithDeque, {"items": collections.deque([{"x": 1, "junk": 2}])})
+    assert "'items.0.junk'" in str(error)
+
+
+class _TwoFieldsOneKey(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    src: str = Field(alias="dst")
+    dst: str
+
+
+def test_a_schema_where_two_fields_read_one_key_is_refused_at_registration():
+    from fairlib.core.errors import ConfigurationError
+
+    with pytest.raises(ConfigurationError, match="the key 'dst' is read by two fields"):
+        ToolRegistry().register_tool(_recording_tool("probe", _TwoFieldsOneKey))
+
+
+class _JobList(RootModel[List[_Job]]):
+    """Jobs in order."""
+
+
+class _WithJobList(BaseModel):
+    jobs: _JobList
+
+
+def test_a_root_model_list_field_renders_and_reads_as_its_root_value():
+    from fairlib.core.prompts import render_schema_example, render_schema_hint
+
+    hint = render_schema_hint(_WithJobList)
+    assert "root" not in hint
+    assert "jobs (array of object {cmd (string)}, required)" in hint
+    tool, _ = _run(_WithJobList, render_schema_example(_WithJobList))
+    assert tool.received[0].jobs.root == [_Job(cmd="[cmd]")]
+    error = _refused(_WithJobList, {"jobs": [{"cmd": "a", "sudo": True}]})
+    assert "'jobs.0.sudo'" in str(error)
+
+
+def _fixture_schemas() -> list[type[BaseModel]]:
+    """Every input schema this module declares that registration takes."""
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.tool_input_schema import input_json_schema
+
+    found = []
+    for value in list(globals().values()):
+        if not (isinstance(value, type) and issubclass(value, BaseModel)):
+            continue
+        try:
+            input_json_schema(value)
+        except ConfigurationError:
+            continue
+        found.append(value)
+    return found
+
+
+_SHIPPED_SCHEMAS = [
+    GrepInput,
+    ReadFileInput,
+    CalculatorInput,
+    ShellInput,
+    CodeExecutionInput,
+    WorkerSubtaskInput,
+    StringInput,
+]
+
+
+def test_every_schema_accepts_its_own_example_call_as_text():
+    """The catalog's example call is a call the executor takes, written as the model would copy it."""
+    import importlib
+
+    from fairlib.core.prompts import render_schema_example
+
+    shipped = list(_SHIPPED_SCHEMAS)
+    for module, name in (
+        ("fairlib.modules.action.tools.rag_tool", "RAGQueryInput"),
+        ("fairlib.modules.action.tools.grading_tool", "GradeEssayInput"),
+        ("fairlib.modules.action.tools.grading_tool", "GradeCodeInput"),
+        ("fairlib.modules.action.tools.builtin_tools.write_file", "WriteFileInput"),
+        ("fairlib.modules.action.tools.builtin_tools.glob_tool", "GlobInput"),
+        ("fairlib.modules.action.tools.builtin_tools.edit_file", "EditFileInput"),
+        ("fairlib.modules.action.tools.builtin_tools.weather", "WeatherInput"),
+        ("fairlib.modules.action.tools.builtin_tools.list_dir", "ListDirInput"),
+        ("fairlib.modules.action.tools.advanced_calculus_tool", "CalculusInput"),
+    ):
+        shipped.append(getattr(importlib.import_module(module), name))
+    schemas = shipped + _fixture_schemas()
+    assert len(schemas) > 40
+    for schema in schemas:
+        example = render_schema_example(schema)
+        tool, _ = _run(schema, example)
+        assert len(tool.received) == 1, schema
+
+
+def test_a_list_tool_input_is_refused_typed():
+    error = _refused(GrepInput, [{"pattern": "a"}])
+    assert "did not match its schema" in str(error)
+    error = _refused(GrepInput, [{"pattern": "a", "junk": 1}])
+    assert "did not match its schema" in str(error)
+
+
+class _AliasedOther(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    path_field: str = Field(alias="path")
+
+
+def test_a_model_of_another_class_is_read_by_the_keys_it_dumps_by_alias():
+    tool, _ = _run(ReadFileInput, _AliasedOther(path_field="a.txt"))
+    assert tool.received[0].path == "a.txt"
+
+
+_FENCE = "`" * 3
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _FENCE + 'json\n{"pattern": "def add"}\n' + _FENCE,
+        _FENCE + "\ndef add\n" + _FENCE,
+        _FENCE + '{"pattern": "x"}' + _FENCE,
+        "  " + _FENCE + "python\nprint(1)\n" + _FENCE + "  ",
+    ],
+)
+def test_a_fenced_tool_input_is_refused_with_the_hint(text):
+    error = _refused(GrepInput, text)
+    assert "wrapped in a code fence" in str(error)
+
+
+def test_one_json_string_literal_is_its_value_for_a_single_text_field():
+    tool, _ = _run(StringInput, '"def add(a, b): return a + b"')
+    assert tool.received[0].input == "def add(a, b): return a + b"
+    tool, _ = _run(GrepInput, '"line\\nbreak"')
+    assert tool.received[0].pattern == "line\nbreak"
+    # Literal backslashes mixed with a letter escape are not one reading.
+    tool, _ = _run(GrepInput, '"\\d+\\n"')
+    assert tool.received[0].pattern == '"\\d+\\n"'
+
+
+def test_one_json_string_literal_for_several_required_fields_is_refused():
+    error = _refused(CodeExecutionInput, '"def add(a, b): return a + b"')
+    assert "one quoted string" in str(error)
+
+
+def test_a_refused_input_schema_reached_past_registration_fails_the_call():
+    """A registry that stored the tool without register_tool's checks: the call fails, not as an input error."""
+    from fairlib.core.errors import ToolInvocationError
+
+    tool = _recording_tool("probe", _Env)
+    registry = ToolRegistry()
+    registry._register_tool(tool)
+    with pytest.raises(ToolInvocationError) as caught:
+        asyncio.run(ToolExecutor(registry).aexecute("probe", {"A": "1"}))
+    assert not isinstance(caught.value, ToolInputValidationError)
+    assert "RootModel" in str(caught.value)
+    assert tool.received == []

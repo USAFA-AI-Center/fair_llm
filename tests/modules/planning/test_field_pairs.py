@@ -124,12 +124,13 @@ def test_reads_a_multi_line_unquoted_value():
     }
 
 
-def test_an_alias_reads_into_the_field_name_when_the_schema_accepts_names():
+def test_an_alias_is_read_under_the_alias_when_the_schema_also_accepts_names():
     assert read_field_pairs("file_path=x.py mode=w", _AliasInput) == {
-        "path": "x.py",
+        "file_path": "x.py",
         "mode": "w",
     }
-    _AliasInput.model_validate({"path": "x.py", "mode": "w"})
+    _AliasInput.model_validate({"file_path": "x.py", "mode": "w"})
+    assert read_field_pairs("path=x.py mode=w", _AliasInput) is None
 
 
 def test_an_alias_stays_the_alias_when_the_schema_validates_by_alias_only():
@@ -151,7 +152,6 @@ class _AliasChoicesInput(BaseModel):
     ("text", "schema", "expected"),
     [
         ("file=x.py", _ValidationAliasInput, {"file": "x.py"}),
-        ("filename=x.py", _AliasChoicesInput, {"file": "x.py"}),
         ("file=x.py", _AliasChoicesInput, {"file": "x.py"}),
     ],
 )
@@ -159,6 +159,10 @@ def test_a_validation_alias_spelling_reads_into_the_wire_key(text, schema, expec
     read = read_field_pairs(text, schema)
     assert read == expected
     assert schema.model_validate(read).path == "x.py"
+
+
+def test_a_second_alias_choice_is_not_read():
+    assert read_field_pairs("filename=x.py", _AliasChoicesInput) is None
 
 
 def test_reads_a_nested_key_prefix_once():
@@ -567,7 +571,7 @@ class _PrefixedInput(BaseModel):
 
 
 def test_a_declared_key_that_is_not_an_identifier_is_read():
-    assert read_field_pairs("file-path: a.txt", _DashedInput) == {"file_path": "a.txt"}
+    assert read_field_pairs("file-path: a.txt", _DashedInput) == {"file-path": "a.txt"}
 
 
 def test_the_longest_declared_key_at_a_position_is_read():

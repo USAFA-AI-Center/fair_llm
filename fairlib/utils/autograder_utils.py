@@ -25,9 +25,10 @@ from fairlib import (
 )
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.json_utils import safe_json_loads
+from fairlib.core.json_utils import read_leading_json, safe_json_loads
 from fairlib.core.limits import (
     bounded,
+    exact_isinstance,
     exception_text,
     exception_type_name,
     limit,
@@ -391,7 +392,14 @@ class GradeAggregator:
     def aggregate_from_json(
         json_list: List[str], method: str = "median", consistency_threshold: float = 0.7
     ) -> FinalGrade:
-        """Parse FinalGrade JSON strings and aggregate the ones that validate.
+        """Read FinalGrade JSON strings and aggregate the ones that validate.
+
+        Each entry is read as the grading tools read a model's grade, by the
+        core decoder (read_leading_json: a markdown fence and trailing prose
+        are allowed, an invalid backslash escape such as LaTeX is read as a
+        literal backslash, and a repeated key is refused), then validated as
+        a FinalGrade. An entry that is not text, that the reader refuses, or
+        that does not validate is logged and left out.
 
         Args:
             json_list: JSON strings, each a serialized FinalGrade.
@@ -400,19 +408,30 @@ class GradeAggregator:
 
         Returns:
             The aggregated FinalGrade.
+
+        Raises:
+            ConfigurationError: when no entry is a valid grade, or as
+                aggregate raises.
         """
         grades = []
-        for json_str in json_list:
-            try:
-                if json_str.strip() == "invalid json" or json_str.strip().startswith(
-                    '{"error":'
-                ):
-                    continue
-                grade = FinalGrade.model_validate_json(json_str)
-                grades.append(grade)
-            except Exception as e:
-                logger.warning(f"Failed to parse grade JSON: {e}")
+        for position, json_str in enumerate(json_list):
+            if not exact_isinstance(json_str, str):
+                logger.warning(
+                    "Grade %d left out: it is %s, not text.",
+                    position,
+                    type(json_str).__name__,
+                )
                 continue
+            try:
+                data, _, _ = read_leading_json(json_str)
+                grades.append(FinalGrade.model_validate(data))
+            except (PlannerParseError, ValidationError) as exc:
+                logger.warning(
+                    "Grade %d left out: %s: %s",
+                    position,
+                    exception_type_name(exc),
+                    exception_text(exc),
+                )
 
         if not grades:
             raise ConfigurationError("No valid grades found in JSON list")

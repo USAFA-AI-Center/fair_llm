@@ -1,0 +1,228 @@
+"""A plan step whose model call stopped on LENGTH is refused, never dispatched as a tool call."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any, AsyncIterator, Iterator, List, Optional
+
+import pytest
+from pydantic import BaseModel
+
+from fairlib.core.errors import PlannerParseError
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import PlannerParseErrorEvent
+from fairlib.core.generation_options import GENERATION_OPTION_NAMES
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    TextResult,
+    ToolOutput,
+)
+from fairlib.core.message import DoneReason, FinalAnswer, Message, ToolCallBatch, Usage
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileInput
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+
+_CUT = Usage(prompt_tokens=20, completion_tokens=8, done_reason=DoneReason.LENGTH)
+_STOP = Usage(prompt_tokens=20, completion_tokens=8, done_reason=DoneReason.STOP)
+
+
+class _UsageModel(AbstractChatModel):
+    """Plays scripted (text, usage) replies in order; streams each in two chunks."""
+
+    def __init__(self, replies: List[tuple[str, Optional[Usage]]]) -> None:
+        self.replies = replies
+        self.calls = 0
+
+    def _next(self) -> tuple[str, Optional[Usage]]:
+        self.calls += 1
+        return self.replies[self.calls - 1]
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        text, usage = self._next()
+        return Message(role="assistant", content=text, usage=usage)
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        return self.invoke(messages)
+
+    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
+        yield self.invoke(messages)
+
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
+        text, usage = self._next()
+        half = len(text) // 2
+        yield Message(role="assistant", content=text[:half])
+        yield Message(role="assistant", content=text[half:], usage=usage)
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=True,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset(GENERATION_OPTION_NAMES),
+        )
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription(
+            adapter="scripted",
+            model_name="scripted",
+            provider="test",
+            adapter_kwargs={},
+        )
+
+
+class _RecordingWriteFile(AbstractTool):
+    """A write_file-shaped mutating tool that records what it is given."""
+
+    name = "write_file"
+    description = "Writes a file."
+    input_schema = WriteFileInput
+    output_schema = TextResult
+    side_effect = SideEffect.MUTATING
+
+    def __init__(self) -> None:
+        self.received: List[BaseModel] = []
+
+    async def acall(self, tool_input: WriteFileInput) -> ToolOutput:
+        self.received.append(tool_input)
+        return TextResult(result="written")
+
+
+def _registry() -> tuple[ToolRegistry, _RecordingWriteFile]:
+    tool = _RecordingWriteFile()
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    return registry, tool
+
+
+_KV_CUT_CALL = (
+    "Thought: write it\nAction:\ntool_name: write_file\n"
+    "tool_input: path: a.py\ncontent:\n  def f():\n      return com"
+)
+
+
+def _call(kind: str, tool_name: str, tool_input: Any) -> str:
+    if kind == "simple":
+        return (
+            f"Thought: t\nAction:\ntool_name: {tool_name}\n"
+            f"tool_input: {tool_input if isinstance(tool_input, str) else json.dumps(tool_input)}"
+        )
+    action = {"tool_name": tool_name, "tool_input": tool_input}
+    if kind == "multi":
+        return json.dumps({"thought": "t", "actions": [action]})
+    return json.dumps({"thought": "t", "action": action})
+
+
+_PLANNERS = {
+    "simple": SimpleReActPlanner,
+    "react": ReActPlanner,
+    "multi": MultiActionReActPlanner,
+}
+
+_WRITE = {"path": "a.py", "content": "def f():\n    return 1\n"}
+
+
+def _plan(kind: str, text: str, usage: Optional[Usage], stream: bool):
+    registry, _ = _registry()
+    planner = _PLANNERS[kind](
+        llm=_UsageModel([(text, usage)]),
+        tool_registry=registry,
+        provider="test",
+        stream=stream,
+    )
+    return asyncio.run(planner.aplan([], "go"))
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("kind", sorted(_PLANNERS))
+def test_a_tool_call_cut_off_on_length_is_refused_with_its_usage(kind, stream):
+    with pytest.raises(PlannerParseError, match="cut off") as caught:
+        _plan(kind, _call(kind, "write_file", _WRITE), _CUT, stream)
+    assert caught.value.usage == _CUT
+    assert caught.value.raw_output is not None
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("kind", ["simple", "react"])
+def test_a_kv_tool_call_with_cut_content_is_refused(kind, stream):
+    """The cut write_file body never becomes a tool call."""
+    with pytest.raises(PlannerParseError) as caught:
+        _plan(kind, _KV_CUT_CALL, _CUT, stream)
+    assert caught.value.usage is not None
+    assert caught.value.usage.done_reason is DoneReason.LENGTH
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("kind", sorted(_PLANNERS))
+@pytest.mark.parametrize("usage", [_STOP, None])
+def test_a_tool_call_that_stopped_normally_is_a_batch(kind, stream, usage):
+    step = _plan(kind, _call(kind, "write_file", _WRITE), usage, stream)
+    assert isinstance(step, ToolCallBatch)
+    assert step.actions[0].tool_name == "write_file"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("kind", sorted(_PLANNERS))
+def test_a_final_answer_cut_off_on_length_is_still_returned(kind, stream):
+    """A truncated final answer reaches the caller, not a tool; the rule leaves it."""
+    step = _plan(kind, _call(kind, "final_answer", "forty"), _CUT, stream)
+    assert isinstance(step, FinalAnswer)
+    assert step.usage == _CUT
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("kind", ["simple", "react"])
+def test_a_simple_agent_never_writes_the_cut_content(kind, stream):
+    registry, tool = _registry()
+    final = _call(kind, "final_answer", "done")
+    llm = _UsageModel([(_KV_CUT_CALL, _CUT), (final, _STOP)])
+    bus = AgentEventBus()
+    errors: List[PlannerParseErrorEvent] = []
+    bus.subscribe(PlannerParseErrorEvent, errors.append)
+    agent = SimpleAgent(
+        llm=llm,
+        planner=_PLANNERS[kind](llm, registry, stream=stream),
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+        events=bus,
+    )
+
+    answer = asyncio.run(agent.arun("Write a.py."))
+
+    assert answer == "done"
+    assert tool.received == []
+    assert llm.calls == 2
+    assert len(errors) == 1
+    assert errors[0].truncated is True
+
+
+def test_a_json_tool_call_cut_off_through_a_simple_agent_is_retried():
+    registry, tool = _registry()
+    llm = _UsageModel(
+        [
+            (_call("multi", "write_file", _WRITE), _CUT),
+            (_call("multi", "final_answer", "done"), _STOP),
+        ]
+    )
+    agent = SimpleAgent(
+        llm=llm,
+        planner=MultiActionReActPlanner(llm, registry, stream=False),
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+    )
+    assert asyncio.run(agent.arun("Write a.py.")) == "done"
+    assert tool.received == []

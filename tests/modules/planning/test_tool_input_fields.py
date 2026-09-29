@@ -260,7 +260,6 @@ def test_a_json_tool_input_with_text_after_it_is_sent_whole_and_refused(kind):
     [
         ("shell", "cd build\nmake", "command"),
         ("shell", "ls\nNote: prose after it", "command"),
-        ("read_file", '```json\n{"path": "a.py"}\n```', "path"),
         ("echo", '{\n"a": 1,\n}', "input"),
     ],
 )
@@ -271,6 +270,19 @@ def test_plain_text_on_several_lines_refuses_the_turn_with_the_hint(
     assert "plain text on several lines" in str(error)
     assert "one JSON object" in str(error)
     assert f"    {hint_field} (" in str(error)
+
+
+@pytest.mark.parametrize("kind", ["simple", "react"])
+def test_a_fenced_tool_input_is_sent_whole_and_refused_with_the_hint(kind):
+    fence = "`" * 3
+    tool_input = fence + 'json\n{"path": "a.py"}\n' + fence
+    step, events, _ = _plan(kind, _kv_turn("read_file", tool_input))
+    sent = _only_input(step)
+    assert sent == tool_input
+    assert events == []
+    error = _refusal("read_file", sent)
+    assert "wrapped in a code fence" in str(error)
+    assert "    path (" in error.schema_hint
 
 
 @pytest.mark.parametrize("kind", ["simple", "react"])
@@ -814,10 +826,10 @@ def _plan_with_sanitizer(kind: str, text: str):
     return asyncio.run(planner.aplan([], "go"))
 
 
-@pytest.mark.parametrize("kind", ["react", "multi"])
+@pytest.mark.parametrize("kind", sorted(_PLANNERS))
 @pytest.mark.parametrize(
     "shape",
-    ["role", "role_then_fence", "degenerate_duplicate"],
+    ["role", "role_then_fence", "fence_then_role", "degenerate_duplicate"],
 )
 def test_a_recovered_json_tool_call_whose_tool_input_mixes_escapes_is_refused(
     kind, shape
@@ -826,6 +838,7 @@ def test_a_recovered_json_tool_call_whose_tool_input_mixes_escapes_is_refused(
     text = {
         "role": f"assistant:\n{call}",
         "role_then_fence": f"assistant:\n```json\n{call}\n```",
+        "fence_then_role": f"```json\nassistant:\n{call}\n```",
         "degenerate_duplicate": call + call,
     }[shape]
     with pytest.raises(PlannerParseError, match="mixes literal backslashes"):
@@ -839,3 +852,61 @@ def test_a_literal_backslash_in_the_thought_beside_a_letter_escape_in_tool_input
     text = _json_call(kind, r'{"pattern": "a\tb", "path": "."}', thought=r"x \d y")
     step, _, _ = _plan(kind, text)
     assert _only_input(step) == {"pattern": "a\tb", "path": "."}
+
+
+def _plan_streaming(kind: str, text: str, stream: bool):
+    planner = _PLANNERS[kind](
+        llm=ReplyModel(text), tool_registry=_registry(), provider="test", stream=stream
+    )
+    return asyncio.run(planner.aplan([], "go"))
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        "tool_name: shell\ntool_input: ls\nFinal Answer: done",
+        "tool_name: read_file\ntool_input: path: a.txt\nfinal answer: done",
+        "tool_name: read_file\ntool_input:\n  path: a.txt\n  FINAL ANSWER: done",
+    ],
+)
+def test_a_final_answer_line_after_tool_input_refuses_the_turn(kind, stream, call):
+    """A foreign Final Answer: line is a format label: the response went on after tool_input."""
+    text = f"Thought: t\nAction:\n{call}"
+    with pytest.raises(PlannerParseError, match="'Final Answer:' line") as caught:
+        _plan_streaming(kind, text, stream)
+    assert "tool_name: final_answer" in str(caught.value)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("kind", sorted(_PLANNERS))
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Thought: I know it.\nFinal Answer: 42",
+        "Final Answer: 42",
+        "Thought: done\n  final answer: 42",
+    ],
+)
+def test_a_final_answer_under_a_foreign_label_is_refused_with_the_own_format(
+    kind, stream, text
+):
+    """A response that answers under Final Answer: is told the planner's own final-answer format."""
+    with pytest.raises(PlannerParseError) as caught:
+        _plan_streaming(kind, text, stream)
+    message = str(caught.value)
+    assert "under a 'Final Answer:' line" in message
+    assert "final_answer" in message
+
+
+@pytest.mark.parametrize("kind", ["simple", "react"])
+def test_final_answer_text_in_a_thought_is_not_a_foreign_label(kind):
+    """A Final Answer: line before the Action block is part of the thought."""
+    text = (
+        "Thought: checking\nFinal Answer: maybe 42\nAction:\n"
+        "tool_name: final_answer\ntool_input: 42"
+    )
+    step = _plan_streaming(kind, text, False)
+    assert isinstance(step, FinalAnswer)
+    assert step.text == "42"

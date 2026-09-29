@@ -44,10 +44,14 @@ from fairlib.modules.planning.base_text_planner import (
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
     event_text,
-    load_json_response,
-    try_load_leading_json,
+    load_json_with_degenerate_fallback,
+    try_load_leading_json_value,
 )
-from fairlib.modules.planning.simple_react_kv import match_simple_react_kv
+from fairlib.modules.planning.simple_react_kv import (
+    foreign_final_answer_refusal,
+    match_simple_react_kv,
+    writes_foreign_final_answer,
+)
 
 logger = get_logger(__name__)
 
@@ -289,11 +293,13 @@ class ReActPlanner(BaseTextPlanner):
                 raw_output.
         """
         try:
-            response_data, leading_retained, escapes = load_json_response(
-                response_text,
-                sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
-                provider=getattr(self, "_provider", "mal"),
-                event_bus=getattr(self, "_event_bus", None),
+            response_data, leading_retained, escapes = (
+                load_json_with_degenerate_fallback(
+                    response_text,
+                    sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
+                    provider=getattr(self, "_provider", "mal"),
+                    event_bus=getattr(self, "_event_bus", None),
+                )
             )
             step = self._step_from_react_json_data(
                 response_data, response_text, escapes
@@ -309,7 +315,7 @@ class ReActPlanner(BaseTextPlanner):
         except json.JSONDecodeError as e:
             # Prefer a leading JSON object over KV so trailing Thought/Action
             # scaffolding cannot hijack the intended action.
-            leading_loaded = try_load_leading_json(
+            leading_loaded = try_load_leading_json_value(
                 response_text,
                 event_bus=getattr(self, "_event_bus", None),
                 provider=getattr(self, "_provider", "mal"),
@@ -351,12 +357,21 @@ class ReActPlanner(BaseTextPlanner):
             if kv_step is not None:
                 return kv_step
             logger.warning("ReActPlanner: LLM response was not valid JSON.")
-            raise PlannerParseError(
+            message = (
                 "ReActPlanner: LLM response was not valid JSON. The planner "
                 "contract requires a single JSON object with top-level "
-                "'thought' (string) and 'action' (object) keys.",
-                raw_output=response_text,
-            ) from e
+                "'thought' (string) and 'action' (object) keys."
+            )
+            if writes_foreign_final_answer(response_text):
+                message = (
+                    foreign_final_answer_refusal(
+                        'a final answer is the action {"tool_name": '
+                        '"final_answer", "tool_input": "<the answer>"}'
+                    )
+                    + " "
+                    + message
+                )
+            raise PlannerParseError(message, raw_output=response_text) from e
 
         except (KeyError, TypeError, AttributeError) as e:
             # AttributeError covers valid JSON of the wrong shape: a bare

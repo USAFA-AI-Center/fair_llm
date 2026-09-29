@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Optional
 
 from pydantic import BaseModel
@@ -12,9 +13,8 @@ from fairlib.core.prompts.schema_render import (
     FIELD_PAIR_SIGNS,
     field_pair_head,
     identifier_end,
-    schema_key_names,
-    schema_wire_keys,
 )
+from fairlib.core.tool_input_schema import input_json_schema, input_schema_keys
 
 # Characters that separate one field pair from the next. A newline counts,
 # so a multi-line rendering reads the same as a one-line one.
@@ -75,7 +75,7 @@ def _read_quoted(text: str, start: int) -> Optional[tuple[str, int]]:
     return None
 
 
-def _names_an_undeclared_field(text: str, start: int, names: dict[str, str]) -> bool:
+def _names_an_undeclared_field(text: str, start: int, names: Collection[str]) -> bool:
     """Whether text at start is an undeclared name written as a field: name= or name:.
 
     The sign must follow the name directly. A URL scheme (name://) is not a
@@ -90,7 +90,7 @@ def _names_an_undeclared_field(text: str, start: int, names: dict[str, str]) -> 
 
 
 def _read_unquoted(
-    text: str, start: int, names: dict[str, str]
+    text: str, start: int, names: Collection[str]
 ) -> Optional[tuple[str, int]]:
     """Read an unquoted value: up to a separator run followed by a declared pair, or the end.
 
@@ -206,9 +206,8 @@ def read_field_pairs(text: str, schema: type[BaseModel]) -> Optional[dict[str, o
     """Read tool_input written as field=value or field: value pairs into a dict.
 
     Pairs are separated by whitespace (newlines included) or commas. A key
-    is any spelling of a declared field (schema_key_names), matched exactly,
-    followed by = or :, and each value is read into the field's wire key
-    (schema_wire_keys). A value is quoted with ' or " (a backslash escapes a
+    is a declared field's wire key (input_schema_keys), matched exactly,
+    followed by = or :, and each value is read under that key. A value is quoted with ' or " (a backslash escapes a
     backslash or the quote), or unquoted, running up to the next separator
     run that is followed by a declared key and its sign; None and null read
     as None. Values stay strings otherwise, and the schema's own validation
@@ -246,10 +245,9 @@ def read_field_pairs(text: str, schema: type[BaseModel]) -> Optional[dict[str, o
     """
     if not isinstance(text, str) or is_payload_schema(schema):
         return None
-    names = schema_key_names(schema)
+    names = input_schema_keys(schema)
     if not names:
         return None
-    wire_keys = schema_wire_keys(schema)
     read: dict[str, object] = {}
     seen: set[str] = set()
     position = len(text) - len(text.lstrip(_WHITESPACE))
@@ -261,10 +259,9 @@ def read_field_pairs(text: str, schema: type[BaseModel]) -> Optional[dict[str, o
         if head is None:
             return None
         key, value_start = head
-        field_name = names[key]
-        if field_name in seen:
+        if key in seen:
             return None
-        seen.add(field_name)
+        seen.add(key)
         sign_end = value_start
         while value_start < len(text) and text[value_start] in FIELD_KEY_PADDING:
             value_start += 1
@@ -299,11 +296,9 @@ def read_field_pairs(text: str, schema: type[BaseModel]) -> Optional[dict[str, o
             if laid_out is None or _is_block_indicator(laid_out):
                 return None
             value = _unquoted_value(laid_out, key)
-        read[wire_keys[field_name]] = value
+        read[key] = value
         position = _skip_separators(text, position)
-    required = {
-        name for name, field in schema.model_fields.items() if field.is_required()
-    }
+    required = set(input_json_schema(schema).get("required", ()))
     if not required <= seen and len(read) < 2:
         return None
     return read

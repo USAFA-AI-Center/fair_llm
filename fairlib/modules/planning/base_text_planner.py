@@ -58,11 +58,17 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
-from fairlib.core.json_utils import MIXED_ESCAPES_MESSAGE, EscapeMix, JsonPath
+from fairlib.core.json_utils import (
+    MIXED_ESCAPES_MESSAGE,
+    EscapeMix,
+    JsonPath,
+    json_string_literal_text,
+)
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
+    DoneReason,
     FinalAnswer,
     Message,
     ToolCallBatch,
@@ -72,13 +78,11 @@ from fairlib.core.model_invocation import reply_usage
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
 from fairlib.core.prompts.items import entry_name
 from fairlib.core.prompts.models import PromptCapture, PromptContent
-from fairlib.core.prompts.schema_render import render_text_input_hint, schema_key_names
+from fairlib.core.prompts.schema_render import render_text_input_hint
 from fairlib.core.streaming import consume_model_stream
+from fairlib.core.tool_input_schema import input_schema_keys
 from fairlib.modules.planning.example_turns import json_example_turns
-from fairlib.modules.planning.json_recovery import (
-    event_text,
-    json_string_literal_text,
-)
+from fairlib.modules.planning.json_recovery import event_text
 from fairlib.modules.planning.kv_repair import read_field_pairs
 from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
@@ -547,7 +551,10 @@ class BaseTextPlanner(AbstractPlanner):
         provider-neutral generation options (max_tokens, temperature, ...)
         forwarded to the model as keyword arguments. A parse failure
         carries the usage of the call that produced the text, so a caller
-        can tell a truncated turn from a malformed one.
+        can tell a truncated turn from a malformed one. A tool call whose
+        model call stopped on LENGTH is refused the same way, never
+        returned for dispatch; a final answer cut off on LENGTH is returned
+        with that usage.
         """
         prepared = self._prepare_and_build_messages(messages, user_input)
         options: Dict[str, Any] = checked_generation_options(
@@ -586,6 +593,21 @@ class BaseTextPlanner(AbstractPlanner):
             if exc.usage is None:
                 exc.usage = usage
             raise
+        if (
+            isinstance(step, ToolCallBatch)
+            and usage is not None
+            and usage.done_reason is DoneReason.LENGTH
+        ):
+            # A reply the output budget cut off is not a complete tool call:
+            # its last value runs to where the model was stopped, not to
+            # where it ended the call.
+            raise PlannerParseError(
+                f"{type(self).__name__}: the model's reply was cut off by the "
+                "output budget inside a tool call, so the call is incomplete "
+                "and is not run.",
+                raw_output=content,
+                usage=usage,
+            )
         step = self._read_tool_input_fields(step)
         if usage is None:
             return step
@@ -655,14 +677,14 @@ class BaseTextPlanner(AbstractPlanner):
         return tool.input_schema
 
     def _tool_field_names(self, tool_name: str) -> frozenset[str]:
-        """Every key the registered tool's fields can be written under (schema_key_names).
+        """The wire key of each of the registered tool's fields (input_schema_keys).
 
         Empty when no registry is bound or the tool is not registered.
         """
         schema = self._tool_schema(tool_name)
         if schema is None:
             return frozenset()
-        return frozenset(schema_key_names(schema))
+        return frozenset(input_schema_keys(schema))
 
     def _refuse_mixed_tool_input(
         self, escapes: EscapeMix, path: JsonPath, response_text: str

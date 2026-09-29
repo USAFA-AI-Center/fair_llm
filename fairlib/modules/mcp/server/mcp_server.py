@@ -60,6 +60,7 @@ from fairlib.core.errors import FairlibError, ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.limits import bounded, exception_text
 from fairlib.core.log import get_logger
+from fairlib.core.tool_input_schema import input_json_schema
 from fairlib.modules.action.executor import ToolExecutor
 
 logger = get_logger(__name__)
@@ -271,9 +272,10 @@ class MCPServer:
             return spec.text
 
     def _get_input_schema(self, tool) -> Dict[str, Any]:
-        """Return the JSON schema for the tool's input, generated from its
-        Pydantic input_schema."""
-        return tool.input_schema.model_json_schema()
+        """Return the JSON schema for the tool's input: its input JSON Schema
+        (input_json_schema), the one the tool catalog renders and the
+        executor compares a call's keys with."""
+        return input_json_schema(tool.input_schema)
 
     def run(self) -> None:
         """Run the stdio server, blocking until terminated."""

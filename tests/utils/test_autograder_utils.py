@@ -1190,3 +1190,57 @@ def test_the_role_reaches_the_planner_prompt():
     builder = agent.planner.prompt_builder
     assert builder.role_definition.text == "You are a strict QA engineer."
     assert agent.role_description == "You are a strict QA engineer."
+
+
+class TestAggregateFromJsonReadsWithTheCoreDecoder:
+    """aggregate_from_json reads each grade as the grading tools read it."""
+
+    @staticmethod
+    def _grade(score: int, feedback: str = "Fine.") -> str:
+        return json.dumps(
+            {
+                "graded_criteria": [
+                    {
+                        "criterion": "Thesis",
+                        "score": score,
+                        "max_score": 10,
+                        "justification": "ok",
+                    }
+                ],
+                "overall_feedback": feedback,
+            }
+        )
+
+    def test_a_latex_escape_in_the_feedback_is_read(self):
+        latex = (
+            '{"graded_criteria": [{"criterion": "Thesis", "score": 7, '
+            '"max_score": 10, "justification": "The bound \\(x \\le 2\\) holds."}], '
+            '"overall_feedback": "Uses \\(x\\) well."}'
+        )
+        result = GradeAggregator.aggregate_from_json([latex, latex])
+        assert result.graded_criteria[0].score == 7
+
+    def test_a_grade_that_repeats_a_key_is_left_out(self):
+        repeated = (
+            '{"graded_criteria": [{"criterion": "Thesis", "score": 1, '
+            '"max_score": 10, "justification": "a"}], '
+            '"graded_criteria": [{"criterion": "Thesis", "score": 9, '
+            '"max_score": 10, "justification": "b"}], "overall_feedback": "f"}'
+        )
+        with pytest.raises(ConfigurationError, match="No valid grades"):
+            GradeAggregator.aggregate_from_json([repeated])
+        result = GradeAggregator.aggregate_from_json([repeated, self._grade(4)])
+        assert result.graded_criteria[0].score == 4
+
+    def test_a_fenced_grade_with_trailing_prose_is_read(self):
+        fenced = f"```json\n{self._grade(6)}\n```\nThat is my grade."
+        assert (
+            GradeAggregator.aggregate_from_json([fenced]).graded_criteria[0].score == 6
+        )
+
+    def test_a_refused_entry_is_logged_by_type(self, caplog):
+        import logging
+
+        with caplog.at_level(logging.WARNING):
+            GradeAggregator.aggregate_from_json(["not json", self._grade(5)])
+        assert "NoJsonValueError" in caplog.text

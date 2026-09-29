@@ -13,6 +13,8 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    RootModel,
+    field_validator,
     model_validator,
 )
 
@@ -862,9 +864,9 @@ class _PathAliasTool(EchoTool):
     input_schema = _PathAliasInput
 
 
-def test_a_path_aliased_field_is_unobserved_not_failed():
-    # An AliasPath field validates through an alias the probe does not
-    # model: skipped, never failed.
+def test_a_field_read_from_a_nested_path_fails_the_input_schema_check():
+    # An AliasPath field reads a key the input JSON Schema cannot name, so
+    # the schema is refused, as registration refuses it.
     report = check_tool_conformance(
         _case(
             _PathAliasTool(),
@@ -873,8 +875,8 @@ def test_a_path_aliased_field_is_unobserved_not_failed():
             failing_input=None,
         )
     )
-    assert _status(report, "input_schema") is CheckStatus.SKIPPED
-    assert "unobserved" in _detail(report, "input_schema")
+    assert _status(report, "input_schema") is CheckStatus.FAILED
+    assert "nested path" in _detail(report, "input_schema")
 
 
 def test_an_aliased_required_field_is_unobserved_never_failed():
@@ -962,20 +964,30 @@ class _ConfigInertAliasTool(EchoTool):
 
 def test_no_alias_construction_reads_an_unenforced_field_as_passed():
     # Two hostile shapes: an AliasChoices whose first choice names the
-    # sibling's key while a validator fills the second, and a config that
-    # makes a declared alias inert so the field really validates by name.
-    # Both fields are aliased, so both reports stay skipped, never passed.
-    for tool in (_ChoicesCollisionTool(), _ConfigInertAliasTool()):
-        report = check_tool_conformance(
-            _case(
-                tool,
-                sample_input=None,
-                expected_fragment=None,
-                failing_input=None,
-            )
+    # sibling's key while a validator fills the second, which is refused
+    # because two fields read one key, and a config that makes a declared
+    # alias inert so the field really validates by name, whose aliased
+    # field stays skipped, never passed.
+    report = check_tool_conformance(
+        _case(
+            _ChoicesCollisionTool(),
+            sample_input=None,
+            expected_fragment=None,
+            failing_input=None,
         )
-        assert _status(report, "input_schema") is CheckStatus.SKIPPED, report.render()
-        assert "'sneaky' is unobserved" in _detail(report, "input_schema")
+    )
+    assert _status(report, "input_schema") is CheckStatus.FAILED, report.render()
+    assert "'victim' is read by two fields" in _detail(report, "input_schema")
+    report = check_tool_conformance(
+        _case(
+            _ConfigInertAliasTool(),
+            sample_input=None,
+            expected_fragment=None,
+            failing_input=None,
+        )
+    )
+    assert _status(report, "input_schema") is CheckStatus.SKIPPED, report.render()
+    assert "'sneaky' is unobserved" in _detail(report, "input_schema")
 
 
 _VALIDATE_CALLS: list = []
@@ -998,7 +1010,8 @@ class _ThreeFieldTool(EchoTool):
 
 def test_the_required_field_probe_validates_the_schema_once():
     # The schema's size is the tool author's choice, so the probe's cost
-    # must stay linear in it: one validation of an empty payload.
+    # must stay linear in it: one validation of an empty payload. The
+    # catalog check validates the entry's example call once more.
     _VALIDATE_CALLS.clear()
     report = check_tool_conformance(
         _case(
@@ -1009,7 +1022,7 @@ def test_the_required_field_probe_validates_the_schema_once():
         )
     )
     assert _status(report, "input_schema") is CheckStatus.PASSED
-    assert len(_VALIDATE_CALLS) == 1
+    assert len(_VALIDATE_CALLS) == 2
 
 
 class _BoundedEchoTool(EchoTool):
@@ -1726,7 +1739,7 @@ class _AliasOrNameInput(BaseModel):
 
 @pytest.mark.parametrize(
     ("schema", "key"),
-    [(_AliasOnlyInput, "dest"), (_AliasOrNameInput, "destination_dir")],
+    [(_AliasOnlyInput, "dest"), (_AliasOrNameInput, "dest")],
 )
 def test_the_catalog_check_names_each_field_by_its_wire_key(schema, key):
     """A field is found in the catalog under the key the schema validates it by."""
@@ -1829,3 +1842,48 @@ def test_the_catalog_check_requires_the_field_lines_in_their_order(monkeypatch):
     monkeypatch.setattr(conformance_tools, "render_schema_fields", reordered)
     report = check_tool_conformance(ToolConformanceCase(tool=_TwoFieldTool()))
     assert _status(report, "catalog_from_schema") is CheckStatus.FAILED
+
+
+class _RootInput(RootModel[str]):
+    """The whole input is one string."""
+
+
+class _RootInputTool(EchoTool):
+    input_schema = _RootInput
+
+
+def test_a_root_model_input_schema_fails_the_input_schema_check():
+    report = check_tool_conformance(
+        _case(
+            _RootInputTool(),
+            sample_input=None,
+            expected_fragment=None,
+            failing_input=None,
+        )
+    )
+    assert _status(report, "input_schema") is CheckStatus.FAILED
+    assert "RootModel" in _detail(report, "input_schema")
+    assert _status(report, "catalog_from_schema") is CheckStatus.FAILED
+    assert "registration refused" in _detail(report, "catalog_from_schema")
+
+
+class _NoPlaceholderInput(BaseModel):
+    query: str
+
+    @field_validator("query")
+    @classmethod
+    def _no_brackets(cls, value: str) -> str:
+        if value.startswith("["):
+            raise ValueError("a query never starts with a bracket")
+        return value
+
+
+class _NoPlaceholderTool(EchoTool):
+    name = "picky"
+    input_schema = _NoPlaceholderInput
+
+
+def test_a_catalog_example_call_the_executor_refuses_fails_the_catalog_check():
+    report = check_tool_conformance(ToolConformanceCase(tool=_NoPlaceholderTool()))
+    assert _status(report, "catalog_from_schema") is CheckStatus.FAILED
+    assert "example call" in _detail(report, "catalog_from_schema")

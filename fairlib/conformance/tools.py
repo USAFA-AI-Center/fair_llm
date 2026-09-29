@@ -100,13 +100,17 @@ from fairlib.core.limits import (
 )
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.prompts.builders import PromptBuilder
-from fairlib.core.prompts.schema_render import render_schema_fields, schema_wire_keys
+from fairlib.core.prompts.schema_render import (
+    render_schema_example,
+    render_schema_fields,
+)
 from fairlib.core.sandbox import IsolationLevel, is_json_value
 from fairlib.core.security_context import (
     current_security_manager,
     security_manager_scope,
 )
 from fairlib.core.text_hygiene import log_safe
+from fairlib.core.tool_input_schema import input_json_schema, input_schema_keys
 from fairlib.modules.action.executor import (
     OBSERVATION_TRUNCATION_MARKER,
     ToolExecutor,
@@ -595,6 +599,12 @@ async def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
         return _failed(
             "input_schema", "input_schema must be a pydantic BaseModel subclass"
         )
+    # The registry refuses a schema with no input JSON Schema; the check
+    # asks the same question, in the same words.
+    try:
+        input_json_schema(schema)
+    except ConfigurationError as exc:
+        return _failed("input_schema", exception_text(exc))
     required = [n for n, f in schema.model_fields.items() if f.is_required()]
     if required:
         # One validation of an empty payload observes every required field at
@@ -866,7 +876,19 @@ async def _check_catalog_from_schema(case: ToolConformanceCase) -> ConformanceFi
         return _failed(
             check, "the schema's field lines are absent from the catalog entry"
         )
-    keys = list(schema_wire_keys(case.tool.input_schema).values())
+    # The entry's example call is what a model copies: sent as text, it
+    # must convert and validate with no refusal.
+    keys = list(input_schema_keys(case.tool.input_schema))
+    if keys:
+        example = render_schema_example(case.tool.input_schema)
+        try:
+            ToolExecutor(registry)._normalize_input(case.tool, example)
+        except ToolInvocationError as exc:
+            return _failed(
+                check,
+                f"the catalog's example call {example} is refused: "
+                f"{_failure_text(exc)}",
+            )
     return _passed(check, f"{len(keys)} field(s) rendered from the schema: {keys}")
 
 
@@ -1171,9 +1193,10 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
     except ConfigurationError as exc:
         return _failed(check, f"registration refused: {exception_text(exc)}")
     composite = CompositeToolRegistry([local])
-    # The dict shape is what a planner hands the executor, so this arm also
-    # proves the declared input schema round-trips through normalization.
-    payload = case.sample_input.model_dump()
+    # The dict shape is what a planner hands the executor, keyed by the wire
+    # keys the catalog shows, so this arm also proves the declared input
+    # schema round-trips through normalization.
+    payload = case.sample_input.model_dump(by_alias=True)
     try:
         case.prepare()
         direct = exact_str(

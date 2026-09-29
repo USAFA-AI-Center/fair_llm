@@ -159,6 +159,8 @@ class TestMidTurnCompaction:
             _observation("2"),
             _call("c"),
             _observation("3"),
+            _call("d"),
+            _observation("4"),
         ):
             memory.add_message(message)
 
@@ -332,3 +334,146 @@ def test_the_smallest_working_memory_window_keeps_the_request_and_the_newest():
     assert history[0] is request
     assert history[1].content == "Observation: 2"
     assert len(history) == 2
+
+
+class _NumberedLLM:
+    """Answers each summarization call with a numbered body, recording the prompts."""
+
+    def __init__(self, fail_on: int = 0) -> None:
+        self.prompts = []
+        self.fail_on = fail_on
+
+    async def ainvoke(self, prompt):
+        self.prompts.append(prompt)
+        if len(self.prompts) == self.fail_on:
+            from fairlib.core.errors import AdapterError
+
+            raise AdapterError("summarizer down", provider="test")
+        return Message(role="assistant", content=f"BODY-{len(self.prompts)}")
+
+
+class TestTheRequestComesBeforeItsOwnSummarizedSteps:
+    """Mid-turn compaction: earlier turns are summarized before the request, its own steps after it."""
+
+    def _history(self, pinned_step: bool = False):
+        q1, a1, q2 = _user("Q1: first question"), _final("A1"), _user("Q2: current")
+        steps = []
+        for n in range(1, 5):
+            call = _call(f"step {n}")
+            if pinned_step and n == 2:
+                call = Message(
+                    role="assistant", content=call.content, importance="pinned"
+                )
+            steps += [call, _observation(f"result {n}")]
+        return q1, a1, q2, steps
+
+    def _memory(self, llm, bus=None):
+        return SummarizingMemory(
+            llm, max_history_length=8, messages_to_keep_at_end=2, events=bus
+        )
+
+    @pytest.mark.asyncio
+    async def test_earlier_turns_precede_the_request_and_its_steps_follow_it(self):
+        from fairlib.core.message import SUMMARY_BODY_KEY
+        from fairlib.modules.memory import summarization
+
+        bus = AgentEventBus()
+        events = []
+        bus.subscribe(MemorySummarizedEvent, events.append)
+        llm = _NumberedLLM()
+        memory = self._memory(llm, bus)
+        q1, a1, q2, steps = self._history()
+        for message in (q1, a1, q2, *steps):
+            memory.add_message(message)
+
+        history = await memory.aget_history()
+
+        at = history.index(q2)
+        before, after = history[:at], history[at + 1 :]
+        assert [m.content for m in before][0] == summarization._SUMMARY_USER_PROMPT
+        assert all(m.metadata.get(SUMMARY_MARKER_KEY) for m in before)
+        assert "BODY-1" in before[-1].content
+        # The request's own summarized steps come after it, framed as steps
+        # already taken for it, then the verbatim tail.
+        assert after[-2:] == steps[-2:]
+        framed = after[:-2]
+        assert framed and all(m.metadata.get(SUMMARY_MARKER_KEY) for m in framed)
+        body = next(m for m in framed if m.metadata.get(SUMMARY_BODY_KEY))
+        assert "BODY-2" in body.content
+        assert "steps already taken" in body.content.lower()
+        assert "recap of our earlier conversation" not in " ".join(
+            m.content for m in framed
+        )
+        roles = [m.role for m in history if m.role != "system"]
+        assert all(a != b for a, b in zip(roles, roles[1:])), roles
+        assert history[_genuine_requests(history)[-1]] is q2
+        # Each summary covers only its own part.
+        earlier_text = llm.prompts[0][-1].content
+        steps_text = llm.prompts[1][-1].content
+        assert "Q1" in earlier_text and "result" not in earlier_text
+        assert "result 1" in steps_text and "result 3" in steps_text
+        assert "Q1" not in steps_text and "Q2" not in steps_text
+        # One event per summary, each with its own dropped messages.
+        assert len(events) == 2
+        assert events[0].dropped == (q1, a1)
+        assert events[1].dropped == tuple(steps[:-2])
+        assert "BODY-1" in events[0].summary.content
+        assert "BODY-2" in events[1].summary.content
+        for event in events:
+            assert q2 not in event.dropped
+            assert q2 in event.kept
+            assert event.summary.metadata.get(SUMMARY_BODY_KEY)
+
+    @pytest.mark.asyncio
+    async def test_a_pinned_step_stays_verbatim_between_the_request_and_its_summary(
+        self,
+    ):
+        bus = AgentEventBus()
+        events = []
+        bus.subscribe(MemorySummarizedEvent, events.append)
+        memory = self._memory(_NumberedLLM(), bus)
+        q1, a1, q2, steps = self._history(pinned_step=True)
+        pinned = steps[2]
+        for message in (q1, a1, q2, *steps):
+            memory.add_message(message)
+
+        history = await memory.aget_history()
+
+        assert pinned in history
+        assert history.index(q2) < history.index(pinned)
+        assert all(pinned not in event.dropped for event in events)
+
+    @pytest.mark.asyncio
+    async def test_a_single_long_turn_frames_its_summary_as_steps_taken(self):
+        memory = SummarizingMemory(
+            _NumberedLLM(), max_history_length=8, messages_to_keep_at_end=3
+        )
+        request = _user("one long task")
+        memory.add_message(request)
+        for step in range(6):
+            memory.add_message(_call(f"step {step}"))
+            memory.add_message(_observation(str(step)))
+
+        history = await memory.aget_history()
+
+        assert history[0] is request
+        assert "steps already taken" in history[1].content.lower()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_second_summary_keeps_the_history_verbatim(self):
+        from fairlib.core.events import SummarizationReason
+
+        bus = AgentEventBus()
+        events = []
+        bus.subscribe(MemorySummarizedEvent, events.append)
+        memory = self._memory(_NumberedLLM(fail_on=2), bus)
+        q1, a1, q2, steps = self._history()
+        full = [q1, a1, q2, *steps]
+        for message in full:
+            memory.add_message(message)
+
+        history = await memory.aget_history()
+
+        assert history == full
+        assert len(events) == 1
+        assert events[0].reason is SummarizationReason.ADAPTER_FAILURE_FALLBACK

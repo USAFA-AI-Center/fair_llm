@@ -612,12 +612,13 @@ def test_an_alias_only_field_is_rendered_and_exemplified_by_its_alias() -> None:
     _AliasOnlyPath.model_validate(json.loads(hint.split("Example call: ")[1]))
 
 
-def test_a_field_accepted_by_name_is_rendered_by_its_name() -> None:
+def test_a_field_also_accepted_by_name_is_rendered_by_its_alias() -> None:
     from fairlib.core.prompts import render_schema_hint
 
     hint = render_schema_hint(_AliasByName)
-    assert "    path (string, required): The file." in hint
-    assert 'Example call: {"path": "[path]"}' in hint
+    assert "    file (string, required): The file." in hint
+    assert 'Example call: {"file": "[file]"}' in hint
+    assert "path" not in hint
 
 
 def test_an_alias_choices_field_is_rendered_by_its_first_choice() -> None:
@@ -638,16 +639,18 @@ def test_a_nested_models_fields_are_rendered_by_their_wire_keys() -> None:
 
 
 @pytest.mark.parametrize(
-    "config",
+    ("config", "wire"),
     [
-        ConfigDict(populate_by_name=True),
-        ConfigDict(validate_by_name=True),
-        ConfigDict(validate_by_alias=False, validate_by_name=True),
+        (ConfigDict(populate_by_name=True), "file"),
+        (ConfigDict(validate_by_name=True), "file"),
+        (ConfigDict(validate_by_alias=False, validate_by_name=True), "path"),
     ],
 )
-def test_a_schema_that_validates_by_name_is_rendered_and_read_by_name(config) -> None:
+def test_an_aliased_field_is_rendered_and_read_by_its_one_wire_key(
+    config, wire
+) -> None:
     from fairlib.core.prompts import render_schema_example
-    from fairlib.core.prompts.schema_render import schema_key_names
+    from fairlib.core.tool_input_schema import input_schema_keys
     from fairlib.modules.planning.kv_repair import read_field_pairs
 
     class _ByName(BaseModel):
@@ -655,12 +658,111 @@ def test_a_schema_that_validates_by_name_is_rendered_and_read_by_name(config) ->
         path: str = Field(alias="file")
 
     example = json.loads(render_schema_example(_ByName))
-    assert example == {"path": "[path]"}
+    assert example == {wire: f"[{wire}]"}
     _ByName.model_validate(example)
-    read = read_field_pairs("path=a.txt", _ByName)
-    assert read == {"path": "a.txt"}
+    assert input_schema_keys(_ByName) == (wire,)
+    read = read_field_pairs(f"{wire}=a.txt", _ByName)
+    assert read == {wire: "a.txt"}
     _ByName.model_validate(read)
-    by_alias = config.get("validate_by_alias", True)
-    assert ("file" in schema_key_names(_ByName)) is by_alias
-    if not by_alias:
-        assert read_field_pairs("file=a.txt", _ByName) is None
+    other = "path" if wire == "file" else "file"
+    assert read_field_pairs(f"{other}=a.txt", _ByName) is None
+
+
+# The catalog hint of every shipped tool input schema, captured before the
+# renderer read the input JSON Schema; the rendering must not drift.
+_SHIPPED_HINTS = {
+    ("fairlib.core.interfaces.tools", "StringInput"): (
+        "    input (string, required): no description\n"
+        '    Example call: {"input": "[input]"}'
+    ),
+    ("fairlib.modules.action.tools.advanced_calculus_tool", "CalculusInput"): (
+        "    expression (string, required): A calculus command such as 'derivative(x**2, x)' or 'integral(x**2, x, 0, 1)'.\n"
+        '    Example call: {"expression": "[expression]"}'
+    ),
+    ("fairlib.modules.action.tools.builtin_tools.edit_file", "EditFileInput"): (
+        "    path (string, required): File path relative to the tool's root directory.\n"
+        "    old_string (string, required): The exact text to replace; must occur exactly once.\n"
+        "    new_string (string, required): The text to put in its place.\n"
+        '    Example call: {"path": "[path]", "old_string": "[old_string]", "new_string": "[new_string]"}'
+    ),
+    ("fairlib.modules.action.tools.builtin_tools.glob_tool", "GlobInput"): (
+        "    pattern (string, required): Glob pattern relative to the root, e.g. '**/*.py' or 'src/*.md'.\n"
+        "    limit (integer, default 100): Maximum number of matches to return, most-recently-modified first.\n"
+        '    Example call: {"pattern": "[pattern]", "limit": 100}'
+    ),
+    ("fairlib.modules.action.tools.builtin_tools.grep_tool", "GrepInput"): (
+        "    pattern (string, required): Regular expression to search for in file contents.\n"
+        "    path (string, default ''): File or directory within the root to search; empty searches the whole root.\n"
+        "    glob (string, optional): Optional glob to restrict which files are searched, e.g. '*.py'.\n"
+        "    ignore_case (boolean, default false): Match case-insensitively when true.\n"
+        "    max_matches (integer, default 200): Maximum number of matching lines to return.\n"
+        '    Example call: {"pattern": "[pattern]", "path": "", "ignore_case": false, "max_matches": 200}'
+    ),
+    ("fairlib.modules.action.tools.builtin_tools.list_dir", "ListDirInput"): (
+        "    path (string, default ''): Directory path relative to the root; empty lists the root itself.\n"
+        '    Example call: {"path": ""}'
+    ),
+    ("fairlib.modules.action.tools.builtin_tools.read_file", "ReadFileInput"): (
+        "    path (string, required): File path relative to the tool's root directory.\n"
+        "    offset (integer, default 0): Zero-based line number to start reading from.\n"
+        "    limit (integer, optional): Maximum number of lines to return; omit to read to the byte cap.\n"
+        '    Example call: {"path": "[path]", "offset": 0}'
+    ),
+    ("fairlib.modules.action.tools.builtin_tools.safe_calculator", "CalculatorInput"): (
+        "    expression (string, required): An arithmetic expression, e.g. '10 + 5 * (2 - 3)'.\n"
+        '    Example call: {"expression": "[expression]"}'
+    ),
+    ("fairlib.modules.action.tools.builtin_tools.shell_tool", "ShellInput"): (
+        "    command (string, required): The shell command line to run from the tool's root directory.\n"
+        "    timeout (integer, optional): Seconds before the command and everything it started are ended; the partial output returns marked timed out. At least 1. Omit it to use the configured default.\n"
+        '    Example call: {"command": "[command]"}'
+    ),
+    ("fairlib.modules.action.tools.builtin_tools.weather", "WeatherInput"): (
+        "    query (string, required): A query naming a city, e.g. 'what is the weather in London?'.\n"
+        '    Example call: {"query": "[query]"}'
+    ),
+    ("fairlib.modules.action.tools.builtin_tools.write_file", "WriteFileInput"): (
+        "    path (string, required): File path relative to the tool's root directory.\n"
+        "    content (string, required): The full text content to write to the new file.\n"
+        '    Example call: {"path": "[path]", "content": "[content]"}'
+    ),
+    ("fairlib.modules.action.tools.code_execution_tool", "CodeExecutionInput"): (
+        "    student_code (string, required): The student's Python source under test.\n"
+        "    test_code (string, required): The pytest test module to run against the student code. It imports the code under test from the module student_code. Async tests are not supported.\n"
+        '    Example call: {"student_code": "[student_code]", "test_code": "[test_code]"}'
+    ),
+    ("fairlib.modules.action.tools.grading_tool", "GradeCodeInput"): (
+        "    rubric (string, required): The grading rubric.\n"
+        "    test_results (string, required): The unit-test results for the submission.\n"
+        "    static_analysis (string, required): The static-analysis findings for the submission.\n"
+        "    logic_review (string, required): The logic and efficiency review of the submission.\n"
+        "    code (string, required): The full code submission to grade.\n"
+        '    Example call: {"rubric": "[rubric]", "test_results": "[test_results]", "static_analysis": "[static_analysis]", "logic_review": "[logic_review]", "code": "[code]"}'
+    ),
+    ("fairlib.modules.action.tools.grading_tool", "GradeEssayInput"): (
+        "    rubric (string, required): The grading rubric.\n"
+        "    content_feedback (string, required): The content analysis of the essay.\n"
+        "    style_feedback (string, required): The writing-style analysis of the essay.\n"
+        "    fact_check_results (string, required): The fact-checking results for the essay.\n"
+        "    essay (string, required): The full essay to grade.\n"
+        '    Example call: {"rubric": "[rubric]", "content_feedback": "[content_feedback]", "style_feedback": "[style_feedback]", "fact_check_results": "[fact_check_results]", "essay": "[essay]"}'
+    ),
+    ("fairlib.modules.action.tools.rag_tool", "RAGQueryInput"): (
+        "    query (string, required): A natural language query or claim to look up in the knowledge base.\n"
+        '    Example call: {"query": "[query]"}'
+    ),
+    ("fairlib.modules.agent.worker_tool", "WorkerSubtaskInput"): (
+        "    subtask (string, required): The complete, self-contained subtask for this worker.\n"
+        '    Example call: {"subtask": "[subtask]"}'
+    ),
+}
+
+
+@pytest.mark.parametrize(("module", "name"), sorted(_SHIPPED_HINTS))
+def test_every_shipped_input_schema_renders_its_captured_hint(module, name) -> None:
+    import importlib
+
+    from fairlib.core.prompts import render_schema_hint
+
+    schema = getattr(importlib.import_module(module), name)
+    assert render_schema_hint(schema) == _SHIPPED_HINTS[(module, name)]

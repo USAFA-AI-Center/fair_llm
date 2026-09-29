@@ -33,6 +33,7 @@ from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.errors import (
     FairlibError,
     PlannerParseError,
+    NoJsonValueError,
     AdapterError,
     DegradedResponse,
     MCPError,
@@ -354,6 +355,7 @@ __all__ = [
     "attenuate",
     "FairlibError",
     "PlannerParseError",
+    "NoJsonValueError",
     "AdapterError",
     "DegradedResponse",
     "MCPError",

@@ -1,51 +1,46 @@
-"""Render a Pydantic tool-input schema into model-readable text, and read it back.
+"""Render a tool's input schema into model-readable text, and read it back.
 
 The prompt catalog and the executor's validation-error observation both use
 these functions, so the model is coached from the same field grammar the
-executor enforces. Every rendering names a field by its wire key
-(schema_wire_keys), the key the schema validates by. The inverse half reads
-tool_input text against a schema: read_tool_input_text is the one
-classifier the executor and the text planners share, and the field-pair
-grammar below it is the one the planners' field reader uses.
+executor enforces. Every rendering is read from the tool's input JSON
+Schema (fairlib.core.tool_input_schema.input_json_schema), the schema the
+executor compares a tool input's keys with, so a field is always named by
+its wire key, the key validation reads. The inverse half reads tool_input
+text against a schema: read_tool_input_text is the one classifier the
+executor and the text planners share, and the field-pair grammar below it
+is the one the planners' field reader uses.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import enum
 import json
-import types
-from collections.abc import Collection
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, Optional, Union, cast, get_args, get_origin
-
-from pydantic import AliasChoices, BaseModel, RootModel
-from pydantic.fields import FieldInfo
-from pydantic_core import to_jsonable_python
+from typing import Any, Optional
 
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.interfaces.tools import (
-    accepts_undeclared_keys,
-    is_payload_schema,
-    is_root_schema,
+from fairlib.core.interfaces.tools import is_payload_schema
+from fairlib.core.json_utils import (
+    MAX_QUOTED_KEY_CHARS,
+    MIXED_ESCAPES_MESSAGE,
+    json_string_literal_text,
+    read_json_value,
 )
-from fairlib.core.json_utils import MIXED_ESCAPES_MESSAGE, read_json_value
-from fairlib.core.limits import exception_text
+from fairlib.core.limits import bounded, exact_isinstance, exception_text
+from fairlib.core.tool_input_schema import input_json_schema, input_schema_keys
 
 __all__ = [
     "render_schema_fields",
     "render_schema_example",
     "render_schema_hint",
     "render_text_input_hint",
+    "undeclared_keys_message",
     "FIELD_KEY_PADDING",
     "FIELD_PAIR_SIGNS",
-    "schema_key_names",
-    "schema_wire_keys",
     "ToolInputShape",
     "ToolInputText",
     "read_tool_input_text",
-    "KeyRefusals",
-    "input_key_refusals",
     "identifier_end",
     "field_pair_head",
 ]
@@ -53,78 +48,113 @@ __all__ = [
 # The indent of every hint line under a catalog entry's summary line.
 _HINT_INDENT = "    "
 
+# The deepest nested object an example call spells out below the fields a
+# tool's input names directly; a deeper one (a recursive model's) is left
+# out of the example or shown empty.
+_EXAMPLE_DEPTH = 8
 
-_PRIMITIVE_TYPE_LABELS = {
-    str: "string",
-    int: "integer",
-    float: "number",
-    bool: "boolean",
-    list: "array",
-    tuple: "array",
-    set: "array",
-    frozenset: "array",
-    dict: "object",
-}
-
-# Container origins that read as "array of <element>".
-_SEQUENCE_ORIGINS = (list, tuple, set, frozenset)
+# A markdown code fence: three backticks.
+_FENCE = "`" * 3
 
 
-def _type_label(annotation: object, _depth: int = 0) -> str:
-    """A short, model-readable name for a field's type annotation.
+class _Schema:
+    """A tool's input JSON Schema with its definitions, for the renderers."""
 
-    Optional and Union unwrap to their non-None members, Literal and Enum
-    list their allowed values, list[str] reads as "array of string", and a
-    nested model expands one level into "object {field (type), ...}".
-    Anything else falls back to the type's own name.
+    def __init__(self, schema: object) -> None:
+        root = input_json_schema(schema)
+        defs = root.get("$defs")
+        self.defs: Mapping[str, Any] = defs if isinstance(defs, dict) else {}
+        top = self.resolve(root)
+        properties = top.get("properties")
+        required = top.get("required")
+        self.properties: Mapping[str, Any] = (
+            properties if isinstance(properties, dict) else {}
+        )
+        self.required: frozenset[str] = frozenset(
+            required if isinstance(required, list) else ()
+        )
+
+    def resolve(self, node: object) -> dict[str, Any]:
+        """node with its $ref followed; a schema that is not an object reads as {} (any value)."""
+        for _ in range(len(self.defs) + 1):
+            if not isinstance(node, dict):
+                return {}
+            ref = node.get("$ref")
+            if not isinstance(ref, str):
+                return node
+            node = self.defs.get(ref.rsplit("/", 1)[-1])
+        return node if isinstance(node, dict) else {}
+
+    def members(self, node: Mapping[str, Any]) -> Optional[list[dict[str, Any]]]:
+        """A union's members other than null, resolved, or None when node is no union."""
+        union = node.get("anyOf", node.get("oneOf"))
+        if not isinstance(union, list):
+            return None
+        resolved = [self.resolve(member) for member in union]
+        return [member for member in resolved if member.get("type") != "null"]
+
+
+def _json_type(node: Mapping[str, Any]) -> Optional[str]:
+    declared = node.get("type")
+    return declared if isinstance(declared, str) else None
+
+
+def _is_json_text(node: Mapping[str, Any]) -> bool:
+    return node.get("contentMediaType") == "application/json"
+
+
+def _choices(node: Mapping[str, Any]) -> Optional[list[object]]:
+    """The values a node allows when it fixes them (const or enum), else None."""
+    if "const" in node:
+        return [node["const"]]
+    values = node.get("enum")
+    return list(values) if isinstance(values, list) else None
+
+
+def _type_label(schema: _Schema, raw: object, depth: int = 0) -> str:
+    """A short, model-readable name for a property's type.
+
+    A union reads as its members other than null joined by "or", a fixed set
+    of values (a Literal or an Enum) lists them, an array of one item type
+    reads as "array of <item>", and an object with named properties expands
+    one level into "object {key (type), ...}"; deeper it reads as its
+    title. A map reads as "object", a JSON string field as "string", and a
+    schema that allows any value as "any".
     """
-    origin = get_origin(annotation)
-    if origin is Union or isinstance(annotation, types.UnionType):
-        members = [arg for arg in get_args(annotation) if arg is not type(None)]
-        if len(members) == 1:
-            return _type_label(members[0], _depth)
+    node = schema.resolve(raw)
+    members = schema.members(node)
+    if members is not None:
         if members:
-            return " or ".join(_type_label(arg, _depth) for arg in members)
-    if origin is Literal:
-        return "one of " + ", ".join(
-            _format_default(value) for value in get_args(annotation)
-        )
-    if origin is not None:
-        container = _PRIMITIVE_TYPE_LABELS.get(
-            origin, getattr(origin, "__name__", str(origin))
-        )
-        if origin in _SEQUENCE_ORIGINS:
-            elements = [
-                arg for arg in get_args(annotation) if arg not in (Ellipsis, type(None))
-            ]
-            if len(elements) == 1:
-                return f"{container} of {_type_label(elements[0], _depth)}"
-        return container
-    if isinstance(annotation, type) and issubclass(annotation, enum.Enum):
-        return "one of " + ", ".join(
-            _format_default(member.value) for member in annotation
-        )
-    if (
-        isinstance(annotation, type)
-        and issubclass(annotation, BaseModel)
-        and _depth == 0
-    ):
-        keys = schema_wire_keys(annotation)
+            return " or ".join(_type_label(schema, member, depth) for member in members)
+        return "null"
+    choices = _choices(node)
+    if choices is not None:
+        return "one of " + ", ".join(_format_default(value) for value in choices)
+    kind = _json_type(node)
+    if _is_json_text(node):
+        return "string"
+    if kind == "array":
+        items = node.get("items")
+        if "prefixItems" not in node and isinstance(items, dict) and items:
+            return f"array of {_type_label(schema, items, depth)}"
+        return "array"
+    properties = node.get("properties")
+    if isinstance(properties, dict):
+        if depth > 0:
+            title = node.get("title")
+            return title if isinstance(title, str) and title else "object"
         inner = ", ".join(
-            f"{keys[field_name]} ({_type_label(field.annotation, _depth + 1)})"
-            for field_name, field in annotation.model_fields.items()
+            f"{key} ({_type_label(schema, value, depth + 1)})"
+            for key, value in properties.items()
         )
         return f"object {{{inner}}}" if inner else "object"
-    return _PRIMITIVE_TYPE_LABELS.get(
-        annotation, getattr(annotation, "__name__", str(annotation))
-    )
+    if kind is not None:
+        return kind
+    return "any"
 
 
 def _format_default(value: object) -> str:
-    """Render a field default the way the model should read it."""
-    if isinstance(value, enum.Enum):
-        # Show the value the model must emit, not the member name.
-        return _format_default(value.value)
+    """Render a JSON default or allowed value the way the model should read it."""
     if value is True:
         return "true"
     if value is False:
@@ -134,46 +164,43 @@ def _format_default(value: object) -> str:
     return str(value)
 
 
-def _field_qualifier(field: FieldInfo) -> str:
-    """The type-and-requiredness clause for one field: required, a concrete default, or optional."""
-    label = _type_label(field.annotation)
-    if field.is_required():
+def _field_qualifier(schema: _Schema, key: str, raw: Mapping[str, Any]) -> str:
+    """The type-and-requiredness clause for one property: required, a concrete default, or optional."""
+    label = _type_label(schema, raw)
+    if key in schema.required:
         return f"{label}, required"
-    if field.default_factory is not None or field.default is None:
+    if raw.get("default") is None:
         return f"{label}, optional"
-    return f"{label}, default {_format_default(field.default)}"
+    return f"{label}, default {_format_default(raw['default'])}"
 
 
-def render_schema_fields(schema: type[BaseModel]) -> str:
-    """Render one indented "key (type, requiredness): description" line per schema field.
+def render_schema_fields(schema: object) -> str:
+    """Render one indented "key (type, requiredness): description" line per input property.
 
-    Each field is named by its wire key. A schema with no fields renders a
-    single "(no input)" line, and a RootModel one line naming the type of
-    the value that is its whole input.
+    Each line names the property by its wire key, in declaration order. A
+    schema with no properties renders a single "(no input)" line.
+
+    Raises:
+        ConfigurationError: when the schema has no input JSON Schema
+            (input_json_schema).
     """
-    if is_root_schema(schema):
-        root = schema.model_fields["root"]
-        description = root.description or schema.__doc__ or "no description"
-        return (
-            f"{_HINT_INDENT}(the input is one {_type_label(root.annotation)} "
-            f"value, not fields): {description.strip()}"
-        )
-    fields = schema.model_fields
-    if not fields:
+    read = _Schema(schema)
+    if not read.properties:
         return f"{_HINT_INDENT}(no input)"
-    keys = schema_wire_keys(schema)
     lines = []
-    for field_name, field in fields.items():
-        description = field.description or "no description"
+    for key, value in read.properties.items():
+        raw = value if isinstance(value, dict) else {}
+        described = raw.get("description")
+        description = described if isinstance(described, str) and described else None
         lines.append(
-            f"{_HINT_INDENT}{keys[field_name]} ({_field_qualifier(field)}): "
-            f"{description}"
+            f"{_HINT_INDENT}{key} ({_field_qualifier(read, key, raw)}): "
+            f"{description or 'no description'}"
         )
     return "\n".join(lines)
 
 
-def _numeric_example(annotation: object, field: FieldInfo | None) -> object:
-    """A placeholder number that meets the field's ge, gt, le and lt bounds.
+def _numeric_example(node: Mapping[str, Any], integer: bool) -> object:
+    """A placeholder number that meets the node's minimum and maximum bounds.
 
     Zero when it fits; otherwise one step inside the lower bound, then one
     step inside the upper bound, then the midpoint of the range.
@@ -181,15 +208,14 @@ def _numeric_example(annotation: object, field: FieldInfo | None) -> object:
     lower: float | None = None
     upper: float | None = None
     lower_open = upper_open = False
-    for bound in field.metadata if field is not None else ():
-        for attr in ("ge", "gt", "le", "lt"):
-            value = getattr(bound, attr, None)
-            if not isinstance(value, (int, float)) or isinstance(value, bool):
-                continue
-            if attr in ("ge", "gt"):
-                lower, lower_open = value, attr == "gt"
-            else:
-                upper, upper_open = value, attr == "lt"
+    for keyword in ("minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum"):
+        value = node.get(keyword)
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            continue
+        if keyword in ("minimum", "exclusiveMinimum"):
+            lower, lower_open = value, keyword == "exclusiveMinimum"
+        else:
+            upper, upper_open = value, keyword == "exclusiveMaximum"
 
     def fits(candidate: float) -> bool:
         if lower is not None and (
@@ -200,7 +226,7 @@ def _numeric_example(annotation: object, field: FieldInfo | None) -> object:
             candidate > upper or (upper_open and candidate == upper)
         )
 
-    step = 1 if annotation is int else 1.0
+    step = 1 if integer else 1.0
     candidates: list[float] = [0]
     if lower is not None:
         candidates.append(lower + step if lower_open else lower)
@@ -209,100 +235,99 @@ def _numeric_example(annotation: object, field: FieldInfo | None) -> object:
     if lower is not None and upper is not None:
         candidates.append((lower + upper) / 2)
     chosen = next((c for c in candidates if fits(c)), candidates[0])
-    return int(chosen) if annotation is int else float(chosen)
+    return int(chosen) if integer else float(chosen)
 
 
-def _example_value(
-    annotation: object, slot: str, field: FieldInfo | None = None, _depth: int = 0
-) -> object:
-    """A structurally valid placeholder value for a field annotation.
+def _example_value(schema: _Schema, raw: object, slot: str, depth: int = 0) -> object:
+    """A structurally valid placeholder value for a property's schema.
 
-    Mirrors _type_label: first Union member, first Literal or Enum choice, a
-    one-element array, or a nested example object one level deep. A string
-    reads as its field's name in brackets, the slot the model fills in, and a
-    number meets the field's bounds. Keys and slots are wire keys.
+    Mirrors _type_label: the first union member, the first allowed value, a
+    one-item array (one item per position for a fixed tuple), and an object
+    one level down with every property; deeper, an object shows its required
+    properties. A string reads as its property's key in brackets, the slot
+    the model fills in, a number meets its bounds, and a JSON string field
+    holds its content's example as JSON text.
     """
-    origin = get_origin(annotation)
-    if origin is Union or isinstance(annotation, types.UnionType):
-        members = [arg for arg in get_args(annotation) if arg is not type(None)]
-        if members:
-            return _example_value(members[0], slot, field, _depth)
-    if origin is Literal:
-        args = get_args(annotation)
-        return args[0] if args else f"[{slot}]"
-    if origin in _SEQUENCE_ORIGINS:
-        elements = [
-            arg for arg in get_args(annotation) if arg not in (Ellipsis, type(None))
-        ]
-        if len(elements) == 1:
-            return [_example_value(elements[0], slot, None, _depth)]
+    node = schema.resolve(raw)
+    members = schema.members(node)
+    if members is not None:
+        return _example_value(schema, members[0], slot, depth) if members else None
+    choices = _choices(node)
+    if choices is not None:
+        return choices[0] if choices else f"[{slot}]"
+    if _is_json_text(node):
+        content = node.get("contentSchema")
+        if content is None:
+            return f"[{slot}]"
+        return json.dumps(_example_value(schema, content, slot, depth))
+    kind = _json_type(node)
+    if kind == "array":
+        leading = node.get("prefixItems")
+        if isinstance(leading, list):
+            return [_example_value(schema, item, slot, depth) for item in leading]
+        items = node.get("items")
+        if isinstance(items, dict) and items:
+            return [_example_value(schema, items, slot, depth)]
         return []
-    if origin is not None:
-        # dict and other generics
-        return {}
-    if isinstance(annotation, type) and issubclass(annotation, enum.Enum):
-        members = list(annotation)
-        return members[0].value if members else f"[{slot}]"
-    if (
-        isinstance(annotation, type)
-        and issubclass(annotation, BaseModel)
-        and _depth < 1
-    ):
-        keys = schema_wire_keys(annotation)
+    properties = node.get("properties")
+    if isinstance(properties, dict):
+        if depth > _EXAMPLE_DEPTH:
+            return {}
+        required = node.get("required")
+        shown = (
+            properties
+            if depth < 1
+            else {
+                key: value
+                for key, value in properties.items()
+                if isinstance(required, list) and key in required
+            }
+        )
         return {
-            keys[field_name]: _example_value(
-                inner.annotation, keys[field_name], inner, _depth + 1
-            )
-            for field_name, inner in annotation.model_fields.items()
+            key: _example_value(schema, value, key, depth + 1)
+            for key, value in shown.items()
         }
-    if annotation is bool:
+    if kind == "object":
+        return {}
+    if kind == "boolean":
         return True
-    if annotation is int or annotation is float:
-        return _numeric_example(annotation, field)
+    if kind in ("integer", "number"):
+        return _numeric_example(node, kind == "integer")
+    if kind == "null":
+        return None
     return f"[{slot}]"
 
 
-def _has_concrete_default(field: FieldInfo) -> bool:
-    """Whether an optional field has a default value the example can show."""
-    return (
-        not field.is_required()
-        and field.default_factory is None
-        and field.default is not None
-    )
-
-
-def _default_example(value: object) -> object:
-    """A field default as the JSON value the model would send for it."""
-    return to_jsonable_python(value, fallback=str)
-
-
-def render_schema_example(schema: type[BaseModel]) -> str:
+def render_schema_example(schema: object) -> str:
     """Render a minimal example tool_input JSON object so a weak model sees the exact shape to emit.
 
-    Every required field appears with a placeholder, and every optional field
-    with a concrete default appears at that default, so copying the example
-    changes nothing the tool would otherwise do. An optional field with no
-    concrete default is left out: any value there would be invented. Each
-    field is keyed by its wire key, so the schema accepts the example as
-    written. A RootModel's example is a value of its root type.
+    Every required property appears with a placeholder, and every optional
+    property with a concrete default appears at that default, so copying the
+    example changes nothing the tool would otherwise do. An optional
+    property with no concrete default is left out: any value there would be
+    invented. Each property is keyed by its wire key, so the schema accepts
+    the example as written.
+
+    Raises:
+        ConfigurationError: as render_schema_fields.
     """
-    if is_root_schema(schema):
-        root = schema.model_fields["root"]
-        return json.dumps(_example_value(root.annotation, "value", root))
-    keys = schema_wire_keys(schema)
-    example = {}
-    for field_name, field in schema.model_fields.items():
-        key = keys[field_name]
-        if field.is_required():
-            example[key] = _example_value(field.annotation, key, field)
-        elif _has_concrete_default(field):
-            example[key] = _default_example(field.default)
+    read = _Schema(schema)
+    example: dict[str, object] = {}
+    for key, raw in read.properties.items():
+        if key in read.required:
+            example[key] = _example_value(read, raw, key)
+        elif isinstance(raw, dict) and raw.get("default") is not None:
+            example[key] = raw["default"]
     return json.dumps(example)
 
 
-def render_schema_hint(schema: type[BaseModel]) -> str:
-    """The field lines plus an example call, as the tool catalog and the validation-error observation both show them."""
-    if not schema.model_fields and not is_root_schema(schema):
+def render_schema_hint(schema: object) -> str:
+    """The field lines plus an example call, as the tool catalog and the validation-error observation both show them.
+
+    Raises:
+        ConfigurationError: as render_schema_fields.
+    """
+    if not input_schema_keys(schema):
         return render_schema_fields(schema)
     return (
         f"{render_schema_fields(schema)}\n"
@@ -320,6 +345,27 @@ def render_text_input_hint(shape: str) -> str:
     return f"{_HINT_INDENT}tool_input: {shape}"
 
 
+# How many refused keys a refusal names before it counts the rest.
+_KEYS_NAMED = 8
+
+
+def undeclared_keys_message(tool_name: str, paths: Sequence[str]) -> str:
+    """The refusal of a tool input holding keys its schema does not declare (undeclared_input_keys).
+
+    Each key path is the model's text, so it is quoted and bounded to
+    MAX_QUOTED_KEY_CHARS; the first few are named and the rest counted.
+    """
+    named = ", ".join(
+        repr(bounded(path, MAX_QUOTED_KEY_CHARS)) for path in paths[:_KEYS_NAMED]
+    )
+    rest = len(paths) - _KEYS_NAMED
+    listed = named if rest <= 0 else f"{named} and {rest} more"
+    return (
+        f"Input for tool '{tool_name}' has keys the tool does not declare: "
+        f"{listed}; send only the fields below, each under the key shown."
+    )
+
+
 # The inverse of the renderings above: recognizing a schema's fields written
 # as text. The executor refuses such text and the text planners read it, so
 # both answer from this one grammar.
@@ -327,77 +373,6 @@ def render_text_input_hint(shape: str) -> str:
 # Characters allowed between a field name and its = or : sign.
 FIELD_KEY_PADDING = frozenset(" \t")
 FIELD_PAIR_SIGNS = frozenset("=:")
-
-
-def _alias_spellings(field: FieldInfo) -> list[str]:
-    """The string aliases a field validates by, validation_alias first."""
-    spellings: list[str] = []
-    validation_alias = field.validation_alias
-    if isinstance(validation_alias, str) and validation_alias:
-        spellings.append(validation_alias)
-    elif isinstance(validation_alias, AliasChoices):
-        spellings.extend(
-            choice for choice in validation_alias.choices if isinstance(choice, str)
-        )
-    if isinstance(field.alias, str) and field.alias and field.alias not in spellings:
-        spellings.append(field.alias)
-    return [spelling for spelling in spellings if spelling]
-
-
-def _validates_by(schema: type[BaseModel]) -> tuple[bool, bool]:
-    """Whether the schema validates an aliased field by its name, and by its alias.
-
-    Pydantic refuses a config that turns both off, so a schema that does not
-    validate by alias validates by name.
-    """
-    config = schema.model_config
-    by_name = bool(config.get("populate_by_name") or config.get("validate_by_name"))
-    by_alias = config.get("validate_by_alias", True) is not False
-    return by_name, by_alias
-
-
-def schema_key_names(schema: type[BaseModel]) -> dict[str, str]:
-    """Map every key the schema validates a field by to the field name.
-
-    A field without an alias is written under its name. An aliased field is
-    written under its alias spellings (its alias, its validation alias,
-    each string of an AliasChoices) when the schema validates by alias, and
-    under its name when the schema validates by name. The
-    reader, the classifier and the executor's undeclared-key check all use
-    these keys, so no text is read under a spelling validation refuses. A
-    RootModel has no keys: its input is its root value.
-    """
-    by_name, by_alias = _validates_by(schema)
-    names: dict[str, str] = {}
-    if is_root_schema(schema):
-        return names
-    for field_name, field in schema.model_fields.items():
-        spellings = _alias_spellings(field)
-        if not spellings or by_name:
-            names[field_name] = field_name
-        if by_alias:
-            for spelling in spellings:
-                names.setdefault(spelling, field_name)
-    return names
-
-
-def schema_wire_keys(schema: type[BaseModel]) -> dict[str, str]:
-    """Map each field name to its wire key: the key the schema validates it by.
-
-    That is the field's first alias spelling (its string validation alias,
-    the first string of an AliasChoices, or its string alias) when the
-    schema does not validate by name (so it validates by alias), and the
-    field name otherwise. Every rendering of the schema and the field reader use this
-    key, so text the model copies from the prompt validates as written.
-    """
-    by_name, _by_alias = _validates_by(schema)
-    keys: dict[str, str] = {}
-    if is_root_schema(schema):
-        return keys
-    for field_name, field in schema.model_fields.items():
-        spellings = _alias_spellings(field)
-        keys[field_name] = spellings[0] if spellings and not by_name else field_name
-    return keys
 
 
 def identifier_end(text: str, start: int) -> int:
@@ -526,13 +501,16 @@ class ToolInputShape(enum.Enum):
 
     OBJECT is one JSON object and nothing else. BROKEN_OBJECT opens as a
     JSON object of the tool's fields but is not one JSON object with
-    nothing after it, or is one the decoder refuses. FIELD_TEXT is the
-    schema's fields written as field=value or field: value text. FREE_TEXT
-    is anything else, a value in its own right.
+    nothing after it, or is one the decoder refuses. FENCED is wrapped in a
+    markdown code fence. TEXT_LITERAL is exactly one JSON string literal.
+    FIELD_TEXT is the schema's fields written as field=value or field:
+    value text. FREE_TEXT is anything else, a value in its own right.
     """
 
     OBJECT = "object"
     BROKEN_OBJECT = "broken_object"
+    FENCED = "fenced"
+    TEXT_LITERAL = "text_literal"
     FIELD_TEXT = "field_text"
     FREE_TEXT = "free_text"
 
@@ -541,40 +519,48 @@ class ToolInputShape(enum.Enum):
 class ToolInputText:
     """The classification of tool_input text.
 
-    obj is the decoded object for OBJECT. reason says, in words the model
-    reads, why a BROKEN_OBJECT is not one JSON object the tool can read:
-    text follows the object, the text is not valid JSON, or the decoder
-    refused the value (a repeated key, nesting too deep, a number too long,
-    or literal backslashes mixed with escapes).
+    obj is the decoded object for OBJECT, and text the decoded string for
+    TEXT_LITERAL. reason says, in words the model reads, why a
+    BROKEN_OBJECT is not one JSON object the tool can read: text follows
+    the object, the text is not valid JSON, or the decoder refused the
+    value (a repeated key, nesting too deep, a number too long, or literal
+    backslashes mixed with escapes).
     """
 
     shape: ToolInputShape
     obj: Optional[dict[str, Any]] = None
     reason: str = ""
+    text: str = ""
 
 
-def read_tool_input_text(text: str, schema: Optional[type[BaseModel]]) -> ToolInputText:
+def read_tool_input_text(text: str, schema: Optional[object]) -> ToolInputText:
     """Classify tool_input text against the tool's input schema.
 
-    Text that starts with an opening brace (edge whitespace aside) is read
-    by the core JSON decoder (read_json_value): one JSON object with only
-    whitespace after it is OBJECT. It is BROKEN_OBJECT when the decoder
-    refuses it (a repeated key, nesting too deep, a number too long, or
-    invalid escapes beside letter escapes such as \\b, which the lenient
-    read would decode while keeping the others literal), or when it does not
-    decode whole and opens as a JSON call: a quoted key of any name and a
-    colon (for a payload schema, StringInput, only its declared key, since
-    any other object is its payload), or an unquoted declared key and a
-    colon. A lone opening brace is an object that never closes, and text
-    that starts with a quoted declared key and a colon (the fields without
-    the braces) or a JSON array opening with an object keyed by a declared
-    field are BROKEN_OBJECT too. Text that begins with a declared key, in
-    any case, and = or : is FIELD_TEXT. Everything else is FREE_TEXT,
-    including a brace that opens no call, such as "{ ls; }". schema None
-    declares no keys.
+    Text that starts with three backticks (edge whitespace aside) is FENCED,
+    whatever follows them: the fence is the model's layout, never a value's.
+    Text that starts with an opening brace is read by the core JSON decoder
+    (read_json_value): one JSON object with only whitespace after it is
+    OBJECT. It is BROKEN_OBJECT when the decoder refuses it (a repeated
+    key, nesting too deep, a number too long, or invalid escapes beside
+    letter escapes such as \\b, which the lenient read would decode while
+    keeping the others literal), or when it does not decode whole and opens
+    as a JSON call: a quoted key of any name and a colon (for a payload
+    schema, StringInput, only its declared key, since any other object is
+    its payload), or an unquoted declared key and a colon. A lone opening
+    brace is an object that never closes, and text that starts with a
+    quoted declared key and a colon (the fields without the braces) or a
+    JSON array opening with an object keyed by a declared field are
+    BROKEN_OBJECT too. Text that is exactly one JSON string literal
+    (json_string_literal_text) is TEXT_LITERAL, its decoded value in text.
+    Text that begins with a declared key, in any case, and = or : is
+    FIELD_TEXT. Everything else is FREE_TEXT, including a brace that opens
+    no call, such as "{ ls; }". The declared keys are the schema's wire
+    keys (input_schema_keys); schema None declares none.
     """
     stripped = text.strip()
-    names: Collection[str] = () if schema is None else schema_key_names(schema)
+    if stripped.startswith(_FENCE):
+        return ToolInputText(ToolInputShape.FENCED)
+    names: Collection[str] = () if schema is None else input_schema_keys(schema)
     if stripped == "{":
         return ToolInputText(
             ToolInputShape.BROKEN_OBJECT,
@@ -597,7 +583,7 @@ def read_tool_input_text(text: str, schema: Optional[type[BaseModel]]) -> ToolIn
                     ToolInputShape.BROKEN_OBJECT, reason=_decode_error_reason(exc)
                 )
         else:
-            if isinstance(value, dict):
+            if exact_isinstance(value, dict):
                 return ToolInputText(ToolInputShape.OBJECT, obj=value)
     if _opens_with_quoted_declared_key(stripped, names):
         return ToolInputText(
@@ -609,6 +595,9 @@ def read_tool_input_text(text: str, schema: Optional[type[BaseModel]]) -> ToolIn
             ToolInputShape.BROKEN_OBJECT,
             reason="it is a JSON array, not one JSON object",
         )
+    literal = json_string_literal_text(stripped)
+    if literal is not None:
+        return ToolInputText(ToolInputShape.TEXT_LITERAL, text=literal)
     if _starts_with_field_rendering(stripped, names):
         return ToolInputText(ToolInputShape.FIELD_TEXT)
     return ToolInputText(ToolInputShape.FREE_TEXT)
@@ -619,119 +608,3 @@ def _decode_error_reason(exc: json.JSONDecodeError) -> str:
     if exc.msg == "Extra data":
         return "text follows the JSON object"
     return f"not valid JSON: {exception_text(exc)}"
-
-
-@dataclass(frozen=True)
-class KeyRefusals:
-    """The keys of a tool input that its validation dropped or chose between.
-
-    undeclared holds the dotted path of each key no model at its level
-    validates by; repeated holds each pair of paths that give one field
-    under two of its spellings. Both empty means every key the input holds
-    reached the validated value.
-    """
-
-    undeclared: tuple[str, ...] = ()
-    repeated: tuple[tuple[str, str], ...] = ()
-
-    def __bool__(self) -> bool:
-        return bool(self.undeclared or self.repeated)
-
-
-# A parent chain for a key path: (parent, key). The dotted string is built
-# only for a refused key.
-_Where = Optional[tuple[Any, Any]]
-
-
-def _dotted(where: _Where, key: object) -> str:
-    parts = [str(key)]
-    while where is not None:
-        where, part = where
-        parts.append(str(part))
-    return ".".join(reversed(parts))
-
-
-def input_key_refusals(value: object, validated: object) -> KeyRefusals:
-    """Compare a tool input with what validation made of it: the keys it dropped or chose between.
-
-    value is the input as the model wrote it (dicts and lists) and
-    validated the result of validating it. The two are walked side by side,
-    so every dict that validated into a model is compared with the class
-    validation actually chose - a nested model, a list, tuple or dict
-    value's model, the member of a Union or a discriminated union, an
-    Optional or Annotated one - by that class's key spellings
-    (schema_key_names). A key the class does not validate by is undeclared
-    unless the class accepts undeclared keys (accepts_undeclared_keys); a
-    field written under two spellings is repeated. A dict validated into a
-    dict (a Dict[str, X], a TypedDict) is paired key by key, and a key the
-    validated dict lacks was dropped by validation, so it is undeclared
-    too; a dataclass is compared with its fields. A RootModel is compared
-    through its root. A set's or a lazily validated iterable's members have
-    no order to pair and are not compared. The walk keeps its own stack, so
-    no depth recurses, and a key's dotted path is built only when the key
-    is refused.
-    """
-    undeclared: list[str] = []
-    repeated: list[tuple[str, str]] = []
-    stack: list[tuple[object, object, _Where]] = [(value, validated, None)]
-    while stack:
-        given, result, where = stack.pop()
-        if isinstance(result, RootModel):
-            stack.append((given, result.root, where))
-            continue
-        if isinstance(result, BaseModel) or dataclasses.is_dataclass(result):
-            if not isinstance(given, dict):
-                continue
-            names, open_bag, attribute = _validated_keys(result)
-            spelled: dict[str, object] = {}
-            for key, item in given.items():
-                field_name = names.get(key) if isinstance(key, str) else None
-                if field_name is None:
-                    if not open_bag:
-                        undeclared.append(_dotted(where, key))
-                    continue
-                if field_name in spelled:
-                    repeated.append(
-                        (_dotted(where, spelled[field_name]), _dotted(where, key))
-                    )
-                    continue
-                spelled[field_name] = key
-                stack.append((item, attribute(field_name), (where, key)))
-        elif isinstance(result, dict) and isinstance(given, dict):
-            if len(result) == len(given):
-                # Keys may be coerced (a JSON "1" to an int key); order holds.
-                for (key, item), kept in zip(given.items(), result.values()):
-                    stack.append((item, kept, (where, key)))
-            else:
-                for key, item in given.items():
-                    if key in result:
-                        stack.append((item, result[key], (where, key)))
-                    else:
-                        undeclared.append(_dotted(where, key))
-        elif isinstance(result, (list, tuple)) and isinstance(given, (list, tuple)):
-            if len(result) == len(given):
-                for index, (item, kept) in enumerate(zip(given, result)):
-                    stack.append((item, kept, (where, index)))
-    return KeyRefusals(tuple(undeclared), tuple(repeated))
-
-
-def _validated_keys(result: object) -> tuple[dict[str, str], bool, Any]:
-    """The key spellings of a validated model or dataclass, whether it takes other keys, and its field reader."""
-    if isinstance(result, BaseModel):
-        model_class = type(result)
-        return (
-            schema_key_names(model_class),
-            accepts_undeclared_keys(model_class),
-            lambda name: getattr(result, name, None),
-        )
-    pydantic_fields = getattr(type(result), "__pydantic_fields__", None)
-    names: dict[str, str] = {}
-    if isinstance(pydantic_fields, dict):
-        for field_name, field in pydantic_fields.items():
-            names[field_name] = field_name
-            for spelling in _alias_spellings(field):
-                names.setdefault(spelling, field_name)
-    else:
-        for field in dataclasses.fields(cast(Any, result)):
-            names[field.name] = field.name
-    return names, False, lambda name: getattr(result, name, None)

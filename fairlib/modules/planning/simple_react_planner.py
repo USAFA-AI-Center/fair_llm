@@ -39,16 +39,19 @@ from fairlib.modules.planning.example_turns import (
 )
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
-    load_json_response,
-    try_load_leading_json,
+    load_json_with_degenerate_fallback,
+    try_load_leading_json_value,
 )
 from fairlib.modules.planning.simple_react_kv import (
+    KV_FINAL_ANSWER_FORMAT,
     SIMPLE_REACT_KV_LABELS,
     SimpleReactKVMatch,
+    foreign_final_answer_refusal,
     kv_scaffolding_label,
     match_simple_react_kv,
     missing_simple_react_kv_labels,
     simple_react_kv_blocks,
+    writes_foreign_final_answer,
 )
 
 logger = get_logger(__name__)
@@ -353,7 +356,7 @@ class SimpleReActPlanner(BaseTextPlanner):
 
         # Prefer a leading JSON object over trailing KV scaffolding, as
         # ReActPlanner does.
-        leading_loaded = try_load_leading_json(
+        leading_loaded = try_load_leading_json_value(
             response_text,
             event_bus=getattr(self, "_event_bus", None),
             provider=getattr(self, "_provider", "mal"),
@@ -388,11 +391,15 @@ class SimpleReActPlanner(BaseTextPlanner):
             else:
                 # Secondary accepted shape: JSON object.
                 try:
-                    response_data, leading_retained, escapes = load_json_response(
-                        response_text,
-                        sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
-                        provider=getattr(self, "_provider", "mal"),
-                        event_bus=getattr(self, "_event_bus", None),
+                    response_data, leading_retained, escapes = (
+                        load_json_with_degenerate_fallback(
+                            response_text,
+                            sanitizer_enabled=getattr(
+                                self, "_sanitizer_enabled", False
+                            ),
+                            provider=getattr(self, "_provider", "mal"),
+                            event_bus=getattr(self, "_event_bus", None),
+                        )
                     )
                     thought_text, tool_name, tool_input = (
                         self._fields_from_react_json_dict(
@@ -409,8 +416,14 @@ class SimpleReActPlanner(BaseTextPlanner):
                         "SimpleReActPlanner: response did not match KV or JSON shape."
                     )
                     missing = missing_simple_react_kv_labels(response_text)
+                    message = self._kv_shape_error_text(missing)
+                    if writes_foreign_final_answer(response_text):
+                        message = (
+                            f"{foreign_final_answer_refusal(KV_FINAL_ANSWER_FORMAT)} "
+                            f"{message}"
+                        )
                     raise PlannerParseError(
-                        self._kv_shape_error_text(missing),
+                        message,
                         raw_output=response_text,
                         missing_labels=missing,
                     ) from e

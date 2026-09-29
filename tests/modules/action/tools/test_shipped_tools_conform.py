@@ -344,14 +344,16 @@ CASES: Dict[str, Callable] = {
 def _with_sample_from_schema(
     case: ToolConformanceCase, text: str, failing_text: str
 ) -> ToolConformanceCase:
-    """Fill a dynamically shaped input schema's first required field with text."""
+    """Fill a dynamically shaped input schema's first required field, under its wire key, with text."""
+    from fairlib.core.tool_input_schema import input_json_schema
+
     schema = case.tool.input_schema
-    field = next(n for n, f in schema.model_fields.items() if f.is_required())
+    key = input_json_schema(schema)["required"][0]
     return ToolConformanceCase(
         case.tool,
-        schema(**{field: text}),
+        schema.model_validate({key: text}),
         case.expected_fragment,
-        failing_input=schema(**{field: failing_text}),
+        failing_input=schema.model_validate({key: failing_text}),
         watched_root=case.watched_root,
     )
 

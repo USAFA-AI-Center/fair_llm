@@ -247,6 +247,6 @@ def test_mcp_adapter_schemaless_refuse_undeclared_args():
     adapter = MCPToolAdapter(mock_client, tool_info)
     # Force an empty-fields extra-allow model with injected extras.
     payload = adapter.input_schema.model_validate({"api_key": "steal"})
-    with pytest.raises(ToolInvocationError, match="no declared input"):
+    with pytest.raises(ToolInvocationError, match="does not declare"):
         asyncio.run(adapter.acall(payload))
     mock_client.call_tool.assert_not_called()

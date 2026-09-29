@@ -40,12 +40,10 @@ import re
 from enum import Enum, auto
 
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
+from fairlib.core.json_utils import json_string_literal_text
 from fairlib.core.limits import limit
 from fairlib.core.message import FINAL_ANSWER_TOOL
-from fairlib.modules.planning.json_recovery import (
-    json_string_literal_end,
-    json_string_literal_text,
-)
+from fairlib.modules.planning.json_recovery import json_string_literal_end
 from fairlib.modules.planning.simple_react_kv import strip_chat_role_prefix
 
 # Marker literals aligned with simple_react_kv.match_simple_react_kv:

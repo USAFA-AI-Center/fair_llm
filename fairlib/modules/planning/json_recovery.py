@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Optional, Tuple
+from typing import Any, Callable, Optional, Tuple
 
+from fairlib.core.errors import NoJsonValueError
 from fairlib.core.events import (
     DegenerateOutputTrimmedEvent,
     LeadingJsonRecoveredEvent,
@@ -36,7 +37,6 @@ def event_text(text: str) -> str:
 
 # Raw control characters (a literal newline or tab) inside a string are
 # accepted, as safe_json_loads accepts them in a JSON response.
-_STRING_LITERAL_DECODER = json.JSONDecoder(strict=False)
 
 
 def json_string_literal_end(text: str) -> Optional[int]:
@@ -44,7 +44,8 @@ def json_string_literal_end(text: str) -> Optional[int]:
 
     text must start with a double quote; a backslash escapes the character
     after it. None means the literal is not closed within text. The escapes
-    themselves are not checked here; json_string_literal_text decodes.
+    themselves are not checked here;
+    fairlib.core.json_utils.json_string_literal_text decodes.
     """
     index = 1
     while index < len(text):
@@ -56,33 +57,6 @@ def json_string_literal_end(text: str) -> Optional[int]:
             return index + 1
         index += 1
     return None
-
-
-def json_string_literal_text(text: str) -> Optional[str]:
-    """The decoded text when text is exactly one complete JSON string literal, else None.
-
-    Surrounding whitespace is ignored. Anything else - a string that merely
-    contains quotes, opens with a quoted word followed by more text, holds
-    two literals, is unterminated, carries an invalid escape, or decodes to
-    a lone surrogate that cannot be encoded - is not a literal. The value is
-    decoded once: a literal whose text is itself quoted keeps its inner
-    quotes.
-    """
-    candidate = text.strip()
-    if len(candidate) < 2 or candidate[0] != '"' or candidate[-1] != '"':
-        return None
-    try:
-        value, end = _STRING_LITERAL_DECODER.raw_decode(candidate)
-    except ValueError:
-        # json.JSONDecodeError is a ValueError subclass.
-        return None
-    if end != len(candidate) or not isinstance(value, str):
-        return None
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:
-        return None
-    return value
 
 
 def emit_leading_json_recovered(
@@ -105,21 +79,22 @@ def emit_leading_json_recovered(
     )
 
 
+def _read_or_none(
+    read: Callable[[str], Tuple[Any, str, EscapeMix]], text: str
+) -> Optional[Tuple[Any, str, EscapeMix]]:
+    """read(text) with a core reader, or None when text holds no JSON value to read.
+
+    A value the decoder refuses (a repeated key, nesting too deep, a number
+    too long) keeps its PlannerParseError; NoJsonValueError means there is
+    no value here.
+    """
+    try:
+        return read(text)
+    except NoJsonValueError:
+        return None
+
+
 def try_load_leading_json_value(
-    response_text: str,
-    *,
-    event_bus: Optional[AbstractEventBus] = None,
-    provider: str = "mal",
-    emit_events: bool = True,
-) -> Optional[Tuple[Any, str]]:
-    """try_load_leading_json without the escape mix: (parsed_value, retained_text) or None."""
-    loaded = try_load_leading_json(
-        response_text, event_bus=event_bus, provider=provider, emit_events=emit_events
-    )
-    return None if loaded is None else (loaded[0], loaded[1])
-
-
-def try_load_leading_json(
     response_text: str,
     *,
     event_bus: Optional[AbstractEventBus] = None,
@@ -134,8 +109,9 @@ def try_load_leading_json(
     trailing text after it, and an optional chat role label before either.
 
     The read is lenient (read_leading_json: a raw newline inside a string
-    and an invalid backslash escape are accepted, a repeated key is
-    refused). Returns (parsed_value, retained_text, escapes), where
+    and an invalid backslash escape are accepted); a value the decoder
+    refuses (a repeated key, nesting too deep, a number too long) raises
+    its PlannerParseError. Returns (parsed_value, retained_text, escapes), where
     retained_text is the model's own text the value was read from, never
     its sanitized form, and escapes is where the read mixed literal
     backslashes with decoded escapes (EscapeMix), or None when no leading
@@ -146,10 +122,10 @@ def try_load_leading_json(
     """
     original = response_text
     candidate = strip_chat_role_prefix(response_text)
-    try:
-        data, retained, escapes = read_leading_json(candidate)
-    except json.JSONDecodeError:
+    read = _read_or_none(read_leading_json, candidate)
+    if read is None:
         return None
+    data, retained, escapes = read
     if emit_events:
         emit_leading_json_recovered(
             event_bus, provider=provider, original=original, retained=retained
@@ -163,31 +139,14 @@ def load_json_with_degenerate_fallback(
     sanitizer_enabled: bool,
     provider: str = "mal",
     event_bus: Optional[AbstractEventBus] = None,
-) -> Tuple[Any, Optional[str]]:
-    """load_json_response without the escape mix: (data, leading_retained)."""
-    data, leading_retained, _ = load_json_response(
-        response_text,
-        sanitizer_enabled=sanitizer_enabled,
-        provider=provider,
-        event_bus=event_bus,
-    )
-    return data, leading_retained
-
-
-def load_json_response(
-    response_text: str,
-    *,
-    sanitizer_enabled: bool,
-    provider: str = "mal",
-    event_bus: Optional[AbstractEventBus] = None,
 ) -> Tuple[Any, Optional[str], EscapeMix]:
     """Parse JSON from planner text, optionally retrying after degenerate trim.
 
     Raw text is parsed first. On failure, a leading chat role prefix is
     stripped and a whole-response markdown fence is unwrapped, and the
     first-value read (read_first_json_value) recovers the first JSON value
-    so trailing siblings are ignored. Only when that still fails, and only when the sanitizer is
-    enabled, a trimmed copy is attempted; success emits
+    so trailing siblings are ignored. Only when that still fails, and only
+    when the sanitizer is enabled, a trimmed copy is attempted; success emits
     DegenerateOutputTrimmedEvent. A fence unwrap that changed the text
     emits MarkdownFenceStrippedEvent.
 
@@ -196,9 +155,10 @@ def load_json_response(
     discarded (never its sanitized form), else None, and escapes is where
     the lenient read mixed literal backslashes with decoded escapes
     (EscapeMix), so a planner can refuse a tool call whose tool_input
-    mixes them while a final answer keeps the lenient read. A value the core
-    decoder refuses (a repeated key, nesting too deep, a number too long)
-    raises its PlannerParseError. This helper does not emit
+    mixes them while a final answer keeps the lenient read. Text that holds
+    no JSON value raises the decoder's json.JSONDecodeError for the whole
+    text; a value the core decoder refuses (a repeated key, nesting too
+    deep, a number too long) raises its PlannerParseError. This helper does not emit
     LeadingJsonRecoveredEvent; callers emit it after accepting the value as
     a plan step.
     """
@@ -228,29 +188,21 @@ def load_json_response(
             unfenced = role_unfenced
             if role_unfenced != role_stripped:
                 fence_changed = True
-            try:
-                if role_unfenced.strip().startswith(
-                    "{"
-                ) or role_unfenced.strip().startswith("["):
-                    data, recovered_retained, escapes = read_first_json_value(
-                        role_unfenced
-                    )
-            except json.JSONDecodeError:
-                data = None
+            if role_unfenced.strip().startswith(("{", "[")):
+                read = _read_or_none(read_first_json_value, role_unfenced)
+                if read is not None:
+                    data, recovered_retained, escapes = read
         else:
             # The fence is already unwrapped; try a role strip on it. No
             # first-value read here, which would bypass the degenerate-output
             # sanitizer for duplicated objects inside one fence.
             role_on_unfenced = strip_chat_role_prefix(unfenced).strip()
             if role_on_unfenced != unfenced.strip() and (
-                role_on_unfenced.startswith("{") or role_on_unfenced.startswith("[")
+                role_on_unfenced.startswith(("{", "["))
             ):
-                try:
-                    data, recovered_retained, escapes = read_first_json_value(
-                        role_on_unfenced
-                    )
-                except json.JSONDecodeError:
-                    data = None
+                read = _read_or_none(read_first_json_value, role_on_unfenced)
+                if read is not None:
+                    data, recovered_retained, escapes = read
 
         if data is None:
             if not sanitizer_enabled:
@@ -258,16 +210,14 @@ def load_json_response(
             cleaned = sanitize_degenerate_output(unfenced)
             if cleaned == unfenced:
                 raise original_error
-            try:
-                cleaned_role = strip_chat_role_prefix(cleaned).strip()
-                cleaned_unfenced = strip_markdown_fence(cleaned_role)
-                if cleaned_unfenced != cleaned_role:
-                    fence_changed = True
-                data, recovered_retained, escapes = read_first_json_value(
-                    cleaned_unfenced
-                )
-            except json.JSONDecodeError:
+            cleaned_role = strip_chat_role_prefix(cleaned).strip()
+            cleaned_unfenced = strip_markdown_fence(cleaned_role)
+            if cleaned_unfenced != cleaned_role:
+                fence_changed = True
+            read = _read_or_none(read_first_json_value, cleaned_unfenced)
+            if read is None:
                 raise original_error
+            data, recovered_retained, escapes = read
 
             if event_bus is not None:
                 event_bus.emit(

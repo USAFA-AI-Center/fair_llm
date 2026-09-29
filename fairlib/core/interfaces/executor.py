@@ -1,3 +1,10 @@
+"""Abstract interface for a tool-executing component (AbstractToolExecutor).
+
+The executor is the seam between the planner and the typed tool contract;
+AbstractToolExecutor states how it converts a planner's tool_input and
+dispatches a turn's calls.
+"""
+
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, List, Optional, Sequence
@@ -9,62 +16,6 @@ from fairlib.core.message import Action
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.security import AbstractSecurityManager
-
-"""
-Abstract interface for a tool-executing component.
-
-The executor is the seam between the planner and the typed tool contract. It
-receives the planner's raw tool_input (a string, a dict, or an already-built
-model), converts it to the target tool's input schema, awaits the tool, and
-returns the rendered observation string. Execution is async only: the agent
-loop awaits it, and tools are async by contract.
-
-Conversion never dispatches input the schema rejects, never drops or picks
-from what the model wrote, and never guesses where a value ends. A dict, an
-already-built model of another class (read as the dict it holds; one that
-holds no dict is refused) and a string holding one JSON object are
-validated by the schema, and the input is then compared with the validated
-value by fairlib.core.prompts.schema_render.input_key_refusals: every dict
-that validated into a model is compared with the model validation chose (a
-nested one, one in a list, tuple or dict value, the member of a Union or a
-discriminated union, an Optional or Annotated one), a TypedDict's or dict's
-key that validation dropped counts, and a dataclass is compared with its
-fields. A key that model does not validate by
-(fairlib.core.prompts.schema_render.schema_key_names), or a field written
-under two of its spellings, is refused with ToolInputValidationError naming
-its dotted path. A model that declares extra="allow"
-(fairlib.core.interfaces.tools.accepts_undeclared_keys) takes keys it does
-not name at its own level. A set's or a lazily validated iterable's members
-have no order to pair and are not compared. A RootModel schema's input is
-its root value (a RootModel of a dict takes any keys, and the models it
-holds are compared). A StringInput schema takes an object without the
-input key, or a model holding no dict, as JSON text in input, since it is
-its payload. A blank string is a no-argument call for a schema with no
-required field and is refused for any other schema. Any other string is
-classified against the schema
-(fairlib.core.prompts.schema_render.read_tool_input_text, the classifier
-the text planners share) and converted by its shape. One JSON object with
-nothing after it is converted as that dict. Text that opens as a JSON call
-but is not one JSON object with nothing after it (a brace, a quoted key of
-any name and a colon, or an unquoted declared key and a colon), that the
-JSON decoder refuses (a repeated key, nesting too deep, a number too long,
-literal backslashes mixed with letter escapes such as \\b), a lone brace,
-the fields written without the braces, or a JSON array of such objects is
-refused. Text beginning with a declared key, in any case, and = or : is a
-rendering of the schema, not a value, and is refused. Any other text is
-wrapped only into a single text target: a schema with one field, or with
-one required field and the rest defaulted; a RootModel schema validates
-the text as its root value.
-
-Every refusal is a ToolInputValidationError raised before dispatch, with
-the schema hint. The hint and the catalog name each field by the key the
-schema validates by (its alias when the schema accepts only aliases).
-
-A turn's tool calls are dispatched through aexecute_batch, which schedules
-calls by their declared side-effect class and returns one ToolCallResult per
-call in the original order. A failure is a result with succeeded False
-carrying the typed error, never an exception raised across the batch boundary.
-"""
 
 
 @dataclass(frozen=True)
@@ -108,6 +59,64 @@ class AbstractToolExecutor(ABC):
     """
     An abstract interface for a class that executes tools, decoupling the
     agent's decision-making from how a tool is run (local, sandboxed, remote).
+
+    The executor receives the planner's raw tool_input (a string, a dict, or
+    an already-built model), converts it to the target tool's input schema,
+    awaits the tool, and returns the rendered observation string. Execution
+    is async only: the agent loop awaits it, and tools are async by
+    contract.
+
+    Conversion never dispatches input the schema rejects, never drops or
+    picks from what the model wrote, and never guesses where a value ends.
+    A dict, an already-built model of another class (read as the dict it
+    dumps by alias; one that holds no dict is refused) and a string holding
+    one JSON object are compared, before validation, with the tool's input
+    JSON Schema (fairlib.core.tool_input_schema.input_json_schema, the
+    schema the catalog renders), key by key at every depth
+    (undeclared_input_keys): an object level takes the keys its properties
+    name; a level declaring additionalProperties true (extra="allow") takes
+    any key and the tool decides; a map takes any key, and an
+    integer-keyed map each integer once, written in plain form; a Json
+    string field's text is read as JSON and its keys compared; a union
+    takes a key only when every member the value could be declares it, and
+    a discriminated union reads the member its tag names. Any other key is
+    refused with ToolInputValidationError naming its dotted path, before the
+    tool runs; the input is then validated by the schema. A StringInput
+    schema takes an object without the input key, or a model holding no
+    dict, as JSON text in input, since it is its payload. A blank string is
+    a no-argument call for a schema with no required field and is refused
+    for any other schema.
+
+    Any other string is classified against the schema
+    (fairlib.core.prompts.schema_render.read_tool_input_text, the classifier
+    the text planners share) and converted by its shape. One JSON object
+    with nothing after it is converted as that dict. Text wrapped in a
+    markdown code fence is refused: the fence is layout, and the value is
+    never unwrapped from it. Text that opens as a JSON call but is not one
+    JSON object with nothing after it (a brace, a quoted key of any name and
+    a colon, or an unquoted declared key and a colon), that the JSON decoder
+    refuses (a repeated key, nesting too deep, a number too long, literal
+    backslashes mixed with letter escapes such as \\b), a lone brace, the
+    fields written without the braces, or a JSON array of such objects is
+    refused. Text beginning with a declared key, in any case, and = or : is
+    a rendering of the schema, not a value, and is refused. Text that is
+    exactly one JSON string literal is its decoded value, and any other
+    text the value as written; either is wrapped only into a single text
+    target (a schema with one field, or with one required field and the
+    rest defaulted), and a literal for any other schema is refused.
+
+    Every refusal is a ToolInputValidationError raised before dispatch, with
+    the schema hint. The hint and the catalog name each field by its wire
+    key, the key the schema validates it by (its alias, or its name when
+    the schema sets validate_by_alias=False). A tool whose input_schema has
+    no input JSON Schema (a registry that bypassed register_tool) fails the
+    call with ToolInvocationError, not an input error.
+
+    A turn's tool calls are dispatched through aexecute_batch, which
+    schedules calls by their declared side-effect class and returns one
+    ToolCallResult per call in the original order. A failure is a result
+    with succeeded False carrying the typed error, never an exception raised
+    across the batch boundary.
 
     Observability is opt-in per executor, the same policy the planner and the
     chat model follow for bind_event_bus. aexecute and aexecute_batch are the
@@ -164,7 +173,7 @@ class AbstractToolExecutor(ABC):
             tool_name: The name of the tool to execute.
             tool_input: The raw input the planner produced for the tool. The
                 executor converts it to the tool's input schema before the
-                tool runs, under the conversion rules in the module
+                tool runs, under the conversion rules in the class
                 docstring; input it cannot convert is refused, never
                 dispatched.
 
@@ -175,8 +184,8 @@ class AbstractToolExecutor(ABC):
             ToolInvocationError: when the named tool is missing, the input
                 cannot be converted to the tool's schema (the subclass
                 ToolInputValidationError, with the schema hint: a key the
-                schema does not declare, a field given twice, a broken or
-                blank input, or a value validation refuses), security
+                schema does not declare, a fenced, broken or blank input,
+                or a value validation refuses), security
                 validation rejects the input, or the tool itself fails. The
                 error carries the tool name so the agent loop can route on it
                 without parsing the observation string.

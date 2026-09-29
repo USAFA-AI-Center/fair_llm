@@ -44,7 +44,11 @@ from fairlib.modules.planning.base_text_planner import (
 )
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
-    load_json_response,
+    load_json_with_degenerate_fallback,
+)
+from fairlib.modules.planning.simple_react_kv import (
+    foreign_final_answer_refusal,
+    writes_foreign_final_answer,
 )
 
 logger = get_logger(__name__)
@@ -197,7 +201,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 raw_output.
         """
         try:
-            data, leading_retained, escapes = load_json_response(
+            data, leading_retained, escapes = load_json_with_degenerate_fallback(
                 response_text,
                 sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
                 provider=getattr(self, "_provider", "mal"),
@@ -207,10 +211,23 @@ class MultiActionReActPlanner(BaseTextPlanner):
             # AttributeError: a non-string reached the parser directly; the
             # base preamble guards only the plan path.
             logger.warning("MultiActionReActPlanner: response was not valid JSON.")
-            raise PlannerParseError(
+            message = (
                 "MultiActionReActPlanner: LLM response was not valid JSON. The "
                 "contract requires a single JSON object with a 'thought' string "
-                "and a non-empty 'actions' array.",
+                "and a non-empty 'actions' array."
+            )
+            if writes_foreign_final_answer(response_text):
+                message = (
+                    foreign_final_answer_refusal(
+                        "a final answer is the one action "
+                        '{"tool_name": "final_answer", "tool_input": "<the answer>"} '
+                        "in 'actions'"
+                    )
+                    + " "
+                    + message
+                )
+            raise PlannerParseError(
+                message,
                 raw_output=repr(response_text)
                 if not isinstance(response_text, str)
                 else response_text,

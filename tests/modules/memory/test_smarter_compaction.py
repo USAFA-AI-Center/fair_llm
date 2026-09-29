@@ -306,7 +306,9 @@ async def test_pinned_tail_snip_emits_event_when_budget_stays_over():
     mem.add_message(pinned_tail)
     assert mem._over_token_budget()
     out = await mem.aget_history()
-    assert llm.calls == 1
+    # The earlier turns and the steps after the latest request are
+    # summarized apart, one call each.
+    assert llm.calls == 2
     pinned_events = [
         e for e in events if e.reason == SummarizationReason.PINNED_OBSERVATION_SNIPPED
     ]

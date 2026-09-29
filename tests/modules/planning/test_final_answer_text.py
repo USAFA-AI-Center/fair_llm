@@ -103,6 +103,7 @@ _LITERALS = [
     ('"Line one\nLine two"', "Line one\nLine two"),
     ('""', ""),
     ('"caf\\u00e9"', "caf\u00e9"),
+    ('"bad escape \\q here"', "bad escape \\q here"),
 ]
 
 # Text that merely contains quotes, or opens with a quote without being
@@ -114,7 +115,7 @@ _NOT_LITERALS = [
     '"Paris is the capital.',
     'Paris is the capital."',
     '"a" "b"',
-    '"bad escape \\q here"',
+    '"mixed \\q and \\n escapes"',
     '"',
     '"42"x',
     '"\\ud800"',

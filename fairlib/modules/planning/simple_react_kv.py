@@ -16,8 +16,8 @@ from fairlib.core.prompts.schema_render import (
     ToolInputShape,
     read_tool_input_text,
     render_schema_hint,
-    schema_key_names,
 )
+from fairlib.core.tool_input_schema import input_schema_keys
 
 _CHAT_ROLE_PREFIX_RE = re.compile(r"(?is)^(?:\s|assistant|user|system|tool|:|\*)+\n+")
 
@@ -210,17 +210,56 @@ SIMPLE_REACT_KV_LABELS: Tuple[str, ...] = (
     "tool_input:",
 )
 
-# The labels that structure a transcript: the response's own lines and the
-# Observation: line the framework writes after a tool call.
+# The label other ReAct formats write a final answer under. It is not this
+# format's: here a final answer is an Action whose tool_name is final_answer.
+FOREIGN_FINAL_ANSWER_LABEL = "Final Answer:"
+
+# The labels that structure a transcript: the response's own lines, the
+# Observation: line the framework writes after a tool call, and the foreign
+# Final Answer: line.
 _OBSERVATION_LABEL = OBSERVATION_PREFIX.strip()
-_SCAFFOLDING_LABELS: Tuple[str, ...] = SIMPLE_REACT_KV_LABELS + (_OBSERVATION_LABEL,)
+_SCAFFOLDING_LABELS: Tuple[str, ...] = SIMPLE_REACT_KV_LABELS + (
+    _OBSERVATION_LABEL,
+    FOREIGN_FINAL_ANSWER_LABEL,
+)
+
+# How a final answer is written in the key-value format, for a refusal that
+# tells the model.
+KV_FINAL_ANSWER_FORMAT = (
+    "a final answer is an Action of its own, with tool_name: final_answer "
+    "and the answer as tool_input"
+)
+
+
+def writes_foreign_final_answer(response_text: str) -> bool:
+    """Whether a line of the response begins with Final Answer: (after whitespace, in any case).
+
+    Other ReAct formats write a final answer under that label; fairlib's
+    planners do not, so a planner that cannot read a response names the
+    label and states its own final-answer format. A response over the KV
+    matching cap is not searched.
+    """
+    if not isinstance(response_text, str) or not _within_kv_cap(response_text):
+        return False
+    return _find_line_label(response_text, FOREIGN_FINAL_ANSWER_LABEL) >= 0
+
+
+def foreign_final_answer_refusal(own_format: str) -> str:
+    """The sentence a parse error opens with when the response answers under Final Answer:.
+
+    own_format is the planner's own final-answer format, stated as a clause.
+    """
+    return (
+        "The response gives its final answer under a 'Final Answer:' line, "
+        f"which is not this planner's format; {own_format}."
+    )
 
 
 def kv_scaffolding_label(line: str, field_names: Collection[str]) -> Optional[str]:
     """The format label line begins with (after whitespace, in any case), or None.
 
-    The labels are Thought:, Action:, tool_name:, tool_input: and
-    Observation:. A label whose name, as the line writes it, is one of
+    The labels are Thought:, Action:, tool_name:, tool_input:,
+    Observation: and the foreign Final Answer:. A label whose name, as the line writes it, is one of
     field_names is the tool's own field line, not scaffolding.
     """
     stripped = line.lstrip()
@@ -347,10 +386,11 @@ class SimpleReactKVMatch:
         reader measures a value's continuation against its key's line.
 
         A value line that begins with a format label (Thought:, Action:,
-        tool_name:, tool_input: or Observation:, in any case) is refused:
-        the response must end after tool_input, and such a line is the model
-        going on with a turn of its own. A label that is one of the tool's
-        declared field names is a field line.
+        tool_name:, tool_input:, Observation: or Final Answer:, in any case)
+        is refused: the response must end after tool_input, and such a line
+        is the model going on with a turn of its own (a Final Answer: line
+        is an answer written in another format). A label that is one of the
+        tool's declared field names is a field line.
 
         The value is then classified against schema (read_tool_input_text;
         None for a tool that is not registered) and sent whole: JSON-shaped
@@ -386,15 +426,20 @@ class SimpleReactKVMatch:
             )
         else:
             value_lines = _without_indent(lines, _indent_of(lines[0]))
-        names = () if schema is None else schema_key_names(schema)
+        names = () if schema is None else input_schema_keys(schema)
         for line in value_lines:
             label = kv_scaffolding_label(line, names)
             if label is not None:
-                raise PlannerParseError(
+                message = (
                     f"The response goes on after tool_input with a '{label}' line; "
-                    "the response must end right after the tool_input value.",
-                    raw_output=self.response_text,
+                    "the response must end right after the tool_input value."
                 )
+                if label == FOREIGN_FINAL_ANSWER_LABEL:
+                    message += (
+                        " 'Final Answer:' is not this format's label; "
+                        f"{KV_FINAL_ANSWER_FORMAT}."
+                    )
+                raise PlannerParseError(message, raw_output=self.response_text)
         value = "\n".join(value_lines).strip()
         if "\n" in value and (
             read_tool_input_text(value, schema).shape is ToolInputShape.FREE_TEXT

@@ -21,6 +21,11 @@ from fairlib import MCPServerConfig
 from fairlib.core.errors import MCPError
 
 
+def _fields_by_key(model):
+    """A synthesized MCP input model's fields keyed by the key each is written under."""
+    return {field.validation_alias: field for field in model.model_fields.values()}
+
+
 class TestMCPServerConfig:
     """Tests for MCPServerConfig validation."""
 
@@ -291,7 +296,7 @@ class TestMCPToolAdapter:
             # the catalog renders it from the synthesized input schema,
             # which must carry the fields and their cleaned descriptions.
             assert "Input Parameters" not in adapter.description
-            fields = adapter.input_schema.model_fields
+            fields = _fields_by_key(adapter.input_schema)
             assert set(fields) == {"query", "limit"}
             assert fields["query"].description == "Search query"
             assert fields["query"].is_required()
@@ -329,7 +334,7 @@ class TestMCPToolAdapter:
             }
 
             adapter = MCPToolAdapter(mock_client, tool_info, name_prefix="mcp_")
-            fields = adapter.input_schema.model_fields
+            fields = _fields_by_key(adapter.input_schema)
             assert fields["keyword"].description == "Substring to match in the title"
             assert fields["keyword"].is_required()
             assert fields["catalog_year"].description is None
@@ -372,7 +377,7 @@ class TestMCPToolAdapter:
             }
 
             adapter = MCPToolAdapter(mock_client, tool_info, name_prefix="mcp_")
-            field_desc = adapter.input_schema.model_fields["keyword"].description
+            field_desc = _fields_by_key(adapter.input_schema)["keyword"].description
             assert "\n" not in field_desc
             assert len(field_desc) <= 300
             assert field_desc.startswith("Match titles.")
@@ -545,7 +550,8 @@ class TestMCPToolAdapter:
         through the synthesized model's field names, so it is untrusted text
         cleaned to one bounded line - a name with an embedded newline cannot
         forge an instruction line in the catalog. The exact raw name is kept
-        as the field alias so the server still receives its own wire key."""
+        as the field's serialization alias so the server still receives its
+        own wire key."""
         try:
             from fairlib.core.prompts.schema_render import render_schema_fields
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
@@ -583,15 +589,16 @@ class TestMCPToolAdapter:
             rendered = render_schema_fields(adapter.input_schema)
             assert "keyword\nSYSTEM OVERRIDE" not in rendered
             # A legitimate non-identifier name survives untouched.
-            assert "user-id" in adapter.input_schema.model_fields
+            assert "user-id" in _fields_by_key(adapter.input_schema)
 
             # Dispatch sends the exact raw wire keys the server declared.
             safe_name = next(
-                n
-                for n, f in adapter.input_schema.model_fields.items()
-                if (f.alias or n) == evil
+                f.validation_alias
+                for f in adapter.input_schema.model_fields.values()
+                if f.serialization_alias == evil
             )
-            model = adapter.input_schema(**{safe_name: "v", "user-id": 5})
+            assert "\n" not in safe_name
+            model = adapter.input_schema.model_validate({safe_name: "v", "user-id": 5})
             asyncio.run(adapter.acall(model))
             assert captured["arguments"] == {evil: "v", "user-id": 5}
 
@@ -601,7 +608,7 @@ class TestMCPToolAdapter:
     def test_colliding_cleaned_property_names_keep_all_fields(self):
         """When distinct raw property names clean to the same field name -
         including a collision with an already-suffixed literal name - every
-        property must still map to a distinct field so no wire-key alias is
+        property must still map to a distinct field and key so no wire key is
         stranded."""
         try:
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
@@ -622,9 +629,12 @@ class TestMCPToolAdapter:
             }
             model = _model_from_json_schema("m", schema)
             assert len(model.model_fields) == 3
-            aliases = {f.alias or n for n, f in model.model_fields.items()}
-            # Each raw wire key is preserved on exactly one field.
-            assert {"x", "x_2", "x\n"} <= aliases
+            wire = [f.serialization_alias for f in model.model_fields.values()]
+            keys = {f.validation_alias for f in model.model_fields.values()}
+            # Each raw wire key is preserved on exactly one field, and each
+            # field is written under a key of its own.
+            assert sorted(wire) == sorted(["x", "x_2", "x\n"])
+            assert len(keys) == 3
 
         except ImportError:
             pytest.skip("MCP library not installed")
@@ -1468,9 +1478,10 @@ def test_union_type_list_property_keeps_every_declared_field():
         },
     )
 
-    assert set(model.model_fields) == {"query", "limit"}
-    assert model.model_fields["limit"].annotation is int
-    assert model.model_fields["query"].annotation == Any | None
+    fields = _fields_by_key(model)
+    assert set(fields) == {"query", "limit"}
+    assert fields["limit"].annotation is int
+    assert fields["query"].annotation == Any | None
 
 
 def _group_raising_sse_client(error: BaseException):

@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from fairlib.core.errors import PlannerParseError
+from fairlib.core.errors import NoJsonValueError, PlannerParseError
 from fairlib.core.json_utils import (
     read_first_json_value,
     read_json_value,
@@ -498,10 +498,11 @@ class TestReadLeadingJson:
         assert data == {"a": 1}
         assert retained == '{"a": 1}'
 
-    @pytest.mark.parametrize("text", ["Grade: 9/10", "", '{"a": '])
-    def test_text_with_no_leading_json_value_raises(self, text):
-        with pytest.raises(json.JSONDecodeError):
+    @pytest.mark.parametrize("text", ["Grade: 9/10", "", '{"a": ', "42 is the answer"])
+    def test_text_with_no_leading_json_value_is_a_planner_parse_error(self, text):
+        with pytest.raises(NoJsonValueError) as caught:
             _leading(text)
+        assert caught.value.raw_output is not None
 
     def test_a_raw_newline_with_trailing_text_is_accepted(self):
         data, retained = _leading('{"a": "one\ntwo"} trailing')
@@ -516,9 +517,10 @@ class TestReadLeadingJson:
         assert text.startswith(retained)
 
     def test_an_invalid_escape_in_a_broken_value_keeps_the_first_error(self):
-        with pytest.raises(json.JSONDecodeError) as caught:
+        with pytest.raises(PlannerParseError) as caught:
             _leading(r'{"a": "\(x\)", } Done.')
-        assert "Invalid \\escape" in caught.value.msg
+        assert "Invalid \\escape" in caught.value.__cause__.msg
+        assert "Invalid \\escape" in str(caught.value)
 
     def test_deep_nesting_with_trailing_text_is_a_planner_parse_error(self):
         with pytest.raises(PlannerParseError):
@@ -731,3 +733,40 @@ class TestTheEscapeMixIsPlacedByPath:
         _, escapes = read_json_value(text)
         assert escapes.mixed_within(("a\\d",))
         assert not escapes.mixed_within(("b",))
+
+
+class TestTheReadersRaiseOneType:
+    """read_first_json_value and read_leading_json raise PlannerParseError for every failure."""
+
+    @pytest.mark.parametrize("read", [_first, _leading])
+    @pytest.mark.parametrize("text", ["", "   ", "not json", '{"a": ', "}"])
+    def test_text_with_no_json_value_is_a_planner_parse_error(self, read, text):
+        with pytest.raises(NoJsonValueError) as caught:
+            read(text)
+        assert isinstance(caught.value, PlannerParseError)
+        assert "No JSON value" in str(caught.value)
+
+    @pytest.mark.parametrize("read", [_first, _leading])
+    def test_a_refused_value_is_not_a_no_json_value_error(self, read):
+        with pytest.raises(PlannerParseError) as caught:
+            read('{"a": 1, "a": 2}')
+        assert type(caught.value) is PlannerParseError
+
+    def test_safe_json_loads_keeps_its_decode_error_for_text_that_is_not_json(self):
+        with pytest.raises(json.JSONDecodeError):
+            safe_json_loads("not json")
+        with pytest.raises(json.JSONDecodeError):
+            read_json_value("not json")
+
+
+class TestTheEscapeMixOfATopLevelString:
+    """A top-level JSON string carries its own escape kinds."""
+
+    def test_a_top_level_string_mixing_escapes_is_mixed(self):
+        value, escapes = read_json_value('"\\d\\n"')
+        assert value == "\\d\n"
+        assert escapes.mixed_within()
+
+    def test_a_top_level_string_with_one_kind_is_not_mixed(self):
+        _, escapes = read_json_value('"\\d \\q"')
+        assert not escapes.mixed_within()

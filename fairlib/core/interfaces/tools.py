@@ -25,7 +25,7 @@ from typing import (
     cast,
 )
 
-from pydantic import BaseModel, RootModel
+from pydantic import BaseModel
 
 from fairlib.core.errors import (
     AmbiguousToolError,
@@ -35,9 +35,10 @@ from fairlib.core.errors import (
     ToolInvocationError,
     ToolNotFoundError,
 )
-from fairlib.core.limits import exact_isinstance, exception_text, type_name
+from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.sandbox import IsolationLevel, JsonValue
+from fairlib.core.tool_input_schema import input_json_schema
 
 
 class SideEffect(Enum):
@@ -137,24 +138,6 @@ def is_payload_schema(schema: object) -> bool:
     return isinstance(schema, type) and issubclass(schema, StringInput)
 
 
-def is_root_schema(schema: object) -> bool:
-    """Whether schema is a RootModel: its input is the root value itself, with no field keys."""
-    return isinstance(schema, type) and issubclass(schema, RootModel)
-
-
-def accepts_undeclared_keys(schema: object) -> bool:
-    """Whether schema declares that it takes keys it does not name (extra="allow").
-
-    Such a schema is an open bag at its own level, with or without declared
-    fields: an executor passes the keys it does not name on to validation,
-    and the tool decides on them. Every other schema's input must use only
-    the keys it declares, and an executor refuses any other key.
-    """
-    if not (isinstance(schema, type) and issubclass(schema, BaseModel)):
-        return False
-    return schema.model_config.get("extra") == "allow"
-
-
 # Sentinel for a tool verified to make no agent-side TCP connections (stdio MCP).
 VERIFIED_NO_AGENT_SIDE_EGRESS = object()
 
@@ -237,6 +220,18 @@ class AbstractTool(ABC):
     production; it passes a validated instance of input_schema and renders
     the returned output, so a tool never sees a raw string and never returns
     one.
+
+    input_schema is a pydantic BaseModel with named fields, not a RootModel.
+    Its JSON Schema as fairlib.core.tool_input_schema.input_json_schema
+    builds it declares every key the tool takes, at every depth: the tool
+    catalog renders it and the executor refuses any other key before the
+    tool runs. An aliased field is written under its alias (under its name
+    when the schema sets validate_by_alias=False); a model, TypedDict or
+    pydantic dataclass that declares extra="allow" takes other keys at its
+    own level, and the tool decides on them. Registration refuses, with
+    ConfigurationError, a schema pydantic cannot describe, one that reads a
+    key from a nested path (AliasPath), one where two fields read one key,
+    and one with a map keyed by anything other than text or an integer.
     """
 
     name: str
@@ -413,8 +408,10 @@ class AbstractToolRegistry(ABC):
 
     Reserved tool names: final_answer (FINAL_ANSWER_TOOL) is the planner
     final-answer sentinel and must not be registered as a tool. register_tool
-    is a template method that enforces that on every concrete registry before
-    calling _register_tool.
+    is a template method that enforces that, and the input_schema contract
+    AbstractTool states (_validate_input_schema), on every concrete registry
+    before calling _register_tool. A registry that adds tools another way
+    (discovery) applies both checks to each tool it adds.
     """
 
     def _validate_tool_name(self, tool: AbstractTool) -> None:
@@ -428,9 +425,29 @@ class AbstractToolRegistry(ABC):
                 f"final-answer sentinel {FINAL_ANSWER_TOOL!r}."
             )
 
+    def _validate_input_schema(self, tool: AbstractTool) -> None:
+        """Refuse a tool whose input_schema has no input JSON Schema (input_json_schema).
+
+        Raises:
+            ConfigurationError: naming the tool and the reason: the schema is
+                not a BaseModel with named fields (a RootModel is not), pydantic
+                cannot generate its JSON Schema, it reads a key from a nested
+                path, two fields read one key, or a map is keyed by anything
+                other than text or an integer.
+        """
+        name = getattr(tool, "name", None)
+        label = exact_str(name) if exact_isinstance(name, str) else type_name(tool)
+        try:
+            input_json_schema(getattr(tool, "input_schema", None))
+        except ConfigurationError as exc:
+            raise ConfigurationError(
+                f"Tool '{label}' input_schema is refused: {exception_text(exc)}"
+            ) from exc
+
     def register_tool(self, tool: AbstractTool) -> None:
         """Add a tool to the registry, keyed by its name."""
         self._validate_tool_name(tool)
+        self._validate_input_schema(tool)
         self._register_tool(tool)
 
     @abstractmethod

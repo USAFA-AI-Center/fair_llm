@@ -208,7 +208,7 @@ limits:
     max_write_bytes: 0           # file write tool input
   shell:
     default_timeout_seconds: 0   # applied when a call passes no timeout; 0 = none
-    max_timeout_seconds: 0       # largest timeout a call may request; when set, a call with no timeout is refused
+    max_timeout_seconds: 0       # largest timeout a call may request; when set, a call left with no timeout (none passed and no default) is refused
   compute:
     # Ceilings on a bounded or isolated child process (a security manager's
     # bounded run, a tool that declares an isolation level, and the code
