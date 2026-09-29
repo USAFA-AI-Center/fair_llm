@@ -1712,3 +1712,70 @@ def test_a_labelled_case_of_a_tool_its_child_cannot_rebuild_fails_child_construc
     report = _report_within(case, 600)
     assert _status(report, "child_construction") is CheckStatus.FAILED, report.render()
     assert "'root'" in _detail(report, "child_construction")
+
+
+class _AliasOnlyInput(BaseModel):
+    destination_dir: str = Field(alias="dest", description="Where to move it.")
+
+
+class _AliasOrNameInput(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    destination_dir: str = Field(alias="dest", description="Where to move it.")
+
+
+@pytest.mark.parametrize(
+    ("schema", "key"),
+    [(_AliasOnlyInput, "dest"), (_AliasOrNameInput, "destination_dir")],
+)
+def test_the_catalog_check_names_each_field_by_its_wire_key(schema, key):
+    """A field is found in the catalog under the key the schema validates it by."""
+
+    class _MoverTool(EchoTool):
+        name = "mover"
+        input_schema = schema
+
+    report = check_tool_conformance(ToolConformanceCase(tool=_MoverTool()))
+    assert _status(report, "catalog_from_schema") is CheckStatus.PASSED, report.render()
+    assert f"{key!r}" in _detail(report, "catalog_from_schema")
+
+
+class _ChainedFailureEchoTool(EchoTool):
+    """Raises its typed error from the OSError that caused it."""
+
+    def _reply(self, tool_input: StringInput) -> ToolOutput:
+        if tool_input.input == "fail":
+            try:
+                raise FileNotFoundError("no such file")
+            except OSError as exc:
+                raise ToolInvocationError(
+                    "could not read", tool_name=self.name
+                ) from exc
+        return TextResult(result=f"echo: {tool_input.input} " * 4)
+
+
+class _BoundedChainedFailureEchoTool(_ChainedFailureEchoTool):
+    isolation = IsolationLevel.BOUNDED
+
+
+@pytest.mark.parametrize(
+    "tool_class", [_ChainedFailureEchoTool, _BoundedChainedFailureEchoTool]
+)
+def test_a_typed_failure_chained_from_its_cause_passes_in_process(tool_class):
+    """The tool's own typed error passes whatever it chains, level declared or not."""
+    report = check_tool_conformance(_case(tool_class()))
+    assert _status(report, "typed_failure") is CheckStatus.PASSED, report.render()
+    assert "ToolInvocationError" in _detail(report, "typed_failure")
+
+
+class _BoundedRawFailureEchoTool(_BoundedEchoTool):
+    def _reply(self, tool_input: StringInput) -> ToolOutput:
+        if tool_input.input == "fail":
+            raise FileNotFoundError("no such file")
+        return TextResult(result=f"echo: {tool_input.input} " * 4)
+
+
+def test_an_untyped_failure_of_an_in_process_bounded_tool_fails():
+    report = check_tool_conformance(_case(_BoundedRawFailureEchoTool()))
+    assert _status(report, "typed_failure") is CheckStatus.FAILED, report.render()
+    assert "FileNotFoundError" in _detail(report, "typed_failure")

@@ -7,6 +7,7 @@ ToolInvocationError on failure.
 
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -69,6 +70,13 @@ def test_nonexistent_root_is_configuration_error(tmp_path):
 def test_file_as_root_is_configuration_error(tree):
     with pytest.raises(ConfigurationError):
         ListDirTool(tree / "readme.md")
+
+
+@pytest.mark.parametrize("as_path", [False, True])
+def test_a_root_holding_a_nul_byte_is_configuration_error(tmp_path, as_path):
+    root = f"{tmp_path}/\0x"
+    with pytest.raises(ConfigurationError, match="NUL"):
+        ReadFileTool(Path(root) if as_path else root)
 
 
 @pytest.mark.asyncio

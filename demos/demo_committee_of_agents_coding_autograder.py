@@ -210,36 +210,22 @@ def _on_bounded_run(event: BoundedRunEvent) -> None:
     )
 
 
-def _preview(text: object, width: int = 160) -> str:
-    """One line of at most width characters, for compact event printouts."""
-    flat = " ".join(str(text).split())
-    return flat if len(flat) <= width else flat[: width - 3] + "..."
-
-
-def _head_and_tail(text: str, width: int = 200) -> str:
-    """The start and the end of a model output, where a malformed one breaks."""
-    flat = " ".join(text.split())
-    if len(flat) <= 2 * width:
-        return flat
-    return f"{flat[:width]} ... {flat[-width:]}"
-
-
 def _watch_seat(bus: AgentEventBus, seat: str) -> AgentEventBus:
     """Print one seat's tool calls, parse errors and loop guards, labelled."""
 
     def _pre(event: ToolCallPreEvent) -> None:
-        print(f"[{seat}] call {event.tool_name}: {_preview(event.tool_input)}")
+        print(f"[{seat}] call {event.tool_name}:\n{event.tool_input}")
 
     def _post(event: ToolCallPostEvent) -> None:
         status = "ok" if event.succeeded else "FAILED"
-        print(f"[{seat}] {event.tool_name} {status}: {_preview(event.observation)}")
+        print(f"[{seat}] {event.tool_name} {status}:\n{event.observation}")
 
     def _parse_error(event: PlannerParseErrorEvent) -> None:
         raw = event.raw_output or ""
         print(
             f"[{seat}] planner parse error (attempt {event.attempt}, "
             f"retry={event.will_retry}, truncated={event.truncated}, "
-            f"{len(raw)} chars): {_head_and_tail(raw)}"
+            f"{len(raw)} chars):\n{raw}"
         )
 
     def _guard(event: LoopGuardTrippedEvent) -> None:
@@ -403,7 +389,7 @@ async def grade_single_submission(
     Orchestrates the multi-agent grading process for a single code submission.
 
     The committee sees the submission only under its anonymous label (for
-    example "Submission A"), never its file name, so a name such as
+    example "Submission 1"), never its file name, so a name such as
     student1_excellent cannot reach a reviewer and bias the grade.
     """
     submission_filename = Path(
@@ -635,7 +621,7 @@ async def grade_single_submission(
         logger.info(
             f"Successfully completed agent run for {submission_filename}. Raw output:\n{final_evaluation}"
         )
-        print(f"[manager] final answer: {_preview(final_evaluation)}")
+        print(f"[manager] final answer:\n{final_evaluation}")
         # The grading tool's typed GradeResult, captured off the event bus at
         # its source, is the authoritative structured grade; the manager's
         # final text is presentation on top of it. Fall back to the raw text
@@ -720,16 +706,15 @@ async def main(
 
     # The committee grades anonymous labels; the mapping back to file names
     # stays with the demo and is printed here and in the summary.
-    labels = {
-        Path(submission.metadata["source"]).name: f"Submission {chr(ord('A') + i)}"
-        for i, submission in enumerate(student_submissions)
-    }
+    # Each submission is labelled by its position in the batch, so two
+    # files that share a name get their own labels.
+    labels = [f"Submission {i}" for i in range(1, len(student_submissions) + 1)]
     print("\nThe committee sees anonymous labels only:")
-    for filename, label in labels.items():
-        print(f"  {label} = {filename}")
+    for label, submission in zip(labels, student_submissions):
+        print(f"  {label} = {submission.metadata['source']}")
 
     summary: List[str] = []
-    for submission in student_submissions:
+    for label, submission in zip(labels, student_submissions):
         filename = Path(submission.metadata["source"]).name
         try:
             grade_json = await grade_single_submission(
@@ -738,7 +723,7 @@ async def main(
                 test_code_content,
                 rubric_content,
                 run_tests,
-                labels[filename],
+                label,
             )
             original_filename = Path(submission.metadata["source"]).stem
             report_filepath = output_path / f"{original_filename}_grade_report.txt"
@@ -747,9 +732,7 @@ async def main(
             )
             report_filepath.write_text(report_content, encoding="utf-8")
             logger.info(f"Grade report saved to: {report_filepath}")
-            summary.append(
-                f"{labels[filename]} ({filename}): {_score_line(grade_json)}"
-            )
+            summary.append(f"{label} ({filename}): {_score_line(grade_json)}")
         except Exception as e:
             logger.error(
                 f"A critical error occurred while processing {submission.metadata.get('source', 'a submission')}. Skipping. Error: {e}",

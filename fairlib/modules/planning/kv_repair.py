@@ -1,8 +1,7 @@
-"""Read schema-field text renderings in tool_input, and filter dict keys to the schema."""
+"""Read schema-field text renderings in tool_input."""
 
 from __future__ import annotations
 
-from collections.abc import Set
 from typing import Optional
 
 from pydantic import BaseModel
@@ -22,22 +21,6 @@ from fairlib.core.prompts.schema_render import (
 _SEPARATORS = frozenset(" \t\r\n,")
 _WHITESPACE = " \t\r\n"
 _NULL_WORDS = frozenset({"None", "null"})
-
-
-def filter_tool_input_to_schema(
-    tool_input: object,
-    allowed_keys: Set[str],
-) -> object:
-    """Drop undeclared keys from a dict tool_input.
-
-    allowed_keys is every key the tool's fields can be written under
-    (schema_key_names), so an alias is kept. An empty set means no schema
-    is known, and nothing is dropped. Applies to JSON-shaped tool_input so
-    extras never reach the Action.
-    """
-    if not allowed_keys or not isinstance(tool_input, dict):
-        return tool_input
-    return {key: value for key, value in tool_input.items() if key in allowed_keys}
 
 
 def _skip_separators(text: str, start: int) -> int:
@@ -166,14 +149,28 @@ def _starts_after_a_blank_line(raw: str) -> bool:
     return bool(newline) and not first.strip()
 
 
-def _continues_at_column_zero(value: str) -> bool:
-    """Whether an unquoted value runs onto a later line that starts at column 0.
+def _line_indent(text: str, position: int) -> int:
+    """The width of the whitespace that opens the line holding position."""
+    start = text.rfind("\n", 0, position) + 1
+    end = start
+    while end < len(text) and text[end] in FIELD_KEY_PADDING:
+        end += 1
+    return end - start
 
-    Such a line is not blank, not indented, and not a declared field line
-    (that would have ended the value), so it is code or prose the text does
-    not say belongs to the value.
+
+def _continues_outside_its_key(value: str, key_indent: int) -> bool:
+    """Whether an unquoted value runs onto a later line not indented past its key's line.
+
+    Such a line is not blank and not a declared field line (that would have
+    ended the value), and it sits at or left of the indent of the line the
+    key is on, so it is code or prose the text does not say belongs to the
+    value. key_indent is that line's indent width.
     """
-    return any(line and not line[0].isspace() for line in value.split("\n")[1:])
+    for line in value.split("\n")[1:]:
+        content = line.lstrip()
+        if content and len(line) - len(content) <= key_indent:
+            return True
+    return False
 
 
 def read_field_pairs(text: str, schema: type[BaseModel]) -> Optional[dict[str, object]]:
@@ -198,13 +195,16 @@ def read_field_pairs(text: str, schema: type[BaseModel]) -> Optional[dict[str, o
     holding a comma and a line break before a declared key is not read. A
     value's first line may start on the line right after its key (one line
     break); a value after a blank line is not read, whatever its
-    indentation. An unquoted value that runs onto a later line starting at
-    column 0 (not blank, not indented, not a declared field line) is not
-    read, and a line holding only commas at column 0 counts as such a line:
-    that line may be more of the value or text after it (code and prose
-    look alike), so the text is left for the executor to refuse. A quoted
-    value may hold any lines. Anything else returns None, and a payload
-    schema (StringInput) is never read.
+    indentation. An unquoted value that runs onto a later line indented no
+    deeper than the line its key is on (not blank, not a declared field
+    line) is not read, and a line holding only commas counts as such a
+    line: that line may be more of the value or text after it (code and
+    prose look alike), so the text is left for the executor to refuse. The
+    rule is relative to the key's own line, so a field block nested under
+    its label reads the same as one at column 0. The text may start with
+    whitespace, not with a separator. A quoted value may hold any lines.
+    Anything else returns None, and a payload schema (StringInput) is never
+    read.
 
     Known limits: an unquoted value containing a separator, a declared key
     and a sign is split there; one containing a separator, then any other
@@ -219,10 +219,11 @@ def read_field_pairs(text: str, schema: type[BaseModel]) -> Optional[dict[str, o
     wire_keys = schema_wire_keys(schema)
     read: dict[str, object] = {}
     seen: set[str] = set()
-    position = _skip_separators(text, 0)
+    position = len(text) - len(text.lstrip(_WHITESPACE))
     if position >= len(text):
         return None
     while position < len(text):
+        key_indent = _line_indent(text, position)
         head = field_pair_head(text, position, names)
         if head is None:
             return None
@@ -259,7 +260,7 @@ def read_field_pairs(text: str, schema: type[BaseModel]) -> Optional[dict[str, o
             if _starts_after_a_blank_line(raw):
                 return None
             value = _unquoted_value(raw.rstrip(_WHITESPACE), key)
-            if value is not None and _continues_at_column_zero(value):
+            if value is not None and _continues_outside_its_key(value, key_indent):
                 return None
         read[wire_keys[field_name]] = value
         position = _skip_separators(text, position)

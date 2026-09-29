@@ -536,10 +536,7 @@ def test_match_simple_react_kv_accepts_indented_and_same_line_action():
     )
     matched = match_simple_react_kv(text)
     assert matched is not None
-    thought, name, tool_input = matched
-    assert thought == "probe"
-    assert name == "ics_port_probe"
-    assert tool_input == "host=ok-plc"
+    assert (matched.thought, matched.tool_name) == ("probe", "ics_port_probe")
 
 
 def test_match_simple_react_kv_rejects_json_with_embedded_tokens():

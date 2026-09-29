@@ -7,9 +7,9 @@ goes through one decoder: safe_json_loads reads text that is one JSON
 value, load_first_json_value reads the first value and ignores what follows
 it, and load_leading_json unwraps a leading markdown fence first. Each one
 accepts a raw control character inside a string, retries once on the
-sanitized text, refuses an object that repeats a key, and raises only
-json.JSONDecodeError (no JSON value here) or PlannerParseError (a JSON value
-it refuses to read). plain_data is the one conversion fairlib's JSON
+sanitized text, refuses an object that repeats a key or nests deeper than
+MAX_JSON_DEPTH, and raises only json.JSONDecodeError (no JSON value here)
+or PlannerParseError (a JSON value it refuses to read). plain_data is the one conversion fairlib's JSON
 writers use to turn dataclasses, mappings and enum members into plain data.
 """
 
@@ -41,16 +41,24 @@ def sanitize_json_string(text: str) -> str:
     return _sanitize_with_insertions(text)[0]
 
 
-def _sanitize_with_insertions(text: str) -> Tuple[str, List[int]]:
-    """The sanitized text, and the index in it of each backslash the sanitizer added.
+# Escapes that decode to a control character or a code point, not to the
+# character after the backslash.
+_LETTER_ESCAPES = frozenset("bfnrtu")
+
+
+def _sanitize_with_insertions(text: str) -> Tuple[str, List[int], bool]:
+    """The sanitized text, the index in it of each backslash the sanitizer added, and a letter-escape flag.
 
     A read of the sanitized text maps an index back onto text by
-    subtracting the insertions before it.
+    subtracting the insertions before it. The flag says whether text also
+    holds a valid letter escape (\\b, \\f, \\n, \\r, \\t or \\u), which the
+    sanitized read still decodes.
     """
     if "\\" not in text:
-        return text, []
+        return text, [], False
     parts: List[str] = []
     inserted: List[int] = []
+    letter_escape = False
     length = 0
     position = 0
     while True:
@@ -62,6 +70,7 @@ def _sanitize_with_insertions(text: str) -> Tuple[str, List[int]]:
         length += backslash - position
         match = _VALID_JSON_ESCAPES.match(text, backslash)
         if match is not None:
+            letter_escape = letter_escape or text[backslash + 1] in _LETTER_ESCAPES
             parts.append(match.group())
             length += match.end() - backslash
             position = match.end()
@@ -70,7 +79,7 @@ def _sanitize_with_insertions(text: str) -> Tuple[str, List[int]]:
             parts.append("\\\\")
             length += 2
             position = backslash + 1
-    return "".join(parts), inserted
+    return "".join(parts), inserted, letter_escape
 
 
 def plain_data(
@@ -160,6 +169,13 @@ def _plain(
 # The longest key a repeated-key refusal quotes.
 _KEY_QUOTE_CHARS = 80
 
+# The deepest nesting of arrays and objects the decoder returns. Every
+# fairlib consumer of a decoded value (the stored-turn writer, deep copies,
+# schema validation) handles this depth within the interpreter's recursion
+# limit; deeper JSON is refused as too deep.
+MAX_JSON_DEPTH = 512
+_TOO_DEEP = "JSON nesting too deep to parse safely."
+
 
 def _refusing_repeated_keys(
     text: str,
@@ -195,7 +211,29 @@ def _decode_once(candidate: str, first_only: bool, text: str) -> Tuple[Any, int]
     return decoder.decode(candidate), len(candidate)
 
 
-def _decode(text: str, *, first_only: bool) -> Tuple[Any, int]:
+def _too_deep(value: Any) -> bool:
+    """Whether value nests arrays and objects deeper than MAX_JSON_DEPTH.
+
+    The walk keeps its own stack, so it never recurses.
+    """
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if exact_isinstance(item, dict):
+            children: Any = item.values()
+        elif exact_isinstance(item, list):
+            children = item
+        else:
+            continue
+        if depth > MAX_JSON_DEPTH:
+            return True
+        stack.extend((child, depth + 1) for child in children)
+    return False
+
+
+def _decode(
+    text: str, *, first_only: bool, refuse_mixed_escapes: bool = False
+) -> Tuple[Any, int]:
     """The one decoder for JSON a model wrote: the value and where it ends in text.
 
     A raw control character inside a string is accepted: a model writing a
@@ -206,34 +244,48 @@ def _decode(text: str, *, first_only: bool) -> Tuple[Any, int]:
     text. first_only reads the first value and ignores what follows it;
     otherwise the text must be one value with only whitespace around it.
 
+    With refuse_mixed_escapes, a text that decodes only on the sanitized
+    read and also holds a letter escape (\\b, \\f, \\n, \\r, \\t, \\u) is
+    refused: some of its backslashes are literal and some are escapes, so
+    what the model meant by \\b in "\\d+\\b" is not known.
+
     Raises:
         json.JSONDecodeError: when there is no JSON value to read, even on
             the sanitized text (the error is the one for text itself).
         PlannerParseError: when the value is refused - an object repeats a
-            key, the nesting is too deep to parse, or a number is too long
-            to convert safely - so the typed error routes the model's text
-            through the retry path the caller already has.
+            key, the nesting is deeper than MAX_JSON_DEPTH, a number is too
+            long to convert safely, or (refuse_mixed_escapes) the escapes
+            are mixed - so the typed error routes the model's text through
+            the retry path the caller already has.
     """
     try:
         try:
-            return _decode_once(text, first_only, text)
+            value, end = _decode_once(text, first_only, text)
         except ValueError as exc:
             if not exact_isinstance(exc, json.JSONDecodeError) or "\\" not in text:
                 raise
             text_error = exc
-        sanitized, inserted = _sanitize_with_insertions(text)
+        else:
+            return _depth_checked(value, text), end
+        sanitized, inserted, letter_escape = _sanitize_with_insertions(text)
         try:
             value, end = _decode_once(sanitized, first_only, text)
         except ValueError as exc:
             if exact_isinstance(exc, json.JSONDecodeError):
                 raise text_error from None
             raise
+        if refuse_mixed_escapes and letter_escape:
+            raise PlannerParseError(
+                "The JSON mixes literal backslashes (such as \\d) with escapes "
+                "that decode to other characters (such as \\b or \\n), so what "
+                "each backslash means is not known; write each literal "
+                "backslash as \\\\.",
+                raw_output=text,
+            )
         logger.debug("Recovered JSON after sanitizing invalid backslash escapes")
-        return value, end - bisect_left(inserted, end)
+        return _depth_checked(value, text), end - bisect_left(inserted, end)
     except RecursionError as exc:
-        raise PlannerParseError(
-            "JSON nesting too deep to parse safely.", raw_output=text
-        ) from exc
+        raise PlannerParseError(_TOO_DEEP, raw_output=text) from exc
     except ValueError as exc:
         if exact_isinstance(exc, json.JSONDecodeError):
             raise
@@ -244,12 +296,22 @@ def _decode(text: str, *, first_only: bool) -> Tuple[Any, int]:
         ) from exc
 
 
-def safe_json_loads(text: str) -> Any:
+def _depth_checked(value: Any, text: str) -> Any:
+    """value, or a refusal when it nests deeper than MAX_JSON_DEPTH."""
+    if _too_deep(value):
+        raise PlannerParseError(_TOO_DEEP, raw_output=text)
+    return value
+
+
+def safe_json_loads(text: str, *, refuse_mixed_escapes: bool = False) -> Any:
     """Parse text that is one JSON value, with the leniency of the one decoder.
 
     A raw control character inside a string is accepted, an invalid
     backslash escape is read as a literal backslash (sanitize_json_string),
-    and an object that repeats a key is refused.
+    and an object that repeats a key or nests deeper than MAX_JSON_DEPTH is
+    refused. refuse_mixed_escapes also refuses text whose invalid escapes
+    sit beside letter escapes such as \\b (a tool input's regex, say), where
+    the sanitized read would decode some backslashes and keep others.
 
     Args:
         text: JSON string to parse.
@@ -261,10 +323,11 @@ def safe_json_loads(text: str) -> Any:
         json.JSONDecodeError: If the text is not one JSON value, even after
             sanitization.
         PlannerParseError: If the value is refused: a repeated key, nesting
-            too deep, or a number too long to convert. The typed error
-            routes model output through the planner retry path.
+            too deep, a number too long to convert, or mixed escapes when
+            refuse_mixed_escapes is set. The typed error routes model output
+            through the planner retry path.
     """
-    return _decode(text, first_only=False)[0]
+    return _decode(text, first_only=False, refuse_mixed_escapes=refuse_mixed_escapes)[0]
 
 
 # Leading fence only (opening line + body + closing fence). Trailing text after

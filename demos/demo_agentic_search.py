@@ -94,10 +94,11 @@ QUESTIONS = [
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
-    """Print one tool call: the tool, its input, and the first line it returned."""
+    """Print one tool call: the tool, its input, and what it returned, whole."""
     status = "ok" if event.succeeded else "failed"
-    first_line = event.observation.splitlines()[0] if event.observation else ""
-    print(f"  [{event.tool_name}] {event.tool_input!r} -> {status}: {first_line[:160]}")
+    print(
+        f"  [{event.tool_name}] {event.tool_input!r} -> {status}:\n{event.observation}"
+    )
 
 
 def on_input_read(event: ToolInputRepairedEvent) -> None:

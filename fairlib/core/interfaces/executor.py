@@ -23,16 +23,19 @@ Conversion never dispatches input the schema rejects, and never guesses
 where a value ends. A dict that fails the schema is refused with
 ToolInputValidationError carrying the schema hint, unless the schema is
 StringInput and the object has no input key, in which case the object is
-delivered in input as JSON text. A string is classified against the schema
+delivered in input as JSON text. A blank string is a no-argument call for a
+schema with no required field and is refused for any other schema. Any
+other string is classified against the schema
 (fairlib.core.prompts.schema_render.read_tool_input_text, the classifier
 the text planners share) and converted by its shape. One JSON object with
 nothing after it is converted as that dict. Text that opens as a JSON
 object of the schema's fields but is not one JSON object with nothing after
 it, or that the JSON decoder refuses (a repeated key, nesting too deep, a
-number too long), is refused. Text beginning with a declared key and = or :
-is a rendering of the schema, not a value, and is refused. Any other text
-is wrapped only into a single text target: a schema with one field, or
-with one required field and the rest defaulted.
+number too long, literal backslashes mixed with letter escapes such as \\b),
+is refused. Text beginning with a declared key and = or : is a rendering
+of the schema, not a value, and is refused. Any other text is wrapped only
+into a single text target: a schema with one field, or with one required
+field and the rest defaulted.
 
 Every refusal is a ToolInputValidationError raised before dispatch, with
 the schema hint. The hint and the catalog name each field by the key the

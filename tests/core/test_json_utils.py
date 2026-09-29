@@ -586,3 +586,51 @@ class TestTheOneDecoderRefusesTyped:
         assert sanitize_json_string(text) == "\\\\q" * 100_000
         assert len(seen) == 100_000
         assert all(seen)
+
+
+class TestTheDecoderBounds:
+    """The depth bound and the mixed-escape refusal of the one decoder."""
+
+    @pytest.mark.parametrize("read", _WRAPPERS)
+    def test_nesting_at_the_bound_is_read_and_one_past_it_is_refused(self, read):
+        from fairlib.core.json_utils import MAX_JSON_DEPTH
+
+        at = "[" * MAX_JSON_DEPTH + "]" * MAX_JSON_DEPTH
+        value = read(at)
+        if read is not safe_json_loads:
+            value = value[0]
+        for _ in range(MAX_JSON_DEPTH - 1):
+            value = value[0]
+        assert value == []
+        past = "[" * (MAX_JSON_DEPTH + 1) + "]" * (MAX_JSON_DEPTH + 1)
+        with pytest.raises(PlannerParseError, match="nesting too deep"):
+            read(past)
+
+    def test_an_object_deep_inside_an_object_counts_its_depth(self):
+        from fairlib.core.json_utils import MAX_JSON_DEPTH
+
+        text = '{"a": ' * (MAX_JSON_DEPTH + 1) + "1" + "}" * (MAX_JSON_DEPTH + 1)
+        with pytest.raises(PlannerParseError, match="nesting too deep"):
+            safe_json_loads(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [r'{"p": "\d+\b"}', r'{"p": "C:\dir\new.txt"}', r'{"p": "\u0041 \d"}'],
+    )
+    def test_mixed_escapes_are_refused_only_when_asked(self, text):
+        assert safe_json_loads(text)
+        with pytest.raises(PlannerParseError, match="mixes literal backslashes"):
+            safe_json_loads(text, refuse_mixed_escapes=True)
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (r'{"p": "\d+"}', {"p": r"\d+"}),
+            (r'{"p": "a\nb"}', {"p": "a\nb"}),
+            (r'{"p": "\\d \n"}', {"p": "\\d \n"}),
+        ],
+    )
+    def test_text_with_only_one_kind_of_backslash_is_read_when_asked(
+        self, text, expected
+    ):
+        assert safe_json_loads(text, refuse_mixed_escapes=True) == expected

@@ -31,13 +31,21 @@ _BINARY_SNIFF_BYTES = 8192
 def normalize_root(root: "str | Path | None") -> Path:
     """Resolve and validate the confinement root at construction time.
 
-    A missing or non-directory root, or a ~name whose home directory cannot
-    be determined, is a setup error, so it raises ConfigurationError here
-    rather than failing on the first dispatch.
+    A missing or non-directory root, a root holding a NUL byte, or a ~name
+    whose home directory cannot be determined, is a setup error, so it
+    raises ConfigurationError here rather than failing on the first
+    dispatch.
     """
     if root is None:
         raise ConfigurationError(
             "A standard file tool requires an explicit root directory; none was given."
+        )
+    if "\0" in str(root):
+        # No filesystem path holds a NUL byte; resolving one raises a raw
+        # ValueError.
+        raise ConfigurationError(
+            f"Standard file tool root {str(root)!r} holds a NUL byte, which no "
+            "path can contain."
         )
     try:
         expanded = Path(root).expanduser()

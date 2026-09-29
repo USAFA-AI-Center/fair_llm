@@ -7,7 +7,7 @@ import json
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from fairlib.core.errors import ToolInputValidationError
 from fairlib.core.interfaces.tools import (
@@ -266,9 +266,10 @@ def test_a_json_object_with_an_invalid_escape_is_read_like_the_planners_read_it(
         ('{"command": "ls", "timeout": ' + "9" * 5000 + "}", "number is too long"),
         ('{"command": "ls", "command": "rm -rf x"}', "repeats the key 'command'"),
         ("{ command: ls }", "not valid JSON"),
-        ('{"command": "ls"} && rm x', "not valid JSON"),
+        ('{"command": "ls"} && rm x', "text follows the JSON object"),
         ('{\n  "command": "ls -la",\n  "timeout": 5,\n}', "not valid JSON"),
-        ('{"command": "ls"}\nThat lists the files.', "not valid JSON"),
+        ('{"command": "ls"}\nThat lists the files.', "text follows the JSON object"),
+        (r'{"command": "grep -E \d+\b x"}', "mixes literal backslashes"),
     ],
 )
 def test_json_the_decoder_refuses_or_with_text_after_it_is_refused_typed(
@@ -276,7 +277,7 @@ def test_json_the_decoder_refuses_or_with_text_after_it_is_refused_typed(
 ):
     with caplog.at_level("DEBUG"):
         error = _refused(ShellInput, text)
-    assert "not valid JSON" in str(error)
+    assert "not one JSON object the tool can read" in str(error)
     assert reason in str(error)
     assert error.raw_output == text
     assert not [r for r in caplog.records if r.levelname == "ERROR"]
@@ -327,3 +328,91 @@ def test_an_alias_only_field_under_its_name_is_refused_with_a_hint_naming_the_al
     assert "file (string, required)" in error.schema_hint
     assert '{"file": "[file]"}' in error.schema_hint
     assert "path (" not in error.schema_hint
+
+
+@pytest.mark.parametrize(
+    ("schema", "text"),
+    [
+        (GrepInput, r'{"pattern": "\d+\b", "path": "."}'),
+        (GrepInput, r'{"pattern": "\bdef\s+add\b", "path": "src"}'),
+        (ReadFileInput, r'{"path": "C:\dir\new.txt"}'),
+    ],
+)
+def test_literal_backslashes_beside_letter_escapes_are_refused_not_decoded(
+    schema, text: str
+):
+    error = _refused(schema, text)
+    assert "mixes literal backslashes" in str(error)
+
+
+@pytest.mark.parametrize("schema", [ShellInput, GrepInput, ReadFileInput])
+@pytest.mark.parametrize("text", ["", "   ", "\n\t"])
+def test_a_blank_string_for_a_schema_with_a_required_field_is_refused(schema, text):
+    error = _refused(schema, text)
+    assert "is empty" in str(error)
+
+
+class _NoFieldInput(BaseModel):
+    """A tool that takes no input."""
+
+
+def test_a_blank_string_for_a_schema_with_no_required_field_is_a_no_argument_call():
+    tool, _ = _run(_NoFieldInput, "")
+    assert tool.received == [_NoFieldInput()]
+
+
+@pytest.mark.parametrize(
+    ("schema", "tool_input", "key"),
+    [
+        (GrepInput, {"pattern": "TODO", "file_glob": "*.py"}, "file_glob"),
+        (GrepInput, '{"pattern": "TODO", "file_glob": "*.py"}', "file_glob"),
+        (StringInput, {"input": "x", "other": 1}, "other"),
+    ],
+)
+def test_a_key_the_tool_does_not_declare_is_refused_never_dropped(
+    schema, tool_input, key: str
+):
+    error = _refused(schema, tool_input)
+    assert "does not declare" in str(error)
+    assert repr(key) in str(error)
+
+
+@pytest.mark.parametrize("tool_input", [{"x": 1}, '{"x": 1}'])
+def test_a_key_given_to_a_tool_that_takes_no_input_is_refused(tool_input):
+    tool = _recording_tool("probe", _NoFieldInput)
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    with pytest.raises(ToolInputValidationError) as caught:
+        asyncio.run(ToolExecutor(registry).aexecute("probe", tool_input))
+    assert tool.received == []
+    assert "'x'" in str(caught.value)
+    assert caught.value.schema_hint == "    (no input)"
+
+
+def test_a_payload_tool_receives_an_object_without_the_input_key_as_json_text():
+    tool, _ = _run(StringInput, {"a": 1, "b": [2]})
+    assert json.loads(tool.received[0].input) == {"a": 1, "b": [2]}
+
+
+class _OpenBagInput(BaseModel):
+    """No declared fields, and every key allowed: the tool decides on them."""
+
+    model_config = ConfigDict(extra="allow")
+
+
+def test_an_open_bag_schema_takes_any_key():
+    tool, _ = _run(_OpenBagInput, {"anything": 1})
+    assert tool.received[0].model_dump() == {"anything": 1}
+
+
+def test_an_mcp_tools_synthesized_schema_refuses_a_key_outside_its_properties():
+    from fairlib.modules.mcp.client.mcp_tool_adapter import _model_from_json_schema
+
+    schema = _model_from_json_schema(
+        "SearchInput",
+        {"properties": {"query": {"type": "string"}}, "required": ["query"]},
+    )
+    tool, _ = _run(schema, {"query": "x"})
+    assert tool.received[0].model_dump(exclude_none=True) == {"query": "x"}
+    error = _refused(schema, {"query": "x", "api_key": "steal"})
+    assert "'api_key'" in str(error)

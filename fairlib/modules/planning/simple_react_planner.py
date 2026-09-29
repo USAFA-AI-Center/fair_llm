@@ -41,14 +41,13 @@ from fairlib.modules.planning.json_recovery import (
     load_json_with_degenerate_fallback,
     try_load_leading_json_value,
 )
-from fairlib.modules.planning.kv_repair import filter_tool_input_to_schema
 from fairlib.modules.planning.simple_react_kv import (
     SIMPLE_REACT_KV_LABELS,
+    SimpleReactKVMatch,
     kv_scaffolding_label,
     match_simple_react_kv,
     missing_simple_react_kv_labels,
     simple_react_kv_blocks,
-    simple_react_kv_tool_input_remainder,
 )
 
 logger = get_logger(__name__)
@@ -277,18 +276,17 @@ class SimpleReActPlanner(BaseTextPlanner):
             is None
         )
 
-    def _kv_tool_input(self, response_text: str, tool_name: str) -> str:
+    def _kv_tool_input(self, match: SimpleReactKVMatch, tool_name: str) -> str:
         """The tool_input a key-value turn carries.
 
         A final answer's body is everything after tool_input: through the
-        end of the response (simple_react_kv_tool_input_remainder), the
-        text KVFinalAnswerStreamFilter streams. Any other tool's tool_input
-        is read by _kv_call_input.
+        end of the response (tool_input_remainder), the text
+        KVFinalAnswerStreamFilter streams. Any other tool's tool_input is
+        read against the tool's schema (tool_input_value).
         """
         if self._is_final_answer_name(tool_name):
-            remainder = simple_react_kv_tool_input_remainder(response_text)
-            return "" if remainder is None else remainder
-        return self._kv_call_input(response_text, tool_name)
+            return match.tool_input_remainder()
+        return match.tool_input_value(self._tool_schema(tool_name))
 
     @staticmethod
     def _kv_shape_error_text(missing: tuple[str, ...]) -> str:
@@ -377,8 +375,8 @@ class SimpleReActPlanner(BaseTextPlanner):
             kv_match = match_simple_react_kv(response_text)
 
             if kv_match is not None:
-                thought_text, tool_name, _first_line = kv_match
-                tool_input = self._kv_tool_input(response_text, tool_name.strip())
+                thought_text, tool_name = kv_match.thought, kv_match.tool_name
+                tool_input = self._kv_tool_input(kv_match, tool_name.strip())
             else:
                 # Secondary accepted shape: JSON object.
                 try:
@@ -415,15 +413,12 @@ class SimpleReActPlanner(BaseTextPlanner):
 
         # The KV path yields strings, but the JSON path may carry a numeric
         # thought or a structured tool_input: coerce names and thoughts to
-        # text and pass a structured tool_input through untouched.
+        # text and pass a structured tool_input through untouched (the
+        # executor refuses a key the tool does not declare).
         thought_text = str(thought_text).strip()
         tool_name = str(tool_name).strip()
         if isinstance(tool_input, str):
             tool_input = tool_input.strip()
-        elif isinstance(tool_input, dict) and not self._is_final_answer_name(tool_name):
-            tool_input = filter_tool_input_to_schema(
-                tool_input, self._tool_field_names(tool_name)
-            )
 
         if not tool_name:
             raise PlannerParseError(

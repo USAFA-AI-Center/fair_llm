@@ -348,8 +348,8 @@ class DelegationTicker:
         self.delegations.append(event)
         status = "ok" if event.succeeded else "FAILED"
         print(
-            f"  [manager -> {event.tool_name}] {event.tool_input!r} -> {status}: "
-            f"{event.observation[:200]}"
+            f"  [manager -> {event.tool_name}] {event.tool_input!r} -> {status}:\n"
+            f"{event.observation}"
         )
 
     def worker_handler(self, worker_name: str):
@@ -359,7 +359,7 @@ class DelegationTicker:
             status = "ok" if event.succeeded else "FAILED"
             print(
                 f"    [{worker_name} -> {event.tool_name}] {event.tool_input!r} "
-                f"-> {status}: {event.observation[:200]}"
+                f"-> {status}:\n{event.observation}"
             )
 
         return on_worker_tool

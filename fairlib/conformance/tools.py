@@ -100,6 +100,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.prompts.builders import PromptBuilder
+from fairlib.core.prompts.schema_render import schema_wire_keys
 from fairlib.core.sandbox import IsolationLevel, is_json_value
 from fairlib.core.security_context import (
     current_security_manager,
@@ -853,11 +854,14 @@ async def _check_catalog_from_schema(case: ToolConformanceCase) -> ConformanceFi
     entry = entries[0]
     if entry not in catalog:
         return _failed(check, "the tool's catalog entry is not in the rendered catalog")
-    missing = [f for f in case.tool.input_schema.model_fields if f not in entry]
+    # Each field is rendered on its own line under its wire key, the key the
+    # schema validates it by, so that key is what the entry must name.
+    keys = list(schema_wire_keys(case.tool.input_schema).values())
+    starts = [line.lstrip() for line in entry.splitlines()]
+    missing = [key for key in keys if not any(s.startswith(f"{key} (") for s in starts)]
     if missing:
         return _failed(check, f"schema fields absent from the catalog entry: {missing}")
-    count = len(case.tool.input_schema.model_fields)
-    return _passed(check, f"{count} field(s) rendered from the schema")
+    return _passed(check, f"{len(keys)} field(s) rendered from the schema: {keys}")
 
 
 # The tool on its sample input.
@@ -935,15 +939,20 @@ async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
     route = _route(case)
     if route.unreachable:
         return _skipped(check, route.unreachable)
-    # acall, not invoke, for an in-process tool: the executor would wrap a
-    # raw exception at the boundary, but the contract asks the tool itself
-    # to raise the typed error so the failure carries its kind and retry
-    # policy. A tool that runs in a child is reached through the executor,
-    # and what it raised there crosses back under its type's name.
+    # acall, not invoke, for a tool the dispatch policy runs in-process,
+    # whether or not it declares a level: the executor would wrap a raw
+    # exception at the boundary, and the tool's own typed error may chain
+    # any cause, so only the tool's own raise tells which it was. The
+    # contract asks the tool itself to raise the typed error so the failure
+    # carries its kind and retry policy. A tool that runs in a child, or
+    # whose route the policy left undecided, is reached through the
+    # executor, and what it raised in a child crosses back under its type's
+    # name.
+    dispatched = route.through_executor and not route.in_process
     observed: Optional[str] = None
     result: Optional[ToolOutput] = None
     try:
-        if route.through_executor:
+        if dispatched:
             observed = await case._dispatch(case.failing_input)
         else:
             result = await case.call(case.failing_input)
@@ -954,7 +963,7 @@ async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
             return _failed(
                 check, f"ToolInvocationError names {exc.tool_name!r}, not the tool"
             )
-        if route.through_executor:
+        if dispatched:
             return _dispatched_failure(check, exc, route)
         return _passed(check, f"ToolInvocationError kind={exc.kind.value}")
     except Exception as exc:

@@ -113,12 +113,11 @@ def on_tool_call_post(event: ToolCallPostEvent) -> None:
     kind = "none"
     if isinstance(event.error, ToolInvocationError):
         kind = event.error.kind.value
-    first_line = event.observation.splitlines()[0] if event.observation else ""
     print(
         f"[ToolCallPostEvent] tool_name={event.tool_name} "
         f"tool_input={event.tool_input!r} "
-        f"succeeded={event.succeeded} error_kind={kind} "
-        f"observation={first_line[:200]!r}"
+        f"succeeded={event.succeeded} error_kind={kind} observation:\n"
+        f"{event.observation}"
     )
 
 

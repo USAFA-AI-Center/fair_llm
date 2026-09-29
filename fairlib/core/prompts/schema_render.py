@@ -38,10 +38,8 @@ __all__ = [
     "ToolInputShape",
     "ToolInputText",
     "read_tool_input_text",
-    "opens_as_schema_json",
     "identifier_end",
     "field_pair_head",
-    "starts_with_field_rendering",
 ]
 
 # The indent of every hint line under a catalog entry's summary line.
@@ -327,18 +325,37 @@ def _alias_spellings(field: FieldInfo) -> list[str]:
     return [spelling for spelling in spellings if spelling]
 
 
-def schema_key_names(schema: type[BaseModel]) -> dict[str, str]:
-    """Map every key a field can be written under to the field name.
+def _validates_by(schema: type[BaseModel]) -> tuple[bool, bool]:
+    """Whether the schema validates an aliased field by its name, and by its alias.
 
-    The keys are the field name, its alias, and its validation alias (each
-    string of an AliasChoices). A reader recognizes any of them; which one
-    the schema accepts is the schema's own validation to decide.
+    Pydantic refuses a config that turns both off, so a schema that does not
+    validate by alias validates by name.
     """
+    config = schema.model_config
+    by_name = bool(config.get("populate_by_name") or config.get("validate_by_name"))
+    by_alias = config.get("validate_by_alias", True) is not False
+    return by_name, by_alias
+
+
+def schema_key_names(schema: type[BaseModel]) -> dict[str, str]:
+    """Map every key the schema validates a field by to the field name.
+
+    A field without an alias is written under its name. An aliased field is
+    written under its alias spellings (its alias, its validation alias,
+    each string of an AliasChoices) when the schema validates by alias, and
+    under its name when the schema validates by name. The
+    reader, the classifier and the executor's undeclared-key check all use
+    these keys, so no text is read under a spelling validation refuses.
+    """
+    by_name, by_alias = _validates_by(schema)
     names: dict[str, str] = {}
     for field_name, field in schema.model_fields.items():
-        names[field_name] = field_name
-        for spelling in _alias_spellings(field):
-            names.setdefault(spelling, field_name)
+        spellings = _alias_spellings(field)
+        if not spellings or by_name:
+            names[field_name] = field_name
+        if by_alias:
+            for spelling in spellings:
+                names.setdefault(spelling, field_name)
     return names
 
 
@@ -347,19 +364,15 @@ def schema_wire_keys(schema: type[BaseModel]) -> dict[str, str]:
 
     That is the field's first alias spelling (its string validation alias,
     the first string of an AliasChoices, or its string alias) when the
-    schema validates by alias and not by name, and the field name
-    otherwise. Every rendering of the schema and the field reader use this
+    schema does not validate by name (so it validates by alias), and the
+    field name otherwise. Every rendering of the schema and the field reader use this
     key, so text the model copies from the prompt validates as written.
     """
-    config = schema.model_config
-    by_name = bool(config.get("populate_by_name") or config.get("validate_by_name"))
-    by_alias = config.get("validate_by_alias", True) is not False
+    by_name, _by_alias = _validates_by(schema)
     keys: dict[str, str] = {}
     for field_name, field in schema.model_fields.items():
         spellings = _alias_spellings(field)
-        keys[field_name] = (
-            spellings[0] if spellings and by_alias and not by_name else field_name
-        )
+        keys[field_name] = spellings[0] if spellings and not by_name else field_name
     return keys
 
 
@@ -402,13 +415,13 @@ def field_pair_head(
     return key, position + 1
 
 
-def starts_with_field_rendering(text: str, names: Collection[str]) -> bool:
+def _starts_with_field_rendering(text: str, names: Collection[str]) -> bool:
     """Whether text begins, at its first character, with a name from names and = or :."""
     return field_pair_head(text, 0, names) is not None
 
 
-def opens_as_schema_json(text: str, names: Collection[str]) -> bool:
-    """Whether text opens as a JSON object whose first key is one of names.
+def _opens_as_schema_json(text: str, names: Collection[str]) -> bool:
+    """Whether text, which starts with a brace and holds more, opens as a JSON object keyed by names.
 
     Read in one pass: an opening brace, then a key that matches a name
     exactly, quoted with ' or " or unquoted, then a colon, with only
@@ -416,12 +429,10 @@ def opens_as_schema_json(text: str, names: Collection[str]) -> bool:
     fields, whatever follows (a shell group such as "{ ls; }" does not open
     this way).
     """
-    stripped = text.lstrip()
-    if not stripped.startswith("{"):
-        return False
+    stripped = text.strip()
+    # stripped starts with the brace and ends with something that is not
+    # whitespace after it, so a character follows the skipped space.
     position = _skip_json_space(stripped, 1)
-    if position >= len(stripped):
-        return False
     quote = stripped[position]
     if quote in "\"'":
         close = stripped.find(quote, position + 1)
@@ -464,8 +475,11 @@ class ToolInputShape(enum.Enum):
 class ToolInputText:
     """The classification of tool_input text.
 
-    obj is the decoded object for OBJECT. reason says why a BROKEN_OBJECT
-    is not one JSON object.
+    obj is the decoded object for OBJECT. reason says, in words the model
+    reads, why a BROKEN_OBJECT is not one JSON object the tool can read:
+    text follows the object, the text is not valid JSON, or the decoder
+    refused the value (a repeated key, nesting too deep, a number too long,
+    or literal backslashes mixed with escapes).
     """
 
     shape: ToolInputShape
@@ -479,28 +493,45 @@ def read_tool_input_text(text: str, schema: Optional[type[BaseModel]]) -> ToolIn
     Text that starts with an opening brace (edge whitespace aside) is read
     by the core JSON decoder (safe_json_loads): one JSON object with only
     whitespace after it is OBJECT. It is BROKEN_OBJECT when the decoder
-    refuses it (a repeated key, nesting too deep, a number too long), or
-    when it does not decode whole and opens with a declared key, quoted or
-    unquoted (opens_as_schema_json). Text that begins with a declared key
-    and = or : is FIELD_TEXT. Everything else is FREE_TEXT, including a
-    brace that opens no declared key, such as "{ ls; }". schema None
-    declares no keys.
+    refuses it (a repeated key, nesting too deep, a number too long, or
+    invalid escapes beside letter escapes such as \\b, which the lenient
+    read would decode while keeping the others literal), or when it does not
+    decode whole and opens with a declared key, quoted or unquoted
+    (_opens_as_schema_json). Text that begins with a declared key
+    and = or : is FIELD_TEXT. A lone opening brace is an object that never
+    closes, BROKEN_OBJECT. Everything else is FREE_TEXT, including a brace
+    that opens no declared key, such as "{ ls; }". schema None declares no
+    keys.
     """
     stripped = text.strip()
     names: Collection[str] = () if schema is None else schema_key_names(schema)
+    if stripped == "{":
+        return ToolInputText(
+            ToolInputShape.BROKEN_OBJECT,
+            reason="not valid JSON: the object opens and never closes",
+        )
     if stripped.startswith("{"):
         try:
-            value = safe_json_loads(stripped)
+            value = safe_json_loads(stripped, refuse_mixed_escapes=True)
         except PlannerParseError as exc:
-            return ToolInputText(ToolInputShape.BROKEN_OBJECT, reason=str(exc))
+            return ToolInputText(
+                ToolInputShape.BROKEN_OBJECT, reason=str(exc).rstrip(".")
+            )
         except json.JSONDecodeError as exc:
-            if opens_as_schema_json(stripped, names):
+            if _opens_as_schema_json(stripped, names):
                 return ToolInputText(
-                    ToolInputShape.BROKEN_OBJECT, reason=exception_text(exc)
+                    ToolInputShape.BROKEN_OBJECT, reason=_decode_error_reason(exc)
                 )
         else:
             if isinstance(value, dict):
                 return ToolInputText(ToolInputShape.OBJECT, obj=value)
-    if starts_with_field_rendering(stripped, names):
+    if _starts_with_field_rendering(stripped, names):
         return ToolInputText(ToolInputShape.FIELD_TEXT)
     return ToolInputText(ToolInputShape.FREE_TEXT)
+
+
+def _decode_error_reason(exc: json.JSONDecodeError) -> str:
+    """The refusal reason for a JSON call that does not decode whole."""
+    if exc.msg == "Extra data":
+        return "text follows the JSON object"
+    return f"not valid JSON: {exception_text(exc)}"

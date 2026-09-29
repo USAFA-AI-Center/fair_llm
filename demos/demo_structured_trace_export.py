@@ -60,11 +60,9 @@ def describe(event_type: str, payload: dict[str, Any]) -> str:
     if event_type == "ToolCallPreEvent":
         return f"{payload.get('tool_name')} <- {payload.get('tool_input')!r}"
     if event_type == "ToolCallPostEvent":
-        observation = str(payload.get("observation", "")).splitlines()
-        first = observation[0] if observation else ""
         return (
             f"{payload.get('tool_name')} succeeded={payload.get('succeeded')} "
-            f"-> {first[:100]!r}"
+            f"->\n{payload.get('observation', '')}"
         )
     if event_type == "ToolBatchScheduledEvent":
         return (

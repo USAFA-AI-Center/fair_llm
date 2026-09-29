@@ -46,11 +46,7 @@ from fairlib.modules.planning.json_recovery import (
     load_json_with_degenerate_fallback,
     try_load_leading_json_value,
 )
-from fairlib.modules.planning.kv_repair import filter_tool_input_to_schema
-from fairlib.modules.planning.simple_react_kv import (
-    match_simple_react_kv,
-    simple_react_kv_tool_input_remainder,
-)
+from fairlib.modules.planning.simple_react_kv import match_simple_react_kv
 
 logger = get_logger(__name__)
 
@@ -89,18 +85,15 @@ class ReActPlanner(BaseTextPlanner):
         )
 
     def _filter_tool_input(self, tool_name: str, tool_input: object) -> object:
-        """Drop undeclared keys from a dict tool_input and strip a string one.
+        """Strip a string tool_input; any other value passes through as written.
 
-        Every key a field can be written under is kept (an alias included).
-        A final answer passes through untouched. Field text in a string is
-        read later, for every text planner, by BaseTextPlanner.
+        A final answer passes through untouched. A dict keeps every key the
+        model wrote: the executor refuses a key the tool does not declare.
+        Field text in a string is read later, for every text planner, by
+        BaseTextPlanner.
         """
         if self._is_final_answer_name(tool_name):
             return tool_input
-        if isinstance(tool_input, dict):
-            return filter_tool_input_to_schema(
-                tool_input, self._tool_field_names(tool_name)
-            )
         if isinstance(tool_input, str):
             return tool_input.strip()
         return tool_input
@@ -184,23 +177,20 @@ class ReActPlanner(BaseTextPlanner):
         kv_match = match_simple_react_kv(response_text, anchored=True)
         if kv_match is None:
             return None
-        thought_text, tool_name, tool_input = kv_match
-        thought_text = str(thought_text).strip()
-        tool_name = str(tool_name).strip()
+        thought_text = kv_match.thought
+        tool_name = kv_match.tool_name
         if not tool_name:
             return None
         if self._is_final_answer_name(tool_name):
             # Multi-line final answers: keep everything after tool_input:.
-            remainder = simple_react_kv_tool_input_remainder(
-                response_text, anchored=True
-            )
-            if remainder is not None:
-                # A body of whitespace only is empty, as the anchored stream
-                # filter sends it; any other body keeps its edges.
-                tool_input = remainder if remainder.strip() else ""
+            remainder = kv_match.tool_input_remainder()
+            # A body of whitespace only is empty, as the anchored stream
+            # filter sends it; any other body keeps its edges.
             self._emit_or_log_kv_fallback(response_text, tool_name)
-            return FinalAnswer(text=final_answer_text(tool_input))
-        tool_input = self._kv_call_input(response_text, tool_name, anchored=True)
+            return FinalAnswer(
+                text=final_answer_text(remainder if remainder.strip() else "")
+            )
+        tool_input = kv_match.tool_input_value(self._tool_schema(tool_name))
         tool_input = self._filter_tool_input(tool_name, tool_input)
         self._emit_or_log_kv_fallback(response_text, tool_name)
         return ToolCallBatch(

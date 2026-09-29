@@ -83,7 +83,6 @@ from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
     sanitizer_enabled_from_settings,
 )
-from fairlib.modules.planning.simple_react_kv import simple_react_kv_tool_input_value
 
 logger = get_logger(__name__)
 
@@ -663,29 +662,6 @@ class BaseTextPlanner(AbstractPlanner):
         if schema is None:
             return frozenset()
         return frozenset(schema_key_names(schema))
-
-    def _kv_call_input(
-        self, response_text: str, tool_name: str, *, anchored: bool = False
-    ) -> str:
-        """The tool_input a key-value tool call carries (simple_react_kv_tool_input_value).
-
-        The value is read against the named tool's schema.
-
-        Raises:
-            PlannerParseError: when the response has no key-value Action
-                block, the value starts after a blank line, or a value line
-                is a format label.
-        """
-        value = simple_react_kv_tool_input_value(
-            response_text, self._tool_schema(tool_name), anchored=anchored
-        )
-        if value is None:
-            raise PlannerParseError(
-                f"{type(self).__name__}: the response has no key-value Action "
-                "block to read a tool_input from.",
-                raw_output=response_text,
-            )
-        return value
 
     def _is_final_answer_name(self, tool_name: str) -> bool:
         """Sentinel match: case-insensitive and whitespace-tolerant.

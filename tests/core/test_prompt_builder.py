@@ -635,3 +635,32 @@ def test_a_nested_models_fields_are_rendered_by_their_wire_keys() -> None:
     example = json.loads(render_schema_example(_WithNestedAlias))
     assert example == {"target": {"file": "[file]"}}
     _WithNestedAlias.model_validate(example)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        ConfigDict(populate_by_name=True),
+        ConfigDict(validate_by_name=True),
+        ConfigDict(validate_by_alias=False, validate_by_name=True),
+    ],
+)
+def test_a_schema_that_validates_by_name_is_rendered_and_read_by_name(config) -> None:
+    from fairlib.core.prompts import render_schema_example
+    from fairlib.core.prompts.schema_render import schema_key_names
+    from fairlib.modules.planning.kv_repair import read_field_pairs
+
+    class _ByName(BaseModel):
+        model_config = config
+        path: str = Field(alias="file")
+
+    example = json.loads(render_schema_example(_ByName))
+    assert example == {"path": "[path]"}
+    _ByName.model_validate(example)
+    read = read_field_pairs("path=a.txt", _ByName)
+    assert read == {"path": "a.txt"}
+    _ByName.model_validate(read)
+    by_alias = config.get("validate_by_alias", True)
+    assert ("file" in schema_key_names(_ByName)) is by_alias
+    if not by_alias:
+        assert read_field_pairs("file=a.txt", _ByName) is None

@@ -3,7 +3,7 @@
 import asyncio
 import json
 from dataclasses import fields as dataclass_fields
-from typing import List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ValidationError
 
@@ -41,6 +41,7 @@ from fairlib.core.interfaces.tools import (
     validate_network_egress_declaration,
 )
 from fairlib.core.limits import (
+    bounded,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -52,6 +53,7 @@ from fairlib.core.prompts.schema_render import (
     ToolInputShape,
     read_tool_input_text,
     render_schema_hint,
+    schema_key_names,
     schema_wire_keys,
 )
 from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, isolation_satisfies
@@ -62,6 +64,9 @@ from fairlib.core.security_context import (
 from fairlib.core.tool_observations import synthetic_tool_observation
 
 logger = get_logger(__name__)
+
+# The longest undeclared key a refusal quotes.
+_KEY_QUOTE_CHARS = 80
 
 # Appended to an observation cut at max_observation_chars; the cap counts it.
 OBSERVATION_TRUNCATION_MARKER = "\n... [observation truncated]"
@@ -1049,17 +1054,20 @@ class ToolExecutor(AbstractToolExecutor):
         directly; one the schema rejects is refused, unless the schema is
         StringInput (a tool that parses its own payload) and the object has
         no input key, in which case the object arrives in input as JSON text.
-        A string is classified by read_tool_input_text, the classifier the
-        text planners share: one JSON object with nothing after it is
-        validated as that dict; text that opens as a JSON object of the
-        tool's fields but is not one (text after the object, a trailing
-        comma, an unquoted key, a repeated key, nesting too deep, a number
-        too long) is refused, as is a rendering of the schema's own fields
-        as field=value or field: value text. Any other string is wrapped into
-        the schema's single text target when it has one (one field, or one
-        required field with the rest defaulted). Every refusal is a
-        ToolInputValidationError raised before dispatch, carrying the schema
-        hint the model is coached with.
+        A blank string for a schema with a required field is refused: the
+        model gave no value. Any other string is classified by
+        read_tool_input_text, the classifier the text planners share: one
+        JSON object with nothing after it is validated as that dict; text
+        that opens as a JSON object of the tool's fields but is not one
+        (text after the object, a trailing comma, an unquoted key) or that
+        the decoder refuses (a repeated key, nesting too deep, a number too
+        long, literal backslashes mixed with letter escapes) is refused, as
+        is a rendering of the schema's own fields as field=value or field:
+        value text. Any other string is wrapped into the schema's single
+        text target when it has one (one field, or one required field with
+        the rest defaulted). Every refusal is a ToolInputValidationError
+        raised before dispatch, carrying the schema hint the model is
+        coached with.
         """
         schema = tool.input_schema
 
@@ -1077,28 +1085,30 @@ class ToolExecutor(AbstractToolExecutor):
                 return schema.model_validate(tool_input.model_dump())
 
             if isinstance(tool_input, dict):
-                try:
-                    return schema.model_validate(tool_input)
-                except ValidationError:
-                    if self._takes_object_as_payload(schema, tool_input):
-                        return schema.model_validate({"input": json.dumps(tool_input)})
-                    raise
+                return self._object_input(
+                    tool, tool_input, lambda: json.dumps(tool_input)
+                )
 
             if isinstance(tool_input, str):
+                if not tool_input.strip():
+                    # A schema with no required field returned above; this
+                    # one needs a value the model did not give.
+                    raise ToolInputValidationError(
+                        f"Input for tool '{tool.name}' is empty; send a JSON "
+                        "object with the fields below.",
+                        tool_name=tool.name,
+                        raw_output=tool_input,
+                        schema_hint=render_schema_hint(schema),
+                    )
                 read = read_tool_input_text(tool_input, schema)
                 if read.shape is ToolInputShape.OBJECT and read.obj is not None:
-                    try:
-                        return schema.model_validate(read.obj)
-                    except ValidationError:
-                        if self._takes_object_as_payload(schema, read.obj):
-                            return schema.model_validate({"input": tool_input})
-                        raise
+                    text = tool_input
+                    return self._object_input(tool, read.obj, lambda: text)
                 if read.shape is ToolInputShape.BROKEN_OBJECT:
                     raise ToolInputValidationError(
-                        f"Input for tool '{tool.name}' opens as a JSON object of "
-                        f"its fields but is not valid JSON ({read.reason}); send "
-                        "one complete JSON object with the fields below and "
-                        "nothing after it.",
+                        f"Input for tool '{tool.name}' is not one JSON object the "
+                        f"tool can read ({read.reason}); send one complete JSON "
+                        "object with the fields below and nothing after it.",
                         tool_name=tool.name,
                         raw_output=tool_input,
                         schema_hint=render_schema_hint(schema),
@@ -1130,16 +1140,43 @@ class ToolExecutor(AbstractToolExecutor):
                 schema_hint=render_schema_hint(schema),
             ) from exc
 
-    @staticmethod
-    def _takes_object_as_payload(schema: type, obj: dict) -> bool:
-        """Whether an object the schema rejects is delivered as JSON text instead.
+    def _object_input(
+        self, tool: AbstractTool, obj: dict, payload_text: Callable[[], str]
+    ) -> BaseModel:
+        """Validate a JSON object the model wrote as the tool's input.
 
-        Only a payload schema (StringInput, the declaration for a tool that
-        parses its own payload) takes it, and only when the object does not
-        use the input key itself (then the object was meant as the schema's
-        own shape and its failure is reported).
+        A payload schema (StringInput, the declaration for a tool that parses
+        its own payload) takes an object without the input key as JSON text
+        (payload_text gives it), since the object is the payload. Otherwise
+        every key must be one the schema declares (schema_key_names): a key
+        the tool does not declare is refused, naming it, never dropped, so
+        the tool runs only on what the model wrote. A schema that declares
+        no fields and allows extra keys is an open bag; its tool decides on
+        the keys. Raises ValidationError, or ToolInputValidationError for an
+        undeclared key, for _normalize_input to report.
         """
-        return is_payload_schema(schema) and "input" not in obj
+        schema = tool.input_schema
+        if is_payload_schema(schema) and "input" not in obj:
+            return schema.model_validate({"input": payload_text()})
+        open_bag = not schema.model_fields and (
+            schema.model_config.get("extra") == "allow"
+        )
+        if not open_bag:
+            names = schema_key_names(schema)
+            undeclared = [key for key in obj if key not in names]
+            if undeclared:
+                listed = ", ".join(
+                    repr(bounded(exact_str(key), _KEY_QUOTE_CHARS))
+                    for key in undeclared
+                )
+                raise ToolInputValidationError(
+                    f"Input for tool '{tool.name}' has keys the tool does not "
+                    f"declare: {listed}; send only the fields below.",
+                    tool_name=tool.name,
+                    raw_output=json.dumps(obj, default=str),
+                    schema_hint=render_schema_hint(schema),
+                )
+        return schema.model_validate(obj)
 
     @staticmethod
     def _single_text_target(schema: type) -> Optional[str]:

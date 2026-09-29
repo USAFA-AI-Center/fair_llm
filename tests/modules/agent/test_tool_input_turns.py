@@ -12,6 +12,8 @@ from typing import Any, List
 import pytest
 from pydantic import BaseModel
 
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import ToolCallPostEvent
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
@@ -26,10 +28,13 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.message import Message
 from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepTool
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 
@@ -123,3 +128,72 @@ async def test_a_refused_tool_input_never_runs_and_the_run_finishes(first_reply)
     assert answer == "finished"
     assert shell.received == []
     assert llm.calls == 2
+
+
+def _json_turn(planner_class: type, tool_name: str, tool_input: str) -> str:
+    action = f'{{"tool_name": "{tool_name}", "tool_input": {tool_input}}}'
+    if planner_class is MultiActionReActPlanner:
+        return f'{{"thought": "t", "actions": [{action}]}}'
+    return f'{{"thought": "t", "action": {action}}}'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("planner_class", [ReActPlanner, MultiActionReActPlanner])
+@pytest.mark.parametrize("depth", [1000, 5000])
+async def test_a_json_tool_input_nested_too_deep_never_crashes_the_run(
+    planner_class, depth
+):
+    shell = _RecordingShell()
+    registry = ToolRegistry()
+    registry.register_tool(shell)
+    deep = "[" * depth + "]" * depth
+    llm = _ScriptedModel(
+        [
+            _json_turn(planner_class, "shell", f'{{"command": {deep}}}'),
+            _json_turn(planner_class, "final_answer", '"finished"'),
+        ]
+    )
+    agent = SimpleAgent(
+        llm=llm,
+        planner=planner_class(llm, registry, stream=False),
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+    )
+
+    answer = await agent.arun("List the files.")
+
+    assert answer == "finished"
+    assert shell.received == []
+    assert llm.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_a_misspelled_key_is_refused_so_grep_never_searches_everything(tmp_path):
+    (tmp_path / "a.py").write_text("TODO python\n")
+    (tmp_path / "notes.md").write_text("TODO markdown\n")
+    registry = ToolRegistry()
+    registry.register_tool(GrepTool(str(tmp_path)))
+    llm = _ScriptedModel(
+        [
+            _json_turn(
+                ReActPlanner, "grep", '{"pattern": "TODO", "file_glob": "*.py"}'
+            ),
+            _json_turn(ReActPlanner, "final_answer", '"refused"'),
+        ]
+    )
+    bus = AgentEventBus()
+    posts: List[ToolCallPostEvent] = []
+    bus.subscribe(ToolCallPostEvent, posts.append)
+    agent = SimpleAgent(
+        llm=llm,
+        planner=ReActPlanner(llm, registry, stream=False),
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+        events=bus,
+    )
+
+    assert await agent.arun("Find TODO in the python files.") == "refused"
+    assert len(posts) == 1
+    assert posts[0].succeeded is False
+    assert "'file_glob'" in posts[0].observation
+    assert "notes.md" not in posts[0].observation

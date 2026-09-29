@@ -197,36 +197,22 @@ def create_grader(
     return create_agent(llm, role_description, tools, stateless=True, events=events)
 
 
-def _preview(text: object, width: int = 160) -> str:
-    """One line of at most width characters, for compact event printouts."""
-    flat = " ".join(str(text).split())
-    return flat if len(flat) <= width else flat[: width - 3] + "..."
-
-
-def _head_and_tail(text: str, width: int = 200) -> str:
-    """The start and the end of a model output, where a malformed one breaks."""
-    flat = " ".join(text.split())
-    if len(flat) <= 2 * width:
-        return flat
-    return f"{flat[:width]} ... {flat[-width:]}"
-
-
 def _watch_seat(bus: AgentEventBus, seat: str) -> AgentEventBus:
     """Print one seat's tool calls, parse errors and loop guards, labelled."""
 
     def _pre(event: ToolCallPreEvent) -> None:
-        print(f"[{seat}] call {event.tool_name}: {_preview(event.tool_input)}")
+        print(f"[{seat}] call {event.tool_name}:\n{event.tool_input}")
 
     def _post(event: ToolCallPostEvent) -> None:
         status = "ok" if event.succeeded else "FAILED"
-        print(f"[{seat}] {event.tool_name} {status}: {_preview(event.observation)}")
+        print(f"[{seat}] {event.tool_name} {status}:\n{event.observation}")
 
     def _parse_error(event: PlannerParseErrorEvent) -> None:
         raw = event.raw_output or ""
         print(
             f"[{seat}] planner parse error (attempt {event.attempt}, "
             f"retry={event.will_retry}, truncated={event.truncated}, "
-            f"{len(raw)} chars): {_head_and_tail(raw)}"
+            f"{len(raw)} chars):\n{raw}"
         )
 
     def _guard(event: LoopGuardTrippedEvent) -> None:
@@ -374,7 +360,7 @@ async def grade_single_essay(
     This function sets up the agent committee and the manager prompt.
 
     The committee sees the essay only under its anonymous label (for
-    example "Essay A"), never its file name, so a name such as
+    example "Essay 1"), never its file name, so a name such as
     student1_excellent cannot reach a reviewer and bias the grade.
     """
     essay_filename = Path(essay_doc.metadata.get("source", "unknown_essay")).name
@@ -508,15 +494,28 @@ async def grade_single_essay(
         "receives it automatically, so a subtask says only what to do and "
         "never contains essay text."
     )
+    # The first example delegates the checks that need no other report, and
+    # names only seats that are registered: the fact checker exists only
+    # when course materials were given.
+    first_subtasks = {
+        "fact_checker": "Verify the central factual claims of the essay.",
+        "clarity_style_checker": "Review the grammar, clarity and style of the essay.",
+    }
+    first_calls = [
+        {"tool_name": tool.name, "tool_input": first_subtasks[tool.name]}
+        for tool in worker_tools
+        if tool.name in first_subtasks
+    ]
+    first_thought = (
+        "The two checks are independent, so I delegate both in one turn."
+        if len(first_calls) > 1
+        else "The writing review needs no other report, so I delegate it first."
+    )
     manager_builder.examples.append(
         Example(
             "User: Grade the essay on file.\n"
-            'Assistant: {"thought": "The two checks are independent, so I '
-            'delegate both in one turn.", "actions": ['
-            '{"tool_name": "fact_checker", "tool_input": "Verify the '
-            'central factual claims of the essay."}, '
-            '{"tool_name": "clarity_style_checker", "tool_input": "Review '
-            'the grammar, clarity and style of the essay."}]}'
+            "Assistant: "
+            + json.dumps({"thought": first_thought, "actions": first_calls})
         )
     )
     manager_builder.examples.append(
@@ -605,7 +604,7 @@ async def grade_single_essay(
     try:
         final_evaluation = await manager_agent.arun(manager_prompt)
         logger.info(f"Successfully completed agent run for {essay_filename}")
-        print(f"[manager] final answer: {_preview(final_evaluation)}")
+        print(f"[manager] final answer:\n{final_evaluation}")
         # The grading tool's typed GradeResult, captured off the event bus
         # at its source, is the authoritative structured grade; the
         # manager's final text is presentation on top of it. Fall back to
@@ -674,20 +673,16 @@ async def main(essays_dir, rubric_path, output_dir, materials_dir):
     # This ensures that one failed essay does not stop the entire batch.
     # The committee grades anonymous labels; the mapping back to file names
     # stays with the demo and is printed here and in the summary.
-    labels = {
-        Path(essay.metadata.get("source", f"essay {i}")).name: (
-            f"Essay {chr(ord('A') + i)}"
-        )
-        for i, essay in enumerate(student_essays)
-    }
+    # Each essay is labelled by its position in the batch, so two files that
+    # share a name get their own labels.
+    labels = [f"Essay {i}" for i in range(1, len(student_essays) + 1)]
     print("\nThe committee sees anonymous labels only:")
-    for filename, label in labels.items():
-        print(f"  {label} = {filename}")
+    for label, essay in zip(labels, student_essays):
+        print(f"  {label} = {essay.metadata.get('source', 'unknown')}")
 
     summary: List[str] = []
-    for i, essay in enumerate(student_essays):
+    for i, (label, essay) in enumerate(zip(labels, student_essays)):
         name = Path(essay.metadata.get("source", f"essay {i}")).name
-        label = labels[name]
         try:
             grade_json = await grade_single_essay(
                 llm, essay, rubric_content, knowledge_base, label

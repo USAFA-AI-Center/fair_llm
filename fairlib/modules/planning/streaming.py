@@ -22,7 +22,7 @@ un-anchored positions, the cheapest thing a prompt-injected document can
 make a model echo, can neither arm the filter nor suppress a real answer.
 Marker literals are the parser's own. The answer is the whole body after
 tool_input: through the end of the stream, as the parser reads it
-(simple_react_kv_tool_input_remainder), with the edge whitespace each
+(SimpleReactKVMatch.tool_input_remainder), with the edge whitespace each
 parser drops removed incrementally: unanchored streams drop all leading
 and trailing whitespace, as SimpleReActPlanner strips the value; anchored
 streams drop one space after the marker, one newline before a body on the

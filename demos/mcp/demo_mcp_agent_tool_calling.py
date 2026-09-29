@@ -131,11 +131,10 @@ def create_research_agent_prompt_builder(brave_registry, fs_registry):
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
-    """Print one MCP tool call: the tool, its input, and the start of its result."""
+    """Print one MCP tool call: the tool, its input, and its result, whole."""
     status = "ok" if event.succeeded else "failed"
-    observation = " | ".join(event.observation.splitlines())
     print(
-        f"  [{event.tool_name}] {event.tool_input!r} -> {status}: {observation[:1500]}"
+        f"  [{event.tool_name}] {event.tool_input!r} -> {status}:\n{event.observation}"
     )
 
 

@@ -93,15 +93,13 @@ def on_compaction(event: MemorySummarizedEvent) -> None:
         )
     for message in event.kept:
         if "[snipped" in message.content:
-            head = message.content[:70].replace("\n", " ")
-            tail = message.content[-110:].replace("\n", " ")
-            print(f"           snipped observation now: {head!r} ... {tail!r}")
-    summary = event.summary.content.replace("\n", " ")
-    print(f"           summary: {summary[:300]!r}")
+            print(f"           snipped observation now:\n{message.content}")
+    print(f"           summary:\n{event.summary.content}")
     for message in event.kept:
         if message.metadata.get(RE_GROUND_MARKER_KEY):
-            body = message.content.replace("\n", " ")
-            print(f"           re-grounded ({message.role}, pinned): {body[:120]!r}")
+            print(
+                f"           re-grounded ({message.role}, pinned):\n{message.content}"
+            )
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
@@ -132,8 +130,7 @@ async def show_layout(memory: SummarizingMemory, overhead: int) -> None:
         if message.metadata.get(SUMMARY_MARKER_KEY):
             tags.append("summary")
         label = f" [{', '.join(tags)}]" if tags else ""
-        text = message.content.replace("\n", " ")
-        print(f"    {message.role:9s}{label} {text[:90]!r}")
+        print(f"    {message.role:9s}{label}:\n{message.content}")
 
 
 async def main() -> None:

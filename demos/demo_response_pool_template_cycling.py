@@ -111,7 +111,10 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
     """Part B: the same pool inside a real agent tool loop."""
     print("\n=== Part B: ResponsePool inside a real agent loop ===")
     print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=256)
+    # Greedy decoding (do_sample=False): a sampled run sometimes relays the
+    # hint alone or copies memory's observation label into the answer, where
+    # the greedy one relays the redirect sentence as the tool returned it.
+    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=256, do_sample=False)
 
     registry = ToolRegistry()
     registry.register_tool(TutorRedirectTool(pool))

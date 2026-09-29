@@ -294,7 +294,7 @@ class DelegationReporter:
         self.starts[(event.step, event.call_index)] = time.perf_counter()
         print(
             f"  [delegate] step {event.step} call {event.call_index}: "
-            f"-> {event.tool_name}"
+            f"-> {event.tool_name}, subtask:\n{event.tool_input}"
         )
 
     def on_delegation_done(self, event: ToolCallPostEvent) -> None:

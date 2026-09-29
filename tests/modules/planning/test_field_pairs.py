@@ -473,3 +473,49 @@ def test_a_digit_led_word_and_sign_inside_a_value_is_not_a_field(text, expected)
 @pytest.mark.parametrize("text", ["path:\n  'a.py'", 'path:\r\n\t"a.py"'])
 def test_an_indented_quoted_value_on_the_next_line_is_read(text: str):
     assert read_field_pairs(text, ReadFileInput) == {"path": "a.py"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "  command: ls\n  Then I will read the listing.",
+        "path: a.txt\n  content: hello\n  I have written the file.",
+        "    path: a.py\n    content: x = 1\n    Done.",
+        "path: a.txt\n\tcontent: hello\n\tDone.",
+    ],
+)
+def test_a_line_not_indented_past_its_keys_line_ends_the_read(text: str):
+    schema = ShellInput if text.lstrip().startswith("command") else WriteFileInput
+    assert read_field_pairs(text, schema) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "path: a.txt\n  content: line one\n    line two",
+            {"path": "a.txt", "content": "line one\n    line two"},
+        ),
+        (
+            "  path: a.txt\n  content: line one\n     line two",
+            {"path": "a.txt", "content": "line one\n     line two"},
+        ),
+    ],
+)
+def test_a_line_indented_past_its_keys_line_continues_the_value(text, expected):
+    assert read_field_pairs(text, WriteFileInput) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "schema"),
+    [(", path: a.py content: hi", WriteFileInput), (",\ncommand: ls", ShellInput)],
+)
+def test_text_that_opens_with_a_separator_is_not_read(text, schema):
+    assert read_field_pairs(text, schema) is None
+
+
+def test_a_field_name_the_schema_validates_only_by_alias_is_not_read():
+    assert read_field_pairs("path=x.py mode=w", _AliasOnlyInput) is None
+    read = read_field_pairs("file_path=x.py mode=w", _AliasOnlyInput)
+    assert read is not None
+    _AliasOnlyInput.model_validate(read)
