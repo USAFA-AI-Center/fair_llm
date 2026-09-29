@@ -1244,3 +1244,36 @@ class TestAggregateFromJsonReadsWithTheCoreDecoder:
         with caplog.at_level(logging.WARNING):
             GradeAggregator.aggregate_from_json(["not json", self._grade(5)])
         assert "NoJsonValueError" in caplog.text
+
+
+class TestKnowledgeBaseTelemetry:
+    """The course knowledge base builds its chroma client with telemetry off."""
+
+    def test_chroma_client_runs_with_anonymized_telemetry_off(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        pytest.importorskip("chromadb")
+        from fairlib.core.types import Document
+        from fairlib.utils import autograder_utils
+
+        seen = {}
+
+        class _StopAfterClient(Exception):
+            pass
+
+        def fake_client(settings=None):
+            seen["settings"] = settings
+            raise _StopAfterClient()
+
+        monkeypatch.setattr(autograder_utils.chromadb, "Client", fake_client)
+        monkeypatch.setattr(
+            autograder_utils.DocumentProcessor,
+            "load_documents_from_folder",
+            lambda self, path: [Document(page_content="x", metadata={})],
+        )
+        monkeypatch.setattr(
+            autograder_utils, "SentenceTransformerEmbedder", lambda: object()
+        )
+        assert autograder_utils.setup_knowledge_base(str(tmp_path)) is None
+        assert seen["settings"] is not None
+        assert seen["settings"].anonymized_telemetry is False

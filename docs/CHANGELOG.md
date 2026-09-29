@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Runtime dependencies are what fairlib imports: beautifulsoup4, matplotlib,
+  pypdf, pypdf2, python-dotenv and typer are not declared (matplotlib is a
+  `test` dependency, for sandboxed code in the security suite); posthog is
+  pinned to 5.4.0, the release whose `capture` signature chromadb 1.0.13
+  calls, and fairlib's chroma client runs with `anonymized_telemetry=False`;
+  pydantic is 2.13.5 with pydantic-core 2.46.5; anyio 4.15.1, httpx2 and
+  httpcore2 2.13.1 (with idna 3.18), accelerate 1.15.0 and oauthlib 4.0.0
+  clear their advisories. `tests/test_dependency_declarations.py` holds the
+  declared set to fairlib's imports. The pip-audit baseline lists only the
+  advisories a live audit reports, each with its own `expires=` date, and
+  `scripts/pip_audit_baseline.py` refuses an entry with no date or a passed
+  one.
+
 - **Breaking:** bare tool_input text (a value in its own right, or one JSON
   string literal) is wrapped only into a single plain-text target: the
   schema's one property, or its one required property with the rest

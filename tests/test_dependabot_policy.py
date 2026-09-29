@@ -217,3 +217,34 @@ def test_qa_integrity_does_not_duplicate_pip_check() -> None:
     assert "pip check" not in integrity
     assert "lock --check" in integrity
     assert makefile.count("pip check") == 1
+
+
+def test_pip_audit_ignore_entries_all_carry_an_expiry() -> None:
+    """Every committed suppression names the date it must be re-reviewed by."""
+    from scripts.pip_audit_baseline import parse_ignore_ids_from_text
+
+    text = (ROOT / "scripts" / "pip-audit-ignore.txt").read_text(encoding="utf-8-sig")
+    ids, err = parse_ignore_ids_from_text(text, require_expiry=True)
+    assert err is None
+    assert ids
+
+
+def test_pip_audit_ignore_expiry_is_enforced() -> None:
+    """A passed expires= date and a missing one are both refused by the gate."""
+    from datetime import date
+
+    from scripts.pip_audit_baseline import parse_ignore_ids_from_text
+
+    line = "CVE-2025-66034  # fonttools==4.58.5  expires=2026-01-31\n"
+    ids, err = parse_ignore_ids_from_text(line, today=date(2026, 1, 31))
+    assert err is None and ids == ["CVE-2025-66034"]
+    ids, err = parse_ignore_ids_from_text(line, today=date(2026, 2, 1))
+    assert ids == [] and err is not None and "expired" in err
+    ids, err = parse_ignore_ids_from_text(
+        "CVE-2025-66034  # fonttools==4.58.5\n", require_expiry=True
+    )
+    assert ids == [] and err is not None and "expires=" in err
+    ids, err = parse_ignore_ids_from_text(
+        "CVE-2025-66034  # expires=2026-13-40\n", today=date(2026, 1, 1)
+    )
+    assert ids == [] and err is not None and "invalid expires" in err

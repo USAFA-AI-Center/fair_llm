@@ -96,7 +96,10 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
 
         embedder = SentenceTransformerEmbedder()
 
-        chroma_client = chromadb.Client()
+        from chromadb.config import Settings as ChromaSettings
+
+        # Telemetry off: fairlib sends no product analytics on a user's behalf.
+        chroma_client = chromadb.Client(ChromaSettings(anonymized_telemetry=False))
         vector_store = ChromaDBVectorStore(
             client=chroma_client, collection_name="course_kb", embedder=embedder
         )
