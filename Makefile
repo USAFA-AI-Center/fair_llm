@@ -122,6 +122,7 @@ package-smoke:
 	"$$tmpdir/venv/bin/pip" install -q "$$tmpdir/dist"/*.whl; \
 	"$$tmpdir/venv/bin/python" -c "import fairlib; print('fairlib import ok', getattr(fairlib, '__version__', 'unknown'))"; \
 	"$$py" -c "import sys, zipfile; sys.exit(0 if 'fairlib/py.typed' in zipfile.ZipFile(sys.argv[1]).namelist() else 'the wheel does not contain fairlib/py.typed')" "$$tmpdir"/dist/*.whl; \
+	"$$py" -c "import sys, zipfile; names = set(zipfile.ZipFile(sys.argv[1]).namelist()); missing = sorted({'fairlib/evaluation/routes.yml', 'fairlib/evaluation/fixtures/data/prices.csv', 'fairlib/evaluation/fixtures/logs/app.log'} - names); sys.exit(0 if not missing else f'the wheel does not contain the evaluation data: {missing}')" "$$tmpdir"/dist/*.whl; \
 	( cd "$$tmpdir" && VIRTUAL_ENV="$$tmpdir/venv" PATH="$$tmpdir/venv/bin:$$PATH" \
 		PYRIGHT_PYTHON_IGNORE_WARNINGS=1 "$$py" -m pyright --verifytypes fairlib \
 		--ignoreexternal --outputjson > "$$tmpdir/verifytypes.json" ) || true; \

@@ -1,0 +1,177 @@
+"""The evaluation grid's composition root: every concrete class the grid runs is built here.
+
+The runner and the report are typed against fairlib's contracts; this module
+is the one place the grid names concrete implementations, the way a demo
+does. Routes are model aliases in a settings document (routes.yml by
+default) that ModelManager builds, so a route is configuration, never a
+provider class named in code. Each task gets a fresh registry holding only
+its tools, the file and shell tools rooted at the task's fixture directory,
+an executor whose security manager carries a capability bag granting
+exactly those tools' capabilities, that root and the route's model, and a
+WorkingMemory.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Callable, Dict, Optional, Tuple, Union
+
+from fairlib.core.base_agent import BaseAgent
+from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.config import load_settings, settings
+from fairlib.core.config_schemas import AppSettings
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.evaluation.tasks import TaskSpec
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
+from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
+from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobTool
+from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepTool
+from fairlib.modules.action.tools.builtin_tools.list_dir import ListDirTool
+from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
+from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+    SafeCalculatorTool,
+)
+from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
+from fairlib.modules.action.tools.builtin_tools.weather import WeatherTool
+from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.mal.model_manager import ModelManager
+from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+__all__ = [
+    "PLANNERS",
+    "ROUTES_FILE",
+    "GridComposition",
+    "load_routes",
+]
+
+ROUTES_FILE = Path(__file__).resolve().parent / "routes.yml"
+"""The packaged routes document: one model alias per route."""
+
+MAX_STEPS = 12
+"""The step ceiling of every task run."""
+
+PlannerFactory = Callable[[AbstractChatModel, AbstractToolRegistry], AbstractPlanner]
+
+PLANNERS: Dict[str, PlannerFactory] = {
+    "simple_react": SimpleReActPlanner,
+    "react": ReActPlanner,
+    "multi_action": MultiActionReActPlanner,
+}
+"""The planners the grid compares, by the name reports use."""
+
+_TOOLS: Dict[str, Callable[[Path], AbstractTool]] = {
+    "advanced_calculus_tool": lambda root: AdvancedCalculusTool(),
+    "edit_file": EditFileTool,
+    "glob": GlobTool,
+    "grep": GrepTool,
+    "list_dir": ListDirTool,
+    "read_file": ReadFileTool,
+    "safe_calculator": lambda root: SafeCalculatorTool(),
+    "shell": ShellTool,
+    "weather": lambda root: WeatherTool(),
+    "write_file": WriteFileTool,
+}
+
+
+def load_routes(path: Union[str, Path, None] = None) -> AppSettings:
+    """The routes document at path (the packaged routes.yml by default), validated.
+
+    Raises:
+        ConfigurationError: When the document is missing or invalid.
+    """
+    return load_settings(ROUTES_FILE if path is None else path)
+
+
+class GridComposition:
+    """Builds the grid's routes and each task's agent.
+
+    Args:
+        routes: The settings document whose models section names the routes.
+    """
+
+    def __init__(self, routes: AppSettings) -> None:
+        self._routes = routes
+        self._manager = ModelManager(routes)
+
+    @property
+    def route_names(self) -> Tuple[str, ...]:
+        """Every route alias the document declares, in document order."""
+        return tuple(self._manager.list_models())
+
+    def route(self, name: str) -> AbstractChatModel:
+        """The chat model for route name, built once and reused across planners.
+
+        Raises:
+            ConfigurationError: When the document has no such route, or its
+                adapter cannot be built.
+        """
+        if name not in self._routes.models:
+            raise ConfigurationError(
+                f"Route {name!r} is not in the routes document; the routes are "
+                f"{', '.join(self.route_names)}."
+            )
+        model = self._manager.get_model(name)
+        if not isinstance(model, AbstractChatModel):
+            raise ConfigurationError(f"Route {name!r} is not a chat model.")
+        return model
+
+    def build_agent(
+        self,
+        *,
+        llm: AbstractChatModel,
+        planner_name: str,
+        task: TaskSpec,
+        root: Path,
+        bus: AgentEventBus,
+    ) -> BaseAgent:
+        """An agent for task: its tools rooted at root, a bag granting exactly those.
+
+        Raises:
+            ConfigurationError: When the planner or a tool name is unknown.
+        """
+        planner_class = PLANNERS.get(planner_name)
+        if planner_class is None:
+            raise ConfigurationError(
+                f"Unknown planner {planner_name!r}; the planners are "
+                f"{', '.join(PLANNERS)}."
+            )
+        registry = ToolRegistry()
+        capabilities = []
+        for tool_name in task.tools:
+            build = _TOOLS.get(tool_name)
+            if build is None:
+                raise ConfigurationError(
+                    f"Task {task.task_id} names unknown tool {tool_name!r}."
+                )
+            tool = build(root)
+            registry.register_tool(tool)
+            capability: Optional[str] = tool.required_capability
+            if capability:
+                capabilities.append(capability)
+        bag = CapabilityBag.from_grants(
+            tools=capabilities,
+            path_prefixes=[str(root)],
+            models=[llm.describe_config().model_name],
+        )
+        security = BasicSecurityManager.from_settings(settings).with_capability_bag(bag)
+        executor = ToolExecutor(registry, security)
+        planner = planner_class(llm, registry)
+        return SimpleAgent(
+            llm=llm,
+            planner=planner,
+            tool_executor=executor,
+            memory=WorkingMemory(),
+            max_steps=MAX_STEPS,
+            events=bus,
+        )

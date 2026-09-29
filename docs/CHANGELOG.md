@@ -1151,6 +1151,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `fairlib.evaluation`, a shipped proving instrument beside `fairlib.chaos`
+  and `fairlib.conformance`: a typed set of 24 multi-step tasks with
+  deterministic checkers over packaged fixtures (dependent chains,
+  independent calls, lookup then compute, write then read, erroring tools,
+  the shell and calculus tools); named settings conditions applied and
+  restored around a run (`C0`, the baseline); a runner typed against
+  fairlib's contracts that records every model call's request (the
+  `ModelRequestEvent` roles and, when captured, the rendered prompt), its
+  accounting and the events that followed it as JSONL per (route, planner,
+  condition), every count read from a typed event; a report that renders
+  the per-cell SUMMARY table and a DIFF between two runs with the
+  regression rule; routes as model aliases in a settings document
+  (`fairlib/evaluation/routes.yml`) built by `ModelManager`; and
+  `python -m fairlib.evaluation run|report`. `make package-smoke` checks the
+  fixtures and routes ship in the wheel.
+
 - `ModelRequestEvent` on the event bus: every chat-model adapter publishes
   the role sequence of each request as it reaches the provider, in
   fairlib's Role vocabulary (a provider's own role name mapped back, a

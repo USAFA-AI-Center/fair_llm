@@ -1,0 +1,71 @@
+# Routes of the evaluation grid: one model alias per route, read by
+# fairlib.evaluation.composition through ModelManager. Every section left out
+# takes its schema default. Decoding is greedy on every route: do_sample off on
+# HuggingFace, temperature 0 with a fixed seed on Ollama and Gemini. The local
+# adapters capture the exact text they send (capture_rendered_prompt) so each
+# call's rendered prompt reaches the grid on ModelRequestEvent.
+# gemini-flash reads its key from GEMINI_API_KEY in the environment.
+
+api_keys:
+  openai_api_key: null
+  anthropic_api_key: null
+  gemini_api_key: null
+
+default_model: hf-qwen25-7b
+
+models:
+  hf-qwen25-14b:
+    provider: huggingface
+    model_name: Qwen/Qwen2.5-14B-Instruct
+    max_tokens: 1024
+    kwargs:
+      options:
+        do_sample: false
+      capture_rendered_prompt: true
+
+  hf-qwen25-7b:
+    provider: huggingface
+    model_name: Qwen/Qwen2.5-7B-Instruct
+    max_tokens: 1024
+    kwargs:
+      options:
+        do_sample: false
+      capture_rendered_prompt: true
+
+  hf-gemma3-12b:
+    provider: huggingface
+    model_name: google/gemma-3-12b-it
+    max_tokens: 1024
+    kwargs:
+      options:
+        do_sample: false
+      capture_rendered_prompt: true
+
+  ollama-qwen25-14b:
+    provider: ollama
+    model_name: qwen2.5:14b
+    temperature: 0.0
+    max_tokens: 1024
+    kwargs:
+      options:
+        seed: 7
+      capture_rendered_prompt: true
+
+  ollama-llama31-8b:
+    provider: ollama
+    model_name: llama3.1:8b
+    temperature: 0.0
+    max_tokens: 1024
+    kwargs:
+      options:
+        seed: 7
+      capture_rendered_prompt: true
+
+  gemini-flash:
+    provider: gemini
+    model_name: gemini-3.6-flash
+    temperature: 0.0
+    max_tokens: 1024
+    kwargs:
+      options:
+        seed: 7

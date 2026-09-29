@@ -296,3 +296,14 @@ def test_qa_step_label_names_the_type_gate() -> None:
     )
     names = [step.get("name", "") for step in data["jobs"]["unit-tests"]["steps"]]
     assert any(name.startswith("make qa (") and "types" in name for name in names)
+
+
+def test_package_smoke_checks_the_evaluation_data_ships() -> None:
+    """The wheel carries the evaluation fixtures and routes the grid reads."""
+    block = _makefile_recipe(
+        (ROOT / "Makefile").read_text(encoding="utf-8"), "package-smoke"
+    )
+    assert "fairlib/evaluation/fixtures/data/prices.csv" in block
+    assert "fairlib/evaluation/routes.yml" in block
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert '"fairlib.evaluation" = ["fixtures/**/*"]' in pyproject
