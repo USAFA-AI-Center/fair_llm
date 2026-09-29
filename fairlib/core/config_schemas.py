@@ -397,6 +397,9 @@ class MalLimits(BaseModel):
     max_retry_after_seconds: float = Field(default=0.0, ge=0)
     """Ceiling on a provider-supplied Retry-After delay."""
 
+    max_rendered_prompt_chars: int = Field(default=0, ge=0)
+    """Characters of a captured rendered prompt on ModelRequestEvent."""
+
 
 class DocumentLimits(BaseModel):
     """Caps on document ingestion. 0 = unlimited."""

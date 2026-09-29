@@ -60,6 +60,7 @@ from typing import (
     Tuple,
     TypeVar,
     cast,
+    get_args,
 )
 
 from fairlib.conformance._bounded import CallDeadlineError, bounded_await, off_loop
@@ -76,7 +77,11 @@ from fairlib.core.errors import (
     FairlibError,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
+from fairlib.core.events import (
+    ModelInvocationEvent,
+    ModelInvocationOutcome,
+    ModelRequestEvent,
+)
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
@@ -90,7 +95,7 @@ from fairlib.core.limits import (
     exception_text,
     exception_type_name,
 )
-from fairlib.core.message import Message, Usage
+from fairlib.core.message import Message, Role, Usage
 from fairlib.core.security_context import security_manager_scope
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
@@ -115,11 +120,11 @@ def default_sample_messages() -> List[Message]:
 class ChatModelConformanceCase:
     """What the suite needs to know about one chat model.
 
-    The behavioral checks call the model up to twenty-six times per report
-    (twenty-four one-shot calls plus one sync and one async stream when the
-    case supplies a recorded request, a failure mode, and a vision
+    The behavioral checks call the model up to twenty-seven times per
+    report (twenty-five one-shot calls plus one sync and one async stream
+    when the case supplies a recorded request, a failure mode, and a vision
     sample; the deny path of model_capability_gating is one of the
-    twenty-four and never reaches the wire, and generation_option_handling
+    twenty-five and never reaches the wire, and generation_option_handling
     spends one call per name of the neutral vocabulary), so the sample
     must be safe to
     repeat; a case pointed at a paid live endpoint spends real money per
@@ -1058,6 +1063,85 @@ async def _check_model_invocation_event(
             await _off_loop(case, lambda: case.model.bind_event_bus(previous))
 
 
+_ROLE_VOCABULARY = frozenset(get_args(Role))
+
+
+async def _check_request_event(case: ChatModelConformanceCase) -> ConformanceFinding:
+    """Pin one ModelRequestEvent per call, joined to its ModelInvocationEvent.
+
+    One ainvoke must publish exactly one request event whose request_digest,
+    model_name and provider equal the invocation event's, whose roles are a
+    non-empty tuple drawn from fairlib's Role vocabulary, and whose rendered
+    text is a str or None. The bus is restored as in model_invocation_event.
+    """
+    check = "request_event"
+    bus = AgentEventBus()
+    requests: List[ModelRequestEvent] = []
+    invocations: List[ModelInvocationEvent] = []
+    bus.subscribe(ModelRequestEvent, requests.append)
+    bus.subscribe(ModelInvocationEvent, invocations.append)
+    try:
+        previous = await _off_loop(
+            case, lambda: getattr(case.model, "_event_bus", None)
+        )
+        await _off_loop(case, lambda: case.model.bind_event_bus(bus))
+    except Exception as exc:
+        return _failed(check, f"bind_event_bus raised {_failure_text(exc)}")
+    try:
+        try:
+            await _acall(case, lambda: case.model.ainvoke(case.messages))
+        except Exception as exc:
+            return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+        if len(requests) != 1:
+            return _failed(
+                check,
+                f"ainvoke published {len(requests)} ModelRequestEvent(s); exactly "
+                "one per call is the contract (AbstractChatModel._emit_request)",
+            )
+        request = requests[0]
+        if len(invocations) != 1:
+            # The join is unobservable; model_invocation_event reports the
+            # missing or doubled accounting event.
+            return _skipped(
+                check,
+                f"the call emitted {len(invocations)} ModelInvocationEvent(s), so "
+                "the request event has nothing to join",
+            )
+        invocation = invocations[0]
+        if request.request_digest != invocation.request_digest:
+            return _failed(
+                check,
+                "the request event's request_digest differs from the invocation "
+                "event's; pass the call's own messages to _emit_request",
+            )
+        if (request.model_name, request.provider) != (
+            invocation.model_name,
+            invocation.provider,
+        ):
+            return _failed(check, "the request event names another model")
+        roles = request.roles
+        if not exact_isinstance(roles, tuple) or not roles:
+            return _failed(check, "the request event's roles are not a non-empty tuple")
+        foreign = [
+            role
+            for role in roles
+            if not exact_isinstance(role, str) or role not in _ROLE_VOCABULARY
+        ]
+        if foreign:
+            return _failed(
+                check,
+                f"roles {foreign!r} are not in fairlib's Role vocabulary "
+                f"({', '.join(sorted(_ROLE_VOCABULARY))}); map the provider's "
+                "names back",
+            )
+        if request.rendered is not None and not exact_isinstance(request.rendered, str):
+            return _failed(check, "the request event's rendered text is not a str")
+        return _passed(check, f"roles {', '.join(roles)}")
+    finally:
+        if previous is not None:
+            await _off_loop(case, lambda: case.model.bind_event_bus(previous))
+
+
 _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("declared_surface", _check_declared_surface),
     ("describe_config", _check_describe_config),
@@ -1071,6 +1155,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("output_budget_accepted", _check_output_budget),
     ("generation_option_handling", _check_generation_option_handling),
     ("model_invocation_event", _check_model_invocation_event),
+    ("request_event", _check_request_event),
     ("sync_async_parity", _check_sync_async_parity),
     ("streaming_consistency", _check_streaming),
     ("typed_failure", _check_typed_failure),

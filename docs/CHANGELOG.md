@@ -1151,6 +1151,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ModelRequestEvent` on the event bus: every chat-model adapter publishes
+  the role sequence of each request as it reaches the provider, in
+  fairlib's Role vocabulary (a provider's own role name mapped back, a
+  system instruction sent outside the message list counted as one leading
+  system turn), through its bound bus, joined to `ModelInvocationEvent` by
+  `request_digest`, and the structured trace records it. Adapters publish
+  through `AbstractChatModel._emit_request`. `HuggingFaceAdapter` and
+  `OllamaAdapter` constructed with `capture_rendered_prompt=True` also
+  publish the exact text the model reads (Ollama asks the server for its
+  template render with a render-only request); it is off by default and
+  bounded by `limits.mal.max_rendered_prompt_chars` (0 = unlimited).
+  Conformance check `request_event`; a full chat-model report spends one
+  more call (27).
+
 - `AbstractTool.executables` (issue 48): a read+execute grant of named host
   programs for the tool's isolated child, not a bound on what it executes; the
   confinement is the boundary, and a program the child runs, or writes and

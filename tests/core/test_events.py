@@ -709,3 +709,33 @@ def test_every_event_class_is_in_the_events_module_all() -> None:
     }
     assert "ToolCallRetryEvent" in defined
     assert defined - set(events_mod.__all__) == set()
+
+
+class TestModelRequestEvent:
+    """The request's provider-side role sequence, published before it is sent."""
+
+    def test_construction_defaults_and_immutability(self) -> None:
+        from fairlib.core.events import ModelRequestEvent
+
+        event = ModelRequestEvent(
+            model_name="m",
+            provider="p",
+            request_digest="abc",
+            roles=("system", "user"),
+        )
+        assert event.rendered is None
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            event.roles = ("user",)  # type: ignore[misc]
+
+    def test_is_exported_from_events_and_fairlib(self) -> None:
+        import fairlib
+        import fairlib.core.events as events_mod
+
+        assert "ModelRequestEvent" in events_mod.__all__
+        assert "ModelRequestEvent" in fairlib.__all__
+        assert fairlib.ModelRequestEvent is events_mod.ModelRequestEvent
+
+    def test_rendered_prompt_cap_defaults_to_unlimited(self) -> None:
+        from fairlib.core.config_schemas import MalLimits
+
+        assert MalLimits().max_rendered_prompt_chars == 0

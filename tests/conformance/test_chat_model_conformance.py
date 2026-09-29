@@ -56,6 +56,7 @@ class ConformingFakeModel(AbstractChatModel):
     def _record(
         self, messages: List[Message], options: Optional[Dict[str, Any]] = None
     ) -> None:
+        self._emit_request(messages, tuple(m.role for m in messages))
         if self.failing:
             raise DegradedResponse.classify(
                 ConnectionError("transport down"), provider="fake"
@@ -981,8 +982,8 @@ def test_a_full_report_spends_the_documented_number_of_calls():
     model = _CountingModel()
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert model.calls == {"invoke": 1, "ainvoke": 23, "stream": 1, "astream": 1}
-    assert sum(model.calls.values()) == 26
+    assert model.calls == {"invoke": 1, "ainvoke": 24, "stream": 1, "astream": 1}
+    assert sum(model.calls.values()) == 27
 
 
 class _HostileReplyMessage(Message):
@@ -1092,3 +1093,58 @@ def test_generation_option_detail_names_only_vocabulary_entries():
     assert "carries max_tokens;" in detail
     assert "num_predict" not in detail
     assert len(detail) < 300
+
+
+class _NoRequestEventModel(ConformingFakeModel):
+    """Builds its requests without publishing them."""
+
+    def _emit_request(self, messages, roles, rendered=None) -> None:
+        return None
+
+
+class _DoubleRequestEventModel(ConformingFakeModel):
+    """Publishes every request twice."""
+
+    def _emit_request(self, messages, roles, rendered=None) -> None:
+        super()._emit_request(messages, roles, rendered)
+        super()._emit_request(messages, roles, rendered)
+
+
+class _UnjoinedRequestEventModel(ConformingFakeModel):
+    """Publishes a digest of other messages, so the event joins no invocation."""
+
+    def _emit_request(self, messages, roles, rendered=None) -> None:
+        super()._emit_request(
+            [Message(role="user", content="something else")], roles, rendered
+        )
+
+
+class _ProviderRoleModel(ConformingFakeModel):
+    """Publishes the provider's own role name instead of fairlib's."""
+
+    def _emit_request(self, messages, roles, rendered=None) -> None:
+        super()._emit_request(
+            messages,
+            tuple("model" if r == "assistant" else r for r in roles) + ("model",),
+            rendered,
+        )
+
+
+def test_request_event_passes_a_conforming_model():
+    report = check_chat_model_conformance(_case(ConformingFakeModel()))
+    assert _status(report, "request_event") is CheckStatus.PASSED
+
+
+@pytest.mark.parametrize(
+    "model_class, fragment",
+    [
+        (_NoRequestEventModel, "0 ModelRequestEvent"),
+        (_DoubleRequestEventModel, "2 ModelRequestEvent"),
+        (_UnjoinedRequestEventModel, "request_digest"),
+        (_ProviderRoleModel, "Role vocabulary"),
+    ],
+)
+def test_request_event_fails_a_broken_twin(model_class, fragment):
+    report = check_chat_model_conformance(_case(model_class()))
+    assert _status(report, "request_event") is CheckStatus.FAILED
+    assert fragment in _detail(report, "request_event")

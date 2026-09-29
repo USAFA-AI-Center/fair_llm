@@ -86,6 +86,33 @@ def _text_of_content(content: object) -> Optional[str]:
     return "".join(texts) if texts else None
 
 
+def _payload_roles(
+    system_prompt: str, anthropic_messages: List["MessageParam"]
+) -> List[str]:
+    """The roles the API receives, in fairlib's vocabulary.
+
+    The system prompt travels outside the message list and counts as one
+    leading system turn; a user turn made only of tool_result blocks is the
+    API's tool-result turn.
+    """
+    roles = ["system"] if system_prompt else []
+    for entry in anthropic_messages:
+        content = entry.get("content")
+        if (
+            entry.get("role") == "user"
+            and isinstance(content, list)
+            and content
+            and all(
+                isinstance(block, dict) and block.get("type") == "tool_result"
+                for block in content
+            )
+        ):
+            roles.append("tool")
+        else:
+            roles.append(str(entry.get("role")))
+    return roles
+
+
 class AnthropicAdapter(AbstractChatModel):
     """Adapter for Anthropic Claude models via the official anthropic library.
 
@@ -249,6 +276,9 @@ class AnthropicAdapter(AbstractChatModel):
             )
 
         with self._invocation(messages) as call:
+            self._emit_request(
+                messages, _payload_roles(system_prompt, anthropic_messages)
+            )
             return call.completed(await self._resilience.invoke_async(_call))
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
@@ -268,6 +298,7 @@ class AnthropicAdapter(AbstractChatModel):
         self._enforce_model_capability()
         kwargs = {**self.options, **self._checked_call_options(kwargs)}
         system_prompt, anthropic_messages = self._prepare_messages(messages)
+        self._emit_request(messages, _payload_roles(system_prompt, anthropic_messages))
         # pop so a caller-supplied max_tokens is not passed twice.
         max_tokens = kwargs.pop("max_tokens", 2048)
         sdk_kwargs = _sdk_request_kwargs(kwargs)

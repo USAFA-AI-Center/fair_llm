@@ -531,6 +531,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         # call can take up to 2x timeout plus back-off. _send_chat_request
         # raises DegradedResponse for every failure mode.
         with self._invocation(messages) as call:
+            self._emit_request(messages, [str(entry["role"]) for entry in api_messages])
             response = self._send_chat_request(api_messages, **kwargs)
 
             choices = response.get("choices", [])

@@ -17,6 +17,7 @@ from fairlib.core.events import (
     LoopGuardTrippedEvent,
     MemorySummarizedEvent,
     ModelInvocationEvent,
+    ModelRequestEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
     PlannerParseErrorEvent,
@@ -59,6 +60,10 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     # One-shot calls get the same per-call accounting; the event carries a
     # request digest and counts, never the request or reply text.
     ModelInvocationEvent,
+    # The role order each request reached its provider in, joined to the
+    # accounting by request digest; it carries the rendered prompt text only
+    # when the adapter was constructed to capture it.
+    ModelRequestEvent,
     # One record per bounded child run: the entry point, the tool it was a
     # dispatch of, the level required and the level achieved, the effective
     # bounds and how the run ended, never its arguments or result.

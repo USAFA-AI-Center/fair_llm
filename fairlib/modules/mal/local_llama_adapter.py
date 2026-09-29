@@ -125,6 +125,7 @@ class OllamaAdapter(AbstractChatModel):
         timeout: Optional[float] = None,
         vision: bool = False,
         options: Optional[Dict[str, Any]] = None,
+        capture_rendered_prompt: bool = False,
     ):
         """
         Args:
@@ -140,11 +141,16 @@ class OllamaAdapter(AbstractChatModel):
                 example num_predict or temperature); a call's own kwargs
                 override them key by key. Expressible in settings.yml like
                 every other adapter kwarg.
+            capture_rendered_prompt: When True and a bus is bound, each call
+                first asks the server for the prompt its template renders
+                (a render-only request that runs no inference) and publishes
+                that text on ModelRequestEvent.rendered. Off by default: the
+                text carries tool output and user data to every subscriber.
 
         Raises:
             ImportError: If httpx is not installed.
             ConfigurationError: If timeout is zero, negative, NaN, or
-                non-numeric.
+                non-numeric, or capture_rendered_prompt is not a bool.
         """
         if not HTTPX_INSTALLED:
             from fairlib.core.optional_deps import missing_extra_error
@@ -154,6 +160,12 @@ class OllamaAdapter(AbstractChatModel):
                 purpose="OllamaAdapter",
                 package="httpx",
             )
+        if type(capture_rendered_prompt) is not bool:
+            raise ConfigurationError(
+                "OllamaAdapter capture_rendered_prompt must be a bool; got "
+                f"{type(capture_rendered_prompt).__name__}."
+            )
+        self.capture_rendered_prompt = capture_rendered_prompt
         self.model_name = model_name
         self.vision = bool(vision)
         self.options = self._checked_persisted_options(options or {})
@@ -196,15 +208,18 @@ class OllamaAdapter(AbstractChatModel):
         return self.client
 
     def describe_config(self) -> ModelDescription:
+        adapter_kwargs: Dict[str, Any] = {
+            "host": self.host,
+            "vision": self.vision,
+            "options": dict(self.options),
+        }
+        if self.capture_rendered_prompt:
+            adapter_kwargs["capture_rendered_prompt"] = True
         return ModelDescription(
             adapter=type(self).__name__,
             model_name=self.model_name,
             provider="ollama",
-            adapter_kwargs={
-                "host": self.host,
-                "vision": self.vision,
-                "options": dict(self.options),
-            },
+            adapter_kwargs=adapter_kwargs,
         )
 
     def _prepare_payload(
@@ -251,33 +266,81 @@ class OllamaAdapter(AbstractChatModel):
             ) from exc
         return payload
 
+    async def _publish_request(
+        self, messages: List[Message], payload: Dict[str, Any], client: Any
+    ) -> None:
+        """Publish the request's ModelRequestEvent, with the server's render when captured.
+
+        Nothing is sent or published with no bus bound. The render is the
+        text the server's template produces for this exact payload, asked
+        for with a render-only request that runs no inference.
+        """
+        if self._event_bus is None:
+            return
+        rendered: Optional[str] = None
+        if self.capture_rendered_prompt:
+            rendered = await self._server_render(payload, client)
+        self._emit_request(
+            messages, [str(entry["role"]) for entry in payload["messages"]], rendered
+        )
+
+    async def _server_render(
+        self, payload: Dict[str, Any], client: Any
+    ) -> Optional[str]:
+        """The prompt text the server renders for payload, or None when it gives none.
+
+        The render is observability: a server that refuses the request or
+        answers without the rendered text is logged, and the call proceeds.
+        """
+        body = {**payload, "stream": False, "_debug_render_only": True}
+        try:
+            response = await client.post(self.api_url, json=body)
+            response.raise_for_status()
+            data = response.json()
+            text = data.get("_debug_info", {}).get("rendered_template")
+        except Exception as exc:  # noqa: BLE001 - the render is observability
+            logger.warning(
+                "the Ollama server did not render the prompt: %s: %s",
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+            return None
+        if not isinstance(text, str):
+            logger.warning(
+                "the Ollama server answered the render request without the "
+                "rendered prompt text"
+            )
+            return None
+        return text
+
     async def _ainvoke_impl(
         self, messages: List[Message], client: Any, **kwargs: Any
     ) -> Message:
         """Run one chat call on the given client, resilience included."""
-
-        async def _call() -> Message:
-            payload = self._prepare_payload(messages, stream=False, **kwargs)
-            try:
-                response = await client.post(self.api_url, json=payload)
-                response.raise_for_status()
-                response_data = response.json()
-                assistant_message = response_data.get("message", {})
-                return Message(
-                    role=assistant_message.get("role", "assistant"),
-                    content=assistant_message.get("content", "").strip(),
-                    usage=usage_from_ollama_json(response_data),
-                )
-            # httpx's own timeout must surface as the same typed TIMEOUT
-            # as the outer wait_for deadline.
-            except (
-                httpx.ConnectError,
-                httpx.HTTPStatusError,
-                httpx.TimeoutException,
-            ) as e:
-                raise DegradedResponse.classify(e, provider="ollama") from e
-
         with self._invocation(messages) as call:
+            payload = self._prepare_payload(messages, stream=False, **kwargs)
+            await self._publish_request(messages, payload, client)
+
+            async def _call() -> Message:
+                try:
+                    response = await client.post(self.api_url, json=payload)
+                    response.raise_for_status()
+                    response_data = response.json()
+                    assistant_message = response_data.get("message", {})
+                    return Message(
+                        role=assistant_message.get("role", "assistant"),
+                        content=assistant_message.get("content", "").strip(),
+                        usage=usage_from_ollama_json(response_data),
+                    )
+                # httpx's own timeout must surface as the same typed TIMEOUT
+                # as the outer wait_for deadline.
+                except (
+                    httpx.ConnectError,
+                    httpx.HTTPStatusError,
+                    httpx.TimeoutException,
+                ) as e:
+                    raise DegradedResponse.classify(e, provider="ollama") from e
+
             return call.completed(await self._resilience.invoke_async(_call))
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
@@ -330,9 +393,10 @@ class OllamaAdapter(AbstractChatModel):
         self, messages: List[Message], client: Any, **kwargs: Any
     ) -> AsyncIterator[Message]:
         """Stream one chat call on the given client, resilience included."""
+        payload = self._prepare_payload(messages, stream=True, **kwargs)
+        await self._publish_request(messages, payload, client)
 
         async def _call() -> AsyncIterator[Message]:
-            payload = self._prepare_payload(messages, stream=True, **kwargs)
             try:
                 async with client.stream(
                     "POST", self.api_url, json=payload
