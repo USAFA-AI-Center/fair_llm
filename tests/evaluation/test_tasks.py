@@ -295,3 +295,30 @@ def test_a_directory_swapped_for_a_link_during_the_read_is_a_miss(
 
     monkeypatch.setattr(tasks_mod.os, "open", swap_directory_then_open)
     assert tasks_mod._read_regular(root, "out/hello.txt") is None
+
+
+@pytest.mark.parametrize("link", ["directory", "file"])
+def test_the_fallback_read_refuses_a_link_out_of_the_root(
+    tmp_path: Path, monkeypatch, link: str
+) -> None:
+    import os
+
+    from fairlib.evaluation import tasks as tasks_mod
+
+    root = copy_fixtures(tmp_path / "workspace")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "hello.txt").write_text("hello agent\n")
+    out = root / "out"
+    if out.exists():
+        import shutil
+
+        shutil.rmtree(out)
+    if link == "directory":
+        out.symlink_to(elsewhere, target_is_directory=True)
+    else:
+        out.mkdir()
+        (out / "hello.txt").symlink_to(elsewhere / "hello.txt")
+    monkeypatch.delattr(os, "O_NOFOLLOW")
+    monkeypatch.delattr(os, "O_NONBLOCK")
+    assert tasks_mod._read_regular(root, "out/hello.txt") is None
