@@ -1345,6 +1345,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `demos/demo_request_shape_across_routes.py`: one agent on a HuggingFace, an
+  Ollama and a Gemini model, printing each request's role sequence from
+  `ModelRequestEvent` and the prompt text the local models read.
+
 - `ChatTemplateFallbackEvent` and `ChatTemplateFallbackReason`,
   `CORRECTION_MARKER_KEY`, `FRAMEWORK_MARKER_KEYS`, `coalesce_user_turns`,
   `has_marker`, `tool_turn_violation`, `generation_options_scope` and

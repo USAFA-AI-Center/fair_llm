@@ -357,6 +357,7 @@ The `demos/` directory contains executable scripts that are the best way to lear
   * `demo_faiss_rag_from_readme.py`: RAG using the FAISS vector store backend with cross-encoder re-ranking (recommended for most use cases).
   * `demo_structured_output.py`: Learn how to reliably extract structured JSON data from unstructured text, complete with Pydantic validation and a self-correction loop.
   * `demo_model_comparison.py`: See the Model Abstraction Layer in action by comparing responses from different LLMs side-by-side.
+  * `demo_request_shape_across_routes.py`: One calculator agent on a HuggingFace, an Ollama and a Gemini model, printing each request's role sequence from `ModelRequestEvent` (the same on all three) and the exact prompt the local models read, with the observation a user turn in position (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`, `FAIR_LLM_DEMO_GEMINI`, `GEMINI_API_KEY`).
   * `mcp/demo_multi_agent_research_team.py`: The most advanced agent demo. A manager delegates to researcher, analyst and writer workers through `WorkerAgentTool` and `build_worker_manager`; the researcher's web search comes from a Brave Search MCP server merged in through `CompositeToolRegistry`.
   * `demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code.
   * `demo_orchestration_layer.py`: Leased durable work queue with `CheckpointWorkRunner` crash/resume via session store and `CostBudget` (`FAIR_LLM_DEMO_MODEL`).
