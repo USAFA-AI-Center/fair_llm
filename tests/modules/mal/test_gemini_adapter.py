@@ -192,6 +192,33 @@ class TestPrepareMessages:
         assert [c.role for c in contents] == ["user"]
         assert contents[0].parts[0].text == "hi"
 
+    def test_a_late_system_message_is_refused_never_folded(self):
+        from fairlib.core.errors import ConfigurationError
+
+        adapter, _, _ = _make_adapter()
+        with pytest.raises(ConfigurationError, match="GeminiAdapter refused message 3"):
+            adapter._prepare_messages(
+                [
+                    Message(role="system", content="S"),
+                    Message(role="user", content="U"),
+                    Message(role="assistant", content="A"),
+                    Message(role="system", content="Observation: 5"),
+                ]
+            )
+
+    @pytest.mark.parametrize("tool_call_id", ["c1", None])
+    def test_a_tool_message_is_refused_not_sent_as_user_text(self, tool_call_id):
+        from fairlib.core.errors import ConfigurationError
+
+        adapter, _, _ = _make_adapter()
+        with pytest.raises(ConfigurationError, match="tool_results"):
+            adapter._prepare_messages(
+                [
+                    Message(role="user", content="U"),
+                    Message(role="tool", content="r", tool_call_id=tool_call_id),
+                ]
+            )
+
     def test_no_system_message_means_no_system_instruction(self):
         adapter, _, _ = _make_adapter()
         system, contents = adapter._prepare_messages(

@@ -372,3 +372,125 @@ def test_the_generation_option_refusal_is_bounded_for_a_forged_declaration():
         AbstractChatModel._checked_call_options(_ReaderModel(forged), {"seed": 1})
     assert "it carries max_tokens." in str(info.value)
     assert len(str(info.value)) < 300
+
+
+def _checked(messages, tool_results=False, record=None):
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    model = _ReaderModel(
+        record if record is not None else _record(tool_results=tool_results)
+    )
+    return AbstractChatModel._checked_messages(model, messages)
+
+
+def _msg(role, content="x", **fields):
+    from fairlib.core.message import Message
+
+    return Message(role=role, content=content, **fields)
+
+
+def _paired():
+    call = {
+        "id": "c1",
+        "type": "function",
+        "function": {"name": "calc", "arguments": {"x": 1}},
+    }
+    return [
+        _msg("system", "S"),
+        _msg("user", "U"),
+        _msg("assistant", "", tool_calls=[call]),
+        _msg("tool", "5", tool_call_id="c1"),
+        _msg("user", "continue"),
+    ]
+
+
+class TestCheckedMessages:
+    def test_a_leading_system_run_is_allowed_and_returned_unchanged(self):
+        messages = [
+            _msg("system", "A"),
+            _msg("system", "B"),
+            _msg("user"),
+            _msg("assistant"),
+        ]
+        assert _checked(messages) is messages
+
+    def test_a_late_system_message_is_refused_with_its_index(self):
+        messages = [
+            _msg("system"),
+            _msg("user"),
+            _msg("assistant"),
+            _msg("system", "late"),
+        ]
+        with pytest.raises(
+            ConfigurationError, match="refused message 3: a system message after"
+        ):
+            _checked(messages)
+
+    def test_a_role_outside_the_vocabulary_is_refused(self):
+        messages = [_msg("user"), _msg("developer")]  # type: ignore[arg-type]
+        with pytest.raises(ConfigurationError, match="refused message 1: its role"):
+            _checked(messages)
+
+    @pytest.mark.parametrize(
+        "messages",
+        [
+            [_msg("user"), _msg("tool", "r", tool_call_id="c1")],
+            [_msg("user"), _msg("tool", "r")],
+            _paired(),
+        ],
+        ids=["keyed-tool", "unkeyed-tool", "paired"],
+    )
+    def test_a_false_model_refuses_every_tool_turn(self, messages):
+        with pytest.raises(
+            ConfigurationError, match="does not declare the tool_results"
+        ):
+            _checked(messages, tool_results=False)
+
+    def test_a_true_model_carries_a_paired_tool_turn(self):
+        messages = _paired()
+        assert _checked(messages, tool_results=True) is messages
+
+    @pytest.mark.parametrize(
+        ("messages", "match"),
+        [
+            ([_msg("user"), _msg("tool", "r")], "no tool_call_id"),
+            (
+                [_msg("user"), _msg("assistant"), _msg("tool", "r", tool_call_id="c9")],
+                "matches no tool_calls entry",
+            ),
+            (
+                [
+                    _msg("user"),
+                    _msg(
+                        "assistant",
+                        "",
+                        tool_calls=[
+                            {
+                                "id": "c1",
+                                "type": "function",
+                                "function": {"name": "calc", "arguments": "{}"},
+                            }
+                        ],
+                    ),
+                ],
+                "arguments are not a mapping",
+            ),
+        ],
+        ids=["unkeyed", "unpaired", "malformed"],
+    )
+    def test_a_true_model_refuses_an_unkeyed_unpaired_or_malformed_turn(
+        self, messages, match
+    ):
+        with pytest.raises(ConfigurationError, match=match):
+            _checked(messages, tool_results=True)
+
+    def test_a_forged_non_bool_tool_results_counts_as_false(self):
+        forged = _forged(tool_results=_RaisingBool())
+        with pytest.raises(
+            ConfigurationError, match="does not declare the tool_results"
+        ):
+            _checked(_paired(), record=forged)
+
+    def test_the_refusal_names_the_adapter_class(self):
+        with pytest.raises(ConfigurationError, match="_ReaderModel refused message 1"):
+            _checked([_msg("user"), _msg("system")])

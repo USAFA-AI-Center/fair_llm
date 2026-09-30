@@ -347,12 +347,44 @@ class TestMessagesToApiFormat:
             {"role": "user", "content": "Hello"},
         ]
 
-    def test_tool_call_id_included(self, adapter_and_mocks):
+    def test_a_tool_message_is_refused_not_remapped(self, adapter_and_mocks):
+        from fairlib.core.errors import ConfigurationError
+
         adapter, _ = adapter_and_mocks
-        msgs = [Message(role="tool", content="result", tool_call_id="c1", name="fn")]
-        result = adapter._messages_to_api_format(msgs)
-        assert result[0]["tool_call_id"] == "c1"
-        assert result[0]["name"] == "fn"
+        for tool_call_id in ("c1", None):
+            msgs = [
+                Message(role="user", content="q"),
+                Message(role="tool", content="result", tool_call_id=tool_call_id),
+            ]
+            with pytest.raises(ConfigurationError, match="tool_results"):
+                adapter._messages_to_api_format(msgs)
+
+    def test_a_late_system_message_is_refused_naming_the_adapter(
+        self, adapter_and_mocks
+    ):
+        from fairlib.core.errors import ConfigurationError
+
+        adapter, mocks = adapter_and_mocks
+        msgs = [
+            Message(role="user", content="U"),
+            Message(role="assistant", content="A"),
+            Message(role="system", content="late"),
+        ]
+        with pytest.raises(
+            ConfigurationError, match="LoadBalancerAdapter refused message 2"
+        ):
+            adapter.invoke(msgs)
+
+    def test_load_balancer_carries_a_leading_system_run(self, adapter_and_mocks):
+        adapter, _ = adapter_and_mocks
+        result = adapter._messages_to_api_format(
+            [
+                Message(role="system", content="Sys-A"),
+                Message(role="system", content="Sys-B"),
+                Message(role="user", content="U"),
+            ]
+        )
+        assert [m["role"] for m in result] == ["system", "system", "user"]
 
     def test_optional_fields_excluded_when_none(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks

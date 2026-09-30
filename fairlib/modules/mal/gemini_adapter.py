@@ -306,11 +306,14 @@ class GeminiAdapter(AbstractChatModel):
     ) -> Tuple[Optional[str], List[Any]]:
         """Split messages into the system instruction and the contents list.
 
-        System messages join the top-level system instruction, which the
-        API takes as text only, so a system message carrying images is
-        refused rather than sent without them. Assistant turns take the
-        model role. A tool observation is sent as user text in its place in
-        the conversation, since the API pairs a function response only with
+        The leading run of system messages is the top-level system
+        instruction, joined in order; the API takes it as text only, so a
+        system message carrying images is refused rather than sent without
+        them. Every other message is sent in order, assistant turns in the
+        model role. A system message after a non-system message, a role
+        "tool" message and an assistant message carrying tool_calls are
+        refused (AbstractChatModel._checked_messages): the adapter declares
+        no tool_results, since the API pairs a function response only with
         a function call it issued itself.
 
         Returns:
@@ -318,9 +321,11 @@ class GeminiAdapter(AbstractChatModel):
             list of Content objects in conversation order.
 
         Raises:
-            ConfigurationError: When a system message carries images, or an
-                image's format cannot be identified.
+            ConfigurationError: When the role contract is broken, a system
+                message carries images, or an image's format cannot be
+                identified.
         """
+        self._checked_messages(messages)
         self._refuse_images_without_vision(messages)
         system_parts: List[str] = []
         contents: List[Any] = []
@@ -334,6 +339,7 @@ class GeminiAdapter(AbstractChatModel):
                     )
                 system_parts.append(msg.content or "")
                 continue
+            # The role check leaves only user and assistant turns here.
             role = "model" if msg.role == "assistant" else "user"
             parts: List[Any] = []
             text = msg.content or ""

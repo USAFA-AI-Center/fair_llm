@@ -61,7 +61,10 @@ def _payload_roles(prepared: List["ChatCompletionMessageParam"]) -> List[Role]:
 class OpenAIAdapter(AbstractChatModel):
     """Adapter for OpenAI chat models via the official openai library.
 
-    Supports sync and async invocation, streaming, and tool calling.
+    Supports sync and async invocation and streaming. It declares neither
+    tool_calling nor tool_results: it sends no tool definitions, and it
+    refuses a role "tool" message and an assistant message carrying
+    tool_calls (AbstractChatModel._checked_messages).
     """
 
     def __init__(
@@ -133,36 +136,23 @@ class OpenAIAdapter(AbstractChatModel):
     def _prepare_messages(
         self, messages: List[Message]
     ) -> List["ChatCompletionMessageParam"]:
-        """Convert Message objects to the dict shape the OpenAI API expects."""
+        """Convert Message objects to the dict shape the OpenAI API expects.
+
+        The messages are sent as given, in order; the role contract is
+        checked first, so no tool turn and no late system message reaches
+        the API.
+        """
+        self._checked_messages(messages)
         self._refuse_images_without_vision(messages)
         prepared_messages: List[Dict[str, Any]] = []
         for msg in messages:
-            # OpenAI accepts role="tool" only when tool_call_id pairs it with
-            # a prior assistant tool_calls entry, so an unkeyed tool result
-            # is sent as system text instead.
-            if msg.role == "tool" and not msg.tool_call_id:
-                prepared_messages.append(
-                    {"role": "system", "content": msg.content or ""}
-                )
-                continue
             msg_dict: Dict[str, Any] = {
                 "role": msg.role,
                 "content": msg.content or "",
             }
             if msg.name:
                 msg_dict["name"] = msg.name
-
-            if msg.tool_calls:
-                msg_dict["tool_calls"] = list(msg.tool_calls)
-
-            # OpenAI rejects tool_call_id on any role other than "tool".
-            if msg.role == "tool" and msg.tool_call_id:
-                msg_dict["tool_call_id"] = msg.tool_call_id
-
             prepared_messages.append(msg_dict)
-        # The wire shape is wider than the SDK's per-role dicts in one way:
-        # a tool result keeps its name, which OpenAI-compatible servers read
-        # and the SDK's tool message does not declare.
         return cast("List[ChatCompletionMessageParam]", prepared_messages)
 
     def _request_options(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
@@ -193,7 +183,6 @@ class OpenAIAdapter(AbstractChatModel):
                     Message(
                         role="assistant",
                         content=response_message.content,
-                        tool_calls=response_message.tool_calls,
                         usage=usage_from_openai_response(response),
                     )
                 )
@@ -225,7 +214,6 @@ class OpenAIAdapter(AbstractChatModel):
                     return Message(
                         role="assistant",
                         content=response_message.content,
-                        tool_calls=response_message.tool_calls,
                         usage=usage_from_openai_response(response),
                     )
                 except Exception as e:
@@ -298,7 +286,7 @@ class OpenAIAdapter(AbstractChatModel):
         """Describe the model's known capabilities."""
         return ModelCapabilities(
             streaming=True,
-            tool_calling=True,
+            tool_calling=False,
             vision=False,
             max_context_window=128000,
             # top_k is not a Chat Completions parameter; the rest are.

@@ -27,6 +27,7 @@ from fairlib.core.interfaces.llm import (
     ModelCapabilities,
     ModelDescription,
 )
+from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role
@@ -325,17 +326,30 @@ class OllamaAdapter(AbstractChatModel):
     def _prepare_payload(
         self, messages: List[Message], stream: bool, **kwargs: Any
     ) -> Dict[str, Any]:
-        """Build the JSON payload for the Ollama chat endpoint."""
+        """Build the JSON payload for the Ollama chat endpoint.
+
+        The messages are sent as given, in order, after the role contract is
+        checked against the record the /api/show read settled. When the
+        served template renders a paired tool turn, an assistant message's
+        tool_calls go to the server as [{"function": {"name", "arguments"}}]
+        with the arguments as a JSON object, and a tool message is sent as
+        role "tool" in position; otherwise both are refused.
+        """
+        self._checked_messages(messages)
         self._refuse_images_without_vision(messages)
-        # A role="tool" observation is sent as system text: local chat
-        # templates do not reliably support a tool role, and the text
-        # planners that drive these models teach the system-text shape.
         dict_messages: List[Dict[str, Any]] = []
         for msg in messages:
-            entry: Dict[str, Any] = {
-                "role": "system" if msg.role == "tool" else msg.role,
-                "content": msg.content,
-            }
+            entry: Dict[str, Any] = {"role": msg.role, "content": msg.content}
+            if msg.tool_calls:
+                entry["tool_calls"] = [
+                    {
+                        "function": {
+                            "name": call["function"]["name"],
+                            "arguments": plain_data(call["function"]["arguments"]),
+                        }
+                    }
+                    for call in msg.tool_calls
+                ]
             # The raw HTTP endpoint takes images as base64 strings; the
             # key is attached only when the message carries images, so a
             # text-only conversation sends the pre-vision payload shape.

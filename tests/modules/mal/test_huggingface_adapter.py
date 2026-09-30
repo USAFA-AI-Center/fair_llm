@@ -142,36 +142,74 @@ class TestPrepareMessages:
         assert "tool_call_id" not in d
         assert "metadata" not in d
 
-    def test_tool_fields_included(self):
-        adapter, _ = _make_adapter()
+    def test_huggingface_passes_tool_calls_to_the_template(self):
+        adapter, _ = _make_adapter(tokenizer=_ProbeTokenizer(_in_order))
+        call = {
+            "id": "abc123def",
+            "type": "function",
+            "function": {"name": "search", "arguments": {"q": "x"}},
+        }
         msgs = [
-            Message(
-                role="assistant",
-                content="calling tool",
-                tool_calls=[
-                    {"id": "1", "function": {"name": "search", "arguments": "{}"}}
-                ],
-                name="search",
-            )
+            Message(role="user", content="find x"),
+            Message(role="assistant", content="", tool_calls=[call]),
+            Message(role="tool", content="found", tool_call_id="abc123def"),
         ]
         result = adapter._prepare_messages(msgs)
-        d = result[0]
-        assert d["name"] == "search"
-        assert d["tool_calls"] == [
-            {"id": "1", "function": {"name": "search", "arguments": "{}"}}
-        ]
+        assert [d["role"] for d in result] == ["user", "assistant", "tool"]
+        assert result[1]["tool_calls"] == [call]
+        assert type(result[1]["tool_calls"][0]) is dict
+        assert type(result[1]["tool_calls"][0]["function"]["arguments"]) is dict
+        assert result[2]["tool_call_id"] == "abc123def"
 
     def test_tool_call_id_only_emitted_on_tool_role(self):
         # tool_call_id is valid only on a role="tool" message. It must never
         # ride along on another role (an out-of-schema shape the strict v5
-        # chat template rejects), and since this adapter degrades role="tool"
-        # to system text, tool_call_id is dropped there too.
+        # chat template rejects).
         adapter, _ = _make_adapter()
         assistant = Message(role="assistant", content="x", tool_call_id="tc-1")
-        tool = Message(role="tool", content="r", tool_call_id="tc-2")
-        result = adapter._prepare_messages([assistant, tool])
-        assert "tool_call_id" not in result[0]
-        assert "tool_call_id" not in result[1]  # degraded to system
+        result = adapter._prepare_messages(
+            [Message(role="user", content="q"), assistant]
+        )
+        assert "tool_call_id" not in result[1]
+
+    @pytest.mark.parametrize("tool_call_id", ["tc-2", None])
+    def test_a_tool_message_is_refused_when_the_probe_says_false(self, tool_call_id):
+        adapter, _ = _make_adapter()
+        with pytest.raises(ConfigurationError, match="tool_results"):
+            adapter._prepare_messages(
+                [
+                    Message(role="user", content="q"),
+                    Message(role="tool", content="r", tool_call_id=tool_call_id),
+                ]
+            )
+
+    def test_a_late_system_message_is_refused_before_the_template(self):
+        adapter, mocks = _make_adapter()
+        # The load renders the tool-turn probe once; the call must not render.
+        mocks["tokenizer"].apply_chat_template.reset_mock()
+        with pytest.raises(
+            ConfigurationError, match="HuggingFaceAdapter refused message 2"
+        ):
+            adapter.invoke(
+                [
+                    Message(role="user", content="U"),
+                    Message(role="assistant", content="A"),
+                    Message(role="system", content="late"),
+                ]
+            )
+        assert not mocks["tokenizer"].apply_chat_template.called
+        assert not mocks["generator"].called
+
+    def test_huggingface_carries_a_leading_system_run(self):
+        adapter, _ = _make_adapter()
+        result = adapter._prepare_messages(
+            [
+                Message(role="system", content="Sys-A"),
+                Message(role="system", content="Sys-B"),
+                Message(role="user", content="U"),
+            ]
+        )
+        assert [d["role"] for d in result] == ["system", "system", "user"]
 
     def test_none_content_becomes_empty_string(self):
         adapter, _ = _make_adapter()
@@ -228,17 +266,84 @@ class TestFormatPrompt:
         assert result == "12345"
         assert used_template is True
 
-    def test_fallback_on_exception(self):
+    def test_a_template_that_refuses_the_history_is_a_typed_error(self):
         adapter, mocks = _make_adapter()
-        mocks["tokenizer"].apply_chat_template.side_effect = Exception("template error")
+        mocks["tokenizer"].apply_chat_template.side_effect = Exception(
+            "Conversation roles must alternate user/assistant/user/assistant/..."
+        )
         msgs = [
             Message(role="user", content="hello"),
             Message(role="assistant", content="world"),
         ]
-        result, used_template = adapter._format_prompt(msgs)
-        assert used_template is False
-        assert "user: hello" in result
-        assert "assistant: world" in result
+        with pytest.raises(ConfigurationError, match="roles must alternate") as caught:
+            adapter._format_prompt(msgs)
+        assert not isinstance(caught.value, DegradedResponse)
+
+    def test_no_chat_template_sends_the_transcript_and_emits_the_event(self):
+        from fairlib.core.event_bus import AgentEventBus
+        from fairlib.core.events import (
+            ChatTemplateFallbackEvent,
+            ChatTemplateFallbackReason,
+            ModelRequestEvent,
+        )
+
+        tokenizer = MagicMock()
+        tokenizer.chat_template = None
+        adapter, mocks = _make_adapter(tokenizer=tokenizer)
+        bus = AgentEventBus()
+        fallbacks, requests = [], []
+        bus.subscribe(ChatTemplateFallbackEvent, fallbacks.append)
+        bus.subscribe(ModelRequestEvent, requests.append)
+        adapter.bind_event_bus(bus)
+        msgs = [
+            Message(role="user", content="hello"),
+            Message(role="assistant", content="world"),
+            Message(role="user", content="again"),
+        ]
+        adapter.invoke(msgs)
+        (event,) = fallbacks
+        assert event.reason is ChatTemplateFallbackReason.NO_CHAT_TEMPLATE
+        assert (event.model_name, event.provider) == (adapter.model_name, "huggingface")
+        (request,) = requests
+        assert event.request_digest == request.request_digest
+        assert request.roles == ("user", "assistant", "user")
+        assert not tokenizer.apply_chat_template.called
+        prompt = mocks["generator"].call_args[0][0]
+        assert prompt == "user: hello\nassistant: world\nuser: again"
+
+    def test_no_chat_template_with_no_bus_bound_still_answers(self):
+        tokenizer = MagicMock()
+        tokenizer.chat_template = None
+        adapter, mocks = _make_adapter(tokenizer=tokenizer)
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.content == "Hello from the model"
+
+    def test_a_tokenizer_with_a_template_never_emits_the_fallback(self):
+        from fairlib.core.event_bus import AgentEventBus
+        from fairlib.core.events import ChatTemplateFallbackEvent
+
+        adapter, _ = _make_adapter()
+        bus = AgentEventBus()
+        fallbacks = []
+        bus.subscribe(ChatTemplateFallbackEvent, fallbacks.append)
+        adapter.bind_event_bus(bus)
+        adapter.invoke([Message(role="user", content="hi")])
+        assert fallbacks == []
+
+    def test_an_adapter_built_without_a_load_decides_the_template_at_first_render(self):
+        from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
+        adapter = object.__new__(HuggingFaceAdapter)
+        assert adapter._chat_template_present is None
+        adapter.tokenizer = MagicMock()
+        adapter.tokenizer.chat_template = None
+        adapter.model_name = "unloaded"
+        adapter.enable_streaming = False
+        adapter.model = None
+        adapter._do_sample = True
+        text, used = adapter._format_prompt([Message(role="user", content="hi")])
+        assert (text, used) == ("user: hi", False)
+        assert adapter._chat_template_present is False
 
     def test_uses_prepare_messages(self):
         adapter, mocks = _make_adapter()
@@ -1248,8 +1353,9 @@ class TestStreaming:
 
     def test_plain_prompt_keeps_add_special_tokens(self):
         """No chat template: tokenize/generate must still request specials (BOS)."""
-        adapter, mocks = _make_adapter(stream=True)
-        mocks["tokenizer"].apply_chat_template.side_effect = Exception("no template")
+        tokenizer = MagicMock()
+        tokenizer.chat_template = None
+        adapter, mocks = _make_adapter(stream=True, tokenizer=tokenizer)
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         mocks["tokenizer"].return_value = mock_inputs

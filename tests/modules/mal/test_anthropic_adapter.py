@@ -145,6 +145,47 @@ class TestPrepareMessages:
         assert system_prompt == ""
         assert anthropic_msgs == []
 
+    def test_anthropic_carries_a_leading_system_run(self):
+        adapter, _ = _make_adapter()
+        system_prompt, anthropic_msgs = adapter._prepare_messages(
+            [
+                Message(role="system", content="Sys-A"),
+                Message(role="system", content="Sys-B"),
+                Message(role="user", content="U"),
+            ]
+        )
+        assert system_prompt == "Sys-A\n\nSys-B"
+        assert anthropic_msgs == [{"role": "user", "content": "U"}]
+
+    def test_a_late_system_message_is_refused_never_hoisted(self):
+        from fairlib.core.errors import ConfigurationError
+
+        adapter, mocks = _make_adapter()
+        msgs = [
+            Message(role="system", content="S"),
+            Message(role="user", content="U"),
+            Message(role="assistant", content="A"),
+            Message(role="system", content="Observation: 5"),
+        ]
+        with pytest.raises(
+            ConfigurationError, match="AnthropicAdapter refused message 3"
+        ):
+            asyncio.run(adapter.ainvoke(msgs))
+        assert not mocks["async_client"].messages.create.called
+
+    @pytest.mark.parametrize("tool_call_id", ["c1", None])
+    def test_a_tool_message_is_refused(self, tool_call_id):
+        from fairlib.core.errors import ConfigurationError
+
+        adapter, _ = _make_adapter()
+        with pytest.raises(ConfigurationError, match="tool_results"):
+            adapter._prepare_messages(
+                [
+                    Message(role="user", content="q"),
+                    Message(role="tool", content="r", tool_call_id=tool_call_id),
+                ]
+            )
+
 
 # TestAInvoke
 

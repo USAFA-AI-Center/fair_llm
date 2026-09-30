@@ -13,6 +13,7 @@ from uuid import uuid4
 from fairlib.core.events import (
     AgentStepEvent,
     BoundedRunEvent,
+    ChatTemplateFallbackEvent,
     DegradedResponseEvent,
     FairlibEvent,
     LeadingJsonRecoveredEvent,
@@ -70,6 +71,9 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     # accounting by request digest; it carries the rendered prompt text only
     # when the adapter was constructed to capture it.
     ModelRequestEvent,
+    # A local model that read a plain transcript instead of its chat
+    # template, joined to its request by digest; it carries no prompt text.
+    ChatTemplateFallbackEvent,
     # One record per bounded child run: the entry point, the tool it was a
     # dispatch of, the level required and the level achieved, the effective
     # bounds and how the run ended, never its arguments or result.

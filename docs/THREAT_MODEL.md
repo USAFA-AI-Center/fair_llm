@@ -80,6 +80,35 @@ build agents from this configuration and exercise all four refusals. They
 also confirm explicitly permitted operations succeed and the no-bag default
 remains permissive for grant checks.
 
+## Message roles and tool output
+
+Tool output, a resumed session and a worker's reply reach a model as
+user-role turns or as native tool turns, never as system text. Every chat
+model adapter enforces the message-role contract before any provider call
+(`AbstractChatModel._checked_messages`): the leading run of system messages
+is the only system instruction, and a system message anywhere after the
+conversation begins is refused with `ConfigurationError`, never moved into
+the instruction or sent in place. A role "tool" message reaches a provider
+only on a model that declares `tool_results`, and only when it answers a
+`tool_calls` entry of the assistant turn before it (`tool_turn_violation`);
+the observation and correction markers are metadata the framework writes,
+and user input carrying one is refused. A session file written before this
+contract is upgraded at load without reading its content: every system
+message after the conversation began becomes a marked user turn.
+
+The contract holds at the message level. It does not hold at the token level
+on the local routes: on `HuggingFaceAdapter` and `OllamaAdapter`, text inside
+a message that spells the chat template's own control strings (for example
+`<|im_end|>` followed by `<|im_start|>system` on a Qwen template, or
+`<|eot_id|><|start_header_id|>system<|end_header_id|>` on a Llama template)
+is tokenized as real control tokens, so a tool output, a user input, a
+resumed session record or a worker reply can open a real system turn inside
+the rendered prompt. Joining an observation with the continuation prompt
+gives such text no extra reach. Until content is encoded with special tokens
+disabled on those routes, treat tool output on local models as able to forge
+turn boundaries, and keep capability grants narrow for agents that read
+untrusted text there.
+
 ## Limits and deployment responsibilities
 
 - A capability bag is not an OS sandbox. Kernel confinement comes from the

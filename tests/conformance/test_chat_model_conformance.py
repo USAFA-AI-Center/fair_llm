@@ -56,6 +56,7 @@ class ConformingFakeModel(AbstractChatModel):
     def _record(
         self, messages: List[Message], options: Optional[Dict[str, Any]] = None
     ) -> None:
+        self._checked_messages(messages)
         self._emit_request(messages, tuple(m.role for m in messages))
         if self.failing:
             raise DegradedResponse.classify(
@@ -73,6 +74,8 @@ class ConformingFakeModel(AbstractChatModel):
                             base64.b64encode(image).decode("ascii")
                             for image in m.images
                         ),
+                        m.tool_calls,
+                        m.tool_call_id,
                     )
                     for m in messages
                 ],
@@ -128,7 +131,7 @@ class ConformingFakeModel(AbstractChatModel):
             vision=True,
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
+            tool_results=True,
         )
 
     def describe_config(self) -> ModelDescription:
@@ -176,7 +179,7 @@ def test_conforming_model_passes_every_check():
     assert [f.check for f in report.findings] == list(CHAT_MODEL_CHECKS)
     assert all(f.status is CheckStatus.PASSED for f in report.findings), report.render()
     # Only the exact-True flags are listed; a non-empty option set is not a flag.
-    assert _detail(report, "capabilities") == "declares streaming, vision"
+    assert _detail(report, "capabilities") == "declares streaming, vision, tool_results"
 
 
 def test_report_subject_prefers_the_label_then_the_described_name():
@@ -232,8 +235,9 @@ class _StatefulModel(ConformingFakeModel):
     def _record(
         self, messages: List[Message], options: Optional[Dict[str, Any]] = None
     ) -> None:
-        self._history.extend(messages)
-        super()._record(list(self._history))
+        # The conversation after the system turn accumulates across calls.
+        self._history.extend(m for m in messages if m.role != "system")
+        super()._record([*messages[:1], *self._history])
 
 
 def test_an_adapter_that_accumulates_history_is_a_finding():
@@ -983,8 +987,8 @@ def test_a_full_report_spends_the_documented_number_of_calls():
     model = _CountingModel()
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert model.calls == {"invoke": 1, "ainvoke": 24, "stream": 1, "astream": 2}
-    assert sum(model.calls.values()) == 28
+    assert model.calls == {"invoke": 7, "ainvoke": 32, "stream": 7, "astream": 8}
+    assert sum(model.calls.values()) == 54
 
 
 class _HostileReplyMessage(Message):
@@ -1077,7 +1081,7 @@ class _WiderRecordModel(ConformingFakeModel):
 def test_capability_detail_names_only_the_record_s_own_flags():
     report = check_chat_model_conformance(_case(_WiderRecordModel()))
     assert _status(report, "capabilities") is CheckStatus.PASSED
-    assert _detail(report, "capabilities") == "declares streaming, vision"
+    assert _detail(report, "capabilities") == "declares streaming, vision, tool_results"
 
 
 class _ForgedForeignNameModel(_TypedRefusalModel):
@@ -1280,3 +1284,271 @@ def test_request_event_skips_the_stream_half_without_streaming():
     report = check_chat_model_conformance(_case(_NoStreamingModel()))
     assert _status(report, "request_event") is CheckStatus.PASSED
     assert "declares no streaming" in _detail(report, "request_event")
+
+
+# The message-role contract checks.
+
+
+def _finding(check_name: str, case: ChatModelConformanceCase):
+    from fairlib.conformance import chat_models
+
+    check = dict(chat_models._CHECKS).get(check_name) or getattr(
+        chat_models, f"_check_{check_name}"
+    )
+    return asyncio.run(check(case))
+
+
+class _FalseToolResultsModel(ConformingFakeModel):
+    """The conforming fake declaring no native tool results: it refuses tool turns."""
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return replace(super().get_model_capabilities(), tool_results=False)
+
+
+class _SkipsRoleCheck(ConformingFakeModel):
+    """Sends whatever it is given; the base for the models that skip the role check."""
+
+    def _record(self, messages, options=None) -> None:
+        self._emit_request(messages, tuple(m.role for m in messages))
+        self.requests.append(
+            {
+                "payload": [
+                    (m.role, m.content, (), m.tool_calls, m.tool_call_id)
+                    for m in messages
+                ],
+                "generation": dict(options or {}),
+            }
+        )
+
+
+class _HoistingModel(_SkipsRoleCheck):
+    """Moves the last user turn into the system instruction."""
+
+    def _record(self, messages, options=None) -> None:
+        if len(messages) > 2 and messages[-1].role == "user":
+            system = Message(
+                role="system", content=f"{messages[0].content} {messages[-1].content}"
+            )
+            messages = [system, *messages[1:-1]]
+        super()._record(messages, options)
+
+
+class _ReorderingModel(_SkipsRoleCheck):
+    """Sends the non-system turns in reverse order."""
+
+    def _record(self, messages, options=None) -> None:
+        head = [m for m in messages if m.role == "system"]
+        tail = [m for m in messages if m.role != "system"]
+        super()._record(head + tail[::-1], options)
+
+
+class _DropsLastTurnModel(_SkipsRoleCheck):
+    def _record(self, messages, options=None) -> None:
+        super()._record(messages[:-1], options)
+
+
+def test_message_order_delivery_passes_a_conforming_model():
+    finding = _finding("message_order_delivery", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_HoistingModel, "out of order"),
+        (_ReorderingModel, "out of order"),
+        (_DropsLastTurnModel, "0 time(s)"),
+    ],
+)
+def test_message_order_delivery_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("message_order_delivery", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+def test_message_order_delivery_skips_without_a_recording_hook():
+    finding = _finding(
+        "message_order_delivery", _case(ConformingFakeModel(), recorded_request=None)
+    )
+    assert finding.status is CheckStatus.SKIPPED
+
+
+class _HoistsLateSystemModel(_SkipsRoleCheck):
+    def _record(self, messages, options=None) -> None:
+        systems = [m for m in messages if m.role == "system"]
+        rest = [m for m in messages if m.role != "system"]
+        super()._record(systems + rest, options)
+
+
+class _SendsLateSystemInPlaceModel(_SkipsRoleCheck):
+    """Sends a late system message where it stands."""
+
+
+class _UntypedRefusalModel(ConformingFakeModel):
+    def _checked_messages(self, messages):
+        if any(m.role == "system" for m in messages[1:]):
+            raise ValueError("late system message")
+        return super()._checked_messages(messages)
+
+
+class _DegradingRefusalModel(ConformingFakeModel):
+    def _checked_messages(self, messages):
+        if any(m.role == "system" for m in messages[1:]):
+            raise DegradedResponse.for_kind(
+                DegradedResponse.Kind.BAD_REQUEST, "late system", provider="fake"
+            )
+        return super()._checked_messages(messages)
+
+
+class _AcceptsUnknownRoleModel(ConformingFakeModel):
+    def _checked_messages(self, messages):
+        return super()._checked_messages(
+            [m for m in messages if m.role in ("system", "user", "assistant", "tool")]
+        )
+
+
+def test_non_leading_system_refusal_passes_a_conforming_model():
+    finding = _finding("non_leading_system_refusal", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_HoistsLateSystemModel, "accepted a system message after"),
+        (_SendsLateSystemInPlaceModel, "accepted a system message after"),
+        (_UntypedRefusalModel, "ValueError"),
+        (_DegradingRefusalModel, "DegradedResponse"),
+        (_AcceptsUnknownRoleModel, "accepted a role outside"),
+    ],
+)
+def test_non_leading_system_refusal_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("non_leading_system_refusal", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+class _RemapsToolToSystemModel(ConformingFakeModel):
+    """Declares tool results but sends the tool turn as a system message."""
+
+    def _record(self, messages, options=None) -> None:
+        self._checked_messages(messages)
+        remapped = [
+            Message(role="system", content=m.content) if m.role == "tool" else m
+            for m in messages
+        ]
+        self._emit_request(messages, tuple(m.role for m in remapped))
+        self.requests.append(
+            {"payload": [(m.role, m.content, m.tool_calls) for m in remapped]}
+        )
+
+
+class _CarriesWhileDeclaringFalseModel(_SkipsRoleCheck):
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return replace(super().get_model_capabilities(), tool_results=False)
+
+
+class _RefusesWhileDeclaringTrueModel(ConformingFakeModel):
+    def _checked_messages(self, messages):
+        if any(m.role == "tool" for m in messages):
+            raise ConfigurationError("no tool turns here")
+        return super()._checked_messages(messages)
+
+
+class _AcceptsUnpairedModel(ConformingFakeModel):
+    def _checked_messages(self, messages):
+        return messages
+
+
+def test_tool_result_handling_passes_a_carrying_model():
+    finding = _finding("tool_result_handling", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert finding.detail.startswith("carries a paired tool turn")
+
+
+def test_tool_result_handling_passes_a_refusing_model():
+    finding = _finding("tool_result_handling", _case(_FalseToolResultsModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert finding.detail.startswith("refuses tool turns")
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_RemapsToolToSystemModel, "request event reports roles"),
+        (
+            _CarriesWhileDeclaringFalseModel,
+            "does not declare tool_results but accepted",
+        ),
+        (_RefusesWhileDeclaringTrueModel, "declares tool_results but refused"),
+        (_AcceptsUnpairedModel, "accepted an unkeyed tool message"),
+    ],
+)
+def test_tool_result_handling_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("tool_result_handling", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+def test_a_refusal_check_runs_every_entry_of_a_streaming_model():
+    model = _CountingModel()
+    finding = _finding("non_leading_system_refusal", _case(model))
+    assert finding.status is CheckStatus.PASSED
+    assert model.calls == {"invoke": 2, "ainvoke": 2, "stream": 2, "astream": 2}
+
+
+class _SkipsRoleCheckOnStreamModel(ConformingFakeModel):
+    """Checks roles on every entry but stream."""
+
+    def stream(self, messages, **kwargs):
+        self._enforce_model_capability()
+        self._emit_request(messages, tuple(m.role for m in messages))
+        self.requests.append({"payload": [(m.role, m.content) for m in messages]})
+        yield Message(role="assistant", content=self.reply_text)
+
+
+def test_a_role_check_forgotten_on_one_entry_fails():
+    finding = _finding(
+        "non_leading_system_refusal", _case(_SkipsRoleCheckOnStreamModel())
+    )
+    assert finding.status is CheckStatus.FAILED
+    assert finding.detail.startswith("stream accepted")
+
+
+class _SkipsGateOnInvokeModel(ConformingFakeModel):
+    """Consults the capability bag on every entry but invoke."""
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        with self._invocation(messages) as call:
+            self._record(messages, kwargs)
+            return call.completed(self._reply())
+
+
+def test_a_capability_gate_forgotten_on_one_entry_fails():
+    report = check_chat_model_conformance(_case(_SkipsGateOnInvokeModel()))
+    assert _status(report, "model_capability_gating") is CheckStatus.FAILED
+    assert _detail(report, "model_capability_gating").startswith("invoke accepted")
+
+
+class _SkipsImageRefusalOnStreamModel(_RefusingTextModel):
+    """Refuses images on every entry but stream, where they are dropped."""
+
+    def stream(self, messages, **kwargs):
+        self._enforce_model_capability()
+        ConformingFakeModel._record(
+            self, [Message(role=m.role, content=m.content) for m in messages]
+        )
+        yield Message(role="assistant", content=self.reply_text)
+
+
+def test_an_image_refusal_forgotten_on_one_entry_fails():
+    report = check_chat_model_conformance(_case(_SkipsImageRefusalOnStreamModel()))
+    assert _status(report, "vision_image_handling") is CheckStatus.FAILED
+    assert _detail(report, "vision_image_handling").startswith("stream accepted")
+
+
+def test_the_gate_and_the_image_refusal_run_on_every_entry_of_a_conforming_model():
+    report = check_chat_model_conformance(_case(_RefusingTextModel()))
+    assert _status(report, "vision_image_handling") is CheckStatus.PASSED
+    assert "on every entry" in _detail(report, "vision_image_handling")
+    assert _status(report, "model_capability_gating") is CheckStatus.PASSED

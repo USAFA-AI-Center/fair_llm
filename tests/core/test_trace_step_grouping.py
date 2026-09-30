@@ -213,3 +213,35 @@ def test_a_request_event_is_traced_beside_its_invocation():
     payload = trace.steps[0].events[1].payload
     assert payload["roles"] == ["system", "user"]
     assert payload["request_digest"] == "ab" * 16
+
+
+def test_a_chat_template_fallback_is_traced_beside_its_request():
+    from fairlib.core.events import (
+        ChatTemplateFallbackEvent,
+        ChatTemplateFallbackReason,
+        ModelRequestEvent,
+    )
+
+    fallback = ChatTemplateFallbackEvent(
+        model_name="m",
+        provider="huggingface",
+        request_digest="cd" * 16,
+        reason=ChatTemplateFallbackReason.NO_CHAT_TEMPLATE,
+    )
+    request = ModelRequestEvent(
+        model_name="m",
+        provider="huggingface",
+        request_digest="cd" * 16,
+        roles=("user",),
+    )
+    trace = _record(_step(0), fallback, request)
+    assert _grouped(trace) == {
+        0: [
+            (0, "AgentStepEvent"),
+            (1, "ChatTemplateFallbackEvent"),
+            (2, "ModelRequestEvent"),
+        ]
+    }
+    payload = trace.steps[0].events[1].payload
+    assert payload["reason"] == "no_chat_template"
+    assert payload["request_digest"] == "cd" * 16

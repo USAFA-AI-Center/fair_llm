@@ -500,19 +500,16 @@ class LoadBalancerAdapter(AbstractChatModel):
         )
 
     def _messages_to_api_format(self, messages: List[Message]) -> List[Dict[str, Any]]:
-        """Convert Message objects to OpenAI-compatible message dicts."""
+        """Convert Message objects to OpenAI-compatible message dicts, in order.
+
+        The role contract is checked first: the balancer declares no
+        tool_results, so a tool turn is refused, never remapped.
+        """
+        self._checked_messages(messages)
         self._refuse_images_without_vision(messages)
         api_messages = []
         for msg in messages:
-            # Same tool-result rule as the OpenAI adapter: a keyed role="tool"
-            # result passes through with its tool_call_id, and an unkeyed one
-            # is sent as system text.
-            if msg.role == "tool" and not msg.tool_call_id:
-                api_messages.append({"role": "system", "content": msg.content})
-                continue
             api_msg = {"role": msg.role, "content": msg.content}
-            if msg.role == "tool" and msg.tool_call_id:
-                api_msg["tool_call_id"] = msg.tool_call_id
             if msg.name:
                 api_msg["name"] = msg.name
             api_messages.append(api_msg)

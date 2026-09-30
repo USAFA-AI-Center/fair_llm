@@ -469,12 +469,18 @@ class TestVisionPayload:
         assert "images" not in payload["messages"][0]
         assert "images" in payload["messages"][1]
 
-    def test_tool_role_flattening_is_preserved(self):
+    def test_a_tool_message_is_refused_before_the_read_says_true(self):
+        from fairlib.core.errors import ConfigurationError
+
         adapter, _ = _make_adapter(vision=True)
-        payload = adapter._prepare_payload(
-            [Message(role="tool", content="Observation: done")], stream=False
-        )
-        assert payload["messages"][0]["role"] == "system"
+        with pytest.raises(ConfigurationError, match="tool_results"):
+            adapter._prepare_payload(
+                [
+                    Message(role="user", content="q"),
+                    Message(role="tool", content="done", tool_call_id="c1"),
+                ],
+                stream=False,
+            )
 
 
 class TestVisionCapability:
@@ -1163,3 +1169,72 @@ def test_the_sync_bridge_performs_the_read_on_its_own_client():
     assert installed_seen == []
     assert adapter.get_model_capabilities().tool_results is True
     asyncio.run(installed.aclose())
+
+
+_PAIRED_CALL = {
+    "id": "c1",
+    "type": "function",
+    "function": {"name": "calc", "arguments": {"expression": "2+3"}},
+}
+
+
+def _paired_history():
+    return [
+        Message(role="system", content="S"),
+        Message(role="user", content="What is 2 + 3?"),
+        Message(role="assistant", content="", tool_calls=[_PAIRED_CALL]),
+        Message(role="tool", content="5", tool_call_id="c1"),
+        Message(role="user", content="Continue."),
+    ]
+
+
+def test_ollama_sends_a_paired_tool_turn():
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    asyncio.run(adapter.ainvoke(_paired_history()))
+    (chat,) = [body for url, body in client.posts if url.endswith("/api/chat")]
+    sent = chat["messages"]
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "tool", "user"]
+    assert sent[2]["tool_calls"] == [
+        {"function": {"name": "calc", "arguments": {"expression": "2+3"}}}
+    ]
+    assert type(sent[2]["tool_calls"][0]["function"]["arguments"]) is dict
+    assert sent[3] == {"role": "tool", "content": "5"}
+
+
+def test_ollama_refuses_a_paired_tool_turn_when_the_read_says_false():
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, client = _show_adapter({"capabilities": ["completion"], "template": ""})
+    with pytest.raises(ConfigurationError, match="does not declare the tool_results"):
+        asyncio.run(adapter.ainvoke(_paired_history()))
+    assert [url for url, _ in client.posts] == ["http://localhost:11434/api/show"]
+
+
+@pytest.mark.parametrize(
+    "late",
+    [
+        [Message(role="user", content="U"), Message(role="system", content="late")],
+        [Message(role="user", content="U"), Message(role="tool", content="r")],
+    ],
+    ids=["late-system", "unkeyed-tool"],
+)
+def test_ollama_refuses_before_the_chat_post(late):
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    with pytest.raises(ConfigurationError, match="OllamaAdapter refused message 1"):
+        asyncio.run(adapter.ainvoke(late))
+    assert all(not url.endswith("/api/chat") for url, _ in client.posts)
+
+
+def test_ollama_carries_a_leading_system_run():
+    adapter, _ = _make_adapter()
+    payload = adapter._prepare_payload(
+        [
+            Message(role="system", content="Sys-A"),
+            Message(role="system", content="Sys-B"),
+            Message(role="user", content="U"),
+        ],
+        stream=False,
+    )
+    assert [m["role"] for m in payload["messages"]] == ["system", "system", "user"]

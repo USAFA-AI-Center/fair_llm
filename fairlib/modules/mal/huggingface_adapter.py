@@ -72,12 +72,14 @@ else:
         TRANSFORMERS_INSTALLED = False
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.events import ChatTemplateFallbackEvent, ChatTemplateFallbackReason
 from fairlib.core.generation_options import canonical_option_names
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
     ModelDescription,
 )
+from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
     exact_isinstance,
     exception_text,
@@ -87,6 +89,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role
+from fairlib.core.model_invocation import request_digest
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_local_counts
 
@@ -370,6 +373,9 @@ class HuggingFaceAdapter(AbstractChatModel):
     # Decided at load by rendering the paired tool-turn probe; an adapter
     # built without a load declares False.
     _tool_results: bool = False
+    # Whether the tokenizer has a chat template: decided at load, or at the
+    # first render of an adapter built without a load.
+    _chat_template_present: Optional[bool] = None
 
     def __init__(
         self,
@@ -473,6 +479,9 @@ class HuggingFaceAdapter(AbstractChatModel):
 
         self.tokenizer = self._load_tokenizer(loading_args)
         self._tool_results = _renders_paired_tool_turn(self.tokenizer)
+        self._chat_template_present = (
+            getattr(self.tokenizer, "chat_template", None) is not None
+        )
 
         dtype = kwargs.pop("torch_dtype", kwargs.pop("dtype", "auto"))
         device_map = kwargs.pop("device_map", "auto")
@@ -712,19 +721,15 @@ class HuggingFaceAdapter(AbstractChatModel):
     ) -> None:
         """Publish the call's ModelRequestEvent: the role order the prompt carries.
 
-        Through the chat template the roles are the ones _prepare_messages
-        handed it; the plain transcript keeps every role as written. The
-        rendered text is the prompt this call tokenizes; _emit_request
-        publishes it only when capture_rendered_prompt is on. With no bus
-        bound nothing is prepared.
+        The messages reach the template, or the plain transcript, as given
+        and in order, so the roles are the messages' own. The rendered text
+        is the prompt this call tokenizes; _emit_request publishes it only
+        when capture_rendered_prompt is on. With no bus bound nothing is
+        prepared. used_chat_template is kept for the callers' signature.
         """
-        if self._event_bus is None:
+        if not self._observed():
             return
-        roles: List[Role]
-        if used_chat_template:
-            roles = [d["role"] for d in self._prepare_messages(messages)]
-        else:
-            roles = [m.role for m in messages]
+        roles: List[Role] = [m.role for m in messages]
         self._emit_request(messages, roles, prompt_string)
 
     def _log_and_raise(self, msg: str, cause=None):
@@ -952,69 +957,96 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         Convert Message objects to dicts containing only populated fields.
 
-        Transformers v5 chat templates are strict: unexpected keys such as
-        metadata, or None-valued fields, break rendering or leak into the
-        prompt.
+        The role contract is checked first, so the list is the messages as
+        given, in order. Transformers v5 chat templates are strict:
+        unexpected keys such as metadata, or None-valued fields, break
+        rendering or leak into the prompt. A tool_calls entry reaches the
+        template as a plain dict with its arguments as a mapping, and
+        tool_call_id rides only on a role "tool" message.
         """
+        self._checked_messages(messages)
         self._refuse_images_without_vision(messages)
         prepared = []
         for msg in messages:
-            # Most chat templates reject a tool role, and local models are
-            # prompted by text planners, so a tool observation is sent as
-            # system text.
-            role = "system" if msg.role == "tool" else msg.role
-            msg_dict: Dict[str, Any] = {"role": role, "content": msg.content or ""}
+            msg_dict: Dict[str, Any] = {"role": msg.role, "content": msg.content or ""}
             if msg.name:
                 msg_dict["name"] = msg.name
             if msg.tool_calls:
-                msg_dict["tool_calls"] = list(msg.tool_calls)
-            # Only a message still carrying role="tool" keeps tool_call_id, so
-            # a degraded observation leaks no stray key into the template.
-            if role == "tool" and msg.tool_call_id:
+                msg_dict["tool_calls"] = [plain_data(call) for call in msg.tool_calls]
+            if msg.role == "tool" and msg.tool_call_id:
                 msg_dict["tool_call_id"] = msg.tool_call_id
             prepared.append(msg_dict)
         return prepared
+
+    def _has_chat_template(self) -> bool:
+        """Whether the tokenizer has a chat template, decided once and cached.
+
+        A tokenizer whose chat_template is None has none; a dict of named
+        templates is a template. The load decides it; an adapter built
+        without a load decides at its first render by the same rule.
+        """
+        if self._chat_template_present is None:
+            self._chat_template_present = (
+                getattr(self.tokenizer, "chat_template", None) is not None
+            )
+        return self._chat_template_present
 
     def _format_prompt(self, messages: List[Message]) -> Tuple[str, bool]:
         """
         Render messages to a prompt string with the tokenizer's chat template.
 
         On v5 apply_chat_template may return a BatchEncoding instead of a
-        str; that case is decoded back to text. Models without a chat
-        template fall back to a plain role: content transcript.
+        str; that case is decoded back to text. A tokenizer with no chat
+        template gets a plain role: content transcript, and the call emits
+        one ChatTemplateFallbackEvent; a template that refuses the
+        conversation is a typed error, never a transcript.
 
         Returns:
             (prompt_text, used_chat_template). When the template ran, the
             prompt already carries BOS/specials, so callers must tokenize
-            with add_special_tokens=False; the plain fallback needs True.
+            with add_special_tokens=False; the plain transcript needs True.
+
+        Raises:
+            ConfigurationError: When the role contract is broken, the
+                messages carry images this model cannot deliver, or the
+                chat template refuses the conversation (its own message is
+                carried).
         """
-        # The refusal must fire before the template try below: its broad
-        # fallback exists for models without a chat template and would
-        # otherwise swallow the typed error and drop the images silently.
-        # The same guard inside _prepare_messages stays deliberately, so
-        # that seam is independently safe for any direct caller.
-        self._refuse_images_without_vision(messages)
-        try:
-            chat_history = self._prepare_messages(messages)
-            templated = self.tokenizer.apply_chat_template(
-                chat_history, tokenize=False, add_generation_prompt=True
-            )
-            if isinstance(templated, str):
-                return templated, True
-            if hasattr(templated, "input_ids"):
-                return (
-                    self.tokenizer.decode(
-                        templated.input_ids[0], skip_special_tokens=False
-                    ),
-                    True,
+        chat_history = self._prepare_messages(messages)
+        if not self._has_chat_template():
+            if self._observed():
+                model_name, provider = self._invocation_identity or ("", "")
+                self._emit_event(
+                    ChatTemplateFallbackEvent(
+                        model_name=model_name,
+                        provider=provider,
+                        request_digest=request_digest(messages),
+                        reason=ChatTemplateFallbackReason.NO_CHAT_TEMPLATE,
+                    )
                 )
-            return str(templated), True
-        except Exception:
-            # Fallback for models without a chat template
             return (
                 "\n".join(f"{msg.role}: {msg.content}" for msg in messages),
                 False,
             )
+        try:
+            templated = self.tokenizer.apply_chat_template(
+                chat_history, tokenize=False, add_generation_prompt=True
+            )
+        except Exception as exc:
+            raise ConfigurationError(
+                f"{type(self).__name__}: the chat template of {self.model_name!r} "
+                f"refused the conversation: {exception_text(exc)}"
+            ) from exc
+        if isinstance(templated, str):
+            return templated, True
+        if hasattr(templated, "input_ids"):
+            return (
+                self.tokenizer.decode(
+                    templated.input_ids[0], skip_special_tokens=False
+                ),
+                True,
+            )
+        return str(templated), True
 
     def _is_oom_error(self, e: Exception) -> bool:
         """Check if an exception is a CUDA out-of-memory error."""

@@ -168,23 +168,54 @@ class TestPrepareMessages:
         assert "tool_call_id" not in d
         assert "metadata" not in d
 
-    def test_tool_fields_included(self):
+    def test_a_paired_tool_turn_is_refused(self):
+        from fairlib.core.errors import ConfigurationError
+
+        adapter, _ = _make_adapter()
+        call = {
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "f", "arguments": {}},
+        }
+        with pytest.raises(
+            ConfigurationError, match="does not declare the tool_results"
+        ):
+            adapter._prepare_messages(
+                [
+                    Message(role="user", content="q"),
+                    Message(role="assistant", content="", tool_calls=[call]),
+                    Message(role="tool", content="result", tool_call_id="c1", name="f"),
+                ]
+            )
+
+    def test_a_late_system_message_is_refused_naming_the_adapter(self):
+        from fairlib.core.errors import ConfigurationError
+
+        adapter, mocks = _make_adapter()
+        late = [
+            Message(role="system", content="S"),
+            Message(role="user", content="U"),
+            Message(role="assistant", content="A"),
+            Message(role="system", content="late"),
+        ]
+        with pytest.raises(ConfigurationError, match="OpenAIAdapter refused message 3"):
+            adapter.invoke(late)
+        assert not mocks["sync_client"].chat.completions.create.called
+
+    def test_openai_carries_a_leading_system_run(self):
         adapter, _ = _make_adapter()
         result = adapter._prepare_messages(
             [
-                Message(
-                    role="assistant",
-                    content="",
-                    tool_calls=[
-                        {"id": "c1", "function": {"name": "f", "arguments": "{}"}}
-                    ],
-                ),
-                Message(role="tool", content="result", tool_call_id="c1", name="f"),
+                Message(role="system", content="Sys-A"),
+                Message(role="system", content="Sys-B"),
+                Message(role="user", content="U"),
             ]
         )
-        assert result[0]["tool_calls"][0]["id"] == "c1"
-        assert result[1]["tool_call_id"] == "c1"
-        assert result[1]["name"] == "f"
+        assert [(m["role"], m["content"]) for m in result] == [
+            ("system", "Sys-A"),
+            ("system", "Sys-B"),
+            ("user", "U"),
+        ]
 
 
 # TestInvoke
@@ -322,17 +353,6 @@ class TestInvoke:
         ):
             _make_adapter(options={"max_tokens": 100, "max_completion_tokens": 200})
 
-    def test_invoke_preserves_tool_calls(self):
-        adapter, mocks = _make_adapter()
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = None
-        mock_response.choices[0].message.tool_calls = [{"id": "c1"}]
-        mocks["sync_client"].chat.completions.create.return_value = mock_response
-
-        result = adapter.invoke([Message(role="user", content="hi")])
-        assert result.tool_calls == ({"id": "c1"},)
-
 
 # TestAInvoke
 
@@ -459,7 +479,8 @@ class TestGetModelCapabilities:
         adapter, _ = _make_adapter()
         caps = adapter.get_model_capabilities()
         assert caps.streaming is True
-        assert caps.tool_calling is True
+        assert caps.tool_calling is False
+        assert caps.tool_results is False
         assert caps.vision is False
         assert caps.max_context_window == 128000
 

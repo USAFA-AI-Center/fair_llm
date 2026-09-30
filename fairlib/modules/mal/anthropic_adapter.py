@@ -17,7 +17,7 @@ from typing import (
 if TYPE_CHECKING:
     import anthropic
     from anthropic import Anthropic, AsyncAnthropic
-    from anthropic.types import MessageParam, ToolResultBlockParam
+    from anthropic.types import MessageParam
 
     ANTHROPIC_INSTALLED = True
 else:
@@ -93,34 +93,25 @@ def _payload_roles(
     """The roles the API receives, in fairlib's vocabulary.
 
     The system prompt travels outside the message list and counts as one
-    leading system turn; a user turn made only of tool_result blocks is the
-    API's tool-result turn.
+    leading system turn.
     """
     roles: List[Role] = ["system"] if system_prompt else []
     for entry in anthropic_messages:
-        content = entry.get("content")
-        if (
-            entry.get("role") == "user"
-            and isinstance(content, list)
-            and content
-            and all(
-                isinstance(block, dict) and block.get("type") == "tool_result"
-                for block in content
-            )
-        ):
-            roles.append("tool")
-        else:
-            # The API's own name, read as sent; _emit_request refuses one
-            # outside the Role vocabulary at run time.
-            roles.append(cast(Role, str(entry.get("role"))))
+        # The API's own name, read as sent; _emit_request refuses one
+        # outside the Role vocabulary at run time.
+        roles.append(cast(Role, str(entry.get("role"))))
     return roles
 
 
 class AnthropicAdapter(AbstractChatModel):
     """Adapter for Anthropic Claude models via the official anthropic library.
 
-    System messages are hoisted into the top-level system parameter the
-    Messages API requires.
+    The leading run of system messages is the top-level system parameter
+    the Messages API requires, joined by a blank line; every other message
+    is sent in order. A system message after a non-system message, a role
+    "tool" message and an assistant message carrying tool_calls are refused
+    (AbstractChatModel._checked_messages): the adapter declares no
+    tool_results.
     """
 
     def __init__(
@@ -190,45 +181,19 @@ class AnthropicAdapter(AbstractChatModel):
         Returns:
             A tuple of the system prompt string and the message dicts.
         """
+        self._checked_messages(messages)
         self._refuse_images_without_vision(messages)
         system_parts: List[str] = []
-        # Keyed tool results become native tool_result blocks. Anthropic
-        # requires every result for one assistant turn inside a single user
-        # turn, so a contiguous run of role="tool" messages coalesces into
-        # one entry. System text and unkeyed tool results leave the message
-        # list, so they do not break a run.
         anthropic_messages: List["MessageParam"] = []
-        tool_result_run: List["ToolResultBlockParam"] = []
-
-        def _flush_tool_run() -> None:
-            if tool_result_run:
-                anthropic_messages.append(
-                    {"role": "user", "content": list(tool_result_run)}
-                )
-                tool_result_run.clear()
-
         for msg in messages:
+            # The role check guarantees the system messages are the leading
+            # run, so they are the system parameter and nothing is moved.
             if msg.role == "system":
                 system_parts.append(msg.content)
-            elif msg.role == "tool":
-                if not msg.tool_call_id:
-                    # An unkeyed tool result cannot form a tool_result block,
-                    # so it joins the system prompt like a text observation.
-                    system_parts.append(msg.content or "")
-                else:
-                    tool_result_run.append(
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": msg.tool_call_id,
-                            "content": msg.content or "",
-                        }
-                    )
             else:
-                _flush_tool_run()
-                anthropic_messages.append(
-                    {"role": msg.role, "content": msg.content or ""}
-                )
-        _flush_tool_run()
+                # The role check leaves only user and assistant turns here.
+                role = "assistant" if msg.role == "assistant" else "user"
+                anthropic_messages.append({"role": role, "content": msg.content or ""})
         return "\n\n".join(system_parts), anthropic_messages
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:

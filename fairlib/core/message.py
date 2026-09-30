@@ -250,7 +250,8 @@ class Message:
     dataclasses.replace(message, content=...). metadata is a read-only
     mapping over a private copy and tool_calls a tuple, so no holder of a
     message (an event subscriber, a lifecycle hook, a memory reader) can
-    change what memory stores. Values nested inside them are not copied.
+    change what memory stores. Values nested inside metadata are not
+    copied; tool_calls entries are copied and stored read-only.
     """
 
     role: Role
@@ -260,7 +261,14 @@ class Message:
     """The message text; for a tool message, the tool's output."""
 
     tool_calls: Optional[Tuple[Any, ...]] = None
-    """The tool calls the model requested, for native tool-calling APIs."""
+    """The tool calls an assistant turn carries, for native tool turns.
+
+    Each entry is the mapping {"id": str, "type": "function", "function":
+    {"name": str, "arguments": mapping}}; arguments is a mapping, and an
+    adapter whose provider wants a JSON string converts it at its own wire.
+    Entries are copied when the message is built and stored read-only.
+    tool_turn_violation states the shape and the pairing rule.
+    """
 
     name: Optional[str] = None
     """The tool that produced the content; set only on tool messages."""

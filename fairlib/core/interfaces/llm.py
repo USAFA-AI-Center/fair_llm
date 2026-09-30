@@ -26,7 +26,7 @@ from typing import (
 
 from fairlib.core.budget import CostBudget, require_cost_budget
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.events import ModelRequestEvent
+from fairlib.core.events import FairlibEvent, ModelRequestEvent
 from fairlib.core.generation_options import (
     GENERATION_OPTION_NAMES,
     canonical_option_names,
@@ -52,7 +52,7 @@ from fairlib.core.security_context import enforce_model_capability_for_llm
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
 
-from ..message import ROLE_VOCABULARY, Message, Role
+from ..message import ROLE_VOCABULARY, Message, Role, tool_turn_violation
 
 logger = get_logger(__name__)
 
@@ -364,6 +364,35 @@ class AbstractChatModel(abc.ABC):
     of Message objects carrying conversational history and roles (system,
     user, assistant, tool).
 
+    Message roles: an implementation sends the messages as given. The
+    leading run of system messages is the system instruction, and a system
+    message after any non-system message is refused with ConfigurationError
+    naming its index, never moved, merged or sent in place; a role outside
+    the Role vocabulary is refused the same way. Every entry checks this
+    through _checked_messages before any transport call (conformance checks
+    message_order_delivery and non_leading_system_refusal).
+
+    Tool turns: a model whose capabilities declare tool_results True carries
+    a role "tool" message only when its tool_call_id equals the id of a
+    tool_calls entry on the nearest preceding assistant message, and sends
+    it as the provider's tool-result turn in position after that assistant
+    turn rendered with its calls; a tool_calls entry is the mapping
+    {"id": str, "type": "function", "function": {"name": str, "arguments":
+    mapping}}, converted to the provider's wire shape by the adapter. A
+    model that declares False refuses every role "tool" message and every
+    assistant message carrying tool_calls. Both are checked by
+    _checked_messages through tool_turn_violation (conformance check
+    tool_result_handling). Adjacent same-role turns, a history ending on an
+    assistant turn and an assistant call left unanswered are not refused by
+    the check; the provider or the template refuses them, typed.
+
+    Every input-side refusal (role, tool turn, the capability gate of
+    _enforce_model_capability, the options of _checked_call_options, the
+    images of _refuse_images_without_vision) runs on each of invoke,
+    ainvoke, stream and astream, and a refused request reaches no transport
+    and publishes no ModelRequestEvent (conformance checks each refusal on
+    every entry).
+
     Every call an implementation sends is observable on the bound bus: one
     ModelRequestEvent (published through _emit_request, after the provider
     payload is built) carries the role sequence the provider receives, and
@@ -544,6 +573,70 @@ class AbstractChatModel(abc.ABC):
                 "but does not declare the vision capability; use a "
                 "vision-capable model or send messages without images."
             )
+
+    def _checked_messages(self, messages: Sequence[Message]) -> Sequence[Message]:
+        """Return messages unchanged when they keep the message-role contract, or refuse them.
+
+        An adapter calls this where it builds provider messages, on every
+        entry, before any transport call. In order: every role is one of
+        fairlib's Role names; system messages form a leading run only, so a
+        system message after any non-system message is refused, never moved
+        or sent in place; and the tool-turn rule of the model's capabilities
+        holds. A model that declares tool_results False refuses every role
+        "tool" message and every assistant message carrying tool_calls; a
+        model that declares it True refuses what tool_turn_violation
+        reports (an unkeyed or unpaired tool turn, a malformed tool_calls
+        entry). Nothing is reordered, merged or dropped. Adjacent same-role
+        turns, a history ending on an assistant turn and an assistant call
+        left unanswered are not refused here; the provider or the template
+        refuses those, and the adapter types that refusal.
+
+        Raises:
+            ConfigurationError: Naming the adapter class, the index of the
+                offending message and the rule. The caller fixes the request:
+                system text mid-conversation goes in a user turn, and a tool
+                result for a model without tool_results goes in a user turn.
+        """
+        adapter = type_name(self)
+        began = False
+        tool_messages_seen = False
+        for index, message in enumerate(messages):
+            role = message.role
+            if type(role) is not str or not _is_role(role):
+                raise ConfigurationError(
+                    f"{adapter} refused message {index}: its role is not one of "
+                    f"{', '.join(sorted(ROLE_VOCABULARY))}."
+                )
+            if role == "system":
+                if began:
+                    raise ConfigurationError(
+                        f"{adapter} refused message {index}: a system message after "
+                        "a non-system message; system messages form a leading run "
+                        "only, so send this text as a user turn."
+                    )
+                continue
+            began = True
+            if role == "tool" or (role == "assistant" and message.tool_calls):
+                tool_messages_seen = True
+        if not tool_messages_seen:
+            return messages
+        # Only an exact True declares native tool results, so a forged
+        # record's value never has its own truth method run here.
+        if self.get_model_capabilities().tool_results is not True:
+            for index, message in enumerate(messages):
+                if message.role == "tool" or (
+                    message.role == "assistant" and message.tool_calls
+                ):
+                    raise ConfigurationError(
+                        f"{adapter} refused message {index}: the model does not "
+                        "declare the tool_results capability, so it carries no role "
+                        "'tool' message and no assistant tool_calls; send the "
+                        "result as user text."
+                    )
+        violation = tool_turn_violation(messages)
+        if violation is not None:
+            raise ConfigurationError(f"{adapter} refused {violation}.")
+        return messages
 
     def _checked_call_options(self, kwargs: Mapping[str, Any]) -> Dict[str, Any]:
         """Return a call's options keyed by base str names, or refuse them.
@@ -777,6 +870,29 @@ class AbstractChatModel(abc.ABC):
             budget=self._cost_budget,
             llm=self,
         )
+
+    def _observed(self) -> bool:
+        """Whether a bound bus receives this model's events."""
+        return self._event_bus is not None and self._invocation_identity is not None
+
+    def _emit_event(self, event: FairlibEvent) -> None:
+        """Deliver one event of this model to the bound bus.
+
+        Publishing is observability, so a bus that raises is logged and
+        never fails the call. With no bus bound nothing is delivered.
+        """
+        bus = self._event_bus
+        if bus is None:
+            return
+        try:
+            bus.emit(event)
+        except Exception as exc:  # noqa: BLE001 - a bus is consumer code
+            logger.warning(
+                "%s was not delivered: %s: %s",
+                type_name(event),
+                exception_type_name(exc),
+                exception_text(exc),
+            )
 
     def _emit_request(
         self,

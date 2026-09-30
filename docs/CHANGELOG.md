@@ -9,21 +9,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking:** `ModelCapabilities` requires `tool_results`, whether the model
-  carries a role "tool" message keyed to a `tool_calls` entry of the preceding
-  assistant message as the provider's tool-result turn in position.
-  `OpenAIAdapter`, `AnthropicAdapter`, `GeminiAdapter` and
-  `LoadBalancerAdapter` declare False; `HuggingFaceAdapter` decides at load by
-  rendering a paired tool turn through the tokenizer's chat template (False
-  before load and for a tokenizer with no template); `OllamaAdapter` reads it
-  once from the server's `/api/show` reply on its first call, under the call's
-  deadline and circuit breaker, and declares True only when the capabilities
-  list contains "tools" and the template renders both a tool-role turn and the
-  assistant's tool calls (False before that call; a failed read raises
-  `DegradedResponse` and is read again on the next call).
-  `AbstractChatModel.provider_option_names` names the provider-specific
-  options an adapter accepts (empty by default). Migration: a third-party
-  adapter adds `tool_results=` to its record.
+- **Breaking:** the message-role contract on `AbstractChatModel`. An adapter
+  sends messages as given: the leading run of system messages is the system
+  instruction, and a system message after any non-system message is refused
+  with `ConfigurationError` naming its index (never moved); so is a role
+  outside the Role vocabulary. `ModelCapabilities` requires `tool_results`. A
+  model that declares `tool_results=True` carries a role "tool" message only
+  when its `tool_call_id` equals the `id` of a `tool_calls` entry on the
+  nearest preceding assistant message, as the provider's tool turn in
+  position; it refuses an unkeyed, unpaired or malformed one. A model that
+  declares False refuses every role "tool" message and every assistant message
+  carrying `tool_calls`. A `Message.tool_calls` entry is `{"id": str, "type":
+  "function", "function": {"name": str, "arguments": <mapping>}}`. Declared
+  values: `OpenAIAdapter`, `AnthropicAdapter`, `GeminiAdapter` and
+  `LoadBalancerAdapter` declare `tool_results=False`; `OpenAIAdapter` also
+  declares `tool_calling=False` (it sends no tool definitions);
+  `HuggingFaceAdapter` decides at load by rendering a paired tool turn through
+  the tokenizer's chat template (True for the cached Qwen2.5, Qwen3-Coder and
+  Ministral-8B templates, False for gemma-3-12b-it, False before load);
+  `OllamaAdapter` reads it once from the server's `/api/show` reply on its
+  first call, under the call's deadline and circuit breaker, and declares True
+  only when the capabilities list contains "tools" and the template renders
+  both a tool-role turn and the assistant's tool calls (False before that
+  call; a failed read raises `DegradedResponse` and is read again on the next
+  call); on True it sends the assistant's calls with object arguments and the
+  tool turn in position. The shared checks are
+  `AbstractChatModel._checked_messages` and `tool_turn_violation`; conformance
+  checks `message_order_delivery`, `non_leading_system_refusal` and
+  `tool_result_handling`, and every input-side refusal (role, tool turn,
+  capability gate, image) is checked on `invoke`, `ainvoke`, `stream` and
+  `astream`. The contract holds at the message level: on the HuggingFace and
+  Ollama routes a template's control strings inside message content are
+  tokenized as control tokens, so content can still open a turn at the token
+  level (docs/THREAT_MODEL.md). `AbstractChatModel.provider_option_names`
+  names the provider-specific options an adapter accepts (empty by default).
+  Migration: a third-party adapter adds `tool_results=` to its record and
+  calls `self._checked_messages(messages)` where it builds provider messages;
+  a caller that sends system text mid-conversation sends it as a user turn; a
+  caller that sends a role "tool" message to a model that declares
+  `tool_results=False` sends the result as user text itself; `GeminiAdapter`
+  refuses such a message like every other adapter.
+
+- **Breaking:** `HuggingFaceAdapter` raises `ConfigurationError` carrying the
+  template's own message when a chat template refuses the conversation. The
+  plain `role: content` transcript is sent only for a tokenizer with no chat
+  template, and each such call emits `ChatTemplateFallbackEvent`. Migration:
+  send the portable shape (a leading system message, then alternating user
+  and assistant turns ending on a user turn).
 
 - **Breaking:** observations and framework corrections are user-role turns in
   position. The default `format_observation_for_memory` returns role "user"
@@ -1234,8 +1266,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `CORRECTION_MARKER_KEY`, `FRAMEWORK_MARKER_KEYS`, `coalesce_user_turns`,
-  `has_marker` and `tool_turn_violation`, exported from `fairlib`.
+- `ChatTemplateFallbackEvent` and `ChatTemplateFallbackReason`,
+  `CORRECTION_MARKER_KEY`, `FRAMEWORK_MARKER_KEYS`, `coalesce_user_turns`,
+  `has_marker` and `tool_turn_violation`, exported from `fairlib`; the run
+  trace records `ChatTemplateFallbackEvent`.
 
 - `fairlib.core.config.settings_overlay(overlay)`: a context manager that
   sets dotted settings paths on the settings singleton for the duration of a

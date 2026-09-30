@@ -26,6 +26,8 @@ if TYPE_CHECKING:
     from fairlib.core.budget import BudgetScope
 
 __all__ = [
+    "ChatTemplateFallbackEvent",
+    "ChatTemplateFallbackReason",
     "ActionVerificationEvent",
     "AgentStepEvent",
     "CitationVerificationEvent",
@@ -587,6 +589,39 @@ class ModelRequestEvent(FairlibEvent):
     request_digest: str
     roles: tuple[Role, ...]
     rendered: Optional[str] = None
+
+
+class ChatTemplateFallbackReason(Enum):
+    """Why an adapter rendered a plain transcript instead of a chat template.
+
+    Compare against the member; .value is the plain string for the wire.
+    """
+
+    NO_CHAT_TEMPLATE = "no_chat_template"
+
+
+@dataclass(frozen=True)
+class ChatTemplateFallbackEvent(FairlibEvent):
+    """A local model read a plain role: content transcript, not its chat template.
+
+    HuggingFaceAdapter emits one per call it sends when the tokenizer has
+    no chat template, so the fallback is observable rather than silent; a
+    tokenizer whose template refuses the conversation raises
+    ConfigurationError instead and emits nothing. The transcript gives the
+    model no role separation. The event carries no prompt text.
+
+    Attributes:
+        model_name: The model the adapter reports in describe_config.
+        provider: The adapter's provider label.
+        request_digest: Hex digest of the request messages, equal to the
+            call's ModelRequestEvent digest.
+        reason: Why the transcript was sent.
+    """
+
+    model_name: str
+    provider: str
+    request_digest: str
+    reason: ChatTemplateFallbackReason
 
 
 @dataclass(frozen=True)
