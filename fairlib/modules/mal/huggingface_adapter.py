@@ -1590,6 +1590,8 @@ class HuggingFaceAdapter(AbstractChatModel):
                 max_context_window=None,
                 generation_options=generation_options,
                 tool_results=False,
+                # The stop criterion is fairlib's own and takes any number.
+                max_stop_sequences=None,
             )
 
         # Some tokenizers advertise a scaled context (such as YaRN) that is
@@ -1615,6 +1617,8 @@ class HuggingFaceAdapter(AbstractChatModel):
             # generation config.
             generation_options=generation_options,
             tool_results=self._tool_results,
+            # The stop criterion is fairlib's own and takes any number.
+            max_stop_sequences=None,
         )
 
 

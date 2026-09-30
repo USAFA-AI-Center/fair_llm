@@ -279,6 +279,8 @@ class LoadBalancerAdapter(AbstractChatModel):
             max_context_window=None,
             generation_options=self.generation_options,
             tool_results=False,
+            # The pooled vLLM servers state no stop-sequence limit.
+            max_stop_sequences=None,
         )
 
         if options is not None:

@@ -18,6 +18,7 @@ def _record(**overrides):
         max_context_window=4096,
         generation_options=frozenset({"max_tokens", "temperature"}),
         tool_results=False,
+        max_stop_sequences=None,
     )
     values.update(overrides)
     return ModelCapabilities(**values)
@@ -32,6 +33,7 @@ def _forged(**overrides):
         max_context_window=None,
         generation_options=frozenset(),
         tool_results=False,
+        max_stop_sequences=None,
     )
     values.update(overrides)
     forged = object.__new__(ModelCapabilities)
@@ -117,6 +119,7 @@ def test_tool_results_is_required():
             vision=False,
             max_context_window=None,
             generation_options=frozenset(),
+            max_stop_sequences=None,
         )
 
 
@@ -575,3 +578,85 @@ def test_an_empty_stored_tuple_passes_the_image_check():
     AbstractChatModel._refuse_images_without_vision(
         _ReaderModel(_record(vision=False)), [Message(role="user", content="hi")]
     )
+
+
+# The stop-count limit: declared by every model, enforced at the option check.
+
+
+def test_max_stop_sequences_is_required():
+    with pytest.raises(TypeError):
+        ModelCapabilities(  # type: ignore[call-arg]
+            streaming=True,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset(),
+            tool_results=False,
+        )
+
+
+@pytest.mark.parametrize("limit", [None, 1, 4, 5])
+def test_a_positive_int_or_none_limit_is_kept(limit):
+    assert _record(max_stop_sequences=limit).max_stop_sequences == limit
+
+
+@pytest.mark.parametrize(
+    "limit",
+    [0, -1, True, False, "4", 4.0, _BoolLike(4), 2**70],
+    ids=["zero", "negative", "true", "false", "str", "float", "int-subclass", "wide"],
+)
+def test_a_limit_that_is_not_a_positive_int_is_refused(limit):
+    with pytest.raises(ConfigurationError, match="max_stop_sequences"):
+        _record(max_stop_sequences=limit)
+
+
+def test_a_limit_refusal_never_renders_the_value():
+    with pytest.raises(ConfigurationError) as info:
+        _record(max_stop_sequences=-123456789)
+    assert "123456789" not in str(info.value)
+
+
+def _stop_reader(limit):
+    return _ReaderModel(
+        _record(generation_options=frozenset({"stop"}), max_stop_sequences=limit)
+    )
+
+
+@pytest.mark.parametrize("stop", ["A", ["A"], ["A", "B"], ("A", "B")])
+def test_a_stop_within_the_limit_is_carried(stop):
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    assert AbstractChatModel._checked_call_options(_stop_reader(2), {"stop": stop}) == {
+        "stop": stop
+    }
+
+
+@pytest.mark.parametrize("stop", [["A", "B", "C"], ("A", "B", "C", "D")])
+def test_a_stop_over_the_limit_is_refused_naming_both_counts(stop):
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    with pytest.raises(ConfigurationError) as info:
+        AbstractChatModel._checked_call_options(_stop_reader(2), {"stop": stop})
+    text = str(info.value)
+    assert "at most 2 stop sequences" in text
+    assert f"got {len(stop)}" in text
+    assert "A" not in text.replace("at most", "")
+
+
+def test_no_limit_carries_any_number_of_stops():
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    stops = [f"S{index}" for index in range(64)]
+    assert AbstractChatModel._checked_call_options(
+        _stop_reader(None), {"stop": stops}
+    ) == {"stop": stops}
+
+
+@pytest.mark.parametrize("limit", ["2", True, 2.0, None])
+def test_a_forged_limit_that_is_not_an_int_reads_as_no_limit(limit):
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    forged = _forged(generation_options=frozenset({"stop"}), max_stop_sequences=limit)
+    assert AbstractChatModel._checked_call_options(
+        _ReaderModel(forged), {"stop": ["A", "B", "C"]}
+    ) == {"stop": ["A", "B", "C"]}

@@ -382,12 +382,19 @@ class BaseTextPlanner(AbstractPlanner):
         that does not declare stop gets none. A tool input with a line that
         starts with the boundary is cut there and fails to parse, and the
         parse retries end in the typed parse failure, never a dispatched
-        half-call.
+        half-call. When the model declares a stop-count limit
+        (max_stop_sequences) the effective stop plus the boundary must fit
+        it; otherwise the call is refused before any request is sent.
+
+        Raises:
+            ConfigurationError: When the effective stop already holds as many
+                sequences as the model takes, so the boundary cannot be added.
         """
         llm = self.llm
         if llm is None:
             return options
-        declared = llm.get_model_capabilities().generation_options
+        capabilities = llm.get_model_capabilities()
+        declared = capabilities.generation_options
         if type(declared) is not frozenset or "stop" not in declared:
             return options
         stop = options.get("stop", current_generation_options().get("stop"))
@@ -402,6 +409,17 @@ class BaseTextPlanner(AbstractPlanner):
             return options
         if _ACTION_BOUNDARY_STOP in stops:
             return options
+        # Read by exact type, like the declaration above; a forged limit
+        # reads as none and the model's own option check still applies.
+        limit = capabilities.max_stop_sequences
+        if type(limit) is int and len(stops) + 1 > limit:
+            noun = "sequence" if limit == 1 else "sequences"
+            raise ConfigurationError(
+                f"{type(self).__name__} cannot add its action boundary stop: the "
+                f"model takes at most {limit} stop {noun} per request and the "
+                f"call's stop has {len(stops)}, so pass at most {limit - 1} stop "
+                "sequences of your own."
+            )
         return {**options, "stop": [*stops, _ACTION_BOUNDARY_STOP]}
 
     def _continuation_prompt(self) -> str:

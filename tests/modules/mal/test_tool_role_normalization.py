@@ -31,6 +31,7 @@ class _GuardOnlySelf:
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
             tool_results=self.tool_results,
+            max_stop_sequences=None,
         )
 
     _checked_messages = AbstractChatModel._checked_messages

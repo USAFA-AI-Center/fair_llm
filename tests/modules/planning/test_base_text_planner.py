@@ -73,6 +73,8 @@ class _EchoLLM:
     # The options the model declares; stop among them, so the planner's own
     # call carries the action boundary.
     declared = frozenset({"max_tokens", "seed", "stop"})
+    # The provider's stop-count limit; None is no limit.
+    max_stop = None
 
     def get_model_capabilities(self):
         from fairlib.core.interfaces.llm import ModelCapabilities
@@ -84,6 +86,7 @@ class _EchoLLM:
             max_context_window=None,
             generation_options=self.declared,
             tool_results=False,
+            max_stop_sequences=self.max_stop,
         )
 
 
@@ -428,6 +431,47 @@ class TestActionBoundaryStop:
         asyncio.run(
             planner.aplan(HISTORY, "q", generation_options={"stop": [BOUNDARY]})
         )
+        assert llm.kwargs_seen == [{"stop": [BOUNDARY]}]
+
+    def test_the_boundary_fits_a_limit_with_room(self):
+        llm = _RecordingLLM(self._FINAL)
+        llm.max_stop = 4
+        planner = SimpleReActPlanner(llm, _registry(1))
+        asyncio.run(
+            planner.aplan(HISTORY, "q", generation_options={"stop": ["A", "B", "C"]})
+        )
+        assert llm.kwargs_seen == [{"stop": ["A", "B", "C", BOUNDARY]}]
+
+    @pytest.mark.parametrize(
+        "stop", [["A", "B", "C", "D"], ["A", "B", "C", "D", "E"]], ids=["4", "5"]
+    )
+    def test_a_boundary_past_the_limit_is_refused_before_the_model_call(self, stop):
+        llm = _RecordingLLM(self._FINAL)
+        llm.max_stop = 4
+        planner = SimpleReActPlanner(llm, _registry(1))
+        with pytest.raises(ConfigurationError) as info:
+            asyncio.run(planner.aplan(HISTORY, "q", generation_options={"stop": stop}))
+        text = str(info.value)
+        assert "at most 4 stop sequences" in text
+        assert f"the call's stop has {len(stop)}" in text
+        assert "action boundary" in text
+        assert llm.calls == 0
+
+    def test_a_run_stop_past_the_limit_is_refused_before_the_model_call(self):
+        from fairlib.core.generation_options import generation_options_scope
+
+        llm = _RecordingLLM(self._FINAL)
+        llm.max_stop = 1
+        planner = SimpleReActPlanner(llm, _registry(1))
+        with generation_options_scope({"stop": "END"}):
+            with pytest.raises(ConfigurationError, match="at most 1 stop sequence"):
+                asyncio.run(planner.aplan(HISTORY, "q"))
+        assert llm.calls == 0
+
+    def test_a_limit_of_one_still_carries_the_boundary_alone(self):
+        llm = _RecordingLLM(self._FINAL)
+        llm.max_stop = 1
+        asyncio.run(SimpleReActPlanner(llm, _registry(1)).aplan(HISTORY, "q"))
         assert llm.kwargs_seen == [{"stop": [BOUNDARY]}]
 
     def test_the_run_s_stop_is_the_effective_stop_and_is_not_changed(self):

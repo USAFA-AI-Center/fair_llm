@@ -323,4 +323,6 @@ class OpenAIAdapter(AbstractChatModel):
             # No fairlib producer sends a paired tool turn to this adapter,
             # and none is proven live, so native tool results are refused.
             tool_results=False,
+            # The chat completions API takes up to 4 stop sequences.
+            max_stop_sequences=4,
         )

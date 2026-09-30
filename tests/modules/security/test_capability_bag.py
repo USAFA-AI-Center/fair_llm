@@ -331,6 +331,7 @@ def test_model_capability_enforced_on_planner():
                 max_context_window=None,
                 generation_options=frozenset(GENERATION_OPTION_NAMES),
                 tool_results=False,
+                max_stop_sequences=None,
             )
 
         def describe_config(self):
@@ -525,6 +526,7 @@ def test_model_capability_blocks_grading_tool_ainvoke():
                 max_context_window=None,
                 generation_options=frozenset(GENERATION_OPTION_NAMES),
                 tool_results=False,
+                max_stop_sequences=None,
             )
 
         def describe_config(self):

@@ -158,6 +158,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text planners add the observation label as a stop sequence to their own
   call when the model declares `stop`.
 
+- **Breaking:** `ModelCapabilities` requires `max_stop_sequences`, the most
+  stop sequences the provider takes in one request (`None` for no limit; a
+  bool, a non-int or a non-positive int is refused with
+  `ConfigurationError`). A model that carries `stop` refuses a longer stop
+  list with `ConfigurationError` on every entry before any request is sent,
+  and a text planner refuses a call whose stop already fills the limit, so
+  its action boundary cannot be added, with a `ConfigurationError` naming
+  both counts. Declared values: `OpenAIAdapter` 4, `GeminiAdapter` 5;
+  `AnthropicAdapter`, `OllamaAdapter`, `HuggingFaceAdapter` and
+  `LoadBalancerAdapter` None. Conformance check `stop_sequence_limit`.
+  Migration: a third-party adapter adds `max_stop_sequences=` to its record;
+  a caller of a text planner on OpenAI passes at most 3 stop sequences of its
+  own (at most 4 on Gemini).
+
 - Every adapter's last stream chunk carries `Usage` with `done_reason`, and no
   earlier chunk does (`OpenAIAdapter` asks for it with
   `stream_options.include_usage`; `AnthropicAdapter` reads the final message;
@@ -174,7 +188,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `AbstractChatModel` docstring states the surface, reply, role,
   tool-turn, option, usage, event and bind contracts, each with its
   conformance check; conformance check `construction`. A full chat-model
-  report runs 24 checks and makes up to 68 calls, of which 33 are refusals
+  report runs 25 checks and makes up to 73 calls, of which 37 are refusals
   that never reach the provider.
 
 - `AnthropicAdapter.invoke` and `.stream` call the provider through the sync

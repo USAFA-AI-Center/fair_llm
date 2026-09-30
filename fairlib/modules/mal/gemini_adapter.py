@@ -551,4 +551,6 @@ class GeminiAdapter(AbstractChatModel):
                 {"max_tokens", "seed", "stop", "temperature", "top_k", "top_p"}
             ),
             tool_results=False,
+            # The Gemini API refuses more than 5 stop sequences.
+            max_stop_sequences=5,
         )

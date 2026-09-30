@@ -295,6 +295,33 @@ def _check_stop_value(adapter: str, value: object) -> None:
     )
 
 
+def _stop_sequence_limit(capabilities: object) -> Optional[int]:
+    """The record's max_stop_sequences when it is an exact positive int, else None.
+
+    Read by exact type, so a forged record's value never runs its own
+    methods and a value the constructor would refuse reads as no limit, the
+    way a forged generation_options reads as no declaration.
+    """
+    limit = getattr(capabilities, "max_stop_sequences", None)
+    if type(limit) is int and limit > 0:
+        return limit
+    return None
+
+
+def _check_stop_count(adapter: str, value: object, capabilities: object) -> None:
+    """Refuse a stop value holding more sequences than the model declares it takes."""
+    limit = _stop_sequence_limit(capabilities)
+    if limit is None:
+        return
+    count = 1 if type(value) is str else len(cast(Sequence[object], value))
+    if count > limit:
+        noun = "sequence" if limit == 1 else "sequences"
+        raise ConfigurationError(
+            f"{adapter} refuses the stop option: the model takes at most {limit} "
+            f"stop {noun} per request, got {count}."
+        )
+
+
 @dataclass(frozen=True)
 class ModelCapabilities:
     """What a chat model can do, declared by its adapter in provider-neutral terms.
@@ -321,8 +348,17 @@ class ModelCapabilities:
     template is read on the first request that carries a tool turn), so a
     caller reads the record for each decision and never caches it.
 
-    A value of the wrong type, a window that is not a positive int, or an
-    option name outside the neutral vocabulary is refused with
+    max_stop_sequences is the most stop sequences the provider takes in one
+    request, or None when it states no limit. The field has no default, so
+    an adapter decides it; a model that carries stop and declares a limit
+    refuses a longer stop list with ConfigurationError before any transport
+    call (the option check every entry runs), never sends it for the
+    provider to reject. A caller that adds stops of its own, as the text
+    planners add their action boundary, reads the limit first.
+
+    A value of the wrong type, a window or a stop limit that is not a
+    positive int, or an option name outside the neutral vocabulary is
+    refused with
     ConfigurationError at construction; an unknown field is refused by the
     dataclass itself. Each field must be exactly its declared type (a
     subclass is refused), so the record never runs a value's own methods
@@ -335,6 +371,7 @@ class ModelCapabilities:
     max_context_window: Optional[int]
     generation_options: frozenset[str]
     tool_results: bool
+    max_stop_sequences: Optional[int]
 
     def __post_init__(self) -> None:
         for name in _CAPABILITY_FLAGS:
@@ -357,6 +394,19 @@ class ModelCapabilities:
                 "ModelCapabilities.max_context_window must be a positive int of "
                 f"at most 64 bits or None, got a {int.bit_length(window)}-bit "
                 f"{'negative' if window < 0 else 'non-negative'} int"
+            )
+        limit = self.max_stop_sequences
+        if limit is not None and type(limit) is not int:
+            raise ConfigurationError(
+                "ModelCapabilities.max_stop_sequences must be a positive int or "
+                f"None, got {type_name(limit)}"
+            )
+        # Bounded and named by size like the window, never by value.
+        if limit is not None and (limit <= 0 or int.bit_length(limit) > 64):
+            raise ConfigurationError(
+                "ModelCapabilities.max_stop_sequences must be a positive int of "
+                f"at most 64 bits or None, got a {int.bit_length(limit)}-bit "
+                f"{'negative' if limit < 0 else 'non-negative'} int"
             )
         options = self.generation_options
         if type(options) is not frozenset:
@@ -470,7 +520,10 @@ class AbstractChatModel(abc.ABC):
     provider_option_names; every other name (a transport setting included)
     is refused with ConfigurationError, never dropped or echoed, and the
     options of a run in progress (current_generation_options) are applied
-    under each call's own keywords (generation_option_handling). max_tokens,
+    under each call's own keywords (generation_option_handling). A stop
+    list longer than the model's declared max_stop_sequences is refused the
+    same way, and one of that length is carried (stop_sequence_limit).
+    max_tokens,
     the output budget, reaches every request (output_budget_accepted). A
     message carrying images reaches the payload on a model that declares
     vision and is refused typed otherwise (vision_image_handling).
@@ -787,16 +840,19 @@ class AbstractChatModel(abc.ABC):
         refused on the typed channel, so a wiring error surfaces here
         rather than as a raw SDK error, a provider degradation, or a value
         the provider quietly ignores. A stop value is a non-empty str or a
-        non-empty list of non-empty str. A refusal names the option, never
-        its value.
+        non-empty list of non-empty str, and holds at most the record's
+        max_stop_sequences entries. A refusal names the option, never its
+        value.
 
         Raises:
-            ConfigurationError: When a name is not carried or a stop value
-                has the wrong shape.
+            ConfigurationError: When a name is not carried, a stop value
+                has the wrong shape, or it holds more stop sequences than the
+                model declares it takes.
         """
         adapter = type_name(self)
         provider_names = _provider_option_names(self)
-        declared = self.get_model_capabilities().generation_options
+        capabilities = self.get_model_capabilities()
+        declared = capabilities.generation_options
         # A record built by the constructor declares a frozenset of neutral
         # names. Anything else is a forged record that declares none, so no
         # neutral name is policed; the provider-name rule below still holds.
@@ -842,6 +898,7 @@ class AbstractChatModel(abc.ABC):
             )
         if "stop" in options:
             _check_stop_value(adapter, options["stop"])
+            _check_stop_count(adapter, options["stop"], capabilities)
         return options
 
     def _check_context_window_usage(

@@ -704,4 +704,6 @@ class OllamaAdapter(AbstractChatModel):
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
             tool_results=self._tool_results is True,
+            # Ollama's options.stop states no limit.
+            max_stop_sequences=None,
         )

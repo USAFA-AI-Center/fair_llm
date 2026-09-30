@@ -37,6 +37,8 @@ class ConformingFakeModel(AbstractChatModel):
     """
 
     reply_text = "ready."
+    # A declared stop-count limit, so stop_sequence_limit runs its calls.
+    max_stop: Optional[int] = 3
 
     def __init__(
         self,
@@ -153,6 +155,7 @@ class ConformingFakeModel(AbstractChatModel):
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
             tool_results=True,
+            max_stop_sequences=self.max_stop,
         )
 
     def describe_config(self) -> ModelDescription:
@@ -1024,7 +1027,15 @@ def test_a_full_report_spends_the_documented_number_of_calls():
     model = _CountingModel()
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert model.calls == {"invoke": 8, "ainvoke": 41, "stream": 9, "astream": 10}
+    assert model.calls == {"invoke": 9, "ainvoke": 43, "stream": 10, "astream": 11}
+    assert sum(model.calls.values()) == 73
+
+
+def test_a_model_with_no_stop_limit_spends_five_calls_fewer():
+    model = _CountingModel()
+    model.max_stop = None
+    report = check_chat_model_conformance(_case(model))
+    assert report.ok, report.render()
     assert sum(model.calls.values()) == 68
 
 
@@ -1285,6 +1296,7 @@ class _NoStreamingModel(ConformingFakeModel):
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
             tool_results=False,
+            max_stop_sequences=None,
         )
 
 
@@ -1751,3 +1763,97 @@ def test_the_chat_model_docstring_names_every_check():
     doc = AbstractChatModel.__doc__ or ""
     missing = [name for name in CHAT_MODEL_CHECKS if name not in doc]
     assert missing == []
+
+
+# The stop-count limit.
+
+
+def test_the_suite_runs_twenty_five_checks():
+    assert len(CHAT_MODEL_CHECKS) == 25
+    assert "stop_sequence_limit" in CHAT_MODEL_CHECKS
+
+
+def test_a_declared_stop_limit_that_is_enforced_passes():
+    finding = _finding("stop_sequence_limit", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "3" in finding.detail
+
+
+def test_the_declared_limit_itself_is_carried_to_the_request():
+    model = ConformingFakeModel()
+    _finding("stop_sequence_limit", _case(model))
+    carried = [r for r in model.requests if len(r["generation"].get("stop", ())) == 3]
+    assert carried
+
+
+def test_no_declared_stop_limit_is_skipped_with_the_reason():
+    model = ConformingFakeModel()
+    model.max_stop = None
+    finding = _finding("stop_sequence_limit", _case(model))
+    assert finding.status is CheckStatus.SKIPPED
+    assert "no stop-sequence limit" in finding.detail
+
+
+class _NoStopModel(ConformingFakeModel):
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=True,
+            tool_calling=False,
+            vision=True,
+            max_context_window=None,
+            generation_options=frozenset(GENERATION_OPTION_NAMES - {"stop"}),
+            tool_results=True,
+            max_stop_sequences=2,
+        )
+
+
+def test_a_model_that_does_not_carry_stop_is_skipped():
+    finding = _finding("stop_sequence_limit", _case(_NoStopModel()))
+    assert finding.status is CheckStatus.SKIPPED
+    assert "does not carry stop" in finding.detail
+
+
+class _UnenforcedStopLimitModel(ConformingFakeModel):
+    """Declares a limit of 3 but lets a longer stop list through to the transport."""
+
+    def _checked_call_options(self, kwargs):
+        options = dict(kwargs)
+        stop = options.pop("stop", None)
+        checked = super()._checked_call_options(options)
+        if stop is not None:
+            checked["stop"] = stop
+        return checked
+
+
+def test_a_declared_limit_that_is_not_enforced_fails():
+    finding = _finding("stop_sequence_limit", _case(_UnenforcedStopLimitModel()))
+    assert finding.status is CheckStatus.FAILED
+    assert "4 stop sequences" in finding.detail
+
+
+class _OverRefusingStopModel(ConformingFakeModel):
+    """Declares a limit of 3 but refuses even 3 stop sequences."""
+
+    def _checked_call_options(self, kwargs):
+        stop = kwargs.get("stop")
+        if isinstance(stop, list) and len(stop) >= 3:
+            from fairlib.core.errors import ConfigurationError
+
+            raise ConfigurationError("too many stops")
+        return super()._checked_call_options(kwargs)
+
+
+def test_a_model_that_refuses_its_own_declared_limit_fails():
+    finding = _finding("stop_sequence_limit", _case(_OverRefusingStopModel()))
+    assert finding.status is CheckStatus.FAILED
+    assert "the declared limit" in finding.detail
+
+
+class _HugeStopLimitModel(ConformingFakeModel):
+    max_stop = 2**40
+
+
+def test_a_limit_too_large_to_probe_is_skipped_without_building_the_list():
+    finding = _finding("stop_sequence_limit", _case(_HugeStopLimitModel()))
+    assert finding.status is CheckStatus.SKIPPED
+    assert "too large to probe" in finding.detail

@@ -1546,6 +1546,7 @@ class TestGetModelCapabilities:
                 {"max_tokens", "stop", "temperature", "top_k", "top_p"}
             ),
             tool_results=False,
+            max_stop_sequences=None,
         )
 
     def test_the_pre_load_record_reports_false(self):

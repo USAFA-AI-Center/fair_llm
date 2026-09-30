@@ -57,6 +57,7 @@ class _DummyLLM(AbstractChatModel):
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
             tool_results=False,
+            max_stop_sequences=None,
         )
 
     def describe_config(self) -> ModelDescription:
@@ -440,6 +441,7 @@ class _ToolResultsLLM(_DummyLLM):
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
             tool_results=True,
+            max_stop_sequences=None,
         )
 
 

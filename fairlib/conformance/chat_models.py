@@ -126,16 +126,18 @@ def default_sample_messages() -> List[Message]:
 class ChatModelConformanceCase:
     """What the suite needs to know about one chat model.
 
-    The behavioral checks call the model up to sixty-eight times per report
-    (invoke 8, ainvoke 41, stream 9 and astream 10 when the case supplies a
-    recorded request, a failure mode, and a vision sample, and the model
-    declares streaming and tool_results; generation_option_handling spends
-    one call per name of the neutral vocabulary). Thirty-three of them are
-    refusals that never reach the wire: the four deny calls of
-    model_capability_gating, the role and tool-turn refusals of
-    non_leading_system_refusal and tool_result_handling, and the transport
-    and undeclared option names of generation_option_handling, the ones
-    that must hold on every entry sent on each. The sample must be safe to
+    The behavioral checks call the model up to seventy-three times per
+    report (invoke 9, ainvoke 43, stream 10 and astream 11 when the case
+    supplies a recorded request, a failure mode, and a vision sample, and
+    the model declares streaming, tool_results and a stop-sequence limit;
+    generation_option_handling spends one call per name of the neutral
+    vocabulary). Thirty-seven of them are refusals that never reach the
+    wire: the four deny calls of model_capability_gating, the role and
+    tool-turn refusals of non_leading_system_refusal and
+    tool_result_handling, the transport and undeclared option names of
+    generation_option_handling, the ones that must hold on every entry sent
+    on each, and the over-long stop list of stop_sequence_limit on every
+    entry. The sample must be safe to
     repeat; a case pointed at a paid live endpoint spends real money per
     report. The suite's own tests pin the count.
 
@@ -791,6 +793,88 @@ async def _check_generation_option_handling(
         f"carries {', '.join(sorted(carried)) or 'none'}; "
         "every other neutral option, transport setting and undeclared name is "
         "refused typed",
+    )
+
+
+# The largest declared stop-count limit the check probes; a list one longer
+# is built and sent, so a larger declaration is skipped, never allocated.
+_MAX_PROBED_STOP_LIMIT = 256
+
+
+async def _check_stop_sequence_limit(
+    case: ChatModelConformanceCase,
+) -> ConformanceFinding:
+    """Pin the stop-count contract: carried up to the declared limit, refused past it.
+
+    A model that carries stop and declares max_stop_sequences N refuses a
+    stop list of N + 1 with ConfigurationError on every entry before any
+    transport call, and carries a list of N to the request. A model that
+    does not carry stop, or declares no limit, has nothing to prove here.
+    """
+    check = "stop_sequence_limit"
+
+    def _declared() -> Tuple[str, Optional[int], bool]:
+        capabilities = case.model.get_model_capabilities()
+        if not exact_isinstance(capabilities, ModelCapabilities):
+            return (
+                "get_model_capabilities() did not return a ModelCapabilities, so "
+                "its stop-sequence limit is unknown",
+                None,
+                False,
+            )
+        declared = capabilities.generation_options
+        carries = type(declared) is frozenset and "stop" in declared
+        limit = capabilities.max_stop_sequences
+        if limit is not None and (type(limit) is not int or limit <= 0):
+            return (
+                "max_stop_sequences is not a positive int or None",
+                None,
+                carries,
+            )
+        return "", limit, carries
+
+    error, limit, carries = await _off_loop(case, _declared)
+    if error:
+        return _failed(check, error)
+    if not carries:
+        return _skipped(check, "the model does not carry stop")
+    if limit is None:
+        return _skipped(check, "the model declares no stop-sequence limit")
+    if limit > _MAX_PROBED_STOP_LIMIT:
+        return _skipped(
+            check,
+            f"the declared limit is too large to probe (over {_MAX_PROBED_STOP_LIMIT})",
+        )
+    stops = [f"fairlib-conformance-stop-{index}" for index in range(limit + 1)]
+    problem = await _refused_on_every_entry(
+        case,
+        case.messages,
+        {"stop": stops},
+        ConfigurationError,
+        f"{limit + 1} stop sequences",
+    )
+    if problem is not None:
+        return _failed(check, f"{problem} (the model declares {limit})")
+    carried = stops[:limit]
+    try:
+        await _acall(case, lambda: case.model.ainvoke(case.messages, stop=carried))
+    except Exception as exc:
+        return _failed(
+            check,
+            f"{limit} stop sequences, the declared limit, raised {_failure_text(exc)}",
+        )
+    hook = case.recorded_request
+    if hook is not None:
+        payload = await _off_loop(case, lambda: exact_str(repr(hook())))
+        if carried[-1] not in payload:
+            return _failed(
+                check,
+                f"{limit} stop sequences, the declared limit, were accepted but "
+                "the last does not reach the request payload",
+            )
+    return _passed(
+        check,
+        f"carries {limit} stop sequences and refuses {limit + 1} typed on every entry",
     )
 
 
@@ -1850,6 +1934,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("usage_reporting", _check_usage_reporting),
     ("output_budget_accepted", _check_output_budget),
     ("generation_option_handling", _check_generation_option_handling),
+    ("stop_sequence_limit", _check_stop_sequence_limit),
     ("model_invocation_event", _check_model_invocation_event),
     ("request_event", _check_request_event),
     ("bus_fan_out", _check_bus_fan_out),
