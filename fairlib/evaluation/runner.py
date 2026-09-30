@@ -456,18 +456,21 @@ async def run_cell(
 
     Raises:
         ConfigurationError: When a name is not a plain path component, the
-            condition's overlay is refused, or the composition cannot build
-            a task's agent.
+            condition's overlay is refused or another settings overlay is
+            already active (cells in one process run one at a time), or the
+            composition cannot build a task's agent.
     """
     directory = cell_directory(out_dir, condition.name, route, planner_name, repetition)
-    directory.mkdir(parents=True, exist_ok=True)
-    # cell.json is written last and marks a finished cell, so an earlier run's
-    # copy goes first: a run cut short here must read as incomplete.
-    (directory / "cell.json").unlink(missing_ok=True)
-    for name in ("calls.jsonl", "tasks.jsonl"):
-        (directory / name).write_text("", encoding="utf-8")
     results: List[TaskResult] = []
+    # The overlay is entered before the cell's evidence is touched, so a call
+    # it refuses leaves an earlier run's evidence as it was.
     with applied(condition):
+        directory.mkdir(parents=True, exist_ok=True)
+        # cell.json is written last and marks a finished cell, so an earlier
+        # run's copy goes first: a run cut short here must read as incomplete.
+        (directory / "cell.json").unlink(missing_ok=True)
+        for name in ("calls.jsonl", "tasks.jsonl"):
+            (directory / name).write_text("", encoding="utf-8")
         for index, task in enumerate(tasks):
             if index and task_delay_seconds > 0:
                 await asyncio.sleep(task_delay_seconds)

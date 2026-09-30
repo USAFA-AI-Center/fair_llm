@@ -239,3 +239,59 @@ def test_a_pipe_in_place_of_a_checked_file_is_a_miss_without_blocking(
     (root / "out").mkdir(exist_ok=True)
     os.mkfifo(root / "out" / "hello.txt")
     assert tasks_mod._read_regular(root, "out/hello.txt") is None
+
+
+def test_a_checker_reads_where_the_platform_lacks_the_posix_open_flags(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import os
+
+    from fairlib.evaluation import tasks as tasks_mod
+
+    root = copy_fixtures(tmp_path / "workspace")
+    (root / "out").mkdir(exist_ok=True)
+    (root / "out" / "hello.txt").write_text("hello agent\n")
+    monkeypatch.delattr(os, "O_NOFOLLOW")
+    monkeypatch.delattr(os, "O_NONBLOCK")
+    assert tasks_mod._read_regular(root, "out/hello.txt") == "hello agent\n"
+
+
+@pytest.mark.parametrize("escape", ["absolute", "dotdot"])
+def test_a_checked_path_that_leaves_the_root_is_a_miss(
+    tmp_path: Path, escape: str
+) -> None:
+    from fairlib.evaluation import tasks as tasks_mod
+
+    root = copy_fixtures(tmp_path / "workspace")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("hello agent\n")
+    relative = str(outside) if escape == "absolute" else "../outside.txt"
+    assert tasks_mod._read_regular(root, relative) is None
+
+
+def test_a_directory_swapped_for_a_link_during_the_read_is_a_miss(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import os
+    import shutil
+
+    from fairlib.evaluation import tasks as tasks_mod
+
+    root = copy_fixtures(tmp_path / "workspace")
+    (root / "out").mkdir(exist_ok=True)
+    (root / "out" / "hello.txt").write_text("hello agent\n")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "hello.txt").write_text("hello agent\n")
+    real_open = os.open
+    swapped = []
+
+    def swap_directory_then_open(path, flags, *args, **kwargs):
+        if not swapped:
+            swapped.append(True)
+            shutil.rmtree(root / "out")
+            (root / "out").symlink_to(elsewhere, target_is_directory=True)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(tasks_mod.os, "open", swap_directory_then_open)
+    assert tasks_mod._read_regular(root, "out/hello.txt") is None

@@ -1219,10 +1219,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `event_type` / `timestamp` / `payload` form; a task past its deadline keeps
   the calls recorded before it, and a failed run's exception is classified
   with `exact_isinstance`. A cell's earlier `cell.json` is removed when the
-  cell starts, so a re-run cut short reads as incomplete. A checker reads a
-  fixture file only when its path resolves, every component existing, to
-  itself under the task root, and then through a descriptor opened without
-  following a link or blocking that must be a regular file. The report
+  cell starts, so a re-run cut short reads as incomplete. A checker opens a
+  fixture file by walking its relative path from a descriptor on the task
+  root one component at a time without following any link (an absolute path
+  or a "." or ".." part is refused; a platform that cannot open relative to
+  a directory descriptor falls back to a strict resolve under the root), and
+  the opened descriptor must be a regular file. The report
   refuses evidence that is not UTF-8 with a `ConfigurationError`. A
   routes document may set only `api_keys`, `models`, `default_model` and
   `llm` (`composition.ROUTE_SECTIONS`); any other section is a

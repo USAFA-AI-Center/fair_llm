@@ -718,3 +718,25 @@ def test_an_interrupted_rerun_into_the_same_cell_loads_as_incomplete(
         _run(llm, [task_by_id("T01"), task_by_id("T02")], tmp_path)
     (cell,) = load_cells(tmp_path)
     assert cell.incomplete
+
+
+def test_a_run_cell_refused_by_an_active_overlay_leaves_the_cell_untouched(
+    tmp_path: Path,
+) -> None:
+    from fairlib.core.config import settings_overlay
+
+    _run(
+        ScriptedChatModel([_call("100 - 17 * 3"), _final("49")]),
+        [task_by_id("T01")],
+        tmp_path,
+    )
+    directory = cell_directory(tmp_path, "C0", "scripted", "simple_react", 1)
+    before = {
+        name: (directory / name).read_bytes()
+        for name in ("calls.jsonl", "tasks.jsonl", "cell.json")
+    }
+    with settings_overlay({}):
+        with pytest.raises(ConfigurationError, match="already active"):
+            _run(ScriptedChatModel([_final("49")]), [task_by_id("T01")], tmp_path)
+    after = {name: (directory / name).read_bytes() for name in before}
+    assert after == before

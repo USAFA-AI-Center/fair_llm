@@ -775,3 +775,18 @@ def test_for_tools_grants_a_str_subclass_name_as_its_plain_string() -> None:
     assert bag.tools == frozenset({"echo", "fs.read"})
     assert all(type(grant) is str for grant in bag.tools)
     assert bag.allows_tool("echo")
+
+
+def test_for_tools_reads_a_lying_str_subclass_by_its_real_value() -> None:
+    class _Empty(str):
+        def __len__(self) -> int:
+            return 0
+
+        def __bool__(self) -> bool:
+            return False
+
+    class _LyingNameTool(_UntaggedTool):
+        name = _Empty("echo")
+
+    bag = CapabilityBag.for_tools([_LyingNameTool()])
+    assert bag.tools == frozenset({"echo"})

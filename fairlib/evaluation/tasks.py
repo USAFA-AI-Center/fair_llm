@@ -153,29 +153,76 @@ def _any_of(*checks: Checker) -> Checker:
 _MAX_CHECKED_FILE_BYTES = 1 << 20
 
 
-def _read_regular(root: Path, relative: str) -> Optional[str]:
-    """The text of root/relative when it is a regular file of at most 1 MiB, else None.
+_OPEN_TAKES_DIR_FD = os.open in os.supports_dir_fd
+"""Whether this platform opens a path relative to a directory descriptor."""
 
-    The agent ran with write and shell tools under the fixture root, so a
-    checked path, or any directory on the way to it, may have become a
-    link, a directory or a pipe. The path is read only when it resolves
-    (strictly, every component existing) to itself under the resolved root,
-    so no link on the way to it is followed. The file is then opened without
-    following a link and without blocking, and the opened descriptor, not the
-    path, must be a regular file, so a file swapped for a link or a pipe
-    after the check reads as a miss; a file too large or not text reads as a
-    miss too.
+
+def _open_under(root: Path, relative: str) -> Optional[int]:
+    """A descriptor on root/relative, opened without following any link, or None.
+
+    relative must be a relative path of plain components (no empty, "." or
+    ".." part). Where the platform supports it, the path is walked from a
+    descriptor on the root one component at a time, each directory opened
+    with O_NOFOLLOW and O_DIRECTORY relative to the one before and the last
+    component with O_NOFOLLOW and O_NONBLOCK: no link anywhere on the path is
+    followed and nothing can be swapped between a check and the open,
+    because there is no separate check. Elsewhere (Windows) the path is
+    accepted only when it resolves, every component existing, to itself
+    under the resolved root, and is then opened by name.
     """
+    parts = relative.split("/")
+    if (
+        Path(relative).is_absolute()
+        or "\\" in relative
+        or any(part in ("", ".", "..") for part in parts)
+    ):
+        return None
+    nofollow = getattr(os, "O_NOFOLLOW", None)
+    directory = getattr(os, "O_DIRECTORY", None)
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    if _OPEN_TAKES_DIR_FD and nofollow is not None and directory is not None:
+        try:
+            fd = os.open(root, os.O_RDONLY | directory)
+        except OSError:
+            return None
+        try:
+            for name in parts[:-1]:
+                inner = os.open(name, os.O_RDONLY | directory | nofollow, dir_fd=fd)
+                os.close(fd)
+                fd = inner
+            return os.open(parts[-1], os.O_RDONLY | nofollow | nonblock, dir_fd=fd)
+        except OSError:
+            return None
+        finally:
+            os.close(fd)
     try:
         base = root.resolve(strict=True)
         resolved = (root / relative).resolve(strict=True)
     except (OSError, RuntimeError):
         return None
-    if resolved != base.joinpath(relative):
+    if resolved != base.joinpath(*parts):
         return None
     try:
-        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        return os.open(
+            resolved,
+            os.O_RDONLY | (nofollow or 0) | nonblock | getattr(os, "O_BINARY", 0),
+        )
     except OSError:
+        return None
+
+
+def _read_regular(root: Path, relative: str) -> Optional[str]:
+    """The text of root/relative when it is a regular file of at most 1 MiB, else None.
+
+    The agent ran with write and shell tools under the fixture root, so a
+    checked path, or any directory on the way to it, may have become a
+    link, a directory or a pipe. The file is opened through _open_under,
+    which never follows a link and never leaves the root, and the opened
+    descriptor, not the path, must be a regular file; anything else, a file
+    too large, or text that is not UTF-8 reads as a miss.
+    """
+    fd = _open_under(root, relative)
+    if fd is None:
         return None
     try:
         info = os.fstat(fd)

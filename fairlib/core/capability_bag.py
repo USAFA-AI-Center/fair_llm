@@ -238,8 +238,10 @@ class CapabilityBag:
                 getattr(tool, "name", None),
                 getattr(tool, "required_capability", None),
             ):
-                if exact_isinstance(grant, str) and grant:
-                    grants.add(exact_str(grant))
+                if exact_isinstance(grant, str):
+                    text = exact_str(grant)
+                    if text:
+                        grants.add(text)
         return cls.from_grants(
             tools=grants, path_prefixes=path_prefixes, hosts=hosts, models=models
         )

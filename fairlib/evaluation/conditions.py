@@ -78,8 +78,10 @@ def applied(condition: Condition) -> Iterator[None]:
     value before it changes anything and restores every field afterwards.
 
     Raises:
-        ConfigurationError: When a path does not name a settings field or a
-            value is refused by the section's schema; nothing is changed then.
+        ConfigurationError: When another settings_overlay is already active
+            (overlays run one at a time), a path does not name a settings
+            field, or a value is refused by the section's schema; nothing is
+            changed then.
     """
     with settings_overlay(condition.overlay):
         yield
