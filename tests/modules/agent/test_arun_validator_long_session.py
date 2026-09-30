@@ -261,8 +261,7 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     feedback_seen = sum(
         1
         for m in all_persisted
-        if m.role == "system"
-        and (getattr(m, "metadata", None) or {}).get("validator_feedback") is True
+        if (getattr(m, "metadata", None) or {}).get("validator_feedback") is True
     )
     assert feedback_seen == 0, (
         f"validator-feedback messages must be ephemeral; saw {feedback_seen} "

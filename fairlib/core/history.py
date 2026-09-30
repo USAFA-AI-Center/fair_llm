@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import List
 
-from fairlib.core.message import Message
+from fairlib.core.message import FRAMEWORK_MARKER_KEYS, Message, has_marker
 
 
 class History:
@@ -20,10 +20,13 @@ class History:
     def render(self) -> str:
         """Render the messages as one string, or "No history yet." when empty.
 
-        User messages get a "User Request:" prefix. Assistant messages are
-        included verbatim because they already carry thought and action
-        formatting. Tool and system messages get no prefix; the planner writes
-        the Observation prefix when it commits the turn to memory.
+        User messages get a "User Request:" prefix, except a user-role turn
+        the framework wrote (one carrying a framework marker, such as an
+        observation or a correction), which is rendered as its content alone.
+        Assistant messages are included verbatim because they already carry
+        thought and action formatting. Tool and system messages get no
+        prefix; the planner writes the Observation label when it commits the
+        turn to memory.
 
         Returns:
             The rendered history, one message per paragraph.
@@ -39,6 +42,12 @@ class History:
             prefix = ""
             content = str(msg.content)
 
+            if msg.role == "user" and any(
+                has_marker(msg, key) for key in FRAMEWORK_MARKER_KEYS
+            ):
+                if content.strip():
+                    rendered_parts.append(content)
+                continue
             if msg.role == "user":
                 prefix = "User Request:"
             elif msg.role == "assistant":

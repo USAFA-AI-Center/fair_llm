@@ -8,12 +8,7 @@ import abc
 import asyncio
 from typing import Any, List, Mapping, Optional, Sequence
 
-from ..message import (
-    OBSERVATION_MARKER_KEY,
-    RE_GROUND_MARKER_KEY,
-    SUMMARY_MARKER_KEY,
-    Message,
-)
+from ..message import FRAMEWORK_MARKER_KEYS, Message, has_marker
 from ..types import Document
 from .embedder import AbstractEmbedder as AbstractEmbedder
 
@@ -35,20 +30,16 @@ class AbstractMemory(abc.ABC):
         """Return the index of the request of the turn in progress, or None.
 
         The request is the latest user message the conversation itself
-        supplied. Messages a memory or planner writes in the user role (a
-        compaction summary exchange, a re-grounded artifact, a keyed tool
-        observation) carry a framework marker and are never the request.
+        supplied. Messages the framework writes in the user role (a tool
+        observation, an agent correction, a compaction summary exchange, a
+        re-grounded artifact) carry a framework marker, read through
+        has_marker, and are never the request.
         """
         for index in range(len(messages) - 1, -1, -1):
             message = messages[index]
             if message.role != "user":
                 continue
-            metadata = message.metadata
-            if (
-                metadata.get(SUMMARY_MARKER_KEY)
-                or metadata.get(RE_GROUND_MARKER_KEY)
-                or metadata.get(OBSERVATION_MARKER_KEY)
-            ):
+            if any(has_marker(message, key) for key in FRAMEWORK_MARKER_KEYS):
                 continue
             return index
         return None

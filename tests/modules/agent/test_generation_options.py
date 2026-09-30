@@ -94,7 +94,8 @@ def test_a_truncated_turn_is_reported_as_truncation_not_format(
     assert events[0].retry_max_tokens is None
     # The correction the retry runs with names the budget, not the format.
     correction = mock_components["memory"].add_message.call_args_list[-2].args[0]
-    assert correction.role == "system"
+    assert correction.role == "user"
+    assert correction.metadata == {"fairlib.correction": True}
     assert "cut off by the output budget" in correction.content
     assert "formatting instructions" not in correction.content
     # Policy off: the retry keeps the run's budget.

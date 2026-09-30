@@ -35,12 +35,14 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder, AbstractMemory
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
+    CORRECTION_MARKER_KEY,
     OBSERVATION_MARKER_KEY,
-    OBSERVATION_PREFIX,
     RE_GROUND_MARKER_KEY,
     SUMMARY_BODY_KEY,
     SUMMARY_MARKER_KEY,
     Message,
+    coalesce_user_turns,
+    has_marker,
 )
 from fairlib.modules.memory._compaction_text import (
     SUMMARY_BANNER_CLOSE,
@@ -76,16 +78,10 @@ _STEPS_SUMMARY_ACK_PROMPT = (
     "Continue the request above from where these steps left off."
 )
 
-# The framework observation marker, shared from core.message so the planners
-# that write it (format_observation_for_memory) and the sanitation that keys
-# on it can never drift. The trailing space is part of the marker: a system
-# message such as "Observation:nospace" is not a framework observation.
-_OBSERVATION_PREFIX = OBSERVATION_PREFIX
-
 
 def _is_prior_summary_message(msg: Message) -> bool:
     """Whether msg is part of a prior compaction summary exchange."""
-    if msg.metadata.get(SUMMARY_MARKER_KEY):
+    if has_marker(msg, SUMMARY_MARKER_KEY):
         return True
     content = msg.content or ""
     return content == _SUMMARY_USER_PROMPT
@@ -115,25 +111,38 @@ def _pinned_observation_snip_note() -> Message:
 
 
 def _is_observation(msg: Message) -> bool:
-    """Whether msg is a tool observation, whatever shape it was stored in.
+    """Whether msg is a tool observation.
 
-    Structural recognition first: every observation built by
-    format_observation_for_memory carries the OBSERVATION_MARKER_KEY metadata
-    entry, whatever role it uses (role="system" text shapes and role="tool"
-    keyed shapes alike). The legacy role=system + "Observation: " prefix
-    check stays as the key for histories stored before the marker existed.
+    Every observation built by format_observation_for_memory carries the
+    OBSERVATION_MARKER_KEY metadata entry, whatever role it uses (the
+    role "user" text shape and the keyed role "tool" shape alike), and the
+    marker alone decides: content is never read for it. A session stored
+    before the marker existed is stamped when it loads
+    (SessionRecord.from_dict).
     """
-    if msg.metadata.get(OBSERVATION_MARKER_KEY):
-        return True
-    return msg.role == "system" and msg.content.startswith(_OBSERVATION_PREFIX)
+    return has_marker(msg, OBSERVATION_MARKER_KEY)
+
+
+def _transcript_label(msg: Message) -> str:
+    """The label a message carries in the transcript the summarizer reads.
+
+    An observation reads "observation" and a correction "correction", by
+    their markers, whatever role they are stored in; any other message reads
+    as its role, so tool output is never labelled system.
+    """
+    if has_marker(msg, OBSERVATION_MARKER_KEY):
+        return "observation"
+    if has_marker(msg, CORRECTION_MARKER_KEY):
+        return "correction"
+    return msg.role
 
 
 def _sanitize_history(messages: List[Message]) -> List[Message]:
     """Return a sanitized copy of messages with orphaned observations dropped.
 
-    An 'Observation:' system message is orphaned when it is not part of a
-    contiguous run of observations immediately following an assistant
-    message (the planner's tool-call turn). A multi-action turn commits one
+    An observation (a message carrying OBSERVATION_MARKER_KEY) is orphaned
+    when it is not part of a contiguous run of observations immediately
+    following an assistant message (the planner's tool-call turn). A multi-action turn commits one
     assistant message followed by N observations in call order, so every
     observation in that run is paired, not orphaned. Orphans are removed;
     the rest of the sequence is preserved in order, unchanged.
@@ -426,7 +435,7 @@ class SummarizingMemory(AbstractMemory):
 
     def _strip_prior_re_grounds(self, messages: Sequence[Message]) -> List[Message]:
         """Drop previously injected re-ground messages so they do not accumulate."""
-        return [m for m in messages if not m.metadata.get(RE_GROUND_MARKER_KEY)]
+        return [m for m in messages if not has_marker(m, RE_GROUND_MARKER_KEY)]
 
     def _mark_re_ground(self, messages: Sequence[Message]) -> List[Message]:
         """Ensure re-ground messages carry the stamp and stay pinned.
@@ -753,7 +762,7 @@ class SummarizingMemory(AbstractMemory):
 
         # Replace prior re-grounds rather than accumulate them across cycles.
         stripped_re_grounds = any(
-            m.metadata.get(RE_GROUND_MARKER_KEY) for m in self.history
+            has_marker(m, RE_GROUND_MARKER_KEY) for m in self.history
         )
         self.history = self._strip_prior_re_grounds(self.history)
         self._sync_pinned_count()
@@ -1107,7 +1116,7 @@ class SummarizingMemory(AbstractMemory):
                 dropped=tuple(dropped),
                 kept=tuple(self.history),
                 summary=next(
-                    m for m in summary_messages if m.metadata.get(SUMMARY_BODY_KEY)
+                    m for m in summary_messages if has_marker(m, SUMMARY_BODY_KEY)
                 ),
                 reason=reason,
             )
@@ -1115,16 +1124,25 @@ class SummarizingMemory(AbstractMemory):
         return self._return_sanitized()
 
     async def _summarize(self, messages: Sequence[Message]) -> Message:
-        """Ask the summarizer model for a summary of messages; its errors propagate."""
-        summarization_content = "\n".join(f"{m.role}: {m.content}" for m in messages)
+        """Ask the summarizer model for a summary of messages; its errors propagate.
+
+        The transcript labels each line by what the message is
+        (_transcript_label), and the request is [system, user], passed
+        through coalesce_user_turns like every request fairlib composes.
+        """
+        summarization_content = "\n".join(
+            f"{_transcript_label(m)}: {m.content}" for m in messages
+        )
         return await self.llm.ainvoke(
-            [
-                Message(
-                    role="system",
-                    content="You are a conversation summarizer. Please provide a concise summary of the following exchange.",
-                ),
-                Message(role="user", content=summarization_content),
-            ]
+            coalesce_user_turns(
+                [
+                    Message(
+                        role="system",
+                        content="You are a conversation summarizer. Please provide a concise summary of the following exchange.",
+                    ),
+                    Message(role="user", content=summarization_content),
+                ]
+            )
         )
 
     def _emit_summarized_event(

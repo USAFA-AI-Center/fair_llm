@@ -29,7 +29,7 @@ Put SEVERAL actions in the array only when they are INDEPENDENT and could run at
 What is the capital of France?
 === assistant ===
 Thought: I should look this up.
-=== system ===
-Observation: [echo_tool] Paris
 === user ===
+Observation: [echo_tool] Paris
+
 Now compare it with the capital of Spain.

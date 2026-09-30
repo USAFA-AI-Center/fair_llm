@@ -27,9 +27,17 @@ from fairlib.core.interfaces.session import (
 )
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
-from fairlib.core.message import Message
+from fairlib.core.log import get_logger
+from fairlib.core.message import (
+    CORRECTION_MARKER_KEY,
+    FRAMEWORK_MARKER_KEYS,
+    OBSERVATION_MARKER_KEY,
+    Message,
+)
 
-SESSION_RECORD_VERSION = 2
+logger = get_logger(__name__)
+
+SESSION_RECORD_VERSION = 3
 _CHECKPOINT_FIELDS = frozenset(
     {"version", "history_length", "checkpoint_id", "created_at", "metadata"}
 )
@@ -63,6 +71,17 @@ class SessionRecord(AbstractSessionRecord):
     created_at: str = field(default_factory=_utc_now)
     updated_at: str = field(default_factory=_utc_now)
 
+    def __post_init__(self) -> None:
+        # A record in memory is always the current version: an older one is
+        # upgraded by from_dict, never built directly.
+        if type(self.version) is not int or self.version != SESSION_RECORD_VERSION:
+            shown = (
+                self.version if type(self.version) is int else type_name(self.version)
+            )
+            raise ConfigurationError(
+                f"SessionRecord version must be {SESSION_RECORD_VERSION}; got {shown}."
+            )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "version": self.version,
@@ -77,8 +96,24 @@ class SessionRecord(AbstractSessionRecord):
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        """Load a stored record, upgrading one of an older version.
+
+        Versions 0, 1 and 2 load upgraded to the current version: every
+        system message after the first non-system message becomes a user
+        message (see _upgrade_legacy_messages), and the record is written as
+        the current version at the next save. A custom session store loads
+        through this method, so it inherits the upgrade.
+
+        Raises:
+            ConfigurationError: When the version is not an int (a bool
+                included) or is above the current version.
+        """
         raw = dict(data)
-        version = int(raw.get("version", 0))
+        version = raw.get("version", 0)
+        if type(version) is not int:
+            raise ConfigurationError(
+                f"Session record version must be an int; got {type_name(version)}."
+            )
         if version == 0:
             # Version 0 records may omit messages and checkpoints.
             raw["version"] = 1
@@ -88,9 +123,19 @@ class SessionRecord(AbstractSessionRecord):
             raw.setdefault("created_at", _utc_now())
             raw.setdefault("updated_at", raw["created_at"])
             raw.setdefault("status", SessionStatus.IDLE.value)
-        if version <= 1:
+        if version < SESSION_RECORD_VERSION:
+            messages, upgraded = _upgrade_legacy_messages(raw.get("messages", []))
+            raw["messages"] = messages
             raw["version"] = SESSION_RECORD_VERSION
             raw.setdefault("status", SessionStatus.IDLE.value)
+            if upgraded:
+                logger.info(
+                    "session %r loaded from version %d: %d system turns after the "
+                    "conversation began are user turns",
+                    str(raw.get("session_id", "")),
+                    version,
+                    upgraded,
+                )
         elif version != SESSION_RECORD_VERSION:
             raise ConfigurationError(f"Unsupported session record version: {version}.")
         status = SessionStatus(str(raw.get("status", SessionStatus.IDLE.value)))
@@ -106,6 +151,60 @@ class SessionRecord(AbstractSessionRecord):
             created_at=str(raw.get("created_at", _utc_now())),
             updated_at=str(raw.get("updated_at", _utc_now())),
         )
+
+
+def _upgrade_legacy_messages(messages: Any) -> tuple[Any, int]:
+    """Return a version 2 or older message list in the current shape, and how many turns changed.
+
+    Every system message after the first non-system message becomes a user
+    message with its metadata kept. One that carries no framework marker is
+    stamped by position, the rule memory sanitation pairs observations by: it
+    is an observation (OBSERVATION_MARKER_KEY) when it follows an assistant
+    turn or an observation, and a correction (CORRECTION_MARKER_KEY)
+    otherwise. The upgrade is one message for one message, inspects no
+    content, and changes nothing on a list already in the current shape. An
+    entry that is not a dict with dict metadata is left as stored, for
+    Message.from_dict to judge.
+    """
+    if not exact_isinstance(messages, list):
+        return messages, 0
+    upgraded: list[Any] = []
+    changed = 0
+    began = False
+    for entry in messages:
+        if not exact_isinstance(entry, dict):
+            upgraded.append(entry)
+            continue
+        role = entry.get("role")
+        is_system = type(role) is str and role == "system"
+        if not is_system:
+            began = True
+            upgraded.append(entry)
+            continue
+        metadata = entry.get("metadata")
+        if metadata is None:
+            metadata = {}
+        if not began or not exact_isinstance(metadata, dict):
+            upgraded.append(entry)
+            continue
+        metadata = dict(metadata)
+        if not any(metadata.get(key) is True for key in FRAMEWORK_MARKER_KEYS):
+            previous = upgraded[-1] if upgraded else None
+            previous_role = (
+                previous.get("role") if exact_isinstance(previous, dict) else None
+            )
+            follows_a_turn = exact_isinstance(previous, dict) and (
+                (type(previous_role) is str and previous_role == "assistant")
+                or (
+                    exact_isinstance(previous.get("metadata"), dict)
+                    and previous["metadata"].get(OBSERVATION_MARKER_KEY) is True
+                )
+            )
+            key = OBSERVATION_MARKER_KEY if follows_a_turn else CORRECTION_MARKER_KEY
+            metadata[key] = True
+        upgraded.append({**entry, "role": "user", "metadata": metadata})
+        changed += 1
+    return upgraded, changed
 
 
 def _json_copy(value: object) -> Any:

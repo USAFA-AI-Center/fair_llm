@@ -25,6 +25,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   options an adapter accepts (empty by default). Migration: a third-party
   adapter adds `tool_results=` to its record.
 
+- **Breaking:** observations and framework corrections are user-role turns in
+  position. The default `format_observation_for_memory` returns role "user"
+  with `OBSERVATION_MARKER_KEY` in metadata, and `SimpleAgent` refuses a
+  planner whose observation is neither that nor a keyed, paired role "tool"
+  message on a model that declares `tool_results`; the agent's truncation and
+  parse-failure corrections are user turns carrying `CORRECTION_MARKER_KEY`,
+  which `current_request_index` skips; every request fairlib composes (planner
+  call, validator rewrite, summarizer) joins adjacent user turns into one user
+  message through `coalesce_user_turns`; every text planner sends the
+  continuation prompt after an observation
+  (`BaseTextPlanner._continuation_prompt`). Memory recognizes an observation by
+  `OBSERVATION_MARKER_KEY` alone, read through `has_marker`; `History.render`
+  prints a framework-marked turn without the "User Request:" label; the
+  summarizer's transcript labels an observation `observation:` and a correction
+  `correction:`; `arun` refuses a user `Message` that carries a framework marker
+  key. A `Message.tool_calls` entry is copied and stored read-only when the
+  Message is built (compare it with plain dicts; convert with `plain_data`
+  before mutating or serializing). Migration: a planner override of
+  `format_observation_for_memory` returns role "user" (or role "tool" only
+  after reading `tool_results`, with the matching `tool_calls` entry on its
+  assistant turn) and keeps the marker; a consumer that matched
+  `role == "system"` or the "Observation: " prefix reads
+  `has_marker(message, OBSERVATION_MARKER_KEY)`.
+
+- **Breaking:** session records are version 3 (`SESSION_RECORD_VERSION`).
+  `SessionRecord.from_dict` upgrades a record of version 2 or lower at load:
+  every system message after the first non-system message becomes a user
+  message with its metadata kept; one without a framework marker gains
+  `OBSERVATION_MARKER_KEY` when it follows an assistant turn or an observation
+  and `CORRECTION_MARKER_KEY` otherwise. The record is written as version 3 at
+  the next save. A record whose version is above 3, not an int, or a bool is
+  refused with `ConfigurationError`, and so is a `SessionRecord` constructed
+  with a version other than 3. Migration: none for stored sessions; a session
+  store with its own backend stores `record.to_dict()` and loads through
+  `SessionRecord.from_dict`; a tool that reads session files by hand reads
+  version 3.
+
+- **Breaking:** the grading tools send fairlib's grading instruction and the
+  grade schema as the leading system message and the rubric, the analyses and
+  the submission as a user turn; each tool's `EXTRACTION_PROMPT_TEMPLATE`
+  attribute is replaced by `GRADER_INSTRUCTIONS_TEMPLATE` and
+  `GRADING_REQUEST_TEMPLATE`. Migration: code that overrides or reads the old
+  attribute sets the two new ones.
+
 - `DegradedResponse.Kind.NOT_FOUND` classifies HTTP 404 (not retryable, a
   miss in the evaluation grid); 409, 413 and 422 classify as `BAD_REQUEST`
   unless the provider's text reports a context-length overflow.
@@ -1189,6 +1233,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that no grade was produced.
 
 ### Added
+
+- `CORRECTION_MARKER_KEY`, `FRAMEWORK_MARKER_KEYS`, `coalesce_user_turns`,
+  `has_marker` and `tool_turn_violation`, exported from `fairlib`.
 
 - `fairlib.core.config.settings_overlay(overlay)`: a context manager that
   sets dotted settings paths on the settings singleton for the duration of a

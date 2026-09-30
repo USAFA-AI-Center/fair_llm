@@ -8,7 +8,7 @@ from typing import Iterable, List, Optional, Type, Union
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
-from fairlib.core.message import Message
+from fairlib.core.message import Message, coalesce_user_turns
 from fairlib.core.prompts.items import (
     DateContextMixin,
     Example,
@@ -209,7 +209,12 @@ class PromptBuilder:
     def build_message_list(
         self, history: List[Message], user_input: Optional[str]
     ) -> List[Message]:
-        """Build the message list for the model: system prompt, history, then the user turn."""
+        """Build the message list for the model: system prompt, history, then the user turn.
+
+        Adjacent user messages are joined into one (coalesce_user_turns), so
+        an observation and the continuation after it reach the model as one
+        user turn; the history itself is not changed.
+        """
         messages = []
         system_prompt_content = self.build_system_prompt_string()
 
@@ -227,7 +232,7 @@ class PromptBuilder:
             if not history or history[-1] != message:
                 messages.append(message)
 
-        return messages
+        return coalesce_user_turns(messages)
 
 
 __all__ = ["PromptBuilder"]

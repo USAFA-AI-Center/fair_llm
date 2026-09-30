@@ -28,7 +28,7 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import SideEffect
-from fairlib.core.message import Message
+from fairlib.core.message import OBSERVATION_MARKER_KEY, Message
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
@@ -206,7 +206,9 @@ def _make_components(memory):
     # the others assert observation substrings.
     components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="system", content=f"Observation: [{tool_name}] {observation}"
+            role="user",
+            content=f"Observation: [{tool_name}] {observation}",
+            metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
     components["planner"].format_turn_for_memory = MagicMock(

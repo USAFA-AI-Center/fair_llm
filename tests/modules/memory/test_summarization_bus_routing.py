@@ -13,7 +13,7 @@ import pytest
 
 from fairlib import AgentEventBus, MemorySummarizedEvent, SummarizationReason
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.message import Message
+from fairlib.core.message import OBSERVATION_MARKER_KEY, Message
 from fairlib.modules.memory.summarization import SummarizingMemory
 
 
@@ -83,10 +83,18 @@ class TestSanitizationOnRead:
         )
         # Orphan observation in position 0 (no preceding assistant).
         memory.history = [
-            Message(role="system", content="Observation: orphaned"),
+            Message(
+                role="user",
+                content="Observation: orphaned",
+                metadata={OBSERVATION_MARKER_KEY: True},
+            ),
             Message(role="user", content="hi"),
             Message(role="assistant", content="planner action"),
-            Message(role="system", content="Observation: paired"),
+            Message(
+                role="user",
+                content="Observation: paired",
+                metadata={OBSERVATION_MARKER_KEY: True},
+            ),
         ]
 
         returned = await memory.aget_history()
@@ -105,7 +113,11 @@ class TestSanitizationOnRead:
             messages_to_keep_at_end=4,
         )
         memory.history = [
-            Message(role="system", content="Observation: orphaned"),
+            Message(
+                role="user",
+                content="Observation: orphaned",
+                metadata={OBSERVATION_MARKER_KEY: True},
+            ),
             Message(role="user", content="hi"),
         ]
         snapshot = list(memory.history)
@@ -122,7 +134,11 @@ class TestSanitizationOnRead:
             messages_to_keep_at_end=4,
         )
         memory.history = [
-            Message(role="system", content="Observation: orphaned"),
+            Message(
+                role="user",
+                content="Observation: orphaned",
+                metadata={OBSERVATION_MARKER_KEY: True},
+            ),
             Message(role="user", content="hi"),
         ]
 

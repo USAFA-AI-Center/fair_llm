@@ -767,3 +767,77 @@ def test_every_shipped_input_schema_renders_its_captured_hint(module, name) -> N
 
     schema = getattr(importlib.import_module(module), name)
     assert render_schema_hint(schema) == _SHIPPED_HINTS[(module, name)]
+
+
+def _observation_message(text: str) -> Message:
+    from fairlib.core.message import OBSERVATION_MARKER_KEY
+
+    return Message(
+        role="user",
+        content=f"Observation: {text}",
+        metadata={OBSERVATION_MARKER_KEY: True},
+    )
+
+
+def test_build_message_list_joins_an_observation_with_the_input(
+    builder: PromptBuilder,
+) -> None:
+    history = [
+        Message(role="user", content="What is 2 + 3?"),
+        Message(role="assistant", content="I will use the calculator."),
+        _observation_message("5"),
+    ]
+    messages = builder.build_message_list(history, "Continue.")
+    assert [m.role for m in messages] == ["system", "user", "assistant", "user"]
+    assert messages[-1].content == "Observation: 5\n\nContinue."
+
+
+def test_build_message_list_never_returns_adjacent_user_turns(
+    builder: PromptBuilder,
+) -> None:
+    history = [
+        Message(role="user", content="q"),
+        Message(role="user", content="more of q"),
+        Message(role="assistant", content="a"),
+        _observation_message("1"),
+        _observation_message("2"),
+    ]
+    messages = builder.build_message_list(history, "Continue.")
+    roles = [m.role for m in messages]
+    assert all(not (a == b == "user") for a, b in zip(roles, roles[1:]))
+    assert messages[-1].content == "Observation: 1\n\nObservation: 2\n\nContinue."
+
+
+def test_memory_history_is_not_changed_by_the_join(builder: PromptBuilder) -> None:
+    history = [
+        Message(role="user", content="q"),
+        Message(role="assistant", content="a"),
+        _observation_message("5"),
+    ]
+    snapshot = list(history)
+    builder.build_message_list(history, "Continue.")
+    assert history == snapshot
+    assert history[-1].metadata == {"fairlib.observation": True}
+
+
+def test_history_render_prints_a_marked_turn_without_the_request_label() -> None:
+    from fairlib.core.message import CORRECTION_MARKER_KEY
+
+    rendered = History(
+        [
+            Message(role="user", content="What is 2 + 3?"),
+            Message(role="assistant", content="Thought: add"),
+            _observation_message("5"),
+            Message(
+                role="user",
+                content="Your previous response was cut off.",
+                metadata={CORRECTION_MARKER_KEY: True},
+            ),
+        ]
+    ).render()
+    assert rendered.split("\n\n") == [
+        "User Request: What is 2 + 3?",
+        "Thought: add",
+        "Observation: 5",
+        "Your previous response was cut off.",
+    ]

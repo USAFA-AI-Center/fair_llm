@@ -779,7 +779,7 @@ class TestParseErrorEventStepAndRetryOrdering:
         self, real_memory_components, build_agent
     ):
         # Persisted history keeps conversational order on the hot parse-retry
-        # path: the user turn commits BEFORE the corrective system message
+        # path: the user turn commits BEFORE the corrective user message
         # that references it, and the retry step then runs as a normal
         # continuation step (current_request drops to None).
         agent = build_agent(real_memory_components, max_steps=3)
@@ -809,8 +809,9 @@ class TestParseErrorEventStepAndRetryOrdering:
         retry_idx = next(
             i
             for i, (r, c) in enumerate(roles)
-            if r == "system" and "could not be used" in c
+            if r == "user" and "could not be used" in c
         )
+        assert history[retry_idx].metadata == {"fairlib.correction": True}
         assert user_idx < retry_idx
         # First plan call carried the request; the retry step is a
         # continuation step with the user turn already in history.

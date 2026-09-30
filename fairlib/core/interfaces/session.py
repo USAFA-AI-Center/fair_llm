@@ -25,7 +25,13 @@ class AbstractSessionRecord(abc.ABC):
 
 
 class AbstractSessionStore(abc.ABC):
-    """Persistence layer for named agent sessions."""
+    """Persistence layer for named agent sessions.
+
+    A store persists record.to_dict() and returns SessionRecord.from_dict of
+    what it stored from load. from_dict upgrades a record written by an older
+    fairlib to the current version, so a store with its own backend inherits
+    the upgrade and never calls it itself.
+    """
 
     @abc.abstractmethod
     def save(

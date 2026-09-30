@@ -37,7 +37,7 @@ class _FakeLLM:
 
 def _obs(content: str) -> Message:
     return Message(
-        role="system",
+        role="user",
         content=content
         if content.startswith("Observation: ")
         else f"Observation: {content}",

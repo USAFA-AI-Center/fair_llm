@@ -27,6 +27,9 @@ Hooks a subclass provides:
         start a line.
     _attach_catalog: optional; the default renders the tool registry plus
         the final_answer instruction.
+    _continuation_prompt: optional; the user turn sent after an
+        observation when the loop continues with no new user input. The
+        default states no outcome of its own; override it to reword.
     _resolve_user_input: optional; transforms the incoming user input
         before the build.
 
@@ -150,6 +153,19 @@ class _FinalAnswerEntry(ToolInstruction):
             f"- {self.name}: {self.description}\n"
             f"{render_text_input_hint(FINAL_ANSWER_SHAPE)}"
         )
+
+
+# The user turn a continuation step sends; see BaseTextPlanner._continuation_prompt.
+_CONTINUATION_PROMPT = (
+    "Review the original user request and the observations in the history. "
+    "If the observations already answer every part of the original request, "
+    "your ONLY action is to use the 'final_answer' tool to report that answer "
+    "as the observations show it. If an observation reports an error or a "
+    "failed check, that step did not work: handle it or try another way, and "
+    "never describe it as a success. Otherwise perform the very next "
+    "remaining step of the original request; do not add checks the user did "
+    "not ask for."
+)
 
 
 class BaseTextPlanner(AbstractPlanner):
@@ -347,16 +363,32 @@ class BaseTextPlanner(AbstractPlanner):
             )
         )
 
+    def _continuation_prompt(self) -> str:
+        """The user turn a continuation step sends after the observations.
+
+        It states no outcome of its own: each call's outcome is already in
+        its observation (a failed call's observation is the typed error's
+        rendering), and a call that ran can still report a failed check in
+        its output. It leads with finishing: a model told first to hunt for
+        failures invents follow-up checks after an observation that already
+        answers the request. A subclass overrides it to reword.
+        """
+        return _CONTINUATION_PROMPT
+
     def _resolve_user_input(
         self, history: List[Message], user_input: Optional[str]
     ) -> Optional[str]:
-        """Resolve the input the prompt is built with; the default is as-is.
+        """Resolve the input the prompt is built with.
 
-        Mid-session, SimpleAgent drives follow-up steps with user_input
-        None as the continuation signal. SimpleReActPlanner overrides this
-        to substitute a continuation prompt because small models stall on
-        a turn with no user message.
+        Mid-session, SimpleAgent drives follow-up steps with user_input None
+        as the continuation signal; with a non-empty history the prompt then
+        ends on _continuation_prompt(), a user turn, because a request that
+        ends on an observation gives a model no turn to answer. An explicit
+        string, the empty one included, is a real user message and passes
+        through untouched.
         """
+        if user_input is None and history:
+            return self._continuation_prompt()
         return user_input
 
     # Builder machinery and the prompt cache.

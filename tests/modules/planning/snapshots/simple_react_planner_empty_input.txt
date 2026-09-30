@@ -34,7 +34,7 @@ tool_input: {"host": "ok-plc", "port": 502}
 What is the capital of France?
 === assistant ===
 Thought: I should look this up.
-=== system ===
-Observation: [echo_tool] Paris
 === user ===
+Observation: [echo_tool] Paris
+
 Review the original user request and the observations in the history. If the observations already answer every part of the original request, your ONLY action is to use the 'final_answer' tool to report that answer as the observations show it. If an observation reports an error or a failed check, that step did not work: handle it or try another way, and never describe it as a success. Otherwise perform the very next remaining step of the original request; do not add checks the user did not ask for.

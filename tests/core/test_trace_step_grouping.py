@@ -26,7 +26,13 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.message import Action, Message, Thought, ToolCallBatch
+from fairlib.core.message import (
+    OBSERVATION_MARKER_KEY,
+    Action,
+    Message,
+    Thought,
+    ToolCallBatch,
+)
 from fairlib.core.trace import TraceRecorder
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -164,7 +170,9 @@ async def test_a_failed_run_trace_groups_each_model_call_under_its_step():
     )
     planner.format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="system", content=f"Observation: [{tool_name}] {observation}"
+            role="user",
+            content=f"Observation: [{tool_name}] {observation}",
+            metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
 

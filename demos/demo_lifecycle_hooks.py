@@ -49,7 +49,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.message import OBSERVATION_PREFIX
+from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
 
 # Default matches demos/demo_single_agent_calculator.py; override with
 # FAIR_LLM_DEMO_MODEL for a stronger instruct model if needed.
@@ -149,7 +149,7 @@ async def main() -> None:
         answer = await agent.arun(question)
         print("  Observations this turn, as memory holds them:")
         for message in agent.memory.get_history():
-            if message.content.startswith(OBSERVATION_PREFIX):
+            if has_marker(message, OBSERVATION_MARKER_KEY):
                 print(f"    {message.content}")
         print(f"Agent: {answer}")
     print("\nLifecycle hooks demo complete.")

@@ -28,6 +28,11 @@ from fairlib.core.message import (
     ToolCallBatch,
     OBSERVATION_MARKER_KEY,
     OBSERVATION_PREFIX,
+    CORRECTION_MARKER_KEY,
+    FRAMEWORK_MARKER_KEYS,
+    coalesce_user_turns,
+    has_marker,
+    tool_turn_violation,
 )
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.errors import (
@@ -344,6 +349,11 @@ __all__ = [
     "ToolCallBatch",
     "OBSERVATION_MARKER_KEY",
     "OBSERVATION_PREFIX",
+    "CORRECTION_MARKER_KEY",
+    "FRAMEWORK_MARKER_KEYS",
+    "coalesce_user_turns",
+    "has_marker",
+    "tool_turn_violation",
     "SideEffect",
     "ToolOutput",
     "TextResult",

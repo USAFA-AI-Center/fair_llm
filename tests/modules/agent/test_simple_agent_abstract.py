@@ -19,7 +19,15 @@ from fairlib.core.interfaces.llm import (
     ModelDescription,
 )
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
+from fairlib.core.message import (
+    CORRECTION_MARKER_KEY,
+    OBSERVATION_MARKER_KEY,
+    Action,
+    FinalAnswer,
+    Message,
+    Thought,
+    ToolCallBatch,
+)
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -280,8 +288,11 @@ class TestALengthCutBatchIsNeverDispatched:
         assert errors[0].will_retry is True
         assert "retu" in (errors[0].raw_output or "")
         history = await agent.memory.aget_history()
-        corrections = [m.content for m in history if m.role == "system"]
-        assert any("cut off by the output budget" in c for c in corrections)
+        corrections = [
+            m for m in history if m.metadata.get(CORRECTION_MARKER_KEY) is True
+        ]
+        assert [m.role for m in corrections] == ["user"]
+        assert "cut off by the output budget" in corrections[0].content
 
     @pytest.mark.asyncio
     async def test_a_length_cut_batch_on_every_attempt_raises_with_its_usage(self):
@@ -310,3 +321,223 @@ class TestALengthCutBatchIsNeverDispatched:
         assert await agent.arun("Write a.py.") == "done"
 
         assert [t.content for t in tool.received] == ["def f():\n    retu"]
+
+
+def _echo_registry():
+    from fairlib.core.interfaces.tools import (
+        AbstractTool,
+        SideEffect,
+        StringInput,
+        TextResult,
+        ToolOutput,
+    )
+
+    class _EchoTool(AbstractTool):
+        name = "echo"
+        description = "echoes input"
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input: StringInput) -> ToolOutput:
+            return TextResult(result=f"echoed:{tool_input.input}")
+
+    registry = ToolRegistry()
+    registry.register_tool(_EchoTool())
+    return registry
+
+
+def _one_call_then_done(call_id=None):
+    return [
+        ToolCallBatch(
+            thought=Thought(text="think"),
+            actions=(Action(tool_name="echo", tool_input="x", call_id=call_id),),
+        ),
+        FinalAnswer(text="done"),
+    ]
+
+
+class TestCorrectionsAreMarkedUserTurns:
+    @pytest.mark.asyncio
+    async def test_a_parse_failure_correction_is_a_marked_user_turn(self):
+        from fairlib.core.errors import PlannerParseError
+
+        class _FailsOnce(_FakePlanner):
+            async def aplan(self, history, user_input=None, **kwargs):
+                if not self.format_calls and not getattr(self, "failed", False):
+                    self.failed = True
+                    raise PlannerParseError("no Action block", raw_output="garbage")
+                return self._steps.pop(0)
+
+        agent = SimpleAgent(
+            llm=_DummyLLM(),
+            planner=_FailsOnce([FinalAnswer(text="done")]),
+            tool_executor=ToolExecutor(ToolRegistry()),
+            memory=WorkingMemory(),
+        )
+        assert await agent.arun("What is 2 + 3?") == "done"
+        history = await agent.memory.aget_history()
+        assert [m.role for m in history] == ["user", "user", "assistant"]
+        request, correction, _ = history
+        assert request.content == "What is 2 + 3?"
+        assert dict(correction.metadata) == {CORRECTION_MARKER_KEY: True}
+        assert "could not be used" in correction.content
+
+    def test_a_correction_is_never_the_turn_request(self):
+        from fairlib.core.interfaces.memory import AbstractMemory
+
+        history = [
+            Message(role="user", content="What is 2 + 3?"),
+            Message(
+                role="user",
+                content="Your previous response could not be used.",
+                metadata={CORRECTION_MARKER_KEY: True},
+            ),
+        ]
+        assert AbstractMemory.current_request_index(history) == 0
+
+
+class TestFrameworkMarkersOnUserInput:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "fairlib.observation",
+            "fairlib.correction",
+            "fairlib.summary",
+            "fairlib.re_grounded",
+        ],
+    )
+    async def test_a_user_message_carrying_a_marker_is_refused(self, key):
+        from fairlib.core.errors import InvalidAgentInputError
+
+        agent = SimpleAgent(
+            llm=_DummyLLM(),
+            planner=_FakePlanner([FinalAnswer(text="done")]),
+            tool_executor=ToolExecutor(ToolRegistry()),
+            memory=WorkingMemory(),
+        )
+        with pytest.raises(InvalidAgentInputError, match=key):
+            await agent.arun(Message(role="user", content="hi", metadata={key: True}))
+        assert await agent.memory.aget_history() == []
+
+
+class _ObservationShapePlanner(_FakePlanner):
+    def __init__(self, steps, shape):
+        super().__init__(steps)
+        self._shape = shape
+
+    def format_observation_for_memory(self, tool_name, observation, call_id=None):
+        return self._shape(observation, call_id)
+
+
+class _ToolResultsLLM(_DummyLLM):
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=False,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset(GENERATION_OPTION_NAMES),
+            tool_results=True,
+        )
+
+
+class TestTheObservationIsCheckedAtCommit:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("shape", "llm_class", "match"),
+        [
+            (
+                lambda text, call_id: Message(
+                    role="system",
+                    content=text,
+                    metadata={OBSERVATION_MARKER_KEY: True},
+                ),
+                _DummyLLM,
+                "role 'system'",
+            ),
+            (
+                lambda text, call_id: Message(role="user", content=text),
+                _DummyLLM,
+                "without OBSERVATION_MARKER_KEY",
+            ),
+            (
+                lambda text, call_id: Message(
+                    role="tool",
+                    content=text,
+                    tool_call_id="c1",
+                    metadata={OBSERVATION_MARKER_KEY: True},
+                ),
+                _DummyLLM,
+                "does not declare tool_results",
+            ),
+            (
+                lambda text, call_id: Message(
+                    role="tool",
+                    content=text,
+                    tool_call_id="c1",
+                    metadata={OBSERVATION_MARKER_KEY: True},
+                ),
+                _ToolResultsLLM,
+                "breaks the tool-turn rule",
+            ),
+        ],
+        ids=["role-system", "unmarked", "tool-on-false-model", "tool-unpaired"],
+    )
+    async def test_a_wrong_observation_is_refused_naming_the_planner(
+        self, shape, llm_class, match
+    ):
+        from fairlib.core.errors import ConfigurationError
+
+        agent = SimpleAgent(
+            llm=llm_class(),
+            planner=_ObservationShapePlanner(_one_call_then_done("c1"), shape),
+            tool_executor=ToolExecutor(_echo_registry()),
+            memory=WorkingMemory(),
+        )
+        with pytest.raises(ConfigurationError, match=match) as caught:
+            await agent.arun("hi")
+        assert "_ObservationShapePlanner" in str(caught.value)
+        history = await agent.memory.aget_history()
+        assert not any(m.metadata.get(OBSERVATION_MARKER_KEY) for m in history)
+
+    @pytest.mark.asyncio
+    async def test_a_paired_tool_observation_is_accepted_on_a_declaring_model(self):
+        class _NativePlanner(_ObservationShapePlanner):
+            def format_turn_for_memory(self, step):
+                if isinstance(step, FinalAnswer):
+                    return super().format_turn_for_memory(step)
+                return Message(
+                    role="assistant",
+                    content=step.thought.text,
+                    tool_calls=[
+                        {
+                            "id": action.call_id,
+                            "type": "function",
+                            "function": {
+                                "name": action.tool_name,
+                                "arguments": {"input": action.tool_input},
+                            },
+                        }
+                        for action in step.actions
+                    ],
+                )
+
+        agent = SimpleAgent(
+            llm=_ToolResultsLLM(),
+            planner=_NativePlanner(
+                _one_call_then_done("c1"),
+                lambda text, call_id: Message(
+                    role="tool",
+                    content=text,
+                    tool_call_id=call_id,
+                    metadata={OBSERVATION_MARKER_KEY: True},
+                ),
+            ),
+            tool_executor=ToolExecutor(_echo_registry()),
+            memory=WorkingMemory(),
+        )
+        assert await agent.arun("hi") == "done"
+        history = await agent.memory.aget_history()
+        assert [m.role for m in history] == ["user", "assistant", "tool", "assistant"]

@@ -170,6 +170,6 @@ def test_format_observation_prefix_matches_sanitation_marker():
     from fairlib import OBSERVATION_PREFIX
 
     msg = _parser().format_observation_for_memory("calc", "42")
-    assert msg.role == "system"
+    assert msg.role == "user"
     assert msg.content.startswith(OBSERVATION_PREFIX)
     assert "[calc]" in msg.content

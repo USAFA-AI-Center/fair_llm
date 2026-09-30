@@ -113,17 +113,24 @@ def _correction_request(reason: str) -> str:
 
 
 async def _generate_grade(
-    tool: AbstractTool, llm: AbstractChatModel, prompt: str
+    tool: AbstractTool, llm: AbstractChatModel, system_prompt: str, request: str
 ) -> GradeResult:
     """Ask the model for a FinalGrade, returning each refusal to it to correct.
 
-    The response is read leniently (read_leading_json: a markdown fence,
-    raw newlines inside strings and trailing prose are accepted) and then
-    validated as a FinalGrade. A refused response (no JSON value, a value
-    the reader refuses, or a grade that fails validation) goes back to the
-    model with the reason, up to the attempt budget.
+    The request is [system(system_prompt), user(request)]: the system turn
+    is fairlib's fixed grading instruction and the grade schema, and the
+    rubric, the analyses and the submission, which a model or a user wrote,
+    travel in the user turn. The response is read leniently
+    (read_leading_json: a markdown fence, raw newlines inside strings and
+    trailing prose are accepted) and then validated as a FinalGrade. A
+    refused response (no JSON value, a value the reader refuses, or a grade
+    that fails validation) goes back to the model with the reason as an
+    assistant turn and a user correction, up to the attempt budget.
     """
-    messages = [Message(role="system", content=prompt)]
+    messages = [
+        Message(role="system", content=system_prompt),
+        Message(role="user", content=request),
+    ]
     reason = ""
     for attempt in range(1, _GRADE_ATTEMPTS + 1):
         try:
@@ -175,18 +182,23 @@ class GradeEssayFromRubricTool(AbstractTool):
     side_effect = SideEffect.EXTERNAL
     reaches_network = True
 
-    # The prompt casts the model as a form-filling assistant so its output is
-    # the JSON object and nothing else.
-    EXTRACTION_PROMPT_TEMPLATE = """
-You are a meticulous teaching assistant filling out a JSON grading form for an essay. Your response MUST be ONLY the JSON object conforming to the schema. Evaluate the essay against each criterion using the rubric and all provided analyses.
+    # The system turn casts the model as a form-filling assistant so its
+    # output is the JSON object and nothing else; it holds fairlib's own text
+    # and the schema only. The request carries the rubric, the analyses and
+    # the essay, the text a caller or a model supplied.
+    GRADER_INSTRUCTIONS_TEMPLATE = """
+You are a meticulous teaching assistant filling out a JSON grading form for an essay. Your response MUST be ONLY the JSON object conforming to the schema. Evaluate the essay in the user's message against each criterion using the rubric and all analyses given there.
 
+**JSON Schema to Generate:** ```json
+{schema}
+```
+"""
+
+    GRADING_REQUEST_TEMPLATE = """
 **Grading Rubric:** {rubric}
 **Content Analysis:** {content_feedback}
 **Writing Style Analysis:** {style_feedback}
 **Fact-Checking Results:** {fact_check_results}
-**JSON Schema to Generate:** ```json
-{schema}
-```
 **Full Essay to Grade:**
 ---
 {essay}
@@ -218,10 +230,11 @@ Your JSON Output:
                 attempt budget, or on an unexpected failure.
         """
         logger.info("RubricAligner is generating final structured grade for essay.")
-        prompt = self.EXTRACTION_PROMPT_TEMPLATE.format(
-            schema=_grade_schema_text(), **tool_input.model_dump()
+        system_prompt = self.GRADER_INSTRUCTIONS_TEMPLATE.format(
+            schema=_grade_schema_text()
         )
-        return await _generate_grade(self, self.llm, prompt)
+        request = self.GRADING_REQUEST_TEMPLATE.format(**tool_input.model_dump())
+        return await _generate_grade(self, self.llm, system_prompt, request)
 
 
 class GradeCodeFromRubricTool(AbstractTool):
@@ -238,16 +251,21 @@ class GradeCodeFromRubricTool(AbstractTool):
     side_effect = SideEffect.EXTERNAL
     reaches_network = True
 
-    EXTRACTION_PROMPT_TEMPLATE = """
-You are a teaching assistant filling out a JSON grading form for a programming assignment. Your response MUST be ONLY the JSON object.
+    # As for the essay tool: fairlib's instruction and the schema in the
+    # system turn, the caller's rubric, reviews and code in the user turn.
+    GRADER_INSTRUCTIONS_TEMPLATE = """
+You are a teaching assistant filling out a JSON grading form for a programming assignment. Your response MUST be ONLY the JSON object. Grade the submission in the user's message using the rubric and the reviews given there.
 
+**JSON Schema to Generate:** ```json
+{schema}
+```
+"""
+
+    GRADING_REQUEST_TEMPLATE = """
 **Grading Rubric:** {rubric}
 **Test Results:** {test_results}
 **Static Analysis:** {static_analysis}
 **Logic & Efficiency Review:** {logic_review}
-**JSON Schema to Generate:** ```json
-{schema}
-```
 **Full Code Submission:**
 ---
 {code}
@@ -279,7 +297,8 @@ Your JSON Output:
                 attempt budget, or on an unexpected failure.
         """
         logger.info("RubricAligner is generating final structured grade for code.")
-        prompt = self.EXTRACTION_PROMPT_TEMPLATE.format(
-            schema=_grade_schema_text(), **tool_input.model_dump()
+        system_prompt = self.GRADER_INSTRUCTIONS_TEMPLATE.format(
+            schema=_grade_schema_text()
         )
-        return await _generate_grade(self, self.llm, prompt)
+        request = self.GRADING_REQUEST_TEMPLATE.format(**tool_input.model_dump())
+        return await _generate_grade(self, self.llm, system_prompt, request)
