@@ -817,3 +817,105 @@ class TestParseErrorEventStepAndRetryOrdering:
         # continuation step with the user turn already in history.
         assert seen_inputs[0] == "What is 2+2?"
         assert seen_inputs[1] is None
+
+
+class TestRunScopedModelBus:
+    """SimpleAgent binds its bus to its model for each run and unbinds it after."""
+
+    def _bind_calls(self, comps):
+        return [
+            (call[0], call[1][0])
+            for call in comps["llm"].mock_calls
+            if call[0] in ("bind_event_bus", "unbind_event_bus")
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_bus_is_bound_on_entry_and_unbound_on_exit(
+        self, mock_components, build_agent
+    ):
+        agent = build_agent(mock_components)
+        assert self._bind_calls(mock_components) == []
+        _planner_returns_final_answer(mock_components)
+        await agent.arun("hi")
+        assert self._bind_calls(mock_components) == [
+            ("bind_event_bus", agent.events),
+            ("unbind_event_bus", agent.events),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_bus_is_unbound_when_the_run_raises(
+        self, mock_components, build_agent
+    ):
+        agent = build_agent(mock_components, max_steps=1)
+        mock_components["planner"].aplan = AsyncMock(
+            side_effect=DegradedResponse("down", provider="p")
+        )
+        with pytest.raises(DegradedResponse):
+            await agent.arun("hi")
+        assert self._bind_calls(mock_components)[-1] == (
+            "unbind_event_bus",
+            agent.events,
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_bus_is_unbound_when_the_run_is_cancelled(
+        self, mock_components, build_agent
+    ):
+        import asyncio
+
+        agent = build_agent(mock_components)
+        started = asyncio.Event()
+
+        async def _hang(*args, **kwargs):
+            started.set()
+            await asyncio.sleep(30)
+
+        mock_components["planner"].aplan = AsyncMock(side_effect=_hang)
+        task = asyncio.create_task(agent.arun("hi"))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert self._bind_calls(mock_components)[-1] == (
+            "unbind_event_bus",
+            agent.events,
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_idle_agent_hears_nothing_from_another_agent_on_a_shared_model(
+        self,
+    ):
+        from fairlib.core.events import ModelInvocationEvent
+        from fairlib.modules.action.executor import ToolExecutor
+        from fairlib.modules.action.tools.registry import ToolRegistry
+        from fairlib.modules.agent.simple_agent import SimpleAgent
+        from fairlib.modules.memory.base import WorkingMemory
+        from tests.conformance.test_chat_model_conformance import ConformingFakeModel
+        from tests.modules.agent.test_simple_agent_abstract import _FakePlanner
+
+        model = ConformingFakeModel()
+
+        class _AskingPlanner(_FakePlanner):
+            async def aplan(self, history, user_input=None, **kwargs):
+                await model.ainvoke([Message(role="user", content="hi")])
+                return FinalAnswer(text="done")
+
+        def _agent():
+            return SimpleAgent(
+                llm=model,
+                planner=_AskingPlanner([]),
+                tool_executor=ToolExecutor(ToolRegistry()),
+                memory=WorkingMemory(),
+            )
+
+        running, idle = _agent(), _agent()
+        heard_running, heard_idle = [], []
+        running.events.subscribe(ModelInvocationEvent, heard_running.append)
+        idle.events.subscribe(ModelInvocationEvent, heard_idle.append)
+        assert await running.arun("go") == "done"
+        assert len(heard_running) == 1
+        assert heard_idle == []
+        # After the run a direct model call reaches no agent bus.
+        await model.ainvoke([Message(role="user", content="direct")])
+        assert len(heard_running) == 1
+        assert not model._observed()

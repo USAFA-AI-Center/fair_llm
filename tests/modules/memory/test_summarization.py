@@ -1044,3 +1044,48 @@ async def test_a_cut_directly_before_an_observation_keeps_the_run_whole():
     assert contents[call + 1 : call + 3] == ["Observation: 3a", "Observation: 3b"]
     roles = [m.role for m in out]
     assert all(not (a == b == "assistant") for a, b in zip(roles, roles[1:])), roles
+
+
+class _KwargsLLM(_FakeLLM):
+    async def ainvoke(self, prompt, **kwargs):
+        self.kwargs = kwargs
+        return await super().ainvoke(prompt)
+
+
+@pytest.mark.asyncio
+async def test_the_summarizer_s_own_options_are_its_call_keywords():
+    llm = _KwargsLLM()
+    mem = summ_mod.SummarizingMemory(
+        llm,
+        max_history_length=6,
+        messages_to_keep_at_end=2,
+        generation_options={"max_tokens": 300, "temperature": 0},
+    )
+    for m in _mk_msgs(n_user_assistant_pairs=4):
+        mem.add_message(m)
+    await mem.aget_history()
+    assert llm.kwargs == {"max_tokens": 300, "temperature": 0}
+
+
+def test_the_summarizer_refuses_an_option_outside_the_vocabulary():
+    with pytest.raises(ConfigurationError, match="provider-neutral"):
+        summ_mod.SummarizingMemory(_FakeLLM(), generation_options={"extra_body": {}})
+
+
+@pytest.mark.asyncio
+async def test_a_run_s_options_reach_the_summarizer_and_its_own_win_per_name():
+    from fairlib.core.generation_options import generation_options_scope
+    from tests.conformance.test_chat_model_conformance import ConformingFakeModel
+
+    model = ConformingFakeModel()
+    mem = summ_mod.SummarizingMemory(
+        model,
+        max_history_length=6,
+        messages_to_keep_at_end=2,
+        generation_options={"max_tokens": 300},
+    )
+    for m in _mk_msgs(n_user_assistant_pairs=4):
+        mem.add_message(m)
+    with generation_options_scope({"max_tokens": 50, "seed": 9}):
+        await mem.aget_history()
+    assert model.requests[-1]["generation"] == {"max_tokens": 300, "seed": 9}

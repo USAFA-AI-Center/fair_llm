@@ -131,7 +131,9 @@ class AbstractPlanner(abc.ABC):
         Concrete planners that emit events (parse-error events, for example)
         override this to capture the bus. The default is a no-op so a planner
         without event support still satisfies the contract and the agent can
-        bind unconditionally.
+        bind unconditionally. A planner serves one agent, so binding replaces
+        the bus bound before; only the chat model, which agents share, adds a
+        bus beside those already bound.
         """
 
     def capture_prompt_configuration(self) -> "PromptCapture":

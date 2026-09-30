@@ -639,10 +639,11 @@ class TestStreaming:
 
                 results = list(adapter.stream([Message(role="user", content="hi")]))
 
-                assert len(results) == 2
-                assert results[0].content == "Hello"
-                assert results[1].content == " world"
+                # The text chunks, then one closing chunk carrying the usage.
+                assert [m.content for m in results] == ["Hello", " world", ""]
                 assert all(m.role == "assistant" for m in results)
+                assert all(m.usage is None for m in results[:-1])
+                assert results[-1].usage is not None
                 mock_thread.start.assert_called_once()
                 mock_thread.join.assert_called_once()
                 mocks["tokenizer"].assert_called_once_with(
@@ -902,8 +903,8 @@ class TestStreaming:
             first_chunks, second_msgs, _ = await asyncio.gather(
                 first_task, second_task, hb_task
             )
-            assert first_chunks == ["a", "b"]
-            assert [m.content for m in second_msgs] == ["a", "b"]
+            assert first_chunks == ["a", "b", ""]
+            assert [m.content for m in second_msgs] == ["a", "b", ""]
             assert heartbeats >= 5
 
         with (
@@ -1006,7 +1007,7 @@ class TestStreaming:
                     _collect_astream(adapter, [Message(role="user", content="c")]),
                     timeout=1.0,
                 )
-                assert [m.content for m in third] == ["ok"]
+                assert [m.content for m in third] == ["ok", ""]
 
         asyncio.run(run())
 
@@ -1073,7 +1074,7 @@ class TestStreaming:
                     _collect_astream(adapter, [Message(role="user", content="c")]),
                     timeout=1.0,
                 )
-                assert [m.content for m in third] == ["ok"]
+                assert [m.content for m in third] == ["ok", ""]
 
         try:
             asyncio.run(run())
@@ -1542,7 +1543,7 @@ class TestGetModelCapabilities:
             vision=False,
             max_context_window=None,
             generation_options=frozenset(
-                {"max_tokens", "temperature", "top_k", "top_p"}
+                {"max_tokens", "stop", "temperature", "top_k", "top_p"}
             ),
             tool_results=False,
         )
@@ -2668,13 +2669,13 @@ class TestGreedyDecoding:
     def test_greedy_declares_only_the_budget(self):
         adapter, _ = _make_adapter(do_sample=False)
         assert adapter.get_model_capabilities().generation_options == frozenset(
-            {"max_tokens"}
+            {"max_tokens", "stop"}
         )
 
     def test_sampling_declares_the_sampling_names(self):
         adapter, _ = _make_adapter(do_sample=True)
         assert adapter.get_model_capabilities().generation_options == frozenset(
-            {"max_tokens", "temperature", "top_k", "top_p"}
+            {"max_tokens", "stop", "temperature", "top_k", "top_p"}
         )
 
     @pytest.mark.parametrize("name", _SAMPLING_NAMES)
@@ -2831,3 +2832,106 @@ class TestCompletionCountFromGeneratedIds:
         assert reply.usage.completion_tokens is None
         assert reply.usage.done_reason is None
         assert reply.usage.prompt_tokens == 3
+
+
+class TestStreamUsage:
+    """A stream's last chunk carries the Usage the length observer measured."""
+
+    def _run(self, observed_length, budget=4):
+        adapter, mocks = _make_adapter(stream=True, max_new_tokens=budget)
+        mocks["tokenizer"].encode.return_value = [1, 2, 3]
+        mock_inputs = MagicMock()
+        mock_inputs.to.return_value = {"input_ids": MagicMock()}
+        mocks["tokenizer"].return_value = mock_inputs
+
+        class _Ids:
+            shape = (1, observed_length)
+
+            def __getitem__(self, index):
+                return [7] * observed_length
+
+        def start(model, inputs, generation_args, streamer):
+            for criterion in generation_args["stopping_criteria"]:
+                criterion(input_ids=_Ids())
+            thread = MagicMock()
+            thread.is_alive.return_value = False
+            import threading
+
+            return thread, threading.Event(), []
+
+        streamer = MagicMock()
+        streamer.__iter__.return_value = iter(["a", "b"])
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter._start_stream_worker", start
+            ),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer",
+                return_value=streamer,
+            ),
+        ):
+            return list(adapter.stream([Message(role="user", content="hi")]))
+
+    def test_a_stream_that_filled_its_budget_reports_length(self):
+        results = self._run(observed_length=3 + 4)
+        assert [m.content for m in results] == ["a", "b", ""]
+        usage = results[-1].usage
+        assert (usage.prompt_tokens, usage.completion_tokens) == (3, 4)
+        assert usage.done_reason.value == "length"
+
+    def test_a_stream_that_ended_early_reports_stop(self):
+        results = self._run(observed_length=3 + 2)
+        usage = results[-1].usage
+        assert usage.completion_tokens == 2
+        assert usage.done_reason.value == "stop"
+
+
+def test_an_undeclared_option_is_refused_without_its_value():
+    adapter, mocks = _make_adapter()
+    with pytest.raises(ConfigurationError, match="does not accept") as caught:
+        adapter.invoke([Message(role="user", content="hi")], num_beams="value-q7")
+    assert "value-q7" not in str(caught.value)
+    assert not mocks["generator"].called
+
+
+def test_declared_provider_names_are_accepted_at_construction():
+    adapter, _ = _make_adapter(options={"do_sample": False, "max_new_tokens": 9})
+    assert adapter.default_gen_kwargs["max_new_tokens"] == 9
+
+
+class TestStopStrings:
+    """stop ends generation at the first stop string and cuts the reply before it."""
+
+    def test_stop_is_declared_on_greedy_and_sampling_adapters(self):
+        for do_sample in (True, False):
+            adapter, _ = _make_adapter(do_sample=do_sample)
+            assert "stop" in adapter.get_model_capabilities().generation_options
+
+    def test_the_reply_is_cut_before_the_stop_string_with_stop(self):
+        adapter, mocks = _make_adapter()
+        mocks["generator"].return_value = [
+            {"generated_text": "Thought: add\nAction: calc\nObservation: made up"}
+        ]
+        reply = adapter.invoke(
+            [Message(role="user", content="hi")], stop=["\nObservation:"]
+        )
+        assert reply.content == "Thought: add\nAction: calc"
+        assert reply.usage.done_reason.value == "stop"
+        criteria = mocks["generator"].call_args.kwargs["stopping_criteria"]
+        assert "\\nObservation:" in repr(list(criteria))
+
+    def test_no_stop_leaves_the_reply_whole(self):
+        adapter, mocks = _make_adapter()
+        mocks["generator"].return_value = [{"generated_text": "a\nObservation: b"}]
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.content == "a\nObservation: b"
+
+    def test_the_stream_cutter_holds_a_stop_string_split_across_chunks(self):
+        from fairlib.modules.mal.huggingface_adapter import _StopCutter
+
+        cutter = _StopCutter(["\nObservation:"])
+        released = [
+            cutter.feed(chunk) for chunk in ["Action: calc\nObs", "ervation: x", "more"]
+        ]
+        assert "".join(released) + cutter.flush() == "Action: calc"
+        assert cutter.stopped is True

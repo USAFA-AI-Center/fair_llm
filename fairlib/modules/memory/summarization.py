@@ -26,10 +26,11 @@ messages even when over-pinning would defeat compression.
 """
 
 from dataclasses import replace
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fairlib.core.errors import AdapterError, CapabilityDeniedError, ConfigurationError
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
+from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder, AbstractMemory
@@ -217,6 +218,7 @@ class SummarizingMemory(AbstractMemory):
         observation_snip_chars: Optional[int] = None,
         artifact_re_grounder: Optional[AbstractArtifactReGrounder] = None,
         max_summary_chars: Optional[int] = None,
+        generation_options: Optional[Mapping[str, Any]] = None,
     ):
         """
         Initializes the SummarizingMemory.
@@ -248,9 +250,21 @@ class SummarizingMemory(AbstractMemory):
             max_summary_chars: Cap on the LLM-generated summary body kept in
                 the reinjected exchange. The body is sliced to this cap,
                 invisible-stripped, and banner-neutralized before it is framed.
+            generation_options: Provider-neutral generation options for the
+                summarizer's own calls. They are passed as the call's own
+                keywords, so each wins, per name, over the same option of an
+                agent run in progress (whose options otherwise reach the
+                summarizer's calls through the model).
+
+        Raises:
+            ConfigurationError: When generation_options names an option
+                outside the provider-neutral vocabulary.
         """
         # The LLM is a dependency, as it's required to perform the summarization.
         self.llm = llm
+        self.generation_options: Dict[str, Any] = checked_generation_options(
+            generation_options
+        )
         self.history: List[Message] = []
         self.max_history_length = max_history_length
         self.messages_to_keep_at_end = messages_to_keep_at_end
@@ -1142,7 +1156,8 @@ class SummarizingMemory(AbstractMemory):
                     ),
                     Message(role="user", content=summarization_content),
                 ]
-            )
+            ),
+            **self.generation_options,
         )
 
     def _emit_summarized_event(

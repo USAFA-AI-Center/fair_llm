@@ -15,7 +15,10 @@ their own per-call vocabularies for direct callers.
 from __future__ import annotations
 
 import heapq
-from typing import Any, Dict, Mapping, Optional, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from types import MappingProxyType
+from typing import Any, Dict, Iterator, Mapping, Optional, Sequence
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import (
@@ -30,6 +33,8 @@ __all__ = [
     "GENERATION_OPTION_NAMES",
     "canonical_option_names",
     "checked_generation_options",
+    "current_generation_options",
+    "generation_options_scope",
     "option_name_labels",
 ]
 
@@ -139,3 +144,47 @@ def checked_generation_options(
             f"{option_name_labels(refused)}."
         )
     return checked
+
+
+_EMPTY: Mapping[str, Any] = MappingProxyType({})
+
+_RUN_OPTIONS: ContextVar[Mapping[str, Any]] = ContextVar(
+    "fairlib_run_generation_options", default=_EMPTY
+)
+
+
+def current_generation_options() -> Mapping[str, Any]:
+    """The generation options of the run in progress, read-only; empty outside a run.
+
+    AbstractChatModel applies them under each call's own keyword arguments,
+    so every model call a run causes carries them without its caller
+    reading anything.
+    """
+    return _RUN_OPTIONS.get()
+
+
+@contextmanager
+def generation_options_scope(
+    options: Optional[Mapping[str, Any]],
+) -> Iterator[Mapping[str, Any]]:
+    """Make options the current run's generation options for the block.
+
+    None keeps the enclosing scope's options, so an agent run inside another
+    (a delegated worker) carries its parent's. A mapping is checked by
+    checked_generation_options and replaces them for the block. The scope
+    is a context variable: it follows the block's tasks and the threads the
+    framework starts for it, and is restored on exit.
+
+    Raises:
+        ConfigurationError: When options is not a mapping of names in
+            GENERATION_OPTION_NAMES.
+    """
+    if options is None:
+        yield _RUN_OPTIONS.get()
+        return
+    checked = MappingProxyType(checked_generation_options(options))
+    token = _RUN_OPTIONS.set(checked)
+    try:
+        yield checked
+    finally:
+        _RUN_OPTIONS.reset(token)

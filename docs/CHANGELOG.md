@@ -41,9 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `astream`. The contract holds at the message level: on the HuggingFace and
   Ollama routes a template's control strings inside message content are
   tokenized as control tokens, so content can still open a turn at the token
-  level (docs/THREAT_MODEL.md). `AbstractChatModel.provider_option_names`
-  names the provider-specific options an adapter accepts (empty by default).
-  Migration: a third-party adapter adds `tool_results=` to its record and
+  level (docs/THREAT_MODEL.md). Migration: a third-party adapter adds `tool_results=` to its record and
   calls `self._checked_messages(messages)` where it builds provider messages;
   a caller that sends system text mid-conversation sends it as a user turn; a
   caller that sends a role "tool" message to a model that declares
@@ -100,6 +98,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   attribute is replaced by `GRADER_INSTRUCTIONS_TEMPLATE` and
   `GRADING_REQUEST_TEMPLATE`. Migration: code that overrides or reads the old
   attribute sets the two new ones.
+
+- **Breaking:** `bind_event_bus` adds a bus and `unbind_event_bus` removes it:
+  a model delivers each event once to every bound bus, a bus bound twice is
+  delivered to once and stays bound until unbound twice, and whoever binds a
+  bus unbinds it. `SimpleAgent` binds its bus to its model for the duration of
+  each `arun`, so the agent's bus receives its model's events during its runs,
+  and two runs in progress on one shared model each receive that model's
+  events; a model call made outside a run reaches a bus only if the caller
+  bound it. Conformance check `bus_fan_out`. `ModelInvocation`'s first
+  argument is an `emit` callable (the model's delivery to its bound buses),
+  and `Resilience` requires a keyword-only `emit` at construction, its one
+  path for breaker state changes (`Resilience.bind_event_bus` is removed).
+  Migration: an application
+  that calls a model directly and wants its events binds and unbinds its own
+  bus; an adapter publishes through the base class, overrides neither
+  method, and passes `emit=self._emit_event` to its `Resilience`.
+
+- **Breaking:** call options and constructor `options` are the neutral names
+  the model declares plus the provider names in the adapter's
+  `provider_option_names`; every other name is refused with
+  `ConfigurationError`, and a refused value is never echoed. Transport
+  settings are not options: `extra_headers`, `extra_body`, `extra_query`,
+  `headers`, `http_options`, `base_url` and a call-time `timeout` are refused
+  on every adapter, and `timeout` is a constructor argument. The declared
+  provider names: OpenAI `max_completion_tokens`; Anthropic `stop_sequences`;
+  Gemini `candidate_count`, `max_output_tokens`, `response_json_schema`,
+  `response_mime_type`, `response_schema`, `safety_settings`,
+  `stop_sequences`, `thinking_config`; HuggingFace `do_sample`,
+  `max_new_tokens`; Ollama `num_predict`, `num_ctx`; the load balancer none (a
+  per-call `model=` is refused). A `stop` value is a non-empty str or a
+  non-empty list of non-empty str. Migration: pass `timeout` to the
+  constructor (settings `llm.timeout`); drop transport names from `options`; a
+  third-party adapter declares `provider_option_names = frozenset({...})` for
+  every provider-specific name it accepts, because the default (empty)
+  refuses them all.
+
+- **Breaking:** a run's `generation_options` reach every model call the run
+  causes. `BaseAgent.arun` takes `generation_options`, and every subclass's
+  `arun` runs inside `generation_options_scope`, whether or not it names the
+  keyword. `AbstractChatModel` applies the current run's options
+  (`current_generation_options`) under a call's own keywords, so delegated
+  workers of any agent type, the summarizer and a tool that calls a model use
+  them. A run option overrides, per name, the same option in a model's
+  constructor `options`, except that options given to
+  `SummarizingMemory(generation_options=)` take precedence per name for the
+  summarizer's calls; an option the receiving model does not declare is
+  refused with `ConfigurationError`. Migration: none for a `BaseAgent`
+  implementation; a caller whose model must keep a configured option during a
+  run leaves that name out of the run's options.
+
+- `HuggingFaceAdapter` declares and implements `stop` (generation ends at the
+  first stop string and the reply is cut before it, streams included); the
+  text planners add the observation label as a stop sequence to their own
+  call when the model declares `stop`.
+
+- Every adapter's last stream chunk carries `Usage` with `done_reason`, and no
+  earlier chunk does (`OpenAIAdapter` asks for it with
+  `stream_options.include_usage`; `AnthropicAdapter` reads the final message;
+  `HuggingFaceAdapter` measures it with the length observer; `GeminiAdapter`
+  moves it to the last chunk). `ModelStreamStartEvent` and
+  `ModelStreamEndEvent` carry `model_name`, `provider` and `request_digest`,
+  and a stream observed by a bus is refused with `ConfigurationError` when the
+  model's description cannot supply them. Conformance check `streaming_usage`.
+
+- `OllamaAdapter` classifies a malformed body or stream line as
+  `MALFORMED_RESPONSE`. `ModelManager` always passes `timeout` to the adapter
+  (None for no deadline).
+
+- The `AbstractChatModel` docstring states the surface, reply, role,
+  tool-turn, option, usage, event and bind contracts, each with its
+  conformance check; conformance check `construction`. A full chat-model
+  report runs 24 checks and makes up to 68 calls, of which 33 are refusals
+  that never reach the provider.
+
+- `AnthropicAdapter.invoke` and `.stream` call the provider through the sync
+  client.
 
 - `DegradedResponse.Kind.NOT_FOUND` classifies HTTP 404 (not retryable, a
   miss in the evaluation grid); 409, 413 and 422 classify as `BAD_REQUEST`
@@ -1268,8 +1342,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `ChatTemplateFallbackEvent` and `ChatTemplateFallbackReason`,
   `CORRECTION_MARKER_KEY`, `FRAMEWORK_MARKER_KEYS`, `coalesce_user_turns`,
-  `has_marker` and `tool_turn_violation`, exported from `fairlib`; the run
-  trace records `ChatTemplateFallbackEvent`.
+  `has_marker`, `tool_turn_violation`, `generation_options_scope` and
+  `current_generation_options`, exported from `fairlib`; the run trace records
+  `ChatTemplateFallbackEvent`.
 
 - `fairlib.core.config.settings_overlay(overlay)`: a context manager that
   sets dotted settings paths on the settings singleton for the duration of a
@@ -1368,7 +1443,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declares streaming and requires exactly one event there, fails rendered
   text published while capture is off, and, when a call publishes no event,
   says the roles may have been outside the vocabulary `_emit_request` refuses
-  to publish. A full chat-model report spends up to 28 calls.
+  to publish.
 
 - `AbstractTool.executables` (issue 48): a read+execute grant of named host
   programs for the tool's isolated child, not a bound on what it executes; the

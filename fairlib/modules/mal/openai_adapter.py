@@ -35,7 +35,6 @@ else:
         OPENAI_INSTALLED = False
 
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
@@ -44,7 +43,10 @@ from fairlib.core.interfaces.llm import (
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
-from fairlib.modules.mal.usage_mapping import usage_from_openai_response
+from fairlib.modules.mal.usage_mapping import (
+    OpenAIStreamTally,
+    usage_from_openai_response,
+)
 
 logger = get_logger(__name__)
 
@@ -66,6 +68,9 @@ class OpenAIAdapter(AbstractChatModel):
     refuses a role "tool" message and an assistant message carrying
     tool_calls (AbstractChatModel._checked_messages).
     """
+
+    # The API's own output-budget name, which max_tokens aliases onto.
+    provider_option_names = frozenset({"max_completion_tokens"})
 
     def __init__(
         self,
@@ -102,7 +107,9 @@ class OpenAIAdapter(AbstractChatModel):
                 provider="openai",
             )
 
-        self._resilience = Resilience(provider="openai", timeout=timeout)
+        self._resilience = Resilience(
+            provider="openai", timeout=timeout, emit=self._emit_event
+        )
         self.timeout = self._resilience.timeout
         # The SDK-native timeout is what cancels a hung request (the SDK
         # default is 600s); the async Resilience deadline sits on top of it.
@@ -224,7 +231,9 @@ class OpenAIAdapter(AbstractChatModel):
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """
         Stream the response synchronously; the SDK-native timeout bounds
-        each read, so a stalled stream raises a typed TIMEOUT.
+        each read, so a stalled stream raises a typed TIMEOUT. The stream
+        asks for the usage record (stream_options include_usage), and the
+        last chunk carries it with the finish reason.
 
         Raises:
             DegradedResponse: when the OpenAI client raises, rather than
@@ -234,22 +243,31 @@ class OpenAIAdapter(AbstractChatModel):
         kwargs = self._request_options(kwargs)
         openai_messages = self._prepare_messages(messages)
         self._emit_request(messages, _payload_roles(openai_messages))
+        tally = OpenAIStreamTally()
         try:
             stream = self.sync_client.chat.completions.create(
-                model=self.model_name, messages=openai_messages, stream=True, **kwargs
+                model=self.model_name,
+                messages=openai_messages,
+                stream=True,
+                stream_options={"include_usage": True},
+                **kwargs,
             )
             for chunk in stream:
-                delta = chunk.choices[0].delta
-                if delta and delta.content:
-                    yield Message(role="assistant", content=delta.content)
+                text = tally.text(chunk)
+                if text:
+                    yield Message(role="assistant", content=text)
         except Exception as e:
             raise DegradedResponse.classify(e, provider="openai") from e
+        usage = tally.usage()
+        if usage is not None:
+            yield Message(role="assistant", content="", usage=usage)
 
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
         """
-        Stream the response asynchronously.
+        Stream the response asynchronously. As in stream, the last chunk
+        carries the usage record with the finish reason.
 
         Raises:
             DegradedResponse: when the OpenAI client raises, rather than
@@ -261,26 +279,27 @@ class OpenAIAdapter(AbstractChatModel):
         self._emit_request(messages, _payload_roles(openai_messages))
 
         async def _call() -> AsyncIterator[Message]:
+            tally = OpenAIStreamTally()
             try:
                 stream = await self.async_client.chat.completions.create(
                     model=self.model_name,
                     messages=openai_messages,
                     stream=True,
+                    stream_options={"include_usage": True},
                     **kwargs,
                 )
                 async for chunk in stream:
-                    delta = chunk.choices[0].delta
-                    if delta and delta.content:
-                        yield Message(role="assistant", content=delta.content)
+                    text = tally.text(chunk)
+                    if text:
+                        yield Message(role="assistant", content=text)
             except Exception as e:
                 raise DegradedResponse.classify(e, provider="openai") from e
+            usage = tally.usage()
+            if usage is not None:
+                yield Message(role="assistant", content="", usage=usage)
 
         async for msg in self._resilience.stream_async(_call):
             yield msg
-
-    def bind_event_bus(self, bus: AbstractEventBus) -> None:
-        super().bind_event_bus(bus)
-        self._resilience.bind_event_bus(bus)
 
     def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's known capabilities."""

@@ -444,16 +444,15 @@ class TestInvoke:
         self, adapter_and_mocks
     ):
         # A per-call "model" would bypass the manager's supported-models check
-        # and desync the trace from the model that served the run.
+        # and desync the trace from the model that served the run, so it is
+        # refused typed before any request, never silently dropped.
         adapter, mock_requests = adapter_and_mocks
         mock_requests.post.return_value = _success_response()
-        adapter.invoke(
-            [Message(role="user", content="hi")], model="other-model", max_tokens=9
-        )
-        payload = mock_requests.post.call_args.kwargs["json"]
-        assert payload["model"] == "mistralai/Mistral-7B-Instruct-v0.3"
-        assert payload["messages"] == [{"role": "user", "content": "hi"}]
-        assert payload["max_tokens"] == 9
+        with pytest.raises(ConfigurationError, match="does not accept the option"):
+            adapter.invoke(
+                [Message(role="user", content="hi")], model="other-model", max_tokens=9
+            )
+        assert not mock_requests.post.called
 
     def test_a_model_key_whose_equality_lies_is_still_kept_off_the_payload(
         self, adapter_and_mocks
@@ -469,13 +468,12 @@ class TestInvoke:
 
         adapter, mock_requests = adapter_and_mocks
         mock_requests.post.return_value = _success_response()
-        adapter.invoke(
-            [Message(role="user", content="hi")],
-            **{_DeniesEquality("model"): "other-model"},
-        )
-        payload = mock_requests.post.call_args.kwargs["json"]
-        assert all(type(key) is str for key in payload)
-        assert payload["model"] == "mistralai/Mistral-7B-Instruct-v0.3"
+        with pytest.raises(ConfigurationError, match="'model'"):
+            adapter.invoke(
+                [Message(role="user", content="hi")],
+                **{_DeniesEquality("model"): "other-model"},
+            )
+        assert not mock_requests.post.called
 
 
 # TestAInvoke
@@ -915,3 +913,12 @@ class TestStreamBudget:
         assert one_call > 0.0
         assert budget.session_spent_usd == pytest.approx(one_call)
         assert budget.reserved_usd == pytest.approx(0.0)
+
+
+def test_the_load_balancer_declares_no_provider_names(adapter_and_mocks):
+    adapter, mock_requests = adapter_and_mocks
+    assert type(adapter).provider_option_names == frozenset()
+    with pytest.raises(ConfigurationError, match="does not accept") as caught:
+        adapter.invoke([Message(role="user", content="hi")], best_of="value-q7")
+    assert "value-q7" not in str(caught.value)
+    assert not mock_requests.post.called

@@ -23,6 +23,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Sequence,
     Tuple,
 )
 
@@ -88,7 +89,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message, Role
+from fairlib.core.message import Message, Role, Usage
 from fairlib.core.model_invocation import request_digest
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_local_counts
@@ -259,6 +260,7 @@ _INIT_OPTIONS = frozenset(
         "do_sample",
         "dtype",
         "max_new_tokens",
+        "stop",
         "temperature",
         "timeout",
         "top_k",
@@ -285,6 +287,79 @@ _GREEDY_NEUTRAL_SAMPLING: Dict[str, Any] = {
     "epsilon_cutoff": 0.0,
     "eta_cutoff": 0.0,
 }
+
+
+def _stop_strings(value: Any) -> Tuple[str, ...]:
+    """The stop strings of a generation call; the option rule already checked the shape."""
+    if value is None:
+        return ()
+    if type(value) is str:
+        return (value,)
+    return tuple(value)
+
+
+def _cut_at_stop(text: str, stops: Sequence[str]) -> Tuple[str, bool]:
+    """The text before the first stop string it contains, and whether one was found."""
+    positions = [text.find(stop) for stop in stops]
+    found = [position for position in positions if position >= 0]
+    if not found:
+        return text, False
+    return text[: min(found)], True
+
+
+class _StopStrings:
+    """Stop generation at the first stop string; repr names the strings.
+
+    The transformers criterion is built at its first call, from the
+    tokenizer, so a request's arguments render the same on every call and
+    carry the strings a recording transport can read.
+    """
+
+    def __init__(self, tokenizer: Any, stops: Sequence[str]) -> None:
+        self._tokenizer = tokenizer
+        self.stops = tuple(stops)
+        self._criterion: Any = None
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({list(self.stops)!r})"
+
+    def __call__(self, input_ids: Any = None, scores: Any = None, **kwargs: Any) -> Any:
+        if self._criterion is None:
+            self._criterion = transformers.StopStringCriteria(
+                tokenizer=self._tokenizer, stop_strings=list(self.stops)
+            )
+        return self._criterion(input_ids, scores, **kwargs)
+
+
+class _StopCutter:
+    """Cut streamed text before the first stop string, across chunk boundaries.
+
+    Text that could still be the start of a stop string is held back until
+    the next chunk decides it; after a stop string nothing more is released.
+    """
+
+    def __init__(self, stops: Sequence[str]) -> None:
+        self._stops = tuple(stops)
+        self._held = ""
+        self.stopped = False
+
+    def feed(self, text: str) -> str:
+        if self.stopped or not self._stops:
+            return "" if self.stopped else text
+        self._held += text
+        cut, found = _cut_at_stop(self._held, self._stops)
+        if found:
+            self.stopped = True
+            self._held = ""
+            return cut
+        keep = max(len(stop) for stop in self._stops) - 1
+        release = self._held[: len(self._held) - keep] if keep else self._held
+        self._held = self._held[len(release) :]
+        return release
+
+    def flush(self) -> str:
+        held, self._held = ("" if self.stopped else self._held), ""
+        return held
 
 
 def _checked_do_sample(value: Any) -> bool:
@@ -369,6 +444,9 @@ def _renders_paired_tool_turn(tokenizer: Any) -> bool:
 
 class HuggingFaceAdapter(AbstractChatModel):
     """Chat adapter for local HuggingFace causal language models on transformers v4 or v5."""
+
+    # transformers' own decoding switch and output budget.
+    provider_option_names = frozenset({"do_sample", "max_new_tokens"})
 
     # Decided at load by rendering the paired tool-turn probe; an adapter
     # built without a load declares False.
@@ -518,6 +596,8 @@ class HuggingFaceAdapter(AbstractChatModel):
         self.default_gen_kwargs: Dict[str, Any] = {
             "max_new_tokens": kwargs.pop("max_new_tokens", 2048),
         }
+        if "stop" in kwargs:
+            self.default_gen_kwargs["stop"] = kwargs.pop("stop")
         if self._do_sample:
             self.default_gen_kwargs["temperature"] = kwargs.pop("temperature", 0.7)
             self.default_gen_kwargs["top_p"] = kwargs.pop("top_p", 0.9)
@@ -1143,19 +1223,24 @@ class HuggingFaceAdapter(AbstractChatModel):
                 prompt_string, used_chat_template = self._format_prompt(messages)
                 self._publish_request(messages, prompt_string, used_chat_template)
                 add_special_tokens = not used_chat_template
-                budget = self._generation_kwargs(kwargs).get("max_new_tokens")
+                generation = self._generation_kwargs(kwargs)
+                stops = _stop_strings(generation.pop("stop", None))
+                budget = generation.get("max_new_tokens")
                 # The pipeline tokenizes the prompt this same way, so the
                 # generated count is the observed sequence minus this length.
                 prompt_tokens = self._token_count(
                     prompt_string, add_special_tokens=add_special_tokens
                 )
                 observed = _GeneratedLength()
-                stopping_criteria = transformers.StoppingCriteriaList([observed])
+                criteria: List[Any] = [observed]
+                if stops:
+                    criteria.append(_StopStrings(self.tokenizer, stops))
+                stopping_criteria = transformers.StoppingCriteriaList(criteria)
                 if TRANSFORMERS_V5:
                     from transformers import GenerationConfig
 
                     merged_kwargs = {
-                        **self._generation_kwargs(kwargs),
+                        **generation,
                         "max_length": None,
                     }
                     if self.timeout is not None:
@@ -1170,7 +1255,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                     )
                 else:
                     generation_args = {
-                        **self._generation_kwargs(kwargs),
+                        **generation,
                         "return_full_text": False,
                         "add_special_tokens": add_special_tokens,
                         "stopping_criteria": stopping_criteria,
@@ -1178,7 +1263,12 @@ class HuggingFaceAdapter(AbstractChatModel):
                     if self.timeout is not None:
                         generation_args.setdefault("max_time", self.timeout)
                     result = self.generator(prompt_string, **generation_args)
-                assistant_reply = result[0]["generated_text"].strip()
+                # A stop string ends the reply before it: generation stops
+                # just after the string, so the text is cut at its start.
+                assistant_reply, stopped = _cut_at_stop(
+                    result[0]["generated_text"], stops
+                )
+                assistant_reply = assistant_reply.strip()
                 # The completion is counted in generated ids, never by
                 # re-tokenizing the stripped reply: stripping drops a trailing
                 # whitespace token and re-tokenizing can merge tokens, which
@@ -1196,8 +1286,11 @@ class HuggingFaceAdapter(AbstractChatModel):
                         completion_tokens=completion_tokens,
                         max_new_tokens=budget,
                         model=self.model_name,
-                        ended_on_its_own=observed.last_id is not None
-                        and observed.last_id in self._end_ids(),
+                        ended_on_its_own=stopped
+                        or (
+                            observed.last_id is not None
+                            and observed.last_id in self._end_ids()
+                        ),
                     ),
                 )
             except ConfigurationError:
@@ -1208,6 +1301,32 @@ class HuggingFaceAdapter(AbstractChatModel):
                 raise self._degraded(e, phase="inference") from e
         finally:
             self._release_generation()
+
+    def _stream_usage(
+        self,
+        prompt_string: str,
+        used_chat_template: bool,
+        generation_args: Mapping[str, Any],
+        observed: "_GeneratedLength",
+        stopped: bool = False,
+    ) -> Optional[Usage]:
+        """The Usage of a finished stream, read from the length observer as invoke reads it."""
+        prompt_tokens = self._token_count(
+            prompt_string, add_special_tokens=not used_chat_template
+        )
+        completion_tokens = (
+            observed.length - prompt_tokens
+            if observed.length is not None and prompt_tokens is not None
+            else None
+        )
+        return usage_from_local_counts(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            max_new_tokens=generation_args.get("max_new_tokens"),
+            model=self.model_name,
+            ended_on_its_own=stopped
+            or (observed.last_id is not None and observed.last_id in self._end_ids()),
+        )
 
     def _end_ids(self) -> frozenset[int]:
         """The ids that end a reply: the tokenizer's and the model's end-of-sequence ids."""
@@ -1278,17 +1397,27 @@ class HuggingFaceAdapter(AbstractChatModel):
                     timeout=self.timeout,
                 )
                 generation_args = self._generation_kwargs(kwargs)
+                stops = _stop_strings(generation_args.pop("stop", None))
+                cutter = _StopCutter(stops)
                 generation_args.pop("return_full_text", None)
                 if self.timeout is not None:
                     generation_args.setdefault("max_time", self.timeout)
                 generation_args["streamer"] = streamer
+                observed = _GeneratedLength()
+                generation_args["stopping_criteria"] = [observed] + (
+                    [_StopStrings(self.tokenizer, stops)] if stops else []
+                )
                 thread, stop, errors = _start_stream_worker(
                     self.model, inputs, generation_args, streamer
                 )
                 try:
                     for text_chunk in streamer:
-                        if text_chunk:
-                            yield Message(role="assistant", content=text_chunk)
+                        text = cutter.feed(text_chunk) if text_chunk else ""
+                        if text:
+                            yield Message(role="assistant", content=text)
+                    tail = cutter.flush()
+                    if tail:
+                        yield Message(role="assistant", content=tail)
                 finally:
                     # Transformers cancel is cooperative; bounded join +
                     # is_alive tracking avoids a second overlapping generate
@@ -1296,6 +1425,15 @@ class HuggingFaceAdapter(AbstractChatModel):
                     self._join_stream_worker(thread, stop)
                 if errors:
                     raise errors[0]
+                usage = self._stream_usage(
+                    prompt_string,
+                    used_chat_template,
+                    generation_args,
+                    observed,
+                    cutter.stopped,
+                )
+                if usage is not None:
+                    yield Message(role="assistant", content="", usage=usage)
             except queue.Empty as e:
                 raise DegradedResponse.for_kind(
                     DegradedResponse.Kind.TIMEOUT,
@@ -1359,18 +1497,28 @@ class HuggingFaceAdapter(AbstractChatModel):
                     timeout=self.timeout,
                 )
                 generation_args = self._generation_kwargs(kwargs)
+                stops = _stop_strings(generation_args.pop("stop", None))
+                cutter = _StopCutter(stops)
                 generation_args.pop("return_full_text", None)
                 if self.timeout is not None:
                     generation_args.setdefault("max_time", self.timeout)
                 generation_args["streamer"] = async_streamer
+                observed = _GeneratedLength()
+                generation_args["stopping_criteria"] = [observed] + (
+                    [_StopStrings(self.tokenizer, stops)] if stops else []
+                )
 
                 thread, stop, errors = _start_stream_worker(
                     self.model, inputs, generation_args, async_streamer
                 )
                 try:
                     async for text_chunk in async_streamer:
-                        if text_chunk:
-                            yield Message(role="assistant", content=text_chunk)
+                        text = cutter.feed(text_chunk) if text_chunk else ""
+                        if text:
+                            yield Message(role="assistant", content=text)
+                    tail = cutter.flush()
+                    if tail:
+                        yield Message(role="assistant", content=tail)
                 finally:
                     # Shielded: cancel must not unlock before join bookkeeping.
                     await self._arun_generation_thread(
@@ -1378,6 +1526,15 @@ class HuggingFaceAdapter(AbstractChatModel):
                     )
                 if errors:
                     raise errors[0]
+                usage = self._stream_usage(
+                    prompt_string,
+                    used_chat_template,
+                    generation_args,
+                    observed,
+                    cutter.stopped,
+                )
+                if usage is not None:
+                    yield Message(role="assistant", content="", usage=usage)
             except (queue.Empty, asyncio.TimeoutError) as e:
                 raise DegradedResponse.for_kind(
                     DegradedResponse.Kind.TIMEOUT,
@@ -1412,7 +1569,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         # so a greedy adapter carries the output budget alone and refuses
         # the rest on the typed channel.
         generation_options = frozenset(
-            {"max_tokens", *(_SAMPLING_OPTIONS if self._do_sample else ())}
+            {"max_tokens", "stop", *(_SAMPLING_OPTIONS if self._do_sample else ())}
         )
         if tokenizer is None or model is None:
             return ModelCapabilities(

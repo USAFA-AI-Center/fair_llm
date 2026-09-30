@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from fairlib.core.errors import DegradedResponse
+from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
 from fairlib.modules.mal.circuit_breaker import (
     BreakerState,
@@ -13,6 +13,10 @@ from fairlib.modules.mal.circuit_breaker import (
     maybe_record_breaker_failure,
 )
 from fairlib.modules.mal.resilience import Resilience
+
+
+def _ignore(event):
+    """An emit target for a Resilience whose breaker changes the test does not read."""
 
 
 def test_counts_against_breaker_health_kinds_only():
@@ -311,7 +315,9 @@ async def test_invoke_async_wait_for_timeout_records_failure():
     registry = CircuitBreakerRegistry(
         enabled=True, failure_threshold=2, window_seconds=60
     )
-    resilience = Resilience(provider="test", timeout=0.05, breaker=registry)
+    resilience = Resilience(
+        provider="test", timeout=0.05, breaker=registry, emit=_ignore
+    )
 
     async def slow():
         await asyncio.sleep(1.0)
@@ -328,7 +334,9 @@ async def test_invoke_async_transport_timeout_records_once_via_acall():
     registry = CircuitBreakerRegistry(
         enabled=True, failure_threshold=2, window_seconds=60
     )
-    resilience = Resilience(provider="test", timeout=120.0, breaker=registry)
+    resilience = Resilience(
+        provider="test", timeout=120.0, breaker=registry, emit=_ignore
+    )
 
     async def transport_timeout():
         raise DegradedResponse.for_kind(
@@ -347,7 +355,9 @@ async def test_invoke_async_transport_timeout_records_once_via_acall():
 @pytest.mark.asyncio
 async def test_disabled_registry_skips_breaker():
     registry = CircuitBreakerRegistry(enabled=False)
-    resilience = Resilience(provider="test", timeout=1.0, breaker=registry)
+    resilience = Resilience(
+        provider="test", timeout=1.0, breaker=registry, emit=_ignore
+    )
 
     async def ok():
         return Message(role="assistant", content="hi")
@@ -370,8 +380,7 @@ async def test_bind_event_bus_emits_open_and_closed():
     registry = CircuitBreakerRegistry(
         enabled=True, failure_threshold=1, cooldown_seconds=0.01
     )
-    resilience = Resilience(provider="openai", timeout=1.0, breaker=registry)
-    resilience.bind_event_bus(bus)
+    Resilience(provider="openai", timeout=1.0, breaker=registry, emit=bus.emit)
 
     exc = DegradedResponse.for_kind(
         DegradedResponse.Kind.SERVER_ERROR, "fail", provider="openai"
@@ -456,9 +465,14 @@ async def test_shared_adapter_different_buses_both_receive_events():
     registry = CircuitBreakerRegistry(
         enabled=True, failure_threshold=1, cooldown_seconds=0.01
     )
-    resilience = Resilience(provider="openai", timeout=1.0, breaker=registry)
-    resilience.bind_event_bus(bus_a)
-    resilience.bind_event_bus(bus_b)
+    # The fan-out is the model's: Resilience delivers through the adapter's
+    # emit, which reaches every bus bound to the model.
+    from tests.conformance.test_chat_model_conformance import ConformingFakeModel
+
+    model = ConformingFakeModel()
+    model.bind_event_bus(bus_a)
+    model.bind_event_bus(bus_b)
+    Resilience(provider="openai", timeout=1.0, breaker=registry, emit=model._emit_event)
 
     exc = DegradedResponse.for_kind(
         DegradedResponse.Kind.SERVER_ERROR, "fail", provider="openai"
@@ -486,9 +500,12 @@ async def test_shared_adapter_same_bus_dedupes_events():
     registry = CircuitBreakerRegistry(
         enabled=True, failure_threshold=1, cooldown_seconds=0.01
     )
-    resilience = Resilience(provider="openai", timeout=1.0, breaker=registry)
-    resilience.bind_event_bus(bus)
-    resilience.bind_event_bus(bus)
+    from tests.conformance.test_chat_model_conformance import ConformingFakeModel
+
+    model = ConformingFakeModel()
+    model.bind_event_bus(bus)
+    model.bind_event_bus(bus)
+    Resilience(provider="openai", timeout=1.0, breaker=registry, emit=model._emit_event)
 
     exc = DegradedResponse.for_kind(
         DegradedResponse.Kind.SERVER_ERROR, "fail", provider="openai"
@@ -521,11 +538,11 @@ def test_huggingface_bind_event_bus_stores_the_bus_without_a_breaker():
         adapter_kwargs={},
     )
     adapter.bind_event_bus(bus)
-    assert adapter._event_bus is bus
+    assert adapter._observed()
     assert adapter._invocation_identity == ("local", "huggingface")
 
 
-def test_resilience_adapters_override_bind_event_bus():
+def test_no_adapter_overrides_bind_or_unbind():
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
     from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
@@ -533,16 +550,43 @@ def test_resilience_adapters_override_bind_event_bus():
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
     from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 
-    for cls in (OpenAIAdapter, AnthropicAdapter, OllamaAdapter):
-        assert cls.bind_event_bus is not AbstractChatModel.bind_event_bus
-
+    classes = [
+        OpenAIAdapter,
+        AnthropicAdapter,
+        OllamaAdapter,
+        HuggingFaceAdapter,
+        LoadBalancerAdapter,
+    ]
     if pytest.importorskip("google.genai", reason="google-genai SDK not installed"):
         from fairlib.modules.mal.gemini_adapter import GeminiAdapter
 
-        assert GeminiAdapter.bind_event_bus is not AbstractChatModel.bind_event_bus
-
-    for cls in (HuggingFaceAdapter, LoadBalancerAdapter):
+        classes.append(GeminiAdapter)
+    for cls in classes:
         assert cls.bind_event_bus is AbstractChatModel.bind_event_bus
+        assert cls.unbind_event_bus is AbstractChatModel.unbind_event_bus
+
+
+def test_an_adapter_breaker_change_reaches_every_bound_bus():
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import BreakerStateChangeEvent
+
+    pytest.importorskip("httpx")
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    adapter = OllamaAdapter(model_name="m")
+    adapter._resilience = Resilience(
+        provider="ollama",
+        breaker=CircuitBreakerRegistry(enabled=True, failure_threshold=1),
+        emit=adapter._emit_event,
+    )
+    first, second = AgentEventBus(), AgentEventBus()
+    heard_first, heard_second = [], []
+    first.subscribe(BreakerStateChangeEvent, heard_first.append)
+    second.subscribe(BreakerStateChangeEvent, heard_second.append)
+    adapter.bind_event_bus(first)
+    adapter.bind_event_bus(second)
+    adapter._resilience._breaker_registry.get("ollama").record_failure("ollama")
+    assert len(heard_first) == len(heard_second) == 1
 
 
 def test_simple_agent_wires_event_bus_to_llm():
@@ -560,7 +604,9 @@ def test_simple_agent_wires_event_bus_to_llm():
         tool_executor=MagicMock(spec=AbstractToolExecutor),
         memory=MagicMock(),
     )
-    llm.bind_event_bus.assert_called_once_with(agent.events)
+    # The model is bound for each run, not at construction.
+    llm.bind_event_bus.assert_not_called()
+    assert agent.llm is llm
 
 
 def test_concurrent_interleaving_does_not_double_count():
@@ -612,7 +658,9 @@ async def test_stream_async_chunk_timeout_counts_once():
     registry = CircuitBreakerRegistry(
         enabled=True, failure_threshold=10, window_seconds=60
     )
-    resilience = Resilience(provider="test", timeout=0.05, breaker=registry)
+    resilience = Resilience(
+        provider="test", timeout=0.05, breaker=registry, emit=_ignore
+    )
 
     async def stalling_stream():
         yield Message(role="assistant", content="chunk1")
@@ -631,7 +679,9 @@ async def test_stream_async_midstream_failure_counts_once():
     registry = CircuitBreakerRegistry(
         enabled=True, failure_threshold=10, window_seconds=60
     )
-    resilience = Resilience(provider="test", timeout=None, breaker=registry)
+    resilience = Resilience(
+        provider="test", timeout=None, breaker=registry, emit=_ignore
+    )
     fail = DegradedResponse.for_kind(
         DegradedResponse.Kind.CONNECTION, "conn", provider="test"
     )
@@ -652,7 +702,9 @@ async def test_stream_async_success_on_stop_iteration():
     registry = CircuitBreakerRegistry(
         enabled=True, failure_threshold=1, window_seconds=60
     )
-    resilience = Resilience(provider="test", timeout=None, breaker=registry)
+    resilience = Resilience(
+        provider="test", timeout=None, breaker=registry, emit=_ignore
+    )
 
     async def ok_stream():
         yield Message(role="assistant", content="only")
@@ -663,3 +715,10 @@ async def test_stream_async_success_on_stop_iteration():
 
     assert len(chunks) == 1
     assert registry.state_of("test") == BreakerState.CLOSED
+
+
+def test_resilience_requires_an_emit_target():
+    with pytest.raises(TypeError):
+        Resilience(provider="p")  # type: ignore[call-arg]
+    with pytest.raises(ConfigurationError, match="requires emit"):
+        Resilience(provider="p", emit=None)  # type: ignore[arg-type]

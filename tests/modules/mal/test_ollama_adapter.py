@@ -908,7 +908,7 @@ def test_a_non_serializable_option_value_is_refused_before_the_post():
     adapter, mocks = _make_adapter()
     with pytest.raises(ConfigurationError, match="JSON-serializable"):
         asyncio.run(
-            adapter.ainvoke([Message(role="user", content="hi")], stop={"a", "b"})
+            adapter.ainvoke([Message(role="user", content="hi")], num_ctx=object())
         )
     assert not mocks["client"].post.called
 
@@ -1238,3 +1238,94 @@ def test_ollama_carries_a_leading_system_run():
         stream=False,
     )
     assert [m["role"] for m in payload["messages"]] == ["system", "system", "user"]
+
+
+def test_an_undeclared_option_is_refused_without_its_value():
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    with pytest.raises(ConfigurationError, match="does not accept") as caught:
+        asyncio.run(
+            adapter.ainvoke([Message(role="user", content="hi")], num_gpu="value-q7")
+        )
+    assert "value-q7" not in str(caught.value)
+    assert client.posts == []
+
+
+def test_declared_provider_names_reach_the_payload():
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    asyncio.run(
+        adapter.ainvoke(
+            [Message(role="user", content="hi")], num_ctx=4096, num_predict=9
+        )
+    )
+    (chat,) = [body for url, body in client.posts if url.endswith("/api/chat")]
+    assert chat["options"] == {"num_ctx": 4096, "num_predict": 9}
+
+
+class _ChatReply:
+    def __init__(self, body):
+        self._body = body
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        ValueError("Expecting value"),
+        ["not", "an", "object"],
+        {"message": "not an object"},
+        {"message": {"content": 42}},
+        {"message": ["content"]},
+    ],
+    ids=["not-json", "a-list", "message-a-str", "content-not-str", "message-a-list"],
+)
+def test_a_malformed_chat_body_is_malformed_response(body):
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+
+    async def post(url, json=None):
+        client.posts.append((url, json))
+        if url.endswith("/api/show"):
+            return _ShowReply(_ALL_SIGNALS)
+        return _ChatReply(body)
+
+    client.post = post
+    with pytest.raises(DegradedResponse) as caught:
+        _ask(adapter)
+    assert caught.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+
+
+@pytest.mark.parametrize(
+    "line", ["{not json", "[1, 2]", '{"message": "x"}', '{"message": {"content": 1}}']
+)
+def test_a_malformed_stream_line_is_malformed_response(line):
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+
+    class _Stream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        async def aiter_lines(self):
+            yield line
+
+    client.stream = lambda method, url, json=None: _Stream()
+
+    async def collect():
+        return [c async for c in adapter.astream([Message(role="user", content="hi")])]
+
+    with pytest.raises(DegradedResponse) as caught:
+        asyncio.run(collect())
+    assert caught.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE

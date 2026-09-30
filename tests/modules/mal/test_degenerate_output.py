@@ -14,6 +14,10 @@ from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 
 
+def _ignore(event):
+    """An emit target for a Resilience whose breaker changes the test does not read."""
+
+
 def _phrase(length: int) -> str:
     return ("x" * length) + " padding text here"
 
@@ -163,7 +167,7 @@ def test_planner_constructor_wires_provider_from_llm():
 async def test_invoke_async_does_not_mutate_content():
     duplicated = "x" * 40 + " " + "x" * 40
     msg = Message(role="assistant", content=duplicated)
-    resilience = Resilience(provider="ollama", timeout=0.5)
+    resilience = Resilience(provider="ollama", timeout=0.5, emit=_ignore)
 
     async def ok():
         return msg
@@ -176,7 +180,7 @@ async def test_invoke_async_does_not_mutate_content():
 async def test_invoke_async_wait_for_branch():
     duplicated = "y" * 40 + " " + "y" * 40
     msg = Message(role="assistant", content=duplicated)
-    resilience = Resilience(provider="ollama", timeout=2.0)
+    resilience = Resilience(provider="ollama", timeout=2.0, emit=_ignore)
 
     async def ok():
         await asyncio.sleep(0.01)
@@ -197,7 +201,7 @@ async def test_stream_async_does_not_mutate_chunks():
         for chunk in chunks:
             yield chunk
 
-    resilience = Resilience(provider="ollama", timeout=None)
+    resilience = Resilience(provider="ollama", timeout=None, emit=_ignore)
     collected = []
     async for chunk in resilience.stream_async(stream):
         collected.append(chunk)

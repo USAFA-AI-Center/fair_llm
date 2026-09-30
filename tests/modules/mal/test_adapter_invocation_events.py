@@ -106,6 +106,8 @@ def _anthropic_adapter():
     response.model = "claude-test"
     adapter.async_client = MagicMock()
     adapter.async_client.messages.create = AsyncMock(return_value=response)
+    adapter.sync_client = MagicMock()
+    adapter.sync_client.messages.create = MagicMock(return_value=response)
     return adapter
 
 
@@ -121,7 +123,7 @@ class TestAnthropic:
         assert len(seen) == 1
         assert seen[0].provider == "anthropic"
 
-    def test_the_sync_wrapper_emits_one_event_not_two(self):
+    def test_invoke_on_the_sync_client_emits_one_event(self):
         adapter = _anthropic_adapter()
         bus, seen = _bus()
         adapter.bind_event_bus(bus)

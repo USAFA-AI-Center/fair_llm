@@ -134,7 +134,9 @@ class TestConstructionOptions:
         assert request["config"].max_output_tokens == 7
 
     def test_options_are_checked_at_construction(self):
-        with pytest.raises(ConfigurationError, match="does not accept"):
+        with pytest.raises(
+            ConfigurationError, match="does not accept|transport setting"
+        ):
             _make_adapter(options={"http_options": {"base_url": "https://x"}})
 
     def test_credential_option_is_rejected_before_config_export(self):
@@ -164,7 +166,9 @@ class TestConstructionOptions:
                 return hash("seed")
 
         adapter, client, _ = _make_adapter()
-        with pytest.raises(ConfigurationError, match="does not accept"):
+        with pytest.raises(
+            ConfigurationError, match="does not accept|transport setting"
+        ):
             adapter.invoke(
                 [Message(role="user", content="x")],
                 **{_Lying("http_options"): {"base_url": "https://x"}},
@@ -353,7 +357,9 @@ class TestPrepareMessages:
         # (http_options changes the host the key is sent to); a call may set
         # generation options only, so the destination stays the class's.
         adapter, client, _ = _make_adapter()
-        with pytest.raises(ConfigurationError, match="does not accept"):
+        with pytest.raises(
+            ConfigurationError, match="does not accept|transport setting"
+        ):
             adapter.invoke([Message(role="user", content="x")], **option)
         assert client.models.generate_content.call_count == 0
 
@@ -543,7 +549,8 @@ class TestStream:
         adapter, client, _ = _make_adapter()
         client.models.generate_content_stream.return_value = iter(self._chunks())
         chunks = list(adapter.stream([Message(role="user", content="hi")]))
-        assert [c.content for c in chunks] == ["rea", "dy."]
+        assert [c.content for c in chunks] == ["rea", "dy.", ""]
+        assert all(c.usage is None for c in chunks[:-1])
         assert chunks[-1].usage.done_reason is DoneReason.STOP
         assert chunks[-1].usage.prompt_tokens == 9
 
@@ -563,7 +570,7 @@ class TestStream:
             ]
 
         seen = asyncio.run(collect())
-        assert [c.content for c in seen] == ["rea", "dy."]
+        assert [c.content for c in seen] == ["rea", "dy.", ""]
         assert seen[-1].usage.done_reason is DoneReason.STOP
 
     def test_stream_error_raises_rather_than_yielding_a_chunk(self):
@@ -698,3 +705,19 @@ def _live_jpeg() -> bytes:
 @pytest.mark.skipif(not _LIVE_KEY, reason="GEMINI_API_KEY (or GOOGLE_API_KEY) not set")
 def test_live_public_gemini_invocation():
     _live_checks(GeminiAdapter(model_name=_LIVE_MODEL, timeout=60))
+
+
+def test_an_undeclared_option_is_refused_without_its_value():
+    adapter, client, _ = _make_adapter()
+    with pytest.raises(ConfigurationError, match="does not accept") as caught:
+        adapter.invoke([Message(role="user", content="x")], labels="value-q7")
+    assert "value-q7" not in str(caught.value)
+    assert client.models.generate_content.call_count == 0
+
+
+def test_a_declared_provider_name_reaches_the_config():
+    adapter, _, _ = _make_adapter()
+    request = adapter._request(
+        [Message(role="user", content="u")], {"candidate_count": 1}
+    )
+    assert request["config"].candidate_count == 1

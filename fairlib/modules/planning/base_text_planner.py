@@ -56,7 +56,10 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.events import StreamSource, ToolInputRepairedEvent
-from fairlib.core.generation_options import checked_generation_options
+from fairlib.core.generation_options import (
+    checked_generation_options,
+    current_generation_options,
+)
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -154,6 +157,11 @@ class _FinalAnswerEntry(ToolInstruction):
             f"{render_text_input_hint(FINAL_ANSWER_SHAPE)}"
         )
 
+
+# The stop sequence a text planner's own call adds when the model declares
+# stop: the label that starts a tool's observation, so a reply ends before a
+# model writes an observation of its own.
+_ACTION_BOUNDARY_STOP = "\nObservation:"
 
 # The user turn a continuation step sends; see BaseTextPlanner._continuation_prompt.
 _CONTINUATION_PROMPT = (
@@ -362,6 +370,39 @@ class BaseTextPlanner(AbstractPlanner):
                 key=lambda pair: pair[0],
             )
         )
+
+    def _with_boundary_stop(self, options: Dict[str, Any]) -> Dict[str, Any]:
+        """The call's options with the action boundary added as a stop sequence.
+
+        When the model declares stop, this planner's own call also stops at
+        _ACTION_BOUNDARY_STOP, so a model that goes on to write the tool's
+        observation itself is cut there. The boundary is appended to a copy
+        of the effective stop (the call's own, else the run's), once; it is
+        added at this call only and never enters the run's options. A model
+        that does not declare stop gets none. A tool input with a line that
+        starts with the boundary is cut there and fails to parse, and the
+        parse retries end in the typed parse failure, never a dispatched
+        half-call.
+        """
+        llm = self.llm
+        if llm is None:
+            return options
+        declared = llm.get_model_capabilities().generation_options
+        if type(declared) is not frozenset or "stop" not in declared:
+            return options
+        stop = options.get("stop", current_generation_options().get("stop"))
+        if stop is None:
+            stops: List[str] = []
+        elif type(stop) is str:
+            stops = [stop]
+        elif type(stop) is list or type(stop) is tuple:
+            stops = list(stop)
+        else:
+            # A malformed stop is the model's option check to refuse, typed.
+            return options
+        if _ACTION_BOUNDARY_STOP in stops:
+            return options
+        return {**options, "stop": [*stops, _ACTION_BOUNDARY_STOP]}
 
     def _continuation_prompt(self) -> str:
         """The user turn a continuation step sends after the observations.
@@ -587,8 +628,8 @@ class BaseTextPlanner(AbstractPlanner):
         tool call whose model call reports done_reason LENGTH.
         """
         prepared = self._prepare_and_build_messages(messages, user_input)
-        options: Dict[str, Any] = checked_generation_options(
-            kwargs.get("generation_options")
+        options: Dict[str, Any] = self._with_boundary_stop(
+            checked_generation_options(kwargs.get("generation_options"))
         )
         usage: Optional[Usage]
         if self._stream:

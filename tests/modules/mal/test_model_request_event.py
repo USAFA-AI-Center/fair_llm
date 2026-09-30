@@ -599,7 +599,9 @@ def _ollama_with_open_breaker(cooldown_seconds: float = 30.0):
     registry = CircuitBreakerRegistry(
         enabled=True, failure_threshold=1, cooldown_seconds=cooldown_seconds
     )
-    adapter._resilience = Resilience(provider="ollama", breaker=registry)
+    adapter._resilience = Resilience(
+        provider="ollama", breaker=registry, emit=adapter._emit_event
+    )
     registry.get("ollama").record_failure("ollama")
     # The /api/show read settled on an earlier call, so the render is the
     # only request the open breaker could have skipped.
@@ -638,7 +640,9 @@ class TestOllamaRenderUnderTheBreaker:
 
         adapter, client = _ollama(capture_rendered_prompt=True)
         adapter._resilience = Resilience(
-            provider="ollama", breaker=CircuitBreakerRegistry(enabled=True)
+            provider="ollama",
+            breaker=CircuitBreakerRegistry(enabled=True),
+            emit=adapter._emit_event,
         )
         requests, _ = _bound(adapter)
         asyncio.run(adapter.ainvoke(CONVERSATION))

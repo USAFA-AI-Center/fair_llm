@@ -182,9 +182,8 @@ class ModelManager(AbstractModelManager):
         """
         kwargs = dict(config.kwargs)
         kwargs.setdefault("model_name", config.model_name)
-        timeout = self.settings.llm.timeout
-        if timeout is not None:
-            kwargs.setdefault("timeout", timeout)
+        # Every adapter takes timeout; None is its own "no deadline".
+        kwargs.setdefault("timeout", self.settings.llm.timeout)
         configured = kwargs.pop("options", None)
         if configured is not None and not isinstance(configured, Mapping):
             raise ConfigurationError("Model 'options' must be a mapping or null.")

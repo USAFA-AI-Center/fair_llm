@@ -34,6 +34,10 @@ from fairlib.core.message import (
     has_marker,
     tool_turn_violation,
 )
+from fairlib.core.generation_options import (
+    current_generation_options,
+    generation_options_scope,
+)
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.errors import (
     FairlibError,
@@ -356,6 +360,8 @@ __all__ = [
     "coalesce_user_turns",
     "has_marker",
     "tool_turn_violation",
+    "current_generation_options",
+    "generation_options_scope",
     "SideEffect",
     "ToolOutput",
     "TextResult",

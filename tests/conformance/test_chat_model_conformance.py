@@ -38,7 +38,17 @@ class ConformingFakeModel(AbstractChatModel):
 
     reply_text = "ready."
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        model_name: str = "fake-conforming-1",
+        timeout: Optional[float] = None,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        # The construction contract every adapter shares (conformance check
+        # construction); the fake keeps no generation defaults of its own.
+        self.model_name = model_name
+        self.timeout = timeout
+        self.options = dict(options or {})
         self.requests: List[Dict[str, Any]] = []
         self.failing = False
 
@@ -57,6 +67,7 @@ class ConformingFakeModel(AbstractChatModel):
         self, messages: List[Message], options: Optional[Dict[str, Any]] = None
     ) -> None:
         self._checked_messages(messages)
+        options = self._checked_call_options(options or {})
         self._emit_request(messages, tuple(m.role for m in messages))
         if self.failing:
             raise DegradedResponse.classify(
@@ -109,20 +120,30 @@ class ConformingFakeModel(AbstractChatModel):
             self._record(messages, kwargs)
             return call.completed(self._reply())
 
+    def _chunks(self) -> List[Message]:
+        """The reply in two chunks, the last carrying the usage record."""
+        return [
+            Message(role="assistant", content=self.reply_text[:3]),
+            Message(
+                role="assistant",
+                content=self.reply_text[3:],
+                usage=self._reply().usage,
+            ),
+        ]
+
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         self._enforce_model_capability()
         self._record(messages, kwargs)
-        for piece in (self.reply_text[:3], self.reply_text[3:]):
-            yield Message(role="assistant", content=piece)
+        yield from self._chunks()
 
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
         self._enforce_model_capability()
         self._record(messages, kwargs)
-        for piece in (self.reply_text[:3], self.reply_text[3:]):
+        for chunk in self._chunks():
             await asyncio.sleep(0)
-            yield Message(role="assistant", content=piece)
+            yield chunk
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return ModelCapabilities(
@@ -137,7 +158,7 @@ class ConformingFakeModel(AbstractChatModel):
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
             adapter=type(self).__name__,
-            model_name="fake-conforming-1",
+            model_name=self.model_name,
             provider="fake",
             adapter_kwargs={},
         )
@@ -228,8 +249,8 @@ def test_a_dropped_system_message_is_a_finding():
 
 
 class _StatefulModel(ConformingFakeModel):
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
         self._history: List[Message] = []
 
     def _record(
@@ -455,8 +476,8 @@ def test_a_blocking_call_lookup_is_bounded_by_the_case():
 
 
 class _WedgedLookupModel(ConformingFakeModel):
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
         self.release = threading.Event()
 
     @property  # type: ignore[override]
@@ -821,6 +842,10 @@ class _DeclaresNothingModel(ConformingFakeModel):
     def get_model_capabilities(self) -> ModelCapabilities:
         return replace(super().get_model_capabilities(), generation_options=frozenset())
 
+    def _checked_call_options(self, kwargs):
+        # Accepts every option without the shared check: the silent-drop shape.
+        return dict(kwargs)
+
 
 class _RawRefusalModel(ConformingFakeModel):
     """A model that refuses an option with a raw builtin instead of a typed error."""
@@ -939,21 +964,33 @@ def test_a_failing_call_must_emit_one_failed_event():
     assert "failing call emitted 0" in _detail(report, "model_invocation_event")
 
 
-def test_a_bus_the_case_bound_before_the_suite_is_bound_again_after():
+def test_a_bus_the_case_bound_before_the_suite_stays_bound_alone_after():
     from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ModelInvocationEvent
 
     model = ConformingFakeModel()
     mine = AgentEventBus()
+    heard = []
+    mine.subscribe(ModelInvocationEvent, heard.append)
     model.bind_event_bus(mine)
     check_chat_model_conformance(_case(model))
-    assert model._event_bus is mine
+    assert [bus for bus, _ in model._bound_buses.values()] == [mine]
+    heard.clear()
+    asyncio.run(model.ainvoke([Message(role="user", content="hi")]))
+    assert len(heard) == 1
+
+
+def test_the_suite_leaves_no_bus_bound_on_a_model_it_found_unbound():
+    model = ConformingFakeModel()
+    check_chat_model_conformance(_case(model))
+    assert not model._observed()
 
 
 class _CountingModel(ConformingFakeModel):
     """The conforming fake, counting every entry-point call for the spend pin."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
         self.calls: Dict[str, int] = {
             "invoke": 0,
             "ainvoke": 0,
@@ -987,8 +1024,8 @@ def test_a_full_report_spends_the_documented_number_of_calls():
     model = _CountingModel()
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert model.calls == {"invoke": 7, "ainvoke": 32, "stream": 7, "astream": 8}
-    assert sum(model.calls.values()) == 54
+    assert model.calls == {"invoke": 8, "ainvoke": 41, "stream": 9, "astream": 10}
+    assert sum(model.calls.values()) == 68
 
 
 class _HostileReplyMessage(Message):
@@ -1142,8 +1179,8 @@ class _DirectProviderRoleModel(ConformingFakeModel):
         from fairlib.core.events import ModelRequestEvent
         from fairlib.core.model_invocation import request_digest
 
-        assert self._event_bus is not None and self._invocation_identity
-        self._event_bus.emit(
+        assert self._observed() and self._invocation_identity
+        self._emit_event(
             ModelRequestEvent(
                 model_name=self._invocation_identity[0],
                 provider=self._invocation_identity[1],
@@ -1188,8 +1225,8 @@ class _CaptureOffLeakModel(ConformingFakeModel):
         from fairlib.core.events import ModelRequestEvent
         from fairlib.core.model_invocation import request_digest
 
-        assert self._event_bus is not None and self._invocation_identity
-        self._event_bus.emit(
+        assert self._observed() and self._invocation_identity
+        self._emit_event(
             ModelRequestEvent(
                 model_name=self._invocation_identity[0],
                 provider=self._invocation_identity[1],
@@ -1203,8 +1240,8 @@ class _CaptureOffLeakModel(ConformingFakeModel):
 class _CaptureOnModel(ConformingFakeModel):
     """Opts in through the interface helper and passes its rendered text."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
         self._init_capture_rendered_prompt(True)
 
     def _emit_request(self, messages, roles, rendered=None) -> None:
@@ -1552,3 +1589,165 @@ def test_the_gate_and_the_image_refusal_run_on_every_entry_of_a_conforming_model
     assert _status(report, "vision_image_handling") is CheckStatus.PASSED
     assert "on every entry" in _detail(report, "vision_image_handling")
     assert _status(report, "model_capability_gating") is CheckStatus.PASSED
+
+
+# The bind contract: fan-out and unbind.
+
+
+class _ReplacingBindModel(ConformingFakeModel):
+    """Keeps only the last bus bound, the pre-fan-out behavior."""
+
+    def bind_event_bus(self, bus) -> None:
+        self._bound_buses = {}
+        super().bind_event_bus(bus)
+
+
+class _DoubleDeliveryModel(ConformingFakeModel):
+    """Delivers every event twice to each bus."""
+
+    def _emit_event(self, event) -> None:
+        super()._emit_event(event)
+        super()._emit_event(event)
+
+
+class _IgnoresUnbindModel(ConformingFakeModel):
+    def unbind_event_bus(self, bus) -> None:
+        return None
+
+
+class _DropsOnFirstUnbindModel(ConformingFakeModel):
+    """Forgets a bus at its first unbind however often it was bound."""
+
+    def unbind_event_bus(self, bus) -> None:
+        if self._bound_buses:
+            self._bound_buses.pop(id(bus), None)
+
+
+def test_bus_fan_out_passes_a_conforming_model():
+    finding = _finding("bus_fan_out", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_ReplacingBindModel, "two bound buses heard 0 and 2"),
+        (_DoubleDeliveryModel, "the same event more than once"),
+        (_IgnoresUnbindModel, "an unbound bus still heard"),
+        (_DropsOnFirstUnbindModel, "bound twice and unbound once heard 0"),
+    ],
+)
+def test_bus_fan_out_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("bus_fan_out", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+class _NoStreamUsageModel(ConformingFakeModel):
+    def _chunks(self) -> List[Message]:
+        return [Message(role="assistant", content=self.reply_text)]
+
+
+class _EarlyStreamUsageModel(ConformingFakeModel):
+    def _chunks(self) -> List[Message]:
+        head, tail = super()._chunks()
+        return [
+            Message(role="assistant", content=head.content, usage=tail.usage),
+            tail,
+        ]
+
+
+def test_streaming_usage_passes_a_conforming_model():
+    finding = _finding("streaming_usage", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_NoStreamUsageModel, "the last chunk of stream carries no Usage"),
+        (_EarlyStreamUsageModel, "stream carried a Usage before its last chunk"),
+    ],
+)
+def test_streaming_usage_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("streaming_usage", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+def test_streaming_usage_skips_a_model_that_does_not_stream():
+    finding = _finding("streaming_usage", _case(_NoStreamingModel()))
+    assert finding.status is CheckStatus.SKIPPED
+
+
+class _SkipsOptionCheckOnAstreamModel(ConformingFakeModel):
+    """Checks options on every entry but astream, where anything passes."""
+
+    async def astream(self, messages, **kwargs):
+        self._enforce_model_capability()
+        self._checked_messages(messages)
+        self._emit_request(messages, tuple(m.role for m in messages))
+        self.requests.append({"payload": [(m.role, m.content) for m in messages]})
+        for chunk in self._chunks():
+            yield chunk
+
+
+def test_an_option_check_forgotten_on_one_entry_fails():
+    finding = _finding(
+        "generation_option_handling", _case(_SkipsOptionCheckOnAstreamModel())
+    )
+    assert finding.status is CheckStatus.FAILED
+    assert finding.detail.startswith("astream accepted a request body option")
+
+
+class _IgnoresRunOptionsModel(ConformingFakeModel):
+    """Checks call keywords but never reads the run's options."""
+
+    def _checked_call_options(self, kwargs):
+        from fairlib.core.generation_options import canonical_option_names
+
+        return self._checked_option_names(canonical_option_names(kwargs))
+
+
+def test_a_model_that_drops_the_run_options_fails():
+    finding = _finding("generation_option_handling", _case(_IgnoresRunOptionsModel()))
+    assert finding.status is CheckStatus.FAILED
+    assert "generation_options_scope does not reach the request" in finding.detail
+
+
+class _PositionalOnlyModel(ConformingFakeModel):
+    """Takes no construction keywords: ModelManager could not build it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+
+
+class _NamelessModel(ConformingFakeModel):
+    def describe_config(self) -> ModelDescription:
+        return replace(super().describe_config(), model_name="  ")
+
+
+def test_construction_passes_a_conforming_model():
+    finding = _finding("construction", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_PositionalOnlyModel, "does not accept model_name, timeout, options"),
+        (_NamelessModel, "model_name is not a non-empty str"),
+    ],
+)
+def test_construction_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("construction", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+def test_the_chat_model_docstring_names_every_check():
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    doc = AbstractChatModel.__doc__ or ""
+    missing = [name for name in CHAT_MODEL_CHECKS if name not in doc]
+    assert missing == []

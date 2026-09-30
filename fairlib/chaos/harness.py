@@ -15,7 +15,7 @@ from typing import Iterator, Mapping, Sequence
 
 from fairlib.chaos.event_bus import ChaosEventBus
 from fairlib.core.errors import ConfigurationError, DegradedResponse, FairlibError
-from fairlib.core.events import BreakerStateChangeEvent, ToolCallPostEvent
+from fairlib.core.events import BreakerStateChangeEvent, FairlibEvent, ToolCallPostEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.message import Message
 from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
@@ -199,13 +199,17 @@ class ChaosScenario:
         return registry
 
     def _timeout_resilience(self, timeout_seconds: float) -> Resilience:
-        resilience = Resilience(
+        return Resilience(
             f"chaos-{self.name}",
             timeout=timeout_seconds,
+            emit=self._emit,
         )
-        if self._bound_bus is not None:
-            resilience.bind_event_bus(self._bound_bus)
-        return resilience
+
+    def _emit(self, event: FairlibEvent) -> None:
+        """Deliver an observability event to the bus bound at the time, if any."""
+        bus = self._bound_bus
+        if bus is not None:
+            bus.emit(event)
 
     def schedule(self) -> list[FaultKind]:
         injector = FaultInjector(ChaosSeed(self.seed))

@@ -11,6 +11,10 @@ from fairlib.core.message import Message
 from fairlib.modules.mal.resilience import Resilience
 
 
+def _ignore(event):
+    """An emit target for a Resilience whose breaker changes the test does not read."""
+
+
 class TestNormalizeTimeout:
     def test_none_is_the_unbounded_default(self):
         assert Resilience.normalize_timeout(None) is None
@@ -35,14 +39,14 @@ class TestNormalizeTimeout:
 
 class TestResilienceConstruction:
     def test_timeout_off_by_default(self):
-        assert Resilience(provider="test").timeout is None
+        assert Resilience(provider="test", emit=_ignore).timeout is None
 
     def test_member_timeout_is_normalized(self):
-        assert Resilience(provider="test", timeout="30").timeout == 30.0
+        assert Resilience(provider="test", timeout="30", emit=_ignore).timeout == 30.0
 
     def test_invalid_timeout_rejected_at_construction(self):
         with pytest.raises(ConfigurationError):
-            Resilience(provider="test", timeout=0)
+            Resilience(provider="test", timeout=0, emit=_ignore)
 
 
 class TestInvokeAsync:
@@ -51,7 +55,9 @@ class TestInvokeAsync:
         async def ok():
             return Message(role="assistant", content="hi")
 
-        result = await Resilience(provider="test", timeout=1.0).invoke_async(ok)
+        result = await Resilience(
+            provider="test", timeout=1.0, emit=_ignore
+        ).invoke_async(ok)
         assert result.content == "hi"
 
     @pytest.mark.asyncio
@@ -64,7 +70,9 @@ class TestInvokeAsync:
 
         start = time.monotonic()
         with pytest.raises(DegradedResponse) as exc:
-            await Resilience(provider="test", timeout=0.2).invoke_async(hang)
+            await Resilience(provider="test", timeout=0.2, emit=_ignore).invoke_async(
+                hang
+            )
         elapsed = time.monotonic() - start
 
         assert exc.value.kind == DegradedResponse.Kind.TIMEOUT
@@ -80,7 +88,9 @@ class TestInvokeAsync:
             raise TimeoutError("upstream socket timed out after 2s")
 
         with pytest.raises(DegradedResponse) as exc:
-            await Resilience(provider="test", timeout=120.0).invoke_async(fails_fast)
+            await Resilience(provider="test", timeout=120.0, emit=_ignore).invoke_async(
+                fails_fast
+            )
 
         assert exc.value.kind == DegradedResponse.Kind.TIMEOUT
         assert "wall-clock deadline" not in str(exc.value)
@@ -90,7 +100,9 @@ class TestInvokeAsync:
         async def ok():
             return Message(role="assistant", content="unbounded")
 
-        result = await Resilience(provider="test", timeout=None).invoke_async(ok)
+        result = await Resilience(
+            provider="test", timeout=None, emit=_ignore
+        ).invoke_async(ok)
         assert result.content == "unbounded"
 
 
@@ -108,7 +120,9 @@ class TestStreamAsync:
 
         arrivals = []
         start = time.monotonic()
-        async for chunk in Resilience(provider="test", timeout=0.15).stream_async(gen):
+        async for chunk in Resilience(
+            provider="test", timeout=0.15, emit=_ignore
+        ).stream_async(gen):
             arrivals.append((chunk.content, time.monotonic() - start))
 
         assert [content for content, _ in arrivals] == ["0", "1", "2", "3", "4"]
@@ -126,9 +140,9 @@ class TestStreamAsync:
         received = []
         start = time.monotonic()
         with pytest.raises(DegradedResponse) as exc:
-            async for chunk in Resilience(provider="test", timeout=0.2).stream_async(
-                gen
-            ):
+            async for chunk in Resilience(
+                provider="test", timeout=0.2, emit=_ignore
+            ).stream_async(gen):
                 received.append(chunk.content)
         elapsed = time.monotonic() - start
 
@@ -142,7 +156,10 @@ class TestStreamAsync:
             yield Message(role="assistant", content="only")
 
         chunks = [
-            c async for c in Resilience(provider="test", timeout=None).stream_async(gen)
+            c
+            async for c in Resilience(
+                provider="test", timeout=None, emit=_ignore
+            ).stream_async(gen)
         ]
         assert [c.content for c in chunks] == ["only"]
 
@@ -158,7 +175,7 @@ class TestCircuitOpenQuery:
         registry = _Registry(
             enabled=True, failure_threshold=1, cooldown_seconds=cooldown_seconds
         )
-        guard = Resilience(provider="p", breaker=registry)
+        guard = Resilience(provider="p", breaker=registry, emit=_ignore)
         registry.get("p").record_failure("p")
         return guard, registry
 
@@ -167,7 +184,7 @@ class TestCircuitOpenQuery:
             CircuitBreakerRegistry as _Registry,
         )
 
-        guard = Resilience(provider="p", breaker=_Registry(enabled=False))
+        guard = Resilience(provider="p", breaker=_Registry(enabled=False), emit=_ignore)
         assert guard.circuit_open() is False
 
     def test_an_unseen_provider_is_not_open_and_gets_no_breaker(self):
@@ -176,7 +193,7 @@ class TestCircuitOpenQuery:
         )
 
         registry = _Registry(enabled=True)
-        guard = Resilience(provider="p", breaker=registry)
+        guard = Resilience(provider="p", breaker=registry, emit=_ignore)
         assert guard.circuit_open() is False
         assert registry._breakers == {}
 

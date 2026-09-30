@@ -49,7 +49,9 @@ class TestCompletedCall:
         bus = AgentEventBus()
         seen = _collect(bus)
         usage = Usage(prompt_tokens=3, completion_tokens=2, done_reason=DoneReason.STOP)
-        with ModelInvocation(bus, identity=_IDENTITY, messages=_messages()) as call:
+        with ModelInvocation(
+            bus.emit, identity=_IDENTITY, messages=_messages()
+        ) as call:
             reply = call.completed(Message(role="assistant", content="ok", usage=usage))
         assert reply.content == "ok"
         assert len(seen) == 1
@@ -65,14 +67,18 @@ class TestCompletedCall:
     def test_a_reply_without_usage_reports_none(self):
         bus = AgentEventBus()
         seen = _collect(bus)
-        with ModelInvocation(bus, identity=_IDENTITY, messages=_messages()) as call:
+        with ModelInvocation(
+            bus.emit, identity=_IDENTITY, messages=_messages()
+        ) as call:
             call.completed(Message(role="assistant", content="ok"))
         assert seen[0].usage is None
 
     def test_the_event_carries_a_digest_not_the_request(self):
         bus = AgentEventBus()
         seen = _collect(bus)
-        with ModelInvocation(bus, identity=_IDENTITY, messages=_messages()) as call:
+        with ModelInvocation(
+            bus.emit, identity=_IDENTITY, messages=_messages()
+        ) as call:
             call.completed(Message(role="assistant", content="ok"))
         event = seen[0]
         assert event.request_digest == request_digest(_messages())
@@ -87,7 +93,7 @@ class TestFailedCall:
         bus = AgentEventBus()
         seen = _collect(bus)
         with pytest.raises(DegradedResponse):
-            with ModelInvocation(bus, identity=_IDENTITY, messages=_messages()):
+            with ModelInvocation(bus.emit, identity=_IDENTITY, messages=_messages()):
                 raise DegradedResponse.for_kind(
                     DegradedResponse.Kind.TIMEOUT, "slow", provider="fake"
                 )
@@ -103,18 +109,24 @@ class TestNoBus:
             reply = call.completed(Message(role="assistant", content="ok"))
         assert reply.content == "ok"
 
-    def test_a_bus_without_an_identity_fails_before_the_transport_call(self):
-        # An adapter that overrode bind_event_bus without the base call:
-        # loud at the call's start, never inside the accounting after it.
+    def test_an_emit_target_without_an_identity_fails_before_the_transport_call(
+        self,
+    ):
+        # A block built by hand with an emit target and no resolved identity
+        # is refused at construction, never inside the accounting after it.
+        with pytest.raises(ConfigurationError, match="emit target"):
+            ModelInvocation(AgentEventBus().emit, identity=None, messages=_messages())
+
+    def test_an_override_that_stores_its_own_bus_changes_nothing_delivered(self):
         from fairlib.core.interfaces.llm import AbstractChatModel
 
-        class _Skipping(AbstractChatModel):
+        class _Storing(AbstractChatModel):
             def bind_event_bus(self, bus):
-                self._event_bus = bus
+                self.stored = bus
 
             def invoke(self, messages, **kwargs):
-                with self._invocation(messages):
-                    raise AssertionError("the transport must not be reached")
+                with self._invocation(messages) as call:
+                    return call.completed(Message(role="assistant", content="ok"))
 
             async def ainvoke(self, messages, **kwargs):
                 return self.invoke(messages)
@@ -138,10 +150,12 @@ class TestNoBus:
             def describe_config(self) -> ModelDescription:
                 return _describe()
 
-        model = _Skipping()
-        model.bind_event_bus(AgentEventBus())
-        with pytest.raises(ConfigurationError):
-            model.invoke(_messages())
+        model = _Storing()
+        bus = AgentEventBus()
+        seen = _collect(bus)
+        model.bind_event_bus(bus)
+        assert model.invoke(_messages()).content == "ok"
+        assert seen == []
 
 
 class TestIdentity:
@@ -266,7 +280,7 @@ class TestRequestDigest:
         seen = _collect(bus)
         messages = [Message(role="user", content="hi", metadata=circular)]
         with pytest.raises(DegradedResponse):
-            with ModelInvocation(bus, identity=_IDENTITY, messages=messages):
+            with ModelInvocation(bus.emit, identity=_IDENTITY, messages=messages):
                 raise DegradedResponse.for_kind(
                     DegradedResponse.Kind.TIMEOUT, "slow", provider="fake"
                 )
@@ -334,7 +348,7 @@ class _RaisingBus(AgentEventBus):
 
 
 def _run(bus, messages, reply=None, fail=False):
-    with ModelInvocation(bus, identity=_IDENTITY, messages=messages) as call:
+    with ModelInvocation(bus.emit, identity=_IDENTITY, messages=messages) as call:
         if fail:
             raise DegradedResponse.for_kind(
                 DegradedResponse.Kind.TIMEOUT, "slow", provider="fake"
@@ -434,7 +448,7 @@ class TestAccountingIsTotal:
 
     def test_a_bus_without_an_identity_is_refused_at_construction(self):
         with pytest.raises(ConfigurationError):
-            ModelInvocation(AgentEventBus(), identity=None, messages=_messages())
+            ModelInvocation(AgentEventBus().emit, identity=None, messages=_messages())
 
     def test_no_bus_touches_nothing(self):
         class _Untouchable(list):
@@ -626,7 +640,7 @@ class TestStreamBudgetHold:
         budget = _RecordingBudget(reserve=1.0)
         with stream_budget_scope(_held(budget)):
             with ModelInvocation(
-                AgentEventBus(),
+                AgentEventBus().emit,
                 identity=_IDENTITY,
                 messages=_messages(),
                 budget=budget,
@@ -798,3 +812,73 @@ def test_a_subclass_reservation_is_held_as_the_plain_float_it_stores(answer, exp
     assert kind == "consume"
     assert type(amount) is float
     assert amount == expected
+
+
+class TestFanOut:
+    """bind_event_bus adds a bus; unbind_event_bus removes one binding."""
+
+    def _model(self):
+        from tests.conformance.test_chat_model_conformance import ConformingFakeModel
+
+        return ConformingFakeModel()
+
+    def _call(self, model):
+        import asyncio
+
+        asyncio.run(model.ainvoke(_messages()))
+
+    def test_two_buses_each_hear_every_event_once(self):
+        model = self._model()
+        first, second = AgentEventBus(), AgentEventBus()
+        seen_first, seen_second = _collect(first), _collect(second)
+        model.bind_event_bus(first)
+        model.bind_event_bus(second)
+        self._call(model)
+        assert (len(seen_first), len(seen_second)) == (1, 1)
+
+    def test_a_bus_bound_twice_stays_bound_after_one_unbind_and_hears_once(self):
+        model = self._model()
+        bus = AgentEventBus()
+        seen = _collect(bus)
+        model.bind_event_bus(bus)
+        model.bind_event_bus(bus)
+        model.unbind_event_bus(bus)
+        self._call(model)
+        assert len(seen) == 1
+        model.unbind_event_bus(bus)
+        self._call(model)
+        assert len(seen) == 1
+        assert not model._observed()
+
+    def test_unbinding_a_bus_never_bound_does_nothing(self):
+        model = self._model()
+        bus = AgentEventBus()
+        seen = _collect(bus)
+        model.bind_event_bus(bus)
+        model.unbind_event_bus(AgentEventBus())
+        self._call(model)
+        assert len(seen) == 1
+
+    def test_unbinding_the_last_bus_keeps_the_resolved_identity(self):
+        model = self._model()
+        bus = AgentEventBus()
+        model.bind_event_bus(bus)
+        identity = model._invocation_identity
+        model.unbind_event_bus(bus)
+        assert model._invocation_identity == identity
+
+    def test_a_raising_bus_does_not_keep_the_event_from_the_others(self, caplog):
+        model = self._model()
+
+        class _Raising(AgentEventBus):
+            def emit(self, event):
+                raise RuntimeError("subscriber crashed")
+
+        healthy = AgentEventBus()
+        seen = _collect(healthy)
+        model.bind_event_bus(_Raising())
+        model.bind_event_bus(healthy)
+        with caplog.at_level("WARNING"):
+            self._call(model)
+        assert len(seen) == 1
+        assert "was not delivered" in caplog.text

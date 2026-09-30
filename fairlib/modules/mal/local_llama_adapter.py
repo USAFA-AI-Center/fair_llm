@@ -21,7 +21,6 @@ from urllib.parse import urlsplit, urlunsplit
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
@@ -122,6 +121,38 @@ def _ollama_options(options: Dict[str, Any]) -> Dict[str, Any]:
     return mapped
 
 
+def _malformed(what: str) -> DegradedResponse:
+    """The typed failure for a body or stream line the adapter cannot read."""
+    return DegradedResponse.for_kind(
+        DegradedResponse.Kind.MALFORMED_RESPONSE,
+        f"the Ollama server answered with a {what} the adapter cannot read",
+        provider="ollama",
+    )
+
+
+def _reply_content(body: object, what: str) -> str:
+    """The message content of a chat reply or stream line, read by exact type.
+
+    A body that is not a JSON object, a message that is present but not an
+    object, and content that is present but not a str are malformed; a
+    missing message or content reads as empty text.
+
+    Raises:
+        DegradedResponse: MALFORMED_RESPONSE for an unreadable body.
+    """
+    if type(body) is not dict:
+        raise _malformed(what)
+    message = body.get("message")
+    if message is None:
+        return ""
+    if type(message) is not dict:
+        raise _malformed(what)
+    content = message.get("content", "")
+    if type(content) is not str:
+        raise _malformed(what)
+    return content
+
+
 # The template text that renders a tool-role turn and the assistant's tool
 # calls. A template that renders the tool turn alone drops the call it answers.
 _TOOL_TURN_TEMPLATE_SIGNALS = ('.Role "tool"', ".ToolCalls")
@@ -149,6 +180,9 @@ class OllamaAdapter(AbstractChatModel):
 
     Supports single-shot and streaming calls, both sync and async.
     """
+
+    # Ollama's own context size and output budget.
+    provider_option_names = frozenset({"num_ctx", "num_predict"})
 
     def __init__(
         self,
@@ -205,7 +239,9 @@ class OllamaAdapter(AbstractChatModel):
         self.host = _parse_ollama_host(host)
         self.api_url = f"{self.host}/api/chat"
         self.show_url = f"{self.host}/api/show"
-        self._resilience = Resilience(provider="ollama", timeout=timeout)
+        self._resilience = Resilience(
+            provider="ollama", timeout=timeout, emit=self._emit_event
+        )
         self.timeout = self._resilience.timeout
         # httpx interprets timeout=None as unbounded, matching the default.
         self.client = httpx.AsyncClient(timeout=self.timeout)
@@ -377,7 +413,7 @@ class OllamaAdapter(AbstractChatModel):
         provider's circuit breaker is refusing calls the render is not
         asked for either, since the call it describes will not be sent.
         """
-        if self._event_bus is None:
+        if not self._observed():
             return
         rendered: Optional[str] = None
         if self.capture_rendered_prompt and not self._resilience.circuit_open():
@@ -449,11 +485,14 @@ class OllamaAdapter(AbstractChatModel):
                 try:
                     response = await client.post(self.api_url, json=payload)
                     response.raise_for_status()
-                    response_data = response.json()
-                    assistant_message = response_data.get("message", {})
+                    try:
+                        response_data = response.json()
+                    except ValueError:
+                        response_data = None
+                    content = _reply_content(response_data, "reply body")
                     return Message(
-                        role=assistant_message.get("role", "assistant"),
-                        content=assistant_message.get("content", "").strip(),
+                        role="assistant",
+                        content=content.strip(),
                         usage=usage_from_ollama_json(response_data),
                     )
                 # httpx's own timeout must surface as the same typed TIMEOUT
@@ -530,14 +569,18 @@ class OllamaAdapter(AbstractChatModel):
                     response.raise_for_status()
                     async for line in response.aiter_lines():
                         if line:
-                            chunk = json.loads(line)
-                            delta = chunk.get("message", {}).get("content", "")
+                            chunk: Any
+                            try:
+                                chunk = json.loads(line)
+                            except ValueError:
+                                chunk = None
+                            delta = _reply_content(chunk, "stream line")
                             # The terminal frame (done true) carries the
                             # usage fields; it is yielded as the final
                             # chunk so the record reaches the consumer.
                             usage = (
                                 usage_from_ollama_json(chunk)
-                                if chunk.get("done")
+                                if chunk.get("done") is True
                                 else None
                             )
                             if delta or usage is not None:
@@ -626,10 +669,6 @@ class OllamaAdapter(AbstractChatModel):
                         exception_text(exc),
                     )
             loop.close()
-
-    def bind_event_bus(self, bus: AbstractEventBus) -> None:
-        super().bind_event_bus(bus)
-        self._resilience.bind_event_bus(bus)
 
     def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's capabilities.

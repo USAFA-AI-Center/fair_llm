@@ -63,6 +63,9 @@ class _DeterministicLLM:
     def bind_event_bus(self, bus):
         pass
 
+    def unbind_event_bus(self, bus):
+        pass
+
 
 class _ScriptedPlanner:
     """Planner double that yields FinalAnswers from a turn-indexed script.

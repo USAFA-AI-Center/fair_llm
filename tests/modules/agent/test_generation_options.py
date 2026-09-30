@@ -242,6 +242,17 @@ class _RecordingStreamLLM:
     def bind_event_bus(self, bus):
         return None
 
+    def unbind_event_bus(self, bus):
+        return None
+
+    def describe_config(self):
+        return ModelDescription(
+            adapter="recording",
+            model_name="recording",
+            provider="test",
+            adapter_kwargs={},
+        )
+
     async def astream(self, messages, **kwargs):
         self.astream_kwargs = kwargs
         if not self.native_stream:

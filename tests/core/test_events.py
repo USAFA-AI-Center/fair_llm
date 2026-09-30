@@ -779,3 +779,30 @@ class TestChatTemplateFallbackEvent:
         from fairlib.core.trace import _TRACE_EVENT_TYPES
 
         assert ChatTemplateFallbackEvent in _TRACE_EVENT_TYPES
+
+
+class TestStreamEventIdentityFields:
+    def test_the_identity_fields_are_appended_and_default_to_none(self) -> None:
+        from fairlib.core.events import (
+            ModelStreamEndEvent,
+            ModelStreamStartEvent,
+            StreamFinishReason,
+            StreamSource,
+        )
+
+        start = ModelStreamStartEvent(stream_id=1, source=StreamSource.PLANNER)
+        end = ModelStreamEndEvent(
+            stream_id=1,
+            source=StreamSource.PLANNER,
+            finish_reason=StreamFinishReason.COMPLETED,
+            chunk_count=0,
+            total_chars=0,
+        )
+        for event in (start, end):
+            assert (event.model_name, event.provider, event.request_digest) == (
+                None,
+                None,
+                None,
+            )
+        names = [f.name for f in dataclasses.fields(ModelStreamEndEvent)]
+        assert names[-3:] == ["model_name", "provider", "request_digest"]

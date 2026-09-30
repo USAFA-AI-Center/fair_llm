@@ -52,8 +52,29 @@ def test_huggingface_adapter_conforms(do_sample):
         tokenizer.return_value = mock_inputs
         mock_tok_cls.from_pretrained.return_value = tokenizer
 
+        class _Ids:
+            """Generated ids as a stopping criterion reads them: prompt plus two."""
+
+            shape = (1, 5)
+
+            def __getitem__(self, index):
+                return [7, 7, 7, 7, 7]
+
+        def _observe(criteria) -> None:
+            # A real generate calls every stopping criterion after each step;
+            # one call with the final ids is what the adapter's observer reads.
+            # Only the length observer runs: a stop-string criterion needs a
+            # real tokenizer's vocabulary, which this double does not have.
+            for criterion in criteria or ():
+                if type(criterion).__name__ == "_GeneratedLength":
+                    criterion(input_ids=_Ids())
+
+        def _generate(*args, **kwargs):
+            _observe(kwargs.get("stopping_criteria"))
+            return [{"generated_text": _REPLY}]
+
         generator = MagicMock()
-        generator.return_value = [{"generated_text": _REPLY}]
+        generator.side_effect = _generate
         mock_pipeline.return_value = generator
 
         streamer = MagicMock()
@@ -63,7 +84,12 @@ def test_huggingface_adapter_conforms(do_sample):
         # _join_stream_worker does not record a stuck worker after stream().
         mock_thread = MagicMock()
         mock_thread.is_alive.return_value = False
-        mock_thread_cls.return_value = mock_thread
+
+        def _thread(*args, **kwargs):
+            _observe(kwargs.get("kwargs", {}).get("stopping_criteria"))
+            return mock_thread
+
+        mock_thread_cls.side_effect = _thread
 
         from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
@@ -87,7 +113,7 @@ def test_huggingface_adapter_conforms(do_sample):
             try:
                 yield
             finally:
-                generator.side_effect = None
+                generator.side_effect = _generate
 
         case = ChatModelConformanceCase(
             model=adapter,

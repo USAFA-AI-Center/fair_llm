@@ -427,7 +427,8 @@ class TestHuggingFaceTimeout:
         ):
             chunks = list(adapter.stream([Message(role="user", content="hi")]))
 
-        assert [c.content for c in chunks] == ["chunk"]
+        # The text chunks, then one closing chunk carrying the usage.
+        assert [c.content for c in chunks] == ["chunk", ""]
         assert mock_streamer_cls.call_args.kwargs["timeout"] == 3.0
         assert mock_thread.call_args.kwargs["kwargs"]["max_time"] == 3.0
 
@@ -511,7 +512,9 @@ class TestHuggingFaceTimeout:
 
             chunks = asyncio.run(run())
 
-        assert chunks == []
+        # No text arrived; the one chunk is the closing usage record.
+        assert [c.content for c in chunks] == [""]
+        assert chunks[0].usage is not None
         assert captured["timeout"] == 3.0
         assert mock_thread.call_args.kwargs["kwargs"]["max_time"] == 3.0
 

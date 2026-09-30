@@ -267,8 +267,10 @@ class SimpleAgent(BaseAgent):
         self.events: AbstractEventBus = (
             events if events is not None else AgentEventBus()
         )
-        # The agent binds its bus into the llm, planner, and executor so every
-        # collaborator emits where this agent's subscribers listen. An executor
+        # The agent binds its bus into the planner and executor here, and into
+        # the llm for the duration of each run (arun), so every collaborator
+        # emits where this agent's subscribers listen while the agent runs and
+        # a model shared with other agents does not keep this bus. An executor
         # already bound to a different bus is a conflict, not a fallback: its
         # tool events would land where no subscriber sees them.
         exec_bus = getattr(tool_executor, "event_bus", None)
@@ -286,7 +288,6 @@ class SimpleAgent(BaseAgent):
         require_shared_llm(planner, llm)
         if exec_bus is not self.events:
             self.tool_executor.bind_event_bus(self.events)
-        self.llm.bind_event_bus(self.events)
 
         self.budget = budget
         if self.budget is not None:
@@ -462,20 +463,27 @@ class SimpleAgent(BaseAgent):
             The agent's final answer as a string. Never returns a
             placeholder or apology copy on failure; failures raise.
         """
-        _sec_token = set_security_manager(self.tool_executor.security_manager)
+        # The model delivers its events to this agent's bus for the run only:
+        # bound on entry, unbound on every exit, so an idle agent's bus hears
+        # nothing from another agent's run on a shared model.
+        self.llm.bind_event_bus(self.events)
         try:
-            return await self._arun_with_security_bound(
-                user_input,
-                resume=resume,
-                validator=validator,
-                action_verifier=action_verifier,
-                lifecycle_hooks=lifecycle_hooks,
-                max_retries=max_retries,
-                similarity_threshold=similarity_threshold,
-                generation_options=generation_options,
-            )
+            _sec_token = set_security_manager(self.tool_executor.security_manager)
+            try:
+                return await self._arun_with_security_bound(
+                    user_input,
+                    resume=resume,
+                    validator=validator,
+                    action_verifier=action_verifier,
+                    lifecycle_hooks=lifecycle_hooks,
+                    max_retries=max_retries,
+                    similarity_threshold=similarity_threshold,
+                    generation_options=generation_options,
+                )
+            finally:
+                reset_security_manager(_sec_token)
         finally:
-            reset_security_manager(_sec_token)
+            self.llm.unbind_event_bus(self.events)
 
     async def _arun_with_security_bound(
         self,

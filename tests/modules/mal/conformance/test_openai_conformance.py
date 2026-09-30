@@ -36,11 +36,22 @@ def _completion_response() -> MagicMock:
 
 
 def _chunks() -> list:
+    """The text chunks, the finish reason, then the usage chunk include_usage asks for."""
     chunks = []
     for text in _CHUNK_TEXTS:
         delta = MagicMock()
         delta.content = text
-        chunks.append(MagicMock(choices=[MagicMock(delta=delta)]))
+        choice = MagicMock(delta=delta)
+        choice.finish_reason = None
+        chunks.append(MagicMock(choices=[choice], usage=None, model="gpt-conformance"))
+    chunks[-1].choices[0].finish_reason = "stop"
+    chunks.append(
+        MagicMock(
+            choices=[],
+            usage=MagicMock(prompt_tokens=9, completion_tokens=1),
+            model="gpt-conformance",
+        )
+    )
     return chunks
 
 

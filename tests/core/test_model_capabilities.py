@@ -53,6 +53,12 @@ class _ReaderModel:
     def estimate_token_count(self, text):
         return self._tokens
 
+    @property
+    def _checked_option_names(self):
+        from fairlib.core.interfaces.llm import AbstractChatModel
+
+        return AbstractChatModel._checked_option_names.__get__(self)
+
 
 def _window_warnings(record, monkeypatch, tokens):
     import fairlib.core.interfaces.llm as llm_module
@@ -494,3 +500,78 @@ class TestCheckedMessages:
     def test_the_refusal_names_the_adapter_class(self):
         with pytest.raises(ConfigurationError, match="_ReaderModel refused message 1"):
             _checked([_msg("user"), _msg("system")])
+
+
+def _options_model(provider_names=frozenset()):
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    class _Model(_ReaderModel):
+        provider_option_names = provider_names
+
+        _checked_call_options = AbstractChatModel._checked_call_options
+        _checked_persisted_options = AbstractChatModel._checked_persisted_options
+
+    return _Model(_record(generation_options=frozenset({"max_tokens", "stop"})))
+
+
+@pytest.mark.parametrize(
+    "stop", [{"a", "b"}, "", ["ok", ""], ["ok", 3], [], 5], ids=repr
+)
+def test_a_stop_value_of_the_wrong_shape_is_refused(stop):
+    with pytest.raises(ConfigurationError, match="stop value is a non-empty str"):
+        _options_model()._checked_call_options({"stop": stop})
+
+
+@pytest.mark.parametrize("stop", ["END", ["END", "\nObservation:"], ("END",)])
+def test_a_stop_str_or_list_of_str_is_carried(stop):
+    assert _options_model()._checked_call_options({"stop": stop}) == {"stop": stop}
+
+
+def test_an_unknown_non_credential_name_is_refused_without_its_value():
+    with pytest.raises(ConfigurationError, match="does not accept") as caught:
+        _options_model()._checked_call_options({"num_gpu": "secret-looking-value"})
+    assert "secret-looking-value" not in str(caught.value)
+
+
+def test_a_declared_provider_name_is_carried_and_a_transport_name_never_is():
+    model = _options_model(frozenset({"num_predict", "base_url"}))
+    assert model._checked_call_options({"num_predict": 5}) == {"num_predict": 5}
+    with pytest.raises(ConfigurationError, match="transport setting"):
+        model._checked_call_options({"base_url": "http://elsewhere"})
+
+
+def test_the_persisted_path_scans_credentials_before_the_name_rule():
+    with pytest.raises(ConfigurationError, match="credential field"):
+        _options_model()._checked_persisted_options({"api_key": "k"})
+
+
+class _LyingImages(list):
+    """A container that claims to be empty whatever it holds."""
+
+    def __bool__(self):
+        return False
+
+    def __len__(self):
+        return 0
+
+
+@pytest.mark.parametrize("images", [_LyingImages([b"x"]), [b"x"], None])
+def test_an_images_value_that_is_not_the_stored_tuple_is_refused(images):
+    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.message import Message
+
+    message = Message(role="user", content="hi")
+    object.__setattr__(message, "images", images)
+    with pytest.raises(ConfigurationError, match="carrying images"):
+        AbstractChatModel._refuse_images_without_vision(
+            _ReaderModel(_record(vision=False)), [message]
+        )
+
+
+def test_an_empty_stored_tuple_passes_the_image_check():
+    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.message import Message
+
+    AbstractChatModel._refuse_images_without_vision(
+        _ReaderModel(_record(vision=False)), [Message(role="user", content="hi")]
+    )

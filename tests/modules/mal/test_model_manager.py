@@ -812,3 +812,57 @@ def test_get_model_rejects_chat_adapter_for_text_request(monkeypatch):
 
     with pytest.raises(ConfigurationError, match="'text' model interface"):
         manager.get_model("chat", "text")
+
+
+def test_every_evaluation_route_builds_with_its_options(monkeypatch):
+    """Each grid route builds through ModelManager with its options accepted.
+
+    The adapters' heavy clients are mocked; construction still runs each
+    adapter's option rule on the route's options, so a provider name a route
+    passes that its adapter does not declare fails here, not in the grid.
+    """
+    import contextlib
+
+    from fairlib.evaluation.composition import load_routes
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    module = "fairlib.modules.mal.huggingface_adapter"
+    routes = load_routes()
+    manager = ModelManager(routes)
+    built = {}
+    with contextlib.ExitStack() as stack:
+        tok_cls = stack.enter_context(patch(f"{module}.AutoTokenizer"))
+        stack.enter_context(patch(f"{module}.AutoModelForCausalLM"))
+        stack.enter_context(patch(f"{module}.pipeline"))
+        torch = stack.enter_context(patch(f"{module}.torch"))
+        stack.enter_context(patch(f"{module}.TORCH_INSTALLED", True))
+        stack.enter_context(patch(f"{module}.TRANSFORMERS_INSTALLED", True))
+        stack.enter_context(patch(f"{module}.BitsAndBytesConfig"))
+        torch.float16 = "float16"
+        tok_cls.from_pretrained.return_value = MagicMock()
+        genai = pytest.importorskip("google.genai")
+        stack.enter_context(patch("fairlib.modules.mal.gemini_adapter.genai", genai))
+        stack.enter_context(patch.object(genai, "Client", MagicMock()))
+        for name in manager.list_models():
+            model = manager.get_model(name)
+            model._checked_call_options({})
+            built[name] = type(model).__name__
+    assert built == {
+        "hf-qwen25-14b": "HuggingFaceAdapter",
+        "hf-qwen25-7b": "HuggingFaceAdapter",
+        "hf-gemma3-12b": "HuggingFaceAdapter",
+        "ollama-qwen25-14b": "OllamaAdapter",
+        "ollama-llama31-8b": "OllamaAdapter",
+        "gemini-flash": "GeminiAdapter",
+    }
+
+
+def test_the_adapter_kwargs_always_carry_the_timeout_slot():
+    manager = ModelManager(
+        _settings(
+            {"m": ModelSettings(provider="ollama", model_name="x")}, llm_timeout=None
+        )
+    )
+    kwargs = manager._adapter_kwargs(manager.settings.models["m"])
+    assert "timeout" in kwargs
+    assert kwargs["timeout"] is None
