@@ -1192,6 +1192,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `SummarizingMemory` measures a message list by the messages it holds: a
+  token estimate is cached per message for one pass, never a list's result
+  under the list's address, so a cheap snip that brings the history under
+  budget always emits `MemorySummarizedEvent` and re-grounds its artifacts.
+
 - The message-role contract refuses two `tool_calls` entries sharing one id
   and a second answer to one entry; a `tool_calls` entry holding a container
   that contains itself is a `ConfigurationError`, not a raw `RecursionError`.

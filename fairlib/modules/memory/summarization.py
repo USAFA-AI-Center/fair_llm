@@ -299,7 +299,11 @@ class SummarizingMemory(AbstractMemory):
 
         # Per-aget_history caches (cleared at entry). Avoid repeated O(history)
         # token estimates and duplicate disk reads within one compaction pass.
-        self._token_budget_cache: dict[int, bool] = {}
+        # A token estimate is cached per message, keyed by its id and holding
+        # the message itself: while the entry lives that id cannot be reused,
+        # and a list is always measured by the messages it holds now, never
+        # by the identity of the list.
+        self._message_token_cache: dict[int, tuple[Message, int]] = {}
         self._refresh_cache: Optional[List[Message]] = None
         self._zero_estimate_warned: bool = False
         self._plugin_degraded_emitted: set[str] = set()
@@ -324,7 +328,7 @@ class SummarizingMemory(AbstractMemory):
     def add_message(self, message: Message) -> None:
         """Adds a message to the conversation history."""
         self.history.append(message)
-        self._token_budget_cache.clear()
+        self._message_token_cache.clear()
         if message.importance == "pinned":
             self._pinned_count += 1
         self._check_pinning_threshold()
@@ -426,8 +430,17 @@ class SummarizingMemory(AbstractMemory):
     ) -> int:
         """Token estimate for messages plus configured overhead."""
         msgs = self.history if messages is None else messages
-        content_tokens = sum(self._estimate_text_tokens(m.content or "") for m in msgs)
+        content_tokens = sum(self._message_tokens(m) for m in msgs)
         return content_tokens + self.overhead_token_count
+
+    def _message_tokens(self, message: Message) -> int:
+        """The token estimate of one message's content, cached for this pass."""
+        entry = self._message_token_cache.get(id(message))
+        if entry is not None and entry[0] is message:
+            return entry[1]
+        tokens = self._estimate_text_tokens(message.content or "")
+        self._message_token_cache[id(message)] = (message, tokens)
+        return tokens
 
     def _over_message_limit(self, messages: Optional[Sequence[Message]] = None) -> bool:
         msgs = self.history if messages is None else messages
@@ -437,13 +450,7 @@ class SummarizingMemory(AbstractMemory):
         if self.max_context_tokens is None:
             return False
         msgs = self.history if messages is None else messages
-        cache_key = id(msgs)
-        cached = self._token_budget_cache.get(cache_key)
-        if cached is not None:
-            return cached
-        result = self._estimated_history_tokens(msgs) > self.max_context_tokens
-        self._token_budget_cache[cache_key] = result
-        return result
+        return self._estimated_history_tokens(msgs) > self.max_context_tokens
 
     def _needs_compaction(self, messages: Optional[Sequence[Message]] = None) -> bool:
         return self._over_message_limit(messages) or self._over_token_budget(messages)
@@ -709,7 +716,7 @@ class SummarizingMemory(AbstractMemory):
         """
         # This is a simplified, blocking version. The async version is preferred.
         # A real-world sync implementation might use asyncio.run(self.aget_history()).
-        self._token_budget_cache.clear()
+        self._message_token_cache.clear()
         if not self._needs_compaction():
             return _sanitize_history(self.history)
         if not self.history:
@@ -755,7 +762,7 @@ class SummarizingMemory(AbstractMemory):
         agent's next planner step) sees the history. self.history itself
         is left unsanitized; the sanitation is the read-side view.
         """
-        self._token_budget_cache = {}
+        self._message_token_cache = {}
         self._refresh_cache = None
         self._zero_estimate_warned = False
         self._plugin_degraded_emitted = set()
@@ -1187,6 +1194,6 @@ class SummarizingMemory(AbstractMemory):
     def clear(self) -> None:
         """Clears the conversation history."""
         self.history = []
-        self._token_budget_cache.clear()
+        self._message_token_cache.clear()
         self._pinned_count = 0
         self._pinning_warning_active = False
