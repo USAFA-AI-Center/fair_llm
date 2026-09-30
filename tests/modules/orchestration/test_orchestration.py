@@ -36,6 +36,12 @@ from fairlib.core.message import Message
 from fairlib.core.session import JsonSessionStore, SessionStatus
 from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 
+# How long a test waits for a signal that proves progress (a second save, a
+# renew, a finished run). It bounds only a failing run; a passing run returns
+# as soon as the signal fires, so a loaded machine never turns a pass into a
+# timeout.
+_PATIENCE_SECONDS = 10.0
+
 
 class _Mem:
     def __init__(self) -> None:
@@ -575,10 +581,10 @@ async def test_periodic_session_save_preserves_attempt_metadata(tmp_path: Path):
         )
     )
 
-    saved_twice = await asyncio.to_thread(sessions.second_save.wait, 1.0)
+    saved_twice = await asyncio.to_thread(sessions.second_save.wait, _PATIENCE_SECONDS)
     assert saved_twice is True
     release_agent.set()
-    finished = await asyncio.wait_for(run_task, timeout=1.0)
+    finished = await asyncio.wait_for(run_task, timeout=_PATIENCE_SECONDS)
 
     assert finished is not None
     assert all(item["attempt"] == 1 for item in sessions.saved_metadata)
@@ -654,11 +660,11 @@ async def test_run_one_renews_during_restart_backoff(tmp_path: Path):
         _runner(queue, tmp_path, worker_id="second", limits=limits).run_one(agent)
     )
 
-    renewed = await asyncio.to_thread(queue.renewed.wait, 1.0)
+    renewed = await asyncio.to_thread(queue.renewed.wait, _PATIENCE_SECONDS)
     assert renewed is True
     assert agent.arun_calls == 0
     release_agent.set()
-    finished = await asyncio.wait_for(run_task, timeout=1.0)
+    finished = await asyncio.wait_for(run_task, timeout=_PATIENCE_SECONDS)
     assert finished is not None
     assert finished.status is JobStatus.SUCCEEDED
 

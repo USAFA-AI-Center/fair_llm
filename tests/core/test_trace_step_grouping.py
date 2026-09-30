@@ -183,3 +183,25 @@ async def test_a_failed_run_trace_groups_each_model_call_under_its_step():
         for step in trace.steps
     }
     assert by_step == {0: ["call-0"], 1: ["call-1"]}
+
+
+def test_a_request_event_is_traced_beside_its_invocation():
+    from fairlib.core.events import ModelRequestEvent
+
+    request = ModelRequestEvent(
+        model_name="m",
+        provider="p",
+        request_digest="ab" * 16,
+        roles=("system", "user"),
+    )
+    trace = _record(_step(0), request, _invocation())
+    assert _grouped(trace) == {
+        0: [
+            (0, "AgentStepEvent"),
+            (1, "ModelRequestEvent"),
+            (2, "ModelInvocationEvent"),
+        ]
+    }
+    payload = trace.steps[0].events[1].payload
+    assert payload["roles"] == ["system", "user"]
+    assert payload["request_digest"] == "ab" * 16

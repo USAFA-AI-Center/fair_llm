@@ -11,8 +11,9 @@ append-only stream of framework events and groups them by agent step.
 You will see a real agent loop (local HuggingFace model plus calculator tool),
 a call to BaseAgent.arun_with_trace (same behavior as arun, but it also returns
 an AgentRunTrace), the recorded event stream, and then each agent step with
-the events it grouped under it: the model call that produced the step (with
-its token usage and stop reason), the tool call and its observation. The
+the events it grouped under it: the request the model received (its role
+order), the model call that produced the step (with its token usage and stop
+reason), the tool call and its observation. The
 trace is also saved as JSON, which is the artifact a failed run is
 reproduced from. Any agent with an event bus can use arun_with_trace.
 
@@ -52,6 +53,9 @@ def describe(event_type: str, payload: dict[str, Any]) -> str:
             f"completion_tokens={usage.get('completion_tokens')} "
             f"done_reason={usage.get('done_reason')}"
         )
+    if event_type == "ModelRequestEvent":
+        roles = ", ".join(payload.get("roles") or ())
+        return f"roles as the provider received them: {roles}"
     if event_type == "AgentStepEvent":
         return (
             f"step {payload.get('step')} of max {payload.get('max_steps')}, "

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -179,7 +180,8 @@ def test_semgrep_avoid_eval_does_not_exclude_safe_calculator() -> None:
     )
     # Load-bearing excludes remain on sister rules.
     exec_ex = by_id["fairlib.avoid-exec"]["paths"]["exclude"]
-    assert "fairlib/modules/security/basic_security_manager.py" in exec_ex
+    assert "fairlib/modules/security/code_run.py" in exec_ex
+    assert "fairlib/modules/security/basic_security_manager.py" not in exec_ex
     assert "tests/modules/security/test_secure_configuration.py" in exec_ex
 
 
@@ -217,3 +219,173 @@ def test_qa_integrity_does_not_duplicate_pip_check() -> None:
     assert "pip check" not in integrity
     assert "lock --check" in integrity
     assert makefile.count("pip check") == 1
+
+
+def test_pip_audit_ignore_entries_all_carry_an_expiry() -> None:
+    """Every committed suppression names the date it must be re-reviewed by."""
+    from scripts.pip_audit_baseline import parse_ignore_ids_from_text
+
+    text = (ROOT / "scripts" / "pip-audit-ignore.txt").read_text(encoding="utf-8-sig")
+    ids, err = parse_ignore_ids_from_text(text, require_expiry=True)
+    assert err is None
+    assert ids
+
+
+def test_pip_audit_ignore_expiry_is_enforced() -> None:
+    """A passed expires= date and a missing one are both refused by the gate."""
+    from datetime import date
+
+    from scripts.pip_audit_baseline import parse_ignore_ids_from_text
+
+    line = "CVE-2025-66034  # fonttools==4.58.5  expires=2026-01-31\n"
+    ids, err = parse_ignore_ids_from_text(line, today=date(2026, 1, 31))
+    assert err is None and ids == ["CVE-2025-66034"]
+    ids, err = parse_ignore_ids_from_text(line, today=date(2026, 2, 1))
+    assert ids == [] and err is not None and "expired" in err
+    ids, err = parse_ignore_ids_from_text(
+        "CVE-2025-66034  # fonttools==4.58.5\n", require_expiry=True
+    )
+    assert ids == [] and err is not None and "expires=" in err
+    ids, err = parse_ignore_ids_from_text(
+        "CVE-2025-66034  # expires=2026-13-40\n", today=date(2026, 1, 1)
+    )
+    assert ids == [] and err is not None and "invalid expires" in err
+
+
+def test_semgrep_yaml_rule_allows_only_safe_loaders() -> None:
+    """A Loader= argument passes the yaml rule only when it names a safe loader."""
+    data = yaml.safe_load((ROOT / ".semgrep.yml").read_text(encoding="utf-8"))
+    by_id = {r["id"]: r for r in data["rules"]}
+    patterns = by_id["fairlib.yaml-unsafe-load"]["patterns"]
+    allowed = [p["pattern-not"] for p in patterns if "pattern-not" in p]
+    assert "yaml.load(..., Loader=...)" not in allowed
+    assert allowed
+    for pattern in allowed:
+        assert "SafeLoader" in pattern
+
+
+def test_gitleaks_scans_full_history_on_manual_dispatch() -> None:
+    """A manual security run scans every commit, not an empty HEAD..HEAD range."""
+    security = (ROOT / ".github" / "workflows" / "security.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "GITLEAKS_FULL_HISTORY" in security
+    assert "workflow_dispatch" in security
+    block = _makefile_recipe(
+        (ROOT / "Makefile").read_text(encoding="utf-8"), "qa-gitleaks"
+    )
+    assert "GITLEAKS_FULL_HISTORY" in block
+
+
+def test_ruff_gates_the_whole_tree() -> None:
+    """qa-fast lints and format-checks every tracked Python and Markdown code block."""
+    block = _makefile_recipe((ROOT / "Makefile").read_text(encoding="utf-8"), "qa-fast")
+    assert "$(RUFF) check ." in block
+    assert "$(RUFF) format --check ." in block
+
+
+def test_install_security_cli_resolves_dest_without_cdpath() -> None:
+    """A CDPATH in the environment cannot redirect the install directory."""
+    text = (ROOT / "scripts" / "install_security_cli.sh").read_text(encoding="utf-8")
+    assert 'DEST="$(CDPATH= cd -- "$DEST" && pwd)"' in text
+
+
+def test_qa_step_label_names_the_type_gate() -> None:
+    """The CI step that runs make qa says it includes the type check."""
+    data = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    )
+    names = [step.get("name", "") for step in data["jobs"]["unit-tests"]["steps"]]
+    assert any(name.startswith("make qa (") and "types" in name for name in names)
+
+
+def test_package_smoke_checks_the_evaluation_data_ships() -> None:
+    """The wheel carries the evaluation fixtures and routes the grid reads."""
+    block = _makefile_recipe(
+        (ROOT / "Makefile").read_text(encoding="utf-8"), "package-smoke"
+    )
+    assert "fairlib/evaluation/fixtures/data/prices.csv" in block
+    assert "fairlib/evaluation/routes.yml" in block
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert '"fairlib.evaluation" = ["fixtures/**/*"]' in pyproject
+
+
+def test_pip_audit_ignore_expiry_must_be_one_well_formed_date() -> None:
+    """A malformed expires= is refused as invalid, and a second one is refused."""
+    from datetime import date
+
+    from scripts.pip_audit_baseline import parse_ignore_ids_from_text
+
+    for line in (
+        "CVE-2025-66034  # expires=2026-1-5\n",
+        "CVE-2025-66034  # expires=soon\n",
+        "CVE-2025-66034  # expires=\n",
+    ):
+        ids, err = parse_ignore_ids_from_text(
+            line, today=date(2026, 1, 1), require_expiry=True
+        )
+        assert ids == [] and err is not None and "invalid expires" in err, line
+    ids, err = parse_ignore_ids_from_text(
+        "CVE-2025-66034  # expires=2026-02-01 expires=2027-02-01\n",
+        today=date(2026, 1, 1),
+    )
+    assert ids == [] and err is not None and "more than one expires" in err
+
+
+def _audit(*vulns: tuple[str, tuple[str, ...]]) -> dict:
+    return {
+        "dependencies": [
+            {
+                "name": "pkg",
+                "version": "1.0",
+                "vulns": [
+                    {"id": vid, "aliases": list(aliases), "fix_versions": []}
+                    for vid, aliases in vulns
+                ],
+            },
+            {"name": "clean", "version": "2.0", "vulns": []},
+        ]
+    }
+
+
+def test_pip_audit_verdict_reports_unignored_findings_and_stale_ids() -> None:
+    """A finding no id or alias covers fails; an ignore id nothing reports is stale."""
+    from scripts.pip_audit_baseline import audit_verdict
+
+    report = _audit(
+        ("PYSEC-2026-1", ("CVE-2026-1111",)),
+        ("GHSA-aaaa-bbbb-cccc", ()),
+    )
+    unignored, stale = audit_verdict(report, ["CVE-2026-1111", "PYSEC-2025-9"])
+    assert [(u["package"], u["id"]) for u in unignored] == [
+        ("pkg", "GHSA-aaaa-bbbb-cccc")
+    ]
+    assert stale == ["PYSEC-2025-9"]
+    assert audit_verdict(report, ["PYSEC-2026-1", "GHSA-aaaa-bbbb-cccc"]) == ([], [])
+
+
+def test_pip_audit_verdict_refuses_a_report_it_cannot_read() -> None:
+    from scripts.pip_audit_baseline import AuditReportError, audit_verdict
+
+    for bad in ({}, {"dependencies": "x"}, {"dependencies": [{"vulns": [{}]}]}):
+        with pytest.raises(AuditReportError):
+            audit_verdict(bad, [])
+
+
+def test_semgrep_yaml_rule_covers_every_unsafe_loader_entry_point() -> None:
+    """unsafe_load, full_load and the *_all forms are flagged like a bare load."""
+    data = yaml.safe_load((ROOT / ".semgrep.yml").read_text(encoding="utf-8"))
+    by_id = {r["id"]: r for r in data["rules"]}
+    patterns = by_id["fairlib.yaml-unsafe-load"]["patterns"]
+    either = [p["pattern-either"] for p in patterns if "pattern-either" in p]
+    assert len(either) == 1
+    flagged = {p["pattern"] for p in either[0]}
+    for call in (
+        "yaml.load(...)",
+        "yaml.load_all(...)",
+        "yaml.unsafe_load(...)",
+        "yaml.unsafe_load_all(...)",
+        "yaml.full_load(...)",
+        "yaml.full_load_all(...)",
+    ):
+        assert call in flagged

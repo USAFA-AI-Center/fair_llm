@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Iterable, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Iterable, Mapping, Optional, Tuple
 
 from fairlib.core.errors import CapabilityAttenuationError, ConfigurationError
-from fairlib.core.limits import type_name
+from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.sandbox import JsonValue
+
+if TYPE_CHECKING:
+    from fairlib.core.interfaces.tools import AbstractTool
 
 
 def normalize_path_grant(path: str) -> str:
@@ -208,6 +211,39 @@ class CapabilityBag:
             path_prefixes=path_set,
             hosts=host_set,
             models=model_set,
+        )
+
+    @classmethod
+    def for_tools(
+        cls,
+        tools: Iterable["AbstractTool"],
+        *,
+        path_prefixes: Optional[Iterable[str]] = None,
+        hosts: Optional[Iterable[str]] = None,
+        models: Optional[Iterable[str]] = None,
+    ) -> "CapabilityBag":
+        """Build a bag granting exactly the given tools, plus the other grants.
+
+        Each tool is granted by its name and, when it declares one, by its
+        required_capability tag, so allows_tool admits it whichever of the
+        two a parent bag it is attenuated against holds; a tool that
+        declares no tag is granted by name alone. A name or tag is read as
+        its plain str (a str subclass, such as a StrEnum member, grants its
+        string value), and one that is not a non-empty str is skipped. Paths,
+        hosts and models are normalized as from_grants does.
+        """
+        grants: set[str] = set()
+        for tool in tools:
+            for grant in (
+                getattr(tool, "name", None),
+                getattr(tool, "required_capability", None),
+            ):
+                if exact_isinstance(grant, str):
+                    text = exact_str(grant)
+                    if text:
+                        grants.add(text)
+        return cls.from_grants(
+            tools=grants, path_prefixes=path_prefixes, hosts=hosts, models=models
         )
 
     def allows_tool(

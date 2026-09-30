@@ -45,7 +45,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
-import threading
 import time
 from dataclasses import dataclass, fields
 from enum import Enum
@@ -63,12 +62,11 @@ from typing import (
     cast,
 )
 
+from fairlib.conformance._bounded import CallDeadlineError, bounded_await, off_loop
 from fairlib.conformance.tools import (
-    CallDeadlineError,
     CheckStatus,
     ConformanceFinding,
     ConformanceReport,
-    bounded_await,
 )
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -78,7 +76,11 @@ from fairlib.core.errors import (
     FairlibError,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
+from fairlib.core.events import (
+    ModelInvocationEvent,
+    ModelInvocationOutcome,
+    ModelRequestEvent,
+)
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
@@ -92,7 +94,7 @@ from fairlib.core.limits import (
     exception_text,
     exception_type_name,
 )
-from fairlib.core.message import Message, Usage
+from fairlib.core.message import ROLE_VOCABULARY, Message, Usage
 from fairlib.core.security_context import security_manager_scope
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
@@ -117,15 +119,15 @@ def default_sample_messages() -> List[Message]:
 class ChatModelConformanceCase:
     """What the suite needs to know about one chat model.
 
-    The behavioral checks call the model up to twenty-six times per report
-    (twenty-four one-shot calls plus one sync and one async stream when the
-    case supplies a recorded request, a failure mode, and a vision
-    sample; the deny path of model_capability_gating is one of the
-    twenty-four and never reaches the wire, and generation_option_handling
-    spends one call per name of the neutral vocabulary), so the sample
-    must be safe to
-    repeat; a case pointed at a paid live endpoint spends real money per
-    report. The suite's own tests pin the count.
+    The behavioral checks call the model up to twenty-eight times per
+    report (twenty-five one-shot calls plus one sync and two async streams
+    when the case supplies a recorded request, a failure mode, and a vision
+    sample, and the model declares streaming; the deny path of
+    model_capability_gating is one of the twenty-five and never reaches the
+    wire, and generation_option_handling spends one call per name of the
+    neutral vocabulary), so the sample must be safe to repeat; a case
+    pointed at a paid live endpoint spends real money per report. The
+    suite's own tests pin the count.
 
     Attributes:
         model: The chat model under test, fully constructed.
@@ -221,67 +223,9 @@ def _suite_cancelled() -> bool:
     return task is not None and bool(task.cancelling())
 
 
-def _close_stray(value: object) -> None:
-    """Close a coroutine nobody will await; other values need no teardown.
-
-    An unstarted async generator is collected quietly, so only a coroutine
-    needs the explicit close.
-    """
-    if asyncio.iscoroutine(value):
-        value.close()
-
-
 async def _off_loop(case: ChatModelConformanceCase, read: Callable[[], _T]) -> _T:
-    """One synchronous touch of the model, off the loop thread, under the bound.
-
-    The whole closure runs on its own daemon thread, the attribute lookup
-    included, so a member that blocks when it is read stalls that thread,
-    never the loop; the bound fires, and because the thread is a daemon
-    outside any executor, neither loop shutdown nor interpreter exit waits
-    on an abandoned touch.
-    """
-    loop = asyncio.get_running_loop()
-    future: asyncio.Future[_T] = loop.create_future()
-
-    def _worker() -> None:
-        error: Optional[BaseException] = None
-        result: object = None
-        try:
-            result = read()
-        except BaseException as exc:
-            error = exc
-
-        def _deliver() -> None:
-            if future.cancelled():
-                # The bound already fired; a result delivered too late is
-                # closed so it does not warn at collection.
-                _close_stray(result)
-            elif error is not None:
-                future.set_exception(error)
-            else:
-                # The closure's real return type is pinned by the caller's
-                # own annotation on read.
-                future.set_result(cast(_T, result))
-
-        try:
-            loop.call_soon_threadsafe(_deliver)
-        except RuntimeError:
-            # The loop is already closed; a touch that outlived the report
-            # has nobody left to deliver to.
-            _close_stray(result)
-
-    threading.Thread(
-        target=_worker, name="fairlib-conformance-touch", daemon=True
-    ).start()
-    try:
-        return await case.call(future)
-    except BaseException:
-        # The deadline can fire in the same loop iteration that delivered
-        # the result, in which case the future holds a value nobody will
-        # read; it is closed here so it cannot leak.
-        if future.done() and not future.cancelled() and future.exception() is None:
-            _close_stray(future.result())
-        raise
+    """One synchronous touch of the model, off the loop thread, under the case's bound."""
+    return await off_loop(read, case.call)
 
 
 async def _acall(
@@ -1118,6 +1062,153 @@ async def _check_model_invocation_event(
             await _off_loop(case, lambda: case.model.bind_event_bus(previous))
 
 
+def _request_event_problem(request: ModelRequestEvent, captures: bool) -> Optional[str]:
+    """What is wrong with one published request event, or None when it conforms."""
+    roles = request.roles
+    if not exact_isinstance(roles, tuple) or not roles:
+        return "the request event's roles are not a non-empty tuple"
+    foreign = [
+        role
+        for role in roles
+        if not exact_isinstance(role, str) or role not in ROLE_VOCABULARY
+    ]
+    if foreign:
+        return (
+            f"roles {foreign!r} are not in fairlib's Role vocabulary "
+            f"({', '.join(sorted(ROLE_VOCABULARY))}); map the provider's "
+            "names back"
+        )
+    rendered = request.rendered
+    if rendered is not None and not captures:
+        return (
+            "the request event carries rendered text while the model's "
+            "capture_rendered_prompt is off; rendered text is published only "
+            "under that opt-in (publish through AbstractChatModel._emit_request)"
+        )
+    if rendered is not None and not exact_isinstance(rendered, str):
+        return "the request event's rendered text is not a str"
+    return None
+
+
+def _count_problem(name: str, count: int) -> str:
+    """The detail for a call that published other than one request event."""
+    detail = (
+        f"{name} published {count} ModelRequestEvent(s); exactly one per call "
+        "is the contract (AbstractChatModel._emit_request)"
+    )
+    if count == 0:
+        detail += (
+            "; the roles passed to _emit_request may have been outside "
+            "fairlib's Role vocabulary, which it refuses to publish (see the "
+            "warning log)"
+        )
+    return detail
+
+
+async def _check_request_event(case: ChatModelConformanceCase) -> ConformanceFinding:
+    """Pin one ModelRequestEvent per call, joined to its ModelInvocationEvent.
+
+    One ainvoke must publish exactly one request event whose request_digest,
+    model_name and provider equal the invocation event's, whose roles are a
+    non-empty tuple drawn from fairlib's Role vocabulary, and whose rendered
+    text is None unless the model's capture_rendered_prompt is True (a str
+    when it is). When the model declares streaming, one astream over the
+    same messages must publish exactly one request event held to the same
+    roles and rendered rules; a stream has no invocation event, so there is
+    no digest join. The bus is restored as in model_invocation_event.
+    """
+    check = "request_event"
+    bus = AgentEventBus()
+    requests: List[ModelRequestEvent] = []
+    invocations: List[ModelInvocationEvent] = []
+    bus.subscribe(ModelRequestEvent, requests.append)
+    bus.subscribe(ModelInvocationEvent, invocations.append)
+
+    def _captures() -> bool:
+        return getattr(case.model, "capture_rendered_prompt", False) is True
+
+    def _declares_streaming() -> bool:
+        capabilities = case.model.get_model_capabilities()
+        if not exact_isinstance(capabilities, ModelCapabilities):
+            return False
+        return capabilities.streaming is True
+
+    async def _drain_async() -> None:
+        stream = await _off_loop(case, lambda: case.model.astream(case.messages))
+        async for _chunk in stream:
+            pass
+
+    try:
+        previous = await _off_loop(
+            case, lambda: getattr(case.model, "_event_bus", None)
+        )
+        await _off_loop(case, lambda: case.model.bind_event_bus(bus))
+    except Exception as exc:
+        return _failed(check, f"bind_event_bus raised {_failure_text(exc)}")
+    try:
+        try:
+            captures = await _off_loop(case, _captures)
+        except Exception as exc:
+            return _failed(
+                check, f"reading capture_rendered_prompt raised {_failure_text(exc)}"
+            )
+        try:
+            await _acall(case, lambda: case.model.ainvoke(case.messages))
+        except Exception as exc:
+            return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+        if len(requests) != 1:
+            return _failed(check, _count_problem("ainvoke", len(requests)))
+        request = requests[0]
+        if len(invocations) != 1:
+            # The join is unobservable; model_invocation_event reports the
+            # missing or doubled accounting event.
+            return _skipped(
+                check,
+                f"the call emitted {len(invocations)} ModelInvocationEvent(s), so "
+                "the request event has nothing to join",
+            )
+        invocation = invocations[0]
+        if request.request_digest != invocation.request_digest:
+            return _failed(
+                check,
+                "the request event's request_digest differs from the invocation "
+                "event's; pass the call's own messages to _emit_request",
+            )
+        if (request.model_name, request.provider) != (
+            invocation.model_name,
+            invocation.provider,
+        ):
+            return _failed(check, "the request event names another model")
+        problem = _request_event_problem(request, captures)
+        if problem is not None:
+            return _failed(check, problem)
+        detail = f"roles {', '.join(request.roles)}"
+        try:
+            streams = await _off_loop(case, _declares_streaming)
+        except Exception as exc:
+            return _failed(
+                check, f"get_model_capabilities() raised {_failure_text(exc)}"
+            )
+        if not streams:
+            return _passed(
+                check, f"{detail}; the model declares no streaming, so no astream"
+            )
+        requests.clear()
+        try:
+            await case.call(_drain_async())
+        except Exception as exc:
+            return _failed(check, f"astream raised {_failure_text(exc)}")
+        if len(requests) != 1:
+            return _failed(check, _count_problem("astream", len(requests)))
+        problem = _request_event_problem(requests[0], captures)
+        if problem is not None:
+            return _failed(check, f"astream: {problem}")
+        return _passed(check, f"{detail}; astream publishes one event too")
+    finally:
+        if previous is not None:
+            await _off_loop(case, lambda: case.model.bind_event_bus(previous))
+
+
 _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("declared_surface", _check_declared_surface),
     ("describe_config", _check_describe_config),
@@ -1131,6 +1222,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("output_budget_accepted", _check_output_budget),
     ("generation_option_handling", _check_generation_option_handling),
     ("model_invocation_event", _check_model_invocation_event),
+    ("request_event", _check_request_event),
     ("sync_async_parity", _check_sync_async_parity),
     ("streaming_consistency", _check_streaming),
     ("typed_failure", _check_typed_failure),

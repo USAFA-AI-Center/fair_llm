@@ -9,6 +9,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The run trace (`TraceRecorder`, `BaseAgent.arun_with_trace`) records
+  `DegradedResponseEvent`, `ToolInputRepairedEvent`,
+  `PlannerKvFallbackEvent`, `LeadingJsonRecoveredEvent` and
+  `MarkdownFenceStrippedEvent`, so a degraded or recovered run is
+  reproducible from its trace, and renders an exception (in an event payload
+  and as the run's `error_type` / `error_message`) through
+  `exception_type_name` and `exception_text`, classified with
+  `exact_isinstance`. `BaseAgent.arun_with_trace` stores `last_trace` when the
+  run is cancelled as well as when it raises, then re-raises.
+
+- The tool conformance suite runs every static check, and every declared
+  attribute a behavioral check reads, on a worker thread under the case's
+  `timeout_seconds`, so a tool property that blocks is a timed-out finding
+  instead of a hung event loop; both suites share one bound
+  (`fairlib.conformance._bounded`), and the worker thread runs in a copy of
+  the caller's context, so a security manager bound where the suite runs is
+  bound there too.
+
+- `make qa-fast` runs `ruff check .` and `ruff format --check .`, so the
+  whole tree (stubs and README code blocks included) is the lint gate;
+  `make package-smoke` holds the installed wheel's pyright type completeness
+  to the committed floor in `scripts/pyright-floor.txt`
+  (`pyright_baseline.py check-verifytypes --floor`); the CI step label names
+  the type gate; `scripts/install_security_cli.sh` resolves its directory
+  with CDPATH cleared.
+
+- Semgrep is green over the tree and runs in CI (the `semgrep.yml`
+  workflow): the exec exclusion names `fairlib/modules/security/code_run.py`,
+  the one place model-written code runs, confined; the test files that run
+  fixed sources in-process are excluded per file with the reason; the YAML
+  rule accepts only `SafeLoader`, `CSafeLoader` and fairlib's alias-refusing
+  SafeLoader subclass. A manual (`workflow_dispatch`) security run scans the
+  whole git history with gitleaks (`make qa-gitleaks GITLEAKS_FULL_HISTORY=1`).
+
+- Runtime dependencies are what fairlib imports: beautifulsoup4, matplotlib,
+  pypdf, pypdf2, python-dotenv and typer are not declared (matplotlib is a
+  `test` dependency, for sandboxed code in the security suite); posthog is
+  pinned to 5.4.0, the release whose `capture` signature chromadb 1.0.13
+  calls, and fairlib's chroma client runs with `anonymized_telemetry=False`;
+  pydantic is 2.13.5 with pydantic-core 2.46.5; anyio 4.15.1, httpx2 and
+  httpcore2 2.13.1 (with idna 3.18), accelerate 1.15.0 and oauthlib 4.0.0
+  clear their advisories. `tests/test_dependency_declarations.py` holds the
+  declared set to fairlib's imports. The pip-audit baseline lists only the
+  advisories a live audit reports, each with its own `expires=` date, and
+  `scripts/pip_audit_baseline.py` refuses an entry with no date or a passed
+  one.
+
 - **Breaking:** bare tool_input text (a value in its own right, or one JSON
   string literal) is wrapped only into a single plain-text target: the
   schema's one property, or its one required property with the rest
@@ -955,6 +1002,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `SafeCalculatorTool` raises `ToolInvocationError` for arithmetic it
+  cannot do (`10 / 0`), never an untyped `ZeroDivisionError`.
+
+- `scripts/pip_audit_baseline.py` (`make qa-security`) fails on an ignore id
+  that pip-audit no longer reports (by id or alias), on a malformed
+  `expires=` value and on a second `expires=` on one line; the semgrep yaml
+  rule also flags `yaml.load_all`, `unsafe_load`, `full_load` and their
+  `_all` forms.
+
+- `ToolCallRetryEvent` is exported from `fairlib.core.events` (`__all__`).
+
 - A recursive type alias (`TypeAliasType("Nested", List[Union[int,
   "Nested"]])`) in a tool input renders: the catalog and every refusal
   hint name the alias where it recurs.
@@ -1111,6 +1169,105 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that no grade was produced.
 
 ### Added
+
+- `fairlib.core.config.settings_overlay(overlay)`: a context manager that
+  sets dotted settings paths on the settings singleton for the duration of a
+  block; every value is validated through its section's schema before
+  anything changes (a refused overlay is a `ConfigurationError` and changes
+  nothing), and every field is restored on exit, normal or raised. The
+  overlay is process-global, so one is active at a time: entering a second
+  one (nested, in another coroutine or in another thread) is a
+  `ConfigurationError`. `fairlib.evaluation.conditions.applied` runs a
+  condition's overlay through it.
+
+- `CapabilityBag.for_tools(tools, *, path_prefixes=, hosts=, models=)`: a bag
+  granting exactly the given tools, each by its name and, when it declares
+  one, by its `required_capability` tag, each read as its plain string (a
+  `StrEnum` name grants its value). `WorkerAgentTool`'s default child
+  bag (intersected with the parent bag) and the evaluation grid's per-task
+  bag are both built with it.
+
+- `Resilience.circuit_open()`: whether the provider's circuit breaker would
+  refuse a call now, answered without changing it (no breaker created, no
+  state moved, no probe slot taken; `CircuitBreaker.refuses_calls` and
+  `CircuitBreakerRegistry.refuses` underneath).
+
+- `fairlib.evaluation`, a shipped proving instrument beside `fairlib.chaos`
+  and `fairlib.conformance`: a typed set of 24 multi-step tasks with
+  deterministic checkers over packaged fixtures (dependent chains,
+  independent calls, lookup then compute, write then read, erroring tools,
+  enumerating tools; file, shell, calculator and calculus tools); named
+  settings conditions applied and restored around a run (`C0`, the baseline); a runner typed against
+  fairlib's contracts that records every model call's request (the
+  `ModelRequestEvent` roles and, when captured, the rendered prompt), its
+  accounting and the events that followed it as JSONL per (route, planner,
+  condition), every count read from a typed event and every verdict from
+  the task's deterministic checker, an operational provider failure (rate
+  limit, timeout, connection, server error, quota, auth, open circuit)
+  recorded as a gap and re-run once with both attempts kept, while a request
+  the provider refused, a context overflow or an unusable reply is a miss; a report that refuses malformed
+  evidence and renders the per-cell SUMMARY table and a DIFF between two
+  runs with the regression rule; routes as model aliases in a settings document
+  (`fairlib/evaluation/routes.yml`) built by `ModelManager`; and
+  `python -m fairlib.evaluation run|report`. `make package-smoke` checks the
+  fixtures and routes ship in the wheel. The runner runs each task through
+  `BaseAgent.arun_with_trace`, and `calls.jsonl` groups the run trace's event
+  records by model call: `call_index`, `request_digest`, `request` (the
+  `ModelRequestEvent` record, whose payload carries `roles` and `rendered`,
+  or null), `invocation` (the `ModelInvocationEvent` record) and `events`
+  (the records that followed the call), each in the trace's `sequence` /
+  `event_type` / `timestamp` / `payload` form; a task past its deadline keeps
+  the calls recorded before it, and a failed run's exception is classified
+  with `exact_isinstance`. A cell's earlier `cell.json` is removed when the
+  cell starts, so a re-run cut short reads as incomplete. A checker opens a
+  fixture file by walking its relative path from a descriptor on the task
+  root one component at a time without following any link (an absolute path
+  or a "." or ".." part is refused; a platform that cannot open relative to
+  a directory descriptor falls back to a strict resolve under the root), and
+  the opened descriptor must be a regular file. The report
+  refuses evidence that is not UTF-8 with a `ConfigurationError`. A
+  routes document may set only `api_keys`, `models`, `default_model` and
+  `llm` (`composition.ROUTE_SECTIONS`); any other section is a
+  `ConfigurationError`, since every other setting comes from the live
+  settings singleton. The package advertises `run_cell`, `CellResult`,
+  `TaskResult`, `TASKS`, `select_tasks`, `task_by_id`, `CONDITIONS`,
+  `Condition`, `condition_by_name` and `write_report`; every other name is
+  imported from its module.
+
+- `ModelRequestEvent` on the event bus: every chat-model adapter publishes
+  the role sequence of each request as it reaches the provider, in
+  fairlib's Role vocabulary (a provider's own role name mapped back, a
+  system instruction sent outside the message list counted as one leading
+  system turn), through its bound bus, joined to `ModelInvocationEvent` by
+  `request_digest`, and the structured trace records it. Adapters publish
+  through `AbstractChatModel._emit_request`. `HuggingFaceAdapter` and
+  `OllamaAdapter` constructed with `capture_rendered_prompt=True` also
+  publish the exact text the model reads (Ollama asks the server for its
+  template render with a render-only request); it is off by default and
+  bounded by `limits.mal.max_rendered_prompt_chars` (0 = unlimited).
+  `AbstractChatModel.capture_rendered_prompt` (default `False`) holds that
+  opt-in on the interface: `_emit_request` publishes `rendered` as `None`
+  unless the flag is exactly `True`, whatever an adapter passes; an adapter
+  that can render its prompt takes the flag as a constructor argument
+  (settings `models.<alias>.kwargs.capture_rendered_prompt`), sets it through
+  `_init_capture_rendered_prompt` (a non-bool is a `ConfigurationError`
+  naming the adapter class) and reports it in `describe_config` through
+  `_capture_rendered_prompt_kwargs`. `ModelRequestEvent.roles` is
+  `tuple[Role, ...]`, `_emit_request` takes `Sequence[Role]`, and
+  `fairlib.core.message.ROLE_VOCABULARY` is the one run-time set of Role
+  names. OllamaAdapter's render request runs under the adapter's call
+  deadline, asks for at most one token (a server that ignores the render-only
+  flag cannot run a second full generation), is skipped while the provider's
+  circuit breaker refuses calls, and a server that answers without the
+  rendered text is logged once and not asked again; HuggingFaceAdapter
+  prepares nothing for the event when no bus is bound; GeminiAdapter reports
+  the leading system role whenever it sends a system instruction, an empty
+  one included. Conformance check `request_event` pins one event per
+  one-shot call joined by digest, drives one `astream` when the model
+  declares streaming and requires exactly one event there, fails rendered
+  text published while capture is off, and, when a call publishes no event,
+  says the roles may have been outside the vocabulary `_emit_request` refuses
+  to publish. A full chat-model report spends up to 28 calls.
 
 - `AbstractTool.executables` (issue 48): a read+execute grant of named host
   programs for the tool's isolated child, not a bound on what it executes; the

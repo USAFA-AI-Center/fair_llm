@@ -42,11 +42,20 @@ from fairlib.core.interfaces.llm import (
     ModelDescription,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_openai_response
 
 logger = get_logger(__name__)
+
+
+def _payload_roles(prepared: List["ChatCompletionMessageParam"]) -> List[Role]:
+    """The role of each prepared message, in the order the API receives them.
+
+    Each name is passed as read; _emit_request refuses one outside the Role
+    vocabulary at run time.
+    """
+    return [cast(Role, str(entry["role"])) for entry in prepared]
 
 
 class OpenAIAdapter(AbstractChatModel):
@@ -174,6 +183,7 @@ class OpenAIAdapter(AbstractChatModel):
         kwargs = self._request_options(kwargs)
         openai_messages = self._prepare_messages(messages)
         with self._invocation(messages) as call:
+            self._emit_request(messages, _payload_roles(openai_messages))
             try:
                 response = self.sync_client.chat.completions.create(
                     model=self.model_name, messages=openai_messages, **kwargs
@@ -202,23 +212,25 @@ class OpenAIAdapter(AbstractChatModel):
         self._enforce_model_capability()
         kwargs = self._request_options(kwargs)
 
-        async def _call() -> Message:
-            openai_messages = self._prepare_messages(messages)
-            try:
-                response = await self.async_client.chat.completions.create(
-                    model=self.model_name, messages=openai_messages, **kwargs
-                )
-                response_message = response.choices[0].message
-                return Message(
-                    role="assistant",
-                    content=response_message.content,
-                    tool_calls=response_message.tool_calls,
-                    usage=usage_from_openai_response(response),
-                )
-            except Exception as e:
-                raise DegradedResponse.classify(e, provider="openai") from e
-
         with self._invocation(messages) as call:
+            openai_messages = self._prepare_messages(messages)
+            self._emit_request(messages, _payload_roles(openai_messages))
+
+            async def _call() -> Message:
+                try:
+                    response = await self.async_client.chat.completions.create(
+                        model=self.model_name, messages=openai_messages, **kwargs
+                    )
+                    response_message = response.choices[0].message
+                    return Message(
+                        role="assistant",
+                        content=response_message.content,
+                        tool_calls=response_message.tool_calls,
+                        usage=usage_from_openai_response(response),
+                    )
+                except Exception as e:
+                    raise DegradedResponse.classify(e, provider="openai") from e
+
             return call.completed(await self._resilience.invoke_async(_call))
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
@@ -233,6 +245,7 @@ class OpenAIAdapter(AbstractChatModel):
         self._enforce_model_capability()
         kwargs = self._request_options(kwargs)
         openai_messages = self._prepare_messages(messages)
+        self._emit_request(messages, _payload_roles(openai_messages))
         try:
             stream = self.sync_client.chat.completions.create(
                 model=self.model_name, messages=openai_messages, stream=True, **kwargs
@@ -256,9 +269,10 @@ class OpenAIAdapter(AbstractChatModel):
         """
         self._enforce_model_capability()
         kwargs = self._request_options(kwargs)
+        openai_messages = self._prepare_messages(messages)
+        self._emit_request(messages, _payload_roles(openai_messages))
 
         async def _call() -> AsyncIterator[Message]:
-            openai_messages = self._prepare_messages(messages)
             try:
                 stream = await self.async_client.chat.completions.create(
                     model=self.model_name,

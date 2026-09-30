@@ -51,7 +51,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_gemini_response
 
@@ -151,6 +151,24 @@ def _text_of(response: object) -> Optional[str]:
     except Exception:  # noqa: BLE001 - the response is provider data
         return None
     return text if exact_isinstance(text, str) else None
+
+
+def _payload_roles(request: Dict[str, Any]) -> List[Role]:
+    """The roles the API receives, in fairlib's vocabulary.
+
+    The system instruction travels in the config, outside the contents,
+    and counts as one leading system turn; the API's model role is
+    fairlib's assistant.
+    """
+    config = request.get("config")
+    has_system = getattr(config, "system_instruction", None) is not None
+    roles: List[Role] = ["system"] if has_system else []
+    for content in request.get("contents", ()):
+        role = getattr(content, "role", None)
+        # Any other name is passed as read; _emit_request refuses one
+        # outside the Role vocabulary at run time.
+        roles.append("assistant" if role == "model" else cast(Role, str(role)))
+    return roles
 
 
 class GeminiAdapter(AbstractChatModel):
@@ -407,6 +425,7 @@ class GeminiAdapter(AbstractChatModel):
         kwargs = self._checked_call_options(kwargs)
         request = self._request(messages, kwargs)
         with self._invocation(messages) as call:
+            self._emit_request(messages, _payload_roles(request))
             try:
                 response = self.client.models.generate_content(**request)
             except Exception as e:
@@ -434,6 +453,7 @@ class GeminiAdapter(AbstractChatModel):
             return self._reply(response)
 
         with self._invocation(messages) as call:
+            self._emit_request(messages, _payload_roles(request))
             return call.completed(await self._resilience.invoke_async(_call))
 
     def _chunk(self, response: Any) -> Message:
@@ -461,6 +481,7 @@ class GeminiAdapter(AbstractChatModel):
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
         request = self._request(messages, kwargs)
+        self._emit_request(messages, _payload_roles(request))
         try:
             for chunk in self.client.models.generate_content_stream(**request):
                 yield self._chunk(chunk)
@@ -480,6 +501,7 @@ class GeminiAdapter(AbstractChatModel):
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
         request = self._request(messages, kwargs)
+        self._emit_request(messages, _payload_roles(request))
 
         async def _call() -> AsyncIterator[Message]:
             try:

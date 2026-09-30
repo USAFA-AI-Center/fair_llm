@@ -18,11 +18,13 @@ evidence.
 The tool under test is untrusted: every attribute is read under a guard,
 every rendered text is measured as an exact str, and a case may set
 timeout_seconds so an acall that never returns is a finding instead of a
-hang. The bound covers what is awaited: a body, or a declared attribute
-read by a static check, that blocks the thread without ever yielding
-(time.sleep, a synchronous socket, a property that spins) cannot be
-preempted from inside the loop; that hang is a property of running the
-tool at all, and the loop check reports the shape when it can see it.
+hang. Every static check, and every declared attribute a behavioral check
+reads, runs on a worker thread under the same bound, so a property that
+blocks (time.sleep, a synchronous socket, a spin) is a timed-out finding,
+never a hung loop. A tool body that blocks the thread without ever yielding
+cannot be preempted from inside the loop; that hang is a property of
+running the tool at all, and the loop check reports the shape when it can
+see it.
 
 The executor the backstop check builds carries the case's security
 manager, or the one bound where the suite runs (security_manager_scope)
@@ -72,9 +74,9 @@ from typing import (
 
 from pydantic import BaseModel, ValidationError
 
+from fairlib.conformance._bounded import CallDeadlineError, bounded_await, off_loop
 from fairlib.core.errors import (
     ConfigurationError,
-    FairlibError,
     SandboxUnavailableError,
     ToolInvocationError,
 )
@@ -97,6 +99,7 @@ from fairlib.core.limits import (
     exact_str,
     exception_text,
     exception_type_name,
+    type_name,
 )
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.prompts.builders import PromptBuilder
@@ -250,10 +253,10 @@ class ToolConformanceCase:
         try:
             name = self.tool.name
         except Exception:
-            return type(self.tool).__name__
+            return type_name(self.tool, "tool")
         if exact_isinstance(name, str) and name:
             return exact_str(name)
-        return type(self.tool).__name__
+        return type_name(self.tool, "tool")
 
     def prepare(self) -> None:
         """Run the reset hook; a hook that raises is a ResetHookError."""
@@ -322,30 +325,6 @@ class ToolConformanceCase:
 
 class ResetHookError(ConfigurationError):
     """A case's reset hook raised: the case is at fault, not the tool."""
-
-
-class CallDeadlineError(FairlibError):
-    """A call of the subject ran past the case's timeout_seconds and returned late."""
-
-
-async def bounded_await(awaitable: Awaitable[_R], timeout_seconds: float) -> _R:
-    """Await a call of the subject under test within timeout_seconds (0 = unbounded).
-
-    A body that swallows its cancellation and returns late is still over
-    the deadline: the elapsed time is checked on return as well. Both
-    conformance suites bound their calls through here.
-    """
-    if timeout_seconds <= 0:
-        return await awaitable
-    started = time.perf_counter()
-    result = await asyncio.wait_for(awaitable, timeout=timeout_seconds)
-    elapsed = time.perf_counter() - started
-    if elapsed > timeout_seconds:
-        raise CallDeadlineError(
-            f"the call returned after {elapsed:.3f}s, "
-            f"over timeout_seconds={timeout_seconds}"
-        )
-    return result
 
 
 @dataclass(frozen=True)
@@ -474,7 +453,7 @@ def _unreached(
     reached = ", ".join(sorted(level.value for level in levels)) or "no level"
     return (
         f"the dispatch of {name} runs in a child at the {required.value} level, "
-        f"which {type(manager).__name__} does not reach on this host "
+        f"which {type_name(manager)} does not reach on this host "
         f"(it reaches {reached})"
     )
 
@@ -555,7 +534,7 @@ def _rendered(result: ToolOutput) -> Tuple[Optional[str], str]:
     """
     raw = result.render()
     if not exact_isinstance(raw, str):
-        return None, f"render() returned {type(raw).__name__}, not a str"
+        return None, f"render() returned {type_name(raw)}, not a str"
     return exact_str(raw), ""
 
 
@@ -567,7 +546,7 @@ def _case_input_error(
     if inspect.isclass(schema) and issubclass(schema, BaseModel):
         if not exact_isinstance(tool_input, schema):
             return (
-                f"case error: {field} is {type(tool_input).__name__}, "
+                f"case error: {field} is {type_name(tool_input)}, "
                 f"not the tool's input_schema {schema.__name__}"
             )
     return ""
@@ -576,7 +555,7 @@ def _case_input_error(
 # The declared contract.
 
 
-async def _check_name(case: ToolConformanceCase) -> ConformanceFinding:
+def _check_name(case: ToolConformanceCase) -> ConformanceFinding:
     name = getattr(case.tool, "name", None)
     if not exact_isinstance(name, str):
         return _failed("name", "name must be a non-empty str")
@@ -590,14 +569,14 @@ async def _check_name(case: ToolConformanceCase) -> ConformanceFinding:
     return _passed("name", name)
 
 
-async def _check_description(case: ToolConformanceCase) -> ConformanceFinding:
+def _check_description(case: ToolConformanceCase) -> ConformanceFinding:
     description = getattr(case.tool, "description", None)
     if not exact_isinstance(description, str) or not exact_str(description).strip():
         return _failed("description", "description must be a non-empty str")
     return _passed("description", f"{len(exact_str(description))} chars")
 
 
-async def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
+def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
     schema = getattr(case.tool, "input_schema", None)
     if not (inspect.isclass(schema) and issubclass(schema, BaseModel)):
         return _failed(
@@ -680,14 +659,14 @@ def _plainly_named(field: object) -> bool:
     )
 
 
-async def _check_output_schema(case: ToolConformanceCase) -> ConformanceFinding:
+def _check_output_schema(case: ToolConformanceCase) -> ConformanceFinding:
     schema = getattr(case.tool, "output_schema", None)
     if not (inspect.isclass(schema) and issubclass(schema, ToolOutput)):
         return _failed("output_schema", "output_schema must be a ToolOutput subclass")
     return _passed("output_schema", schema.__name__)
 
 
-async def _check_side_effect(case: ToolConformanceCase) -> ConformanceFinding:
+def _check_side_effect(case: ToolConformanceCase) -> ConformanceFinding:
     side_effect = getattr(case.tool, "side_effect", None)
     if not exact_isinstance(side_effect, SideEffect):
         return _failed(
@@ -697,7 +676,7 @@ async def _check_side_effect(case: ToolConformanceCase) -> ConformanceFinding:
     return _passed("side_effect", side_effect.value)
 
 
-async def _check_capability(case: ToolConformanceCase) -> ConformanceFinding:
+def _check_capability(case: ToolConformanceCase) -> ConformanceFinding:
     capability = getattr(case.tool, "required_capability", None)
     if capability is None:
         return _passed("required_capability", "none declared")
@@ -709,7 +688,7 @@ async def _check_capability(case: ToolConformanceCase) -> ConformanceFinding:
     return _passed("required_capability", exact_str(capability))
 
 
-async def _check_network_declaration(case: ToolConformanceCase) -> ConformanceFinding:
+def _check_network_declaration(case: ToolConformanceCase) -> ConformanceFinding:
     check = "network_declaration"
     reaches = getattr(case.tool, "reaches_network", False)
     if not exact_isinstance(reaches, bool):
@@ -737,7 +716,7 @@ async def _check_network_declaration(case: ToolConformanceCase) -> ConformanceFi
     return _passed(check, "no network")
 
 
-async def _check_isolation_declaration(case: ToolConformanceCase) -> ConformanceFinding:
+def _check_isolation_declaration(case: ToolConformanceCase) -> ConformanceFinding:
     check = "isolation_declaration"
     isolation = getattr(case.tool, "isolation", None)
     if isolation is not None and not exact_isinstance(isolation, IsolationLevel):
@@ -775,7 +754,7 @@ async def _check_isolation_declaration(case: ToolConformanceCase) -> Conformance
     )
 
 
-async def _check_executables(case: ToolConformanceCase) -> ConformanceFinding:
+def _check_executables(case: ToolConformanceCase) -> ConformanceFinding:
     """The host programs a tool declares resolve here, and only an isolated tool declares any.
 
     A program this host lacks is a skip naming it, since another host may
@@ -809,7 +788,7 @@ async def _check_executables(case: ToolConformanceCase) -> ConformanceFinding:
     return _passed(check, f"{len(declared)} program(s) resolve on this host")
 
 
-async def _check_child_construction(case: ToolConformanceCase) -> ConformanceFinding:
+def _check_child_construction(case: ToolConformanceCase) -> ConformanceFinding:
     """A tool that runs in a child can be rebuilt there before any child starts.
 
     The check is the dispatch's own pre-spawn refusal, bounded_tool_request:
@@ -845,7 +824,7 @@ async def _check_child_construction(case: ToolConformanceCase) -> ConformanceFin
     return _passed(check, f"rebuilt in its child from {count} construction argument(s)")
 
 
-async def _check_catalog_from_schema(case: ToolConformanceCase) -> ConformanceFinding:
+def _check_catalog_from_schema(case: ToolConformanceCase) -> ConformanceFinding:
     check = "catalog_from_schema"
     registry = ToolRegistry()
     try:
@@ -901,31 +880,34 @@ async def _check_catalog_from_schema(case: ToolConformanceCase) -> ConformanceFi
 
 async def _check_returns_output_schema(case: ToolConformanceCase) -> ConformanceFinding:
     check = "returns_output_schema"
-    if case.sample_input is None:
+    given = case.sample_input
+    if given is None:
         return _skipped(check, "no sample_input")
-    case_error = _case_input_error(case, case.sample_input, "sample_input")
+    case_error = await off_loop(
+        lambda: _case_input_error(case, given, "sample_input"), case.bounded
+    )
     if case_error:
         return _failed(check, case_error)
-    route = _route(case)
+    route = await off_loop(lambda: _route(case), case.bounded)
     if route.unreachable:
         return _skipped(check, route.unreachable)
     if route.through_executor:
-        return await _dispatched_output(case, case.sample_input, check)
+        return await _dispatched_output(case, given, check)
     try:
-        result = await case.call(case.sample_input)
+        result = await case.call(given)
     except ResetHookError as exc:
         return _failed(check, _failure_text(exc))
     except Exception as exc:
         return _failed(check, f"acall raised {_failure_text(exc)}")
-    schema = getattr(case.tool, "output_schema", ToolOutput)
+    schema = await off_loop(
+        lambda: getattr(case.tool, "output_schema", ToolOutput), case.bounded
+    )
     if not exact_isinstance(result, ToolOutput):
-        return _failed(
-            check, f"acall returned {type(result).__name__}, not a ToolOutput"
-        )
+        return _failed(check, f"acall returned {type_name(result)}, not a ToolOutput")
     # The tuple form classifies result without retyping it as the schema.
     if inspect.isclass(schema) and not exact_isinstance(result, (schema,)):
         return _failed(
-            check, f"acall returned {type(result).__name__}, not {schema.__name__}"
+            check, f"acall returned {type_name(result)}, not {schema.__name__}"
         )
     try:
         rendered, render_error = _rendered(result)
@@ -935,7 +917,7 @@ async def _check_returns_output_schema(case: ToolConformanceCase) -> Conformance
         return _failed(check, render_error)
     if case.expected_fragment is not None and case.expected_fragment not in rendered:
         return _failed(check, f"observation lacks {case.expected_fragment!r}")
-    return _passed(check, f"{type(result).__name__}, {len(rendered)} chars rendered")
+    return _passed(check, f"{type_name(result)}, {len(rendered)} chars rendered")
 
 
 async def _dispatched_output(
@@ -963,12 +945,15 @@ async def _dispatched_output(
 
 async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
     check = "typed_failure"
-    if case.failing_input is None:
+    given = case.failing_input
+    if given is None:
         return _skipped(check, "no failing_input")
-    case_error = _case_input_error(case, case.failing_input, "failing_input")
+    case_error = await off_loop(
+        lambda: _case_input_error(case, given, "failing_input"), case.bounded
+    )
     if case_error:
         return _failed(check, case_error)
-    route = _route(case)
+    route = await off_loop(lambda: _route(case), case.bounded)
     if route.unreachable:
         return _skipped(check, route.unreachable)
     # acall, not invoke, for a tool the dispatch policy runs in-process,
@@ -985,13 +970,14 @@ async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
     result: Optional[ToolOutput] = None
     try:
         if dispatched:
-            observed = await case._dispatch(case.failing_input)
+            observed = await case._dispatch(given)
         else:
-            result = await case.call(case.failing_input)
+            result = await case.call(given)
     except ResetHookError as exc:
         return _failed(check, _failure_text(exc))
     except ToolInvocationError as exc:
-        if exact_str(exc.tool_name) != exact_str(case.tool.name):
+        tool_name = await off_loop(lambda: exact_str(case.tool.name), case.bounded)
+        if exact_str(exc.tool_name) != tool_name:
             return _failed(
                 check, f"ToolInvocationError names {exc.tool_name!r}, not the tool"
             )
@@ -1007,10 +993,10 @@ async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
     try:
         text = observed if result is None else _rendered(result)[0]
         snippet = (
-            bounded(text, _SNIPPET_CHARS) if text is not None else type(result).__name__
+            bounded(text, _SNIPPET_CHARS) if text is not None else type_name(result)
         )
     except Exception:
-        snippet = type(result).__name__
+        snippet = type_name(result)
     return _failed(
         check,
         "the failing input produced an observation instead of a "
@@ -1075,10 +1061,14 @@ def _fingerprint(root: Path) -> FrozenSet[Tuple[str, int, int]]:
 
 async def _check_side_effect_behaviour(case: ToolConformanceCase) -> ConformanceFinding:
     check = "side_effect_matches_behaviour"
-    side_effect = getattr(case.tool, "side_effect", None)
+    side_effect = await off_loop(
+        lambda: getattr(case.tool, "side_effect", None), case.bounded
+    )
     if not exact_isinstance(side_effect, SideEffect):
         return _skipped(check, "side_effect not declared")
-    reaches = getattr(case.tool, "reaches_network", False)
+    reaches = await off_loop(
+        lambda: getattr(case.tool, "reaches_network", False), case.bounded
+    )
     if side_effect is SideEffect.READ_ONLY and reaches is True:
         return _failed(
             check, "READ_ONLY but reaches_network is True; EXTERNAL_READ names that"
@@ -1087,7 +1077,7 @@ async def _check_side_effect_behaviour(case: ToolConformanceCase) -> Conformance
         return _skipped(check, "no sample_input")
     if side_effect in (SideEffect.MUTATING, SideEffect.EXTERNAL):
         return _skipped(check, f"{side_effect.value}: idempotence is not required")
-    route = _route(case)
+    route = await off_loop(lambda: _route(case), case.bounded)
     if route.unreachable:
         return _skipped(check, route.unreachable)
     watched_root = case.watched_root
@@ -1120,7 +1110,7 @@ async def _check_cooperates_with_loop(case: ToolConformanceCase) -> ConformanceF
     check = "acall_cooperates_with_the_loop"
     if case.sample_input is None:
         return _skipped(check, "no sample_input")
-    route = _route(case)
+    route = await off_loop(lambda: _route(case), case.bounded)
     if route.unreachable:
         return _skipped(check, route.unreachable)
     ticks = 0
@@ -1172,7 +1162,7 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
     check = "observation_backstop"
     if case.sample_input is None:
         return _skipped(check, "no sample_input")
-    route = _route(case)
+    route = await off_loop(lambda: _route(case), case.bounded)
     if route.unreachable:
         return _skipped(check, route.unreachable)
     try:
@@ -1235,7 +1225,9 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
             return _failed(
                 check, f"{label} cut observation lacks the truncation marker"
             )
-    side_effect = getattr(case.tool, "side_effect", None)
+    side_effect = await off_loop(
+        lambda: getattr(case.tool, "side_effect", None), case.bounded
+    )
     idempotent = side_effect in (SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ)
     if idempotent:
         # The whole observation, uncapped, must be the same whichever
@@ -1264,18 +1256,35 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
     )
 
 
+def _bounded_static(
+    check: Callable[[ToolConformanceCase], ConformanceFinding],
+) -> _Check:
+    """Run a static check wholly off the loop thread under the case's bound.
+
+    A static check only reads the tool's declared contract, but every read
+    is the tool's own code (a property can block), so the whole check runs
+    on a worker thread and a read that never returns is a timed-out finding
+    once the case sets timeout_seconds, instead of a hung loop.
+    """
+
+    async def run(case: ToolConformanceCase) -> ConformanceFinding:
+        return await off_loop(lambda: check(case), case.bounded)
+
+    return run
+
+
 _CHECKS: Tuple[Tuple[str, _Check], ...] = (
-    ("name", _check_name),
-    ("description", _check_description),
-    ("input_schema", _check_input_schema),
-    ("output_schema", _check_output_schema),
-    ("side_effect", _check_side_effect),
-    ("required_capability", _check_capability),
-    ("network_declaration", _check_network_declaration),
-    ("isolation_declaration", _check_isolation_declaration),
-    ("executables", _check_executables),
-    ("child_construction", _check_child_construction),
-    ("catalog_from_schema", _check_catalog_from_schema),
+    ("name", _bounded_static(_check_name)),
+    ("description", _bounded_static(_check_description)),
+    ("input_schema", _bounded_static(_check_input_schema)),
+    ("output_schema", _bounded_static(_check_output_schema)),
+    ("side_effect", _bounded_static(_check_side_effect)),
+    ("required_capability", _bounded_static(_check_capability)),
+    ("network_declaration", _bounded_static(_check_network_declaration)),
+    ("isolation_declaration", _bounded_static(_check_isolation_declaration)),
+    ("executables", _bounded_static(_check_executables)),
+    ("child_construction", _bounded_static(_check_child_construction)),
+    ("catalog_from_schema", _bounded_static(_check_catalog_from_schema)),
     ("returns_output_schema", _check_returns_output_schema),
     ("typed_failure", _check_typed_failure),
     ("side_effect_matches_behaviour", _check_side_effect_behaviour),
@@ -1312,7 +1321,20 @@ async def acheck_tool_conformance(case: ToolConformanceCase) -> ConformanceRepor
             )
         except BaseException as exc:
             findings.append(_failed(name, f"check raised {_failure_text(exc)}"))
-    return ConformanceReport(case.report_name, tuple(findings))
+    try:
+        # The name read is the tool's own code, so it runs off the loop
+        # thread under the same bound as every other read.
+        subject = await off_loop(lambda: case.report_name, case.bounded)
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except asyncio.CancelledError:
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise
+        subject = type_name(case.tool, "tool")
+    except BaseException:
+        subject = type_name(case.tool, "tool")
+    return ConformanceReport(subject, tuple(findings))
 
 
 def check_tool_conformance(case: ToolConformanceCase) -> ConformanceReport:
@@ -1334,7 +1356,6 @@ def check_tool_conformance(case: ToolConformanceCase) -> ConformanceReport:
 
 __all__ = [
     "TOOL_CHECKS",
-    "CallDeadlineError",
     "CheckStatus",
     "ConformanceFinding",
     "ConformanceReport",

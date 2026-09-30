@@ -157,8 +157,9 @@ from fairlib import (
     ToolExecutor,
     WorkingMemory,
     ReActPlanner,
-    SimpleAgent
+    SimpleAgent,
 )
+
 
 async def main():
     print("Initializing a single agent...")
@@ -166,7 +167,7 @@ async def main():
     # 1. The "Brain": Initialize the LLM adapter from the settings file
     llm = OpenAIAdapter(
         api_key=settings.api_keys.openai_api_key,
-        model_name=settings.models["openai_gpt4"].model_name
+        model_name=settings.models["openai_gpt4"].model_name,
     )
 
     # 2. The "Toolbelt": Create a registry and add tools
@@ -183,12 +184,7 @@ async def main():
     planner = ReActPlanner(llm, tool_registry)
 
     # 6. Assemble the Agent: Combine all parts into a functional unit
-    agent = SimpleAgent(
-        llm=llm,
-        planner=planner,
-        tool_executor=executor,
-        memory=memory
-    )
+    agent = SimpleAgent(llm=llm, planner=planner, tool_executor=executor, memory=memory)
     print(" Agent created. Ask a math question or type 'exit'.")
 
     # 7. Run the agent in a loop
@@ -201,6 +197,7 @@ async def main():
             print(f" Agent: {response}")
         except KeyboardInterrupt:
             break
+
 
 if __name__ == "__main__":
     asyncio.run(main())

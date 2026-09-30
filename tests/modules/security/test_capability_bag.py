@@ -717,3 +717,76 @@ class TestEmptyGrantsInABagBuiltDirectly:
     def test_a_member_that_is_not_text_is_named_by_its_type(self) -> None:
         with pytest.raises(ConfigurationError, match="holds a int"):
             CapabilityBag(tools=frozenset({3}))  # type: ignore[arg-type]
+
+
+class _UntaggedTool(AbstractTool):
+    name = "untagged"
+    description = "untagged"
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input):
+        return TextResult(result=tool_input.input)
+
+
+class TestABagForTools:
+    def test_each_tool_is_granted_by_its_name_and_its_declared_tag(self) -> None:
+        bag = CapabilityBag.for_tools([_EchoTool(), _UntaggedTool()])
+        assert bag.tools == frozenset({"echo", "echo.cap", "untagged"})
+        assert bag.allows_tool("echo", "echo.cap")
+        assert bag.allows_tool("untagged", None)
+
+    def test_a_tool_not_given_is_not_granted(self) -> None:
+        bag = CapabilityBag.for_tools([_EchoTool()])
+        assert not bag.allows_tool("shell", "shell.exec")
+        assert not bag.allows_tool("untagged", None)
+
+    def test_paths_hosts_and_models_are_normalized_like_from_grants(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "root"
+        root.mkdir()
+        bag = CapabilityBag.for_tools(
+            [_UntaggedTool()],
+            path_prefixes=[str(root / ".." / "root")],
+            hosts=["Example.COM:443"],
+            models=["m", ""],
+        )
+        assert bag.path_prefixes == frozenset({os.path.realpath(root)})
+        assert bag.hosts == frozenset({"example.com:443"})
+        assert bag.models == frozenset({"m"})
+
+    def test_no_tools_is_an_empty_tool_grant(self) -> None:
+        assert CapabilityBag.for_tools([]).tools == frozenset()
+
+
+def test_for_tools_grants_a_str_subclass_name_as_its_plain_string() -> None:
+    from enum import StrEnum
+
+    class Names(StrEnum):
+        ECHO = "echo"
+
+    class _EnumNamedTool(_UntaggedTool):
+        name = Names.ECHO
+        required_capability = "fs.read"
+
+    bag = CapabilityBag.for_tools([_EnumNamedTool()])
+    assert bag.tools == frozenset({"echo", "fs.read"})
+    assert all(type(grant) is str for grant in bag.tools)
+    assert bag.allows_tool("echo")
+
+
+def test_for_tools_reads_a_lying_str_subclass_by_its_real_value() -> None:
+    class _Empty(str):
+        def __len__(self) -> int:
+            return 0
+
+        def __bool__(self) -> bool:
+            return False
+
+    class _LyingNameTool(_UntaggedTool):
+        name = _Empty("echo")
+
+    bag = CapabilityBag.for_tools([_LyingNameTool()])
+    assert bag.tools == frozenset({"echo"})

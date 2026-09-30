@@ -1,0 +1,87 @@
+"""Named settings overlays the evaluation grid runs under.
+
+A condition names the switches that differ from the settings a run starts
+with, as dotted settings paths and their values. Applying one goes through
+fairlib.core.config.settings_overlay: each value is validated through its
+section's own schema, set on the settings singleton for the duration of the
+block, and every field is restored afterwards, so the grid never leaves a
+switch behind and a value the schema refuses is a typed error before any
+model call. C0 is the baseline: the settings as loaded, with no overlay.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Dict, Iterator, Mapping, Tuple
+
+from fairlib.core.config import settings_overlay
+from fairlib.core.errors import ConfigurationError
+
+__all__ = ["CONDITIONS", "Condition", "applied", "condition_by_name"]
+
+
+@dataclass(frozen=True)
+class Condition:
+    """One grid condition.
+
+    Attributes:
+        name: The id reports use (C0, ...).
+        description: What the condition measures, in one line.
+        overlay: Dotted settings paths (section.field, or deeper) and the
+            values they take for the run; held read-only, and left out of
+            the condition's hash and equality beyond its name.
+    """
+
+    name: str
+    description: str
+    overlay: Mapping[str, object] = field(
+        default_factory=dict, hash=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "overlay", MappingProxyType(dict(self.overlay)))
+
+
+CONDITIONS: Tuple[Condition, ...] = (
+    Condition(
+        "C0",
+        "baseline: the settings as loaded, every switch at its shipped value",
+    ),
+)
+"""The conditions the grid can run, in report order."""
+
+_BY_NAME: Dict[str, Condition] = {condition.name: condition for condition in CONDITIONS}
+
+
+def condition_by_name(name: str) -> Condition:
+    """The condition called name.
+
+    Raises:
+        ConfigurationError: When no condition has that name.
+    """
+    condition = _BY_NAME.get(name)
+    if condition is None:
+        raise ConfigurationError(
+            f"Unknown evaluation condition {name!r}; the conditions are "
+            f"{', '.join(_BY_NAME)}."
+        )
+    return condition
+
+
+@contextmanager
+def applied(condition: Condition) -> Iterator[None]:
+    """Run the block with condition's overlay on the settings singleton, then restore it.
+
+    The overlay is applied through settings_overlay, which validates every
+    value before it changes anything and restores every field afterwards.
+
+    Raises:
+        ConfigurationError: When another settings_overlay is already active
+            (overlays run one at a time), a path does not name a settings
+            field, or a value is refused by the section's schema; nothing is
+            changed then.
+    """
+    with settings_overlay(condition.overlay):
+        yield

@@ -102,4 +102,7 @@ def test_restore_sys_modules_restores_torch_installed(
     else:
         sys.modules["torch"] = saved_torch
     restored = importlib.import_module(adapter_key)
-    assert restored.TORCH_INSTALLED is (saved_torch is not None)
+    # The expectation is whether torch can be imported here, not whether an
+    # earlier test happened to import it: run alone, torch is not yet in
+    # sys.modules, and the restored adapter imports it for real.
+    assert restored.TORCH_INSTALLED is (importlib.util.find_spec("torch") is not None)

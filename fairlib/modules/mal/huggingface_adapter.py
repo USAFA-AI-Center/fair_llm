@@ -86,7 +86,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_local_counts
 
@@ -322,11 +322,15 @@ class HuggingFaceAdapter(AbstractChatModel):
         auth_token: Optional[str] = None,
         revision: Optional[str] = None,
         options: Optional[Dict[str, Any]] = None,
+        capture_rendered_prompt: bool = False,
         **kwargs,
     ):
         # enable_streaming is set before options so the shared reader can
         # call get_model_capabilities before tokenizer/model load.
         self.enable_streaming = bool(stream)
+        # When True and a bus is bound, each call publishes the exact prompt
+        # text it tokenizes on ModelRequestEvent.rendered (off by default).
+        self._init_capture_rendered_prompt(capture_rendered_prompt)
 
         # The decoding mode decides which generation options the adapter
         # carries, so it is read before options are checked against the
@@ -636,12 +640,34 @@ class HuggingFaceAdapter(AbstractChatModel):
         return await self._await_off_loop(fn, *args)
 
     def describe_config(self) -> ModelDescription:
+        adapter_kwargs: Dict[str, Any] = dict(self.default_gen_kwargs)
+        adapter_kwargs.update(self._capture_rendered_prompt_kwargs())
         return ModelDescription(
             adapter=type(self).__name__,
             model_name=self.model_name,
             provider="huggingface",
-            adapter_kwargs=dict(self.default_gen_kwargs),
+            adapter_kwargs=adapter_kwargs,
         )
+
+    def _publish_request(
+        self, messages: List[Message], prompt_string: str, used_chat_template: bool
+    ) -> None:
+        """Publish the call's ModelRequestEvent: the role order the prompt carries.
+
+        Through the chat template the roles are the ones _prepare_messages
+        handed it; the plain transcript keeps every role as written. The
+        rendered text is the prompt this call tokenizes; _emit_request
+        publishes it only when capture_rendered_prompt is on. With no bus
+        bound nothing is prepared.
+        """
+        if self._event_bus is None:
+            return
+        roles: List[Role]
+        if used_chat_template:
+            roles = [d["role"] for d in self._prepare_messages(messages)]
+        else:
+            roles = [m.role for m in messages]
+        self._emit_request(messages, roles, prompt_string)
 
     def _log_and_raise(self, msg: str, cause=None):
         """Log the message when verbose and raise a typed error.
@@ -1025,6 +1051,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         try:
             try:
                 prompt_string, used_chat_template = self._format_prompt(messages)
+                self._publish_request(messages, prompt_string, used_chat_template)
                 add_special_tokens = not used_chat_template
                 budget = self._generation_kwargs(kwargs).get("max_new_tokens")
                 # The pipeline tokenizes the prompt this same way, so the
@@ -1146,6 +1173,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         try:
             try:
                 prompt_string, used_chat_template = self._format_prompt(messages)
+                self._publish_request(messages, prompt_string, used_chat_template)
                 inputs = self.tokenizer(
                     prompt_string,
                     return_tensors="pt",
@@ -1226,6 +1254,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 from transformers import AsyncTextIteratorStreamer
 
                 prompt_string, used_chat_template = self._format_prompt(messages)
+                self._publish_request(messages, prompt_string, used_chat_template)
                 inputs = self.tokenizer(
                     prompt_string,
                     return_tensors="pt",

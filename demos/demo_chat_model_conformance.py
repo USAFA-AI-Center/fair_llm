@@ -16,10 +16,11 @@ generation pipeline so the suite can see the whole payload each call
 sends (the messages and the generation options), and prints the report. It then
 wraps the same model in a twin that silently drops system turns - the
 classic quiet divergence the suite exists to catch - and prints that
-report. The twin fails two checks, both real: system_message_delivery
-(the dropped system turn) and model_invocation_event, because a wrapper
-that does not forward the event bus it is bound to onto the model it
-wraps hides every model call from the agent's observers. Skipped lines are honest: a live model's responses are not
+report. The twin fails three checks, all real: system_message_delivery
+(the dropped system turn), and model_invocation_event and request_event,
+because a wrapper that does not forward the event bus it is bound to onto
+the model it wraps hides every model call, and every request it sends,
+from the agent's observers. Skipped lines are honest: a live model's responses are not
 deterministic, so the content-comparison checks report skipped rather
 than passing on evidence they do not have.
 
@@ -51,7 +52,7 @@ class SystemDroppingTwin(AbstractChatModel):
     agent's role definition simply stops arriving, and nothing raises. The
     twin also leaves bind_event_bus at the base behavior, so the bus lands
     on the twin while the wrapped model keeps emitting on its own; the
-    suite reports that as a second failure.
+    suite reports that on both event checks.
     """
 
     def __init__(self, inner: AbstractChatModel) -> None:

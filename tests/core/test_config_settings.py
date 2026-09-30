@@ -441,3 +441,126 @@ def test_a_shell_timeout_a_float_cannot_hold_is_refused(field):
     with pytest.raises(ValidationError):
         ShellLimits(**{field: 10**400})
     assert getattr(ShellLimits(**{field: 172800}), field) == 172800
+
+
+def test_a_settings_overlay_applies_inside_and_restores_after(
+    restore_settings,
+) -> None:
+    from fairlib.core.config import settings_overlay
+
+    original = config_mod.settings.llm.timeout
+    with settings_overlay({"llm.timeout": original + 7}):
+        assert config_mod.settings.llm.timeout == original + 7
+        assert fairlib.settings.llm.timeout == original + 7
+    assert config_mod.settings.llm.timeout == original
+
+
+def test_a_settings_overlay_restores_when_the_block_raises(restore_settings) -> None:
+    from fairlib.core.config import settings_overlay
+
+    original = config_mod.settings.llm.timeout
+
+    class Boom(Exception):
+        pass
+
+    with pytest.raises(Boom):
+        with settings_overlay({"llm.timeout": original + 7}):
+            raise Boom("boom")
+    assert config_mod.settings.llm.timeout == original
+
+
+def test_an_empty_settings_overlay_changes_nothing(restore_settings) -> None:
+    from fairlib.core.config import settings_overlay
+
+    before = config_mod.settings.model_dump()
+    with settings_overlay({}):
+        assert config_mod.settings.model_dump() == before
+    assert config_mod.settings.model_dump() == before
+
+
+@pytest.mark.parametrize(
+    "overlay",
+    [
+        {"nope.timeout": 30},
+        {"llm": 30},
+        {"llm.not_a_field": 1},
+        {"llm.timeout": "not a number"},
+        {"llm.timeout": 1},
+        {"llm.timeout": 45, "llm.not_a_field": 1},
+    ],
+)
+def test_a_refused_settings_overlay_is_a_configuration_error_and_changes_nothing(
+    overlay, restore_settings
+) -> None:
+    from fairlib.core.config import settings_overlay
+
+    before = config_mod.settings.model_dump()
+    with pytest.raises(ConfigurationError):
+        with settings_overlay(overlay):
+            pass
+    assert config_mod.settings.model_dump() == before
+
+
+def test_a_settings_overlay_stages_two_fields_of_one_section(restore_settings) -> None:
+    from fairlib.core.config import settings_overlay
+
+    timeout = config_mod.settings.llm.timeout
+    retries = config_mod.settings.llm.max_retries
+    with settings_overlay({"llm.timeout": timeout + 3, "llm.max_retries": retries + 1}):
+        assert config_mod.settings.llm.timeout == timeout + 3
+        assert config_mod.settings.llm.max_retries == retries + 1
+    assert config_mod.settings.llm.timeout == timeout
+    assert config_mod.settings.llm.max_retries == retries
+
+
+def test_a_second_settings_overlay_is_refused_while_one_is_active(
+    restore_settings,
+) -> None:
+    from fairlib.core.config import settings_overlay
+
+    original = config_mod.settings.llm.timeout
+    with settings_overlay({"llm.timeout": original + 7}):
+        with pytest.raises(ConfigurationError, match="already active"):
+            with settings_overlay({"llm.timeout": original + 9}):
+                pass
+        assert config_mod.settings.llm.timeout == original + 7
+    assert config_mod.settings.llm.timeout == original
+    with settings_overlay({"llm.timeout": original + 3}):
+        assert config_mod.settings.llm.timeout == original + 3
+    assert config_mod.settings.llm.timeout == original
+
+
+def test_overlapping_async_settings_overlays_never_leave_the_singleton_changed(
+    restore_settings,
+) -> None:
+    import asyncio
+
+    from fairlib.core.config import settings_overlay
+
+    original = config_mod.settings.llm.timeout
+    refused = []
+
+    async def hold(value: float, entered: asyncio.Event, leave: asyncio.Event):
+        try:
+            with settings_overlay({"llm.timeout": value}):
+                entered.set()
+                await leave.wait()
+        except ConfigurationError:
+            refused.append(value)
+            entered.set()
+
+    async def main() -> None:
+        a_in, a_out = asyncio.Event(), asyncio.Event()
+        b_in, b_out = asyncio.Event(), asyncio.Event()
+        a = asyncio.create_task(hold(original + 1, a_in, a_out))
+        await a_in.wait()
+        b = asyncio.create_task(hold(original + 2, b_in, b_out))
+        await b_in.wait()
+        a_out.set()
+        await a
+        b_out.set()
+        await b
+
+    asyncio.run(main())
+    assert refused == [original + 2]
+    assert config_mod.settings.llm.timeout == original

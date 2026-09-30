@@ -69,6 +69,8 @@ cover/
 
 # Django stuff:
 *.log
+# The evaluation grid's fixture logs are packaged data, not run output.
+!fairlib/evaluation/fixtures/**/*.log
 local_settings.py
 db.sqlite3
 db.sqlite3-journal

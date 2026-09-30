@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 from fairlib.core.errors import FairlibError
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.limits import type_name
-from fairlib.core.message import Message, Usage
+from fairlib.core.message import Message, Role, Usage
 from fairlib.core.prompts.models import PromptContent
 from fairlib.core.sandbox import (
     Bound,
@@ -43,6 +43,7 @@ __all__ = [
     "MemorySummarizedEvent",
     "ModelInvocationEvent",
     "ModelInvocationOutcome",
+    "ModelRequestEvent",
     "DegenerateOutputTrimmedEvent",
     "PlannerKvFallbackEvent",
     "ToolInputRepairedEvent",
@@ -70,6 +71,7 @@ __all__ = [
     "CapabilityDeniedEvent",
     "ToolCallPostEvent",
     "ToolCallPreEvent",
+    "ToolCallRetryEvent",
     "UnverifiedCompletionEvent",
     "Validator",
     "Verdict",
@@ -545,6 +547,46 @@ class ModelInvocationEvent(FairlibEvent):
     error_type: Optional[str] = None
     reserved_usd: float = 0.0
     """USD reserved for this call until CostBudget.consume_reservation settles it."""
+
+
+@dataclass(frozen=True)
+class ModelRequestEvent(FairlibEvent):
+    """One request an adapter built for its provider, published before it is sent.
+
+    Every adapter publishes exactly one of these per call it sends (a
+    one-shot call or a stream), after it has turned fairlib's messages into
+    the provider's payload. It carries the order of roles as the provider
+    receives them, in fairlib's Role vocabulary (system, user, assistant,
+    tool): a provider's own name for a role is mapped back (Gemini's model
+    is assistant), a system instruction the provider takes outside its
+    message list counts as one leading system turn, and a message the
+    adapter folded into another does not appear. request_digest equals the
+    ModelInvocationEvent digest of the same one-shot call, so a subscriber
+    joins the two.
+
+    rendered is the exact text a local model reads, filled only when the
+    adapter was constructed with capture_rendered_prompt=True (off by
+    default: the text carries tool output and user data to every
+    subscriber and to any trace export); it is bounded by
+    limits.mal.max_rendered_prompt_chars (0 = unlimited). A remote API
+    adapter never fills it. Under capture it is None when the render was
+    unavailable (an Ollama server that refused or could not answer the
+    render request), and the adapter logs why; OllamaAdapter's render round
+    trip is part of the call's ModelInvocationEvent duration.
+
+    Attributes:
+        model_name: The model the adapter reports in describe_config.
+        provider: The adapter's provider label.
+        request_digest: Hex digest of the request messages.
+        roles: The provider-side role sequence, in fairlib's vocabulary.
+        rendered: The rendered prompt text, or None when not captured.
+    """
+
+    model_name: str
+    provider: str
+    request_digest: str
+    roles: tuple[Role, ...]
+    rendered: Optional[str] = None
 
 
 @dataclass(frozen=True)

@@ -55,7 +55,7 @@ class SafeCalculatorTool(AbstractTool):
             result = self._eval(expr_ast.body)
         except ToolInvocationError:
             raise
-        except SyntaxError as e:
+        except (SyntaxError, ArithmeticError) as e:
             raise ToolInvocationError(
                 f"Could not evaluate expression '{expression}': {e}",
                 tool_name=self.name,

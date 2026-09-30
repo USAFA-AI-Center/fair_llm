@@ -18,14 +18,16 @@ COV_FAIL_UNDER ?= 85
 BASE_SHA ?= $(shell git merge-base HEAD origin/main 2>/dev/null)
 # Local/qa-deep: 1. CI Dependabot PRs: 0 (lock updates without requirements.txt).
 CHECK_REQUIREMENTS_DRIFT ?= 1
+# 1 = gitleaks scans every commit in the history (manual security runs).
+GITLEAKS_FULL_HISTORY ?= 0
 
 .PHONY: qa-fast qa qa-types qa-security qa-deep qa-integrity package-smoke requirements \
 	qa-gitleaks qa-actionlint qa-semgrep install-security-cli
 
 qa-fast:
 	git diff --check $(BASE_SHA)
-	$(RUFF) check fairlib/ tests/ demos/ scripts/
-	$(RUFF) format --check fairlib/ tests/ demos/ scripts/
+	$(RUFF) check .
+	$(RUFF) format --check .
 
 # pyright (standard mode) on fairlib/ against scripts/pyright-baseline.txt.
 # Needs the [all,test] install: missing optional packages change inferred types.
@@ -48,7 +50,9 @@ qa-gitleaks:
 	if [ -z "$$GITLEAKS" ]; then \
 		echo "gitleaks not found; run: make install-security-cli"; exit 1; \
 	fi; \
-	if [ -n "$(BASE_SHA)" ]; then \
+	if [ "$(GITLEAKS_FULL_HISTORY)" = "1" ]; then \
+		"$$GITLEAKS" detect --no-banner --redact --config .gitleaks.toml; \
+	elif [ -n "$(BASE_SHA)" ]; then \
 		"$$GITLEAKS" detect --no-banner --redact --config .gitleaks.toml \
 			--log-opts="$(BASE_SHA)..HEAD"; \
 	else \
@@ -118,11 +122,13 @@ package-smoke:
 	"$$tmpdir/venv/bin/pip" install -q "$$tmpdir/dist"/*.whl; \
 	"$$tmpdir/venv/bin/python" -c "import fairlib; print('fairlib import ok', getattr(fairlib, '__version__', 'unknown'))"; \
 	"$$py" -c "import sys, zipfile; sys.exit(0 if 'fairlib/py.typed' in zipfile.ZipFile(sys.argv[1]).namelist() else 'the wheel does not contain fairlib/py.typed')" "$$tmpdir"/dist/*.whl; \
+	"$$py" -c "import sys, zipfile; names = set(zipfile.ZipFile(sys.argv[1]).namelist()); missing = sorted({'fairlib/evaluation/routes.yml', 'fairlib/evaluation/fixtures/data/prices.csv', 'fairlib/evaluation/fixtures/logs/app.log'} - names); sys.exit(0 if not missing else f'the wheel does not contain the evaluation data: {missing}')" "$$tmpdir"/dist/*.whl; \
 	( cd "$$tmpdir" && VIRTUAL_ENV="$$tmpdir/venv" PATH="$$tmpdir/venv/bin:$$PATH" \
 		PYRIGHT_PYTHON_IGNORE_WARNINGS=1 "$$py" -m pyright --verifytypes fairlib \
 		--ignoreexternal --outputjson > "$$tmpdir/verifytypes.json" ) || true; \
 	"$$py" "$$root/scripts/pyright_baseline.py" check-verifytypes \
-		"$$tmpdir/verifytypes.json" "$$tmpdir/venv"; \
+		"$$tmpdir/verifytypes.json" "$$tmpdir/venv" \
+		--floor "$$root/scripts/pyright-floor.txt"; \
 	"$$tmpdir/venv/bin/pip" install -q \
 		"pytest==$$("$$py" -c 'import pytest; print(pytest.__version__)')"; \
 	escape="$$tmpdir/escape"; \

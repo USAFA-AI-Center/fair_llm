@@ -36,7 +36,7 @@ jobs:
       - name: Install dependencies
         run: pip install -e ".[all,test]"
 
-      - name: make qa (lint, format, pip check, coverage floor)
+      - name: make qa (lint, format, types, pip check, coverage floor)
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
         run: make qa PYTHON=python BASE_SHA="$BASE_SHA"

@@ -8,7 +8,7 @@ import base64
 from dataclasses import dataclass, field, fields
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Dict, Literal, Mapping, Optional, Tuple
+from typing import Any, Dict, Literal, Mapping, Optional, Tuple, get_args
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.json_utils import plain_data
@@ -25,6 +25,9 @@ from fairlib.core.limits import (
 
 # Conversation roles, matching the major provider APIs.
 Role = Literal["user", "assistant", "system", "tool"]
+
+# The Role names as a set, for checking a role name read at run time.
+ROLE_VOCABULARY: frozenset[str] = frozenset(get_args(Role))
 
 # Prefix on every observation message, trailing space included. Planners write
 # it and memory sanitation keys call/observation pairing on it, so both sides

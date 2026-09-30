@@ -86,6 +86,17 @@ class Resilience:
     def _breaker_enabled(self) -> bool:
         return self._breaker_registry.enabled
 
+    def circuit_open(self) -> bool:
+        """Whether this provider's circuit breaker would refuse a call now.
+
+        Read without side effects: no breaker is created, no state moves,
+        and no half-open probe slot is taken. False when the breaker is
+        disabled.
+        """
+        if not self._breaker_enabled():
+            return False
+        return self._breaker_registry.refuses(self.provider)
+
     def _timeout_or_classify(
         self,
         exc: TimeoutError,

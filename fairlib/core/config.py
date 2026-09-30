@@ -1,14 +1,27 @@
 """Settings loading: YAML file -> validated AppSettings singleton, plus resolve_setting."""
 
 import os
+import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal, Optional, TypeVar, Union, overload
+from typing import (
+    Dict,
+    Iterator,
+    Literal,
+    Mapping,
+    Optional,
+    Tuple,
+    TypeVar,
+    Union,
+    overload,
+)
 
 import yaml
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from fairlib.core.config_schemas import AppSettings
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import exception_text
 
 _SETTINGS_ENV_VAR = "FAIR_LLM_SETTINGS"
 _DEFAULT_CONFIG_PATH = Path(__file__).parent.parent / "config/settings.yml"
@@ -84,6 +97,96 @@ def configure_settings(path: Optional[Union[str, Path]] = None) -> AppSettings:
     for field_name in type(loaded).model_fields:
         setattr(settings, field_name, getattr(loaded, field_name))
     return settings
+
+
+def _with_value(section: BaseModel, path: Tuple[str, ...], value: object) -> BaseModel:
+    """A copy of section with the field at path set to value, validated by its schema."""
+    data = section.model_dump()
+    cursor = data
+    for key in path[:-1]:
+        nested = cursor.get(key)
+        if not isinstance(nested, dict):
+            raise ConfigurationError(
+                f"Overlay path segment {key!r} does not name a settings section."
+            )
+        cursor = nested
+    if path[-1] not in cursor:
+        raise ConfigurationError(
+            f"Overlay path field {path[-1]!r} does not exist in its section."
+        )
+    cursor[path[-1]] = value
+    try:
+        return type(section).model_validate(data)
+    except ValidationError as exc:
+        raise ConfigurationError(
+            f"Overlay value for {'.'.join(path)!r} is refused by the settings "
+            f"schema: {exception_text(exc)}"
+        ) from exc
+
+
+_OVERLAY_LOCK = threading.Lock()
+"""Held while a settings_overlay block is active; overlays never overlap."""
+
+
+@contextmanager
+def settings_overlay(overlay: Mapping[str, object]) -> Iterator[AppSettings]:
+    """Run the block with overlay set on the settings singleton, then restore it.
+
+    overlay maps dotted settings paths (section.field, or deeper) to the
+    values they take. Every value is validated through its section's own
+    schema before anything changes, so a refused overlay leaves the settings
+    untouched. Inside the block the singleton is mutated in place, like
+    configure_settings, so every reference observes the overlay; on exit,
+    normal or raised, every field is restored to its value before the block.
+
+    The overlay is process-global, so only one is active at a time: entering
+    a second one while another is active (nested, in another coroutine, or
+    in another thread) is refused, because restoring overlapping snapshots
+    out of order would leave the singleton changed after both blocks end.
+    A configure_settings call made inside the block is undone on exit.
+
+    Raises:
+        ConfigurationError: When another settings_overlay is already active,
+            a path does not name a settings field, or a value is refused by
+            the section's schema; nothing is changed then.
+    """
+    if not _OVERLAY_LOCK.acquire(blocking=False):
+        raise ConfigurationError(
+            "A settings_overlay is already active; overlays are process-global "
+            "and run one at a time."
+        )
+    try:
+        with _applied_overlay(overlay) as live:
+            yield live
+    finally:
+        _OVERLAY_LOCK.release()
+
+
+@contextmanager
+def _applied_overlay(overlay: Mapping[str, object]) -> Iterator[AppSettings]:
+    """Stage, validate and apply overlay, restoring every field on exit."""
+    live = settings
+    original = live.model_copy(deep=True)
+    staged: Dict[str, BaseModel] = {}
+    for dotted, value in overlay.items():
+        parts = tuple(dotted.split("."))
+        if len(parts) < 2 or parts[0] not in type(live).model_fields:
+            raise ConfigurationError(
+                f"Overlay path {dotted!r} does not name a settings field."
+            )
+        section = staged.get(parts[0], getattr(live, parts[0]))
+        if not isinstance(section, BaseModel):
+            raise ConfigurationError(
+                f"Overlay path {dotted!r} does not start at a settings section."
+            )
+        staged[parts[0]] = _with_value(section, parts[1:], value)
+    try:
+        for name, section in staged.items():
+            setattr(live, name, section)
+        yield live
+    finally:
+        for name in type(original).model_fields:
+            setattr(live, name, getattr(original, name))
 
 
 # The validated settings singleton the rest of the framework imports.
