@@ -741,7 +741,7 @@ class TestSessionRecordVersion3:
         record = SessionRecord.from_dict(self._v2(stored, version=3))
         assert [m.role for m in record.messages] == ["user", "system"]
 
-    @pytest.mark.parametrize("version", [4, "3", 3.0, True, None])
+    @pytest.mark.parametrize("version", [4, -1, -5, "3", 3.0, True, None])
     def test_an_unknown_or_ill_typed_version_is_refused(self, version):
         from fairlib.core.session import SessionRecord
 

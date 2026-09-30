@@ -106,13 +106,18 @@ class SessionRecord(AbstractSessionRecord):
 
         Raises:
             ConfigurationError: When the version is not an int (a bool
-                included) or is above the current version.
+                included), is negative, or is above the current version.
         """
         raw = dict(data)
         version = raw.get("version", 0)
         if type(version) is not int:
             raise ConfigurationError(
                 f"Session record version must be an int; got {type_name(version)}."
+            )
+        if version < 0:
+            raise ConfigurationError(
+                f"Session record version {version} is negative; a stored "
+                f"record carries a version from 0 to {SESSION_RECORD_VERSION}."
             )
         if version == 0:
             # Version 0 records may omit messages and checkpoints.

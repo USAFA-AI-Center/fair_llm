@@ -271,6 +271,9 @@ class GeminiAdapter(AbstractChatModel):
         # check under one name and reach the SDK under another.
         names = canonical_option_names(options, f"{type(self).__name__} options")
         for name, value in names.items():
+            if name == "stop" and type(value) is str:
+                # The SDK takes a list; a single stop string is its one entry.
+                value = [value]
             aliased[_OPTION_ALIASES.get(name, name)] = value
         return aliased
 

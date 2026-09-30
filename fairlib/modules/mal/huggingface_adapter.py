@@ -82,6 +82,7 @@ from fairlib.core.interfaces.llm import (
 )
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
+    bounded,
     exact_isinstance,
     exception_text,
     exception_type_name,
@@ -418,6 +419,11 @@ _TOOL_TURN_PROBE: Tuple[Dict[str, Any], ...] = (
 )
 
 
+# A chat template's error text can echo the conversation, so a refusal or a
+# log line carries at most this many of its characters.
+_TEMPLATE_ERROR_CHARS = 500
+
+
 def _renders_paired_tool_turn(tokenizer: Any) -> bool:
     """Whether the tokenizer's chat template renders a paired tool turn in position.
 
@@ -434,7 +440,13 @@ def _renders_paired_tool_turn(tokenizer: Any) -> bool:
             tokenize=False,
             add_generation_prompt=True,
         )
-    except Exception:  # noqa: BLE001 - a template that refuses the probe declares False
+    except Exception as exc:  # noqa: BLE001 - a template that refuses the probe declares False
+        logger.info(
+            "the chat template refused the paired tool-turn probe (%s: %s); "
+            "the model declares tool_results False",
+            exception_type_name(exc),
+            bounded(exception_text(exc), _TEMPLATE_ERROR_CHARS),
+        )
         return False
     if type(text) is not str:
         return False
@@ -796,16 +808,14 @@ class HuggingFaceAdapter(AbstractChatModel):
             adapter_kwargs=adapter_kwargs,
         )
 
-    def _publish_request(
-        self, messages: List[Message], prompt_string: str, used_chat_template: bool
-    ) -> None:
+    def _publish_request(self, messages: List[Message], prompt_string: str) -> None:
         """Publish the call's ModelRequestEvent: the role order the prompt carries.
 
         The messages reach the template, or the plain transcript, as given
         and in order, so the roles are the messages' own. The rendered text
         is the prompt this call tokenizes; _emit_request publishes it only
         when capture_rendered_prompt is on. With no bus bound nothing is
-        prepared. used_chat_template is kept for the callers' signature.
+        prepared.
         """
         if not self._observed():
             return
@@ -1115,7 +1125,8 @@ class HuggingFaceAdapter(AbstractChatModel):
         except Exception as exc:
             raise ConfigurationError(
                 f"{type(self).__name__}: the chat template of {self.model_name!r} "
-                f"refused the conversation: {exception_text(exc)}"
+                "refused the conversation: "
+                f"{bounded(exception_text(exc), _TEMPLATE_ERROR_CHARS)}"
             ) from exc
         if isinstance(templated, str):
             return templated, True
@@ -1221,7 +1232,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         try:
             try:
                 prompt_string, used_chat_template = self._format_prompt(messages)
-                self._publish_request(messages, prompt_string, used_chat_template)
+                self._publish_request(messages, prompt_string)
                 add_special_tokens = not used_chat_template
                 generation = self._generation_kwargs(kwargs)
                 stops = _stop_strings(generation.pop("stop", None))
@@ -1382,7 +1393,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         try:
             try:
                 prompt_string, used_chat_template = self._format_prompt(messages)
-                self._publish_request(messages, prompt_string, used_chat_template)
+                self._publish_request(messages, prompt_string)
                 inputs = self.tokenizer(
                     prompt_string,
                     return_tensors="pt",
@@ -1482,7 +1493,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 from transformers import AsyncTextIteratorStreamer
 
                 prompt_string, used_chat_template = self._format_prompt(messages)
-                self._publish_request(messages, prompt_string, used_chat_template)
+                self._publish_request(messages, prompt_string)
                 inputs = self.tokenizer(
                     prompt_string,
                     return_tensors="pt",

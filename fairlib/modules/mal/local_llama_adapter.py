@@ -118,6 +118,10 @@ def _ollama_options(options: Dict[str, Any]) -> Dict[str, Any]:
     if "max_tokens" in mapped:
         budget = mapped.pop("max_tokens")
         mapped.setdefault("num_predict", budget)
+    stop = mapped.get("stop")
+    if type(stop) is str:
+        # The endpoint takes a list; a single stop string is its one entry.
+        mapped["stop"] = [stop]
     return mapped
 
 
@@ -313,6 +317,27 @@ class OllamaAdapter(AbstractChatModel):
             ) from exc
         return options
 
+    def _checked_before_read(self, messages: List[Message]) -> None:
+        """Refuse, before the /api/show read, a request the read cannot save.
+
+        Only the tool-turn rule depends on the read. A request without a
+        tool turn is checked in full here, so a refused one reaches no
+        transport; one with a tool turn is checked once the read has
+        settled the record (_prepare_payload).
+
+        Raises:
+            ConfigurationError: When a request without a tool turn breaks
+                the message-role contract or carries images the model does
+                not declare it reads.
+        """
+        if any(
+            m.role == "tool" or (m.role == "assistant" and m.tool_calls)
+            for m in messages
+        ):
+            return
+        self._checked_messages(messages)
+        self._refuse_images_without_vision(messages)
+
     async def _read_tool_results(self, client: Any) -> None:
         """Read once whether the served model renders a paired tool turn.
 
@@ -323,9 +348,10 @@ class OllamaAdapter(AbstractChatModel):
         failed read is not cached: the next call reads again.
 
         Raises:
-            DegradedResponse: When the server cannot be reached, answers
-                with a non-2xx status, or answers with a body that is not a
-                JSON object (MALFORMED_RESPONSE).
+            DegradedResponse: When the transport fails (the server cannot
+                be reached, times out, or breaks the exchange), the server
+                answers with a non-2xx status, or it answers with a body that
+                is not a JSON object (MALFORMED_RESPONSE).
         """
         if self._tool_results is not None:
             return
@@ -336,11 +362,7 @@ class OllamaAdapter(AbstractChatModel):
                     self.show_url, json={"model": self.model_name}
                 )
                 response.raise_for_status()
-            except (
-                httpx.ConnectError,
-                httpx.HTTPStatusError,
-                httpx.TimeoutException,
-            ) as e:
+            except httpx.HTTPError as e:
                 raise DegradedResponse.classify(e, provider="ollama") from e
             try:
                 data = response.json()
@@ -474,9 +496,11 @@ class OllamaAdapter(AbstractChatModel):
     ) -> Message:
         """Run one chat call on the given client, resilience included."""
         with self._invocation(messages) as call:
-            # A refused option sends nothing; the /api/show read precedes the
-            # payload so the record the payload is built against is settled.
+            # A refused option or message sends nothing; the /api/show read
+            # precedes the payload so the record the payload is built against
+            # is settled.
             self._payload_options(kwargs)
+            self._checked_before_read(messages)
             await self._read_tool_results(client)
             payload = self._prepare_payload(messages, stream=False, **kwargs)
             await self._publish_request(messages, payload, client)
@@ -495,13 +519,9 @@ class OllamaAdapter(AbstractChatModel):
                         content=content.strip(),
                         usage=usage_from_ollama_json(response_data),
                     )
-                # httpx's own timeout must surface as the same typed TIMEOUT
-                # as the outer wait_for deadline.
-                except (
-                    httpx.ConnectError,
-                    httpx.HTTPStatusError,
-                    httpx.TimeoutException,
-                ) as e:
+                # Every httpx failure is typed; httpx's own timeout surfaces
+                # as the same TIMEOUT as the outer wait_for deadline.
+                except httpx.HTTPError as e:
                     raise DegradedResponse.classify(e, provider="ollama") from e
 
             return call.completed(await self._resilience.invoke_async(_call))
@@ -557,6 +577,7 @@ class OllamaAdapter(AbstractChatModel):
     ) -> AsyncIterator[Message]:
         """Stream one chat call on the given client, resilience included."""
         self._payload_options(kwargs)
+        self._checked_before_read(messages)
         await self._read_tool_results(client)
         payload = self._prepare_payload(messages, stream=True, **kwargs)
         await self._publish_request(messages, payload, client)
@@ -587,13 +608,9 @@ class OllamaAdapter(AbstractChatModel):
                                 yield Message(
                                     role="assistant", content=delta, usage=usage
                                 )
-            # As in ainvoke, transport timeouts classify to the same typed
-            # TIMEOUT as the per-chunk deadline.
-            except (
-                httpx.ConnectError,
-                httpx.HTTPStatusError,
-                httpx.TimeoutException,
-            ) as e:
+            # As in ainvoke, every httpx failure is typed, and a transport
+            # timeout classifies to the same TIMEOUT as the per-chunk deadline.
+            except httpx.HTTPError as e:
                 raise DegradedResponse.classify(e, provider="ollama") from e
 
         async for msg in self._resilience.stream_async(_call):

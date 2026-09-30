@@ -97,3 +97,54 @@ def test_an_option_outside_the_vocabulary_is_refused_before_the_body_runs():
 
     with pytest.raises(ConfigurationError, match="provider-neutral"):
         _run(_NoKeyword(), generation_options={"extra_headers": {}})
+
+
+class _PositionalOptions(BaseAgent):
+    async def arun(self, user_input, generation_options=None):
+        return dict(current_generation_options()), generation_options
+
+
+class _ForwardsKwargs(BaseAgent):
+    async def arun(self, user_input, **kwargs):
+        return dict(current_generation_options()), dict(kwargs)
+
+
+def test_options_passed_by_position_set_the_scope_once():
+    scope, given = asyncio.run(_PositionalOptions().arun("go", {"seed": 5}))
+    assert scope == {"seed": 5}
+    assert given == {"seed": 5}
+
+
+def test_options_passed_by_keyword_reach_a_positional_parameter():
+    scope, given = asyncio.run(
+        _PositionalOptions().arun("go", generation_options={"seed": 6})
+    )
+    assert scope == {"seed": 6}
+    assert given == {"seed": 6}
+
+
+def test_a_kwargs_arun_sees_no_generation_options_it_was_not_given():
+    scope, given = asyncio.run(_ForwardsKwargs().arun("go"))
+    assert (scope, given) == ({}, {})
+    scope, given = asyncio.run(
+        _ForwardsKwargs().arun("go", generation_options={"seed": 2})
+    )
+    assert scope == {"seed": 2}
+    assert given == {"generation_options": {"seed": 2}}
+
+
+def test_an_arun_whose_signature_cannot_be_read_is_refused_at_class_definition(
+    monkeypatch,
+):
+    from fairlib.core import base_agent
+    from fairlib.core.errors import ConfigurationError
+
+    def unreadable(function):
+        raise ValueError("no signature")
+
+    monkeypatch.setattr(base_agent.inspect, "signature", unreadable)
+    with pytest.raises(ConfigurationError, match="cannot be read"):
+
+        class _Unreadable(BaseAgent):
+            async def arun(self, user_input):
+                return None

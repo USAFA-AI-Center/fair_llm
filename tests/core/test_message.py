@@ -960,3 +960,73 @@ def test_correction_marker_key_is_exported_beside_the_observation_marker():
     assert fairlib.has_marker is message_module.has_marker
     assert fairlib.coalesce_user_turns is message_module.coalesce_user_turns
     assert fairlib.tool_turn_violation is message_module.tool_turn_violation
+
+
+class TestToolTurnUniqueness:
+    def _check(self, messages):
+        from fairlib.core.message import tool_turn_violation
+
+        return tool_turn_violation(messages)
+
+    def test_two_entries_sharing_one_id_are_refused(self):
+        found = self._check([_assistant(_call("c1"), _call("c1"))])
+        assert found == "message 0: two tool_calls entries share one id"
+
+    def test_a_second_answer_to_one_entry_is_refused(self):
+        found = self._check(
+            [
+                _assistant(_call("c1"), _call("c2")),
+                Message(role="tool", content="r", tool_call_id="c1"),
+                Message(role="tool", content="again", tool_call_id="c1"),
+            ]
+        )
+        assert found == "message 2: a second answer to one tool_calls entry"
+
+    def test_the_same_id_in_a_later_assistant_turn_is_answered_afresh(self):
+        assert (
+            self._check(
+                [
+                    _assistant(_call("c1")),
+                    Message(role="tool", content="r", tool_call_id="c1"),
+                    _assistant(_call("c1")),
+                    Message(role="tool", content="r", tool_call_id="c1"),
+                ]
+            )
+            is None
+        )
+
+
+class TestToolCallsContainerShape:
+    def test_an_entry_that_contains_itself_is_refused_typed(self):
+        from fairlib.core.errors import ConfigurationError
+
+        entry = _call()
+        entry["function"]["arguments"]["loop"] = entry
+        with pytest.raises(ConfigurationError, match="contains itself"):
+            _assistant(entry)
+
+    def test_a_list_that_contains_itself_is_refused_typed(self):
+        from fairlib.core.errors import ConfigurationError
+
+        loop: list = []
+        loop.append(loop)
+        with pytest.raises(ConfigurationError, match="contains itself"):
+            _assistant(_call(arguments={"items": loop}))
+
+    def test_a_shared_container_that_is_not_a_cycle_is_carried(self):
+        shared = {"k": 1}
+        message = _assistant(_call(arguments={"a": shared, "b": shared}))
+        (stored,) = message.tool_calls
+        assert stored["function"]["arguments"] == {"a": {"k": 1}, "b": {"k": 1}}
+
+
+def test_every_marker_key_but_the_summary_body_is_a_framework_marker():
+    from fairlib.core import message as message_module
+
+    marker_keys = {
+        value
+        for name, value in vars(message_module).items()
+        if name.endswith("_MARKER_KEY")
+    }
+    assert marker_keys == set(message_module.FRAMEWORK_MARKER_KEYS)
+    assert message_module.SUMMARY_BODY_KEY not in message_module.FRAMEWORK_MARKER_KEYS

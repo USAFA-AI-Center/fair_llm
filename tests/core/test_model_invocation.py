@@ -882,3 +882,38 @@ class TestFanOut:
             self._call(model)
         assert len(seen) == 1
         assert "was not delivered" in caplog.text
+
+    @pytest.mark.parametrize(
+        "bus", [object(), "bus", type("_EmitNotCallable", (), {"emit": 3})()]
+    )
+    def test_a_bus_without_a_callable_emit_is_refused_at_binding(self, bus):
+        from fairlib.core.errors import ConfigurationError
+
+        model = self._model()
+        with pytest.raises(ConfigurationError, match="needs a callable emit"):
+            model.bind_event_bus(bus)
+        assert not model._observed()
+
+    def test_binds_and_unbinds_from_many_threads_keep_every_count(self):
+        import threading
+
+        model = self._model()
+        bus = AgentEventBus()
+        start = threading.Barrier(8)
+
+        def churn():
+            start.wait()
+            for _ in range(200):
+                model.bind_event_bus(bus)
+                model.unbind_event_bus(bus)
+
+        threads = [threading.Thread(target=churn) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert not model._observed()
+        model.bind_event_bus(bus)
+        seen = _collect(bus)
+        self._call(model)
+        assert len(seen) == 1

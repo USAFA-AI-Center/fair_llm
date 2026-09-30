@@ -7,6 +7,7 @@ messages and is the primary interface for agentic workflows.
 """
 
 import abc
+import threading
 import unicodedata
 from dataclasses import dataclass
 from typing import (
@@ -256,6 +257,11 @@ _TRANSPORT_OPTION_NAMES = frozenset(
         "timeout",
     }
 )
+
+
+# Guards the replace of a model's bound bus set; delivery reads the set
+# without it, since a replace never mutates a set a reader holds.
+_BUS_BINDING_LOCK = threading.Lock()
 
 
 def _provider_option_names(model: object) -> frozenset[str]:
@@ -959,19 +965,27 @@ class AbstractChatModel(abc.ABC):
         description and a description that cannot be read fails at wiring
         time.
 
+        Binding and unbinding are safe from several threads: each replaces
+        the bound set under one lock, and delivery reads a snapshot.
+
         Raises:
             ConfigurationError: When describe_config cannot supply a
-                non-empty model_name and provider.
+                non-empty model_name and provider, or bus has no callable
+                emit.
         """
+        if not callable(getattr(bus, "emit", None)):
+            raise ConfigurationError(
+                f"{type_name(self)}: a bound event bus needs a callable emit; "
+                f"got {type_name(bus)}."
+            )
         self._invocation_identity = resolve_model_identity(
             lambda: self.describe_config()
         )
-        buses = self._bound_buses
-        if buses is None:
-            buses = {}
+        with _BUS_BINDING_LOCK:
+            buses = dict(self._bound_buses or {})
+            held = buses.get(id(bus))
+            buses[id(bus)] = (bus, held[1] + 1 if held is not None else 1)
             self._bound_buses = buses
-        held = buses.get(id(bus))
-        buses[id(bus)] = (bus, held[1] + 1 if held is not None else 1)
 
     def unbind_event_bus(self, bus: "AbstractEventBus") -> None:
         """Remove one binding of a bus; unbinding a bus never bound does nothing.
@@ -980,16 +994,16 @@ class AbstractChatModel(abc.ABC):
         bus leaves the resolved identity in place: it is the adapter's static
         configuration.
         """
-        buses = self._bound_buses
-        if not buses:
-            return
-        held = buses.get(id(bus))
-        if held is None or held[0] is not bus:
-            return
-        if held[1] > 1:
-            buses[id(bus)] = (bus, held[1] - 1)
-        else:
-            del buses[id(bus)]
+        with _BUS_BINDING_LOCK:
+            buses = dict(self._bound_buses or {})
+            held = buses.get(id(bus))
+            if held is None or held[0] is not bus:
+                return
+            if held[1] > 1:
+                buses[id(bus)] = (bus, held[1] - 1)
+            else:
+                del buses[id(bus)]
+            self._bound_buses = buses
 
     def bind_cost_budget(self, budget: Optional["CostBudget"]) -> None:
         """Bind one CostBudget for pre-transport reserve on this model.

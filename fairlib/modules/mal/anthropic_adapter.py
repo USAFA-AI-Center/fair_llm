@@ -64,7 +64,8 @@ def _sdk_request_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
     if "stop" in out:
         stop = out.pop("stop")
         if "stop_sequences" not in out:
-            out["stop_sequences"] = stop
+            # The API takes a list; a single stop string is its one entry.
+            out["stop_sequences"] = [stop] if type(stop) is str else stop
     if extra:
         out["extra_body"] = extra
     return out

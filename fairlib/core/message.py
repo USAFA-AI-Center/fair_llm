@@ -16,6 +16,7 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
+    Set,
     Tuple,
     get_args,
 )
@@ -69,7 +70,8 @@ SUMMARY_BODY_KEY = "fairlib.summary_body"
 
 # The framework marker keys a message may carry, at most one per message. A
 # caller-built user message carrying one of them is refused at the agent's
-# entry point, so user text never claims a framework role.
+# entry point, so user text never claims a framework role. SUMMARY_BODY_KEY is
+# not one: it rides beside SUMMARY_MARKER_KEY on the summary body only.
 FRAMEWORK_MARKER_KEYS: Tuple[str, ...] = (
     OBSERVATION_MARKER_KEY,
     CORRECTION_MARKER_KEY,
@@ -124,13 +126,33 @@ def _image_bytes(entry: Any) -> bytes:
     )
 
 
-def _read_only(value: Any) -> Any:
-    """Return plain data with every dict as a read-only mapping and every list as a tuple."""
-    if exact_isinstance(value, dict):
-        return MappingProxyType({key: _read_only(item) for key, item in value.items()})
-    if exact_isinstance(value, (list, tuple)):
-        return tuple(_read_only(item) for item in value)
-    return value
+def _read_only(value: Any, active: Optional[Set[int]] = None) -> Any:
+    """Return plain data with every dict as a read-only mapping and every list as a tuple.
+
+    Raises:
+        ConfigurationError: When a container holds itself, directly or
+            through another, or nests too deep to copy.
+    """
+    if not exact_isinstance(value, (dict, list, tuple)):
+        return value
+    active = set() if active is None else active
+    if id(value) in active:
+        raise ConfigurationError(
+            "Message tool_calls: an entry holds a container that contains itself."
+        )
+    active.add(id(value))
+    try:
+        if exact_isinstance(value, dict):
+            return MappingProxyType(
+                {key: _read_only(item, active) for key, item in value.items()}
+            )
+        return tuple([_read_only(item, active) for item in value])
+    except RecursionError as exc:
+        raise ConfigurationError(
+            "Message tool_calls: an entry nests too deep to copy."
+        ) from exc
+    finally:
+        active.discard(id(value))
 
 
 def _materialized(factory: Any, value: Any, field_name: str) -> Any:
@@ -250,8 +272,9 @@ class Message:
     dataclasses.replace(message, content=...). metadata is a read-only
     mapping over a private copy and tool_calls a tuple, so no holder of a
     message (an event subscriber, a lifecycle hook, a memory reader) can
-    change what memory stores. Values nested inside metadata are not
-    copied; tool_calls entries are copied and stored read-only.
+    add, remove or replace a metadata key or a tool call memory stores.
+    Values nested inside metadata are not copied; tool_calls entries are
+    copied and stored read-only.
     """
 
     role: Role
@@ -565,29 +588,39 @@ def tool_turn_violation(messages: Sequence[Message]) -> Optional[str]:
     {"id": str, "type": "function", "function": {"name": str, "arguments":
     mapping}}. A role "tool" message carries a non-empty str tool_call_id
     equal to the id of an entry on the nearest preceding assistant message,
-    with only role "tool" messages between them. The text names the index of
+    with only role "tool" messages between them. The ids of one assistant
+    message are distinct, and each is answered at most once. The text names the index of
     the offending message and the rule. An assistant call left unanswered is
     not a violation here; the provider or the template refuses it.
     """
-    open_ids: frozenset[str] = frozenset()
+    open_ids: Set[str] = set()
+    answered: Set[str] = set()
     for index, message in enumerate(messages):
         if message.role == "assistant":
-            ids = []
+            answered = set()
+            ids: Set[str] = set()
             for entry in message.tool_calls or ():
                 violation = _entry_violation(entry)
                 if violation is not None:
                     return f"message {index}: {violation}"
-                ids.append(exact_str(entry["id"]))
-            open_ids = frozenset(ids)
+                call_id = exact_str(entry["id"])
+                if call_id in ids:
+                    return f"message {index}: two tool_calls entries share one id"
+                ids.add(call_id)
+            open_ids = ids
         elif message.role == "tool":
             call_id = message.tool_call_id
             if type(call_id) is not str or not call_id:
                 return f"message {index}: a role 'tool' message has no tool_call_id"
+            if call_id in answered:
+                return f"message {index}: a second answer to one tool_calls entry"
             if call_id not in open_ids:
                 return (
                     f"message {index}: the tool_call_id matches no tool_calls "
                     "entry of the nearest preceding assistant message"
                 )
+            answered.add(call_id)
         else:
-            open_ids = frozenset()
+            open_ids = set()
+            answered = set()
     return None

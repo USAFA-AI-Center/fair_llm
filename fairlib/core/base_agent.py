@@ -4,7 +4,7 @@ import functools
 import inspect
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sized, Union
+from typing import Any, Callable, Mapping, Optional, Sized, Tuple, Union
 
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import (
@@ -15,7 +15,7 @@ from fairlib.core.errors import (
 from fairlib.core.generation_options import generation_options_scope
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.trace import AbstractAgentRunTrace
-from fairlib.core.limits import exception_text, type_name
+from fairlib.core.limits import exact_str, exception_text, type_name
 from fairlib.core.message import Message
 from fairlib.core.trace import TraceRecorder
 
@@ -38,22 +38,46 @@ def _read_foreign_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
         ) from exc
 
 
-def _names_generation_options(function: Callable[..., Any]) -> bool:
-    """Whether a function takes a generation_options keyword, by name or through **kwargs."""
+def _generation_options_parameter(
+    function: Callable[..., Any],
+) -> Tuple[bool, Optional[int]]:
+    """How a method takes a generation_options keyword.
+
+    Returns whether it takes the keyword (by name or through **kwargs), and
+    the position among the arguments after self when it may also be passed
+    positionally, else None.
+
+    Raises:
+        ConfigurationError: When the function's signature cannot be read, so
+            whether it takes the keyword is unknown.
+    """
     try:
-        parameters = inspect.signature(function).parameters.values()
-    except (TypeError, ValueError):
-        return False
-    return any(
-        parameter.name == "generation_options"
-        or parameter.kind is inspect.Parameter.VAR_KEYWORD
-        for parameter in parameters
-    )
+        parameters = list(inspect.signature(function).parameters.values())
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError(
+            f"The signature of {exact_str(getattr(function, '__qualname__', '?'))} "
+            f"cannot be read: {exception_text(exc)}"
+        ) from exc
+    takes = False
+    position: Optional[int] = None
+    for index, parameter in enumerate(parameters):
+        if parameter.name == "generation_options":
+            takes = True
+            if parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD:
+                position = index - 1
+        elif parameter.kind is inspect.Parameter.VAR_KEYWORD:
+            takes = True
+    return takes, position
 
 
 def _run_in_generation_options_scope(arun: Callable[..., Any]) -> Callable[..., Any]:
-    """Wrap a coroutine arun so its body runs inside the run's generation options scope."""
-    passes_keyword = _names_generation_options(arun)
+    """Wrap a coroutine arun so its body runs inside the run's generation options scope.
+
+    The keyword reaches the wrapped arun only when the caller passed it, so
+    an arun taking **kwargs never sees a generation_options it was not
+    given. A value passed by position is read from its position.
+    """
+    takes, position = _generation_options_parameter(arun)
 
     @functools.wraps(arun)
     async def wrapped(
@@ -62,8 +86,11 @@ def _run_in_generation_options_scope(arun: Callable[..., Any]) -> Callable[..., 
         generation_options: Optional[Mapping[str, Any]] = None,
         **kwargs: Any,
     ) -> Any:
-        with generation_options_scope(generation_options):
-            if passes_keyword:
+        scoped = generation_options
+        if scoped is None and position is not None and len(args) > position:
+            scoped = args[position]
+        with generation_options_scope(scoped):
+            if takes and generation_options is not None:
                 kwargs["generation_options"] = generation_options
             return await arun(self, *args, **kwargs)
 

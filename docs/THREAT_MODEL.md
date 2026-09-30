@@ -96,6 +96,13 @@ and user input carrying one is refused. A session file written before this
 contract is upgraded at load without reading its content: every system
 message after the conversation began becomes a marked user turn.
 
+A user-role observation carries the authority of a user turn: the model
+reads tool output with the same standing as the person's own request, and
+the marker is metadata the model never sees. The role keeps tool output out
+of the system instruction; it does not make that output trustworthy. The
+mitigation for instructions inside tool output is the input validation on
+tool results and narrow capability grants, not the role.
+
 The contract holds at the message level. It does not hold at the token level
 on the local routes: on `HuggingFaceAdapter` and `OllamaAdapter`, text inside
 a message that spells the chat template's own control strings (for example

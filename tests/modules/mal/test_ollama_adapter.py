@@ -1329,3 +1329,164 @@ def test_a_malformed_stream_line_is_malformed_response(line):
     with pytest.raises(DegradedResponse) as caught:
         asyncio.run(collect())
     assert caught.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+
+
+def _status_error(status):
+    import httpx
+
+    request = httpx.Request("POST", "http://localhost:11434/api/show")
+    return httpx.HTTPStatusError(
+        f"{status}", request=request, response=httpx.Response(status, request=request)
+    )
+
+
+def _show_failures():
+    import httpx
+
+    return [
+        (httpx.ReadTimeout("slow"), DegradedResponse.Kind.TIMEOUT),
+        (httpx.ReadError("reset"), DegradedResponse.Kind.UNKNOWN),
+        (httpx.RemoteProtocolError("broken"), DegradedResponse.Kind.UNKNOWN),
+        (_status_error(404), DegradedResponse.Kind.NOT_FOUND),
+        (_status_error(500), DegradedResponse.Kind.SERVER_ERROR),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failure", "kind"),
+    _show_failures(),
+    ids=["read-timeout", "read-error", "protocol-error", "404", "500"],
+)
+def test_every_show_transport_failure_is_typed_uncached_and_one_failed_event(
+    failure, kind
+):
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ModelInvocationEvent
+
+    adapter, client = _show_adapter(failure)
+    bus = AgentEventBus()
+    seen = []
+    bus.subscribe(ModelInvocationEvent, seen.append)
+    adapter.bind_event_bus(bus)
+    with pytest.raises(DegradedResponse) as caught:
+        _ask(adapter)
+    assert caught.value.kind is kind
+    assert caught.value.provider == "ollama"
+    assert adapter._tool_results is None
+    assert [url for url, _ in client.posts] == ["http://localhost:11434/api/show"]
+    assert [event.outcome.value for event in seen] == ["failed"]
+
+
+def test_a_chat_transport_failure_outside_connect_and_timeout_is_typed():
+    import httpx
+
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+
+    async def post(url, json=None):
+        client.posts.append((url, json))
+        if url.endswith("/api/show"):
+            return _ShowReply(_ALL_SIGNALS)
+        raise httpx.RemoteProtocolError("server hung up")
+
+    client.post = post
+    with pytest.raises(DegradedResponse) as caught:
+        _ask(adapter)
+    assert caught.value.provider == "ollama"
+
+
+def test_a_stream_transport_failure_outside_connect_and_timeout_is_typed():
+    import httpx
+
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+
+    class _Stream:
+        async def __aenter__(self):
+            raise httpx.ReadError("connection reset")
+
+        async def __aexit__(self, *exc):
+            return False
+
+    client.stream = lambda method, url, json=None: _Stream()
+
+    async def collect():
+        return [c async for c in adapter.astream([Message(role="user", content="hi")])]
+
+    with pytest.raises(DegradedResponse) as caught:
+        asyncio.run(collect())
+    assert caught.value.provider == "ollama"
+
+
+@pytest.mark.parametrize("entry", ["ainvoke", "astream"])
+def test_a_refused_request_without_a_tool_turn_sends_nothing_on_a_cold_adapter(entry):
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    late = [Message(role="user", content="U"), Message(role="system", content="late")]
+
+    async def call():
+        if entry == "ainvoke":
+            return await adapter.ainvoke(late)
+        return [c async for c in adapter.astream(late)]
+
+    with pytest.raises(ConfigurationError, match="OllamaAdapter refused message 1"):
+        asyncio.run(call())
+    assert client.posts == []
+    assert adapter._tool_results is None
+
+
+def test_a_refused_request_is_refused_typed_even_when_the_server_is_down():
+    import httpx
+
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, client = _show_adapter(httpx.ConnectError("refused"))
+    with pytest.raises(ConfigurationError):
+        asyncio.run(
+            adapter.ainvoke(
+                [Message(role="user", content="U"), Message(role="system", content="S")]
+            )
+        )
+    assert client.posts == []
+
+
+@pytest.mark.parametrize(("stop", "sent"), [("END", ["END"]), (["A", "B"], ["A", "B"])])
+def test_a_stop_reaches_the_endpoint_as_a_list(stop, sent):
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    asyncio.run(adapter.ainvoke([Message(role="user", content="hi")], stop=stop))
+    (chat,) = [body for url, body in client.posts if url.endswith("/api/chat")]
+    assert chat["options"]["stop"] == sent
+
+
+def test_ollama_streams_a_paired_tool_turn():
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    bodies = []
+
+    class _Stream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        async def aiter_lines(self):
+            yield '{"message": {"content": "ok"}, "done": true}'
+
+    def stream(method, url, json=None):
+        bodies.append(json)
+        return _Stream()
+
+    client.stream = stream
+
+    async def collect():
+        return [c async for c in adapter.astream(_paired_history())]
+
+    asyncio.run(collect())
+    (body,) = bodies
+    sent = body["messages"]
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "tool", "user"]
+    assert type(sent[2]["tool_calls"][0]["function"]["arguments"]) is dict
+    assert sent[3] == {"role": "tool", "content": "5"}
+    assert all("tool_call_id" not in m for m in sent)

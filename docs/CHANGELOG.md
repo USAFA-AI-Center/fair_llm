@@ -121,7 +121,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ConfigurationError`, and a refused value is never echoed. Transport
   settings are not options: `extra_headers`, `extra_body`, `extra_query`,
   `headers`, `http_options`, `base_url` and a call-time `timeout` are refused
-  on every adapter, and `timeout` is a constructor argument. The declared
+  on every adapter, and `timeout` is a constructor argument. HuggingFace load
+  settings (`batch_size`, `device_map`, `dtype`, `torch_dtype`,
+  `trust_remote_code`, `verbose`) are constructor keywords, not `options`
+  entries. The declared
   provider names: OpenAI `max_completion_tokens`; Anthropic `stop_sequences`;
   Gemini `candidate_count`, `max_output_tokens`, `response_json_schema`,
   `response_mime_type`, `response_schema`, `safety_settings`,
@@ -1171,6 +1174,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ast.Constant`).
 
 ### Fixed
+
+- The message-role contract refuses two `tool_calls` entries sharing one id
+  and a second answer to one entry; a `tool_calls` entry holding a container
+  that contains itself is a `ConfigurationError`, not a raw `RecursionError`.
+  `OllamaAdapter` checks a request without a tool turn before its `/api/show`
+  read, so a refused request sends nothing, and every `httpx` failure on its
+  show, chat and stream calls is a `DegradedResponse`. A single `stop` string
+  reaches Anthropic, Gemini and Ollama as a one-entry list. `bind_event_bus`
+  refuses a bus without a callable `emit`, and binding is thread-safe. A
+  session record with a negative version is refused. An agent `arun` that
+  takes `generation_options` by position runs in its scope, and one that
+  takes `**kwargs` is handed the keyword only when the caller passed it. A
+  HuggingFace chat template's error text is bounded in the refusal.
 
 - Dependencies: `urllib3` 2.8.0 (CVE-2026-97687, CVE-2026-97689) and
   `pyjwt[crypto]` 2.15.1 (CVE-2026-101918), relocked with `requirements.txt`

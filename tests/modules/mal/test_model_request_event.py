@@ -536,13 +536,13 @@ class TestHuggingFacePublishing:
     def test_an_unbound_adapter_prepares_nothing_for_the_event(self):
         with _huggingface() as (adapter, _):
             with patch.object(adapter, "_prepare_messages") as prepare:
-                adapter._publish_request(CONVERSATION, "prompt", True)
+                adapter._publish_request(CONVERSATION, "prompt")
         prepare.assert_not_called()
 
     def test_a_bound_adapter_reports_the_message_roles(self):
         with _huggingface() as (adapter, _):
             requests, _ = _bound(adapter)
-            adapter._publish_request(CONVERSATION, "prompt", True)
+            adapter._publish_request(CONVERSATION, "prompt")
         assert requests[0].roles == ROLES
 
 

@@ -173,7 +173,11 @@ def generation_options_scope(
     (a delegated worker) carries its parent's. A mapping is checked by
     checked_generation_options and replaces them for the block. The scope
     is a context variable: it follows the block's tasks and the threads the
-    framework starts for it, and is restored on exit.
+    framework starts for it, and is restored on exit. A thread started
+    without a copy of the context (a bare threading.Thread, an executor
+    submit) runs outside the scope, so asyncio.to_thread or
+    contextvars.copy_context carries it there. A list value is copied on
+    entry, so a caller changing its list afterwards does not change the run.
 
     Raises:
         ConfigurationError: When options is not a mapping of names in
@@ -182,7 +186,12 @@ def generation_options_scope(
     if options is None:
         yield _RUN_OPTIONS.get()
         return
-    checked = MappingProxyType(checked_generation_options(options))
+    checked = MappingProxyType(
+        {
+            name: list(value) if exact_isinstance(value, list) else value
+            for name, value in checked_generation_options(options).items()
+        }
+    )
     token = _RUN_OPTIONS.set(checked)
     try:
         yield checked
