@@ -1,6 +1,7 @@
 """Settings loading: YAML file -> validated AppSettings singleton, plus resolve_setting."""
 
 import os
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import (
@@ -123,6 +124,10 @@ def _with_value(section: BaseModel, path: Tuple[str, ...], value: object) -> Bas
         ) from exc
 
 
+_OVERLAY_LOCK = threading.Lock()
+"""Held while a settings_overlay block is active; overlays never overlap."""
+
+
 @contextmanager
 def settings_overlay(overlay: Mapping[str, object]) -> Iterator[AppSettings]:
     """Run the block with overlay set on the settings singleton, then restore it.
@@ -134,10 +139,32 @@ def settings_overlay(overlay: Mapping[str, object]) -> Iterator[AppSettings]:
     configure_settings, so every reference observes the overlay; on exit,
     normal or raised, every field is restored to its value before the block.
 
+    The overlay is process-global, so only one is active at a time: entering
+    a second one while another is active (nested, in another coroutine, or
+    in another thread) is refused, because restoring overlapping snapshots
+    out of order would leave the singleton changed after both blocks end.
+    A configure_settings call made inside the block is undone on exit.
+
     Raises:
-        ConfigurationError: When a path does not name a settings field or a
-            value is refused by the section's schema; nothing is changed then.
+        ConfigurationError: When another settings_overlay is already active,
+            a path does not name a settings field, or a value is refused by
+            the section's schema; nothing is changed then.
     """
+    if not _OVERLAY_LOCK.acquire(blocking=False):
+        raise ConfigurationError(
+            "A settings_overlay is already active; overlays are process-global "
+            "and run one at a time."
+        )
+    try:
+        with _applied_overlay(overlay) as live:
+            yield live
+    finally:
+        _OVERLAY_LOCK.release()
+
+
+@contextmanager
+def _applied_overlay(overlay: Mapping[str, object]) -> Iterator[AppSettings]:
+    """Stage, validate and apply overlay, restoring every field on exit."""
     live = settings
     original = live.model_copy(deep=True)
     staged: Dict[str, BaseModel] = {}

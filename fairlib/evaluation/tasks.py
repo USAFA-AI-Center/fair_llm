@@ -160,8 +160,11 @@ def _read_regular(root: Path, relative: str) -> Optional[str]:
     checked path, or any directory on the way to it, may have become a
     link, a directory or a pipe. The path is read only when it resolves
     (strictly, every component existing) to itself under the resolved root,
-    so no link anywhere on it is followed, and only when it is a regular
-    file; a file too large or not text reads as a miss.
+    so no link on the way to it is followed. The file is then opened without
+    following a link and without blocking, and the opened descriptor, not the
+    path, must be a regular file, so a file swapped for a link or a pipe
+    after the check reads as a miss; a file too large or not text reads as a
+    miss too.
     """
     try:
         base = root.resolve(strict=True)
@@ -171,14 +174,23 @@ def _read_regular(root: Path, relative: str) -> Optional[str]:
     if resolved != base.joinpath(relative):
         return None
     try:
-        info = os.lstat(resolved)
+        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
-    if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_CHECKED_FILE_BYTES:
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_CHECKED_FILE_BYTES:
+            return None
+        data = os.read(fd, _MAX_CHECKED_FILE_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(data) > _MAX_CHECKED_FILE_BYTES:
         return None
     try:
-        return resolved.read_bytes().decode("utf-8")
-    except (OSError, UnicodeDecodeError):
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
         return None
 
 

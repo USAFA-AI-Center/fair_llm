@@ -273,16 +273,16 @@ def _group_steps(
 
 
 def _to_trace_payload(value: Any) -> Any:
-    if isinstance(value, Message):
-        return value.to_dict()
     if exact_isinstance(value, BaseException):
         # The exception may come from a plugin, a provider or a tool, so its
         # class, type name and text are read through the helpers that never
-        # raise.
+        # raise, before any check that would consult its own __class__.
         return {
             "error_type": exception_type_name(value),
             "message": exception_text(value),
         }
+    if isinstance(value, Message):
+        return value.to_dict()
     if is_dataclass(value):
         result: dict[str, Any] = {}
         for item in fields(value):

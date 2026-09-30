@@ -461,6 +461,9 @@ async def run_cell(
     """
     directory = cell_directory(out_dir, condition.name, route, planner_name, repetition)
     directory.mkdir(parents=True, exist_ok=True)
+    # cell.json is written last and marks a finished cell, so an earlier run's
+    # copy goes first: a run cut short here must read as incomplete.
+    (directory / "cell.json").unlink(missing_ok=True)
     for name in ("calls.jsonl", "tasks.jsonl"):
         (directory / name).write_text("", encoding="utf-8")
     results: List[TaskResult] = []

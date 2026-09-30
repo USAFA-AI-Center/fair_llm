@@ -202,3 +202,40 @@ def test_the_grep_count_task_still_needs_the_files_and_a_count(tmp_path: Path) -
     check = task_by_id("T11").check
     assert not check("ERROR appears in logs/app.log and logs/worker.log.", root)
     assert not check("3 lines match.", root)
+
+
+def test_a_file_swapped_for_a_link_after_the_path_check_is_a_miss(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import os
+
+    from fairlib.evaluation import tasks as tasks_mod
+
+    root = copy_fixtures(tmp_path / "workspace")
+    (root / "out").mkdir(exist_ok=True)
+    target = root / "out" / "hello.txt"
+    target.write_text("hello agent\n")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("hello agent\n")
+    real_open = os.open
+
+    def swap_then_open(path, flags, *args, **kwargs):
+        target.unlink()
+        target.symlink_to(outside)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(tasks_mod.os, "open", swap_then_open)
+    assert tasks_mod._read_regular(root, "out/hello.txt") is None
+
+
+def test_a_pipe_in_place_of_a_checked_file_is_a_miss_without_blocking(
+    tmp_path: Path,
+) -> None:
+    import os
+
+    from fairlib.evaluation import tasks as tasks_mod
+
+    root = copy_fixtures(tmp_path / "workspace")
+    (root / "out").mkdir(exist_ok=True)
+    os.mkfifo(root / "out" / "hello.txt")
+    assert tasks_mod._read_regular(root, "out/hello.txt") is None

@@ -511,3 +511,56 @@ def test_a_settings_overlay_stages_two_fields_of_one_section(restore_settings) -
         assert config_mod.settings.llm.max_retries == retries + 1
     assert config_mod.settings.llm.timeout == timeout
     assert config_mod.settings.llm.max_retries == retries
+
+
+def test_a_second_settings_overlay_is_refused_while_one_is_active(
+    restore_settings,
+) -> None:
+    from fairlib.core.config import settings_overlay
+
+    original = config_mod.settings.llm.timeout
+    with settings_overlay({"llm.timeout": original + 7}):
+        with pytest.raises(ConfigurationError, match="already active"):
+            with settings_overlay({"llm.timeout": original + 9}):
+                pass
+        assert config_mod.settings.llm.timeout == original + 7
+    assert config_mod.settings.llm.timeout == original
+    with settings_overlay({"llm.timeout": original + 3}):
+        assert config_mod.settings.llm.timeout == original + 3
+    assert config_mod.settings.llm.timeout == original
+
+
+def test_overlapping_async_settings_overlays_never_leave_the_singleton_changed(
+    restore_settings,
+) -> None:
+    import asyncio
+
+    from fairlib.core.config import settings_overlay
+
+    original = config_mod.settings.llm.timeout
+    refused = []
+
+    async def hold(value: float, entered: asyncio.Event, leave: asyncio.Event):
+        try:
+            with settings_overlay({"llm.timeout": value}):
+                entered.set()
+                await leave.wait()
+        except ConfigurationError:
+            refused.append(value)
+            entered.set()
+
+    async def main() -> None:
+        a_in, a_out = asyncio.Event(), asyncio.Event()
+        b_in, b_out = asyncio.Event(), asyncio.Event()
+        a = asyncio.create_task(hold(original + 1, a_in, a_out))
+        await a_in.wait()
+        b = asyncio.create_task(hold(original + 2, b_in, b_out))
+        await b_in.wait()
+        a_out.set()
+        await a
+        b_out.set()
+        await b
+
+    asyncio.run(main())
+    assert refused == [original + 2]
+    assert config_mod.settings.llm.timeout == original

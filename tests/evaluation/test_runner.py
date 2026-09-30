@@ -694,3 +694,27 @@ def test_the_package_advertises_only_the_grid_entry_points() -> None:
             "write_report",
         ]
     )
+
+
+def test_an_interrupted_rerun_into_the_same_cell_loads_as_incomplete(
+    tmp_path: Path,
+) -> None:
+    from fairlib.evaluation.report import load_cells
+
+    _run(
+        ScriptedChatModel([_call("100 - 17 * 3"), _final("49")]),
+        [task_by_id("T01")],
+        tmp_path,
+    )
+
+    class _Interrupted(ScriptedChatModel):
+        async def ainvoke(self, messages, **kwargs):
+            if self.calls >= 2:
+                raise KeyboardInterrupt
+            return await super().ainvoke(messages, **kwargs)
+
+    llm = _Interrupted([_call("100 - 17 * 3"), _final("49")])
+    with pytest.raises(KeyboardInterrupt):
+        _run(llm, [task_by_id("T01"), task_by_id("T02")], tmp_path)
+    (cell,) = load_cells(tmp_path)
+    assert cell.incomplete

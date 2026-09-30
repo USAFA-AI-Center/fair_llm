@@ -135,9 +135,17 @@ class CellSummary:
         )
 
 
+def _evidence_text(path: Path) -> str:
+    """The text of an evidence file; one that is not UTF-8 is malformed evidence."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ConfigurationError(f"{path} is not UTF-8 text") from exc
+
+
 def _rows(path: Path) -> List[Dict[str, object]]:
     rows = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(_evidence_text(path).splitlines(), 1):
         if not line.strip():
             continue
         try:
@@ -253,7 +261,7 @@ def _expected_tasks(directory: Path) -> Optional[int]:
     if not path.is_file():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_evidence_text(path))
     except json.JSONDecodeError as exc:
         raise ConfigurationError(f"{path} is not JSON: {exc.msg}") from exc
     tasks = data.get("tasks") if isinstance(data, dict) else None

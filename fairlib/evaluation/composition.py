@@ -63,6 +63,7 @@ ROUTES_FILE = Path(__file__).resolve().parent / "routes.yml"
 """The packaged routes document: one model alias per route."""
 
 MAX_STEPS = 12
+"""The step ceiling of every task run."""
 
 ROUTE_SECTIONS: frozenset[str] = frozenset(
     {"api_keys", "models", "default_model", "llm"}
@@ -73,7 +74,6 @@ Every other section a task run reads (tool dispatch, security, limits,
 logging, ...) comes from the live settings singleton, loaded from
 FAIR_LLM_SETTINGS or the packaged settings.yml.
 """
-"""The step ceiling of every task run."""
 
 PlannerFactory = Callable[[AbstractChatModel, AbstractToolRegistry], AbstractPlanner]
 

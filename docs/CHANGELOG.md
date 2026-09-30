@@ -1174,13 +1174,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sets dotted settings paths on the settings singleton for the duration of a
   block; every value is validated through its section's schema before
   anything changes (a refused overlay is a `ConfigurationError` and changes
-  nothing), and every field is restored on exit, normal or raised.
-  `fairlib.evaluation.conditions.applied` runs a condition's overlay through
-  it.
+  nothing), and every field is restored on exit, normal or raised. The
+  overlay is process-global, so one is active at a time: entering a second
+  one (nested, in another coroutine or in another thread) is a
+  `ConfigurationError`. `fairlib.evaluation.conditions.applied` runs a
+  condition's overlay through it.
 
 - `CapabilityBag.for_tools(tools, *, path_prefixes=, hosts=, models=)`: a bag
   granting exactly the given tools, each by its name and, when it declares
-  one, by its `required_capability` tag. `WorkerAgentTool`'s default child
+  one, by its `required_capability` tag, each read as its plain string (a
+  `StrEnum` name grants its value). `WorkerAgentTool`'s default child
   bag (intersected with the parent bag) and the evaluation grid's per-task
   bag are both built with it.
 
@@ -1215,8 +1218,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (the records that followed the call), each in the trace's `sequence` /
   `event_type` / `timestamp` / `payload` form; a task past its deadline keeps
   the calls recorded before it, and a failed run's exception is classified
-  with `exact_isinstance`. A checker reads a fixture file only when its path
-  resolves, every component existing, to itself under the task root. A
+  with `exact_isinstance`. A cell's earlier `cell.json` is removed when the
+  cell starts, so a re-run cut short reads as incomplete. A checker reads a
+  fixture file only when its path resolves, every component existing, to
+  itself under the task root, and then through a descriptor opened without
+  following a link or blocking that must be a regular file. The report
+  refuses evidence that is not UTF-8 with a `ConfigurationError`. A
   routes document may set only `api_keys`, `models`, `default_model` and
   `llm` (`composition.ROUTE_SECTIONS`); any other section is a
   `ConfigurationError`, since every other setting comes from the live

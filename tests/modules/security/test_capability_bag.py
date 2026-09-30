@@ -759,3 +759,19 @@ class TestABagForTools:
 
     def test_no_tools_is_an_empty_tool_grant(self) -> None:
         assert CapabilityBag.for_tools([]).tools == frozenset()
+
+
+def test_for_tools_grants_a_str_subclass_name_as_its_plain_string() -> None:
+    from enum import StrEnum
+
+    class Names(StrEnum):
+        ECHO = "echo"
+
+    class _EnumNamedTool(_UntaggedTool):
+        name = Names.ECHO
+        required_capability = "fs.read"
+
+    bag = CapabilityBag.for_tools([_EnumNamedTool()])
+    assert bag.tools == frozenset({"echo", "fs.read"})
+    assert all(type(grant) is str for grant in bag.tools)
+    assert bag.allows_tool("echo")

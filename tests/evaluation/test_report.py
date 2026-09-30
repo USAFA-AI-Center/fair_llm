@@ -252,3 +252,16 @@ def test_rows_naming_two_cells_are_refused(tmp_path: Path) -> None:
     )
     with pytest.raises(ConfigurationError, match="two cells"):
         load_cells(tmp_path)
+
+
+@pytest.mark.parametrize("name", ["tasks.jsonl", "cell.json"])
+def test_evidence_that_is_not_utf8_is_a_configuration_error(
+    tmp_path: Path, name: str
+) -> None:
+    cell = tmp_path / "C0" / "r" / "p" / "rep1"
+    cell.mkdir(parents=True)
+    (cell / "tasks.jsonl").write_text("")
+    (cell / "cell.json").write_text('{"tasks": 0}')
+    (cell / name).write_bytes(b"\xff\xfe\n")
+    with pytest.raises(ConfigurationError, match="not UTF-8"):
+        load_cells(tmp_path)

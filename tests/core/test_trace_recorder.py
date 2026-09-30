@@ -284,3 +284,17 @@ def test_a_hostile_exception_on_an_event_does_not_break_the_trace(tmp_path):
     assert trace.error_type == "_HostileError"
     assert isinstance(trace.error_message, str)
     trace.save(tmp_path / "trace.json")
+
+
+class _ClassLyingError(Exception):
+    @property
+    def __class__(self):  # type: ignore[override]
+        raise RuntimeError("no class for you")
+
+
+def test_an_exception_whose_class_attribute_raises_is_still_rendered():
+    from fairlib.core.trace import _to_trace_payload
+
+    payload = _to_trace_payload(_ClassLyingError("boom"))
+    assert payload["error_type"] == "_ClassLyingError"
+    assert isinstance(payload["message"], str)

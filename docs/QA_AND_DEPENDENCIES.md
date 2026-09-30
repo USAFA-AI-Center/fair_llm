@@ -10,13 +10,13 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 | `make qa-types` | pyright (standard mode) on `fairlib/` against `scripts/pyright-baseline.txt` (see Type gate) | Tests / `unit-tests` (inside `make qa`) |
 | `make qa` | `qa-fast` + `qa-types` + `pip check` + pytest with `--cov-fail-under=85` | Tests / `unit-tests` |
 | `make install-security-cli` | Pinned checksummed gitleaks + actionlint into `.tools/bin` | Security / `gitleaks-and-actionlint` |
-| `make qa-gitleaks` | `gitleaks detect --redact` (history scan when `BASE_SHA` set) | Security / `gitleaks-and-actionlint` |
+| `make qa-gitleaks` | `gitleaks detect --redact` (history scan when `BASE_SHA` set; the whole git history with `GITLEAKS_FULL_HISTORY=1`, which a manual `workflow_dispatch` security run uses) | Security / `gitleaks-and-actionlint` |
 | `make qa-actionlint` | `actionlint` on `.github/workflows` | Security / `gitleaks-and-actionlint` |
 | `make qa-semgrep` | `semgrep scan --config .semgrep.yml --error` | Semgrep / `semgrep` |
 | `make qa-security` | gitleaks + actionlint + locked `pip-audit` (local composite) | See Security jobs below (CI splits this) |
 | `make requirements` | `uv export --locked ... -o requirements.txt` | release refresh (not a CI gate) |
 | `make qa-integrity` | `uv lock --check` + optional requirements drift | Tests: lock check only (`CHECK_REQUIREMENTS_DRIFT=0`) |
-| `make package-smoke` | `python -m build --outdir <temp>` + wheel import in a clean venv + `fairlib/py.typed` in the wheel + `pyright --verifytypes fairlib` on the installed wheel (fails without the marker; prints type completeness) | Tests / `package-smoke` |
+| `make package-smoke` | `python -m build --outdir <temp>` + wheel import in a clean venv + `fairlib/py.typed` in the wheel + `pyright --verifytypes fairlib` on the installed wheel (fails without the marker, and fails when type completeness falls below the committed floor in `scripts/pyright-floor.txt` via `pyright_baseline.py check-verifytypes --floor`) + the evaluation data (`routes.yml` and the fixtures) in the wheel | Tests / `package-smoke` |
 | `make qa-deep` | `qa` + `qa-security` + `qa-semgrep` + `qa-integrity` + `package-smoke` | all of the above |
 
 Defaults use `.venv` via a single `PYTHON` (then `$(PYTHON) -m ruff` etc.). On CI:
@@ -41,7 +41,7 @@ falls back to the local `--no-git` tree scan (a different scan).
 | Channel | Blocking? | Notes |
 |---------|-----------|-------|
 | Tests (`make qa`, package-smoke, slim-install) | Yes | Correctness |
-| Security / pip-audit | Yes | Locked export; ignore baseline CODEOWNERS-reviewed |
+| Security / pip-audit | Yes | Locked export; ignore baseline CODEOWNERS-reviewed, each entry with its own `expires=YYYY-MM-DD` date; the gate fails on an uncovered finding, a passed, missing, malformed or doubled `expires=`, and an ignore id pip-audit no longer reports (stale) |
 | Security / gitleaks-and-actionlint | Yes | Secrets + workflow lint |
 | Semgrep | Yes | Focused `.semgrep.yml` ERROR rules |
 | Dependency Review | When GHAS graph works; else UNAVAILABLE | Compensated by pip-audit |
