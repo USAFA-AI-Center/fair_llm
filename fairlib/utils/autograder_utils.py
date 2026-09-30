@@ -45,10 +45,12 @@ from fairlib.utils.document_processor import DocumentProcessor
 # chromadb is optional; setup_knowledge_base returns None without it.
 try:
     import chromadb
+    from chromadb.config import Settings as ChromaSettings
 
     _CHROMA_AVAILABLE = True
 except Exception:
     chromadb = None
+    ChromaSettings = None
     _CHROMA_AVAILABLE = False
 
 logger = get_logger(__name__)
@@ -80,7 +82,7 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
     ChromaDB collection. Returns None when chromadb is not installed, no
     materials are found, or setup fails.
     """
-    if not _CHROMA_AVAILABLE or chromadb is None:
+    if not _CHROMA_AVAILABLE or chromadb is None or ChromaSettings is None:
         logger.error(
             "Cannot set up knowledge base because `chromadb` is not installed."
         )
@@ -95,8 +97,6 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
             return None
 
         embedder = SentenceTransformerEmbedder()
-
-        from chromadb.config import Settings as ChromaSettings
 
         # Telemetry off: fairlib sends no product analytics on a user's behalf.
         chroma_client = chromadb.Client(ChromaSettings(anonymized_telemetry=False))

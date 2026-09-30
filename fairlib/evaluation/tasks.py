@@ -143,6 +143,13 @@ def _all_of(*checks: Checker) -> Checker:
     return check
 
 
+def _any_of(*checks: Checker) -> Checker:
+    def check(answer: str, root: Path) -> bool:
+        return any(one(answer, root) for one in checks)
+
+    return check
+
+
 _MAX_CHECKED_FILE_BYTES = 1 << 20
 
 
@@ -295,7 +302,11 @@ TASKS: Tuple[TaskSpec, ...] = (
         "Search the files under logs/ for 'ERROR' and report how many lines match "
         "and in which files.",
         ("grep",),
-        _all_of(_has_numbers(3), _has_text("app.log", "worker.log")),
+        # The total, or the per-file counts it is the sum of.
+        _all_of(
+            _any_of(_has_numbers(3), _has_numbers(2, 1)),
+            _has_text("app.log", "worker.log"),
+        ),
         "3 lines match: two in logs/app.log and one in logs/worker.log.",
     ),
     TaskSpec(

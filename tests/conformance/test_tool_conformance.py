@@ -406,6 +406,24 @@ def test_a_raising_name_property_is_a_finding_not_a_raise():
     assert not report.ok
 
 
+class _NamelessMeta(type(EchoTool)):
+    @property
+    def __name__(cls):  # type: ignore[override]
+        raise RuntimeError("hostile class name")
+
+
+class _HostileClassNameTool(EchoTool, metaclass=_NamelessMeta):
+    @property
+    def name(self):  # type: ignore[override]
+        raise RuntimeError("hostile name property")
+
+
+def test_a_raising_class_name_still_gives_the_report_a_subject():
+    report = check_tool_conformance(ToolConformanceCase(tool=_HostileClassNameTool()))
+    assert report.subject == "tool"
+    assert _status(report, "name") is CheckStatus.FAILED
+
+
 class _LyingStr(str):
     """A str that reports a tiny length and claims to contain anything."""
 

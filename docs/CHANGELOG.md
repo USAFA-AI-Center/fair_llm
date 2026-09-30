@@ -992,6 +992,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `SafeCalculatorTool` raises `ToolInvocationError` for arithmetic it
+  cannot do (`10 / 0`), never an untyped `ZeroDivisionError`.
+
+- `OllamaAdapter` with `capture_rendered_prompt=True`: the render request
+  runs under the adapter's call deadline and asks for at most one token (a
+  server that ignores the render-only flag cannot run a second full
+  generation), and a server that answers without the rendered text is
+  logged once and not asked again.
+
+- `GeminiAdapter` reports the leading system role on `ModelRequestEvent`
+  whenever it sends a system instruction, an empty one included.
+
+- `scripts/pip_audit_baseline.py` (`make qa-security`) fails on an ignore id
+  that pip-audit no longer reports (by id or alias), on a malformed
+  `expires=` value and on a second `expires=` on one line; the semgrep yaml
+  rule also flags `yaml.load_all`, `unsafe_load`, `full_load` and their
+  `_all` forms.
+
 - `ToolCallRetryEvent` is exported from `fairlib.core.events` (`__all__`).
 
 - A recursive type alias (`TypeAliasType("Nested", List[Union[int,
@@ -1161,8 +1179,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ModelRequestEvent` roles and, when captured, the rendered prompt), its
   accounting and the events that followed it as JSONL per (route, planner,
   condition), every count read from a typed event and every verdict from
-  the task's deterministic checker, a provider failure recorded as a gap
-  and re-run once with both attempts kept; a report that refuses malformed
+  the task's deterministic checker, an operational provider failure (rate
+  limit, timeout, connection, server error, quota, auth, open circuit)
+  recorded as a gap and re-run once with both attempts kept, while a request
+  the provider refused, a context overflow or an unusable reply is a miss; a report that refuses malformed
   evidence and renders the per-cell SUMMARY table and a DIFF between two
   runs with the regression rule; routes as model aliases in a settings document
   (`fairlib/evaluation/routes.yml`) built by `ModelManager`; and

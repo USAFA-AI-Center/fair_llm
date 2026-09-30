@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -307,3 +308,84 @@ def test_package_smoke_checks_the_evaluation_data_ships() -> None:
     assert "fairlib/evaluation/routes.yml" in block
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert '"fairlib.evaluation" = ["fixtures/**/*"]' in pyproject
+
+
+def test_pip_audit_ignore_expiry_must_be_one_well_formed_date() -> None:
+    """A malformed expires= is refused as invalid, and a second one is refused."""
+    from datetime import date
+
+    from scripts.pip_audit_baseline import parse_ignore_ids_from_text
+
+    for line in (
+        "CVE-2025-66034  # expires=2026-1-5\n",
+        "CVE-2025-66034  # expires=soon\n",
+        "CVE-2025-66034  # expires=\n",
+    ):
+        ids, err = parse_ignore_ids_from_text(
+            line, today=date(2026, 1, 1), require_expiry=True
+        )
+        assert ids == [] and err is not None and "invalid expires" in err, line
+    ids, err = parse_ignore_ids_from_text(
+        "CVE-2025-66034  # expires=2026-02-01 expires=2027-02-01\n",
+        today=date(2026, 1, 1),
+    )
+    assert ids == [] and err is not None and "more than one expires" in err
+
+
+def _audit(*vulns: tuple[str, tuple[str, ...]]) -> dict:
+    return {
+        "dependencies": [
+            {
+                "name": "pkg",
+                "version": "1.0",
+                "vulns": [
+                    {"id": vid, "aliases": list(aliases), "fix_versions": []}
+                    for vid, aliases in vulns
+                ],
+            },
+            {"name": "clean", "version": "2.0", "vulns": []},
+        ]
+    }
+
+
+def test_pip_audit_verdict_reports_unignored_findings_and_stale_ids() -> None:
+    """A finding no id or alias covers fails; an ignore id nothing reports is stale."""
+    from scripts.pip_audit_baseline import audit_verdict
+
+    report = _audit(
+        ("PYSEC-2026-1", ("CVE-2026-1111",)),
+        ("GHSA-aaaa-bbbb-cccc", ()),
+    )
+    unignored, stale = audit_verdict(report, ["CVE-2026-1111", "PYSEC-2025-9"])
+    assert [(u["package"], u["id"]) for u in unignored] == [
+        ("pkg", "GHSA-aaaa-bbbb-cccc")
+    ]
+    assert stale == ["PYSEC-2025-9"]
+    assert audit_verdict(report, ["PYSEC-2026-1", "GHSA-aaaa-bbbb-cccc"]) == ([], [])
+
+
+def test_pip_audit_verdict_refuses_a_report_it_cannot_read() -> None:
+    from scripts.pip_audit_baseline import AuditReportError, audit_verdict
+
+    for bad in ({}, {"dependencies": "x"}, {"dependencies": [{"vulns": [{}]}]}):
+        with pytest.raises(AuditReportError):
+            audit_verdict(bad, [])
+
+
+def test_semgrep_yaml_rule_covers_every_unsafe_loader_entry_point() -> None:
+    """unsafe_load, full_load and the *_all forms are flagged like a bare load."""
+    data = yaml.safe_load((ROOT / ".semgrep.yml").read_text(encoding="utf-8"))
+    by_id = {r["id"]: r for r in data["rules"]}
+    patterns = by_id["fairlib.yaml-unsafe-load"]["patterns"]
+    either = [p["pattern-either"] for p in patterns if "pattern-either" in p]
+    assert len(either) == 1
+    flagged = {p["pattern"] for p in either[0]}
+    for call in (
+        "yaml.load(...)",
+        "yaml.load_all(...)",
+        "yaml.unsafe_load(...)",
+        "yaml.unsafe_load_all(...)",
+        "yaml.full_load(...)",
+        "yaml.full_load_all(...)",
+    ):
+        assert call in flagged

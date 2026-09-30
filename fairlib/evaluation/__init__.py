@@ -25,7 +25,6 @@ from fairlib.evaluation.report import (
 )
 from fairlib.evaluation.runner import (
     CellResult,
-    EvaluationComposition,
     TaskResult,
     cell_directory,
     run_cell,
@@ -47,7 +46,6 @@ __all__ = [
     "CellResult",
     "CellSummary",
     "Condition",
-    "EvaluationComposition",
     "TaskCategory",
     "TaskResult",
     "TaskSpec",

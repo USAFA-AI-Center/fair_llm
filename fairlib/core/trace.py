@@ -145,7 +145,13 @@ class AgentRunTrace(AbstractAgentRunTrace):
 
 
 class TraceRecorder(AbstractTraceRecorder):
-    """Subscribe to an event bus and build an append-only run trace."""
+    """Subscribe to an event bus and build an append-only run trace.
+
+    The trace records each event as the bus carries it. A ModelRequestEvent
+    carries the rendered prompt text only when its adapter was constructed
+    with capture_rendered_prompt=True; that adapter flag is the one opt-in
+    for prompt text, in the trace as on the bus.
+    """
 
     def __init__(
         self,

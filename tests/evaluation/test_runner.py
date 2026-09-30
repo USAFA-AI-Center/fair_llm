@@ -217,6 +217,45 @@ def test_a_provider_failure_is_a_gap_rerun_once(tmp_path: Path) -> None:
     assert row["gap"] is True
 
 
+_KIND = DegradedResponse.Kind
+_GAP_BY_KIND = {
+    _KIND.RATE_LIMIT: True,
+    _KIND.TIMEOUT: True,
+    _KIND.CONNECTION: True,
+    _KIND.SERVER_ERROR: True,
+    _KIND.QUOTA: True,
+    _KIND.AUTH: True,
+    _KIND.CIRCUIT_OPEN: True,
+    _KIND.BAD_REQUEST: False,
+    _KIND.CONTEXT_LENGTH: False,
+    _KIND.MALFORMED_RESPONSE: False,
+    _KIND.RESOURCE_EXHAUSTED: False,
+    _KIND.UNKNOWN: False,
+}
+
+
+def test_every_degraded_kind_is_ruled_gap_or_miss() -> None:
+    assert set(_GAP_BY_KIND) == set(DegradedResponse.Kind)
+
+
+@pytest.mark.parametrize("kind", list(_GAP_BY_KIND), ids=lambda k: k.value)
+def test_only_an_operational_failure_is_a_gap(
+    kind: DegradedResponse.Kind, tmp_path: Path, monkeypatch
+) -> None:
+    _record_sleeps(monkeypatch)
+    failure = DegradedResponse.for_kind(kind, "failed", provider="fake")
+    llm = ScriptedChatModel([failure, failure])
+    (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
+    assert result.success is False
+    assert result.degraded >= 1
+    assert result.gap is _GAP_BY_KIND[kind]
+    assert llm.calls == (2 if _GAP_BY_KIND[kind] else 1)
+    (row,) = _lines(
+        cell_directory(tmp_path, "C0", "scripted", "simple_react", 1) / "tasks.jsonl"
+    )
+    assert row["gap"] is _GAP_BY_KIND[kind]
+
+
 def test_the_condition_overlay_is_live_during_the_cell_and_restored(
     tmp_path: Path, restore_settings_singleton, monkeypatch
 ) -> None:

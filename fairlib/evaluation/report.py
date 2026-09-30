@@ -4,8 +4,8 @@ The report reads only the tasks.jsonl and cell.json files the runner wrote,
 and refuses a row with a missing or ill-typed field. A cell is one
 (condition, route, planner); a cell run more than once (a route that is not
 deterministic at temperature 0) is reported by its worse repetition: fewer
-successes, then more parse retries. A task whose run met a provider failure
-is a gap: it is excluded from its cell's success and parse counts and
+successes, then more parse retries. A task whose run met an operational
+provider failure (the runner's OPERATIONAL_FAILURE_KINDS) is a gap: it is excluded from its cell's success and parse counts and
 reported beside them. A cell with more than MAX_GAPS gaps, or one that did
 not finish (no cell.json, or fewer rows than it records), is incomplete.
 
@@ -334,7 +334,9 @@ def render_summary(cells: Sequence[CellSummary], *, title: str = "Grid summary")
         f"# {title}",
         "",
         "A cell run more than once is shown by its worse repetition. Gaps are "
-        "tasks that ended on a provider failure; they are excluded from every "
+        "tasks that ended on an operational provider failure (rate limit, "
+        "timeout, connection, server error, quota, auth, open circuit); they "
+        "are excluded from every "
         f"other column. A cell with more than {MAX_GAPS} gaps is incomplete.",
         "",
         "| condition | route | planner | reps | success | gaps | first-attempt "

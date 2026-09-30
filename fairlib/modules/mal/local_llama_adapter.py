@@ -145,7 +145,8 @@ class OllamaAdapter(AbstractChatModel):
                 first asks the server for the prompt its template renders
                 (a render-only request that runs no inference) and publishes
                 that text on ModelRequestEvent.rendered. Off by default: the
-                text carries tool output and user data to every subscriber.
+                text carries tool output and user data to every subscriber
+                and into any trace export; this flag is the one opt-in.
 
         Raises:
             ImportError: If httpx is not installed.
@@ -166,6 +167,8 @@ class OllamaAdapter(AbstractChatModel):
                 f"{type(capture_rendered_prompt).__name__}."
             )
         self.capture_rendered_prompt = capture_rendered_prompt
+        # Cleared when the server answers a render request without the text.
+        self._server_renders = True
         self.model_name = model_name
         self.vision = bool(vision)
         self.options = self._checked_persisted_options(options or {})
@@ -289,12 +292,26 @@ class OllamaAdapter(AbstractChatModel):
     ) -> Optional[str]:
         """The prompt text the server renders for payload, or None when it gives none.
 
-        The render is observability: a server that refuses the request or
-        answers without the rendered text is logged, and the call proceeds.
+        The render is observability: a server that refuses the request, or
+        does not answer within the call deadline, is logged and the call
+        proceeds. The request asks for at most one token, so a server that
+        ignores the render-only flag cannot run a second full generation. A
+        server that answers without the rendered text does not support the
+        render, so it is logged once and never asked again.
         """
-        body = {**payload, "stream": False, "_debug_render_only": True}
+        if not self._server_renders:
+            return None
+        options = {**payload.get("options", {}), "num_predict": 1}
+        body = {
+            **payload,
+            "options": options,
+            "stream": False,
+            "_debug_render_only": True,
+        }
         try:
-            response = await client.post(self.api_url, json=body)
+            response = await asyncio.wait_for(
+                client.post(self.api_url, json=body), self.timeout
+            )
             response.raise_for_status()
             data = response.json()
             text = data.get("_debug_info", {}).get("rendered_template")
@@ -306,9 +323,10 @@ class OllamaAdapter(AbstractChatModel):
             )
             return None
         if not isinstance(text, str):
+            self._server_renders = False
             logger.warning(
                 "the Ollama server answered the render request without the "
-                "rendered prompt text"
+                "rendered prompt text; it is not asked again"
             )
             return None
         return text

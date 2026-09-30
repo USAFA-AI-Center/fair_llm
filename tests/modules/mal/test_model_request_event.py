@@ -197,6 +197,13 @@ class TestRoleSequences:
         asyncio.run(adapter.ainvoke(CONVERSATION))
         _assert_one_joined(requests, invocations, FOLDED)
 
+    def test_gemini_reports_an_empty_system_instruction_it_sends(self):
+        adapter = _gemini()
+        requests, _ = _bound(adapter)
+        messages = [Message(role="system", content="")] + CONVERSATION[1:3]
+        asyncio.run(adapter.ainvoke(messages))
+        assert requests[0].roles == FOLDED
+
     def test_ollama_keeps_the_observation_in_place_and_renders_nothing_by_default(
         self,
     ):
@@ -213,6 +220,17 @@ class TestRoleSequences:
             adapter.invoke(CONVERSATION)
         event = _assert_one_joined(requests, invocations, KEPT_IN_PLACE)
         assert event.rendered is None
+
+    def test_huggingface_reports_the_roles_its_chat_template_receives(self):
+        messages = CONVERSATION[:3] + [
+            Message(role="tool", content="5", tool_call_id="call_1")
+        ]
+        with _huggingface() as (adapter, tokenizer):
+            requests, _ = _bound(adapter)
+            adapter.invoke(messages)
+        templated = tokenizer.apply_chat_template.call_args.args[0]
+        assert requests[0].roles == tuple(d["role"] for d in templated)
+        assert requests[0].roles == KEPT_IN_PLACE
 
     def test_load_balancer_keeps_the_observation_in_place(self):
         adapter, stack = _load_balancer()
@@ -265,6 +283,47 @@ class TestRenderedPrompt:
         assert first.kwargs["json"]["_debug_render_only"] is True
         assert first.kwargs["json"]["messages"] == second.kwargs["json"]["messages"]
         assert "_debug_render_only" not in second.kwargs["json"]
+
+    def test_ollama_render_request_is_bounded_to_one_token(self):
+        adapter, client = _ollama(capture_rendered_prompt=True, options={"seed": 7})
+        _bound(adapter)
+        asyncio.run(adapter.ainvoke(CONVERSATION))
+        first, second = client.post.await_args_list
+        assert first.kwargs["json"]["options"] == {"seed": 7, "num_predict": 1}
+        assert second.kwargs["json"]["options"] == {"seed": 7}
+
+    def test_ollama_render_request_is_under_the_call_deadline(self, caplog):
+        adapter, client = _ollama(capture_rendered_prompt=True, timeout=0.05)
+        requests, _ = _bound(adapter)
+        answer = client.post.side_effect
+
+        async def slow_render(url, json):
+            if json.get("_debug_render_only"):
+                await asyncio.sleep(5)
+            return await answer(url, json)
+
+        client.post.side_effect = slow_render
+        reply = asyncio.run(adapter.ainvoke(CONVERSATION))
+        assert reply.content == "5"
+        assert requests[0].rendered is None
+        assert "did not render the prompt" in caplog.text
+
+    def test_ollama_without_render_support_is_asked_once(self, caplog):
+        adapter, client = _ollama(capture_rendered_prompt=True)
+        requests, _ = _bound(adapter)
+        plain = client.post.side_effect
+
+        async def no_render(url, json):
+            return await plain(
+                url, {k: v for k, v in json.items() if k != "_debug_render_only"}
+            )
+
+        client.post.side_effect = no_render
+        asyncio.run(adapter.ainvoke(CONVERSATION))
+        asyncio.run(adapter.ainvoke(CONVERSATION))
+        assert client.post.await_count == 3
+        assert [event.rendered for event in requests] == [None, None]
+        assert caplog.text.count("without the rendered prompt text") == 1
 
     def test_ollama_capture_without_a_bus_sends_no_render_request(self):
         adapter, client = _ollama(capture_rendered_prompt=True)
@@ -320,3 +379,55 @@ class TestEmitRequestSafety:
             reply = asyncio.run(model.ainvoke(CONVERSATION))
         assert reply.content
         assert "ModelRequestEvent was not delivered" in caplog.text
+
+
+def _drain_async(adapter):
+    async def drain():
+        return [chunk async for chunk in adapter.astream(CONVERSATION)]
+
+    return asyncio.run(drain())
+
+
+_PATHS = {
+    "invoke": lambda adapter: adapter.invoke(CONVERSATION),
+    "ainvoke": lambda adapter: asyncio.run(adapter.ainvoke(CONVERSATION)),
+    "stream": lambda adapter: list(adapter.stream(CONVERSATION)),
+    "astream": _drain_async,
+}
+
+
+@pytest.mark.parametrize("path", sorted(_PATHS))
+@pytest.mark.parametrize(
+    ("factory", "roles"),
+    [(_openai, KEPT_IN_PLACE), (_anthropic, FOLDED), (_gemini, FOLDED)],
+    ids=["openai", "anthropic", "gemini"],
+)
+def test_every_call_path_publishes_exactly_one_request_event(factory, roles, path):
+    adapter = factory()
+    requests, _ = _bound(adapter)
+    _PATHS[path](adapter)
+    assert len(requests) == 1
+    assert requests[0].roles == roles
+
+
+@pytest.mark.parametrize("path", sorted(_PATHS))
+def test_every_ollama_call_path_publishes_exactly_one_request_event(path):
+    adapter, _ = _ollama()
+    requests, _ = _bound(adapter)
+    stream_reply = MagicMock()
+    stream_reply.raise_for_status = MagicMock()
+
+    async def lines():
+        yield '{"message": {"role": "assistant", "content": "5"}, "done": false}'
+        yield '{"message": {"role": "assistant", "content": ""}, "done": true, "done_reason": "stop"}'
+
+    stream_reply.aiter_lines = lines
+
+    @contextlib.asynccontextmanager
+    async def stream(method, url, json):
+        yield stream_reply
+
+    adapter.client.stream = stream
+    _PATHS[path](adapter)
+    assert len(requests) == 1
+    assert requests[0].roles == KEPT_IN_PLACE

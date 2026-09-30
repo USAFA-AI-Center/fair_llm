@@ -48,6 +48,12 @@ def test_every_checker_refuses_an_empty_answer_on_the_untouched_fixtures(
     assert not task.check("", root)
 
 
+@pytest.mark.parametrize("task", TASKS, ids=lambda task: task.task_id)
+def test_every_checker_refuses_the_prompt_echoed_back(task, tmp_path: Path) -> None:
+    root = copy_fixtures(tmp_path / "workspace")
+    assert not task.check(task.prompt, root)
+
+
 def test_the_fixtures_hold_what_the_references_claim() -> None:
     data = FIXTURES_DIR / "data"
     lines = {
@@ -153,3 +159,26 @@ def test_a_checker_reading_a_file_the_agent_replaced_is_a_miss(tmp_path: Path) -
     hello = root / "out" / "hello.txt"
     hello.symlink_to(root / "notes" / "a.txt")
     assert task_by_id("T15").check("hello agent", root) is False
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "3 lines match: two in logs/app.log and one in logs/worker.log.",
+        "There are 2 lines containing 'ERROR' in logs/app.log and 1 line "
+        "containing 'ERROR' in logs/worker.log.",
+        "Matches for 'ERROR' across 2 file(s):\n  logs/app.log: 2\n  logs/worker.log: 1",
+    ],
+)
+def test_the_grep_count_task_accepts_a_total_or_the_per_file_counts(
+    answer: str, tmp_path: Path
+) -> None:
+    root = copy_fixtures(tmp_path / "workspace")
+    assert task_by_id("T11").check(answer, root)
+
+
+def test_the_grep_count_task_still_needs_the_files_and_a_count(tmp_path: Path) -> None:
+    root = copy_fixtures(tmp_path / "workspace")
+    check = task_by_id("T11").check
+    assert not check("ERROR appears in logs/app.log and logs/worker.log.", root)
+    assert not check("3 lines match.", root)

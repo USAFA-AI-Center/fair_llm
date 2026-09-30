@@ -99,6 +99,7 @@ from fairlib.core.limits import (
     exact_str,
     exception_text,
     exception_type_name,
+    type_name,
 )
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.prompts.builders import PromptBuilder
@@ -252,10 +253,10 @@ class ToolConformanceCase:
         try:
             name = self.tool.name
         except Exception:
-            return type(self.tool).__name__
+            return type_name(self.tool, "tool")
         if exact_isinstance(name, str) and name:
             return exact_str(name)
-        return type(self.tool).__name__
+        return type_name(self.tool, "tool")
 
     def prepare(self) -> None:
         """Run the reset hook; a hook that raises is a ResetHookError."""
@@ -452,7 +453,7 @@ def _unreached(
     reached = ", ".join(sorted(level.value for level in levels)) or "no level"
     return (
         f"the dispatch of {name} runs in a child at the {required.value} level, "
-        f"which {type(manager).__name__} does not reach on this host "
+        f"which {type_name(manager)} does not reach on this host "
         f"(it reaches {reached})"
     )
 
@@ -533,7 +534,7 @@ def _rendered(result: ToolOutput) -> Tuple[Optional[str], str]:
     """
     raw = result.render()
     if not exact_isinstance(raw, str):
-        return None, f"render() returned {type(raw).__name__}, not a str"
+        return None, f"render() returned {type_name(raw)}, not a str"
     return exact_str(raw), ""
 
 
@@ -545,7 +546,7 @@ def _case_input_error(
     if inspect.isclass(schema) and issubclass(schema, BaseModel):
         if not exact_isinstance(tool_input, schema):
             return (
-                f"case error: {field} is {type(tool_input).__name__}, "
+                f"case error: {field} is {type_name(tool_input)}, "
                 f"not the tool's input_schema {schema.__name__}"
             )
     return ""
@@ -902,13 +903,11 @@ async def _check_returns_output_schema(case: ToolConformanceCase) -> Conformance
         lambda: getattr(case.tool, "output_schema", ToolOutput), case.bounded
     )
     if not exact_isinstance(result, ToolOutput):
-        return _failed(
-            check, f"acall returned {type(result).__name__}, not a ToolOutput"
-        )
+        return _failed(check, f"acall returned {type_name(result)}, not a ToolOutput")
     # The tuple form classifies result without retyping it as the schema.
     if inspect.isclass(schema) and not exact_isinstance(result, (schema,)):
         return _failed(
-            check, f"acall returned {type(result).__name__}, not {schema.__name__}"
+            check, f"acall returned {type_name(result)}, not {schema.__name__}"
         )
     try:
         rendered, render_error = _rendered(result)
@@ -918,7 +917,7 @@ async def _check_returns_output_schema(case: ToolConformanceCase) -> Conformance
         return _failed(check, render_error)
     if case.expected_fragment is not None and case.expected_fragment not in rendered:
         return _failed(check, f"observation lacks {case.expected_fragment!r}")
-    return _passed(check, f"{type(result).__name__}, {len(rendered)} chars rendered")
+    return _passed(check, f"{type_name(result)}, {len(rendered)} chars rendered")
 
 
 async def _dispatched_output(
@@ -994,10 +993,10 @@ async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
     try:
         text = observed if result is None else _rendered(result)[0]
         snippet = (
-            bounded(text, _SNIPPET_CHARS) if text is not None else type(result).__name__
+            bounded(text, _SNIPPET_CHARS) if text is not None else type_name(result)
         )
     except Exception:
-        snippet = type(result).__name__
+        snippet = type_name(result)
     return _failed(
         check,
         "the failing input produced an observation instead of a "
@@ -1332,9 +1331,9 @@ async def acheck_tool_conformance(case: ToolConformanceCase) -> ConformanceRepor
         task = asyncio.current_task()
         if task is not None and task.cancelling():
             raise
-        subject = type(case.tool).__name__
+        subject = type_name(case.tool, "tool")
     except BaseException:
-        subject = type(case.tool).__name__
+        subject = type_name(case.tool, "tool")
     return ConformanceReport(subject, tuple(findings))
 
 

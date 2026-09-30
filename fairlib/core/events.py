@@ -569,7 +569,10 @@ class ModelRequestEvent(FairlibEvent):
     default: the text carries tool output and user data to every
     subscriber and to any trace export); it is bounded by
     limits.mal.max_rendered_prompt_chars (0 = unlimited). A remote API
-    adapter never fills it.
+    adapter never fills it. Under capture it is None when the render was
+    unavailable (an Ollama server that refused or could not answer the
+    render request), and the adapter logs why; OllamaAdapter's render round
+    trip is part of the call's ModelInvocationEvent duration.
 
     Attributes:
         model_name: The model the adapter reports in describe_config.

@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import (
     Any,
     Dict,
+    FrozenSet,
     List,
     Mapping,
     Optional,
@@ -46,8 +47,8 @@ from pydantic import BaseModel
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
-    AdapterError,
     ConfigurationError,
+    DegradedResponse,
     ToolInputValidationError,
 )
 from fairlib.core.event_bus import AgentEventBus
@@ -76,6 +77,7 @@ from fairlib.evaluation.tasks import TaskSpec, copy_fixtures
 
 __all__ = [
     "MAX_RERUN_WAIT_SECONDS",
+    "OPERATIONAL_FAILURE_KINDS",
     "CellResult",
     "EvaluationComposition",
     "TaskResult",
@@ -87,6 +89,27 @@ logger = get_logger(__name__)
 
 MAX_RERUN_WAIT_SECONDS = 300.0
 """The longest a gap task waits for a provider's retry_after before its re-run."""
+
+OPERATIONAL_FAILURE_KINDS: FrozenSet[DegradedResponse.Kind] = frozenset(
+    {
+        DegradedResponse.Kind.RATE_LIMIT,
+        DegradedResponse.Kind.TIMEOUT,
+        DegradedResponse.Kind.CONNECTION,
+        DegradedResponse.Kind.SERVER_ERROR,
+        DegradedResponse.Kind.QUOTA,
+        DegradedResponse.Kind.AUTH,
+        DegradedResponse.Kind.CIRCUIT_OPEN,
+    }
+)
+"""The degraded kinds that make a task a gap: the provider or the account failed.
+
+Every other kind (a request the provider refused as malformed, a prompt over
+the context window, an unusable reply, local capacity, an unclassified
+failure) is a miss, because the request the agent built or the reply it got
+is at fault, and that is what the grid measures.
+"""
+
+_OPERATIONAL_KIND_VALUES = frozenset(kind.value for kind in OPERATIONAL_FAILURE_KINDS)
 
 _PLAIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -148,6 +171,7 @@ class TaskResult:
     tool_calls: int
     batch_sizes: Tuple[int, ...]
     degraded: int
+    provider_failures: int
     prompt_tokens: int
     completion_tokens: int
     wall_seconds: float
@@ -157,12 +181,13 @@ class TaskResult:
 
     @property
     def gap(self) -> bool:
-        """A provider failure makes the task a gap, not a miss.
+        """An operational provider failure makes the task a gap, not a miss.
 
-        The failure is a DegradedResponseEvent on the bus, or a typed
-        provider error (AdapterError) that ended the run.
+        The failure is a DegradedResponseEvent whose kind is in
+        OPERATIONAL_FAILURE_KINDS, or a DegradedResponse of such a kind that
+        ended the run.
         """
-        return self.degraded > 0 or self.provider_failed
+        return self.provider_failures > 0 or self.provider_failed
 
 
 @dataclass(frozen=True)
@@ -341,6 +366,12 @@ def _task_result(
             e.batch_size for e in events if isinstance(e, ToolBatchScheduledEvent)
         ),
         degraded=_count(events, DegradedResponseEvent),
+        provider_failures=sum(
+            1
+            for e in events
+            if isinstance(e, DegradedResponseEvent)
+            and e.kind in _OPERATIONAL_KIND_VALUES
+        ),
         prompt_tokens=sum(
             (e.usage.prompt_tokens or 0) for e in invocations if e.usage is not None
         ),
@@ -348,7 +379,8 @@ def _task_result(
             (e.usage.completion_tokens or 0) for e in invocations if e.usage is not None
         ),
         wall_seconds=wall_seconds,
-        provider_failed=isinstance(error, AdapterError),
+        provider_failed=isinstance(error, DegradedResponse)
+        and error.kind in OPERATIONAL_FAILURE_KINDS,
     )
 
 
@@ -429,7 +461,8 @@ async def run_cell(
 ) -> CellResult:
     """Run tasks as one cell under condition and write its evidence under out_dir.
 
-    A task that fails and whose run met a provider failure is a gap: it is
+    A task that fails and whose run met an operational provider failure
+    (OPERATIONAL_FAILURE_KINDS) is a gap: it is
     re-run once after the longer of the provider's retry_after (at most
     MAX_RERUN_WAIT_SECONDS) and task_delay_seconds, and its verdict is the
     second run's; both attempts' calls are written, each tagged with its

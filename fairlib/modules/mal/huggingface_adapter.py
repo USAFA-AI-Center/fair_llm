@@ -330,7 +330,8 @@ class HuggingFaceAdapter(AbstractChatModel):
         self.enable_streaming = bool(stream)
         # When True and a bus is bound, each call publishes the exact prompt
         # text it tokenizes on ModelRequestEvent.rendered. Off by default:
-        # the text carries tool output and user data to every subscriber.
+        # the text carries tool output and user data to every subscriber and
+        # into any trace export; this flag is the one opt-in.
         if type(capture_rendered_prompt) is not bool:
             raise ConfigurationError(
                 "HuggingFaceAdapter capture_rendered_prompt must be a bool; got "
@@ -661,15 +662,15 @@ class HuggingFaceAdapter(AbstractChatModel):
     ) -> None:
         """Publish the call's ModelRequestEvent: the role order the prompt carries.
 
-        Through the chat template a tool message is rendered as system text
-        (see _prepare_messages); the plain transcript keeps every role as
-        written. The rendered text is the prompt this call tokenizes, passed
-        only when capture_rendered_prompt is on.
+        Through the chat template the roles are the ones _prepare_messages
+        handed it; the plain transcript keeps every role as written. The
+        rendered text is the prompt this call tokenizes, passed only when
+        capture_rendered_prompt is on.
         """
-        roles = [
-            "system" if used_chat_template and m.role == "tool" else m.role
-            for m in messages
-        ]
+        if used_chat_template:
+            roles = [d["role"] for d in self._prepare_messages(messages)]
+        else:
+            roles = [m.role for m in messages]
         self._emit_request(
             messages, roles, prompt_string if self.capture_rendered_prompt else None
         )

@@ -161,7 +161,8 @@ def _payload_roles(request: Dict[str, Any]) -> List[str]:
     fairlib's assistant.
     """
     config = request.get("config")
-    roles = ["system"] if getattr(config, "system_instruction", None) else []
+    has_system = getattr(config, "system_instruction", None) is not None
+    roles = ["system"] if has_system else []
     for content in request.get("contents", ()):
         role = getattr(content, "role", None)
         roles.append("assistant" if role == "model" else str(role))
