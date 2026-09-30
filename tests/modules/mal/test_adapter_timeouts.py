@@ -178,6 +178,12 @@ def _ollama_adapter(**init_kwargs):
         patch("fairlib.modules.mal.local_llama_adapter.httpx") as mock_httpx,
     ):
         mock_client = MagicMock()
+        # The first call reads /api/show; the double answers it with a reply
+        # that states no native tool-result support.
+        show = MagicMock()
+        show.raise_for_status = MagicMock()
+        show.json.return_value = {"capabilities": ["completion"], "template": ""}
+        mock_client.post = AsyncMock(return_value=show)
         mock_httpx.AsyncClient.return_value = mock_client
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 

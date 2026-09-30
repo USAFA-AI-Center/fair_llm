@@ -102,13 +102,28 @@ def _ollama(**kwargs):
         "_debug_info": {"rendered_template": "<|system|>S<|user|>U<|assistant|>"}
     }
 
+    show = MagicMock()
+    show.raise_for_status = MagicMock()
+    show.json.return_value = {"capabilities": ["completion"], "template": ""}
+
     async def post(url, json):
+        if url.endswith("/api/show"):
+            return show
         return render if json.get("_debug_render_only") else reply
 
     client = MagicMock()
     client.post = AsyncMock(side_effect=post)
     adapter.client = client
     return adapter, client
+
+
+def _chat_posts(client) -> list:
+    """The client's awaited posts other than the one-time /api/show read."""
+    return [
+        call
+        for call in client.post.await_args_list
+        if not call.args[0].endswith("/api/show")
+    ]
 
 
 @contextlib.contextmanager
@@ -212,7 +227,7 @@ class TestRoleSequences:
         asyncio.run(adapter.ainvoke(CONVERSATION))
         event = _assert_one_joined(requests, invocations, KEPT_IN_PLACE)
         assert event.rendered is None
-        assert client.post.await_count == 1
+        assert len(_chat_posts(client)) == 1
 
     def test_huggingface_keeps_the_observation_in_place(self):
         with _huggingface() as (adapter, _):
@@ -279,7 +294,7 @@ class TestRenderedPrompt:
         requests, _ = _bound(adapter)
         asyncio.run(adapter.ainvoke(CONVERSATION))
         assert requests[0].rendered == "<|system|>S<|user|>U<|assistant|>"
-        first, second = client.post.await_args_list
+        first, second = _chat_posts(client)
         assert first.kwargs["json"]["_debug_render_only"] is True
         assert first.kwargs["json"]["messages"] == second.kwargs["json"]["messages"]
         assert "_debug_render_only" not in second.kwargs["json"]
@@ -288,7 +303,7 @@ class TestRenderedPrompt:
         adapter, client = _ollama(capture_rendered_prompt=True, options={"seed": 7})
         _bound(adapter)
         asyncio.run(adapter.ainvoke(CONVERSATION))
-        first, second = client.post.await_args_list
+        first, second = _chat_posts(client)
         assert first.kwargs["json"]["options"] == {"seed": 7, "num_predict": 1}
         assert second.kwargs["json"]["options"] == {"seed": 7}
 
@@ -321,14 +336,14 @@ class TestRenderedPrompt:
         client.post.side_effect = no_render
         asyncio.run(adapter.ainvoke(CONVERSATION))
         asyncio.run(adapter.ainvoke(CONVERSATION))
-        assert client.post.await_count == 3
+        assert len(_chat_posts(client)) == 3
         assert [event.rendered for event in requests] == [None, None]
         assert caplog.text.count("without the rendered prompt text") == 1
 
     def test_ollama_capture_without_a_bus_sends_no_render_request(self):
         adapter, client = _ollama(capture_rendered_prompt=True)
         asyncio.run(adapter.ainvoke(CONVERSATION))
-        assert client.post.await_count == 1
+        assert len(_chat_posts(client)) == 1
 
     def test_the_rendered_text_is_bounded_by_the_settings_cap(
         self, restore_settings_singleton
@@ -557,6 +572,9 @@ def _ollama_with_open_breaker(cooldown_seconds: float = 30.0):
     )
     adapter._resilience = Resilience(provider="ollama", breaker=registry)
     registry.get("ollama").record_failure("ollama")
+    # The /api/show read settled on an earlier call, so the render is the
+    # only request the open breaker could have skipped.
+    adapter._tool_results = False
     return adapter, client, registry
 
 
@@ -572,6 +590,19 @@ class TestOllamaRenderUnderTheBreaker:
         assert len(requests) == 1
         assert requests[0].rendered is None
 
+    def test_an_open_breaker_before_the_first_read_sends_nothing(self):
+        from fairlib.core.errors import DegradedResponse
+
+        adapter, client, _ = _ollama_with_open_breaker()
+        adapter._tool_results = None
+        requests, _ = _bound(adapter)
+        with pytest.raises(DegradedResponse) as caught:
+            asyncio.run(adapter.ainvoke(CONVERSATION))
+        assert caught.value.kind is DegradedResponse.Kind.CIRCUIT_OPEN
+        assert client.post.await_count == 0
+        assert requests == []
+        assert adapter._tool_results is None
+
     def test_a_closed_breaker_still_renders(self):
         from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
         from fairlib.modules.mal.resilience import Resilience
@@ -582,5 +613,5 @@ class TestOllamaRenderUnderTheBreaker:
         )
         requests, _ = _bound(adapter)
         asyncio.run(adapter.ainvoke(CONVERSATION))
-        assert client.post.await_count == 2
+        assert len(_chat_posts(client)) == 2
         assert requests[0].rendered == "<|system|>S<|user|>U<|assistant|>"

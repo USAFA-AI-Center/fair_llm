@@ -547,6 +547,10 @@ class TestStream:
 
 
 class TestCapabilities:
+    def test_capabilities_declare_tool_results_false(self):
+        adapter, _, _ = _make_adapter()
+        assert adapter.get_model_capabilities().tool_results is False
+
     def test_capabilities_declare_vision_and_streaming(self):
         adapter, _, _ = _make_adapter()
         capabilities = adapter.get_model_capabilities()

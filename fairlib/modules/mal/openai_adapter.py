@@ -313,4 +313,7 @@ class OpenAIAdapter(AbstractChatModel):
                     "top_p",
                 }
             ),
+            # No fairlib producer sends a paired tool turn to this adapter,
+            # and none is proven live, so native tool results are refused.
+            tool_results=False,
         )

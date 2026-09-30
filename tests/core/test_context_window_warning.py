@@ -37,6 +37,7 @@ class FakeChatModel(AbstractChatModel):
             vision=False,
             max_context_window=self._max_context_window,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
+            tool_results=False,
         )
 
     def describe_config(self) -> ModelDescription:

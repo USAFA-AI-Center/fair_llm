@@ -221,7 +221,8 @@ class DegradedResponse(AdapterError):
         QUOTA = "quota"  # account quota or billing exhausted
         CONTEXT_LENGTH = "context_length"  # prompt exceeded the context window
         RESOURCE_EXHAUSTED = "resource_exhausted"  # local capacity such as GPU memory
-        BAD_REQUEST = "bad_request"  # HTTP 400
+        BAD_REQUEST = "bad_request"  # HTTP 400, 409, 413, 422
+        NOT_FOUND = "not_found"  # HTTP 404: no such model, tag or endpoint
         MALFORMED_RESPONSE = (
             "malformed_response"  # provider replied with unusable content
         )
@@ -241,6 +242,7 @@ class DegradedResponse(AdapterError):
         Kind.CONTEXT_LENGTH: (False, True),
         Kind.RESOURCE_EXHAUSTED: (False, True),
         Kind.BAD_REQUEST: (False, False),
+        Kind.NOT_FOUND: (False, False),
         Kind.MALFORMED_RESPONSE: (False, False),
         Kind.CIRCUIT_OPEN: (False, False),
         Kind.UNKNOWN: (False, False),
@@ -391,7 +393,12 @@ class DegradedResponse(AdapterError):
                 return cls.Kind.AUTH
             if 500 <= status < 600:
                 return cls.Kind.SERVER_ERROR
-            if status == 400:
+            if status == 404:
+                return cls.Kind.NOT_FOUND
+            # A context-length overflow reported as a 413 was classified above
+            # from its text; any other 400, 409, 413 or 422 is a request the
+            # provider refused as sent.
+            if status in (400, 409, 413, 422):
                 return cls.Kind.BAD_REQUEST
 
         # Fallbacks: exception class name, then message text.

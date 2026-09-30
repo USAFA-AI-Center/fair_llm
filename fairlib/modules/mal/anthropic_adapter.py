@@ -371,6 +371,7 @@ class AnthropicAdapter(AbstractChatModel):
             generation_options=frozenset(
                 {"max_tokens", "stop", "temperature", "top_k", "top_p"}
             ),
+            tool_results=False,
         )
 
     def chat(self, messages: List[Message], temperature: float = 0.7) -> str:

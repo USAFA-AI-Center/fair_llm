@@ -67,7 +67,7 @@ class ModelDescription:
     adapter_kwargs: Dict[str, Any]
 
 
-_CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision")
+_CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision", "tool_results")
 
 
 def _is_role(name: str) -> TypeGuard[Role]:
@@ -253,6 +253,18 @@ class ModelCapabilities:
     generation_options the provider-neutral generation option names the
     adapter carries to the provider (a subset of GENERATION_OPTION_NAMES).
 
+    tool_results is whether the model carries a native tool-result turn.
+    True means a role "tool" message whose tool_call_id equals the id of a
+    tool_calls entry on the nearest preceding assistant message (with only
+    role "tool" messages between them) reaches the provider as its
+    tool-result turn in position, after that assistant turn rendered with
+    its calls. False means the model refuses a role "tool" message and an
+    assistant message carrying tool_calls: such a message is never dropped
+    and never sent as text. The field has no default, so an adapter decides
+    it. A value may settle at the model's first call (a local server whose
+    template is read then), so a caller reads the record for each decision
+    and never caches it.
+
     A value of the wrong type, a window that is not a positive int, or an
     option name outside the neutral vocabulary is refused with
     ConfigurationError at construction; an unknown field is refused by the
@@ -266,6 +278,7 @@ class ModelCapabilities:
     vision: bool
     max_context_window: Optional[int]
     generation_options: frozenset[str]
+    tool_results: bool
 
     def __post_init__(self) -> None:
         for name in _CAPABILITY_FLAGS:
@@ -478,6 +491,16 @@ class AbstractChatModel(abc.ABC):
     def describe_config(self) -> ModelDescription:
         """Return serializable model identity and generation kwargs for export."""
         ...
+
+    provider_option_names: frozenset[str] = frozenset()
+    """The provider-specific option names this adapter accepts.
+
+    A call option or a constructor options entry is either a neutral
+    generation option the model declares in its capabilities or one of these
+    names. The empty default accepts no provider name, so an adapter declares
+    every provider-specific name it passes through; a transport setting
+    (headers, a request body, a base URL, a timeout) is never one of them.
+    """
 
     def estimate_token_count(self, text: str) -> int:
         """

@@ -535,4 +535,5 @@ class GeminiAdapter(AbstractChatModel):
             generation_options=frozenset(
                 {"max_tokens", "seed", "stop", "temperature", "top_k", "top_p"}
             ),
+            tool_results=False,
         )

@@ -278,6 +278,7 @@ class LoadBalancerAdapter(AbstractChatModel):
             vision=False,
             max_context_window=None,
             generation_options=self.generation_options,
+            tool_results=False,
         )
 
         if options is not None:

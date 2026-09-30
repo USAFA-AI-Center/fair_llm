@@ -642,6 +642,7 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
                 vision=False,
                 max_context_window=None,
                 generation_options=frozenset(GENERATION_OPTION_NAMES),
+                tool_results=False,
             )
 
         def describe_config(self):
@@ -820,6 +821,7 @@ def test_bare_baseagent_model_attenuation_binds_ambient_scope():
                 vision=False,
                 max_context_window=None,
                 generation_options=frozenset(GENERATION_OPTION_NAMES),
+                tool_results=False,
             )
 
         def describe_config(self):

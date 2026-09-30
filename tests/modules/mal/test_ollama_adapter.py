@@ -905,3 +905,261 @@ def test_a_non_serializable_option_value_is_refused_before_the_post():
             adapter.ainvoke([Message(role="user", content="hi")], stop={"a", "b"})
         )
     assert not mocks["client"].post.called
+
+
+# Native tool-result support is read once from the server's /api/show reply.
+
+_TOOL_TEMPLATE = (
+    "{{- if .ToolCalls }}<tool_call>{{ range .ToolCalls }}{{ .Function.Name }}"
+    '{{ end }}</tool_call>{{ end }}{{- if eq .Role "tool" }}<tool_response>'
+    "{{ .Content }}</tool_response>{{ end }}"
+)
+# dolphin3:8b's live reply: a template that renders every role as plain text
+# and no "tools" capability.
+_DOLPHIN_TEMPLATE = (
+    "{{- range $i, $_ := .Messages }}\n<|im_start|>{{ .Role }}\n"
+    "{{ .Content }}<|im_end|>\n{{- end }}"
+)
+
+
+class _ShowReply:
+    def __init__(self, body):
+        self._body = body
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+class _RoutingClient:
+    """A client double that answers /api/show and /api/chat separately."""
+
+    def __init__(self, show):
+        self.show = show
+        self.posts = []
+
+    async def post(self, url, json=None):
+        self.posts.append((url, json))
+        if url.endswith("/api/show"):
+            # A ValueError stands for a body json() cannot decode; any other
+            # exception is a transport failure raised by the post itself.
+            if isinstance(self.show, BaseException) and not isinstance(
+                self.show, ValueError
+            ):
+                raise self.show
+            return _ShowReply(self.show)
+        return _ShowReply({"message": {"role": "assistant", "content": "ok"}})
+
+    def show_posts(self):
+        return [entry for entry in self.posts if entry[0].endswith("/api/show")]
+
+
+def _show_adapter(show, **kwargs):
+    adapter, _ = _make_adapter(**kwargs)
+    client = _RoutingClient(show)
+    adapter.client = client
+    return adapter, client
+
+
+def _ask(adapter):
+    return asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+
+
+_ALL_SIGNALS = {"capabilities": ["completion", "tools"], "template": _TOOL_TEMPLATE}
+
+
+def test_ollama_record_reports_false_before_the_first_call():
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    assert adapter.get_model_capabilities().tool_results is False
+    assert client.posts == []
+
+
+def test_ollama_show_is_read_once_and_cached():
+    adapter, client = _show_adapter(_ALL_SIGNALS, model_name="qwen2.5:14b")
+    _ask(adapter)
+    _ask(adapter)
+    assert client.show_posts() == [
+        ("http://localhost:11434/api/show", {"model": "qwen2.5:14b"})
+    ]
+    assert adapter.get_model_capabilities().tool_results is True
+    assert [url for url, _ in client.posts].count(
+        "http://localhost:11434/api/chat"
+    ) == 2
+
+
+@pytest.mark.parametrize(
+    ("show", "expected"),
+    [
+        (_ALL_SIGNALS, True),
+        ({"capabilities": ["completion"], "template": _TOOL_TEMPLATE}, False),
+        (
+            {
+                "capabilities": ["completion", "tools"],
+                "template": _TOOL_TEMPLATE.replace('.Role "tool"', ".Role"),
+            },
+            False,
+        ),
+        (
+            {
+                "capabilities": ["completion", "tools"],
+                "template": _TOOL_TEMPLATE.replace(".ToolCalls", ".Calls"),
+            },
+            False,
+        ),
+        ({"capabilities": ["completion"], "template": _DOLPHIN_TEMPLATE}, False),
+    ],
+    ids=[
+        "all-three",
+        "no-tools-capability",
+        "no-tool-role",
+        "no-tool-calls",
+        "dolphin3",
+    ],
+)
+def test_ollama_tool_results_needs_all_three_signals(show, expected):
+    adapter, _ = _show_adapter(show)
+    _ask(adapter)
+    assert adapter.get_model_capabilities().tool_results is expected
+
+
+@pytest.mark.parametrize(
+    "show",
+    [
+        {},
+        {"capabilities": "tools", "template": _TOOL_TEMPLATE},
+        {"capabilities": ["tools"], "template": 7},
+    ],
+    ids=["neither-field", "capabilities-not-a-list", "template-not-a-str"],
+)
+def test_ollama_show_that_states_nothing_reads_false_and_is_cached(show):
+    adapter, client = _show_adapter(show)
+    _ask(adapter)
+    _ask(adapter)
+    assert adapter.get_model_capabilities().tool_results is False
+    assert len(client.show_posts()) == 1
+
+
+def test_ollama_unreachable_show_is_typed_and_not_cached():
+    import httpx
+
+    adapter, client = _show_adapter(httpx.ConnectError("refused"))
+    with pytest.raises(DegradedResponse) as first:
+        _ask(adapter)
+    assert first.value.kind is DegradedResponse.Kind.CONNECTION
+    assert first.value.provider == "ollama"
+    assert client.posts == [client.show_posts()[0]]
+    client.show = _ALL_SIGNALS
+    _ask(adapter)
+    assert len(client.show_posts()) == 2
+    assert adapter.get_model_capabilities().tool_results is True
+
+
+@pytest.mark.parametrize(
+    "body",
+    [["tools"], "not an object", ValueError("Expecting value")],
+    ids=["a-list", "a-str", "not-json"],
+)
+def test_ollama_malformed_show_is_malformed_response(body):
+    adapter, client = _show_adapter(body)
+    with pytest.raises(DegradedResponse) as caught:
+        _ask(adapter)
+    assert caught.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+    assert [url for url, _ in client.posts] == ["http://localhost:11434/api/show"]
+    assert adapter._tool_results is None
+
+
+def test_ollama_failed_show_emits_one_failed_invocation_event():
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ModelInvocationEvent
+
+    adapter, _ = _show_adapter(["not", "an", "object"])
+    bus = AgentEventBus()
+    seen = []
+    bus.subscribe(ModelInvocationEvent, seen.append)
+    adapter.bind_event_bus(bus)
+    with pytest.raises(DegradedResponse):
+        _ask(adapter)
+    assert len(seen) == 1
+    assert seen[0].outcome.value == "failed"
+
+
+def test_the_stream_reads_show_before_the_chat():
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+
+    class _Stream:
+        def __init__(self):
+            self.lines = ['{"message": {"content": "ok"}, "done": true}']
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        async def aiter_lines(self):
+            for line in self.lines:
+                yield line
+
+    streamed = []
+
+    def stream(method, url, json=None):
+        streamed.append(url)
+        return _Stream()
+
+    client.stream = stream
+
+    async def collect():
+        return [c async for c in adapter.astream([Message(role="user", content="hi")])]
+
+    chunks = asyncio.run(collect())
+    assert [c.content for c in chunks] == ["ok"]
+    assert len(client.show_posts()) == 1
+    assert streamed == ["http://localhost:11434/api/chat"]
+    assert adapter.get_model_capabilities().tool_results is True
+
+
+def test_the_sync_bridge_performs_the_read_on_its_own_client():
+    import httpx
+
+    adapter, _ = _make_adapter()
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json=_ALL_SIGNALS)
+        return httpx.Response(
+            200, json={"message": {"role": "assistant", "content": "ok"}}
+        )
+
+    created = []
+
+    class Instrumented(httpx.AsyncClient):
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault("transport", httpx.MockTransport(handler))
+            super().__init__(*args, **kwargs)
+            created.append(self)
+
+    installed_seen = []
+    installed = Instrumented(
+        transport=httpx.MockTransport(
+            lambda request: (
+                installed_seen.append(request) or httpx.Response(500, json={})
+            )
+        )
+    )
+    adapter.client = installed
+    with patch.object(httpx, "AsyncClient", Instrumented):
+        reply = adapter.invoke([Message(role="user", content="hi")])
+    assert reply.content == "ok"
+    assert seen == ["/api/show", "/api/chat"]
+    assert installed_seen == []
+    assert adapter.get_model_capabilities().tool_results is True
+    asyncio.run(installed.aclose())

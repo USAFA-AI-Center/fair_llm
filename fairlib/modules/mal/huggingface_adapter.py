@@ -311,8 +311,65 @@ def _refuse_greedy_sampling(do_sample: bool, names: Iterable[str]) -> None:
         )
 
 
+# The paired tool turn rendered once at load: an assistant turn carrying one
+# tool call and the tool turn that answers it by the same id. The id is nine
+# alphanumerics, the form the strictest shipped templates require, and the
+# arguments are a mapping, the tool-call entry shape fairlib sends.
+_PROBE_CALL_ID = "fairprobe"
+_PROBE_TOOL_NAME = "fairlib_probe"
+_PROBE_RESULT = "fairlib-probe-result"
+_TOOL_TURN_PROBE: Tuple[Dict[str, Any], ...] = (
+    {"role": "user", "content": "fairlib-probe-request"},
+    {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": _PROBE_CALL_ID,
+                "type": "function",
+                "function": {"name": _PROBE_TOOL_NAME, "arguments": {"x": 1}},
+            }
+        ],
+    },
+    {
+        "role": "tool",
+        "content": _PROBE_RESULT,
+        "tool_call_id": _PROBE_CALL_ID,
+        "name": _PROBE_TOOL_NAME,
+    },
+)
+
+
+def _renders_paired_tool_turn(tokenizer: Any) -> bool:
+    """Whether the tokenizer's chat template renders a paired tool turn in position.
+
+    True only when the template renders the probe and the tool content lands
+    after the rendered call. A tokenizer with no chat template, a template
+    that refuses the probe, and a render that is not a str all read as
+    False: the model then refuses native tool turns on the typed channel.
+    """
+    if getattr(tokenizer, "chat_template", None) is None:
+        return False
+    try:
+        text = tokenizer.apply_chat_template(
+            [dict(entry) for entry in _TOOL_TURN_PROBE],
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+    except Exception:  # noqa: BLE001 - a template that refuses the probe declares False
+        return False
+    if type(text) is not str:
+        return False
+    call = text.find(_PROBE_TOOL_NAME)
+    return call >= 0 and text.find(_PROBE_RESULT, call) > call
+
+
 class HuggingFaceAdapter(AbstractChatModel):
     """Chat adapter for local HuggingFace causal language models on transformers v4 or v5."""
+
+    # Decided at load by rendering the paired tool-turn probe; an adapter
+    # built without a load declares False.
+    _tool_results: bool = False
 
     def __init__(
         self,
@@ -415,6 +472,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             loading_args["trust_remote_code"] = kwargs.pop("trust_remote_code")
 
         self.tokenizer = self._load_tokenizer(loading_args)
+        self._tool_results = _renders_paired_tool_turn(self.tokenizer)
 
         dtype = kwargs.pop("torch_dtype", kwargs.pop("dtype", "auto"))
         device_map = kwargs.pop("device_map", "auto")
@@ -1331,6 +1389,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 vision=False,
                 max_context_window=None,
                 generation_options=generation_options,
+                tool_results=False,
             )
 
         # Some tokenizers advertise a scaled context (such as YaRN) that is
@@ -1355,6 +1414,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             # transformers has no stop, seed or penalty field on the
             # generation config.
             generation_options=generation_options,
+            tool_results=self._tool_results,
         )
 
 

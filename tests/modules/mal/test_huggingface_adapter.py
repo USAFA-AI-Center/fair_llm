@@ -23,11 +23,11 @@ from fairlib.core.message import Message
 # ---------------------------------------------------------------------------
 
 
-def _make_adapter(overrides=None, **init_kwargs):
+def _make_adapter(overrides=None, tokenizer=None, **init_kwargs):
     """
     Construct a HuggingFaceAdapter with all heavy dependencies mocked out.
     The overrides argument is an optional dict of attribute patches applied
-    after __init__.
+    after __init__; tokenizer replaces the mocked tokenizer the load returns.
     """
     with (
         patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls,
@@ -42,8 +42,10 @@ def _make_adapter(overrides=None, **init_kwargs):
     ):
         mock_torch.float16 = "float16"
 
-        mock_tokenizer = MagicMock()
-        mock_tokenizer.apply_chat_template.return_value = "<formatted_prompt>"
+        mock_tokenizer = tokenizer
+        if mock_tokenizer is None:
+            mock_tokenizer = MagicMock()
+            mock_tokenizer.apply_chat_template.return_value = "<formatted_prompt>"
         mock_tok_cls.from_pretrained.return_value = mock_tokenizer
 
         mock_model = MagicMock()
@@ -1357,6 +1359,73 @@ class _Window(enum.IntEnum):
     W = 4096
 
 
+def _in_order(messages):
+    return "<call fairlib_probe {x: 1}> <tool fairlib-probe-result>"
+
+
+def _out_of_order(messages):
+    return "<tool fairlib-probe-result> <call fairlib_probe {x: 1}>"
+
+
+def _refuses(messages):
+    raise ValueError("Conversation roles must alternate user/assistant")
+
+
+class _ProbeTokenizer:
+    """A tokenizer whose chat template renders through a given function."""
+
+    chat_template = "{{ messages }}"
+    model_max_length = 4096
+
+    def __init__(self, render):
+        self._render = render
+        self.seen = []
+
+    def apply_chat_template(self, messages, **kwargs):
+        self.seen.append(messages)
+        return self._render(messages)
+
+
+class TestToolResultsProbe:
+    """tool_results is decided once at load by rendering a paired tool turn."""
+
+    @pytest.mark.parametrize(
+        ("render", "expected"),
+        [(_in_order, True), (_out_of_order, False), (_refuses, False)],
+        ids=["renders-in-order", "out-of-order", "raises"],
+    )
+    def test_the_probe_decides_tool_results_at_load(self, render, expected):
+        tokenizer = _ProbeTokenizer(render)
+        adapter, _ = _make_adapter(tokenizer=tokenizer)
+        assert adapter.get_model_capabilities().tool_results is expected
+        (probe,) = tokenizer.seen
+        roles = [entry["role"] for entry in probe]
+        assert roles == ["user", "assistant", "tool"]
+        (call,) = probe[1]["tool_calls"]
+        assert probe[2]["tool_call_id"] == call["id"]
+        assert type(call["function"]["arguments"]) is dict
+
+    def test_a_tokenizer_without_a_template_declares_false(self):
+        tokenizer = _ProbeTokenizer(_in_order)
+        tokenizer.chat_template = None
+        adapter, _ = _make_adapter(tokenizer=tokenizer)
+        assert adapter.get_model_capabilities().tool_results is False
+        assert tokenizer.seen == []
+
+    def test_an_adapter_built_without_a_load_declares_false(self):
+        from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
+        adapter = object.__new__(HuggingFaceAdapter)
+        assert adapter._tool_results is False
+
+    def test_the_probe_is_not_run_per_call(self):
+        tokenizer = _ProbeTokenizer(_in_order)
+        adapter, _ = _make_adapter(tokenizer=tokenizer)
+        adapter.get_model_capabilities()
+        adapter.get_model_capabilities()
+        assert len(tokenizer.seen) == 1
+
+
 class TestGetModelCapabilities:
     def test_capabilities_no_streaming(self):
         adapter, _ = _make_adapter(stream=False)
@@ -1369,7 +1438,14 @@ class TestGetModelCapabilities:
             generation_options=frozenset(
                 {"max_tokens", "temperature", "top_k", "top_p"}
             ),
+            tool_results=False,
         )
+
+    def test_the_pre_load_record_reports_false(self):
+        adapter, _ = _make_adapter(tokenizer=_ProbeTokenizer(_in_order))
+        assert adapter.get_model_capabilities().tool_results is True
+        adapter.model = None
+        assert adapter.get_model_capabilities().tool_results is False
 
     def test_capabilities_with_streaming(self):
         adapter, _ = _make_adapter(stream=True)

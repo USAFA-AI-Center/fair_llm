@@ -355,6 +355,30 @@ class TestClassify:
         assert e.kind is DegradedResponse.Kind.BAD_REQUEST
         assert e.retryable is False
 
+    def test_404_classifies_as_not_found_and_is_not_retryable(self):
+        e = DegradedResponse.classify(
+            _exc("X", status=404, message="model 'qwen9:1b' not found")
+        )
+        assert e.kind is DegradedResponse.Kind.NOT_FOUND
+        assert e.retryable is False
+        assert e.should_compress is False
+
+    def test_409_and_422_classify_as_bad_request(self):
+        for status in (409, 422):
+            e = DegradedResponse.classify(_exc("X", status=status, message="nope"))
+            assert e.kind is DegradedResponse.Kind.BAD_REQUEST
+            assert e.retryable is False
+
+    def test_413_is_bad_request_unless_context(self):
+        plain = DegradedResponse.classify(
+            _exc("X", status=413, message="payload too large")
+        )
+        assert plain.kind is DegradedResponse.Kind.BAD_REQUEST
+        context = DegradedResponse.classify(
+            _exc("X", status=413, message="maximum context length exceeded")
+        )
+        assert context.kind is DegradedResponse.Kind.CONTEXT_LENGTH
+
     def test_unknown(self):
         e = DegradedResponse.classify(_exc("SomethingOdd", message="no idea"))
         assert e.kind is DegradedResponse.Kind.UNKNOWN

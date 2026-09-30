@@ -495,6 +495,10 @@ class TestAStream:
 
 
 class TestGetModelCapabilities:
+    def test_capabilities_declare_tool_results_false(self, adapter_and_mocks):
+        adapter, _ = adapter_and_mocks
+        assert adapter.get_model_capabilities().tool_results is False
+
     def test_capabilities(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
         caps = adapter.get_model_capabilities()

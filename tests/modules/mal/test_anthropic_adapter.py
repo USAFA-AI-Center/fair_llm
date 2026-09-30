@@ -345,6 +345,10 @@ async def _collect_astream(adapter, messages, **kwargs):
 
 
 class TestGetModelCapabilities:
+    def test_capabilities_declare_tool_results_false(self):
+        adapter, _ = _make_adapter()
+        assert adapter.get_model_capabilities().tool_results is False
+
     def test_capabilities(self):
         adapter, _ = _make_adapter()
         caps = adapter.get_model_capabilities()

@@ -28,6 +28,7 @@ class _GuardOnlySelf:
             vision=False,
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
+            tool_results=False,
         )
 
     _refuse_images_without_vision = AbstractChatModel._refuse_images_without_vision

@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import math
 import time
-from typing import AsyncIterator, Awaitable, Callable, Optional, Union
+from typing import AsyncIterator, Awaitable, Callable, Optional, TypeVar, Union
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.events import BreakerStateChangeEvent
@@ -25,6 +25,8 @@ from fairlib.modules.mal.circuit_breaker import (
     counts_against_breaker,
     maybe_record_breaker_failure,
 )
+
+T = TypeVar("T")
 
 
 class Resilience:
@@ -115,13 +117,13 @@ class Resilience:
 
     async def invoke_async(
         self,
-        fn: Callable[[], Awaitable[Message]],
+        fn: Callable[[], Awaitable[T]],
         *,
         operation: str = "ainvoke",
-    ) -> Message:
+    ) -> T:
         """Await fn() under an asyncio.wait_for wall-clock deadline."""
 
-        async def _guarded() -> Message:
+        async def _guarded() -> T:
             return await self._breaker_registry.acall(self.provider, fn)
 
         deadline = self.timeout

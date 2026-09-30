@@ -17,6 +17,7 @@ def _record(**overrides):
         vision=False,
         max_context_window=4096,
         generation_options=frozenset({"max_tokens", "temperature"}),
+        tool_results=False,
     )
     values.update(overrides)
     return ModelCapabilities(**values)
@@ -30,6 +31,7 @@ def _forged(**overrides):
         vision=False,
         max_context_window=None,
         generation_options=frozenset(),
+        tool_results=False,
     )
     values.update(overrides)
     forged = object.__new__(ModelCapabilities)
@@ -92,11 +94,61 @@ def test_an_unknown_field_is_refused():
         _record(supports_async=True)
 
 
-@pytest.mark.parametrize("name", ["streaming", "tool_calling", "vision"])
+@pytest.mark.parametrize(
+    "name", ["streaming", "tool_calling", "vision", "tool_results"]
+)
 @pytest.mark.parametrize("value", [1, "yes", None])
 def test_a_flag_that_is_not_a_bool_is_refused(name, value):
     with pytest.raises(ConfigurationError, match=f"{name} must be a bool"):
         _record(**{name: value})
+
+
+def test_tool_results_is_required():
+    with pytest.raises(TypeError):
+        ModelCapabilities(  # type: ignore[call-arg]
+            streaming=True,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset(),
+        )
+
+
+class _BoolLike(int):
+    """An int subclass that claims to be a bool; bool itself cannot be subclassed."""
+
+
+@pytest.mark.parametrize("value", [1, 0, "yes", None, _BoolLike(1)])
+def test_tool_results_must_be_exactly_bool(value):
+    with pytest.raises(ConfigurationError, match="tool_results must be a bool"):
+        _record(tool_results=value)
+
+
+def test_provider_option_names_defaults_to_the_empty_frozenset():
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    class _Bare(AbstractChatModel):
+        def invoke(self, messages, **kwargs):
+            raise NotImplementedError
+
+        async def ainvoke(self, messages, **kwargs):
+            raise NotImplementedError
+
+        def stream(self, messages, **kwargs):
+            raise NotImplementedError
+
+        def astream(self, messages, **kwargs):
+            raise NotImplementedError
+
+        def get_model_capabilities(self):
+            raise NotImplementedError
+
+        def describe_config(self):
+            raise NotImplementedError
+
+    names = _Bare().provider_option_names
+    assert type(names) is frozenset
+    assert names == frozenset()
 
 
 @pytest.mark.parametrize("window", [0, -1, "4096", 4096.0, True])

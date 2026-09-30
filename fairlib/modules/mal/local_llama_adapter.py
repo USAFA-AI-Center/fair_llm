@@ -121,6 +121,28 @@ def _ollama_options(options: Dict[str, Any]) -> Dict[str, Any]:
     return mapped
 
 
+# The template text that renders a tool-role turn and the assistant's tool
+# calls. A template that renders the tool turn alone drops the call it answers.
+_TOOL_TURN_TEMPLATE_SIGNALS = ('.Role "tool"', ".ToolCalls")
+
+
+def _declares_tool_results(show: Dict[str, Any]) -> bool:
+    """Whether an /api/show reply states that the model renders a paired tool turn.
+
+    Three signals are required: the capabilities list names "tools", and the
+    template text renders both a tool-role turn and the assistant's tool
+    calls. A reply that does not state a list of capabilities and a template
+    string reads as False. The template is searched, never rendered or logged.
+    """
+    capabilities = show.get("capabilities")
+    template = show.get("template")
+    if type(capabilities) is not list or type(template) is not str:
+        return False
+    if not any(type(name) is str and name == "tools" for name in capabilities):
+        return False
+    return all(signal in template for signal in _TOOL_TURN_TEMPLATE_SIGNALS)
+
+
 class OllamaAdapter(AbstractChatModel):
     """Chat adapter for an Ollama server's /api/chat endpoint.
 
@@ -173,11 +195,15 @@ class OllamaAdapter(AbstractChatModel):
         self._init_capture_rendered_prompt(capture_rendered_prompt)
         # Cleared when the server answers a render request without the text.
         self._server_renders = True
+        # None until the first call reads the server's /api/show reply; then
+        # whether the served template renders a paired tool turn.
+        self._tool_results: Optional[bool] = None
         self.model_name = model_name
         self.vision = bool(vision)
         self.options = self._checked_persisted_options(options or {})
         self.host = _parse_ollama_host(host)
         self.api_url = f"{self.host}/api/chat"
+        self.show_url = f"{self.host}/api/show"
         self._resilience = Resilience(provider="ollama", timeout=timeout)
         self.timeout = self._resilience.timeout
         # httpx interprets timeout=None as unbounded, matching the default.
@@ -228,6 +254,74 @@ class OllamaAdapter(AbstractChatModel):
             adapter_kwargs=adapter_kwargs,
         )
 
+    def _payload_options(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """The generation options a payload carries, refused when JSON cannot encode them.
+
+        Each layer is aliased before the merge, so a call's max_tokens
+        outranks a construction-time num_predict while an explicit
+        num_predict in the same call still wins over its own alias.
+
+        Raises:
+            ConfigurationError: When a value cannot be serialized as JSON;
+                the body goes to the endpoint as JSON, so this is a wiring
+                error the caller fixes, not a raw error out of the transport.
+        """
+        options = {**_ollama_options(self.options), **_ollama_options(kwargs)}
+        try:
+            json.dumps(options)
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError(
+                "generation options must be JSON-serializable for the Ollama "
+                f"endpoint: {exception_text(exc)}"
+            ) from exc
+        return options
+
+    async def _read_tool_results(self, client: Any) -> None:
+        """Read once whether the served model renders a paired tool turn.
+
+        The answer comes from the server's /api/show reply for this model
+        (see _declares_tool_results) and is cached for the adapter's life.
+        The read runs inside the call it precedes, under the adapter's
+        deadline and circuit breaker, so an open breaker sends nothing. A
+        failed read is not cached: the next call reads again.
+
+        Raises:
+            DegradedResponse: When the server cannot be reached, answers
+                with a non-2xx status, or answers with a body that is not a
+                JSON object (MALFORMED_RESPONSE).
+        """
+        if self._tool_results is not None:
+            return
+
+        async def _show() -> bool:
+            try:
+                response = await client.post(
+                    self.show_url, json={"model": self.model_name}
+                )
+                response.raise_for_status()
+            except (
+                httpx.ConnectError,
+                httpx.HTTPStatusError,
+                httpx.TimeoutException,
+            ) as e:
+                raise DegradedResponse.classify(e, provider="ollama") from e
+            try:
+                data = response.json()
+            except ValueError:
+                data = None
+            if type(data) is not dict:
+                raise DegradedResponse.for_kind(
+                    DegradedResponse.Kind.MALFORMED_RESPONSE,
+                    "the Ollama server answered /api/show with a body that is "
+                    "not a JSON object",
+                    provider="ollama",
+                )
+            return _declares_tool_results(data)
+
+        self._tool_results = await self._resilience.invoke_async(
+            _show, operation="show"
+        )
+
     def _prepare_payload(
         self, messages: List[Message], stream: bool, **kwargs: Any
     ) -> Dict[str, Any]:
@@ -251,26 +345,12 @@ class OllamaAdapter(AbstractChatModel):
                 ]
             dict_messages.append(entry)
 
-        payload = {
+        return {
             "model": self.model_name,
             "messages": dict_messages,
             "stream": stream,
-            # Each layer is aliased before the merge, so a call's max_tokens
-            # outranks a construction-time num_predict while an explicit
-            # num_predict in the same call still wins over its own alias.
-            "options": {**_ollama_options(self.options), **_ollama_options(kwargs)},
+            "options": self._payload_options(kwargs),
         }
-        # The body goes to the endpoint as JSON, so a value this adapter
-        # cannot serialize is a wiring error the caller fixes, not a raw
-        # error out of the transport.
-        try:
-            json.dumps(payload["options"])
-        except (TypeError, ValueError) as exc:
-            raise ConfigurationError(
-                "generation options must be JSON-serializable for the Ollama "
-                f"endpoint: {exception_text(exc)}"
-            ) from exc
-        return payload
 
     async def _publish_request(
         self, messages: List[Message], payload: Dict[str, Any], client: Any
@@ -344,6 +424,10 @@ class OllamaAdapter(AbstractChatModel):
     ) -> Message:
         """Run one chat call on the given client, resilience included."""
         with self._invocation(messages) as call:
+            # A refused option sends nothing; the /api/show read precedes the
+            # payload so the record the payload is built against is settled.
+            self._payload_options(kwargs)
+            await self._read_tool_results(client)
             payload = self._prepare_payload(messages, stream=False, **kwargs)
             await self._publish_request(messages, payload, client)
 
@@ -419,6 +503,8 @@ class OllamaAdapter(AbstractChatModel):
         self, messages: List[Message], client: Any, **kwargs: Any
     ) -> AsyncIterator[Message]:
         """Stream one chat call on the given client, resilience included."""
+        self._payload_options(kwargs)
+        await self._read_tool_results(client)
         payload = self._prepare_payload(messages, stream=True, **kwargs)
         await self._publish_request(messages, payload, client)
 
@@ -532,7 +618,12 @@ class OllamaAdapter(AbstractChatModel):
         self._resilience.bind_event_bus(bus)
 
     def get_model_capabilities(self) -> ModelCapabilities:
-        """Describe the model's capabilities."""
+        """Describe the model's capabilities.
+
+        tool_results is False until the first call reads the server's
+        /api/show reply, and the value read from it after that; the record
+        makes no request of its own.
+        """
         # The adapter sends no OpenAI-style tool definitions, and the
         # served model's context length is not read from the server.
         return ModelCapabilities(
@@ -541,4 +632,5 @@ class OllamaAdapter(AbstractChatModel):
             vision=self.vision,
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
+            tool_results=self._tool_results is True,
         )

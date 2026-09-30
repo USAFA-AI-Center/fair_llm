@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `ModelCapabilities` requires `tool_results`, whether the model
+  carries a role "tool" message keyed to a `tool_calls` entry of the preceding
+  assistant message as the provider's tool-result turn in position.
+  `OpenAIAdapter`, `AnthropicAdapter`, `GeminiAdapter` and
+  `LoadBalancerAdapter` declare False; `HuggingFaceAdapter` decides at load by
+  rendering a paired tool turn through the tokenizer's chat template (False
+  before load and for a tokenizer with no template); `OllamaAdapter` reads it
+  once from the server's `/api/show` reply on its first call, under the call's
+  deadline and circuit breaker, and declares True only when the capabilities
+  list contains "tools" and the template renders both a tool-role turn and the
+  assistant's tool calls (False before that call; a failed read raises
+  `DegradedResponse` and is read again on the next call).
+  `AbstractChatModel.provider_option_names` names the provider-specific
+  options an adapter accepts (empty by default). Migration: a third-party
+  adapter adds `tool_results=` to its record.
+
+- `DegradedResponse.Kind.NOT_FOUND` classifies HTTP 404 (not retryable, a
+  miss in the evaluation grid); 409, 413 and 422 classify as `BAD_REQUEST`
+  unless the provider's text reports a context-length overflow.
+
 - The run trace (`TraceRecorder`, `BaseAgent.arun_with_trace`) records
   `DegradedResponseEvent`, `ToolInputRepairedEvent`,
   `PlannerKvFallbackEvent`, `LeadingJsonRecoveredEvent` and
