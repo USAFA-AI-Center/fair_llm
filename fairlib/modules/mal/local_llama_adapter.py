@@ -179,6 +179,13 @@ def _declares_tool_results(show: Dict[str, Any]) -> bool:
     return all(signal in template for signal in _TOOL_TURN_TEMPLATE_SIGNALS)
 
 
+def _carries_tool_turn(messages: List[Message]) -> bool:
+    """Whether a request carries a role "tool" message or an assistant's tool_calls."""
+    return any(
+        m.role == "tool" or (m.role == "assistant" and m.tool_calls) for m in messages
+    )
+
+
 class OllamaAdapter(AbstractChatModel):
     """Chat adapter for an Ollama server's /api/chat endpoint.
 
@@ -234,8 +241,9 @@ class OllamaAdapter(AbstractChatModel):
         self._init_capture_rendered_prompt(capture_rendered_prompt)
         # Cleared when the server answers a render request without the text.
         self._server_renders = True
-        # None until the first call reads the server's /api/show reply; then
-        # whether the served template renders a paired tool turn.
+        # None until the first request carrying a tool turn reads the server's
+        # /api/show reply; then whether the served template renders a paired
+        # tool turn.
         self._tool_results: Optional[bool] = None
         self.model_name = model_name
         self.vision = bool(vision)
@@ -317,26 +325,20 @@ class OllamaAdapter(AbstractChatModel):
             ) from exc
         return options
 
-    def _checked_before_read(self, messages: List[Message]) -> None:
-        """Refuse, before the /api/show read, a request the read cannot save.
+    async def _settle_record(self, messages: List[Message], client: Any) -> None:
+        """Settle the record a request is checked against, reading /api/show only when needed.
 
-        Only the tool-turn rule depends on the read. A request without a
-        tool turn is checked in full here, so a refused one reaches no
-        transport; one with a tool turn is checked once the read has
-        settled the record (_prepare_payload).
+        Only the tool-turn rule depends on the read, so only a request that
+        carries a tool turn reads it (_read_tool_results). A request without
+        one never reads it and never fails because of it; it is checked in
+        full by _prepare_payload before any transport call.
 
         Raises:
-            ConfigurationError: When a request without a tool turn breaks
-                the message-role contract or carries images the model does
-                not declare it reads.
+            DegradedResponse: When a request carrying a tool turn needs the
+                read and the read fails.
         """
-        if any(
-            m.role == "tool" or (m.role == "assistant" and m.tool_calls)
-            for m in messages
-        ):
-            return
-        self._checked_messages(messages)
-        self._refuse_images_without_vision(messages)
+        if _carries_tool_turn(messages):
+            await self._read_tool_results(client)
 
     async def _read_tool_results(self, client: Any) -> None:
         """Read once whether the served model renders a paired tool turn.
@@ -345,7 +347,8 @@ class OllamaAdapter(AbstractChatModel):
         (see _declares_tool_results) and is cached for the adapter's life.
         The read runs inside the call it precedes, under the adapter's
         deadline and circuit breaker, so an open breaker sends nothing. A
-        failed read is not cached: the next call reads again.
+        failed read is not cached: the next request carrying a tool turn
+        reads again.
 
         Raises:
             DegradedResponse: When the transport fails (the server cannot
@@ -496,12 +499,11 @@ class OllamaAdapter(AbstractChatModel):
     ) -> Message:
         """Run one chat call on the given client, resilience included."""
         with self._invocation(messages) as call:
-            # A refused option or message sends nothing; the /api/show read
-            # precedes the payload so the record the payload is built against
-            # is settled.
+            # A refused option sends nothing; a request carrying a tool turn
+            # reads /api/show before the payload is built, so the record the
+            # payload is checked against is settled.
             self._payload_options(kwargs)
-            self._checked_before_read(messages)
-            await self._read_tool_results(client)
+            await self._settle_record(messages, client)
             payload = self._prepare_payload(messages, stream=False, **kwargs)
             await self._publish_request(messages, payload, client)
 
@@ -577,8 +579,7 @@ class OllamaAdapter(AbstractChatModel):
     ) -> AsyncIterator[Message]:
         """Stream one chat call on the given client, resilience included."""
         self._payload_options(kwargs)
-        self._checked_before_read(messages)
-        await self._read_tool_results(client)
+        await self._settle_record(messages, client)
         payload = self._prepare_payload(messages, stream=True, **kwargs)
         await self._publish_request(messages, payload, client)
 
@@ -690,9 +691,9 @@ class OllamaAdapter(AbstractChatModel):
     def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's capabilities.
 
-        tool_results is False until the first call reads the server's
-        /api/show reply, and the value read from it after that; the record
-        makes no request of its own.
+        tool_results is False until the first request carrying a tool turn
+        reads the server's /api/show reply, and the value read from it after
+        that; the record makes no request of its own.
         """
         # The adapter sends no OpenAI-style tool definitions, and the
         # served model's context length is not read from the server.

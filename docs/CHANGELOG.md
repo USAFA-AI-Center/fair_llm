@@ -27,13 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `HuggingFaceAdapter` decides at load by rendering a paired tool turn through
   the tokenizer's chat template (True for the cached Qwen2.5, Qwen3-Coder and
   Ministral-8B templates, False for gemma-3-12b-it, False before load);
-  `OllamaAdapter` reads it once from the server's `/api/show` reply on its
-  first call, under the call's deadline and circuit breaker, and declares True
-  only when the capabilities list contains "tools" and the template renders
-  both a tool-role turn and the assistant's tool calls (False before that
-  call; a failed read raises `DegradedResponse` and is read again on the next
-  call); on True it sends the assistant's calls with object arguments and the
-  tool turn in position. The shared checks are
+  `OllamaAdapter` reads it once from the server's `/api/show` reply on the
+  first request that carries a tool turn, under that call's deadline and
+  circuit breaker, and declares True only when the capabilities list contains
+  "tools" and the template renders both a tool-role turn and the assistant's
+  tool calls (False before that request; a request with no tool turn never
+  reads it and never fails because of it; a failed read raises
+  `DegradedResponse` on that request only and is read again by the next
+  request that carries a tool turn); on True it sends the assistant's calls
+  with object arguments and the tool turn in position. The shared checks are
   `AbstractChatModel._checked_messages` and `tool_turn_violation`; conformance
   checks `message_order_delivery`, `non_leading_system_refusal` and
   `tool_result_handling`, and every input-side refusal (role, tool turn,
@@ -1178,9 +1180,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The message-role contract refuses two `tool_calls` entries sharing one id
   and a second answer to one entry; a `tool_calls` entry holding a container
   that contains itself is a `ConfigurationError`, not a raw `RecursionError`.
-  `OllamaAdapter` checks a request without a tool turn before its `/api/show`
-  read, so a refused request sends nothing, and every `httpx` failure on its
-  show, chat and stream calls is a `DegradedResponse`. A single `stop` string
+  Every `httpx` failure on the `OllamaAdapter` show, chat and stream calls
+  is a `DegradedResponse`. A single `stop` string
   reaches Anthropic, Gemini and Ollama as a one-entry list. `bind_event_bus`
   refuses a bus without a callable `emit`, and binding is thread-safe. A
   session record with a negative version is refused. An agent `arun` that

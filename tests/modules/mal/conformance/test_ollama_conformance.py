@@ -60,8 +60,9 @@ def _conforming_case() -> ChatModelConformanceCase:
         "total_duration": 3_000_000,
         "done_reason": "stop",
     }
-    # The first call reads /api/show; this reply states no native tool-result
-    # support, so the case exercises the declared-False path on purpose.
+    # A request carrying a tool turn reads /api/show; this reply states no
+    # native tool-result support, so the case exercises the declared-False
+    # path on purpose.
     show = MagicMock()
     show.raise_for_status = MagicMock()
     show.json.return_value = {"capabilities": ["completion"], "template": ""}

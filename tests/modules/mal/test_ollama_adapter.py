@@ -913,7 +913,8 @@ def test_a_non_serializable_option_value_is_refused_before_the_post():
     assert not mocks["client"].post.called
 
 
-# Native tool-result support is read once from the server's /api/show reply.
+# Native tool-result support is read once from the server's /api/show reply,
+# on the first request that carries a tool turn.
 
 _TOOL_TEMPLATE = (
     "{{- if .ToolCalls }}<tool_call>{{ range .ToolCalls }}{{ .Function.Name }}"
@@ -975,6 +976,20 @@ def _ask(adapter):
     return asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
 
 
+def _ask_tool(adapter):
+    """Send a request carrying a paired tool turn, the one kind that reads /api/show.
+
+    Returns the reply, or the ConfigurationError the adapter raises when the
+    read settles tool_results False.
+    """
+    from fairlib.core.errors import ConfigurationError
+
+    try:
+        return asyncio.run(adapter.ainvoke(_paired_history()))
+    except ConfigurationError as refused:
+        return refused
+
+
 _ALL_SIGNALS = {"capabilities": ["completion", "tools"], "template": _TOOL_TEMPLATE}
 
 
@@ -986,8 +1001,8 @@ def test_ollama_record_reports_false_before_the_first_call():
 
 def test_ollama_show_is_read_once_and_cached():
     adapter, client = _show_adapter(_ALL_SIGNALS, model_name="qwen2.5:14b")
-    _ask(adapter)
-    _ask(adapter)
+    _ask_tool(adapter)
+    _ask_tool(adapter)
     assert client.show_posts() == [
         ("http://localhost:11434/api/show", {"model": "qwen2.5:14b"})
     ]
@@ -1027,8 +1042,11 @@ def test_ollama_show_is_read_once_and_cached():
     ],
 )
 def test_ollama_tool_results_needs_all_three_signals(show, expected):
+    from fairlib.core.errors import ConfigurationError
+
     adapter, _ = _show_adapter(show)
-    _ask(adapter)
+    outcome = _ask_tool(adapter)
+    assert isinstance(outcome, ConfigurationError) is not expected
     assert adapter.get_model_capabilities().tool_results is expected
 
 
@@ -1043,8 +1061,8 @@ def test_ollama_tool_results_needs_all_three_signals(show, expected):
 )
 def test_ollama_show_that_states_nothing_reads_false_and_is_cached(show):
     adapter, client = _show_adapter(show)
-    _ask(adapter)
-    _ask(adapter)
+    _ask_tool(adapter)
+    _ask_tool(adapter)
     assert adapter.get_model_capabilities().tool_results is False
     assert len(client.show_posts()) == 1
 
@@ -1054,12 +1072,12 @@ def test_ollama_unreachable_show_is_typed_and_not_cached():
 
     adapter, client = _show_adapter(httpx.ConnectError("refused"))
     with pytest.raises(DegradedResponse) as first:
-        _ask(adapter)
+        _ask_tool(adapter)
     assert first.value.kind is DegradedResponse.Kind.CONNECTION
     assert first.value.provider == "ollama"
     assert client.posts == [client.show_posts()[0]]
     client.show = _ALL_SIGNALS
-    _ask(adapter)
+    _ask_tool(adapter)
     assert len(client.show_posts()) == 2
     assert adapter.get_model_capabilities().tool_results is True
 
@@ -1072,7 +1090,7 @@ def test_ollama_unreachable_show_is_typed_and_not_cached():
 def test_ollama_malformed_show_is_malformed_response(body):
     adapter, client = _show_adapter(body)
     with pytest.raises(DegradedResponse) as caught:
-        _ask(adapter)
+        _ask_tool(adapter)
     assert caught.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
     assert [url for url, _ in client.posts] == ["http://localhost:11434/api/show"]
     assert adapter._tool_results is None
@@ -1088,12 +1106,12 @@ def test_ollama_failed_show_emits_one_failed_invocation_event():
     bus.subscribe(ModelInvocationEvent, seen.append)
     adapter.bind_event_bus(bus)
     with pytest.raises(DegradedResponse):
-        _ask(adapter)
+        _ask_tool(adapter)
     assert len(seen) == 1
     assert seen[0].outcome.value == "failed"
 
 
-def test_the_stream_reads_show_before_the_chat():
+def test_a_tool_turn_stream_reads_show_before_the_chat():
     adapter, client = _show_adapter(_ALL_SIGNALS)
 
     class _Stream:
@@ -1122,7 +1140,7 @@ def test_the_stream_reads_show_before_the_chat():
     client.stream = stream
 
     async def collect():
-        return [c async for c in adapter.astream([Message(role="user", content="hi")])]
+        return [c async for c in adapter.astream(_paired_history())]
 
     chunks = asyncio.run(collect())
     assert [c.content for c in chunks] == ["ok"]
@@ -1163,7 +1181,7 @@ def test_the_sync_bridge_performs_the_read_on_its_own_client():
     )
     adapter.client = installed
     with patch.object(httpx, "AsyncClient", Instrumented):
-        reply = adapter.invoke([Message(role="user", content="hi")])
+        reply = adapter.invoke(_paired_history())
     assert reply.content == "ok"
     assert seen == ["/api/show", "/api/chat"]
     assert installed_seen == []
@@ -1369,7 +1387,7 @@ def test_every_show_transport_failure_is_typed_uncached_and_one_failed_event(
     bus.subscribe(ModelInvocationEvent, seen.append)
     adapter.bind_event_bus(bus)
     with pytest.raises(DegradedResponse) as caught:
-        _ask(adapter)
+        _ask_tool(adapter)
     assert caught.value.kind is kind
     assert caught.value.provider == "ollama"
     assert adapter._tool_results is None
@@ -1490,3 +1508,101 @@ def test_ollama_streams_a_paired_tool_turn():
     assert type(sent[2]["tool_calls"][0]["function"]["arguments"]) is dict
     assert sent[3] == {"role": "tool", "content": "5"}
     assert all("tool_call_id" not in m for m in sent)
+
+
+def _show_failure_bodies():
+    import httpx
+
+    return [failure for failure, _ in _show_failures()] + [
+        httpx.ConnectError("refused"),
+        ["not", "an", "object"],
+        ValueError("Expecting value"),
+    ]
+
+
+_FAILURE_IDS = [
+    "read-timeout",
+    "read-error",
+    "protocol-error",
+    "404",
+    "500",
+    "connect",
+    "a-list",
+    "not-json",
+]
+
+
+@pytest.mark.parametrize("failure", _show_failure_bodies(), ids=_FAILURE_IDS)
+def test_a_plain_chat_never_reads_show_and_never_fails_because_of_it(failure):
+    adapter, client = _show_adapter(failure)
+    reply = _ask(adapter)
+    assert reply.content == "ok"
+    assert client.show_posts() == []
+    assert [url for url, _ in client.posts] == ["http://localhost:11434/api/chat"]
+    assert adapter.get_model_capabilities().tool_results is False
+
+
+@pytest.mark.parametrize("failure", _show_failure_bodies(), ids=_FAILURE_IDS)
+def test_a_plain_stream_never_reads_show_and_never_fails_because_of_it(failure):
+    adapter, client = _show_adapter(failure)
+
+    class _Stream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        async def aiter_lines(self):
+            yield '{"message": {"content": "ok"}, "done": true}'
+
+    client.stream = lambda method, url, json=None: _Stream()
+
+    async def collect():
+        return [c async for c in adapter.astream([Message(role="user", content="hi")])]
+
+    assert [c.content for c in asyncio.run(collect())] == ["ok"]
+    assert client.show_posts() == []
+
+
+def test_a_plain_chat_on_the_sync_bridge_never_reads_show():
+    import httpx
+
+    adapter, _ = _make_adapter()
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if request.url.path == "/api/show":
+            return httpx.Response(404, json={"error": "model not found"})
+        return httpx.Response(
+            200, json={"message": {"role": "assistant", "content": "ok"}}
+        )
+
+    class Instrumented(httpx.AsyncClient):
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault("transport", httpx.MockTransport(handler))
+            super().__init__(*args, **kwargs)
+
+    with patch.object(httpx, "AsyncClient", Instrumented):
+        adapter.client = Instrumented()
+        reply = adapter.invoke([Message(role="user", content="hi")])
+    assert reply.content == "ok"
+    assert seen == ["/api/chat"]
+
+
+def test_a_failed_show_fails_only_the_tool_turn_request_and_is_retried():
+    """A plain chat succeeds beside a failing read; the next tool-turn request reads again."""
+    adapter, client = _show_adapter(_status_error(500))
+    with pytest.raises(DegradedResponse) as caught:
+        _ask_tool(adapter)
+    assert caught.value.kind is DegradedResponse.Kind.SERVER_ERROR
+    assert _ask(adapter).content == "ok"
+    assert len(client.show_posts()) == 1
+    client.show = _ALL_SIGNALS
+    assert _ask_tool(adapter).content == "ok"
+    assert len(client.show_posts()) == 2
+    assert adapter.get_model_capabilities().tool_results is True

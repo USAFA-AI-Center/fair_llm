@@ -603,8 +603,8 @@ def _ollama_with_open_breaker(cooldown_seconds: float = 30.0):
         provider="ollama", breaker=registry, emit=adapter._emit_event
     )
     registry.get("ollama").record_failure("ollama")
-    # The /api/show read settled on an earlier call, so the render is the
-    # only request the open breaker could have skipped.
+    # The /api/show read settled on an earlier tool-turn request, so the
+    # render is the only request the open breaker could have skipped.
     adapter._tool_results = False
     return adapter, client, registry
 
@@ -622,13 +622,26 @@ class TestOllamaRenderUnderTheBreaker:
         assert requests[0].rendered is None
 
     def test_an_open_breaker_before_the_first_read_sends_nothing(self):
+        """A tool-turn request on a cold adapter needs the read, and the breaker refuses it."""
         from fairlib.core.errors import DegradedResponse
 
         adapter, client, _ = _ollama_with_open_breaker()
         adapter._tool_results = None
         requests, _ = _bound(adapter)
+        call = {
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "calc", "arguments": {"expression": "2+3"}},
+        }
+        tool_turn = [
+            Message(role="system", content="S"),
+            Message(role="user", content="What is 2 + 3?"),
+            Message(role="assistant", content="", tool_calls=[call]),
+            Message(role="tool", content="5", tool_call_id="c1"),
+            Message(role="user", content="Continue."),
+        ]
         with pytest.raises(DegradedResponse) as caught:
-            asyncio.run(adapter.ainvoke(CONVERSATION))
+            asyncio.run(adapter.ainvoke(tool_turn))
         assert caught.value.kind is DegradedResponse.Kind.CIRCUIT_OPEN
         assert client.post.await_count == 0
         assert requests == []

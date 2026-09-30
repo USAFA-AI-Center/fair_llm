@@ -317,9 +317,9 @@ class ModelCapabilities:
     its calls. False means the model refuses a role "tool" message and an
     assistant message carrying tool_calls: such a message is never dropped
     and never sent as text. The field has no default, so an adapter decides
-    it. A value may settle at the model's first call (a local server whose
-    template is read then), so a caller reads the record for each decision
-    and never caches it.
+    it. A value may settle while the model is in use (a local server whose
+    template is read on the first request that carries a tool turn), so a
+    caller reads the record for each decision and never caches it.
 
     A value of the wrong type, a window that is not a positive int, or an
     option name outside the neutral vocabulary is refused with
