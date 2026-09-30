@@ -1172,6 +1172,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Dependencies: `urllib3` 2.8.0 (CVE-2026-97687, CVE-2026-97689) and
+  `pyjwt[crypto]` 2.15.1 (CVE-2026-101918), relocked with `requirements.txt`
+  regenerated; the four `urllib3` 2.5.0 entries the pip-audit baseline no
+  longer needs are removed, so `make qa-security` is green.
+
 - `SafeCalculatorTool` raises `ToolInvocationError` for arithmetic it
   cannot do (`10 / 0`), never an untyped `ZeroDivisionError`.
 

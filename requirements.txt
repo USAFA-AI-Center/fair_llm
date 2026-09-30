@@ -136,7 +136,7 @@ pydantic==2.13.5
 pydantic-core==2.46.5
 pydantic-settings==2.15.0
 pygments==2.21.0
-pyjwt==2.14.0
+pyjwt==2.15.1
 pyparsing==3.3.3
 pypdfium2==5.13.0
 pypika==0.48.9
@@ -193,7 +193,7 @@ typer-slim==0.21.2
 typing-extensions==4.16.0
 typing-inspection==0.4.4
 tzdata==2025.2
-urllib3==2.5.0
+urllib3==2.8.0
 uv==0.12.17
 uvicorn==0.34.3
 uvloop==0.21.0 ; platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'

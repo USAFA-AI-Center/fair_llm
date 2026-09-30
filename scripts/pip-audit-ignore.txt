@@ -27,13 +27,9 @@ PYSEC-2026-1106  # aiohttp==3.12.13  expires=2026-12-29
 PYSEC-2026-1107  # aiohttp==3.12.13  expires=2026-12-29
 PYSEC-2026-1109  # aiohttp==3.12.13  expires=2026-12-29
 PYSEC-2026-139  # torch==2.7.1  expires=2026-12-29
-PYSEC-2026-141  # urllib3==2.5.0  expires=2026-12-29
 PYSEC-2026-1805  # protobuf==5.29.5  expires=2026-12-29
 PYSEC-2026-1810  # pyasn1==0.6.1  expires=2026-12-29
 PYSEC-2026-1970  # torch==2.7.1  expires=2026-12-29
-PYSEC-2026-1994  # urllib3==2.5.0  expires=2026-12-29
-PYSEC-2026-1996  # urllib3==2.5.0  expires=2026-12-29
-PYSEC-2026-1998  # urllib3==2.5.0  expires=2026-12-29
 PYSEC-2026-2094  # aiohttp==3.12.13  expires=2026-12-29
 PYSEC-2026-2095  # aiohttp==3.12.13  expires=2026-12-29
 PYSEC-2026-2096  # aiohttp==3.12.13  expires=2026-12-29
