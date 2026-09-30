@@ -982,8 +982,8 @@ def test_a_full_report_spends_the_documented_number_of_calls():
     model = _CountingModel()
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert model.calls == {"invoke": 1, "ainvoke": 24, "stream": 1, "astream": 1}
-    assert sum(model.calls.values()) == 27
+    assert model.calls == {"invoke": 1, "ainvoke": 24, "stream": 1, "astream": 2}
+    assert sum(model.calls.values()) == 28
 
 
 class _HostileReplyMessage(Message):
@@ -1167,3 +1167,114 @@ def test_request_event_fails_a_broken_twin(model_class, fragment):
     report = check_chat_model_conformance(_case(model_class()))
     assert _status(report, "request_event") is CheckStatus.FAILED
     assert fragment in _detail(report, "request_event")
+
+
+def test_a_missing_request_event_names_the_refused_role_cause():
+    report = check_chat_model_conformance(_case(_ProviderRoleModel()))
+    detail = _detail(report, "request_event")
+    assert "outside fairlib's Role vocabulary" in detail
+    assert "warning log" in detail
+
+
+class _CaptureOffLeakModel(ConformingFakeModel):
+    """Capture is off, yet it publishes rendered text past the shared helper."""
+
+    def _emit_request(self, messages, roles, rendered=None) -> None:
+        from fairlib.core.events import ModelRequestEvent
+        from fairlib.core.model_invocation import request_digest
+
+        assert self._event_bus is not None and self._invocation_identity
+        self._event_bus.emit(
+            ModelRequestEvent(
+                model_name=self._invocation_identity[0],
+                provider=self._invocation_identity[1],
+                request_digest=request_digest(messages),
+                roles=tuple(roles),
+                rendered="tool output and user data",
+            )
+        )
+
+
+class _CaptureOnModel(ConformingFakeModel):
+    """Opts in through the interface helper and passes its rendered text."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._init_capture_rendered_prompt(True)
+
+    def _emit_request(self, messages, roles, rendered=None) -> None:
+        super()._emit_request(messages, roles, "the rendered prompt")
+
+
+class _SilentStreamModel(ConformingFakeModel):
+    """Publishes its one-shot requests but not its async stream's."""
+
+    async def astream(self, messages, **kwargs):
+        self._silent = True
+        try:
+            async for chunk in super().astream(messages, **kwargs):
+                yield chunk
+        finally:
+            self._silent = False
+
+    def _emit_request(self, messages, roles, rendered=None) -> None:
+        if getattr(self, "_silent", False):
+            return
+        super()._emit_request(messages, roles, rendered)
+
+
+class _DoubleStreamModel(ConformingFakeModel):
+    """Publishes its async stream's request twice."""
+
+    async def astream(self, messages, **kwargs):
+        super()._emit_request(messages, tuple(m.role for m in messages))
+        async for chunk in super().astream(messages, **kwargs):
+            yield chunk
+
+
+class _NoStreamingModel(ConformingFakeModel):
+    """Declares no streaming capability."""
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=False,
+            tool_calling=False,
+            vision=True,
+            max_context_window=None,
+            generation_options=frozenset(GENERATION_OPTION_NAMES),
+        )
+
+
+def test_request_event_fails_rendered_text_published_with_capture_off():
+    report = check_chat_model_conformance(_case(_CaptureOffLeakModel()))
+    assert _status(report, "request_event") is CheckStatus.FAILED
+    assert "capture_rendered_prompt" in _detail(report, "request_event")
+
+
+def test_request_event_passes_rendered_text_under_capture():
+    report = check_chat_model_conformance(_case(_CaptureOnModel()))
+    assert _status(report, "request_event") is CheckStatus.PASSED
+
+
+@pytest.mark.parametrize(
+    "model_class, fragment",
+    [
+        (_SilentStreamModel, "astream published 0 ModelRequestEvent"),
+        (_DoubleStreamModel, "astream published 2 ModelRequestEvent"),
+    ],
+)
+def test_request_event_fails_a_stream_twin(model_class, fragment):
+    report = check_chat_model_conformance(_case(model_class()))
+    assert _status(report, "request_event") is CheckStatus.FAILED
+    assert fragment in _detail(report, "request_event")
+
+
+def test_request_event_names_the_stream_half_it_checked():
+    report = check_chat_model_conformance(_case(ConformingFakeModel()))
+    assert "astream" in _detail(report, "request_event")
+
+
+def test_request_event_skips_the_stream_half_without_streaming():
+    report = check_chat_model_conformance(_case(_NoStreamingModel()))
+    assert _status(report, "request_event") is CheckStatus.PASSED
+    assert "declares no streaming" in _detail(report, "request_event")

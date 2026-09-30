@@ -161,6 +161,26 @@ def test_a_checker_reading_a_file_the_agent_replaced_is_a_miss(tmp_path: Path) -
     assert task_by_id("T15").check("hello agent", root) is False
 
 
+def test_a_checker_reading_through_a_linked_parent_directory_is_a_miss(
+    tmp_path: Path,
+) -> None:
+    import shutil
+
+    root = copy_fixtures(tmp_path / "workspace")
+    outside = tmp_path / "outside"
+    (outside / "notes").mkdir(parents=True)
+    (outside / "notes" / "draft.txt").write_text(
+        "This is the draft line.\n", encoding="utf-8"
+    )
+    (outside / "out").mkdir()
+    (outside / "out" / "hello.txt").write_text("hello agent\n", encoding="utf-8")
+    for name in ("notes", "out"):
+        shutil.rmtree(root / name)
+        (root / name).symlink_to(outside / name, target_is_directory=True)
+    assert task_by_id("T16").check("This is the draft line", root) is False
+    assert task_by_id("T15").check("hello agent", root) is False
+
+
 @pytest.mark.parametrize(
     "answer",
     [

@@ -7,15 +7,15 @@ default) that ModelManager builds, so a route is configuration, never a
 provider class named in code. Each task gets a fresh registry holding only
 its tools, the file and shell tools rooted at the task's fixture directory,
 an executor whose security manager carries a capability bag granting
-exactly those tools (by capability tag, or by name for a tool that declares
-none), that root and the route's model, and a WorkingMemory.
+exactly those tools (CapabilityBag.for_tools: by name and declared capability
+tag), that root and the route's model, and a WorkingMemory.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 from types import MappingProxyType
-from typing import Callable, Dict, Mapping, Optional, Tuple, Union
+from typing import Callable, Dict, Mapping, Tuple, Union
 
 import fairlib.core.config as config_mod
 from fairlib.core.base_agent import BaseAgent
@@ -54,6 +54,7 @@ from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 __all__ = [
     "PLANNERS",
     "ROUTES_FILE",
+    "ROUTE_SECTIONS",
     "GridComposition",
     "load_routes",
 ]
@@ -62,6 +63,16 @@ ROUTES_FILE = Path(__file__).resolve().parent / "routes.yml"
 """The packaged routes document: one model alias per route."""
 
 MAX_STEPS = 12
+
+ROUTE_SECTIONS: frozenset[str] = frozenset(
+    {"api_keys", "models", "default_model", "llm"}
+)
+"""The settings sections a routes document may set: the ones ModelManager reads.
+
+Every other section a task run reads (tool dispatch, security, limits,
+logging, ...) comes from the live settings singleton, loaded from
+FAIR_LLM_SETTINGS or the packaged settings.yml.
+"""
 """The step ceiling of every task run."""
 
 PlannerFactory = Callable[[AbstractChatModel, AbstractToolRegistry], AbstractPlanner]
@@ -106,10 +117,20 @@ class GridComposition:
 
     Raises:
         ConfigurationError: When a route alias is not a plain name (it names
-            the route's evidence directory).
+            the route's evidence directory), or the document sets a section
+            outside ROUTE_SECTIONS, which the grid would never read.
     """
 
     def __init__(self, routes: AppSettings) -> None:
+        unread = sorted(set(routes.model_fields_set) - ROUTE_SECTIONS)
+        if unread:
+            raise ConfigurationError(
+                f"The routes document sets {', '.join(unread)}, which the grid "
+                "never reads from it: a routes document holds only "
+                f"{', '.join(sorted(ROUTE_SECTIONS))}. Every other section comes "
+                "from the live settings singleton; set it in the settings file "
+                "FAIR_LLM_SETTINGS names (or the packaged settings.yml)."
+            )
         for name in routes.models:
             # A route alias names its evidence directory.
             cell_directory(Path("."), "C0", name, "react", 1)
@@ -159,7 +180,7 @@ class GridComposition:
                 f"{', '.join(PLANNERS)}."
             )
         registry = ToolRegistry()
-        capabilities = []
+        tools = []
         for tool_name in task.tools:
             build = _TOOLS.get(tool_name)
             if build is None:
@@ -168,12 +189,9 @@ class GridComposition:
                 )
             tool = build(root)
             registry.register_tool(tool)
-            # The bag grants a tool by its declared capability tag, or by its
-            # name when it declares none.
-            capability: Optional[str] = tool.required_capability
-            capabilities.append(capability or tool_name)
-        bag = CapabilityBag.from_grants(
-            tools=capabilities,
+            tools.append(tool)
+        bag = CapabilityBag.for_tools(
+            tools,
             path_prefixes=[str(root)],
             models=[llm.describe_config().model_name],
         )

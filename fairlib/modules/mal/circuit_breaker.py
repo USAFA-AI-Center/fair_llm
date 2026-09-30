@@ -135,6 +135,21 @@ class CircuitBreaker:
         remaining = self.cooldown_seconds - (now - self._opened_at)
         return max(0.0, remaining)
 
+    def refuses_calls(self) -> bool:
+        """Whether before_call would refuse a call now, read without changing state.
+
+        True while the breaker is open inside its cooldown, or half-open
+        with its probe already in flight. An open breaker whose cooldown has
+        elapsed would admit a probe, so it does not refuse; the state moves
+        only when a call actually enters through before_call.
+        """
+        with self._lock:
+            if self.state == BreakerState.OPEN:
+                return self._retry_after(time.monotonic()) > 0
+            if self.state == BreakerState.HALF_OPEN:
+                return self._probe_in_flight
+            return False
+
     def before_call(self, provider: str) -> None:
         notification = None
         with self._lock:
@@ -257,6 +272,16 @@ class CircuitBreakerRegistry:
 
     def state_of(self, provider: str) -> BreakerState:
         return self.get(provider).state
+
+    def refuses(self, provider: str) -> bool:
+        """Whether provider's breaker would refuse a call now.
+
+        A read-only query: it creates no breaker for a provider not yet
+        seen (which would not refuse) and moves no state.
+        """
+        with self._lock:
+            breaker = self._breakers.get(provider)
+        return breaker is not None and breaker.refuses_calls()
 
     def add_state_change_listener(self, listener: StateChangeListener) -> None:
         """Append a state-change callback; back-fill existing breakers."""

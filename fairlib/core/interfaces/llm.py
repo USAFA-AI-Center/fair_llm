@@ -21,7 +21,7 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
-    get_args,
+    TypeGuard,
 )
 
 from fairlib.core.budget import CostBudget, require_cost_budget
@@ -52,7 +52,7 @@ from fairlib.core.security_context import enforce_model_capability_for_llm
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
 
-from ..message import Message, Role
+from ..message import ROLE_VOCABULARY, Message, Role
 
 logger = get_logger(__name__)
 
@@ -69,7 +69,10 @@ class ModelDescription:
 
 _CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision")
 
-_ROLE_VOCABULARY = frozenset(get_args(Role))
+
+def _is_role(name: str) -> TypeGuard[Role]:
+    """Whether name is one of fairlib's Role names."""
+    return name in ROLE_VOCABULARY
 
 
 def _normalize_option_key(key: str) -> str:
@@ -643,6 +646,42 @@ class AbstractChatModel(abc.ABC):
     _invocation_identity: Optional[ModelIdentity] = None
     _cost_budget: Optional["CostBudget"] = None
 
+    capture_rendered_prompt: bool = False
+    """Whether ModelRequestEvent.rendered carries the text the model reads.
+
+    Off by default, and _emit_request publishes rendered as None unless this
+    is exactly True: the text carries tool output and user data to every
+    subscriber and into any trace export. An adapter that can render its
+    prompt takes the flag as a constructor argument (settings
+    models.<alias>.kwargs.capture_rendered_prompt), sets it through
+    _init_capture_rendered_prompt, and reports it in describe_config through
+    _capture_rendered_prompt_kwargs; that argument is the one opt-in.
+    """
+
+    def _init_capture_rendered_prompt(self, value: object) -> None:
+        """Set capture_rendered_prompt from the adapter's constructor argument.
+
+        Raises:
+            ConfigurationError: When value is not a bool; the message names
+                the adapter class.
+        """
+        if type(value) is not bool:
+            raise ConfigurationError(
+                f"{type(self).__name__} capture_rendered_prompt must be a bool; "
+                f"got {type_name(value)}."
+            )
+        self.capture_rendered_prompt = value
+
+    def _capture_rendered_prompt_kwargs(self) -> Dict[str, Any]:
+        """The describe_config adapter_kwargs entry for the capture flag.
+
+        It names the flag only when it is on, so a description of an adapter
+        built without it rebuilds one without it.
+        """
+        if self.capture_rendered_prompt is True:
+            return {"capture_rendered_prompt": True}
+        return {}
+
     @property
     def cost_budget(self) -> Optional["CostBudget"]:
         """CostBudget bound via bind_cost_budget, or None when unbound."""
@@ -719,7 +758,7 @@ class AbstractChatModel(abc.ABC):
     def _emit_request(
         self,
         messages: Sequence[Message],
-        roles: Sequence[str],
+        roles: Sequence[Role],
         rendered: Optional[str] = None,
     ) -> None:
         """Publish the request an adapter built as one ModelRequestEvent on the bound bus.
@@ -734,7 +773,8 @@ class AbstractChatModel(abc.ABC):
         into another is left out. messages are the fairlib messages of the
         call, so the event's request_digest equals the ModelInvocationEvent
         digest of the same call. rendered is the exact text a local model
-        reads, passed only by an adapter constructed to capture it; it is
+        reads; it is published only when capture_rendered_prompt is True
+        (otherwise the event carries None whatever is passed) and is
         bounded by limits.mal.max_rendered_prompt_chars. With no bus bound
         nothing is computed. Publishing is observability, so a failure to
         build or deliver the event is logged and never fails the call; a
@@ -748,11 +788,18 @@ class AbstractChatModel(abc.ABC):
         try:
             model_name, provider = identity
             names = tuple(exact_str(role) for role in roles)
-            foreign = [name for name in names if name not in _ROLE_VOCABULARY]
+            vocabulary: List[Role] = []
+            foreign: List[str] = []
+            for name in names:
+                if _is_role(name):
+                    vocabulary.append(name)
+                else:
+                    foreign.append(name)
             if foreign:
                 # The event promises fairlib's vocabulary; an adapter that
-                # passes a provider's own name has a defect of its own, which
-                # the conformance check request_event reports.
+                # passes a provider's own name has a defect of its own. The
+                # conformance check request_event sees no event for the call
+                # and points at this warning.
                 logger.warning(
                     "%s published roles outside fairlib's Role vocabulary (%s); "
                     "the ModelRequestEvent was not published",
@@ -762,7 +809,7 @@ class AbstractChatModel(abc.ABC):
                 return
             text = (
                 None
-                if rendered is None
+                if rendered is None or self.capture_rendered_prompt is not True
                 else bounded(
                     rendered, limit("limits", "mal", "max_rendered_prompt_chars")
                 )
@@ -772,7 +819,7 @@ class AbstractChatModel(abc.ABC):
                     model_name=model_name,
                     provider=provider,
                     request_digest=request_digest(messages),
-                    roles=names,
+                    roles=tuple(vocabulary),
                     rendered=text,
                 )
             )

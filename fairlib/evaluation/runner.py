@@ -4,14 +4,17 @@ A cell is one route (a chat model), one planner and one condition over a set
 of tasks. The runner is typed against fairlib's contracts only: it takes an
 AbstractChatModel, a planner name, and an EvaluationComposition that builds
 each task's agent over a fresh fixture directory; every concrete class lives
-in the composition. Every count in a task row is read from a typed event on
-the agent's bus (AgentEventBus.subscribe), never inferred from memory; the
-verdict is the task's deterministic checker over the answer and the fixture
-root. ModelRequestEvent opens a call record and carries the role sequence
-and, when the adapter captures it, the rendered prompt; ModelInvocationEvent
-joins it by request_digest with the usage and outcome; the AgentStepEvent
-that starts a step opens the next call's events, and the planner and tool
-events after a reply belong to the call that produced it.
+in the composition. Each task runs through BaseAgent.arun_with_trace, and
+the run trace is the one record of what happened: calls.jsonl groups the
+trace's event records by model call. A ModelRequestEvent record opens a
+call and carries the role sequence and, when the adapter captures it, the
+rendered prompt; the ModelInvocationEvent record with the same
+request_digest completes it; the AgentStepEvent that starts a step opens
+the next call's events, and the planner and tool events after a reply
+belong to the call that produced it. Every count in a task row is read from
+a typed event on the agent's bus (AgentEventBus.subscribe), never inferred
+from memory; the verdict is the task's deterministic checker over the
+answer and the fixture root.
 
 Output per cell, under the cell directory:
     calls.jsonl  one line per model call, with the events that followed it
@@ -28,7 +31,6 @@ import re
 import tempfile
 import time
 from dataclasses import dataclass, field
-from enum import Enum
 from pathlib import Path
 from typing import (
     Any,
@@ -40,10 +42,7 @@ from typing import (
     Protocol,
     Sequence,
     Tuple,
-    cast,
 )
-
-from pydantic import BaseModel
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
@@ -56,22 +55,21 @@ from fairlib.core.events import (
     AgentStepEvent,
     DegradedResponseEvent,
     FairlibEvent,
-    LeadingJsonRecoveredEvent,
-    LoopGuardTrippedEvent,
-    MarkdownFenceStrippedEvent,
     ModelInvocationEvent,
     ModelRequestEvent,
-    PlannerKvFallbackEvent,
     PlannerParseErrorEvent,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
-    ToolCallRetryEvent,
     ToolInputRepairedEvent,
 )
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.limits import exception_text, exception_type_name
+from fairlib.core.interfaces.trace import AbstractAgentRunTrace
+from fairlib.core.limits import (
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+)
 from fairlib.core.log import get_logger
-from fairlib.core.message import Usage
 from fairlib.evaluation.conditions import Condition, applied
 from fairlib.evaluation.tasks import TaskSpec, copy_fixtures
 
@@ -113,22 +111,16 @@ _OPERATIONAL_KIND_VALUES = frozenset(kind.value for kind in OPERATIONAL_FAILURE_
 
 _PLAIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
-RECORDED_EVENTS: Tuple[type, ...] = (
-    ModelRequestEvent,
-    ModelInvocationEvent,
+COUNTED_EVENTS: Tuple[type, ...] = (
     AgentStepEvent,
+    ModelInvocationEvent,
     PlannerParseErrorEvent,
     ToolCallPostEvent,
-    ToolCallRetryEvent,
     ToolBatchScheduledEvent,
     ToolInputRepairedEvent,
-    PlannerKvFallbackEvent,
-    LeadingJsonRecoveredEvent,
-    MarkdownFenceStrippedEvent,
     DegradedResponseEvent,
-    LoopGuardTrippedEvent,
 )
-"""The event types a cell records; every metric reads one of these."""
+"""The typed events a task row's counts are read from; the trace records the rest."""
 
 
 class EvaluationComposition(Protocol):
@@ -145,7 +137,8 @@ class EvaluationComposition(Protocol):
     ) -> BaseAgent:
         """An agent for task over llm with the named planner, its tools rooted at root.
 
-        The agent publishes its events, and binds llm, on bus.
+        The agent publishes its events, and binds llm, on bus, and exposes
+        bus as its events attribute, the bus arun_with_trace records.
         """
         ...
 
@@ -222,7 +215,7 @@ def cell_directory(
         ("route", route),
         ("planner", planner),
     ):
-        if not _PLAIN_NAME.match(name):
+        if not _PLAIN_NAME.fullmatch(name):
             raise ConfigurationError(
                 f"The {label} name {name!r} is not a plain name (letters, digits, "
                 "'.', '-', '_', not starting with '.'); it names an evidence directory."
@@ -230,97 +223,70 @@ def cell_directory(
     return out_dir / condition / route / planner / f"rep{repetition}"
 
 
-def _jsonable(value: object) -> object:
-    """A JSON-ready copy of an event field; unknown objects render as their type name."""
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, Usage):
-        return value.to_dict()
-    if isinstance(value, BaseModel):
-        return value.model_dump(mode="json")
-    if isinstance(value, BaseException):
-        return {"type": exception_type_name(value), "text": exception_text(value)}
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {
-            f.name: _jsonable(getattr(value, f.name)) for f in dataclasses.fields(value)
-        }
-    if isinstance(value, Mapping):
-        return {str(key): _jsonable(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [_jsonable(item) for item in value]
-    return f"<{type(value).__name__}>"
+def _group_calls(records: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """Group a run trace's event records into one record per model call.
 
-
-def _event_record(event: FairlibEvent) -> Dict[str, object]:
-    record: Dict[str, object] = {"event": type(event).__name__}
-    fields = _jsonable(event)
-    if isinstance(fields, dict):
-        record.update(fields)
-    return record
-
-
-class _CallRecorder:
-    """Groups the events of one task run into per-call records.
-
-    A ModelRequestEvent opens a call; the ModelInvocationEvent with the same
-    request_digest completes it; every other event lands on the open call.
-    An AgentStepEvent, and any event before the first call, waits and opens
-    the next call's event list. An adapter that publishes no request event
-    still gets one record per invocation.
+    records are the trace's events in sequence order, as its to_dict writes
+    them. A ModelRequestEvent record opens a call; the ModelInvocationEvent
+    record with the same request_digest completes it; every other record
+    lands on the open call. An AgentStepEvent record, and any record before
+    the first call, waits and opens the next call's events. An adapter that
+    publishes no request event still gets one record per invocation, and
+    records after no call at all form one record of their own.
     """
+    request_type = ModelRequestEvent.__name__
+    invocation_type = ModelInvocationEvent.__name__
+    step_type = AgentStepEvent.__name__
+    calls: List[Dict[str, Any]] = []
+    pending: List[Mapping[str, Any]] = []
+    open_call: Optional[Dict[str, Any]] = None
 
-    def __init__(self) -> None:
-        self.events: List[FairlibEvent] = []
-        self.calls: List[Dict[str, Any]] = []
-        self._open: Optional[Dict[str, Any]] = None
-        self._pending: List[Dict[str, object]] = []
-
-    def _new_call(self, digest: Optional[str]) -> Dict[str, Any]:
+    def new_call(digest: object) -> Dict[str, Any]:
+        nonlocal pending, open_call
         call: Dict[str, Any] = {
-            "call_index": len(self.calls),
+            "call_index": len(calls),
             "request_digest": digest,
-            "roles": None,
-            "rendered": None,
+            "request": None,
             "invocation": None,
-            "events": self._pending,
+            "events": pending,
         }
-        self._pending = []
-        self.calls.append(call)
-        self._open = call
+        pending = []
+        calls.append(call)
+        open_call = call
         return call
 
-    def __call__(self, event: FairlibEvent) -> None:
-        self.events.append(event)
-        if isinstance(event, ModelRequestEvent):
-            call = self._new_call(event.request_digest)
-            call["roles"] = list(event.roles)
-            call["rendered"] = event.rendered
-            return
-        if isinstance(event, ModelInvocationEvent):
-            call = self._open
+    for record in records:
+        kind = record.get("event_type")
+        payload = record.get("payload")
+        digest = payload.get("request_digest") if isinstance(payload, dict) else None
+        if kind == request_type:
+            new_call(digest)["request"] = record
+        elif kind == invocation_type:
+            call = open_call
             if (
                 call is None
                 or call["invocation"] is not None
-                or call["request_digest"] != event.request_digest
+                or call["request_digest"] != digest
             ):
-                call = self._new_call(event.request_digest)
-            call["invocation"] = _event_record(event)
-            return
-        record = _event_record(event)
-        # A step's AgentStepEvent precedes that step's model call, so it
-        # waits and opens the next call's events.
-        if self._open is None or isinstance(event, AgentStepEvent):
-            self._pending.append(record)
+                call = new_call(digest)
+            call["invocation"] = record
+        elif open_call is None or kind == step_type:
+            # A step's AgentStepEvent precedes that step's model call, so it
+            # waits and opens the next call's events.
+            pending.append(record)
         else:
-            self._open["events"].append(record)
+            open_call["events"].append(record)
+    if pending:
+        new_call(None)
+    return calls
 
-    def finish(self) -> List[Dict[str, Any]]:
-        """The call records; events after no call at all form one record of their own."""
-        if self._pending:
-            self._new_call(None)
-        return self.calls
+
+def _trace_records(trace: Optional[AbstractAgentRunTrace]) -> List[Mapping[str, Any]]:
+    """The event records of trace in sequence order, or none without a trace."""
+    if trace is None:
+        return []
+    events = trace.to_dict().get("events")
+    return list(events) if isinstance(events, list) else []
 
 
 def _count(events: Sequence[FairlibEvent], kind: type) -> int:
@@ -329,13 +295,12 @@ def _count(events: Sequence[FairlibEvent], kind: type) -> int:
 
 def _task_result(
     task: TaskSpec,
-    recorder: _CallRecorder,
+    events: Sequence[FairlibEvent],
     answer: Optional[str],
     error: Optional[BaseException],
     success: bool,
     wall_seconds: float,
 ) -> TaskResult:
-    events = recorder.events
     parse_errors = [e for e in events if isinstance(e, PlannerParseErrorEvent)]
     posts = [e for e in events if isinstance(e, ToolCallPostEvent)]
     refused = sum(
@@ -379,7 +344,7 @@ def _task_result(
             (e.usage.completion_tokens or 0) for e in invocations if e.usage is not None
         ),
         wall_seconds=wall_seconds,
-        provider_failed=isinstance(error, DegradedResponse)
+        provider_failed=exact_isinstance(error, DegradedResponse)
         and error.kind in OPERATIONAL_FAILURE_KINDS,
     )
 
@@ -390,17 +355,19 @@ async def _run_task(
     planner_name: str,
     task: TaskSpec,
     task_timeout_seconds: float,
-) -> Tuple[TaskResult, List[Dict[str, Any]]]:
-    """Run one task on a fresh fixture copy and return its result and call records.
+) -> Tuple[TaskResult, List[Dict[str, Any]], float]:
+    """Run one task on a fresh fixture copy.
 
-    A failure of the run, or of the checker, is a recorded result (its type
+    Returns its result, its call records grouped from the run trace, and the
+    longest retry_after a provider suggested during it (0 when none). A
+    failure of the run, or of the checker, is a recorded result (its type
     and text on the row, and a warning); a failure to build the agent is the
     harness's own and propagates.
     """
-    recorder = _CallRecorder()
+    counted: List[FairlibEvent] = []
     bus = AgentEventBus()
-    for kind in RECORDED_EVENTS:
-        bus.subscribe(kind, recorder)
+    for kind in COUNTED_EVENTS:
+        bus.subscribe(kind, counted.append)
     with tempfile.TemporaryDirectory(prefix="fairlib-eval-") as tmp:
         root = copy_fixtures(Path(tmp).resolve() / "workspace")
         agent = composition.build_agent(
@@ -408,15 +375,21 @@ async def _run_task(
         )
         answer: Optional[str] = None
         error: Optional[BaseException] = None
+        trace: Optional[AbstractAgentRunTrace] = None
         started = time.monotonic()
         try:
-            run = agent.arun(task.prompt)
+            run = agent.arun_with_trace(task.prompt)
             if task_timeout_seconds > 0:
-                answer = await asyncio.wait_for(run, timeout=task_timeout_seconds)
+                trace = await asyncio.wait_for(run, timeout=task_timeout_seconds)
             else:
-                answer = await run
+                trace = await run
+            output = trace.to_dict().get("output")
+            answer = output if isinstance(output, str) else None
         except Exception as exc:  # noqa: BLE001 - a failed task is a recorded result
             error = exc
+            # The run stores its trace on last_trace before the failure, or
+            # the deadline's cancellation, propagates.
+            trace = agent.last_trace
             logger.warning(
                 "task %s ended with %s: %s",
                 task.task_id,
@@ -436,8 +409,18 @@ async def _run_task(
                     exception_type_name(exc),
                     exception_text(exc),
                 )
-    calls = recorder.finish()
-    return _task_result(task, recorder, answer, error, success, wall), calls
+    calls = _group_calls(_trace_records(trace))
+    retry_after = max(
+        (
+            float(event.retry_after)
+            for event in counted
+            if isinstance(event, DegradedResponseEvent)
+            and event.retry_after is not None
+        ),
+        default=0.0,
+    )
+    result = _task_result(task, counted, answer, error, success, wall)
+    return result, calls, retry_after
 
 
 def _write_jsonl(path: Path, rows: Sequence[Mapping[str, object]]) -> None:
@@ -492,7 +475,7 @@ async def run_cell(
                 "repetition": repetition,
                 "task_id": task.task_id,
             }
-            result, calls = await _run_task(
+            result, calls, retry_after = await _run_task(
                 composition, llm, planner_name, task, task_timeout_seconds
             )
             _write_jsonl(
@@ -503,7 +486,7 @@ async def run_cell(
                 first_error = result.error_type
                 delay = max(
                     task_delay_seconds,
-                    min(_retry_after(calls), MAX_RERUN_WAIT_SECONDS),
+                    min(retry_after, MAX_RERUN_WAIT_SECONDS),
                 )
                 logger.warning(
                     "task %s on %s/%s met a provider failure; re-running once "
@@ -515,7 +498,7 @@ async def run_cell(
                 )
                 if delay > 0:
                     await asyncio.sleep(delay)
-                result, calls = await _run_task(
+                result, calls, _ = await _run_task(
                     composition, llm, planner_name, task, task_timeout_seconds
                 )
                 result = dataclasses.replace(
@@ -525,7 +508,7 @@ async def run_cell(
                     directory / "calls.jsonl",
                     [{**identity, "attempt": 2, **call} for call in calls],
                 )
-            row = cast(Dict[str, object], _jsonable(result))
+            row = dataclasses.asdict(result)
             _write_jsonl(
                 directory / "tasks.jsonl", [{**identity, **row, "gap": result.gap}]
             )
@@ -561,15 +544,3 @@ async def run_cell(
         encoding="utf-8",
     )
     return cell
-
-
-def _retry_after(calls: Sequence[Mapping[str, Any]]) -> float:
-    """The longest retry_after a provider suggested during a task, or 0."""
-    longest = 0.0
-    for call in calls:
-        for event in call.get("events", ()):
-            if event.get("event") == "DegradedResponseEvent":
-                value = event.get("retry_after")
-                if isinstance(value, (int, float)) and value > longest:
-                    longest = float(value)
-    return longest

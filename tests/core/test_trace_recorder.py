@@ -171,3 +171,116 @@ def test_a_bounded_run_with_no_tripped_bound_traces_a_null_bound():
     assert payload["outcome"] == "completed"
     assert payload["required"] == "bounded"
     assert payload["achieved"] == "bounded"
+
+
+def _recovery_and_degraded_events():
+    from fairlib.core.events import (
+        DegradedResponseEvent,
+        LeadingJsonRecoveredEvent,
+        MarkdownFenceStrippedEvent,
+        PlannerKvFallbackEvent,
+        ToolInputRepairedEvent,
+    )
+
+    return [
+        DegradedResponseEvent(
+            kind="rate_limit",
+            provider="p",
+            retryable=True,
+            should_compress=False,
+            retry_after=2.5,
+            status_code=429,
+            message="slow down",
+        ),
+        ToolInputRepairedEvent(
+            provider="p", tool_name="t", original_text="{a", repaired_text="{}"
+        ),
+        PlannerKvFallbackEvent(
+            provider="p", original_length=3, tool_name="t", original_text="a: b"
+        ),
+        LeadingJsonRecoveredEvent(
+            provider="p", original_length=9, retained_length=2, original_text="{} tail"
+        ),
+        MarkdownFenceStrippedEvent(
+            provider="p", original_length=9, retained_length=2, original_text="```{}```"
+        ),
+    ]
+
+
+def test_a_degraded_or_recovered_run_is_reproducible_from_its_trace():
+    events = _recovery_and_degraded_events()
+    bus = AgentEventBus()
+    with TraceRecorder(bus) as recorder:
+        for event in events:
+            bus.emit(event)
+    trace = recorder.finish(input_text="go")
+
+    assert [record.event_type for record in trace.events] == [
+        type(event).__name__ for event in events
+    ]
+    degraded = trace.events[0].payload
+    assert degraded["kind"] == "rate_limit"
+    assert degraded["retry_after"] == 2.5
+    assert trace.events[1].payload["repaired_text"] == "{}"
+
+
+class _HostileError(Exception):
+    def __str__(self) -> str:
+        raise RuntimeError("no text for you")
+
+
+class _Meta(type):
+    @property
+    def __name__(cls) -> str:  # type: ignore[override]
+        raise RuntimeError("no name for you")
+
+
+class _NamelessError(Exception, metaclass=_Meta):
+    pass
+
+
+def test_an_exception_in_a_payload_is_rendered_through_the_safe_helpers():
+    from fairlib.core.trace import _to_trace_payload
+
+    assert _to_trace_payload(_HostileError("x")) == {
+        "error_type": "_HostileError",
+        "message": "<unrenderable _HostileError>",
+    }
+    payload = _to_trace_payload(_NamelessError("boom"))
+    assert payload == {"error_type": "exception", "message": "boom"}
+
+
+def test_a_hostile_exception_on_an_event_does_not_break_the_trace(tmp_path):
+    from fairlib.core.events import ToolCallPostEvent
+
+    bus = AgentEventBus()
+    with TraceRecorder(bus) as recorder:
+        bus.emit(
+            ToolCallPostEvent(
+                step=0,
+                tool_name="t",
+                tool_input="x",
+                succeeded=False,
+                observation="failed",
+                call_index=0,
+                error=None,
+            )
+        )
+        recorder.record(
+            ToolCallPostEvent(
+                step=0,
+                tool_name="t",
+                tool_input=_HostileError("x"),
+                succeeded=False,
+                observation="failed",
+                call_index=1,
+            )
+        )
+    trace = recorder.finish(input_text="go", error=_HostileError("run"))
+
+    rendered = trace.events[1].payload["tool_input"]
+    assert rendered["error_type"] == "_HostileError"
+    assert isinstance(rendered["message"], str)
+    assert trace.error_type == "_HostileError"
+    assert isinstance(trace.error_message, str)
+    trace.save(tmp_path / "trace.json")

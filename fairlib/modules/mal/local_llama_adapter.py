@@ -7,7 +7,16 @@ the httpx library.
 import asyncio
 import base64
 import json
-from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, Iterator, List, Optional
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    cast,
+)
 from urllib.parse import urlsplit, urlunsplit
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
@@ -20,7 +29,7 @@ from fairlib.core.interfaces.llm import (
 )
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_ollama_json
 
@@ -161,12 +170,7 @@ class OllamaAdapter(AbstractChatModel):
                 purpose="OllamaAdapter",
                 package="httpx",
             )
-        if type(capture_rendered_prompt) is not bool:
-            raise ConfigurationError(
-                "OllamaAdapter capture_rendered_prompt must be a bool; got "
-                f"{type(capture_rendered_prompt).__name__}."
-            )
-        self.capture_rendered_prompt = capture_rendered_prompt
+        self._init_capture_rendered_prompt(capture_rendered_prompt)
         # Cleared when the server answers a render request without the text.
         self._server_renders = True
         self.model_name = model_name
@@ -216,8 +220,7 @@ class OllamaAdapter(AbstractChatModel):
             "vision": self.vision,
             "options": dict(self.options),
         }
-        if self.capture_rendered_prompt:
-            adapter_kwargs["capture_rendered_prompt"] = True
+        adapter_kwargs.update(self._capture_rendered_prompt_kwargs())
         return ModelDescription(
             adapter=type(self).__name__,
             model_name=self.model_name,
@@ -276,16 +279,21 @@ class OllamaAdapter(AbstractChatModel):
 
         Nothing is sent or published with no bus bound. The render is the
         text the server's template produces for this exact payload, asked
-        for with a render-only request that runs no inference.
+        for with a render-only request that runs no inference. While the
+        provider's circuit breaker is refusing calls the render is not
+        asked for either, since the call it describes will not be sent.
         """
         if self._event_bus is None:
             return
         rendered: Optional[str] = None
-        if self.capture_rendered_prompt:
+        if self.capture_rendered_prompt and not self._resilience.circuit_open():
             rendered = await self._server_render(payload, client)
-        self._emit_request(
-            messages, [str(entry["role"]) for entry in payload["messages"]], rendered
-        )
+        # Each name is passed as read; _emit_request refuses one outside the
+        # Role vocabulary at run time.
+        roles: List[Role] = [
+            cast(Role, str(entry["role"])) for entry in payload["messages"]
+        ]
+        self._emit_request(messages, roles, rendered)
 
     async def _server_render(
         self, payload: Dict[str, Any], client: Any

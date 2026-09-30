@@ -13,19 +13,24 @@ from uuid import uuid4
 from fairlib.core.events import (
     AgentStepEvent,
     BoundedRunEvent,
+    DegradedResponseEvent,
     FairlibEvent,
+    LeadingJsonRecoveredEvent,
     LoopGuardTrippedEvent,
+    MarkdownFenceStrippedEvent,
     MemorySummarizedEvent,
     ModelInvocationEvent,
     ModelRequestEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
+    PlannerKvFallbackEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
     ToolCallRetryEvent,
+    ToolInputRepairedEvent,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
 from fairlib.core.interfaces.trace import (
@@ -35,6 +40,7 @@ from fairlib.core.interfaces.trace import (
     AbstractTraceStepRecord,
 )
 from fairlib.core.json_utils import plain_data
+from fairlib.core.limits import exact_isinstance, exception_text, exception_type_name
 from fairlib.core.message import Message
 
 
@@ -68,6 +74,16 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     # dispatch of, the level required and the level achieved, the effective
     # bounds and how the run ended, never its arguments or result.
     BoundedRunEvent,
+    # A model call that failed as a DegradedResponse, with its kind, status
+    # and retry_after, so a degraded run is reproducible from its trace.
+    DegradedResponseEvent,
+    # The planner's recoveries of a malformed reply: each carries the text
+    # the model wrote and what the planner kept, so the parse a step acted
+    # on is reproducible from the trace.
+    ToolInputRepairedEvent,
+    PlannerKvFallbackEvent,
+    LeadingJsonRecoveredEvent,
+    MarkdownFenceStrippedEvent,
 )
 
 
@@ -213,8 +229,8 @@ class TraceRecorder(AbstractTraceRecorder):
             ended_at=_utc_now(),
             input=input_text,
             output=output,
-            error_type=type(error).__name__ if error is not None else None,
-            error_message=str(error) if error is not None else None,
+            error_type=exception_type_name(error) if error is not None else None,
+            error_message=exception_text(error) if error is not None else None,
             events=tuple(self._records),
             steps=tuple(steps),
             before_first_step=before_first_step,
@@ -259,10 +275,13 @@ def _group_steps(
 def _to_trace_payload(value: Any) -> Any:
     if isinstance(value, Message):
         return value.to_dict()
-    if isinstance(value, BaseException):
+    if exact_isinstance(value, BaseException):
+        # The exception may come from a plugin, a provider or a tool, so its
+        # class, type name and text are read through the helpers that never
+        # raise.
         return {
-            "error_type": type(value).__name__,
-            "message": str(value),
+            "error_type": exception_type_name(value),
+            "message": exception_text(value),
         }
     if is_dataclass(value):
         result: dict[str, Any] = {}

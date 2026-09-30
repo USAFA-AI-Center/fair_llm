@@ -19,7 +19,7 @@ tested one rather than a claim.
 
 Set GEMINI_API_KEY (or GOOGLE_API_KEY) to your key. FAIR_LLM_DEMO_GEMINI
 picks the model; it defaults to gemini-3.6-flash. The conformance section
-makes twenty-six calls in about a minute, which a free-tier key (five
+makes twenty calls in about a minute, which a free-tier key (five
 requests per minute, twenty per day, per model) cannot carry; run the
 demo with a key on a paid tier.
 """

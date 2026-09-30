@@ -47,6 +47,8 @@ def _final(text: str) -> str:
 class ScriptedChatModel(AbstractChatModel):
     """Replies from a script, publishing the request and accounting events."""
 
+    capture_rendered_prompt = True
+
     def __init__(self, replies: List[object]) -> None:
         self.replies = list(replies)
         self.calls = 0
@@ -168,14 +170,31 @@ def test_a_cell_reads_every_count_from_its_event(tmp_path: Path) -> None:
     assert row["completion_tokens"] == 9
     assert row["gap"] is False
     calls = _lines(directory / "calls.jsonl")
-    assert [call["rendered"] for call in calls] == ["PROMPT 0", "PROMPT 1", "PROMPT 2"]
+    assert [call["request"]["payload"]["rendered"] for call in calls] == [
+        "PROMPT 0",
+        "PROMPT 1",
+        "PROMPT 2",
+    ]
     for call in calls:
-        assert call["roles"][0] == "system"
-        assert call["invocation"]["request_digest"] == call["request_digest"]
-        assert call["invocation"]["outcome"] == "completed"
-    failed = [e for e in calls[0]["events"] if e["event"] == "PlannerParseErrorEvent"]
+        assert call["request"]["event_type"] == "ModelRequestEvent"
+        assert call["request"]["payload"]["roles"][0] == "system"
+        invocation = call["invocation"]
+        assert invocation["event_type"] == "ModelInvocationEvent"
+        assert invocation["payload"]["request_digest"] == call["request_digest"]
+        assert invocation["payload"]["outcome"] == "completed"
+    failed = [
+        e["payload"]
+        for e in calls[0]["events"]
+        if e["event_type"] == "PlannerParseErrorEvent"
+    ]
     assert failed and failed[0]["raw_output"] == "no labels at all"
-    assert any(e["event"] == "ToolCallPostEvent" for e in calls[1]["events"])
+    assert any(e["event_type"] == "ToolCallPostEvent" for e in calls[1]["events"])
+    sequences = [
+        record["sequence"]
+        for call in calls
+        for record in (call["request"], call["invocation"], *call["events"])
+    ]
+    assert sorted(sequences) == list(range(len(sequences)))
     cell_file = json.loads((directory / "cell.json").read_text())
     assert cell_file == {
         "condition": "C0",
@@ -399,7 +418,11 @@ def test_each_call_holds_the_step_event_of_its_own_step(tmp_path: Path) -> None:
         cell_directory(tmp_path, "C0", "scripted", "simple_react", 1) / "calls.jsonl"
     )
     steps = [
-        [e["step"] for e in call["events"] if e["event"] == "AgentStepEvent"]
+        [
+            e["payload"]["step"]
+            for e in call["events"]
+            if e["event_type"] == "AgentStepEvent"
+        ]
         for call in calls
     ]
     assert steps == [[0], [1]]
@@ -486,7 +509,7 @@ def test_a_model_that_publishes_no_request_event_gets_one_record_per_call(
         cell_directory(tmp_path, "C0", "scripted", "simple_react", 1) / "calls.jsonl"
     )
     assert len(calls) == 2
-    assert all(call["roles"] is None and call["invocation"] for call in calls)
+    assert all(call["request"] is None and call["invocation"] for call in calls)
 
 
 def test_a_checker_that_raises_is_a_miss_with_the_error_recorded(
@@ -545,7 +568,7 @@ def test_a_task_past_its_deadline_is_a_timed_out_miss(tmp_path: Path) -> None:
     assert result.gap is False
 
 
-@pytest.mark.parametrize("name", ["../escape", "a/b", "", ".hidden"])
+@pytest.mark.parametrize("name", ["../escape", "a/b", "", ".hidden", "evil\n", "x\r"])
 def test_a_cell_path_component_must_be_a_plain_name(tmp_path: Path, name) -> None:
     with pytest.raises(ConfigurationError):
         cell_directory(tmp_path, "C0", name, "react", 1)
@@ -563,3 +586,111 @@ def test_the_planner_table_is_read_only() -> None:
 
     with pytest.raises(TypeError):
         PLANNERS["extra"] = object()  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "tool_dispatch:\n  max_parallel_tools: 2\n",
+        "security:\n  allowed_egress: []\n",
+        "logging:\n  safe_logs: true\n",
+    ],
+)
+def test_a_routes_document_with_a_section_the_grid_never_reads_is_refused(
+    tmp_path: Path, section: str
+) -> None:
+    routes = tmp_path / "routes.yml"
+    routes.write_text(_ROUTES + section)
+    with pytest.raises(ConfigurationError, match="FAIR_LLM_SETTINGS"):
+        GridComposition(load_routes(routes))
+
+
+def test_a_routes_document_may_set_the_llm_section(
+    tmp_path: Path, fake_provider
+) -> None:
+    routes = tmp_path / "routes.yml"
+    routes.write_text(_ROUTES + "llm:\n  timeout: 45\n")
+    composition = GridComposition(load_routes(routes))
+    assert composition.route_names == ("fake-route",)
+
+
+class _LyingError(Exception):
+    """An error whose __class__ claims DegradedResponse; its real type is not."""
+
+    @property  # type: ignore[misc]
+    def __class__(self):  # type: ignore[override]
+        return DegradedResponse
+
+
+def test_an_error_that_claims_to_be_a_degraded_response_is_a_miss(
+    tmp_path: Path,
+) -> None:
+    llm = ScriptedChatModel([_LyingError("pretend")])
+    (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
+    assert result.success is False
+    assert result.gap is False
+    assert result.attempts == 1
+    assert llm.calls == 1
+
+
+def test_a_timed_out_task_keeps_the_calls_recorded_before_its_deadline(
+    tmp_path: Path,
+) -> None:
+    class _SlowSecondCall(ScriptedChatModel):
+        async def ainvoke(self, messages, **kwargs):
+            if self.calls >= 1:
+                await asyncio.sleep(5)
+            return await super().ainvoke(messages, **kwargs)
+
+    (result,) = _run(
+        _SlowSecondCall([_call("100 - 3 * 17"), _final("49")]),
+        [task_by_id("T01")],
+        tmp_path,
+        task_timeout_seconds=0.5,
+    ).tasks
+    assert result.error_type == "TimeoutError"
+    assert result.model_calls == 1
+    calls = _lines(
+        cell_directory(tmp_path, "C0", "scripted", "simple_react", 1) / "calls.jsonl"
+    )
+    assert calls[0]["invocation"]["payload"]["outcome"] == "completed"
+    assert any(e["event_type"] == "ToolCallPostEvent" for e in calls[0]["events"])
+
+
+def test_a_degraded_call_is_recorded_on_its_call_with_its_retry_after(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _record_sleeps(monkeypatch)
+    llm = ScriptedChatModel([_rate_limited(2.5), _final("49")])
+    _run(llm, [task_by_id("T01")], tmp_path)
+    calls = _lines(
+        cell_directory(tmp_path, "C0", "scripted", "simple_react", 1) / "calls.jsonl"
+    )
+    first = [call for call in calls if call["attempt"] == 1]
+    degraded = [
+        e["payload"]
+        for call in first
+        for e in call["events"]
+        if e["event_type"] == "DegradedResponseEvent"
+    ]
+    assert degraded and degraded[0]["retry_after"] == 2.5
+    assert degraded[0]["kind"] == "rate_limit"
+
+
+def test_the_package_advertises_only_the_grid_entry_points() -> None:
+    import fairlib.evaluation as evaluation
+
+    assert sorted(evaluation.__all__) == sorted(
+        [
+            "run_cell",
+            "CellResult",
+            "TaskResult",
+            "TASKS",
+            "select_tasks",
+            "task_by_id",
+            "CONDITIONS",
+            "Condition",
+            "condition_by_name",
+            "write_report",
+        ]
+    )

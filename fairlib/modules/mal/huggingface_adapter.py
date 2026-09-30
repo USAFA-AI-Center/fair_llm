@@ -86,7 +86,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_local_counts
 
@@ -329,15 +329,8 @@ class HuggingFaceAdapter(AbstractChatModel):
         # call get_model_capabilities before tokenizer/model load.
         self.enable_streaming = bool(stream)
         # When True and a bus is bound, each call publishes the exact prompt
-        # text it tokenizes on ModelRequestEvent.rendered. Off by default:
-        # the text carries tool output and user data to every subscriber and
-        # into any trace export; this flag is the one opt-in.
-        if type(capture_rendered_prompt) is not bool:
-            raise ConfigurationError(
-                "HuggingFaceAdapter capture_rendered_prompt must be a bool; got "
-                f"{type(capture_rendered_prompt).__name__}."
-            )
-        self.capture_rendered_prompt = capture_rendered_prompt
+        # text it tokenizes on ModelRequestEvent.rendered (off by default).
+        self._init_capture_rendered_prompt(capture_rendered_prompt)
 
         # The decoding mode decides which generation options the adapter
         # carries, so it is read before options are checked against the
@@ -648,8 +641,7 @@ class HuggingFaceAdapter(AbstractChatModel):
 
     def describe_config(self) -> ModelDescription:
         adapter_kwargs: Dict[str, Any] = dict(self.default_gen_kwargs)
-        if self.capture_rendered_prompt:
-            adapter_kwargs["capture_rendered_prompt"] = True
+        adapter_kwargs.update(self._capture_rendered_prompt_kwargs())
         return ModelDescription(
             adapter=type(self).__name__,
             model_name=self.model_name,
@@ -664,16 +656,18 @@ class HuggingFaceAdapter(AbstractChatModel):
 
         Through the chat template the roles are the ones _prepare_messages
         handed it; the plain transcript keeps every role as written. The
-        rendered text is the prompt this call tokenizes, passed only when
-        capture_rendered_prompt is on.
+        rendered text is the prompt this call tokenizes; _emit_request
+        publishes it only when capture_rendered_prompt is on. With no bus
+        bound nothing is prepared.
         """
+        if self._event_bus is None:
+            return
+        roles: List[Role]
         if used_chat_template:
             roles = [d["role"] for d in self._prepare_messages(messages)]
         else:
             roles = [m.role for m in messages]
-        self._emit_request(
-            messages, roles, prompt_string if self.capture_rendered_prompt else None
-        )
+        self._emit_request(messages, roles, prompt_string)
 
     def _log_and_raise(self, msg: str, cause=None):
         """Log the message when verbose and raise a typed error.

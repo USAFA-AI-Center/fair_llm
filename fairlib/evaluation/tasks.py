@@ -153,28 +153,38 @@ def _any_of(*checks: Checker) -> Checker:
 _MAX_CHECKED_FILE_BYTES = 1 << 20
 
 
-def _read_regular(path: Path) -> Optional[str]:
-    """The text of path when it is a regular file of at most 1 MiB, else None.
+def _read_regular(root: Path, relative: str) -> Optional[str]:
+    """The text of root/relative when it is a regular file of at most 1 MiB, else None.
 
     The agent ran with write and shell tools under the fixture root, so a
-    checked path may have become a directory, a link or a pipe; none of
-    those is read, and a file too large or not text reads as a miss.
+    checked path, or any directory on the way to it, may have become a
+    link, a directory or a pipe. The path is read only when it resolves
+    (strictly, every component existing) to itself under the resolved root,
+    so no link anywhere on it is followed, and only when it is a regular
+    file; a file too large or not text reads as a miss.
     """
     try:
-        info = os.lstat(path)
+        base = root.resolve(strict=True)
+        resolved = (root / relative).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if resolved != base.joinpath(relative):
+        return None
+    try:
+        info = os.lstat(resolved)
     except OSError:
         return None
     if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_CHECKED_FILE_BYTES:
         return None
     try:
-        return path.read_bytes().decode("utf-8")
+        return resolved.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return None
 
 
 def _file_is(relative: str, content: str) -> Checker:
     def check(answer: str, root: Path) -> bool:
-        text = _read_regular(root / relative)
+        text = _read_regular(root, relative)
         return text is not None and text.strip() == content
 
     return check
@@ -206,7 +216,7 @@ def _fix_draft(root: Path) -> None:
 
 
 def _draft_fixed(answer: str, root: Path) -> bool:
-    text = _read_regular(root / "notes" / "draft.txt")
+    text = _read_regular(root, "notes/draft.txt")
     return text is not None and "teh" not in text and "This is the draft line." in text
 
 

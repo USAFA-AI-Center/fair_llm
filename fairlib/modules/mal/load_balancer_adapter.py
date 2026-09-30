@@ -10,7 +10,16 @@ import ipaddress
 import math
 import re
 import time
-from typing import Any, AsyncIterator, Dict, Iterable, Iterator, List, Optional
+from typing import (
+    Any,
+    AsyncIterator,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    cast,
+)
 from urllib.parse import urlsplit
 
 import requests
@@ -29,7 +38,7 @@ from fairlib.core.limits import (
     limit_float,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_openai_json
 
@@ -531,7 +540,11 @@ class LoadBalancerAdapter(AbstractChatModel):
         # call can take up to 2x timeout plus back-off. _send_chat_request
         # raises DegradedResponse for every failure mode.
         with self._invocation(messages) as call:
-            self._emit_request(messages, [str(entry["role"]) for entry in api_messages])
+            # Each name is passed as read; _emit_request refuses one outside
+            # the Role vocabulary at run time.
+            self._emit_request(
+                messages, [cast(Role, str(entry["role"])) for entry in api_messages]
+            )
             response = self._send_chat_request(api_messages, **kwargs)
 
             choices = response.get("choices", [])

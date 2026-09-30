@@ -74,8 +74,10 @@ class BaseAgent(ABC):
     ) -> AbstractAgentRunTrace:
         """Run the agent with a TraceRecorder subscribed to self.events and return the trace.
 
-        The trace is also stored on last_trace. On failure the trace is stored
-        and the original typed exception is re-raised.
+        The trace is also stored on last_trace. On failure, including the
+        run's cancellation (a caller's deadline), the trace is stored and the
+        original exception is re-raised, so the events recorded up to the
+        failure stay readable from last_trace.
         """
 
         events = getattr(self, "events", None)
@@ -88,7 +90,7 @@ class BaseAgent(ABC):
         recorder.start()
         try:
             output = await self.arun(user_input, **arun_kwargs)
-        except Exception as exc:
+        except BaseException as exc:
             self.last_trace = recorder.finish(input_text=current_request, error=exc)
             raise
         self.last_trace = recorder.finish(input_text=current_request, output=output)

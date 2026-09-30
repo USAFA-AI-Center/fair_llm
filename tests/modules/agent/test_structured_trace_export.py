@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -220,3 +221,25 @@ async def test_base_agent_subclass_can_arun_with_trace():
     assert trace.output == "custom-agent-output"
     assert trace.metadata == {"source": "base"}
     assert agent.last_trace is trace
+
+
+class _StuckAgent(BaseAgent):
+    async def arun(self, user_input):
+        from fairlib.core.events import AgentStepEvent
+
+        self.events.emit(AgentStepEvent(step=0, max_steps=3, history_length=0))
+        await asyncio.sleep(60)
+        return "never"
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_run_stores_its_trace_before_the_cancellation_propagates():
+    agent = _StuckAgent()
+    agent.events = AgentEventBus()
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(agent.arun_with_trace("go"), timeout=0.1)
+    trace = agent.last_trace
+    assert trace is not None
+    assert trace.status == "error"
+    assert trace.error_type == "CancelledError"
+    assert [record.event_type for record in trace.events] == ["AgentStepEvent"]

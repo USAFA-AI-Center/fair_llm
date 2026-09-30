@@ -11,6 +11,7 @@ from typing import (
     List,
     Optional,
     Tuple,
+    cast,
 )
 
 if TYPE_CHECKING:
@@ -41,7 +42,7 @@ from fairlib.core.limits import (
     exception_type_name,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_anthropic_response
 
@@ -88,14 +89,14 @@ def _text_of_content(content: object) -> Optional[str]:
 
 def _payload_roles(
     system_prompt: str, anthropic_messages: List["MessageParam"]
-) -> List[str]:
+) -> List[Role]:
     """The roles the API receives, in fairlib's vocabulary.
 
     The system prompt travels outside the message list and counts as one
     leading system turn; a user turn made only of tool_result blocks is the
     API's tool-result turn.
     """
-    roles = ["system"] if system_prompt else []
+    roles: List[Role] = ["system"] if system_prompt else []
     for entry in anthropic_messages:
         content = entry.get("content")
         if (
@@ -109,7 +110,9 @@ def _payload_roles(
         ):
             roles.append("tool")
         else:
-            roles.append(str(entry.get("role")))
+            # The API's own name, read as sent; _emit_request refuses one
+            # outside the Role vocabulary at run time.
+            roles.append(cast(Role, str(entry.get("role"))))
     return roles
 
 

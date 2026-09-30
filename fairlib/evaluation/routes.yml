@@ -1,6 +1,11 @@
 # Routes of the evaluation grid: one model alias per route, read by
-# fairlib.evaluation.composition through ModelManager. Every section left out
-# takes its schema default. Decoding is greedy on every route: do_sample off on
+# fairlib.evaluation.composition through ModelManager. This document holds
+# only the sections ModelManager reads: api_keys, models, default_model and
+# llm; any other section is refused, and one of these four left out takes
+# its schema default. Every other setting a task run reads
+# (tool dispatch, security, limits, logging) comes from the live settings
+# singleton, loaded from the file FAIR_LLM_SETTINGS names or the packaged
+# settings.yml. Decoding is greedy on every route: do_sample off on
 # HuggingFace, temperature 0 with a fixed seed on Ollama and Gemini. The local
 # adapters capture the exact prompt text their model reads
 # (capture_rendered_prompt) so each call's rendered prompt reaches the grid on

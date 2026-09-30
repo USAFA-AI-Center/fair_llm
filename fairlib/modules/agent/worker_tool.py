@@ -23,7 +23,17 @@ worker's internal transcript cannot pollute the parent's context.
 import asyncio
 import uuid
 from contextvars import ContextVar
-from typing import FrozenSet, Mapping, Optional, Sequence, Tuple, Type, Union
+from typing import (
+    Any,
+    FrozenSet,
+    Iterable,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Type,
+    Union,
+)
 from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, Field
@@ -341,10 +351,10 @@ class WorkerAgentTool(AbstractTool):
             return self.worker_bag
         if self.parent_bag is None:
             return None
-        # Default request: parent tools intersect worker registry tool names
-        # (and required_capability tags), plus the worker's own LLM model id.
+        # Default request: parent tools intersect the worker's registered
+        # tools, each granted by name and by its required_capability tag
+        # (CapabilityBag.for_tools), plus the worker's own LLM model id.
         # Paths and hosts stay empty (least privilege) unless worker_bag is set.
-        names: set[str] = set()
         executor = getattr(self.worker, "tool_executor", None)
         registry = (
             getattr(executor, "tool_registry", None) if executor is not None else None
@@ -355,24 +365,21 @@ class WorkerAgentTool(AbstractTool):
                 "default child bag tools will be empty (fail-closed).",
                 self.name,
             )
+        tools: Iterable[Any] = ()
         if registry is not None:
             get_all = getattr(registry, "get_all_tools", None)
             registered = get_all() if callable(get_all) else None
-            tools = registered.values() if isinstance(registered, Mapping) else ()
-            for tool in tools:
-                tname = getattr(tool, "name", None)
-                if isinstance(tname, str) and tname:
-                    names.add(tname)
-                cap = getattr(tool, "required_capability", None)
-                if isinstance(cap, str) and cap:
-                    names.add(cap)
+            if isinstance(registered, Mapping):
+                tools = registered.values()
         model_id = self._worker_model_id()
-        models = frozenset({model_id}) if model_id else frozenset()
+        requested = CapabilityBag.for_tools(
+            tools, models=[model_id] if model_id else None
+        )
         return CapabilityBag(
-            tools=frozenset(names) & self.parent_bag.tools,
+            tools=requested.tools & self.parent_bag.tools,
             path_prefixes=frozenset(),
             hosts=frozenset(),
-            models=models,
+            models=requested.models,
         )
 
     def effective_child_bag(self) -> Optional[CapabilityBag]:

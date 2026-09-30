@@ -51,7 +51,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_gemini_response
 
@@ -153,7 +153,7 @@ def _text_of(response: object) -> Optional[str]:
     return text if exact_isinstance(text, str) else None
 
 
-def _payload_roles(request: Dict[str, Any]) -> List[str]:
+def _payload_roles(request: Dict[str, Any]) -> List[Role]:
     """The roles the API receives, in fairlib's vocabulary.
 
     The system instruction travels in the config, outside the contents,
@@ -162,10 +162,12 @@ def _payload_roles(request: Dict[str, Any]) -> List[str]:
     """
     config = request.get("config")
     has_system = getattr(config, "system_instruction", None) is not None
-    roles = ["system"] if has_system else []
+    roles: List[Role] = ["system"] if has_system else []
     for content in request.get("contents", ()):
         role = getattr(content, "role", None)
-        roles.append("assistant" if role == "model" else str(role))
+        # Any other name is passed as read; _emit_request refuses one
+        # outside the Role vocabulary at run time.
+        roles.append("assistant" if role == "model" else cast(Role, str(role)))
     return roles
 
 

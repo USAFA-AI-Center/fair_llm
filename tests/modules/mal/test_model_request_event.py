@@ -431,3 +431,156 @@ def test_every_ollama_call_path_publishes_exactly_one_request_event(path):
     _PATHS[path](adapter)
     assert len(requests) == 1
     assert requests[0].roles == KEPT_IN_PLACE
+
+
+class TestCaptureOnTheInterface:
+    def _scripted(self):
+        from tests.conformance.test_chat_model_conformance import ConformingFakeModel
+
+        return ConformingFakeModel()
+
+    def test_capture_is_off_on_the_interface_by_default(self):
+        assert AbstractChatModel.capture_rendered_prompt is False
+        assert self._scripted().capture_rendered_prompt is False
+
+    def test_rendered_text_passed_without_the_flag_publishes_none(self):
+        model = self._scripted()
+        requests, _ = _bound(model)
+        model._emit_request(CONVERSATION, KEPT_IN_PLACE, "tool output and user data")
+        assert len(requests) == 1
+        assert requests[0].rendered is None
+
+    def test_rendered_text_is_published_once_the_flag_is_set(self):
+        model = self._scripted()
+        model._init_capture_rendered_prompt(True)
+        requests, _ = _bound(model)
+        model._emit_request(CONVERSATION, KEPT_IN_PLACE, "the prompt")
+        assert requests[0].rendered == "the prompt"
+
+    @pytest.mark.parametrize("value", ["yes", 1, None, 0.0])
+    def test_the_capture_helper_refuses_a_non_bool(self, value):
+        from fairlib.core.errors import ConfigurationError
+
+        model = self._scripted()
+        with pytest.raises(ConfigurationError, match="ConformingFakeModel"):
+            model._init_capture_rendered_prompt(value)
+        assert model.capture_rendered_prompt is False
+
+    def test_the_describe_config_export_names_the_flag_only_when_on(self):
+        model = self._scripted()
+        assert model._capture_rendered_prompt_kwargs() == {}
+        model._init_capture_rendered_prompt(True)
+        assert model._capture_rendered_prompt_kwargs() == {
+            "capture_rendered_prompt": True
+        }
+
+    def test_huggingface_refuses_a_non_bool_flag(self):
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="HuggingFaceAdapter"):
+            with _huggingface(capture_rendered_prompt="yes"):
+                pass
+
+    def test_both_local_adapters_export_the_flag_when_on(self):
+        adapter, _ = _ollama(capture_rendered_prompt=True)
+        assert adapter.describe_config().adapter_kwargs["capture_rendered_prompt"]
+        with _huggingface(capture_rendered_prompt=True) as (hf, _):
+            assert hf.describe_config().adapter_kwargs["capture_rendered_prompt"]
+
+
+class TestHuggingFacePublishing:
+    def test_an_unbound_adapter_prepares_no_messages_for_the_event(self):
+        with _huggingface() as (adapter, _):
+            with patch.object(adapter, "_prepare_messages") as prepare:
+                adapter._publish_request(CONVERSATION, "prompt", True)
+        prepare.assert_not_called()
+
+    def test_a_bound_adapter_reads_the_template_roles(self):
+        with _huggingface() as (adapter, _):
+            requests, _ = _bound(adapter)
+            adapter._publish_request(CONVERSATION, "prompt", True)
+        assert requests[0].roles == KEPT_IN_PLACE
+
+
+@contextlib.contextmanager
+def _huggingface_streaming(v5: bool):
+    module = "fairlib.modules.mal.huggingface_adapter"
+    thread = MagicMock()
+    thread.is_alive.return_value = False
+
+    def start(model, inputs, generation_args, streamer):
+        import threading
+
+        return thread, threading.Event(), []
+
+    class _AsyncStreamer:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __aiter__(self):
+            return self._chunks()
+
+        async def _chunks(self):
+            yield "5"
+
+    with contextlib.ExitStack() as stack:
+        adapter, tokenizer = stack.enter_context(_huggingface(stream=True))
+        stack.enter_context(patch(f"{module}._start_stream_worker", start))
+        stack.enter_context(
+            patch(f"{module}.TextIteratorStreamer", lambda *a, **k: iter(["5"]))
+        )
+        if v5:
+            stack.enter_context(patch(f"{module}.TRANSFORMERS_V5", True))
+            stack.enter_context(
+                patch("transformers.AsyncTextIteratorStreamer", _AsyncStreamer)
+            )
+        yield adapter
+
+
+@pytest.mark.parametrize("v5", [False, True], ids=["v4", "v5"])
+@pytest.mark.parametrize("path", sorted(_PATHS))
+def test_every_huggingface_call_path_publishes_exactly_one_request_event(path, v5):
+    with _huggingface_streaming(v5) as adapter:
+        requests, _ = _bound(adapter)
+        _PATHS[path](adapter)
+    assert len(requests) == 1
+    assert requests[0].roles == KEPT_IN_PLACE
+
+
+def _ollama_with_open_breaker(cooldown_seconds: float = 30.0):
+    from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
+    from fairlib.modules.mal.resilience import Resilience
+
+    adapter, client = _ollama(capture_rendered_prompt=True)
+    registry = CircuitBreakerRegistry(
+        enabled=True, failure_threshold=1, cooldown_seconds=cooldown_seconds
+    )
+    adapter._resilience = Resilience(provider="ollama", breaker=registry)
+    registry.get("ollama").record_failure("ollama")
+    return adapter, client, registry
+
+
+class TestOllamaRenderUnderTheBreaker:
+    def test_an_open_breaker_skips_the_render_request(self):
+        from fairlib.core.errors import DegradedResponse
+
+        adapter, client, _ = _ollama_with_open_breaker()
+        requests, _ = _bound(adapter)
+        with pytest.raises(DegradedResponse):
+            asyncio.run(adapter.ainvoke(CONVERSATION))
+        assert client.post.await_count == 0
+        assert len(requests) == 1
+        assert requests[0].rendered is None
+
+    def test_a_closed_breaker_still_renders(self):
+        from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
+        from fairlib.modules.mal.resilience import Resilience
+
+        adapter, client = _ollama(capture_rendered_prompt=True)
+        adapter._resilience = Resilience(
+            provider="ollama", breaker=CircuitBreakerRegistry(enabled=True)
+        )
+        requests, _ = _bound(adapter)
+        asyncio.run(adapter.ainvoke(CONVERSATION))
+        assert client.post.await_count == 2
+        assert requests[0].rendered == "<|system|>S<|user|>U<|assistant|>"

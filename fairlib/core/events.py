@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 from fairlib.core.errors import FairlibError
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.limits import type_name
-from fairlib.core.message import Message, Usage
+from fairlib.core.message import Message, Role, Usage
 from fairlib.core.prompts.models import PromptContent
 from fairlib.core.sandbox import (
     Bound,
@@ -585,7 +585,7 @@ class ModelRequestEvent(FairlibEvent):
     model_name: str
     provider: str
     request_digest: str
-    roles: tuple[str, ...]
+    roles: tuple[Role, ...]
     rendered: Optional[str] = None
 
 

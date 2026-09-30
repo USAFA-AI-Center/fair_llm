@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The run trace (`TraceRecorder`, `BaseAgent.arun_with_trace`) records
+  `DegradedResponseEvent`, `ToolInputRepairedEvent`,
+  `PlannerKvFallbackEvent`, `LeadingJsonRecoveredEvent` and
+  `MarkdownFenceStrippedEvent`, so a degraded or recovered run is
+  reproducible from its trace, and renders an exception (in an event payload
+  and as the run's `error_type` / `error_message`) through
+  `exception_type_name` and `exception_text`, classified with
+  `exact_isinstance`. `BaseAgent.arun_with_trace` stores `last_trace` when the
+  run is cancelled as well as when it raises, then re-raises.
+
 - The tool conformance suite runs every static check, and every declared
   attribute a behavioral check reads, on a worker thread under the case's
   `timeout_seconds`, so a tool property that blocks is a timed-out finding
@@ -995,15 +1005,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SafeCalculatorTool` raises `ToolInvocationError` for arithmetic it
   cannot do (`10 / 0`), never an untyped `ZeroDivisionError`.
 
-- `OllamaAdapter` with `capture_rendered_prompt=True`: the render request
-  runs under the adapter's call deadline and asks for at most one token (a
-  server that ignores the render-only flag cannot run a second full
-  generation), and a server that answers without the rendered text is
-  logged once and not asked again.
-
-- `GeminiAdapter` reports the leading system role on `ModelRequestEvent`
-  whenever it sends a system instruction, an empty one included.
-
 - `scripts/pip_audit_baseline.py` (`make qa-security`) fails on an ignore id
   that pip-audit no longer reports (by id or alias), on a malformed
   `expires=` value and on a second `expires=` on one line; the semgrep yaml
@@ -1169,6 +1170,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `fairlib.core.config.settings_overlay(overlay)`: a context manager that
+  sets dotted settings paths on the settings singleton for the duration of a
+  block; every value is validated through its section's schema before
+  anything changes (a refused overlay is a `ConfigurationError` and changes
+  nothing), and every field is restored on exit, normal or raised.
+  `fairlib.evaluation.conditions.applied` runs a condition's overlay through
+  it.
+
+- `CapabilityBag.for_tools(tools, *, path_prefixes=, hosts=, models=)`: a bag
+  granting exactly the given tools, each by its name and, when it declares
+  one, by its `required_capability` tag. `WorkerAgentTool`'s default child
+  bag (intersected with the parent bag) and the evaluation grid's per-task
+  bag are both built with it.
+
+- `Resilience.circuit_open()`: whether the provider's circuit breaker would
+  refuse a call now, answered without changing it (no breaker created, no
+  state moved, no probe slot taken; `CircuitBreaker.refuses_calls` and
+  `CircuitBreakerRegistry.refuses` underneath).
+
 - `fairlib.evaluation`, a shipped proving instrument beside `fairlib.chaos`
   and `fairlib.conformance`: a typed set of 24 multi-step tasks with
   deterministic checkers over packaged fixtures (dependent chains,
@@ -1187,7 +1207,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs with the regression rule; routes as model aliases in a settings document
   (`fairlib/evaluation/routes.yml`) built by `ModelManager`; and
   `python -m fairlib.evaluation run|report`. `make package-smoke` checks the
-  fixtures and routes ship in the wheel.
+  fixtures and routes ship in the wheel. The runner runs each task through
+  `BaseAgent.arun_with_trace`, and `calls.jsonl` groups the run trace's event
+  records by model call: `call_index`, `request_digest`, `request` (the
+  `ModelRequestEvent` record, whose payload carries `roles` and `rendered`,
+  or null), `invocation` (the `ModelInvocationEvent` record) and `events`
+  (the records that followed the call), each in the trace's `sequence` /
+  `event_type` / `timestamp` / `payload` form; a task past its deadline keeps
+  the calls recorded before it, and a failed run's exception is classified
+  with `exact_isinstance`. A checker reads a fixture file only when its path
+  resolves, every component existing, to itself under the task root. A
+  routes document may set only `api_keys`, `models`, `default_model` and
+  `llm` (`composition.ROUTE_SECTIONS`); any other section is a
+  `ConfigurationError`, since every other setting comes from the live
+  settings singleton. The package advertises `run_cell`, `CellResult`,
+  `TaskResult`, `TASKS`, `select_tasks`, `task_by_id`, `CONDITIONS`,
+  `Condition`, `condition_by_name` and `write_report`; every other name is
+  imported from its module.
 
 - `ModelRequestEvent` on the event bus: every chat-model adapter publishes
   the role sequence of each request as it reaches the provider, in
@@ -1200,8 +1236,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   publish the exact text the model reads (Ollama asks the server for its
   template render with a render-only request); it is off by default and
   bounded by `limits.mal.max_rendered_prompt_chars` (0 = unlimited).
-  Conformance check `request_event`; a full chat-model report spends up to
-  27 calls.
+  `AbstractChatModel.capture_rendered_prompt` (default `False`) holds that
+  opt-in on the interface: `_emit_request` publishes `rendered` as `None`
+  unless the flag is exactly `True`, whatever an adapter passes; an adapter
+  that can render its prompt takes the flag as a constructor argument
+  (settings `models.<alias>.kwargs.capture_rendered_prompt`), sets it through
+  `_init_capture_rendered_prompt` (a non-bool is a `ConfigurationError`
+  naming the adapter class) and reports it in `describe_config` through
+  `_capture_rendered_prompt_kwargs`. `ModelRequestEvent.roles` is
+  `tuple[Role, ...]`, `_emit_request` takes `Sequence[Role]`, and
+  `fairlib.core.message.ROLE_VOCABULARY` is the one run-time set of Role
+  names. OllamaAdapter's render request runs under the adapter's call
+  deadline, asks for at most one token (a server that ignores the render-only
+  flag cannot run a second full generation), is skipped while the provider's
+  circuit breaker refuses calls, and a server that answers without the
+  rendered text is logged once and not asked again; HuggingFaceAdapter
+  prepares nothing for the event when no bus is bound; GeminiAdapter reports
+  the leading system role whenever it sends a system instruction, an empty
+  one included. Conformance check `request_event` pins one event per
+  one-shot call joined by digest, drives one `astream` when the model
+  declares streaming and requires exactly one event there, fails rendered
+  text published while capture is off, and, when a call publishes no event,
+  says the roles may have been outside the vocabulary `_emit_request` refuses
+  to publish. A full chat-model report spends up to 28 calls.
 
 - `AbstractTool.executables` (issue 48): a read+execute grant of named host
   programs for the tool's isolated child, not a bound on what it executes; the

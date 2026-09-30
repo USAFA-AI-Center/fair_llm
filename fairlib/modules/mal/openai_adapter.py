@@ -42,16 +42,20 @@ from fairlib.core.interfaces.llm import (
     ModelDescription,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_openai_response
 
 logger = get_logger(__name__)
 
 
-def _payload_roles(prepared: List["ChatCompletionMessageParam"]) -> List[str]:
-    """The role of each prepared message, in the order the API receives them."""
-    return [str(entry["role"]) for entry in prepared]
+def _payload_roles(prepared: List["ChatCompletionMessageParam"]) -> List[Role]:
+    """The role of each prepared message, in the order the API receives them.
+
+    Each name is passed as read; _emit_request refuses one outside the Role
+    vocabulary at run time.
+    """
+    return [cast(Role, str(entry["role"])) for entry in prepared]
 
 
 class OpenAIAdapter(AbstractChatModel):
