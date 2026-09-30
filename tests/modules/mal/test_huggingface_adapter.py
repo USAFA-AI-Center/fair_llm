@@ -2838,7 +2838,7 @@ class TestCompletionCountFromGeneratedIds:
 class TestStreamUsage:
     """A stream's last chunk carries the Usage the length observer measured."""
 
-    def _run(self, observed_length, budget=4):
+    def _run(self, observed_length, budget=4, chunks=("a", "b"), **call_kwargs):
         adapter, mocks = _make_adapter(stream=True, max_new_tokens=budget)
         mocks["tokenizer"].encode.return_value = [1, 2, 3]
         mock_inputs = MagicMock()
@@ -2861,7 +2861,7 @@ class TestStreamUsage:
             return thread, threading.Event(), []
 
         streamer = MagicMock()
-        streamer.__iter__.return_value = iter(["a", "b"])
+        streamer.__iter__.return_value = iter(list(chunks))
         with (
             patch(
                 "fairlib.modules.mal.huggingface_adapter._start_stream_worker", start
@@ -2870,8 +2870,27 @@ class TestStreamUsage:
                 "fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer",
                 return_value=streamer,
             ),
+            # The transformers stop criterion needs a real tokenizer; the cut
+            # under test is the stream cutter's, so the criterion never fires.
+            patch(
+                "fairlib.modules.mal.huggingface_adapter._StopStrings",
+                lambda tokenizer, stops: lambda **kwargs: False,
+            ),
         ):
-            return list(adapter.stream([Message(role="user", content="hi")]))
+            return list(
+                adapter.stream([Message(role="user", content="hi")], **call_kwargs)
+            )
+
+    def test_a_stream_cut_at_a_stop_string_reports_stop_even_at_the_budget(self):
+        results = self._run(
+            observed_length=3 + 4,
+            chunks=("Action: calc\nObs", "ervation: made up", "more"),
+            stop=["\nObservation:"],
+        )
+        assert "".join(m.content for m in results) == "Action: calc"
+        usage = results[-1].usage
+        assert usage.done_reason.value == "stop"
+        assert all(m.usage is None for m in results[:-1])
 
     def test_a_stream_that_filled_its_budget_reports_length(self):
         results = self._run(observed_length=3 + 4)
@@ -2926,6 +2945,45 @@ class TestStopStrings:
         mocks["generator"].return_value = [{"generated_text": "a\nObservation: b"}]
         reply = adapter.invoke([Message(role="user", content="hi")])
         assert reply.content == "a\nObservation: b"
+
+    @pytest.mark.parametrize(
+        ("stops", "chunks", "released"),
+        [
+            ((), ["a", "b"], "ab"),
+            (("STOP",), ["STOP", "x"], ""),
+            (("STOP",), ["abST", "O", "P tail"], "ab"),
+            (("STOP",), ["abST", "Ox"], "abSTOx"),
+            (("STOP",), ["abST"], "abST"),
+            (("B", "LONGSTOP"), ["xxLONGSTOP", "B"], "xx"),
+            (("LONGSTOP", "B"), ["aBLONGSTOP"], "a"),
+            (("END",), ["", "a", "", "END", "b"], "a"),
+        ],
+        ids=[
+            "no-stops-passthrough",
+            "stop-first",
+            "split-three-ways",
+            "a-false-prefix-is-released",
+            "a-held-prefix-is-flushed",
+            "a-shorter-later-stop",
+            "the-earliest-stop-wins",
+            "empty-chunks",
+        ],
+    )
+    def test_the_stream_cutter_edges(self, stops, chunks, released):
+        from fairlib.modules.mal.huggingface_adapter import _StopCutter
+
+        cutter = _StopCutter(stops)
+        out = "".join(cutter.feed(chunk) for chunk in chunks) + cutter.flush()
+        assert out == released
+
+    def test_the_stream_cutter_releases_nothing_after_a_stop(self):
+        from fairlib.modules.mal.huggingface_adapter import _StopCutter
+
+        cutter = _StopCutter(["END"])
+        assert cutter.feed("aEND") == "a"
+        assert cutter.stopped is True
+        assert cutter.feed("more") == ""
+        assert cutter.flush() == ""
 
     def test_the_stream_cutter_holds_a_stop_string_split_across_chunks(self):
         from fairlib.modules.mal.huggingface_adapter import _StopCutter

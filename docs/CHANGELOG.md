@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "function", "function": {"name": str, "arguments": <mapping>}}`. Declared
   values: `OpenAIAdapter`, `AnthropicAdapter`, `GeminiAdapter` and
   `LoadBalancerAdapter` declare `tool_results=False`; `OpenAIAdapter` also
-  declares `tool_calling=False` (it sends no tool definitions);
+  declares `tool_calling=False` (it sends no tool definitions, and its reply
+  carries no `tool_calls`);
   `HuggingFaceAdapter` decides at load by rendering a paired tool turn through
   the tokenizer's chat template (True for the cached Qwen2.5, Qwen3-Coder and
   Ministral-8B templates, False for gemma-3-12b-it, False before load);
@@ -132,12 +133,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `response_mime_type`, `response_schema`, `safety_settings`,
   `stop_sequences`, `thinking_config`; HuggingFace `do_sample`,
   `max_new_tokens`; Ollama `num_predict`, `num_ctx`; the load balancer none (a
-  per-call `model=` is refused). A `stop` value is a non-empty str or a
-  non-empty list of non-empty str. Migration: pass `timeout` to the
-  constructor (settings `llm.timeout`); drop transport names from `options`; a
-  third-party adapter declares `provider_option_names = frozenset({...})` for
-  every provider-specific name it accepts, because the default (empty)
-  refuses them all.
+  per-call `model=` is refused). A `stop` value is a non-empty str, or a
+  non-empty list or tuple of non-empty str (a tuple is carried as a list).
+  Migration: pass `timeout` to the constructor (settings `llm.timeout`); drop
+  transport names from `options`; a third-party adapter declares
+  `provider_option_names = frozenset({...})` for every provider-specific name
+  it accepts, because the default (empty) refuses them all.
 
 - **Breaking:** a run's `generation_options` reach every model call the run
   causes. `BaseAgent.arun` takes `generation_options`, and every subclass's
@@ -1195,8 +1196,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a second answer to one entry; a `tool_calls` entry holding a container
   that contains itself is a `ConfigurationError`, not a raw `RecursionError`.
   Every `httpx` failure on the `OllamaAdapter` show, chat and stream calls
-  is a `DegradedResponse`. A single `stop` string
-  reaches Anthropic, Gemini and Ollama as a one-entry list. `bind_event_bus`
+  is a `DegradedResponse`. A single `stop` string reaches Anthropic, Gemini
+  and Ollama as a one-entry list. `bind_event_bus`
   refuses a bus without a callable `emit`, and binding is thread-safe. A
   session record with a negative version is refused. An agent `arun` that
   takes `generation_options` by position runs in its scope, and one that
@@ -1205,8 +1206,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dependencies: `urllib3` 2.8.0 (CVE-2026-97687, CVE-2026-97689) and
   `pyjwt[crypto]` 2.15.1 (CVE-2026-101918), relocked with `requirements.txt`
-  regenerated; the four `urllib3` 2.5.0 entries the pip-audit baseline no
-  longer needs are removed, so `make qa-security` is green.
+  regenerated; the pip-audit baseline carries no `urllib3` 2.5.0 entry, and
+  `make qa-security` is green.
 
 - `SafeCalculatorTool` raises `ToolInvocationError` for arithmetic it
   cannot do (`10 / 0`), never an untyped `ZeroDivisionError`.

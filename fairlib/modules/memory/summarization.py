@@ -143,10 +143,11 @@ def _sanitize_history(messages: List[Message]) -> List[Message]:
 
     An observation (a message carrying OBSERVATION_MARKER_KEY) is orphaned
     when it is not part of a contiguous run of observations immediately
-    following an assistant message (the planner's tool-call turn). A multi-action turn commits one
-    assistant message followed by N observations in call order, so every
-    observation in that run is paired, not orphaned. Orphans are removed;
-    the rest of the sequence is preserved in order, unchanged.
+    following an assistant message, the planner's tool-call turn. A
+    multi-action turn commits one assistant message followed by N
+    observations in call order, so every observation in that run is paired,
+    not orphaned. Orphans are removed; the rest of the sequence is preserved
+    in order, unchanged.
     """
     cleaned: List[Message] = []
     prev_kept_observation = False
@@ -455,8 +456,9 @@ class SummarizingMemory(AbstractMemory):
         """Ensure re-ground messages carry the stamp and stay pinned.
 
         Preserves the implementation role (user by default from
-        PathArtifactReGrounder) so adapters do not hoist untrusted file
-        content into the system-prompt channel.
+        PathArtifactReGrounder), which keeps untrusted file content out of
+        the system-prompt channel; a system message injected after the
+        conversation begins is refused by the adapters' role contract.
         """
         marked: List[Message] = []
         for msg in messages:

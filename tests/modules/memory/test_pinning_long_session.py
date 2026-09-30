@@ -201,3 +201,87 @@ async def test_e_subsequent_sync_get_history_also_contains_pinned():
     pinned_in_sync = [m for m in sync_out if m.importance == "pinned"]
     assert len(pinned_in_sync) == 1
     assert pinned_in_sync[0].content == _PINNED_CONTENT
+
+
+def _build_agent_session_with_user_role_observations():
+    """A 60+ message agent session: each step is request, action, user-role observation.
+
+    Observations carry OBSERVATION_MARKER_KEY in the user role, as the
+    default planner writes them; one correction carries CORRECTION_MARKER_KEY;
+    the answer submission early in the session is pinned.
+    """
+    from fairlib.core.message import CORRECTION_MARKER_KEY, OBSERVATION_MARKER_KEY
+
+    msgs = [Message(role="system", content="You are a math tutor.")]
+    step = 0
+    while len(msgs) < 66:
+        if step == 2 and not any(m.importance == "pinned" for m in msgs):
+            msgs.append(
+                Message(role="user", content=_PINNED_CONTENT, importance="pinned")
+            )
+        msgs.append(Message(role="user", content=f"Student question {step}."))
+        msgs.append(Message(role="assistant", content=f"Action: calc {step}"))
+        msgs.append(
+            Message(
+                role="user",
+                content=f"Observation: result {step}",
+                metadata={OBSERVATION_MARKER_KEY: True},
+            )
+        )
+        if step == 3:
+            msgs.append(
+                Message(
+                    role="user",
+                    content="Your previous response could not be used.",
+                    metadata={CORRECTION_MARKER_KEY: True},
+                )
+            )
+        step += 1
+    msgs.append(Message(role="user", content="The last question of the session."))
+    return msgs
+
+
+@pytest.mark.asyncio
+async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract():
+    """Pinning, the event, the summarizer's labels and the role contract hold together."""
+    from fairlib.core.interfaces.memory import AbstractMemory
+    from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
+
+    llm = _DeterministicSummarizerLLM()
+    events = []
+    bus = AgentEventBus()
+    bus.subscribe(MemorySummarizedEvent, events.append)
+    mem = SummarizingMemory(
+        llm, max_history_length=50, messages_to_keep_at_end=12, events=bus
+    )
+    session = _build_agent_session_with_user_role_observations()
+    assert len(session) > 60
+    for m in session:
+        mem.add_message(m)
+
+    out = await mem.aget_history()
+
+    # The pinned turn survives verbatim, in the event's kept and not dropped.
+    assert [m.content for m in out if m.importance == "pinned"] == [_PINNED_CONTENT]
+    (event,) = events
+    assert _PINNED_CONTENT in [m.content for m in event.kept]
+    assert _PINNED_CONTENT not in [m.content for m in event.dropped]
+    # The summarizer read observations and the correction by their markers,
+    # never as system text, and never read the pinned turn.
+    transcript = "\n".join(str(m.content) for m in llm.last_prompt)
+    assert "observation: Observation: result 0" in transcript
+    assert "correction: Your previous response" in transcript
+    assert "system: Observation" not in transcript
+    assert _PINNED_CONTENT not in transcript
+    # The returned history keeps the role contract: system messages form a
+    # leading run only, and every kept observation is still a marked user turn.
+    roles = [m.role for m in out]
+    first_other = next(i for i, role in enumerate(roles) if role != "system")
+    assert "system" not in roles[first_other:]
+    kept_observations = [m for m in out if has_marker(m, OBSERVATION_MARKER_KEY)]
+    assert kept_observations
+    assert all(m.role == "user" for m in kept_observations)
+    # The turn request is the conversation's own last question, not a marked turn.
+    index = AbstractMemory.current_request_index(out)
+    assert index is not None
+    assert out[index].content == "The last question of the session."

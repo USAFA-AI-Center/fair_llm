@@ -378,6 +378,17 @@ class TestClassify:
             _exc("X", status=413, message="maximum context length exceeded")
         )
         assert context.kind is DegradedResponse.Kind.CONTEXT_LENGTH
+        assert context.should_compress is True
+        assert context.retryable is False
+        assert plain.should_compress is False
+
+    @pytest.mark.parametrize(
+        "text",
+        ["context_length_exceeded", "too many tokens in the prompt", "context length"],
+    )
+    def test_every_context_marker_on_a_413_is_context_length(self, text):
+        e = DegradedResponse.classify(_exc("X", status=413, message=text))
+        assert e.kind is DegradedResponse.Kind.CONTEXT_LENGTH
 
     def test_unknown(self):
         e = DegradedResponse.classify(_exc("SomethingOdd", message="no idea"))

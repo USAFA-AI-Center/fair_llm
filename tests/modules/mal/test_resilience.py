@@ -212,3 +212,51 @@ class TestCircuitOpenQuery:
         # The query takes no probe slot and moves no state.
         assert registry.state_of("p") is _State.OPEN
         assert registry.get("p")._probe_in_flight is False
+
+
+class TestEmitContract:
+    """Resilience publishes breaker changes through its one required emit."""
+
+    @pytest.mark.parametrize(
+        "emit", ["not callable", 5, object()], ids=["str", "int", "object"]
+    )
+    def test_a_non_callable_emit_is_refused(self, emit):
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="requires emit"):
+            Resilience(provider="test", emit=emit)  # type: ignore[arg-type]
+
+    def test_each_state_change_is_emitted_once(self):
+        from fairlib.core.errors import DegradedResponse
+        from fairlib.core.events import BreakerStateChangeEvent
+        from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
+
+        seen = []
+        registry = CircuitBreakerRegistry(
+            enabled=True, failure_threshold=1, cooldown_seconds=30.0
+        )
+        resilience = Resilience(provider="p", breaker=registry, emit=seen.append)
+
+        async def fail():
+            raise DegradedResponse.for_kind(
+                DegradedResponse.Kind.SERVER_ERROR, "down", provider="p"
+            )
+
+        with pytest.raises(DegradedResponse):
+            asyncio.run(resilience.invoke_async(fail))
+        assert [type(event) for event in seen] == [BreakerStateChangeEvent]
+        assert (seen[0].old_state, seen[0].new_state) == ("closed", "open")
+
+    def test_resilience_has_no_bind_event_bus(self):
+        assert not hasattr(Resilience(provider="p", emit=_ignore), "bind_event_bus")
+
+    def test_invoke_async_returns_the_call_s_own_value(self):
+        marker = object()
+
+        async def call():
+            return marker
+
+        assert (
+            asyncio.run(Resilience(provider="p", emit=_ignore).invoke_async(call))
+            is marker
+        )

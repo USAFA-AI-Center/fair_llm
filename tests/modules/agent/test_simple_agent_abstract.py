@@ -294,6 +294,15 @@ class TestALengthCutBatchIsNeverDispatched:
         ]
         assert [m.role for m in corrections] == ["user"]
         assert "cut off by the output budget" in corrections[0].content
+        # The truncation correction is a marked user turn, never the turn's
+        # request: the request stays the conversation's own message.
+        from fairlib.core.interfaces.memory import AbstractMemory
+
+        index = AbstractMemory.current_request_index(
+            history[: history.index(corrections[0]) + 1]
+        )
+        assert index is not None
+        assert history[index].content == "Write a.py."
 
     @pytest.mark.asyncio
     async def test_a_length_cut_batch_on_every_attempt_raises_with_its_usage(self):

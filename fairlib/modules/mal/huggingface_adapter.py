@@ -2,7 +2,9 @@
 
 Supports full-precision and 4-bit quantized loading (via bitsandbytes),
 streaming output, alias-based model lookup, chat-template prompt formatting
-with a plain-text fallback, and both transformers v4 and v5. run_cli offers
+(a plain role: content transcript only for a tokenizer with no chat template;
+a template that refuses the conversation is a typed error), and both
+transformers v4 and v5. run_cli offers
 an interactive command-line loop.
 """
 
@@ -1104,8 +1106,9 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         chat_history = self._prepare_messages(messages)
         if not self._has_chat_template():
-            if self._observed():
-                model_name, provider = self._invocation_identity or ("", "")
+            identity = self._invocation_identity
+            if self._observed() and identity is not None:
+                model_name, provider = identity
                 self._emit_event(
                     ChatTemplateFallbackEvent(
                         model_name=model_name,

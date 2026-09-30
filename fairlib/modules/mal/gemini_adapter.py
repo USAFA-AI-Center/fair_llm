@@ -1,9 +1,10 @@
 """Google Gemini adapter implementing AbstractChatModel.
 
-Reaches the public Gemini API through the google-genai SDK. System
-messages are hoisted into the request's system_instruction, assistant
-turns take the model role the API uses, and images ride as inline data
-parts typed by their own bytes.
+Reaches the public Gemini API through the google-genai SDK. The leading run
+of system messages becomes the request's system_instruction (a system
+message after the conversation begins is refused by the role contract),
+assistant turns take the model role the API uses, and images ride as inline
+data parts typed by their own bytes.
 """
 
 import os
