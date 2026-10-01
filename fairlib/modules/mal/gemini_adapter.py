@@ -8,6 +8,7 @@ data parts typed by their own bytes.
 """
 
 import os
+from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -186,6 +187,11 @@ class GeminiAdapter(AbstractChatModel):
     # output shape, thinking, safety, candidate count and the API's own
     # budget and stop names.
     provider_option_names = GENERATION_OPTIONS - GENERATION_OPTION_NAMES
+    # The API's own budget and stop names spell the neutral max_tokens and
+    # stop, so they get those options' checks and never ride beside them.
+    provider_option_aliases = MappingProxyType(
+        {"max_output_tokens": "max_tokens", "stop_sequences": "stop"}
+    )
 
     def __init__(
         self,
@@ -265,17 +271,19 @@ class GeminiAdapter(AbstractChatModel):
 
         The names were already held to the option rule
         (AbstractChatModel._checked_option_names), which refuses every name
-        this adapter does not carry.
+        this adapter does not carry and a mapping that names a neutral
+        option beside its SDK synonym, so each SDK field has one source.
         """
         aliased: Dict[str, Any] = {}
         # Names are read through the base str, so a subclass cannot pass the
         # check under one name and reach the SDK under another.
         names = canonical_option_names(options, f"{type(self).__name__} options")
         for name, value in names.items():
-            if name == "stop" and type(value) is str:
+            field = _OPTION_ALIASES.get(name, name)
+            if field == "stop_sequences" and type(value) is str:
                 # The SDK takes a list; a single stop string is its one entry.
                 value = [value]
-            aliased[_OPTION_ALIASES.get(name, name)] = value
+            aliased[field] = value
         return aliased
 
     def _image_part(self, image: object) -> Any:

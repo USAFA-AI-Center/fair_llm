@@ -82,19 +82,25 @@ remains permissive for grant checks.
 
 ## Message roles and tool output
 
-Tool output, a resumed session and a worker's reply reach a model as
-user-role turns or as native tool turns, never as system text. Every chat
-model adapter enforces the message-role contract before any provider call
+Tool output and a worker's reply reach a model as user-role turns or as
+native tool turns, never as system text. Every chat model adapter enforces
+the message-role contract before any provider call
 (`AbstractChatModel._checked_messages`): the leading run of system messages
 is the only system instruction, and a system message anywhere after the
 conversation begins is refused with `ConfigurationError`, never moved into
-the instruction or sent in place. A role "tool" message reaches a provider
-only on a model that declares `tool_results`, and only when it answers a
-`tool_calls` entry of the assistant turn before it (`tool_turn_violation`);
-the observation and correction markers are metadata the framework writes,
-and user input carrying one is refused. A session file written before this
-contract is upgraded at load without reading its content: every system
-message after the conversation began becomes a marked user turn.
+the instruction or sent in place. Only an assistant message carries
+`tool_calls`; `tool_calls` on any other role is refused the same way. A role
+"tool" message reaches a provider only on a model that declares
+`tool_results`, and only when it answers a `tool_calls` entry of the
+assistant turn before it (`tool_turn_violation`); the observation and
+correction markers are metadata the framework writes, and user input
+carrying one is refused.
+
+A resumed session comes from the session store, which is trusted storage:
+whoever can write it can write the conversation. A leading stored system
+record is the system instruction of the resumed run. A system record after
+the conversation began is upgraded at load, without reading its content, to
+a marked user turn.
 
 A user-role observation carries the authority of a user turn: the model
 reads tool output with the same standing as the person's own request, and

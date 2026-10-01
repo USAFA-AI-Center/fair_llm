@@ -7,6 +7,7 @@ the httpx library.
 import asyncio
 import base64
 import json
+from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -109,15 +110,14 @@ def _ollama_options(options: Dict[str, Any]) -> Dict[str, Any]:
     """Map the shared generation option names onto Ollama's.
 
     max_tokens is the provider-neutral output budget every adapter accepts;
-    Ollama calls it num_predict. An explicit num_predict wins over the
-    alias when the same mapping carries both; the caller aliases each layer
+    Ollama calls it num_predict. The option rule refuses a mapping that
+    carries both, so at most one is present; the caller aliases each layer
     (construction options, call options) before merging them so a later
     layer's budget is never outranked by an earlier layer's provider name.
     """
     mapped = dict(options)
     if "max_tokens" in mapped:
-        budget = mapped.pop("max_tokens")
-        mapped.setdefault("num_predict", budget)
+        mapped["num_predict"] = mapped.pop("max_tokens")
     stop = mapped.get("stop")
     if type(stop) is str:
         # The endpoint takes a list; a single stop string is its one entry.
@@ -194,6 +194,7 @@ class OllamaAdapter(AbstractChatModel):
 
     # Ollama's own context size and output budget.
     provider_option_names = frozenset({"num_ctx", "num_predict"})
+    provider_option_aliases = MappingProxyType({"num_predict": "max_tokens"})
 
     def __init__(
         self,
@@ -307,8 +308,8 @@ class OllamaAdapter(AbstractChatModel):
         """The generation options a payload carries, refused when JSON cannot encode them.
 
         Each layer is aliased before the merge, so a call's max_tokens
-        outranks a construction-time num_predict while an explicit
-        num_predict in the same call still wins over its own alias.
+        outranks a construction-time num_predict; a call naming both is
+        refused by the option rule before this runs.
 
         Raises:
             ConfigurationError: When a value cannot be serialized as JSON;
@@ -401,7 +402,7 @@ class OllamaAdapter(AbstractChatModel):
         dict_messages: List[Dict[str, Any]] = []
         for msg in messages:
             entry: Dict[str, Any] = {"role": msg.role, "content": msg.content}
-            if msg.tool_calls:
+            if msg.role == "assistant" and msg.tool_calls:
                 entry["tool_calls"] = [
                     {
                         "function": {

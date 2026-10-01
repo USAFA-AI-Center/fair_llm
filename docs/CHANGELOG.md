@@ -20,8 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   position; it refuses an unkeyed, unpaired or malformed one. A model that
   declares False refuses every role "tool" message and every assistant message
   carrying `tool_calls`. A `Message.tool_calls` entry is `{"id": str, "type":
-  "function", "function": {"name": str, "arguments": <mapping>}}`. Declared
-  values: `OpenAIAdapter`, `AnthropicAdapter`, `GeminiAdapter` and
+  "function", "function": {"name": str, "arguments": <mapping>}}`, and only an
+  assistant message carries `tool_calls`: `tool_calls` on any other role is
+  refused with `ConfigurationError` naming its index, whatever the model
+  declares, and the HuggingFace and Ollama payloads attach `tool_calls` only
+  to an assistant turn. Declared values: `OpenAIAdapter`, `AnthropicAdapter`, `GeminiAdapter` and
   `LoadBalancerAdapter` declare `tool_results=False`; `OpenAIAdapter` also
   declares `tool_calling=False` (it sends no tool definitions, and its reply
   carries no `tool_calls`);
@@ -38,8 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request that carries a tool turn); on True it sends the assistant's calls
   with object arguments and the tool turn in position. The shared checks are
   `AbstractChatModel._checked_messages` and `tool_turn_violation`; conformance
-  checks `message_order_delivery`, `non_leading_system_refusal` and
-  `tool_result_handling`, and every input-side refusal (role, tool turn,
+  checks `message_order_delivery`, `non_leading_system_refusal`,
+  `tool_result_handling` and `tool_calls_role_refusal`, and every input-side refusal (role, tool turn,
   capability gate, image) is checked on `invoke`, `ainvoke`, `stream` and
   `astream`. The contract holds at the message level: on the HuggingFace and
   Ollama routes a template's control strings inside message content are
@@ -50,6 +53,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   caller that sends a role "tool" message to a model that declares
   `tool_results=False` sends the result as user text itself; `GeminiAdapter`
   refuses such a message like every other adapter.
+
+- **Breaking:** provider synonyms of neutral generation options are declared
+  on the interface. `AbstractChatModel.provider_option_aliases` maps a
+  provider option name to the neutral option it spells (empty by default);
+  each synonym is one of the adapter's `provider_option_names` and each
+  target a name in `GENERATION_OPTION_NAMES`, and a malformed declaration is
+  refused with `ConfigurationError` on every option check. The option rule
+  applies the neutral option's checks to a synonym's value (a `stop_sequences`
+  value gets the stop shape and `max_stop_sequences` count checks) and refuses
+  a call, or a constructor `options` mapping, that names a neutral option
+  together with a synonym of it, or two synonyms of one neutral option, with
+  `ConfigurationError` naming both, before any transport call. A run's
+  options count as named in the call they apply to. Declarations:
+  `GeminiAdapter` `stop_sequences` -> `stop` and `max_output_tokens` ->
+  `max_tokens`; `AnthropicAdapter` `stop_sequences` -> `stop`;
+  `OpenAIAdapter` `max_completion_tokens` -> `max_tokens`;
+  `HuggingFaceAdapter` `max_new_tokens` -> `max_tokens`; `OllamaAdapter`
+  `num_predict` -> `max_tokens`. `AnthropicAdapter` and `OllamaAdapter`
+  refuse a call naming both spellings, as every adapter does, and
+  `GeminiAdapter` refuses one whatever the key order. A call
+  option outranks a construction option under either spelling; on
+  `AnthropicAdapter` a call's `stop` outranks a construction-time
+  `stop_sequences`. Constructor keywords outside `options` (the
+  `HuggingFaceAdapter` `max_new_tokens=` keyword) keep their own handling.
+  Conformance check `option_synonym_handling`. Migration: name one spelling
+  per call; a third-party adapter that accepts a provider spelling of a
+  neutral option declares it in `provider_option_aliases`.
 
 - **Breaking:** `HuggingFaceAdapter` raises `ConfigurationError` carrying the
   template's own message when a chat template refuses the conversation. The
@@ -68,7 +98,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call, validator rewrite, summarizer) joins adjacent user turns into one user
   message through `coalesce_user_turns`; every text planner sends the
   continuation prompt after an observation
-  (`BaseTextPlanner._continuation_prompt`). Memory recognizes an observation by
+  (`BaseTextPlanner._continuation_prompt`), which names an error or failed
+  check first (that step did not work: never a success, never a made-up
+  output) and allows `final_answer` only when the observations show
+  everything the request asks for, a change confirmation answering only the
+  request to make the change. Memory recognizes an observation by
   `OBSERVATION_MARKER_KEY` alone, read through `has_marker`; `History.render`
   prints a framework-marked turn without the "User Request:" label; the
   summarizer's transcript labels an observation `observation:` and a correction

@@ -14,6 +14,7 @@ import os
 import queue
 import time
 from threading import Event, Lock, Thread
+from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -355,9 +356,11 @@ class _StopCutter:
             self.stopped = True
             self._held = ""
             return cut
+        # The last keep characters could still begin a stop string; when
+        # less than that is held, nothing is released yet.
         keep = max(len(stop) for stop in self._stops) - 1
-        release = self._held[: len(self._held) - keep] if keep else self._held
-        self._held = self._held[len(release) :]
+        cut_at = max(0, len(self._held) - keep)
+        release, self._held = self._held[:cut_at], self._held[cut_at:]
         return release
 
     def flush(self) -> str:
@@ -461,6 +464,7 @@ class HuggingFaceAdapter(AbstractChatModel):
 
     # transformers' own decoding switch and output budget.
     provider_option_names = frozenset({"do_sample", "max_new_tokens"})
+    provider_option_aliases = MappingProxyType({"max_new_tokens": "max_tokens"})
 
     # Decided at load by rendering the paired tool-turn probe; an adapter
     # built without a load declares False.
@@ -501,7 +505,9 @@ class HuggingFaceAdapter(AbstractChatModel):
         if options is not None:
             options = self._checked_persisted_options(options)
             if "max_tokens" in options:
-                if "max_new_tokens" in options or "max_new_tokens" in kwargs:
+                # Both names inside options are refused by the option rule;
+                # a constructor keyword beside the options entry is not.
+                if "max_new_tokens" in kwargs:
                     raise ConfigurationError(
                         "HuggingFaceAdapter cannot set both 'max_tokens' and "
                         "'max_new_tokens'; use one token-budget name."
@@ -1053,8 +1059,9 @@ class HuggingFaceAdapter(AbstractChatModel):
         given, in order. Transformers v5 chat templates are strict:
         unexpected keys such as metadata, or None-valued fields, break
         rendering or leak into the prompt. A tool_calls entry reaches the
-        template as a plain dict with its arguments as a mapping, and
-        tool_call_id rides only on a role "tool" message.
+        template as a plain dict with its arguments as a mapping, only on an
+        assistant message, and tool_call_id rides only on a role "tool"
+        message.
         """
         self._checked_messages(messages)
         self._refuse_images_without_vision(messages)
@@ -1063,7 +1070,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             msg_dict: Dict[str, Any] = {"role": msg.role, "content": msg.content or ""}
             if msg.name:
                 msg_dict["name"] = msg.name
-            if msg.tool_calls:
+            if msg.role == "assistant" and msg.tool_calls:
                 msg_dict["tool_calls"] = [plain_data(call) for call in msg.tool_calls]
             if msg.role == "tool" and msg.tool_call_id:
                 msg_dict["tool_call_id"] = msg.tool_call_id
@@ -1214,17 +1221,16 @@ class HuggingFaceAdapter(AbstractChatModel):
         """The call's generation kwargs over the defaults, shared names aliased.
 
         max_tokens is the provider-neutral output budget every adapter
-        accepts; transformers calls it max_new_tokens. An explicit
-        max_new_tokens wins over the alias when a caller sets both. Under
-        greedy decoding every sampling field takes its neutral value, which
-        replaces the adapter's sampling defaults and keeps the model's own
-        from being merged into the call.
+        accepts; transformers calls it max_new_tokens, and a call's budget
+        under either name outranks the construction default (the option
+        rule refuses a call naming both). Under greedy decoding every
+        sampling field takes its neutral value, which replaces the adapter's
+        sampling defaults and keeps the model's own from being merged into
+        the call.
         """
         merged = {**self.default_gen_kwargs, **kwargs}
         if "max_tokens" in merged:
-            budget = merged.pop("max_tokens")
-            if "max_new_tokens" not in kwargs:
-                merged["max_new_tokens"] = budget
+            merged["max_new_tokens"] = merged.pop("max_tokens")
         if merged.get("do_sample") is False:
             merged.update(_GREEDY_NEUTRAL_SAMPLING)
         return merged

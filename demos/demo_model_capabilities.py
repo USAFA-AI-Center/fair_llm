@@ -4,10 +4,11 @@ Branch on what a model can do without knowing which provider it is.
 
 Every chat model answers get_model_capabilities() with a ModelCapabilities
 record: streaming, tool_calling, vision, max_context_window, the
-provider-neutral generation options it carries, and tool_results, whether it
-carries a native tool-result turn. The same six fields come back from every
-adapter, so the code below builds a list of models and asks each one the
-same questions - it never names an adapter class.
+provider-neutral generation options it carries, tool_results, whether it
+carries a native tool-result turn, and max_stop_sequences, the most stop
+sequences it takes in one request. The same seven fields come back from
+every adapter, so the code below builds a list of models and asks each one
+the same questions - it never names an adapter class.
 
 A record may settle while the model is in use: the Ollama model reads
 tool_results from its server's /api/show reply on the first request that

@@ -128,17 +128,13 @@ class TestPreparePayload:
         )
         assert payload["options"]["num_predict"] == 7
 
-    def test_an_explicit_num_predict_wins_over_the_alias(self):
+    def test_a_call_naming_num_predict_and_max_tokens_is_refused(self):
+        from fairlib.core.errors import ConfigurationError
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
         adapter = OllamaAdapter(model_name="test-model")
-        payload = adapter._prepare_payload(
-            [Message(role="user", content="hi")],
-            stream=False,
-            max_tokens=4,
-            num_predict=11,
-        )
-        assert payload["options"]["num_predict"] == 11
+        with pytest.raises(ConfigurationError, match="'max_tokens' and 'num_predict'"):
+            adapter._checked_call_options({"max_tokens": 4, "num_predict": 11})
 
     def test_kwargs_in_options(self):
         adapter, _ = _make_adapter()
@@ -993,7 +989,7 @@ def _ask_tool(adapter):
 _ALL_SIGNALS = {"capabilities": ["completion", "tools"], "template": _TOOL_TEMPLATE}
 
 
-def test_ollama_record_reports_false_before_the_first_call():
+def test_ollama_record_reports_false_before_the_first_tool_turn_request():
     adapter, client = _show_adapter(_ALL_SIGNALS)
     assert adapter.get_model_capabilities().tool_results is False
     assert client.posts == []

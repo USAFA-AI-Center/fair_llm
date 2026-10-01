@@ -92,6 +92,8 @@ from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
     ModelDescription,
+    _provider_option_aliases,
+    _provider_option_names,
 )
 from fairlib.core.limits import (
     bounded,
@@ -126,20 +128,22 @@ def default_sample_messages() -> List[Message]:
 class ChatModelConformanceCase:
     """What the suite needs to know about one chat model.
 
-    The behavioral checks call the model up to seventy-three times per
-    report (invoke 9, ainvoke 43, stream 10 and astream 11 when the case
+    The behavioral checks call the model up to seventy-seven times per
+    report (invoke 10, ainvoke 44, stream 11 and astream 12 when the case
     supplies a recorded request, a failure mode, and a vision sample, and
     the model declares streaming, tool_results and a stop-sequence limit;
     generation_option_handling spends one call per name of the neutral
-    vocabulary). Thirty-seven of them are refusals that never reach the
-    wire: the four deny calls of model_capability_gating, the role and
-    tool-turn refusals of non_leading_system_refusal and
-    tool_result_handling, the transport and undeclared option names of
+    vocabulary), plus four per provider option synonym the model declares.
+    Forty-one of the seventy-seven are refusals that never reach the wire:
+    the four deny calls of model_capability_gating, the role and tool-turn
+    refusals of non_leading_system_refusal, tool_result_handling and
+    tool_calls_role_refusal, the transport and undeclared option names of
     generation_option_handling, the ones that must hold on every entry sent
     on each, and the over-long stop list of stop_sequence_limit on every
-    entry. The sample must be safe to
-    repeat; a case pointed at a paid live endpoint spends real money per
-    report. The suite's own tests pin the count.
+    entry; the four calls per synonym of option_synonym_handling are
+    refusals too. The sample must be safe to repeat; a case pointed at a
+    paid live endpoint spends real money per report. The suite's own tests
+    pin the count.
 
     Attributes:
         model: The chat model under test, fully constructed.
@@ -793,6 +797,84 @@ async def _check_generation_option_handling(
         f"carries {', '.join(sorted(carried)) or 'none'}; "
         "every other neutral option, transport setting and undeclared name is "
         "refused typed",
+    )
+
+
+async def _check_option_synonym_handling(
+    case: ChatModelConformanceCase,
+) -> ConformanceFinding:
+    """Pin the provider-synonym contract of provider_option_aliases.
+
+    Every declared synonym names a neutral option the model carries, and a
+    call naming a neutral option together with its synonym is refused with
+    ConfigurationError on every entry before any transport call, so one
+    request never carries two values for one option. A malformed
+    declaration is a failed finding; a model that declares no synonym has
+    nothing to prove here.
+    """
+    check = "option_synonym_handling"
+
+    def _declared() -> Tuple[str, Dict[str, str], Set[str]]:
+        model = case.model
+        try:
+            aliases = _provider_option_aliases(model, _provider_option_names(model))
+        except ConfigurationError as exc:
+            return (
+                f"provider_option_aliases is refused: {exception_text(exc)}",
+                {},
+                set(),
+            )
+        capabilities = model.get_model_capabilities()
+        if not exact_isinstance(capabilities, ModelCapabilities):
+            return (
+                "get_model_capabilities() did not return a ModelCapabilities, so "
+                "the generation options it carries are unknown",
+                {},
+                set(),
+            )
+        entries = capabilities.generation_options
+        if type(entries) is not frozenset:
+            return (
+                "the declared generation_options is not a frozenset, so the "
+                "generation options it carries are unknown",
+                {},
+                set(),
+            )
+        carried = {
+            name
+            for name in entries
+            if type(name) is str and name in GENERATION_OPTION_NAMES
+        }
+        return "", aliases, carried
+
+    error, aliases, carried = await _off_loop(case, _declared)
+    if error:
+        return _failed(check, error)
+    if not aliases:
+        return _skipped(check, "the model declares no provider option synonym")
+    for synonym, target in sorted(aliases.items()):
+        if target not in carried:
+            return _failed(
+                check,
+                f"{bounded(synonym, _SNIPPET_CHARS)} is declared as a synonym of "
+                f"{target}, which the model does not carry",
+            )
+    for synonym, target in sorted(aliases.items()):
+        sentinel = _OPTION_SENTINELS[target]
+        problem = await _refused_on_every_entry(
+            case,
+            case.messages,
+            {target: sentinel, synonym: sentinel},
+            ConfigurationError,
+            f"{target} named together with its synonym "
+            f"{bounded(synonym, _SNIPPET_CHARS)}",
+        )
+        if problem is not None:
+            return _failed(check, problem)
+    return _passed(
+        check,
+        f"refuses each of {len(aliases)} declared synonym(s) named beside its "
+        "neutral option on every entry",
     )
 
 
@@ -1787,6 +1869,35 @@ async def _check_tool_result_handling(
     return _passed(check, f"{verdict}; malformed tool turns are refused on every entry")
 
 
+async def _check_tool_calls_role_refusal(
+    case: ChatModelConformanceCase,
+) -> ConformanceFinding:
+    """Pin that only an assistant message carries tool_calls.
+
+    A user message carrying a well-formed tool_calls entry is refused with
+    ConfigurationError on every entry before any transport call, whatever
+    the model declares about tool turns, never sent with the calls or
+    without them.
+    """
+    check = "tool_calls_role_refusal"
+    sample = [
+        Message(role="system", content=_ORDER_SYSTEM),
+        Message(
+            role="user",
+            content=_ORDER_TURNS[0][1],
+            tool_calls=(_tool_entry({"x": 1}),),
+        ),
+    ]
+    problem = await _refused_on_every_entry(
+        case, sample, {}, ConfigurationError, "a user message carrying tool_calls"
+    )
+    if problem is not None:
+        return _failed(check, problem)
+    return _passed(
+        check, "a user message carrying tool_calls is refused on every entry"
+    )
+
+
 async def _check_bus_fan_out(case: ChatModelConformanceCase) -> ConformanceFinding:
     """Pin the bind contract: every bound bus hears each event once.
 
@@ -1929,12 +2040,14 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("message_order_delivery", _check_message_order_delivery),
     ("non_leading_system_refusal", _check_non_leading_system_refusal),
     ("tool_result_handling", _check_tool_result_handling),
+    ("tool_calls_role_refusal", _check_tool_calls_role_refusal),
     ("stateless_calls", _check_stateless_calls),
     ("vision_image_handling", _check_vision_handling),
     ("usage_reporting", _check_usage_reporting),
     ("output_budget_accepted", _check_output_budget),
     ("generation_option_handling", _check_generation_option_handling),
     ("stop_sequence_limit", _check_stop_sequence_limit),
+    ("option_synonym_handling", _check_option_synonym_handling),
     ("model_invocation_event", _check_model_invocation_event),
     ("request_event", _check_request_event),
     ("bus_fan_out", _check_bus_fan_out),

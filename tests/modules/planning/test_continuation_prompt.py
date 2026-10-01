@@ -6,8 +6,10 @@ on an observation. The observations already in history carry each call's outcome
 (a failed call's observation is the typed error's own rendering), and a
 tool call that ran can still report a failed check in its output, so the
 prompt states no outcome of its own: it sends the model to the
-observations, says a reported error or failed check is not a success, and
-asks for a final answer that reports the result as the observations show it.
+observations, says a reported error or failed check is not a success and
+has no output to report, and allows a final answer only when the
+observations show everything the request asks for, a change confirmation
+answering only the request to make the change.
 """
 
 from __future__ import annotations
@@ -119,10 +121,17 @@ def test_an_empty_history_gets_no_continuation():
     assert planner._resolve_user_input([], None) is None
 
 
-def test_the_continuation_leads_with_finishing_and_adds_no_unrequested_checks():
-    """Finishing comes first; a model told first to hunt for failures invents checks."""
+def test_the_continuation_names_an_error_before_it_allows_a_final_answer():
+    """An error is named first; a model told first to finish reads it as the answer."""
     text = _continuation(HISTORIES["success"])
-    assert text.index("already answer every part") < text.index(
-        "error or a failed check"
-    )
+    assert text.index("error or a failed check") < text.index("'final_answer'")
+    assert "never describe it as a success or make up its output" in text
     assert "do not add checks the user did not ask for" in text
+
+
+def test_a_change_confirmation_is_not_an_answer_to_report():
+    """A write confirmation answers only the request to make the change."""
+    text = _continuation(HISTORIES["success"])
+    assert "only when the observations show everything" in text
+    assert "a confirmation that a change was made answers only the request" in text
+    assert "must appear in an observation first" in text

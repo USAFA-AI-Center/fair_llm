@@ -165,14 +165,16 @@ _ACTION_BOUNDARY_STOP = "\nObservation:"
 
 # The user turn a continuation step sends; see BaseTextPlanner._continuation_prompt.
 _CONTINUATION_PROMPT = (
-    "Review the original user request and the observations in the history. "
-    "If the observations already answer every part of the original request, "
-    "your ONLY action is to use the 'final_answer' tool to report that answer "
-    "as the observations show it. If an observation reports an error or a "
-    "failed check, that step did not work: handle it or try another way, and "
-    "never describe it as a success. Otherwise perform the very next "
-    "remaining step of the original request; do not add checks the user did "
-    "not ask for."
+    "Review the original user request and the observations in the history. If "
+    "an observation reports an error or a failed check, that step did not "
+    "work: correct the call or try another way, and never describe it as a "
+    "success or make up its output. Use the 'final_answer' tool only when the "
+    "observations show everything the original request asks for, and report "
+    "it as the observations show it; a confirmation that a change was made "
+    "answers only the request to make it, and anything the request asks you "
+    "to report must appear in an observation first. Otherwise perform the "
+    "very next remaining step of the original request; do not add checks the "
+    "user did not ask for."
 )
 
 
@@ -428,9 +430,11 @@ class BaseTextPlanner(AbstractPlanner):
         It states no outcome of its own: each call's outcome is already in
         its observation (a failed call's observation is the typed error's
         rendering), and a call that ran can still report a failed check in
-        its output. It leads with finishing: a model told first to hunt for
-        failures invents follow-up checks after an observation that already
-        answers the request. A subclass overrides it to reword.
+        its output. It names an error first and gates the final answer on
+        what the observations show, because a small model reads a write
+        confirmation or an error as the answer when told first to finish;
+        it still asks for no checks the user did not ask for. A subclass
+        overrides it to reword.
         """
         return _CONTINUATION_PROMPT
 

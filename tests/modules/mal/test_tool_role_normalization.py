@@ -212,3 +212,107 @@ def test_load_balancer_refuses_a_tool_message(keyed):
         LoadBalancerAdapter._messages_to_api_format(
             _GuardOnlySelf(), _history_with_tool(keyed=keyed)
         )
+
+
+# tool_calls on a non-assistant message.
+
+_WELL_FORMED_CALL = {
+    "id": "call_1",
+    "type": "function",
+    "function": {"name": "calc", "arguments": {"x": 1}},
+}
+
+
+@pytest.mark.parametrize("guard", [_GuardOnlySelf, _ToolResultsSelf])
+@pytest.mark.parametrize(
+    "history, index",
+    [
+        ([Message(role="user", content="q", tool_calls=[_WELL_FORMED_CALL])], 0),
+        (
+            [
+                Message(role="system", content="s", tool_calls=[_WELL_FORMED_CALL]),
+                Message(role="user", content="q"),
+            ],
+            0,
+        ),
+        (
+            [
+                Message(role="user", content="q"),
+                Message(role="user", content="q2", tool_calls=[{"foo": 1}]),
+            ],
+            1,
+        ),
+    ],
+    ids=["user", "system", "malformed-on-user"],
+)
+def test_tool_calls_on_a_non_assistant_message_are_refused(guard, history, index):
+    with pytest.raises(ConfigurationError, match=f"refused message {index}") as info:
+        AbstractChatModel._checked_messages(guard(), history)
+    assert "tool_calls" in str(info.value)
+    assert "assistant" in str(info.value)
+
+
+def test_tool_calls_on_a_tool_message_are_refused():
+    history = [
+        Message(role="user", content="q"),
+        Message(role="assistant", content="", tool_calls=[_WELL_FORMED_CALL]),
+        Message(
+            role="tool",
+            content="r",
+            tool_call_id="call_1",
+            tool_calls=[_WELL_FORMED_CALL],
+        ),
+    ]
+    with pytest.raises(ConfigurationError, match="refused message 2"):
+        AbstractChatModel._checked_messages(_ToolResultsSelf(), history)
+
+
+def test_ollama_emits_tool_calls_only_on_an_assistant_message():
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    adapter = OllamaAdapter(model_name="test-model")
+    # The emitter is the second line: with the role check bypassed, a user
+    # message's tool_calls still never reach the payload.
+    adapter._checked_messages = lambda messages: messages  # type: ignore[method-assign]
+    payload = adapter._prepare_payload(
+        [Message(role="user", content="q", tool_calls=[_WELL_FORMED_CALL])],
+        stream=False,
+    )
+    assert "tool_calls" not in payload["messages"][0]
+
+
+def test_huggingface_emits_tool_calls_only_on_an_assistant_message():
+    from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
+    class _Unchecked(_ToolResultsSelf):
+        def _checked_messages(self, messages):
+            return messages
+
+    prepared = HuggingFaceAdapter._prepare_messages(
+        _Unchecked(),
+        [Message(role="user", content="q", tool_calls=[{"foo": 1}])],
+    )
+    assert prepared == [{"role": "user", "content": "q"}]
+
+
+def test_a_hostile_session_record_with_user_tool_calls_is_refused_typed():
+    import asyncio
+
+    from fairlib.core.session import SessionRecord
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    record = SessionRecord.from_dict(
+        {
+            "version": 3,
+            "session_id": "s",
+            "status": "idle",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "checkpoints": [],
+            "metadata": {},
+            "messages": [{"role": "user", "content": "hi", "tool_calls": [{"foo": 1}]}],
+        }
+    )
+    adapter = OllamaAdapter(model_name="test-model")
+    with pytest.raises(ConfigurationError, match="refused message 0"):
+        asyncio.run(adapter.ainvoke(list(record.messages)))

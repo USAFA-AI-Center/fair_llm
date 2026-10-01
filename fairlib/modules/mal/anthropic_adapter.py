@@ -1,6 +1,7 @@
 """Anthropic Claude adapter implementing AbstractChatModel."""
 
 import os
+from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -50,22 +51,31 @@ logger = get_logger(__name__)
 _SAMPLING_KWARGS = frozenset({"temperature", "top_p", "top_k"})
 
 
-def _sdk_request_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
-    """Move sampling params into extra_body for anthropic SDK 1.x+.
+def _stop_carried(options: Dict[str, Any]) -> Dict[str, Any]:
+    """Carry the neutral stop name under the API's own spelling, stop_sequences.
 
-    The neutral stop name is carried under the API's own spelling,
-    stop_sequences; an explicit stop_sequences in the same call wins.
+    The option rule refuses a mapping that names both, so at most one is
+    present; each layer (construction options, call options) is carried
+    before the merge, so a call's stop outranks a construction-time
+    stop_sequences the way every other call option outranks its default.
     """
+    out = dict(options)
+    if "stop" in out:
+        out["stop_sequences"] = out.pop("stop")
+    stop = out.get("stop_sequences")
+    if type(stop) is str:
+        # The API takes a list; a single stop string is its one entry.
+        out["stop_sequences"] = [stop]
+    return out
+
+
+def _sdk_request_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    """Move sampling params into extra_body for anthropic SDK 1.x+."""
     out = dict(kwargs)
     extra = dict(out.pop("extra_body", None) or {})
     for key in _SAMPLING_KWARGS:
         if key in out:
             extra[key] = out.pop(key)
-    if "stop" in out:
-        stop = out.pop("stop")
-        if "stop_sequences" not in out:
-            # The API takes a list; a single stop string is its one entry.
-            out["stop_sequences"] = [stop] if type(stop) is str else stop
     if extra:
         out["extra_body"] = extra
     return out
@@ -139,8 +149,9 @@ class AnthropicAdapter(AbstractChatModel):
     tool_results.
     """
 
-    # The API's own stop name; an explicit stop_sequences wins over the stop alias.
+    # The API's own stop name, which spells the neutral stop.
     provider_option_names = frozenset({"stop_sequences"})
+    provider_option_aliases = MappingProxyType({"stop_sequences": "stop"})
 
     def __init__(
         self,
@@ -202,6 +213,15 @@ class AnthropicAdapter(AbstractChatModel):
             adapter_kwargs={"options": dict(self.options)},
         )
 
+    def _request_options(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """The construction options under the call's checked options.
+
+        Each layer carries stop under the API's name before the merge, so a
+        call option outranks a construction option under either spelling.
+        """
+        call = self._checked_call_options(kwargs)
+        return {**_stop_carried(self.options), **_stop_carried(call)}
+
     def _prepare_messages(
         self, messages: List[Message]
     ) -> Tuple[str, List["MessageParam"]]:
@@ -236,7 +256,7 @@ class AnthropicAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        kwargs = {**self.options, **self._checked_call_options(kwargs)}
+        kwargs = self._request_options(kwargs)
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         # pop so a caller-supplied max_tokens is not passed twice.
         max_tokens = kwargs.pop("max_tokens", 2048)
@@ -270,7 +290,7 @@ class AnthropicAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        kwargs = {**self.options, **self._checked_call_options(kwargs)}
+        kwargs = self._request_options(kwargs)
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         max_tokens = kwargs.pop("max_tokens", 2048)
         sdk_kwargs = _sdk_request_kwargs(kwargs)
@@ -302,7 +322,7 @@ class AnthropicAdapter(AbstractChatModel):
                 rather than yielding an error chunk.
         """
         self._enforce_model_capability()
-        kwargs = {**self.options, **self._checked_call_options(kwargs)}
+        kwargs = self._request_options(kwargs)
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         self._emit_request(messages, _payload_roles(system_prompt, anthropic_messages))
         # pop so a caller-supplied max_tokens is not passed twice.
@@ -343,7 +363,7 @@ class AnthropicAdapter(AbstractChatModel):
                 rather than yielding an error chunk.
         """
         self._enforce_model_capability()
-        kwargs = {**self.options, **self._checked_call_options(kwargs)}
+        kwargs = self._request_options(kwargs)
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         self._emit_request(messages, _payload_roles(system_prompt, anthropic_messages))
         max_tokens = kwargs.pop("max_tokens", 2048)

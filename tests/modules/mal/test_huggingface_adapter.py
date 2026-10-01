@@ -2994,3 +2994,54 @@ class TestStopStrings:
         ]
         assert "".join(released) + cutter.flush() == "Action: calc"
         assert cutter.stopped is True
+
+    _PLANNER_BOUNDARY_TEXT = (
+        "Thought: I will look it up.\nAction: search\n"
+        "Observation: the tool said X\nThought: done"
+    )
+
+    def test_the_stream_cutter_fires_on_a_stop_fed_one_character_at_a_time(self):
+        from fairlib.modules.mal.huggingface_adapter import _cut_at_stop, _StopCutter
+
+        stops = ["\nObservation:"]
+        cutter = _StopCutter(stops)
+        out = "".join(cutter.feed(char) for char in self._PLANNER_BOUNDARY_TEXT)
+        out += cutter.flush()
+        assert cutter.stopped is True
+        assert out == _cut_at_stop(self._PLANNER_BOUNDARY_TEXT, stops)[0]
+        assert "Observation:" not in out
+
+    @pytest.mark.parametrize("size", range(1, len("\nObservation:") + 2))
+    def test_the_stream_cutter_matches_the_one_shot_cut_at_every_chunk_size(self, size):
+        from fairlib.modules.mal.huggingface_adapter import _cut_at_stop, _StopCutter
+
+        stops = ["\nObservation:"]
+        text = self._PLANNER_BOUNDARY_TEXT
+        cutter = _StopCutter(stops)
+        chunks = [text[i : i + size] for i in range(0, len(text), size)]
+        out = "".join(cutter.feed(chunk) for chunk in chunks) + cutter.flush()
+        assert cutter.stopped is True
+        assert out == _cut_at_stop(text, stops)[0]
+
+    def test_the_stream_cutter_agrees_with_the_one_shot_cut_under_random_chunking(self):
+        import random
+
+        from fairlib.modules.mal.huggingface_adapter import _cut_at_stop, _StopCutter
+
+        rng = random.Random(1)
+        alphabet = "ab\nO:"
+        for _ in range(3000):
+            stops = [
+                "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 8)))
+                for _ in range(rng.randint(1, 2))
+            ]
+            text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 30)))
+            chunks = []
+            start = 0
+            while start < len(text):
+                step = rng.randint(1, 4)
+                chunks.append(text[start : start + step])
+                start += step
+            cutter = _StopCutter(stops)
+            out = "".join(cutter.feed(chunk) for chunk in chunks) + cutter.flush()
+            assert out == _cut_at_stop(text, stops)[0], (stops, text, chunks)

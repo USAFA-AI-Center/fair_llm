@@ -5,6 +5,7 @@ OpenAI's chat completion models, conforming to the AbstractChatModel interface.
 """
 
 import os
+from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -34,7 +35,7 @@ else:
         AsyncOpenAI = None
         OPENAI_INSTALLED = False
 
-from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
+from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
@@ -71,6 +72,7 @@ class OpenAIAdapter(AbstractChatModel):
 
     # The API's own output-budget name, which max_tokens aliases onto.
     provider_option_names = frozenset({"max_completion_tokens"})
+    provider_option_aliases = MappingProxyType({"max_completion_tokens": "max_tokens"})
 
     def __init__(
         self,
@@ -129,12 +131,11 @@ class OpenAIAdapter(AbstractChatModel):
         )
 
     def _normalize_token_budget(self, options: Dict[str, Any]) -> Dict[str, Any]:
-        """Alias max_tokens onto max_completion_tokens; refuse both spellings."""
-        if "max_tokens" in options and "max_completion_tokens" in options:
-            raise ConfigurationError(
-                "OpenAIAdapter options cannot set both 'max_tokens' and "
-                "'max_completion_tokens'; use one token-budget name."
-            )
+        """Alias max_tokens onto max_completion_tokens.
+
+        The options were held to the option rule, which refuses both
+        spellings in one mapping, so at most one is present.
+        """
         if "max_tokens" in options:
             options = dict(options)
             options["max_completion_tokens"] = options.pop("max_tokens")

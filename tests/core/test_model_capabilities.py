@@ -660,3 +660,141 @@ def test_a_forged_limit_that_is_not_an_int_reads_as_no_limit(limit):
     assert AbstractChatModel._checked_call_options(
         _ReaderModel(forged), {"stop": ["A", "B", "C"]}
     ) == {"stop": ["A", "B", "C"]}
+
+
+# Provider option synonyms declared on the interface.
+
+
+def _alias_model(aliases, provider_names=None, limit=None):
+    from types import MappingProxyType
+
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    names = frozenset(aliases) if provider_names is None else provider_names
+    declared = MappingProxyType(dict(aliases)) if type(aliases) is dict else aliases
+
+    class _Model(_ReaderModel):
+        provider_option_names = names
+        provider_option_aliases = declared
+
+        _checked_call_options = AbstractChatModel._checked_call_options
+        _checked_persisted_options = AbstractChatModel._checked_persisted_options
+
+    return _Model(
+        _record(
+            generation_options=frozenset({"max_tokens", "stop"}),
+            max_stop_sequences=limit,
+        )
+    )
+
+
+def test_provider_option_aliases_defaults_to_an_empty_mapping():
+    from collections.abc import Mapping
+
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    aliases = AbstractChatModel.provider_option_aliases
+    assert isinstance(aliases, Mapping)
+    assert dict(aliases) == {}
+    with pytest.raises(TypeError):
+        aliases["x"] = "stop"  # type: ignore[index]
+
+
+def test_a_synonym_alone_is_carried_under_its_own_name():
+    model = _alias_model({"stop_sequences": "stop", "max_out": "max_tokens"})
+    assert model._checked_call_options({"stop_sequences": ["END"]}) == {
+        "stop_sequences": ["END"]
+    }
+    assert model._checked_call_options({"max_out": 5}) == {"max_out": 5}
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"stop": ["VALUE-ONE"], "stop_sequences": ["VALUE-TWO"]},
+        {"stop_sequences": ["VALUE-TWO"], "stop": ["VALUE-ONE"]},
+    ],
+    ids=["neutral-first", "synonym-first"],
+)
+def test_a_neutral_option_and_its_synonym_in_one_call_are_refused(options):
+    model = _alias_model({"stop_sequences": "stop"})
+    with pytest.raises(ConfigurationError) as info:
+        model._checked_call_options(options)
+    text = str(info.value)
+    assert "'stop'" in text and "'stop_sequences'" in text
+    assert "VALUE" not in text
+
+
+def test_two_synonyms_of_one_neutral_option_are_refused():
+    model = _alias_model({"max_out": "max_tokens", "max_new": "max_tokens"})
+    with pytest.raises(ConfigurationError, match="max_new.*max_out"):
+        model._checked_call_options({"max_out": 1, "max_new": 2})
+
+
+def test_constructor_options_naming_both_are_refused():
+    model = _alias_model({"stop_sequences": "stop"})
+    with pytest.raises(ConfigurationError, match="stop_sequences"):
+        model._checked_persisted_options({"stop": "A", "stop_sequences": ["B"]})
+
+
+def test_a_run_option_and_a_call_synonym_are_refused_as_double_naming():
+    from fairlib.core.generation_options import generation_options_scope
+
+    model = _alias_model({"stop_sequences": "stop"})
+    with generation_options_scope({"stop": ["A"]}):
+        with pytest.raises(ConfigurationError, match="stop_sequences"):
+            model._checked_call_options({"stop_sequences": ["B"]})
+
+
+@pytest.mark.parametrize("value", ["", [], ["A", ""], 5, {"A"}], ids=repr)
+def test_a_stop_synonym_gets_the_stop_shape_check(value):
+    model = _alias_model({"stop_sequences": "stop"})
+    with pytest.raises(ConfigurationError, match="stop_sequences"):
+        model._checked_call_options({"stop_sequences": value})
+
+
+def test_a_stop_synonym_gets_the_stop_count_check():
+    model = _alias_model({"stop_sequences": "stop"}, limit=5)
+    with pytest.raises(ConfigurationError, match="at most 5 stop sequences"):
+        model._checked_call_options({"stop_sequences": list("abcdef")})
+    assert model._checked_call_options({"stop_sequences": list("abcde")}) == {
+        "stop_sequences": list("abcde")
+    }
+
+
+class _HostileStr(str):
+    pass
+
+
+@pytest.mark.parametrize(
+    "aliases, provider_names, fragment",
+    [
+        ({"stop_sequences": "stop"}.items(), frozenset({"stop_sequences"}), "mapping"),
+        ([("stop_sequences", "stop")], frozenset({"stop_sequences"}), "mapping"),
+        ({"stop_sequences": "halt"}, frozenset({"stop_sequences"}), "halt"),
+        ({"stop_sequences": "stop"}, frozenset(), "provider_option_names"),
+        ({"stop": "max_tokens"}, frozenset({"stop"}), "neutral"),
+        ({"stop_sequences": 3}, frozenset({"stop_sequences"}), "str"),
+        (
+            {_HostileStr("stop_sequences"): "stop"},
+            frozenset({"stop_sequences"}),
+            "str",
+        ),
+    ],
+    ids=[
+        "items-view",
+        "list-of-pairs",
+        "target-outside-the-vocabulary",
+        "synonym-not-a-provider-name",
+        "synonym-is-a-neutral-name",
+        "non-str-target",
+        "str-subclass-synonym",
+    ],
+)
+def test_a_malformed_alias_declaration_refuses_every_option_check(
+    aliases, provider_names, fragment
+):
+    model = _alias_model(aliases, provider_names=provider_names)
+    with pytest.raises(ConfigurationError, match="provider_option_aliases") as info:
+        model._checked_call_options({"max_tokens": 5})
+    assert fragment in str(info.value)

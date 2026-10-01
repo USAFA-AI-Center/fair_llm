@@ -10,6 +10,7 @@ import abc
 import threading
 import unicodedata
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -280,7 +281,61 @@ def _provider_option_names(model: object) -> frozenset[str]:
     )
 
 
-def _check_stop_value(adapter: str, value: object) -> None:
+def _provider_option_aliases(
+    model: object, provider_names: frozenset[str]
+) -> Dict[str, str]:
+    """The model's declared provider synonyms of neutral options, read by exact type.
+
+    A declaration is a dict or a read-only mapping proxy of exact str to
+    exact str. Each synonym is one of the model's provider option names and
+    not a neutral name; each target is a neutral generation option name. A
+    declaration that breaks this is refused rather than read as none, since
+    a synonym dropped here would carry its value past the neutral option's
+    checks.
+
+    Raises:
+        ConfigurationError: Naming the adapter class and the broken entry.
+    """
+    declared = getattr(type(model), "provider_option_aliases", None)
+    if declared is None:
+        return {}
+    adapter = type_name(model)
+    if type(declared) is not dict and type(declared) is not MappingProxyType:
+        raise ConfigurationError(
+            f"{adapter} provider_option_aliases must be a mapping of provider "
+            f"option names to neutral option names, got {type_name(declared)}."
+        )
+    aliases: Dict[str, str] = {}
+    for synonym, target in dict(cast(Mapping[object, object], declared)).items():
+        if type(synonym) is not str or type(target) is not str:
+            raise ConfigurationError(
+                f"{adapter} provider_option_aliases must map a str provider name "
+                f"to a str neutral option name, got {type_name(synonym)} -> "
+                f"{type_name(target)}."
+            )
+        if synonym in GENERATION_OPTION_NAMES:
+            raise ConfigurationError(
+                f"{adapter} provider_option_aliases declares the neutral name "
+                f"{option_name_labels([synonym])} as a synonym; a synonym is a "
+                "provider name."
+            )
+        if synonym not in provider_names:
+            raise ConfigurationError(
+                f"{adapter} provider_option_aliases declares "
+                f"{option_name_labels([synonym])}, which is not one of its "
+                "provider_option_names."
+            )
+        if target not in GENERATION_OPTION_NAMES:
+            raise ConfigurationError(
+                f"{adapter} provider_option_aliases maps "
+                f"{option_name_labels([synonym])} to {option_name_labels([target])}, "
+                "which is not a neutral generation option name."
+            )
+        aliases[exact_str(synonym)] = exact_str(target)
+    return aliases
+
+
+def _check_stop_value(adapter: str, value: object, name: str = "stop") -> None:
     """Refuse a stop value that is not a non-empty str or list of non-empty str."""
     if type(value) is str:
         if value:
@@ -290,9 +345,14 @@ def _check_stop_value(adapter: str, value: object) -> None:
         if items and all(type(item) is str and item for item in items):
             return
     raise ConfigurationError(
-        f"{adapter} refuses the stop option: a stop value is a non-empty str or "
-        f"a non-empty list of non-empty str, got {type_name(value)}."
+        f"{adapter} refuses the {_stop_label(name)} option: a stop value is a "
+        f"non-empty str or a non-empty list of non-empty str, got {type_name(value)}."
     )
+
+
+def _stop_label(name: str) -> str:
+    """The option name a stop refusal names: stop, or a synonym spelled as one."""
+    return "stop" if name == "stop" else f"{name} (stop)"
 
 
 def _stop_sequence_limit(capabilities: object) -> Optional[int]:
@@ -308,7 +368,9 @@ def _stop_sequence_limit(capabilities: object) -> Optional[int]:
     return None
 
 
-def _check_stop_count(adapter: str, value: object, capabilities: object) -> None:
+def _check_stop_count(
+    adapter: str, value: object, capabilities: object, name: str = "stop"
+) -> None:
     """Refuse a stop value holding more sequences than the model declares it takes."""
     limit = _stop_sequence_limit(capabilities)
     if limit is None:
@@ -317,8 +379,8 @@ def _check_stop_count(adapter: str, value: object, capabilities: object) -> None
     if count > limit:
         noun = "sequence" if limit == 1 else "sequences"
         raise ConfigurationError(
-            f"{adapter} refuses the stop option: the model takes at most {limit} "
-            f"stop {noun} per request, got {count}."
+            f"{adapter} refuses the {_stop_label(name)} option: the model takes at "
+            f"most {limit} stop {noun} per request, got {count}."
         )
 
 
@@ -358,11 +420,10 @@ class ModelCapabilities:
 
     A value of the wrong type, a window or a stop limit that is not a
     positive int, or an option name outside the neutral vocabulary is
-    refused with
-    ConfigurationError at construction; an unknown field is refused by the
-    dataclass itself. Each field must be exactly its declared type (a
-    subclass is refused), so the record never runs a value's own methods
-    while it is checked or rendered.
+    refused with ConfigurationError at construction; an unknown field is
+    refused by the dataclass itself. Each field must be exactly its declared
+    type (a subclass is refused), so the record never runs a value's own
+    methods while it is checked or rendered.
     """
 
     streaming: bool
@@ -497,8 +558,10 @@ class AbstractChatModel(abc.ABC):
     in order (message_order_delivery). A system message after any
     non-system message is refused with ConfigurationError naming its index,
     never moved, merged or sent in place; a role outside the Role vocabulary
-    is refused the same way (non_leading_system_refusal). Every entry checks
-    this through _checked_messages before any transport call.
+    is refused the same way (non_leading_system_refusal). Only an assistant
+    message carries tool_calls: tool_calls on any other role is refused the
+    same way, whatever the model declares (tool_calls_role_refusal). Every
+    entry checks this through _checked_messages before any transport call.
 
     Tool turns: a model whose capabilities declare tool_results True carries
     a role "tool" message only when its tool_call_id equals the id of a
@@ -522,11 +585,13 @@ class AbstractChatModel(abc.ABC):
     options of a run in progress (current_generation_options) are applied
     under each call's own keywords (generation_option_handling). A stop
     list longer than the model's declared max_stop_sequences is refused the
-    same way, and one of that length is carried (stop_sequence_limit).
-    max_tokens,
-    the output budget, reaches every request (output_budget_accepted). A
-    message carrying images reaches the payload on a model that declares
-    vision and is refused typed otherwise (vision_image_handling).
+    same way, and one of that length is carried (stop_sequence_limit). A
+    provider name declared in provider_option_aliases as a synonym of a
+    neutral option gets that option's checks, and a call naming both is
+    refused the same way (option_synonym_handling). max_tokens, the output
+    budget, reaches every request (output_budget_accepted). A message
+    carrying images reaches the payload on a model that declares vision and
+    is refused typed otherwise (vision_image_handling).
 
     Every input-side refusal (role, tool turn, the capability gate of
     _enforce_model_capability (model_capability_gating), the options of
@@ -680,6 +745,22 @@ class AbstractChatModel(abc.ABC):
     (headers, a request body, a base URL, a timeout) is never one of them.
     """
 
+    provider_option_aliases: Mapping[str, str] = MappingProxyType({})
+    """The provider synonyms of neutral generation options, synonym -> neutral name.
+
+    A provider name the adapter accepts that spells a neutral option (a
+    stop_sequences that is stop, a max_output_tokens that is max_tokens) is
+    declared here. Each synonym is one of provider_option_names and each
+    target is a name in GENERATION_OPTION_NAMES; the declaration is a dict
+    or a read-only mapping proxy of exact str, and one that breaks this is
+    refused with ConfigurationError on every option check, never read as
+    none. The option rule (_checked_option_names) applies the neutral
+    option's value checks to a synonym's value, and refuses a call that
+    names a neutral option together with a synonym of it, or two synonyms
+    of one neutral option, so an adapter maps at most one of them onto its
+    wire name. The empty default declares no synonym.
+    """
+
     def estimate_token_count(self, text: str) -> int:
         """
         Estimates the number of tokens in a text string.
@@ -733,10 +814,11 @@ class AbstractChatModel(abc.ABC):
 
         An adapter calls this where it builds provider messages, on every
         entry, before any transport call. In order: every role is one of
-        fairlib's Role names; system messages form a leading run only, so a
-        system message after any non-system message is refused, never moved
-        or sent in place; and the tool-turn rule of the model's capabilities
-        holds. A model that declares tool_results False refuses every role
+        fairlib's Role names; only an assistant message carries tool_calls,
+        so tool_calls on any other role is refused whatever the capabilities
+        declare; system messages form a leading run only, so a system message
+        after any non-system message is refused, never moved or sent in
+        place; and the tool-turn rule of the model's capabilities holds. A model that declares tool_results False refuses every role
         "tool" message and every assistant message carrying tool_calls; a
         model that declares it True refuses what tool_turn_violation
         reports (an unkeyed or unpaired tool turn, a malformed tool_calls
@@ -760,6 +842,12 @@ class AbstractChatModel(abc.ABC):
                 raise ConfigurationError(
                     f"{adapter} refused message {index}: its role is not one of "
                     f"{', '.join(sorted(ROLE_VOCABULARY))}."
+                )
+            if role != "assistant" and message.tool_calls:
+                raise ConfigurationError(
+                    f"{adapter} refused message {index}: a {role} message carrying "
+                    "tool_calls; only an assistant message carries tool_calls, "
+                    "whatever the model declares."
                 )
             if role == "system":
                 if began:
@@ -841,13 +929,17 @@ class AbstractChatModel(abc.ABC):
         rather than as a raw SDK error, a provider degradation, or a value
         the provider quietly ignores. A stop value is a non-empty str or a
         non-empty list of non-empty str, and holds at most the record's
-        max_stop_sequences entries. A refusal names the option, never its
-        value.
+        max_stop_sequences entries. A provider synonym declared in
+        provider_option_aliases gets its neutral option's value checks, and
+        a neutral option named together with a synonym of it, or two
+        synonyms of one neutral option, are refused. A refusal names the
+        option, never its value.
 
         Raises:
             ConfigurationError: When a name is not carried, a stop value
-                has the wrong shape, or it holds more stop sequences than the
-                model declares it takes.
+                has the wrong shape, it holds more stop sequences than the
+                model declares it takes, one generation option is spelled
+                twice, or provider_option_aliases is malformed.
         """
         adapter = type_name(self)
         provider_names = _provider_option_names(self)
@@ -896,9 +988,26 @@ class AbstractChatModel(abc.ABC):
                 "it declares and the provider names in its provider_option_names "
                 f"({', '.join(sorted(provider_names)) or 'none'})."
             )
-        if "stop" in options:
-            _check_stop_value(adapter, options["stop"])
-            _check_stop_count(adapter, options["stop"], capabilities)
+        aliases = _provider_option_aliases(self, provider_names)
+        spelled: Dict[str, List[str]] = {}
+        for name in options:
+            target = aliases.get(name, name)
+            if target in GENERATION_OPTION_NAMES:
+                spelled.setdefault(target, []).append(name)
+        for target, names in sorted(spelled.items()):
+            if len(names) > 1:
+                # The neutral name leads, then the synonyms in sorted order.
+                ordered = sorted(names, key=lambda name: (name != target, name))
+                labels = " and ".join(option_name_labels([name]) for name in ordered)
+                raise ConfigurationError(
+                    f"{adapter} refuses the options {labels} in one call: each "
+                    f"spells the generation option {target}; name one of them."
+                )
+        stop_names = spelled.get("stop", [])
+        if stop_names:
+            name = stop_names[0]
+            _check_stop_value(adapter, options[name], name)
+            _check_stop_count(adapter, options[name], capabilities, name)
         return options
 
     def _check_context_window_usage(
@@ -970,7 +1079,10 @@ class AbstractChatModel(abc.ABC):
     prompt takes the flag as a constructor argument (settings
     models.<alias>.kwargs.capture_rendered_prompt), sets it through
     _init_capture_rendered_prompt, and reports it in describe_config through
-    _capture_rendered_prompt_kwargs; that argument is the one opt-in.
+    _capture_rendered_prompt_kwargs; that argument is the one opt-in. On a
+    model shared by concurrently running agents, the rendered prompt of
+    every call reaches every bound bus, so each agent's subscribers read the
+    others' prompts too.
     """
 
     def _init_capture_rendered_prompt(self, value: object) -> None:

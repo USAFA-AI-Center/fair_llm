@@ -8,6 +8,7 @@ import contextlib
 import threading
 import time
 from dataclasses import asdict, dataclass, replace
+from types import MappingProxyType
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
 import pytest
@@ -39,6 +40,10 @@ class ConformingFakeModel(AbstractChatModel):
     reply_text = "ready."
     # A declared stop-count limit, so stop_sequence_limit runs its calls.
     max_stop: Optional[int] = 3
+    # A provider synonym of max_tokens, so option_synonym_handling runs its
+    # calls; the shared option rule carries and checks it.
+    provider_option_names = frozenset({"fake_budget"})
+    provider_option_aliases = MappingProxyType({"fake_budget": "max_tokens"})
 
     def __init__(
         self,
@@ -259,7 +264,9 @@ class _StatefulModel(ConformingFakeModel):
     def _record(
         self, messages: List[Message], options: Optional[Dict[str, Any]] = None
     ) -> None:
-        # The conversation after the system turn accumulates across calls.
+        # The conversation after the system turn accumulates across the
+        # calls the role contract accepts.
+        self._checked_messages(messages)
         self._history.extend(m for m in messages if m.role != "system")
         super()._record([*messages[:1], *self._history])
 
@@ -831,11 +838,13 @@ def test_output_budget_check_fails_when_a_model_drops_max_tokens():
     report = check_chat_model_conformance(_case(_DropsBudgetModel()))
     assert _status(report, "output_budget_accepted") is CheckStatus.FAILED
     assert not report.ok
-    # The fixture declares max_tokens and drops it, so both the budget
-    # check and the vocabulary check catch it and nothing else fails.
+    # The fixture declares max_tokens and drops it before the option rule,
+    # so the budget check, the vocabulary check and the synonym check (the
+    # dropped name never meets its synonym) catch it and nothing else fails.
     assert [f.check for f in report.failures] == [
         "output_budget_accepted",
         "generation_option_handling",
+        "option_synonym_handling",
     ]
 
 
@@ -1027,8 +1036,9 @@ def test_a_full_report_spends_the_documented_number_of_calls():
     model = _CountingModel()
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert model.calls == {"invoke": 9, "ainvoke": 43, "stream": 10, "astream": 11}
-    assert sum(model.calls.values()) == 73
+    # Seventy-seven plus four for the fake's one provider option synonym.
+    assert model.calls == {"invoke": 11, "ainvoke": 45, "stream": 12, "astream": 13}
+    assert sum(model.calls.values()) == 81
 
 
 def test_a_model_with_no_stop_limit_spends_five_calls_fewer():
@@ -1036,7 +1046,7 @@ def test_a_model_with_no_stop_limit_spends_five_calls_fewer():
     model.max_stop = None
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert sum(model.calls.values()) == 68
+    assert sum(model.calls.values()) == 76
 
 
 class _HostileReplyMessage(Message):
@@ -1768,8 +1778,10 @@ def test_the_chat_model_docstring_names_every_check():
 # The stop-count limit.
 
 
-def test_the_suite_runs_twenty_five_checks():
-    assert len(CHAT_MODEL_CHECKS) == 25
+def test_the_suite_runs_twenty_seven_checks():
+    assert len(CHAT_MODEL_CHECKS) == 27
+    assert "tool_calls_role_refusal" in CHAT_MODEL_CHECKS
+    assert "option_synonym_handling" in CHAT_MODEL_CHECKS
     assert "stop_sequence_limit" in CHAT_MODEL_CHECKS
 
 
@@ -1857,3 +1869,110 @@ def test_a_limit_too_large_to_probe_is_skipped_without_building_the_list():
     finding = _finding("stop_sequence_limit", _case(_HugeStopLimitModel()))
     assert finding.status is CheckStatus.SKIPPED
     assert "too large to probe" in finding.detail
+
+
+# Only an assistant message carries tool_calls.
+
+
+class _SendsUserToolCallsModel(ConformingFakeModel):
+    """Checks roles but strips tool_calls off a user message before the check."""
+
+    def _checked_messages(self, messages):
+        return super()._checked_messages(
+            [
+                Message(role=m.role, content=m.content)
+                if m.role == "user" and m.tool_calls
+                else m
+                for m in messages
+            ]
+        )
+
+
+class _UntypedUserToolCallsRefusalModel(ConformingFakeModel):
+    def _checked_messages(self, messages):
+        if any(m.role == "user" and m.tool_calls for m in messages):
+            raise KeyError("function")
+        return super()._checked_messages(messages)
+
+
+def test_tool_calls_role_refusal_passes_a_conforming_model():
+    finding = _finding("tool_calls_role_refusal", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_SendsUserToolCallsModel, "accepted a user message carrying tool_calls"),
+        (_UntypedUserToolCallsRefusalModel, "KeyError"),
+    ],
+)
+def test_tool_calls_role_refusal_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("tool_calls_role_refusal", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+# Provider option synonyms.
+
+
+class _NoSynonymModel(ConformingFakeModel):
+    provider_option_names = frozenset()
+    provider_option_aliases = MappingProxyType({})
+
+
+class _CountingNoSynonymModel(_NoSynonymModel, _CountingModel):
+    pass
+
+
+class _AcceptsDoubleNamingModel(ConformingFakeModel):
+    """Drops the synonym before the option rule, so both names are accepted."""
+
+    def _checked_call_options(self, kwargs):
+        kept = {k: v for k, v in kwargs.items() if k != "fake_budget"}
+        return super()._checked_call_options(kept)
+
+
+class _SynonymOfAnUncarriedOptionModel(ConformingFakeModel):
+    provider_option_names = frozenset({"fake_k"})
+    provider_option_aliases = MappingProxyType({"fake_k": "top_k"})
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        record = super().get_model_capabilities()
+        return replace(record, generation_options=record.generation_options - {"top_k"})
+
+
+class _MalformedSynonymModel(ConformingFakeModel):
+    provider_option_names = frozenset({"fake_budget"})
+    provider_option_aliases = [("fake_budget", "max_tokens")]  # type: ignore[assignment]
+
+
+def test_option_synonym_handling_skips_a_model_without_synonyms():
+    finding = _finding("option_synonym_handling", _case(_NoSynonymModel()))
+    assert finding.status is CheckStatus.SKIPPED
+
+
+def test_option_synonym_handling_passes_a_model_whose_synonyms_are_refused_beside_their_option():
+    finding = _finding("option_synonym_handling", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_AcceptsDoubleNamingModel, "accepted max_tokens named together"),
+        (_SynonymOfAnUncarriedOptionModel, "does not carry"),
+        (_MalformedSynonymModel, "provider_option_aliases is refused"),
+    ],
+)
+def test_option_synonym_handling_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("option_synonym_handling", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+def test_a_model_without_synonyms_spends_four_calls_fewer():
+    model = _CountingNoSynonymModel()
+    report = check_chat_model_conformance(_case(model))
+    assert report.ok, report.render()
+    assert sum(model.calls.values()) == 77
