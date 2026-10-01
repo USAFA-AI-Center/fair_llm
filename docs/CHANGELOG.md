@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its own format entry `absolute_rule`. The unknown-tool refusal text is
   `Unknown tool '<name>'. The tools are: <registered names>.` (the name quoted
   bounded, also as the error's `tool_name`; kind TOOL_NOT_FOUND unchanged).
+  Every tool-input refusal asks for a JSON object with the schema's fields,
+  including the refusal of input wrapped in a code fence.
   Prompt snapshots regenerated; the continuation text is unchanged.
 
 - **Breaking:** the message-role contract on `AbstractChatModel`. An adapter

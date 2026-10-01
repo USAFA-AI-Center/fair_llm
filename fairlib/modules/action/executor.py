@@ -1170,7 +1170,7 @@ class ToolExecutor(AbstractToolExecutor):
         if read.shape is ToolInputShape.FENCED:
             raise ToolInputValidationError(
                 f"Input for tool '{tool.name}' is wrapped in a code fence; send "
-                "the value itself, or one JSON object with the fields below.",
+                "a JSON object with the fields below.",
                 tool_name=tool.name,
                 raw_output=text,
                 schema_hint=render_schema_hint(schema),
