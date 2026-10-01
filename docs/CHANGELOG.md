@@ -1515,6 +1515,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PromptCapture.temporal_context` and `PromptCapture.temporal_context_time`
   (Optional); `ResolvedSettings.prompts` (`PromptsRecord`).
 
+- The evaluation condition `C0P`: C0 with every prompt feature fairlib ships
+  turned on, the time pinned (`PROMPT_FEATURES` in
+  `fairlib.evaluation.conditions`, the overlay a condition spreads to turn
+  them on).
+
 - `docs/evaluation/`: the measured grid summary at the C0 baseline (bef007bc)
   and at the portable message shape (67bfa904), and their diff under the
   regression rule (18 cells, none regressed).

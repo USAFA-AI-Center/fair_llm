@@ -7,6 +7,7 @@ section's own schema, set on the settings singleton for the duration of the
 block, and every field is restored afterwards, so the grid never leaves a
 switch behind and a value the schema refuses is a typed error before any
 model call. C0 is the baseline: the settings as loaded, with no overlay.
+C0P is C0 with every prompt feature on (PROMPT_FEATURES), the time pinned.
 """
 
 from __future__ import annotations
@@ -19,7 +20,13 @@ from typing import Dict, Iterator, Mapping, Tuple
 from fairlib.core.config import settings_overlay
 from fairlib.core.errors import ConfigurationError
 
-__all__ = ["CONDITIONS", "Condition", "applied", "condition_by_name"]
+__all__ = [
+    "CONDITIONS",
+    "PROMPT_FEATURES",
+    "Condition",
+    "applied",
+    "condition_by_name",
+]
 
 
 @dataclass(frozen=True)
@@ -44,10 +51,25 @@ class Condition:
         object.__setattr__(self, "overlay", MappingProxyType(dict(self.overlay)))
 
 
+PROMPT_FEATURES: Mapping[str, object] = MappingProxyType(
+    {
+        "prompts.temporal_context": True,
+        "prompts.temporal_context_time": "2026-09-29T00:45:10-06:00",
+    }
+)
+"""Every prompt feature fairlib ships, turned on; the time line's instant is
+pinned so two runs render the same prompt. A condition that measures prompt
+features spreads this into its own overlay."""
+
 CONDITIONS: Tuple[Condition, ...] = (
     Condition(
         "C0",
         "baseline: the settings as loaded, every switch at its shipped value",
+    ),
+    Condition(
+        "C0P",
+        "C0 with every prompt feature fairlib ships turned on, the time pinned",
+        PROMPT_FEATURES,
     ),
 )
 """The conditions the grid can run, in report order."""
