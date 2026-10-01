@@ -47,8 +47,8 @@ class SideEffect(Enum):
     A tool declares exactly one value, the most restrictive that applies. The
     value is the dispatch-safety summary, not an enumeration of everything
     the tool touches (that is the domain of required_capability). READ_ONLY
-    and EXTERNAL_READ are safe to run in parallel; only READ_ONLY may be
-    cached. MUTATING and EXTERNAL both run sequentially and are never cached;
+    and EXTERNAL_READ are safe to run in parallel (parallel_safe is the one
+    predicate that says so); only READ_ONLY may be cached. MUTATING and EXTERNAL both run sequentially and are never cached;
     they differ only in whether the effect lands on local state or on a
     remote service, which informs capability and security reasoning rather
     than dispatch. EXTERNAL_READ reaches the network like EXTERNAL but is
@@ -76,6 +76,17 @@ class SideEffect(Enum):
     MUTATING = "mutating"
     EXTERNAL = "external"
     EXTERNAL_READ = "external_read"
+
+    @property
+    def parallel_safe(self) -> bool:
+        """Whether calls with this side effect may run at the same time.
+
+        True for READ_ONLY and EXTERNAL_READ, False for MUTATING and EXTERNAL.
+        This is the one predicate an executor schedules by and a prompt
+        catalog renders from; read a tool's member through
+        scheduling_side_effect.
+        """
+        return self in (SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ)
 
 
 class ToolOutput(BaseModel):
@@ -167,6 +178,20 @@ def declares_network_reach(tool: object) -> bool:
         SideEffect.EXTERNAL,
         SideEffect.EXTERNAL_READ,
     )
+
+
+def scheduling_side_effect(tool: object) -> SideEffect:
+    """The side-effect member a tool is scheduled by.
+
+    The declared member, else MUTATING (missing, None, or any other value),
+    the most conservative class, so a tool that declares no member never
+    runs at the same time as another call. This is the one read an executor
+    and a prompt catalog make of a tool's side_effect.
+    """
+    value = getattr(tool, "side_effect", None)
+    if exact_isinstance(value, SideEffect):
+        return value
+    return SideEffect.MUTATING
 
 
 def validate_network_egress_declaration(

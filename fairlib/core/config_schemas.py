@@ -255,12 +255,13 @@ class MCPSettings(BaseModel):
 class ToolDispatchSettings(BaseModel):
     """How a turn's batch of tool calls is scheduled.
 
-    Controls whether READ_ONLY and EXTERNAL_READ calls run concurrently and
-    how many at once. MUTATING and EXTERNAL calls always run sequentially.
+    Controls whether calls whose side effect is SideEffect.parallel_safe
+    (READ_ONLY, EXTERNAL_READ) run concurrently and how many at once. Every
+    other call (MUTATING, EXTERNAL) always runs sequentially.
     """
 
     parallel_read_only: bool = True
-    """If True, contiguous READ_ONLY and EXTERNAL_READ tool calls in a batch run concurrently."""
+    """If True, contiguous tool calls whose side effect is SideEffect.parallel_safe run concurrently."""
 
     max_parallel_tools: int = Field(default=8, ge=1)
     """Maximum parallel-safe tool calls to run at once within a parallel group."""

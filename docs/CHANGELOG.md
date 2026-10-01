@@ -1448,6 +1448,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SideEffect.parallel_safe`: true for `READ_ONLY` and `EXTERNAL_READ`; the one
+  predicate `ToolExecutor` schedules by and the catalog renders from.
+  `scheduling_side_effect(tool)` (fairlib.core.interfaces.tools): the declared
+  SideEffect member, else MUTATING (missing, None or any other value), the one
+  read the executor and the catalog use; `ToolCallResult.side_effect` and the
+  scheduled groups carry MUTATING for a tool declaring no member.
+
 - `docs/evaluation/`: the measured grid summary at the C0 baseline (bef007bc)
   and at the portable message shape (67bfa904), and their diff under the
   regression rule (18 cells, none regressed).

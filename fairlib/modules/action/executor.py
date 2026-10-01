@@ -45,6 +45,7 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
     is_payload_schema,
     is_verified_no_agent_side_egress,
+    scheduling_side_effect,
     validate_network_egress_declaration,
 )
 from fairlib.core.limits import (
@@ -184,14 +185,13 @@ class ToolExecutor(AbstractToolExecutor):
     observation.
 
     A turn's batch of tool calls goes through aexecute_batch, which schedules
-    by each tool's declared side-effect class: contiguous READ_ONLY and
-    EXTERNAL_READ calls run concurrently (bounded by max_parallel_tools),
-    while MUTATING and EXTERNAL calls run as sequential barriers. Results come
-    back in the original call order, and a failed call is a typed result
-    rather than an exception across the batch boundary.
+    by each tool's side-effect member read through scheduling_side_effect:
+    contiguous calls whose member is SideEffect.parallel_safe (READ_ONLY,
+    EXTERNAL_READ) run concurrently (bounded by max_parallel_tools), while
+    every other call runs as a sequential barrier. Results come back in the
+    original call order, and a failed call is a typed result rather than an
+    exception across the batch boundary.
     """
-
-    _PARALLEL_SAFE = frozenset({SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ})
 
     def __init__(
         self,
@@ -383,7 +383,7 @@ class ToolExecutor(AbstractToolExecutor):
         # Checked before input scan so a spent ceiling never runs the tool;
         # recorded only after pre-dispatch checks pass so a failed scan does
         # not burn the counter. Duck-typed managers omit the hooks safely.
-        side_effect = getattr(tool, "side_effect", SideEffect.MUTATING)
+        side_effect = scheduling_side_effect(tool)
         external_budgeted = side_effect in (
             SideEffect.EXTERNAL,
             SideEffect.EXTERNAL_READ,
@@ -594,10 +594,11 @@ class ToolExecutor(AbstractToolExecutor):
     ) -> List[ToolCallResult]:
         """Schedule a turn's tool calls by side-effect class, preserving order.
 
-        Contiguous READ_ONLY or EXTERNAL_READ calls form a parallel group
-        bounded by max_parallel_tools; each MUTATING or EXTERNAL call is a
-        sequential barrier. Groups run in input order, so a barrier observes
-        everything before it and is observed by everything after it. The
+        Contiguous calls whose member is SideEffect.parallel_safe (READ_ONLY,
+        EXTERNAL_READ) form a parallel group bounded by max_parallel_tools;
+        each other call is a sequential barrier. Groups run in input order,
+        so a barrier observes everything before it and is observed by
+        everything after it. The
         returned list is aligned 1:1 with calls, and a failed call is a
         ToolCallResult with succeeded False rather than an exception. With
         parallel_read_only False every call is a barrier.
@@ -757,20 +758,21 @@ class ToolExecutor(AbstractToolExecutor):
     def _scheduling_side_effect(self, action: Action) -> SideEffect:
         """The side-effect class used to schedule a call.
 
-        An unknown tool name and a tool with no side_effect attribute are both
-        scheduled as MUTATING, the most conservative class, so neither runs
-        concurrently. Scheduling runs before _arun_one and outside its
-        capture, so nothing raises here; the not-found failure surfaces when
-        _arun_one runs the call.
+        An unknown tool name is scheduled as MUTATING, the most conservative
+        class; a registered tool is read through scheduling_side_effect, so
+        one that declares no SideEffect member (missing, None, or any other
+        value) is MUTATING too and never runs concurrently. Scheduling runs
+        before _arun_one and outside its capture, so nothing raises here; the
+        not-found failure surfaces when _arun_one runs the call.
         """
         try:
             tool = self.tool_registry.get_by_name(action.tool_name)
         except ToolNotFoundError:
             return SideEffect.MUTATING
-        return getattr(tool, "side_effect", SideEffect.MUTATING)
+        return scheduling_side_effect(tool)
 
     def _is_parallel_safe(self, side_effect: SideEffect) -> bool:
-        return side_effect in self._PARALLEL_SAFE
+        return side_effect.parallel_safe
 
     def _emit_egress_denied(
         self,
@@ -965,8 +967,9 @@ class ToolExecutor(AbstractToolExecutor):
     ) -> List[Tuple[bool, List[int]]]:
         """Partition call indices into ordered (parallel, indices) groups.
 
-        A maximal contiguous run of READ_ONLY or EXTERNAL_READ calls is one
-        parallel group; every other call is its own barrier. With
+        A maximal contiguous run of calls whose member is
+        SideEffect.parallel_safe is one parallel group; every other call is
+        its own barrier. With
         parallel_read_only disabled every call is a singleton barrier.
         """
         n = len(side_effects)
