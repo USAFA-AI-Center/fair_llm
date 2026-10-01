@@ -83,23 +83,23 @@ def test_action_call_id_defaults_none_and_positional_construction_holds():
 # --- Interface default format ------------------------------------------------
 
 
-def test_default_observation_shape_unchanged_and_marked():
+def test_default_observation_is_a_marked_user_turn():
     msg = _MinimalPlanner().format_observation_for_memory("echo_tool", "42")
-    assert msg.role == "system"
+    assert msg.role == "user"
     assert msg.content == f"{OBSERVATION_PREFIX}42"
     assert msg.tool_call_id is None
     assert msg.metadata[OBSERVATION_MARKER_KEY] is True
 
 
-def test_default_observation_ignores_call_id_on_system_shape():
-    # The default shape is role="system" text; tool_call_id is valid only on
+def test_default_observation_ignores_call_id_on_the_user_shape():
+    # The default shape is role="user" text; tool_call_id is valid only on
     # a role="tool" message, so the default does NOT carry it (a native
     # planner override that emits role="tool" does). call_id is accepted for
     # signature uniformity across planners.
     msg = _MinimalPlanner().format_observation_for_memory(
         "echo_tool", "42", call_id="call_abc"
     )
-    assert msg.role == "system"
+    assert msg.role == "user"
     assert msg.tool_call_id is None
     assert msg.metadata[OBSERVATION_MARKER_KEY] is True
 
@@ -108,7 +108,8 @@ def test_multi_action_override_keeps_tag_and_marker_no_id_leak():
     planner = MultiActionReActPlanner(llm=None, tool_registry=_registry())
     msg = planner.format_observation_for_memory("echo_tool", "42", call_id="c1")
     assert msg.content == f"{OBSERVATION_PREFIX}[echo_tool] 42"
-    assert msg.tool_call_id is None  # role="system" shape carries no call id
+    assert msg.role == "user"
+    assert msg.tool_call_id is None  # the user-role shape carries no call id
     assert msg.metadata[OBSERVATION_MARKER_KEY] is True
 
 
@@ -142,9 +143,9 @@ def _keyed_observation(text: str, call_id: str) -> Message:
     )
 
 
-def test_is_observation_recognizes_marker_prefix_and_rejects_plain():
+def test_is_observation_recognizes_the_marker_only():
     assert _is_observation(_keyed_observation("42", "c1"))
-    assert _is_observation(
+    assert not _is_observation(
         Message(role="system", content=f"{OBSERVATION_PREFIX}legacy stored")
     )
     assert not _is_observation(Message(role="system", content="just a note"))
@@ -172,7 +173,7 @@ def test_sanitize_keeps_paired_keyed_observations_and_drops_orphans():
 
 def test_summarization_walk_back_covers_keyed_observations():
     # The keep-at-end boundary must walk back over a keyed observation run to
-    # its assistant head, exactly as it does for the legacy system-text shape.
+    # its assistant head, exactly as it does for the user-role text shape.
     from fairlib.modules.memory.summarization import SummarizingMemory
 
     memory = SummarizingMemory.__new__(SummarizingMemory)
@@ -189,11 +190,15 @@ def test_summarization_walk_back_covers_keyed_observations():
     assert memory._verbatim_tail_start() == 2
 
 
-def test_sanitize_mixed_legacy_and_keyed_history():
-    # A session that upgrades mid-stream carries both shapes: legacy
-    # role=system+prefix observations and new keyed role="tool" ones. Both
-    # must be recognized so a paired run survives and an orphan is dropped.
-    legacy = Message(role="system", content=f"{OBSERVATION_PREFIX}legacy result")
+def test_sanitize_mixed_text_and_keyed_history():
+    # A history may carry both marked shapes: user-role text observations
+    # and keyed role="tool" ones. Both are recognized by the marker, so a
+    # paired run survives and an orphan is dropped.
+    legacy = Message(
+        role="user",
+        content=f"{OBSERVATION_PREFIX}text result",
+        metadata={OBSERVATION_MARKER_KEY: True},
+    )
     mixed = [
         Message(role="user", content="q"),
         Message(role="assistant", content="calling tools"),

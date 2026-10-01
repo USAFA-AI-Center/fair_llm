@@ -43,9 +43,33 @@ class _FakeMessageStream:
 
         return chunks()
 
+    def __enter__(self):
+        return self
 
-def _conforming_case() -> ChatModelConformanceCase:
-    adapter = AnthropicAdapter(api_key="conformance-key", model_name="claude-3-opus")
+    def __exit__(self, *exc_info):
+        return False
+
+    @property
+    def _sync_text(self):
+        return iter([_REPLY[:3], _REPLY[3:]])
+
+    async def get_final_message(self):
+        final = MagicMock()
+        final.usage = MagicMock(input_tokens=9, output_tokens=1)
+        final.stop_reason = "end_turn"
+        final.model = "claude-3-opus"
+        return final
+
+
+def _conforming_case(options=None) -> ChatModelConformanceCase:
+    """The case over a fresh adapter; options are its construction options.
+
+    The case built without options supplies construction_stop_case, which
+    builds this case again with one construction stop.
+    """
+    adapter = AnthropicAdapter(
+        api_key="conformance-key", model_name="claude-3-opus", options=options
+    )
     response = MagicMock()
     # Real Claude replies often lead with thinking; pin that shape here.
     text_block = MagicMock(type="text", text=_REPLY)
@@ -53,28 +77,51 @@ def _conforming_case() -> ChatModelConformanceCase:
     response.usage = MagicMock(input_tokens=9, output_tokens=1)
     response.stop_reason = "end_turn"
     response.model = "claude-3-opus"
+    # Both clients record into one list, so the recorded request is the most
+    # recent call whichever entry made it.
+    sent: list = []
+    failing = {"on": False}
+
+    def _send(**kwargs):
+        sent.append(kwargs)
+        if failing["on"]:
+            raise anthropic.APIConnectionError(
+                request=httpx.Request("POST", "http://conformance.invalid")
+            )
+        return response
+
+    async def _asend(**kwargs):
+        return _send(**kwargs)
+
+    class _SyncStream(_FakeMessageStream):
+        @property
+        def text_stream(self):
+            return self._sync_text
+
+        def get_final_message(self):
+            return asyncio.run(_FakeMessageStream.get_final_message(self))
+
     adapter.async_client = MagicMock()
-    adapter.async_client.messages.create = AsyncMock(return_value=response)
+    adapter.async_client.messages.create = AsyncMock(side_effect=_asend)
     adapter.async_client.messages.stream = MagicMock(
         side_effect=lambda **kwargs: _FakeMessageStream()
     )
+    adapter.sync_client = MagicMock()
+    adapter.sync_client.messages.create = MagicMock(side_effect=_send)
+    adapter.sync_client.messages.stream = MagicMock(
+        side_effect=lambda **kwargs: _SyncStream()
+    )
 
     def recorded_request() -> object:
-        call = adapter.async_client.messages.create.call_args
-        return call.kwargs if call else None
+        return sent[-1] if sent else None
 
     @contextlib.contextmanager
     def failure_mode():
-        healthy = adapter.async_client.messages.create
-        adapter.async_client.messages.create = AsyncMock(
-            side_effect=anthropic.APIConnectionError(
-                request=httpx.Request("POST", "http://conformance.invalid")
-            )
-        )
+        failing["on"] = True
         try:
             yield
         finally:
-            adapter.async_client.messages.create = healthy
+            failing["on"] = False
 
     return ChatModelConformanceCase(
         model=adapter,
@@ -86,6 +133,9 @@ def _conforming_case() -> ChatModelConformanceCase:
             images=(b"\xff\xd8\xffconformance-frame",),
         ),
         timeout_seconds=10,
+        construction_stop_case=(
+            None if options else lambda stop: _conforming_case({"stop": [stop]})
+        ),
     )
 
 
@@ -96,6 +146,8 @@ def _report(case: ChatModelConformanceCase):
 def test_anthropic_adapter_conforms():
     report = _report(_conforming_case())
     assert report.ok, report.render()
+    merge = next(f for f in report.findings if f.check == "construction_stop_merge")
+    assert merge.status is CheckStatus.PASSED, report.render()
 
 
 def test_anthropic_system_message_reaches_the_payload():

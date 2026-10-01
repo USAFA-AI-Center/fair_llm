@@ -131,7 +131,9 @@ class AbstractPlanner(abc.ABC):
         Concrete planners that emit events (parse-error events, for example)
         override this to capture the bus. The default is a no-op so a planner
         without event support still satisfies the contract and the agent can
-        bind unconditionally.
+        bind unconditionally. A planner serves one agent, so binding replaces
+        the bus bound before; only the chat model, which agents share, adds a
+        bus beside those already bound.
         """
 
     def capture_prompt_configuration(self) -> "PromptCapture":
@@ -189,19 +191,28 @@ class AbstractPlanner(abc.ABC):
         standard stored shape overrides nothing.
 
         The returned Message carries the OBSERVATION_MARKER_KEY entry in its
-        metadata. Memory sanitation and the summarization tail walk-back
-        recognize observations structurally by that marker, so an override
-        that drops it hides its observations from summarization in long
-        sessions. The default shape is a role "system" message whose content
-        begins with the framework observation marker "Observation: "
-        (trailing space included), the shape every text planner's prompt
-        teaches; the prefix alone, without the metadata marker, is also
-        recognized so saved histories that carry only the prefix stay
-        recognizable. Planner-specific tagging goes after the marker. A
-        planner targeting a native tool-calling provider may instead return a
-        role "tool" message keyed by call_id (stored in Message.tool_call_id)
-        with the raw result as content, provided the metadata marker is
-        present; the MAL adapters normalize role "tool" per provider.
+        metadata. Memory recognizes an observation by that marker alone (read
+        through has_marker), so an override that drops it hides its
+        observations from sanitation and summarization in long sessions. The
+        default shape is a role "user" message whose content begins with the
+        framework observation label "Observation: " (trailing space
+        included), the shape every text planner's prompt teaches; it is a
+        user turn in position, the one shape every provider carries.
+        Planner-specific tagging goes after the label. The agent checks the
+        returned message when it commits it and refuses any other shape with
+        ConfigurationError naming the planner.
+
+        A planner may instead return a role "tool" message keyed by call_id
+        (stored in Message.tool_call_id), with the raw result as content and
+        the marker present, only when the model declares tool_results in its
+        capabilities (read for each decision, never cached) and the planner's
+        format_turn_for_memory put the matching tool_calls entry on the
+        assistant turn it answers; tool_turn_violation states that rule.
+
+        A request the planner composes joins adjacent user turns (an
+        observation and the continuation after it, say) with
+        coalesce_user_turns, as PromptBuilder.build_message_list does, so a
+        strict chat template never sees two user turns in a row.
 
         Args:
             tool_name: The tool that produced the result.
@@ -211,17 +222,17 @@ class AbstractPlanner(abc.ABC):
                 result, when the planner supplied one. It is copied from the
                 provider's own structured tool-call identifier, never parsed
                 from free-text model or tool content. The default role
-                "system" shape does not use it; a native planner override
+                "user" shape does not use it; a native planner override
                 emits a role "tool" message keyed by it.
 
         Returns:
             A single observation Message ready to add to memory.
         """
         # tool_call_id is meaningful only on a role "tool" message, so the
-        # default role "system" shape does not carry it; call_id is accepted
+        # default role "user" shape does not carry it; call_id is accepted
         # for a uniform signature across planners.
         return Message(
-            role="system",
+            role="user",
             content=f"{OBSERVATION_PREFIX}{observation}",
             metadata={OBSERVATION_MARKER_KEY: True},
         )

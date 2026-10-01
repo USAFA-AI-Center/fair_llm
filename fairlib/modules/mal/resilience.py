@@ -13,11 +13,11 @@ from __future__ import annotations
 import asyncio
 import math
 import time
-from typing import AsyncIterator, Awaitable, Callable, Optional, Union
+from typing import AsyncIterator, Awaitable, Callable, Optional, TypeVar, Union
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
-from fairlib.core.events import BreakerStateChangeEvent
-from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.events import BreakerStateChangeEvent, FairlibEvent
+from fairlib.core.limits import type_name
 from fairlib.core.message import Message
 from fairlib.modules.mal.circuit_breaker import (
     CircuitBreakerRegistry,
@@ -26,13 +26,18 @@ from fairlib.modules.mal.circuit_breaker import (
     maybe_record_breaker_failure,
 )
 
+T = TypeVar("T")
+
 
 class Resilience:
     """Per-adapter wall-clock and availability guard for async provider calls.
 
-    Each adapter constructs one instance with its provider name and timeout;
+    Each adapter constructs one instance with its provider name, timeout and
+    its own delivery to its bound buses (emit, AbstractChatModel._emit_event);
     the instance owns timeout validation, the async deadlines, and its own
-    circuit breaker registry.
+    circuit breaker registry, whose state changes it publishes through emit
+    for the adapter's life. emit is required: a Resilience built without a
+    delivery would hold breakers whose changes reach no bus.
     """
 
     def __init__(
@@ -40,22 +45,27 @@ class Resilience:
         provider: str,
         timeout: Optional[float] = None,
         breaker: Optional[CircuitBreakerRegistry] = None,
+        *,
+        emit: Callable[[FairlibEvent], None],
     ) -> None:
+        """
+        Raises:
+            ConfigurationError: When emit is not callable, or timeout is not
+                a positive number of seconds or None.
+        """
+        if not callable(emit):
+            raise ConfigurationError(
+                "Resilience requires emit, the callable that delivers its "
+                f"breaker state changes; got {type_name(emit)}."
+            )
         self.provider = provider
         self.timeout = self.normalize_timeout(timeout)
         self._breaker_registry = (
             breaker if breaker is not None else build_breaker_registry()
         )
-        self._bound_buses: list[AbstractEventBus] = []
-
-    def bind_event_bus(self, bus: AbstractEventBus) -> None:
-        """Emit BreakerStateChangeEvent on the bus when breaker state changes."""
-        if any(b is bus for b in self._bound_buses):
-            return
-        self._bound_buses.append(bus)
 
         def _listener(provider: str, old_state, new_state, failure_count: int) -> None:
-            bus.emit(
+            emit(
                 BreakerStateChangeEvent(
                     provider=provider,
                     old_state=old_state.value,
@@ -115,13 +125,13 @@ class Resilience:
 
     async def invoke_async(
         self,
-        fn: Callable[[], Awaitable[Message]],
+        fn: Callable[[], Awaitable[T]],
         *,
         operation: str = "ainvoke",
-    ) -> Message:
+    ) -> T:
         """Await fn() under an asyncio.wait_for wall-clock deadline."""
 
-        async def _guarded() -> Message:
+        async def _guarded() -> T:
             return await self._breaker_registry.acall(self.provider, fn)
 
         deadline = self.timeout

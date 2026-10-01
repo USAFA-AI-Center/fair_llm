@@ -1,12 +1,14 @@
 """Google Gemini adapter implementing AbstractChatModel.
 
-Reaches the public Gemini API through the google-genai SDK. System
-messages are hoisted into the request's system_instruction, assistant
-turns take the model role the API uses, and images ride as inline data
-parts typed by their own bytes.
+Reaches the public Gemini API through the google-genai SDK. The leading run
+of system messages becomes the request's system_instruction (a system
+message after the conversation begins is refused by the role contract),
+assistant turns take the model role the API uses, and images ride as inline
+data parts typed by their own bytes.
 """
 
 import os
+from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -35,8 +37,10 @@ else:
         GENAI_INSTALLED = False
 
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
-from fairlib.core.generation_options import canonical_option_names
-from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.generation_options import (
+    GENERATION_OPTION_NAMES,
+    canonical_option_names,
+)
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
@@ -51,7 +55,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message, Role
+from fairlib.core.message import Message, Role, Usage
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_gemini_response
 
@@ -179,6 +183,16 @@ class GeminiAdapter(AbstractChatModel):
     deadline and breaker sit on top of it for the async paths.
     """
 
+    # The request config fields a call may set beyond the neutral options:
+    # output shape, thinking, safety, candidate count and the API's own
+    # budget and stop names.
+    provider_option_names = GENERATION_OPTIONS - GENERATION_OPTION_NAMES
+    # The API's own budget and stop names spell the neutral max_tokens and
+    # stop, so they get those options' checks and never ride beside them.
+    provider_option_aliases = MappingProxyType(
+        {"max_output_tokens": "max_tokens", "stop_sequences": "stop"}
+    )
+
     def __init__(
         self,
         api_key: Optional[str] = None,
@@ -227,7 +241,9 @@ class GeminiAdapter(AbstractChatModel):
                 provider="gemini",
             )
 
-        self._resilience = Resilience(provider="gemini", timeout=timeout)
+        self._resilience = Resilience(
+            provider="gemini", timeout=timeout, emit=self._emit_event
+        )
         self.timeout = self._resilience.timeout
         self.model_name = model_name
         self.options: Dict[str, Any] = self._generation_names(
@@ -251,25 +267,23 @@ class GeminiAdapter(AbstractChatModel):
         )
 
     def _generation_names(self, options: Dict[str, Any]) -> Dict[str, Any]:
-        """Alias the shared option names onto the SDK's and refuse the rest.
+        """Alias the shared option names onto the SDK's.
 
-        Raises:
-            ConfigurationError: When a name is outside GENERATION_OPTIONS.
+        The names were already held to the option rule
+        (AbstractChatModel._checked_option_names), which refuses every name
+        this adapter does not carry and a mapping that names a neutral
+        option beside its SDK synonym, so each SDK field has one source.
         """
         aliased: Dict[str, Any] = {}
         # Names are read through the base str, so a subclass cannot pass the
         # check under one name and reach the SDK under another.
         names = canonical_option_names(options, f"{type(self).__name__} options")
         for name, value in names.items():
-            aliased[_OPTION_ALIASES.get(name, name)] = value
-        refused = sorted(name for name in aliased if name not in GENERATION_OPTIONS)
-        if refused:
-            raise ConfigurationError(
-                f"{type(self).__name__} does not accept the option(s) "
-                f"{', '.join(refused)}; generation options only "
-                f"({', '.join(sorted(GENERATION_OPTIONS))}, plus the max_tokens "
-                "and stop aliases)."
-            )
+            field = _OPTION_ALIASES.get(name, name)
+            if field == "stop_sequences" and type(value) is str:
+                # The SDK takes a list; a single stop string is its one entry.
+                value = [value]
+            aliased[field] = value
         return aliased
 
     def _image_part(self, image: object) -> Any:
@@ -306,11 +320,14 @@ class GeminiAdapter(AbstractChatModel):
     ) -> Tuple[Optional[str], List[Any]]:
         """Split messages into the system instruction and the contents list.
 
-        System messages join the top-level system instruction, which the
-        API takes as text only, so a system message carrying images is
-        refused rather than sent without them. Assistant turns take the
-        model role. A tool observation is sent as user text in its place in
-        the conversation, since the API pairs a function response only with
+        The leading run of system messages is the top-level system
+        instruction, joined in order; the API takes it as text only, so a
+        system message carrying images is refused rather than sent without
+        them. Every other message is sent in order, assistant turns in the
+        model role. A system message after a non-system message, a role
+        "tool" message and an assistant message carrying tool_calls are
+        refused (AbstractChatModel._checked_messages): the adapter declares
+        no tool_results, since the API pairs a function response only with
         a function call it issued itself.
 
         Returns:
@@ -318,9 +335,11 @@ class GeminiAdapter(AbstractChatModel):
             list of Content objects in conversation order.
 
         Raises:
-            ConfigurationError: When a system message carries images, or an
-                image's format cannot be identified.
+            ConfigurationError: When the role contract is broken, a system
+                message carries images, or an image's format cannot be
+                identified.
         """
+        self._checked_messages(messages)
         self._refuse_images_without_vision(messages)
         system_parts: List[str] = []
         contents: List[Any] = []
@@ -334,6 +353,7 @@ class GeminiAdapter(AbstractChatModel):
                     )
                 system_parts.append(msg.content or "")
                 continue
+            # The role check leaves only user and assistant turns here.
             role = "model" if msg.role == "assistant" else "user"
             parts: List[Any] = []
             text = msg.content or ""
@@ -357,8 +377,13 @@ class GeminiAdapter(AbstractChatModel):
                 rejects.
         """
         # The call's options override the construction-time defaults key by
-        # key, after both have been aliased and checked.
-        options = {**self.options, **self._generation_names(dict(kwargs))}
+        # key, after both have been aliased and checked; a call's stop
+        # sequences add to the construction ones.
+        options = self._merged_option_layers(
+            self.options,
+            self._generation_names(dict(kwargs)),
+            stop_name="stop_sequences",
+        )
         if system_instruction is not None:
             options["system_instruction"] = system_instruction
         try:
@@ -456,18 +481,14 @@ class GeminiAdapter(AbstractChatModel):
             self._emit_request(messages, _payload_roles(request))
             return call.completed(await self._resilience.invoke_async(_call))
 
-    def _chunk(self, response: Any) -> Message:
-        """One stream chunk as a Message; the SDK's usage rides along.
+    def _chunk(self, response: Any) -> Tuple[str, Optional[Usage]]:
+        """One stream chunk's text and the usage record it reports.
 
         The counts on a chunk are cumulative and the terminal chunk carries
-        the finish reason, so the last chunk with a usage record is the
-        stream's usage.
+        the finish reason, so the last usage record read is the stream's;
+        the stream yields it once, on its last chunk.
         """
-        return Message(
-            role="assistant",
-            content=_text_of(response) or "",
-            usage=usage_from_gemini_response(response),
-        )
+        return _text_of(response) or "", usage_from_gemini_response(response)
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """
@@ -482,11 +503,17 @@ class GeminiAdapter(AbstractChatModel):
         kwargs = self._checked_call_options(kwargs)
         request = self._request(messages, kwargs)
         self._emit_request(messages, _payload_roles(request))
+        usage: Optional[Usage] = None
         try:
             for chunk in self.client.models.generate_content_stream(**request):
-                yield self._chunk(chunk)
+                text, reported = self._chunk(chunk)
+                usage = reported if reported is not None else usage
+                if text:
+                    yield Message(role="assistant", content=text)
         except Exception as e:
             raise self._degraded(e) from e
+        if usage is not None:
+            yield Message(role="assistant", content="", usage=usage)
 
     async def astream(
         self, messages: List[Message], **kwargs: Any
@@ -504,19 +531,21 @@ class GeminiAdapter(AbstractChatModel):
         self._emit_request(messages, _payload_roles(request))
 
         async def _call() -> AsyncIterator[Message]:
+            usage: Optional[Usage] = None
             try:
                 stream = await self.client.aio.models.generate_content_stream(**request)
                 async for chunk in stream:
-                    yield self._chunk(chunk)
+                    text, reported = self._chunk(chunk)
+                    usage = reported if reported is not None else usage
+                    if text:
+                        yield Message(role="assistant", content=text)
             except Exception as e:
                 raise self._degraded(e) from e
+            if usage is not None:
+                yield Message(role="assistant", content="", usage=usage)
 
         async for msg in self._resilience.stream_async(_call):
             yield msg
-
-    def bind_event_bus(self, bus: AbstractEventBus) -> None:
-        super().bind_event_bus(bus)
-        self._resilience.bind_event_bus(bus)
 
     def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's known capabilities.
@@ -535,4 +564,7 @@ class GeminiAdapter(AbstractChatModel):
             generation_options=frozenset(
                 {"max_tokens", "seed", "stop", "temperature", "top_k", "top_p"}
             ),
+            tool_results=False,
+            # The Gemini API refuses more than 5 stop sequences.
+            max_stop_sequences=5,
         )

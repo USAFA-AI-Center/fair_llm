@@ -1,8 +1,10 @@
 """BaseAgent, the abstract contract every concrete agent implements."""
 
+import functools
+import inspect
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sized, Union
+from typing import Any, Callable, Mapping, Optional, Sized, Tuple, Union
 
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import (
@@ -10,9 +12,10 @@ from fairlib.core.errors import (
     FairlibError,
     InvalidAgentInputError,
 )
+from fairlib.core.generation_options import generation_options_scope
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.trace import AbstractAgentRunTrace
-from fairlib.core.limits import exception_text, type_name
+from fairlib.core.limits import exact_str, exception_text, type_name
 from fairlib.core.message import Message
 from fairlib.core.trace import TraceRecorder
 
@@ -35,8 +38,89 @@ def _read_foreign_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
         ) from exc
 
 
+def _generation_options_parameter(
+    function: Callable[..., Any],
+) -> Tuple[bool, Optional[int]]:
+    """How a method takes a generation_options keyword.
+
+    Returns whether it takes the keyword (by name or through **kwargs), and
+    the position among the arguments after self when it may also be passed
+    positionally, else None.
+
+    Raises:
+        ConfigurationError: When the function's signature cannot be read, so
+            whether it takes the keyword is unknown.
+    """
+    try:
+        parameters = list(inspect.signature(function).parameters.values())
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError(
+            f"The signature of {exact_str(getattr(function, '__qualname__', '?'))} "
+            f"cannot be read: {exception_text(exc)}"
+        ) from exc
+    takes = False
+    position: Optional[int] = None
+    for index, parameter in enumerate(parameters):
+        if parameter.name == "generation_options":
+            takes = True
+            if parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD:
+                position = index - 1
+        elif parameter.kind is inspect.Parameter.VAR_KEYWORD:
+            takes = True
+    return takes, position
+
+
+def _run_in_generation_options_scope(arun: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap a coroutine arun so its body runs inside the run's generation options scope.
+
+    The keyword reaches the wrapped arun only when the caller passed it, so
+    an arun taking **kwargs never sees a generation_options it was not
+    given. A value passed by position is read from its position.
+    """
+    takes, position = _generation_options_parameter(arun)
+
+    @functools.wraps(arun)
+    async def wrapped(
+        self: Any,
+        *args: Any,
+        generation_options: Optional[Mapping[str, Any]] = None,
+        **kwargs: Any,
+    ) -> Any:
+        scoped = generation_options
+        if scoped is None and position is not None and len(args) > position:
+            scoped = args[position]
+        with generation_options_scope(scoped):
+            if takes and generation_options is not None:
+                kwargs["generation_options"] = generation_options
+            return await arun(self, *args, **kwargs)
+
+    setattr(wrapped, "_fairlib_run_scope", True)
+    return wrapped
+
+
 class BaseAgent(ABC):
-    """Abstract base for agents: arun is the entry point, plus tracing and checkpoint helpers."""
+    """Abstract base for agents: arun is the entry point, plus tracing and checkpoint helpers.
+
+    Every subclass's own coroutine arun runs inside generation_options_scope
+    of the generation_options it is called with, whether or not it names
+    that keyword: the class wraps it when the class is defined (the written
+    signature is kept). The chat model applies the scope's options to every
+    call the run causes, so a run's options reach the planner, delegated
+    workers of any agent type, the summarizer and a tool that calls a model
+    with no line of the agent reading them. An arun that is not a coroutine
+    function is left as written.
+    """
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        arun = cls.__dict__.get("arun")
+        if (
+            arun is None
+            or not inspect.iscoroutinefunction(arun)
+            or getattr(arun, "_fairlib_run_scope", False) is True
+        ):
+            return
+        setattr(cls, "arun", _run_in_generation_options_scope(arun))
 
     # The value set on this agent, or None while unset; role_description
     # reads it, and falls back to _default_role_description when unset.
@@ -173,7 +257,11 @@ class BaseAgent(ABC):
 
     @abstractmethod
     async def arun(
-        self, user_input: Union[str, Message], *, resume: bool = False
+        self,
+        user_input: Union[str, Message],
+        *,
+        resume: bool = False,
+        generation_options: Optional[Mapping[str, Any]] = None,
     ) -> str:
         """Run the agent's reasoning loop on one user turn.
 
@@ -183,6 +271,14 @@ class BaseAgent(ABC):
                 turn before it enters memory.
             resume: Continue restored conversation state without adding a new
                 user turn. Agents without resume behavior may ignore this flag.
+            generation_options: Provider-neutral generation options for every
+                model call the run causes (max_tokens, temperature, top_p,
+                stop, seed, ...). The class runs the body inside
+                generation_options_scope, and the chat model applies the
+                options under each call's own keywords, so an implementation
+                reads nothing to carry them; a model that does not carry one
+                of them refuses the call with ConfigurationError. None keeps
+                the options of an enclosing run.
 
         Returns:
             The agent's final response text.

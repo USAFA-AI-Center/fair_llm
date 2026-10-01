@@ -8,7 +8,7 @@ import fairlib.modules.memory.summarization as summ_mod
 from fairlib.core.errors import AdapterError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
-from fairlib.core.message import Message
+from fairlib.core.message import OBSERVATION_MARKER_KEY, Message
 
 
 class _FakeLLM:
@@ -410,8 +410,12 @@ class TestSummarizingMemoryPinningAsync:
         # Layout: [first] + 3 pinned middle + 2 last_n (total 6 > 4). The
         # summarizable slice (non-pinned middle) is empty, so the
         # all-pinned branch fires. An orphaned observation sits in last_n:
-        # a system "Observation: " message not preceded by an assistant.
-        orphan = Message(role="system", content="Observation: orphaned")
+        # a marked observation not preceded by an assistant.
+        orphan = Message(
+            role="user",
+            content="Observation: orphaned",
+            metadata={OBSERVATION_MARKER_KEY: True},
+        )
         msgs = [
             Message(role="system", content="first"),
             Message(role="user", content="P1", importance="pinned"),
@@ -840,7 +844,13 @@ async def test_tail_slice_never_splits_batch_turn_from_its_observations():
         mem.add_message(m)
     mem.add_message(Message(role="assistant", content="batch turn"))
     for i in range(4):
-        mem.add_message(Message(role="system", content=f"Observation: o{i + 1}"))
+        mem.add_message(
+            Message(
+                role="user",
+                content=f"Observation: o{i + 1}",
+                metadata={OBSERVATION_MARKER_KEY: True},
+            )
+        )
     # 10 messages > 8 triggers summarization; a naive tail of 4 would be
     # exactly the four observations, beheading the batch turn.
 
@@ -874,7 +884,13 @@ async def test_walk_back_that_cannot_compress_skips_the_llm_entirely():
     mem.add_message(Message(role="system", content="old summary"))
     mem.add_message(Message(role="assistant", content="batch turn"))
     for i in range(8):
-        mem.add_message(Message(role="system", content=f"Observation: o{i + 1}"))
+        mem.add_message(
+            Message(
+                role="user",
+                content=f"Observation: o{i + 1}",
+                metadata={OBSERVATION_MARKER_KEY: True},
+            )
+        )
     # 11 messages > 10; the tail walk-back reaches back to the assistant head,
     # leaving middle = [old summary] only - compression cannot shrink this.
 
@@ -899,7 +915,13 @@ def test_sync_get_history_keeps_batch_turn_with_its_observations():
         mem.add_message(m)
     mem.add_message(Message(role="assistant", content="batch turn"))
     for i in range(6):
-        mem.add_message(Message(role="system", content=f"Observation: o{i + 1}"))
+        mem.add_message(
+            Message(
+                role="user",
+                content=f"Observation: o{i + 1}",
+                metadata={OBSERVATION_MARKER_KEY: True},
+            )
+        )
 
     history = mem.get_history()
 
@@ -909,3 +931,161 @@ def test_sync_get_history_keeps_batch_turn_with_its_observations():
         f"sync view must keep the batch run; got {contents}"
     )
     assert "batch turn" in contents
+
+
+def _marked_observation(text):
+    from fairlib.core.message import OBSERVATION_MARKER_KEY
+
+    return Message(
+        role="user",
+        content=f"Observation: {text}",
+        metadata={OBSERVATION_MARKER_KEY: True},
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_summarizer_request_is_system_then_one_user_turn():
+    """The request passes through coalesce_user_turns; with one user turn it is unchanged."""
+    fake_llm = _FakeLLM()
+    mem = summ_mod.SummarizingMemory(
+        fake_llm, max_history_length=6, messages_to_keep_at_end=2
+    )
+    for m in _mk_msgs(n_user_assistant_pairs=4):
+        mem.add_message(m)
+    await mem.aget_history()
+    assert [m.role for m in fake_llm.last_prompt] == ["system", "user"]
+
+
+def test_a_prefix_without_the_marker_is_not_an_observation():
+    for role in ("system", "user", "tool"):
+        message = Message(role=role, content="Observation: 5")
+        assert summ_mod._is_observation(message) is False
+    assert summ_mod._is_observation(_marked_observation("5")) is True
+    forged = Message(role="user", content="x", metadata={"fairlib.observation": 1})
+    assert summ_mod._is_observation(forged) is False
+
+
+@pytest.mark.asyncio
+async def test_the_transcript_labels_observations_and_corrections_by_marker():
+    from fairlib.core.message import CORRECTION_MARKER_KEY
+
+    fake_llm = _FakeLLM()
+    mem = summ_mod.SummarizingMemory(
+        fake_llm, max_history_length=6, messages_to_keep_at_end=2
+    )
+    for message in (
+        Message(role="user", content="What is 2 + 3?"),
+        Message(
+            role="user",
+            content="Your previous response could not be used.",
+            metadata={CORRECTION_MARKER_KEY: True},
+        ),
+        Message(role="assistant", content="Thought: add"),
+        _marked_observation("5"),
+        Message(role="assistant", content="The answer is 5."),
+        Message(role="user", content="And 4 + 4?"),
+        Message(role="assistant", content="Thought: add"),
+        _marked_observation("8"),
+        Message(role="assistant", content="The answer is 8."),
+    ):
+        mem.add_message(message)
+    await mem.aget_history()
+    transcript = fake_llm.last_prompt[1].content
+    assert "observation: Observation: 5" in transcript
+    assert "correction: Your previous response could not be used." in transcript
+    assert "user: What is 2 + 3?" in transcript
+    assert "system:" not in transcript
+
+
+@pytest.mark.asyncio
+async def test_a_cut_directly_after_an_observation_keeps_alternation():
+    """A user-role observation right before the kept tail is a user turn for placement."""
+    mem = summ_mod.SummarizingMemory(
+        _FakeLLM(), max_history_length=6, messages_to_keep_at_end=2
+    )
+    for message in (
+        Message(role="user", content="U1"),
+        Message(role="assistant", content="call 1"),
+        _marked_observation("1"),
+        Message(role="assistant", content="A1"),
+        Message(role="user", content="U2"),
+        Message(role="assistant", content="call 2"),
+        _marked_observation("2"),
+        Message(role="assistant", content="A2"),
+    ):
+        mem.add_message(message)
+    out = await mem.aget_history()
+    roles = [m.role for m in out]
+    assert all(not (a == b == "assistant") for a, b in zip(roles, roles[1:])), roles
+    assert out[-1].content == "A2"
+
+
+@pytest.mark.asyncio
+async def test_a_cut_directly_before_an_observation_keeps_the_run_whole():
+    """The tail never starts on an observation cut from its assistant call."""
+    mem = summ_mod.SummarizingMemory(
+        _FakeLLM(), max_history_length=6, messages_to_keep_at_end=2
+    )
+    for message in (
+        Message(role="user", content="U1"),
+        Message(role="assistant", content="A1"),
+        Message(role="user", content="U2"),
+        Message(role="assistant", content="A2"),
+        Message(role="user", content="U3"),
+        Message(role="assistant", content="call 3"),
+        _marked_observation("3a"),
+        _marked_observation("3b"),
+    ):
+        mem.add_message(message)
+    out = await mem.aget_history()
+    contents = [m.content for m in out]
+    assert "Observation: 3a" in contents and "Observation: 3b" in contents
+    call = contents.index("call 3")
+    assert contents[call + 1 : call + 3] == ["Observation: 3a", "Observation: 3b"]
+    roles = [m.role for m in out]
+    assert all(not (a == b == "assistant") for a, b in zip(roles, roles[1:])), roles
+
+
+class _KwargsLLM(_FakeLLM):
+    async def ainvoke(self, prompt, **kwargs):
+        self.kwargs = kwargs
+        return await super().ainvoke(prompt)
+
+
+@pytest.mark.asyncio
+async def test_the_summarizer_s_own_options_are_its_call_keywords():
+    llm = _KwargsLLM()
+    mem = summ_mod.SummarizingMemory(
+        llm,
+        max_history_length=6,
+        messages_to_keep_at_end=2,
+        generation_options={"max_tokens": 300, "temperature": 0},
+    )
+    for m in _mk_msgs(n_user_assistant_pairs=4):
+        mem.add_message(m)
+    await mem.aget_history()
+    assert llm.kwargs == {"max_tokens": 300, "temperature": 0}
+
+
+def test_the_summarizer_refuses_an_option_outside_the_vocabulary():
+    with pytest.raises(ConfigurationError, match="provider-neutral"):
+        summ_mod.SummarizingMemory(_FakeLLM(), generation_options={"extra_body": {}})
+
+
+@pytest.mark.asyncio
+async def test_a_run_s_options_reach_the_summarizer_and_its_own_win_per_name():
+    from fairlib.core.generation_options import generation_options_scope
+    from tests.conformance.test_chat_model_conformance import ConformingFakeModel
+
+    model = ConformingFakeModel()
+    mem = summ_mod.SummarizingMemory(
+        model,
+        max_history_length=6,
+        messages_to_keep_at_end=2,
+        generation_options={"max_tokens": 300},
+    )
+    for m in _mk_msgs(n_user_assistant_pairs=4):
+        mem.add_message(m)
+    with generation_options_scope({"max_tokens": 50, "seed": 9}):
+        await mem.aget_history()
+    assert model.requests[-1]["generation"] == {"max_tokens": 300, "seed": 9}

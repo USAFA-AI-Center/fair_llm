@@ -26,21 +26,24 @@ messages even when over-pinning would defeat compression.
 """
 
 from dataclasses import replace
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fairlib.core.errors import AdapterError, CapabilityDeniedError, ConfigurationError
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
+from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder, AbstractMemory
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
+    CORRECTION_MARKER_KEY,
     OBSERVATION_MARKER_KEY,
-    OBSERVATION_PREFIX,
     RE_GROUND_MARKER_KEY,
     SUMMARY_BODY_KEY,
     SUMMARY_MARKER_KEY,
     Message,
+    coalesce_user_turns,
+    has_marker,
 )
 from fairlib.modules.memory._compaction_text import (
     SUMMARY_BANNER_CLOSE,
@@ -76,16 +79,10 @@ _STEPS_SUMMARY_ACK_PROMPT = (
     "Continue the request above from where these steps left off."
 )
 
-# The framework observation marker, shared from core.message so the planners
-# that write it (format_observation_for_memory) and the sanitation that keys
-# on it can never drift. The trailing space is part of the marker: a system
-# message such as "Observation:nospace" is not a framework observation.
-_OBSERVATION_PREFIX = OBSERVATION_PREFIX
-
 
 def _is_prior_summary_message(msg: Message) -> bool:
     """Whether msg is part of a prior compaction summary exchange."""
-    if msg.metadata.get(SUMMARY_MARKER_KEY):
+    if has_marker(msg, SUMMARY_MARKER_KEY):
         return True
     content = msg.content or ""
     return content == _SUMMARY_USER_PROMPT
@@ -115,28 +112,42 @@ def _pinned_observation_snip_note() -> Message:
 
 
 def _is_observation(msg: Message) -> bool:
-    """Whether msg is a tool observation, whatever shape it was stored in.
+    """Whether msg is a tool observation.
 
-    Structural recognition first: every observation built by
-    format_observation_for_memory carries the OBSERVATION_MARKER_KEY metadata
-    entry, whatever role it uses (role="system" text shapes and role="tool"
-    keyed shapes alike). The legacy role=system + "Observation: " prefix
-    check stays as the key for histories stored before the marker existed.
+    Every observation built by format_observation_for_memory carries the
+    OBSERVATION_MARKER_KEY metadata entry, whatever role it uses (the
+    role "user" text shape and the keyed role "tool" shape alike), and the
+    marker alone decides: content is never read for it. A session stored
+    before the marker existed is stamped when it loads
+    (SessionRecord.from_dict).
     """
-    if msg.metadata.get(OBSERVATION_MARKER_KEY):
-        return True
-    return msg.role == "system" and msg.content.startswith(_OBSERVATION_PREFIX)
+    return has_marker(msg, OBSERVATION_MARKER_KEY)
+
+
+def _transcript_label(msg: Message) -> str:
+    """The label a message carries in the transcript the summarizer reads.
+
+    An observation reads "observation" and a correction "correction", by
+    their markers, whatever role they are stored in; any other message reads
+    as its role, so tool output is never labelled system.
+    """
+    if has_marker(msg, OBSERVATION_MARKER_KEY):
+        return "observation"
+    if has_marker(msg, CORRECTION_MARKER_KEY):
+        return "correction"
+    return msg.role
 
 
 def _sanitize_history(messages: List[Message]) -> List[Message]:
     """Return a sanitized copy of messages with orphaned observations dropped.
 
-    An 'Observation:' system message is orphaned when it is not part of a
-    contiguous run of observations immediately following an assistant
-    message (the planner's tool-call turn). A multi-action turn commits one
-    assistant message followed by N observations in call order, so every
-    observation in that run is paired, not orphaned. Orphans are removed;
-    the rest of the sequence is preserved in order, unchanged.
+    An observation (a message carrying OBSERVATION_MARKER_KEY) is orphaned
+    when it is not part of a contiguous run of observations immediately
+    following an assistant message, the planner's tool-call turn. A
+    multi-action turn commits one assistant message followed by N
+    observations in call order, so every observation in that run is paired,
+    not orphaned. Orphans are removed; the rest of the sequence is preserved
+    in order, unchanged.
     """
     cleaned: List[Message] = []
     prev_kept_observation = False
@@ -208,6 +219,7 @@ class SummarizingMemory(AbstractMemory):
         observation_snip_chars: Optional[int] = None,
         artifact_re_grounder: Optional[AbstractArtifactReGrounder] = None,
         max_summary_chars: Optional[int] = None,
+        generation_options: Optional[Mapping[str, Any]] = None,
     ):
         """
         Initializes the SummarizingMemory.
@@ -239,9 +251,21 @@ class SummarizingMemory(AbstractMemory):
             max_summary_chars: Cap on the LLM-generated summary body kept in
                 the reinjected exchange. The body is sliced to this cap,
                 invisible-stripped, and banner-neutralized before it is framed.
+            generation_options: Provider-neutral generation options for the
+                summarizer's own calls. They are passed as the call's own
+                keywords, so each wins, per name, over the same option of an
+                agent run in progress (whose options otherwise reach the
+                summarizer's calls through the model).
+
+        Raises:
+            ConfigurationError: When generation_options names an option
+                outside the provider-neutral vocabulary.
         """
         # The LLM is a dependency, as it's required to perform the summarization.
         self.llm = llm
+        self.generation_options: Dict[str, Any] = checked_generation_options(
+            generation_options
+        )
         self.history: List[Message] = []
         self.max_history_length = max_history_length
         self.messages_to_keep_at_end = messages_to_keep_at_end
@@ -275,7 +299,11 @@ class SummarizingMemory(AbstractMemory):
 
         # Per-aget_history caches (cleared at entry). Avoid repeated O(history)
         # token estimates and duplicate disk reads within one compaction pass.
-        self._token_budget_cache: dict[int, bool] = {}
+        # A token estimate is cached per message, keyed by its id and holding
+        # the message itself: while the entry lives that id cannot be reused,
+        # and a list is always measured by the messages it holds now, never
+        # by the identity of the list.
+        self._message_token_cache: dict[int, tuple[Message, int]] = {}
         self._refresh_cache: Optional[List[Message]] = None
         self._zero_estimate_warned: bool = False
         self._plugin_degraded_emitted: set[str] = set()
@@ -300,7 +328,7 @@ class SummarizingMemory(AbstractMemory):
     def add_message(self, message: Message) -> None:
         """Adds a message to the conversation history."""
         self.history.append(message)
-        self._token_budget_cache.clear()
+        self._message_token_cache.clear()
         if message.importance == "pinned":
             self._pinned_count += 1
         self._check_pinning_threshold()
@@ -402,8 +430,17 @@ class SummarizingMemory(AbstractMemory):
     ) -> int:
         """Token estimate for messages plus configured overhead."""
         msgs = self.history if messages is None else messages
-        content_tokens = sum(self._estimate_text_tokens(m.content or "") for m in msgs)
+        content_tokens = sum(self._message_tokens(m) for m in msgs)
         return content_tokens + self.overhead_token_count
+
+    def _message_tokens(self, message: Message) -> int:
+        """The token estimate of one message's content, cached for this pass."""
+        entry = self._message_token_cache.get(id(message))
+        if entry is not None and entry[0] is message:
+            return entry[1]
+        tokens = self._estimate_text_tokens(message.content or "")
+        self._message_token_cache[id(message)] = (message, tokens)
+        return tokens
 
     def _over_message_limit(self, messages: Optional[Sequence[Message]] = None) -> bool:
         msgs = self.history if messages is None else messages
@@ -413,27 +450,22 @@ class SummarizingMemory(AbstractMemory):
         if self.max_context_tokens is None:
             return False
         msgs = self.history if messages is None else messages
-        cache_key = id(msgs)
-        cached = self._token_budget_cache.get(cache_key)
-        if cached is not None:
-            return cached
-        result = self._estimated_history_tokens(msgs) > self.max_context_tokens
-        self._token_budget_cache[cache_key] = result
-        return result
+        return self._estimated_history_tokens(msgs) > self.max_context_tokens
 
     def _needs_compaction(self, messages: Optional[Sequence[Message]] = None) -> bool:
         return self._over_message_limit(messages) or self._over_token_budget(messages)
 
     def _strip_prior_re_grounds(self, messages: Sequence[Message]) -> List[Message]:
         """Drop previously injected re-ground messages so they do not accumulate."""
-        return [m for m in messages if not m.metadata.get(RE_GROUND_MARKER_KEY)]
+        return [m for m in messages if not has_marker(m, RE_GROUND_MARKER_KEY)]
 
     def _mark_re_ground(self, messages: Sequence[Message]) -> List[Message]:
         """Ensure re-ground messages carry the stamp and stay pinned.
 
         Preserves the implementation role (user by default from
-        PathArtifactReGrounder) so adapters do not hoist untrusted file
-        content into the system-prompt channel.
+        PathArtifactReGrounder), which keeps untrusted file content out of
+        the system-prompt channel; a system message injected after the
+        conversation begins is refused by the adapters' role contract.
         """
         marked: List[Message] = []
         for msg in messages:
@@ -684,7 +716,7 @@ class SummarizingMemory(AbstractMemory):
         """
         # This is a simplified, blocking version. The async version is preferred.
         # A real-world sync implementation might use asyncio.run(self.aget_history()).
-        self._token_budget_cache.clear()
+        self._message_token_cache.clear()
         if not self._needs_compaction():
             return _sanitize_history(self.history)
         if not self.history:
@@ -730,7 +762,7 @@ class SummarizingMemory(AbstractMemory):
         agent's next planner step) sees the history. self.history itself
         is left unsanitized; the sanitation is the read-side view.
         """
-        self._token_budget_cache = {}
+        self._message_token_cache = {}
         self._refresh_cache = None
         self._zero_estimate_warned = False
         self._plugin_degraded_emitted = set()
@@ -753,7 +785,7 @@ class SummarizingMemory(AbstractMemory):
 
         # Replace prior re-grounds rather than accumulate them across cycles.
         stripped_re_grounds = any(
-            m.metadata.get(RE_GROUND_MARKER_KEY) for m in self.history
+            has_marker(m, RE_GROUND_MARKER_KEY) for m in self.history
         )
         self.history = self._strip_prior_re_grounds(self.history)
         self._sync_pinned_count()
@@ -1107,7 +1139,7 @@ class SummarizingMemory(AbstractMemory):
                 dropped=tuple(dropped),
                 kept=tuple(self.history),
                 summary=next(
-                    m for m in summary_messages if m.metadata.get(SUMMARY_BODY_KEY)
+                    m for m in summary_messages if has_marker(m, SUMMARY_BODY_KEY)
                 ),
                 reason=reason,
             )
@@ -1115,16 +1147,26 @@ class SummarizingMemory(AbstractMemory):
         return self._return_sanitized()
 
     async def _summarize(self, messages: Sequence[Message]) -> Message:
-        """Ask the summarizer model for a summary of messages; its errors propagate."""
-        summarization_content = "\n".join(f"{m.role}: {m.content}" for m in messages)
+        """Ask the summarizer model for a summary of messages; its errors propagate.
+
+        The transcript labels each line by what the message is
+        (_transcript_label), and the request is [system, user], passed
+        through coalesce_user_turns like every request fairlib composes.
+        """
+        summarization_content = "\n".join(
+            f"{_transcript_label(m)}: {m.content}" for m in messages
+        )
         return await self.llm.ainvoke(
-            [
-                Message(
-                    role="system",
-                    content="You are a conversation summarizer. Please provide a concise summary of the following exchange.",
-                ),
-                Message(role="user", content=summarization_content),
-            ]
+            coalesce_user_turns(
+                [
+                    Message(
+                        role="system",
+                        content="You are a conversation summarizer. Please provide a concise summary of the following exchange.",
+                    ),
+                    Message(role="user", content=summarization_content),
+                ]
+            ),
+            **self.generation_options,
         )
 
     def _emit_summarized_event(
@@ -1152,6 +1194,6 @@ class SummarizingMemory(AbstractMemory):
     def clear(self) -> None:
         """Clears the conversation history."""
         self.history = []
-        self._token_budget_cache.clear()
+        self._message_token_cache.clear()
         self._pinned_count = 0
         self._pinning_warning_active = False

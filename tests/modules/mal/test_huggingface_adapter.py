@@ -23,11 +23,11 @@ from fairlib.core.message import Message
 # ---------------------------------------------------------------------------
 
 
-def _make_adapter(overrides=None, **init_kwargs):
+def _make_adapter(overrides=None, tokenizer=None, **init_kwargs):
     """
     Construct a HuggingFaceAdapter with all heavy dependencies mocked out.
     The overrides argument is an optional dict of attribute patches applied
-    after __init__.
+    after __init__; tokenizer replaces the mocked tokenizer the load returns.
     """
     with (
         patch("fairlib.modules.mal.huggingface_adapter.AutoTokenizer") as mock_tok_cls,
@@ -42,8 +42,10 @@ def _make_adapter(overrides=None, **init_kwargs):
     ):
         mock_torch.float16 = "float16"
 
-        mock_tokenizer = MagicMock()
-        mock_tokenizer.apply_chat_template.return_value = "<formatted_prompt>"
+        mock_tokenizer = tokenizer
+        if mock_tokenizer is None:
+            mock_tokenizer = MagicMock()
+            mock_tokenizer.apply_chat_template.return_value = "<formatted_prompt>"
         mock_tok_cls.from_pretrained.return_value = mock_tokenizer
 
         mock_model = MagicMock()
@@ -140,36 +142,74 @@ class TestPrepareMessages:
         assert "tool_call_id" not in d
         assert "metadata" not in d
 
-    def test_tool_fields_included(self):
-        adapter, _ = _make_adapter()
+    def test_huggingface_passes_tool_calls_to_the_template(self):
+        adapter, _ = _make_adapter(tokenizer=_ProbeTokenizer(_in_order))
+        call = {
+            "id": "abc123def",
+            "type": "function",
+            "function": {"name": "search", "arguments": {"q": "x"}},
+        }
         msgs = [
-            Message(
-                role="assistant",
-                content="calling tool",
-                tool_calls=[
-                    {"id": "1", "function": {"name": "search", "arguments": "{}"}}
-                ],
-                name="search",
-            )
+            Message(role="user", content="find x"),
+            Message(role="assistant", content="", tool_calls=[call]),
+            Message(role="tool", content="found", tool_call_id="abc123def"),
         ]
         result = adapter._prepare_messages(msgs)
-        d = result[0]
-        assert d["name"] == "search"
-        assert d["tool_calls"] == [
-            {"id": "1", "function": {"name": "search", "arguments": "{}"}}
-        ]
+        assert [d["role"] for d in result] == ["user", "assistant", "tool"]
+        assert result[1]["tool_calls"] == [call]
+        assert type(result[1]["tool_calls"][0]) is dict
+        assert type(result[1]["tool_calls"][0]["function"]["arguments"]) is dict
+        assert result[2]["tool_call_id"] == "abc123def"
 
     def test_tool_call_id_only_emitted_on_tool_role(self):
         # tool_call_id is valid only on a role="tool" message. It must never
         # ride along on another role (an out-of-schema shape the strict v5
-        # chat template rejects), and since this adapter degrades role="tool"
-        # to system text, tool_call_id is dropped there too.
+        # chat template rejects).
         adapter, _ = _make_adapter()
         assistant = Message(role="assistant", content="x", tool_call_id="tc-1")
-        tool = Message(role="tool", content="r", tool_call_id="tc-2")
-        result = adapter._prepare_messages([assistant, tool])
-        assert "tool_call_id" not in result[0]
-        assert "tool_call_id" not in result[1]  # degraded to system
+        result = adapter._prepare_messages(
+            [Message(role="user", content="q"), assistant]
+        )
+        assert "tool_call_id" not in result[1]
+
+    @pytest.mark.parametrize("tool_call_id", ["tc-2", None])
+    def test_a_tool_message_is_refused_when_the_probe_says_false(self, tool_call_id):
+        adapter, _ = _make_adapter()
+        with pytest.raises(ConfigurationError, match="tool_results"):
+            adapter._prepare_messages(
+                [
+                    Message(role="user", content="q"),
+                    Message(role="tool", content="r", tool_call_id=tool_call_id),
+                ]
+            )
+
+    def test_a_late_system_message_is_refused_before_the_template(self):
+        adapter, mocks = _make_adapter()
+        # The load renders the tool-turn probe once; the call must not render.
+        mocks["tokenizer"].apply_chat_template.reset_mock()
+        with pytest.raises(
+            ConfigurationError, match="HuggingFaceAdapter refused message 2"
+        ):
+            adapter.invoke(
+                [
+                    Message(role="user", content="U"),
+                    Message(role="assistant", content="A"),
+                    Message(role="system", content="late"),
+                ]
+            )
+        assert not mocks["tokenizer"].apply_chat_template.called
+        assert not mocks["generator"].called
+
+    def test_huggingface_carries_a_leading_system_run(self):
+        adapter, _ = _make_adapter()
+        result = adapter._prepare_messages(
+            [
+                Message(role="system", content="Sys-A"),
+                Message(role="system", content="Sys-B"),
+                Message(role="user", content="U"),
+            ]
+        )
+        assert [d["role"] for d in result] == ["system", "system", "user"]
 
     def test_none_content_becomes_empty_string(self):
         adapter, _ = _make_adapter()
@@ -226,17 +266,84 @@ class TestFormatPrompt:
         assert result == "12345"
         assert used_template is True
 
-    def test_fallback_on_exception(self):
+    def test_a_template_that_refuses_the_history_is_a_typed_error(self):
         adapter, mocks = _make_adapter()
-        mocks["tokenizer"].apply_chat_template.side_effect = Exception("template error")
+        mocks["tokenizer"].apply_chat_template.side_effect = Exception(
+            "Conversation roles must alternate user/assistant/user/assistant/..."
+        )
         msgs = [
             Message(role="user", content="hello"),
             Message(role="assistant", content="world"),
         ]
-        result, used_template = adapter._format_prompt(msgs)
-        assert used_template is False
-        assert "user: hello" in result
-        assert "assistant: world" in result
+        with pytest.raises(ConfigurationError, match="roles must alternate") as caught:
+            adapter._format_prompt(msgs)
+        assert not isinstance(caught.value, DegradedResponse)
+
+    def test_no_chat_template_sends_the_transcript_and_emits_the_event(self):
+        from fairlib.core.event_bus import AgentEventBus
+        from fairlib.core.events import (
+            ChatTemplateFallbackEvent,
+            ChatTemplateFallbackReason,
+            ModelRequestEvent,
+        )
+
+        tokenizer = MagicMock()
+        tokenizer.chat_template = None
+        adapter, mocks = _make_adapter(tokenizer=tokenizer)
+        bus = AgentEventBus()
+        fallbacks, requests = [], []
+        bus.subscribe(ChatTemplateFallbackEvent, fallbacks.append)
+        bus.subscribe(ModelRequestEvent, requests.append)
+        adapter.bind_event_bus(bus)
+        msgs = [
+            Message(role="user", content="hello"),
+            Message(role="assistant", content="world"),
+            Message(role="user", content="again"),
+        ]
+        adapter.invoke(msgs)
+        (event,) = fallbacks
+        assert event.reason is ChatTemplateFallbackReason.NO_CHAT_TEMPLATE
+        assert (event.model_name, event.provider) == (adapter.model_name, "huggingface")
+        (request,) = requests
+        assert event.request_digest == request.request_digest
+        assert request.roles == ("user", "assistant", "user")
+        assert not tokenizer.apply_chat_template.called
+        prompt = mocks["generator"].call_args[0][0]
+        assert prompt == "user: hello\nassistant: world\nuser: again"
+
+    def test_no_chat_template_with_no_bus_bound_still_answers(self):
+        tokenizer = MagicMock()
+        tokenizer.chat_template = None
+        adapter, mocks = _make_adapter(tokenizer=tokenizer)
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.content == "Hello from the model"
+
+    def test_a_tokenizer_with_a_template_never_emits_the_fallback(self):
+        from fairlib.core.event_bus import AgentEventBus
+        from fairlib.core.events import ChatTemplateFallbackEvent
+
+        adapter, _ = _make_adapter()
+        bus = AgentEventBus()
+        fallbacks = []
+        bus.subscribe(ChatTemplateFallbackEvent, fallbacks.append)
+        adapter.bind_event_bus(bus)
+        adapter.invoke([Message(role="user", content="hi")])
+        assert fallbacks == []
+
+    def test_an_adapter_built_without_a_load_decides_the_template_at_first_render(self):
+        from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
+        adapter = object.__new__(HuggingFaceAdapter)
+        assert adapter._chat_template_present is None
+        adapter.tokenizer = MagicMock()
+        adapter.tokenizer.chat_template = None
+        adapter.model_name = "unloaded"
+        adapter.enable_streaming = False
+        adapter.model = None
+        adapter._do_sample = True
+        text, used = adapter._format_prompt([Message(role="user", content="hi")])
+        assert (text, used) == ("user: hi", False)
+        assert adapter._chat_template_present is False
 
     def test_uses_prepare_messages(self):
         adapter, mocks = _make_adapter()
@@ -532,10 +639,11 @@ class TestStreaming:
 
                 results = list(adapter.stream([Message(role="user", content="hi")]))
 
-                assert len(results) == 2
-                assert results[0].content == "Hello"
-                assert results[1].content == " world"
+                # The text chunks, then one closing chunk carrying the usage.
+                assert [m.content for m in results] == ["Hello", " world", ""]
                 assert all(m.role == "assistant" for m in results)
+                assert all(m.usage is None for m in results[:-1])
+                assert results[-1].usage is not None
                 mock_thread.start.assert_called_once()
                 mock_thread.join.assert_called_once()
                 mocks["tokenizer"].assert_called_once_with(
@@ -795,8 +903,8 @@ class TestStreaming:
             first_chunks, second_msgs, _ = await asyncio.gather(
                 first_task, second_task, hb_task
             )
-            assert first_chunks == ["a", "b"]
-            assert [m.content for m in second_msgs] == ["a", "b"]
+            assert first_chunks == ["a", "b", ""]
+            assert [m.content for m in second_msgs] == ["a", "b", ""]
             assert heartbeats >= 5
 
         with (
@@ -899,7 +1007,7 @@ class TestStreaming:
                     _collect_astream(adapter, [Message(role="user", content="c")]),
                     timeout=1.0,
                 )
-                assert [m.content for m in third] == ["ok"]
+                assert [m.content for m in third] == ["ok", ""]
 
         asyncio.run(run())
 
@@ -966,7 +1074,7 @@ class TestStreaming:
                     _collect_astream(adapter, [Message(role="user", content="c")]),
                     timeout=1.0,
                 )
-                assert [m.content for m in third] == ["ok"]
+                assert [m.content for m in third] == ["ok", ""]
 
         try:
             asyncio.run(run())
@@ -1246,8 +1354,9 @@ class TestStreaming:
 
     def test_plain_prompt_keeps_add_special_tokens(self):
         """No chat template: tokenize/generate must still request specials (BOS)."""
-        adapter, mocks = _make_adapter(stream=True)
-        mocks["tokenizer"].apply_chat_template.side_effect = Exception("no template")
+        tokenizer = MagicMock()
+        tokenizer.chat_template = None
+        adapter, mocks = _make_adapter(stream=True, tokenizer=tokenizer)
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         mocks["tokenizer"].return_value = mock_inputs
@@ -1268,7 +1377,7 @@ class TestStreaming:
         )
 
     def test_astream_v4_fallback(self):
-        """On v4, astream falls back to ainvoke."""
+        """On v4, astream runs the checked generation off the loop and yields one Message."""
         with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False):
             adapter, mocks = _make_adapter(stream=True)
             mocks["generator"].return_value = [{"generated_text": "fallback reply"}]
@@ -1357,6 +1466,73 @@ class _Window(enum.IntEnum):
     W = 4096
 
 
+def _in_order(messages):
+    return "<call fairlib_probe {x: 1}> <tool fairlib-probe-result>"
+
+
+def _out_of_order(messages):
+    return "<tool fairlib-probe-result> <call fairlib_probe {x: 1}>"
+
+
+def _refuses(messages):
+    raise ValueError("Conversation roles must alternate user/assistant")
+
+
+class _ProbeTokenizer:
+    """A tokenizer whose chat template renders through a given function."""
+
+    chat_template = "{{ messages }}"
+    model_max_length = 4096
+
+    def __init__(self, render):
+        self._render = render
+        self.seen = []
+
+    def apply_chat_template(self, messages, **kwargs):
+        self.seen.append(messages)
+        return self._render(messages)
+
+
+class TestToolResultsProbe:
+    """tool_results is decided once at load by rendering a paired tool turn."""
+
+    @pytest.mark.parametrize(
+        ("render", "expected"),
+        [(_in_order, True), (_out_of_order, False), (_refuses, False)],
+        ids=["renders-in-order", "out-of-order", "raises"],
+    )
+    def test_the_probe_decides_tool_results_at_load(self, render, expected):
+        tokenizer = _ProbeTokenizer(render)
+        adapter, _ = _make_adapter(tokenizer=tokenizer)
+        assert adapter.get_model_capabilities().tool_results is expected
+        (probe,) = tokenizer.seen
+        roles = [entry["role"] for entry in probe]
+        assert roles == ["user", "assistant", "tool"]
+        (call,) = probe[1]["tool_calls"]
+        assert probe[2]["tool_call_id"] == call["id"]
+        assert type(call["function"]["arguments"]) is dict
+
+    def test_a_tokenizer_without_a_template_declares_false(self):
+        tokenizer = _ProbeTokenizer(_in_order)
+        tokenizer.chat_template = None
+        adapter, _ = _make_adapter(tokenizer=tokenizer)
+        assert adapter.get_model_capabilities().tool_results is False
+        assert tokenizer.seen == []
+
+    def test_an_adapter_built_without_a_load_declares_false(self):
+        from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
+        adapter = object.__new__(HuggingFaceAdapter)
+        assert adapter._tool_results is False
+
+    def test_the_probe_is_not_run_per_call(self):
+        tokenizer = _ProbeTokenizer(_in_order)
+        adapter, _ = _make_adapter(tokenizer=tokenizer)
+        adapter.get_model_capabilities()
+        adapter.get_model_capabilities()
+        assert len(tokenizer.seen) == 1
+
+
 class TestGetModelCapabilities:
     def test_capabilities_no_streaming(self):
         adapter, _ = _make_adapter(stream=False)
@@ -1367,9 +1543,17 @@ class TestGetModelCapabilities:
             vision=False,
             max_context_window=None,
             generation_options=frozenset(
-                {"max_tokens", "temperature", "top_k", "top_p"}
+                {"max_tokens", "stop", "temperature", "top_k", "top_p"}
             ),
+            tool_results=False,
+            max_stop_sequences=None,
         )
+
+    def test_the_pre_load_record_reports_false(self):
+        adapter, _ = _make_adapter(tokenizer=_ProbeTokenizer(_in_order))
+        assert adapter.get_model_capabilities().tool_results is True
+        adapter.model = None
+        assert adapter.get_model_capabilities().tool_results is False
 
     def test_capabilities_with_streaming(self):
         adapter, _ = _make_adapter(stream=True)
@@ -2486,13 +2670,13 @@ class TestGreedyDecoding:
     def test_greedy_declares_only_the_budget(self):
         adapter, _ = _make_adapter(do_sample=False)
         assert adapter.get_model_capabilities().generation_options == frozenset(
-            {"max_tokens"}
+            {"max_tokens", "stop"}
         )
 
     def test_sampling_declares_the_sampling_names(self):
         adapter, _ = _make_adapter(do_sample=True)
         assert adapter.get_model_capabilities().generation_options == frozenset(
-            {"max_tokens", "temperature", "top_k", "top_p"}
+            {"max_tokens", "stop", "temperature", "top_k", "top_p"}
         )
 
     @pytest.mark.parametrize("name", _SAMPLING_NAMES)
@@ -2649,3 +2833,228 @@ class TestCompletionCountFromGeneratedIds:
         assert reply.usage.completion_tokens is None
         assert reply.usage.done_reason is None
         assert reply.usage.prompt_tokens == 3
+
+
+class TestStreamUsage:
+    """A stream's last chunk carries the Usage the length observer measured."""
+
+    def _run(self, observed_length, budget=4, chunks=("a", "b"), **call_kwargs):
+        adapter, mocks = _make_adapter(stream=True, max_new_tokens=budget)
+        mocks["tokenizer"].encode.return_value = [1, 2, 3]
+        mock_inputs = MagicMock()
+        mock_inputs.to.return_value = {"input_ids": MagicMock()}
+        mocks["tokenizer"].return_value = mock_inputs
+
+        class _Ids:
+            shape = (1, observed_length)
+
+            def __getitem__(self, index):
+                return [7] * observed_length
+
+        def start(model, inputs, generation_args, streamer):
+            for criterion in generation_args["stopping_criteria"]:
+                criterion(input_ids=_Ids())
+            thread = MagicMock()
+            thread.is_alive.return_value = False
+            import threading
+
+            return thread, threading.Event(), []
+
+        streamer = MagicMock()
+        streamer.__iter__.return_value = iter(list(chunks))
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter._start_stream_worker", start
+            ),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer",
+                return_value=streamer,
+            ),
+            # The transformers stop criterion needs a real tokenizer; the cut
+            # under test is the stream cutter's, so the criterion never fires.
+            patch(
+                "fairlib.modules.mal.huggingface_adapter._StopStrings",
+                lambda tokenizer, stops: lambda **kwargs: False,
+            ),
+        ):
+            return list(
+                adapter.stream([Message(role="user", content="hi")], **call_kwargs)
+            )
+
+    def test_a_stream_cut_at_a_stop_string_reports_stop_even_at_the_budget(self):
+        results = self._run(
+            observed_length=3 + 4,
+            chunks=("Action: calc\nObs", "ervation: made up", "more"),
+            stop=["\nObservation:"],
+        )
+        assert "".join(m.content for m in results) == "Action: calc"
+        usage = results[-1].usage
+        assert usage.done_reason.value == "stop"
+        assert all(m.usage is None for m in results[:-1])
+
+    def test_a_stream_that_filled_its_budget_reports_length(self):
+        results = self._run(observed_length=3 + 4)
+        assert [m.content for m in results] == ["a", "b", ""]
+        usage = results[-1].usage
+        assert (usage.prompt_tokens, usage.completion_tokens) == (3, 4)
+        assert usage.done_reason.value == "length"
+
+    def test_a_stream_that_ended_early_reports_stop(self):
+        results = self._run(observed_length=3 + 2)
+        usage = results[-1].usage
+        assert usage.completion_tokens == 2
+        assert usage.done_reason.value == "stop"
+
+
+def test_an_undeclared_option_is_refused_without_its_value():
+    adapter, mocks = _make_adapter()
+    with pytest.raises(ConfigurationError, match="does not accept") as caught:
+        adapter.invoke([Message(role="user", content="hi")], num_beams="value-q7")
+    assert "value-q7" not in str(caught.value)
+    assert not mocks["generator"].called
+
+
+def test_declared_provider_names_are_accepted_at_construction():
+    adapter, _ = _make_adapter(options={"do_sample": False, "max_new_tokens": 9})
+    assert adapter.default_gen_kwargs["max_new_tokens"] == 9
+
+
+class TestStopStrings:
+    """stop ends generation at the first stop string and cuts the reply before it."""
+
+    def test_stop_is_declared_on_greedy_and_sampling_adapters(self):
+        for do_sample in (True, False):
+            adapter, _ = _make_adapter(do_sample=do_sample)
+            assert "stop" in adapter.get_model_capabilities().generation_options
+
+    def test_the_reply_is_cut_before_the_stop_string_with_stop(self):
+        adapter, mocks = _make_adapter()
+        mocks["generator"].return_value = [
+            {"generated_text": "Thought: add\nAction: calc\nObservation: made up"}
+        ]
+        reply = adapter.invoke(
+            [Message(role="user", content="hi")], stop=["\nObservation:"]
+        )
+        assert reply.content == "Thought: add\nAction: calc"
+        assert reply.usage.done_reason.value == "stop"
+        criteria = mocks["generator"].call_args.kwargs["stopping_criteria"]
+        assert "\\nObservation:" in repr(list(criteria))
+
+    def test_no_stop_leaves_the_reply_whole(self):
+        adapter, mocks = _make_adapter()
+        mocks["generator"].return_value = [{"generated_text": "a\nObservation: b"}]
+        reply = adapter.invoke([Message(role="user", content="hi")])
+        assert reply.content == "a\nObservation: b"
+
+    @pytest.mark.parametrize(
+        ("stops", "chunks", "released"),
+        [
+            ((), ["a", "b"], "ab"),
+            (("STOP",), ["STOP", "x"], ""),
+            (("STOP",), ["abST", "O", "P tail"], "ab"),
+            (("STOP",), ["abST", "Ox"], "abSTOx"),
+            (("STOP",), ["abST"], "abST"),
+            (("B", "LONGSTOP"), ["xxLONGSTOP", "B"], "xx"),
+            (("LONGSTOP", "B"), ["aBLONGSTOP"], "a"),
+            (("END",), ["", "a", "", "END", "b"], "a"),
+        ],
+        ids=[
+            "no-stops-passthrough",
+            "stop-first",
+            "split-three-ways",
+            "a-false-prefix-is-released",
+            "a-held-prefix-is-flushed",
+            "a-shorter-later-stop",
+            "the-earliest-stop-wins",
+            "empty-chunks",
+        ],
+    )
+    def test_the_stream_cutter_edges(self, stops, chunks, released):
+        from fairlib.modules.mal.huggingface_adapter import _StopCutter
+
+        cutter = _StopCutter(stops)
+        out = "".join(cutter.feed(chunk) for chunk in chunks) + cutter.flush()
+        assert out == released
+
+    def test_the_stream_cutter_releases_nothing_after_a_stop(self):
+        from fairlib.modules.mal.huggingface_adapter import _StopCutter
+
+        cutter = _StopCutter(["END"])
+        assert cutter.feed("aEND") == "a"
+        assert cutter.stopped is True
+        assert cutter.feed("more") == ""
+        assert cutter.flush() == ""
+
+    def test_the_stream_cutter_holds_a_stop_string_split_across_chunks(self):
+        from fairlib.modules.mal.huggingface_adapter import _StopCutter
+
+        cutter = _StopCutter(["\nObservation:"])
+        released = [
+            cutter.feed(chunk) for chunk in ["Action: calc\nObs", "ervation: x", "more"]
+        ]
+        assert "".join(released) + cutter.flush() == "Action: calc"
+        assert cutter.stopped is True
+
+    _PLANNER_BOUNDARY_TEXT = (
+        "Thought: I will look it up.\nAction: search\n"
+        "Observation: the tool said X\nThought: done"
+    )
+
+    def test_the_stream_cutter_fires_on_a_stop_fed_one_character_at_a_time(self):
+        from fairlib.modules.mal.huggingface_adapter import _cut_at_stop, _StopCutter
+
+        stops = ["\nObservation:"]
+        cutter = _StopCutter(stops)
+        out = "".join(cutter.feed(char) for char in self._PLANNER_BOUNDARY_TEXT)
+        out += cutter.flush()
+        assert cutter.stopped is True
+        assert out == _cut_at_stop(self._PLANNER_BOUNDARY_TEXT, stops)[0]
+        assert "Observation:" not in out
+
+    @pytest.mark.parametrize("size", range(1, len("\nObservation:") + 2))
+    def test_the_stream_cutter_matches_the_one_shot_cut_at_every_chunk_size(self, size):
+        from fairlib.modules.mal.huggingface_adapter import _cut_at_stop, _StopCutter
+
+        stops = ["\nObservation:"]
+        text = self._PLANNER_BOUNDARY_TEXT
+        cutter = _StopCutter(stops)
+        chunks = [text[i : i + size] for i in range(0, len(text), size)]
+        out = "".join(cutter.feed(chunk) for chunk in chunks) + cutter.flush()
+        assert cutter.stopped is True
+        assert out == _cut_at_stop(text, stops)[0]
+
+    def test_the_stream_cutter_agrees_with_the_one_shot_cut_under_random_chunking(self):
+        import random
+
+        from fairlib.modules.mal.huggingface_adapter import _cut_at_stop, _StopCutter
+
+        rng = random.Random(1)
+        alphabet = "ab\nO:"
+        for _ in range(3000):
+            stops = [
+                "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 8)))
+                for _ in range(rng.randint(1, 2))
+            ]
+            text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 30)))
+            chunks = []
+            start = 0
+            while start < len(text):
+                step = rng.randint(1, 4)
+                chunks.append(text[start : start + step])
+                start += step
+            cutter = _StopCutter(stops)
+            out = "".join(cutter.feed(chunk) for chunk in chunks) + cutter.flush()
+            assert out == _cut_at_stop(text, stops)[0], (stops, text, chunks)
+
+
+def test_astream_v4_runs_the_context_window_check_like_invoke():
+    """The v4 astream path checks the context window once before its generation."""
+    with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False):
+        adapter, mocks = _make_adapter(stream=True)
+        mocks["generator"].return_value = [{"generated_text": "reply"}]
+        spy = MagicMock()
+        adapter._check_context_window_usage = spy
+        messages = [Message(role="user", content="hi")]
+        results = asyncio.run(_collect_astream(adapter, messages))
+    assert [r.content for r in results] == ["reply"]
+    spy.assert_called_once_with(messages)

@@ -2,12 +2,10 @@
 
 The event carries the role sequence as the provider receives it, in
 fairlib's Role vocabulary, and joins the call's ModelInvocationEvent by
-request_digest. The sequences pinned here are the adapters' current
-shapes for a conversation whose observation is a system message after the
-assistant turn: adapters that keep system messages in place (OpenAI,
-Ollama, HuggingFace, the load balancer) report it in position, and adapters
-that fold system text into one system instruction (Anthropic, Gemini)
-report a single leading system turn with the observation absent.
+request_digest. Every adapter sends the portable shape fairlib composes, a
+leading system message and then the conversation with the observation as a
+user turn, in place, so one sequence is pinned for all six; a message that
+breaks the role contract is refused before any request is published.
 """
 
 from __future__ import annotations
@@ -28,11 +26,10 @@ CONVERSATION = [
     Message(role="system", content="You are a test agent."),
     Message(role="user", content="What is 2 + 3?"),
     Message(role="assistant", content="I will use the calculator."),
-    Message(role="system", content="Observation: 5"),
+    Message(role="user", content="Observation: 5"),
 ]
 
-KEPT_IN_PLACE = ("system", "user", "assistant", "system")
-FOLDED = ("system", "user", "assistant")
+ROLES = ("system", "user", "assistant", "user")
 
 
 def _bound(adapter: AbstractChatModel) -> Tuple[List[ModelRequestEvent], list]:
@@ -102,13 +99,28 @@ def _ollama(**kwargs):
         "_debug_info": {"rendered_template": "<|system|>S<|user|>U<|assistant|>"}
     }
 
+    show = MagicMock()
+    show.raise_for_status = MagicMock()
+    show.json.return_value = {"capabilities": ["completion"], "template": ""}
+
     async def post(url, json):
+        if url.endswith("/api/show"):
+            return show
         return render if json.get("_debug_render_only") else reply
 
     client = MagicMock()
     client.post = AsyncMock(side_effect=post)
     adapter.client = client
     return adapter, client
+
+
+def _chat_posts(client) -> list:
+    """The client's awaited posts other than the one-time /api/show read."""
+    return [
+        call
+        for call in client.post.await_args_list
+        if not call.args[0].endswith("/api/show")
+    ]
 
 
 @contextlib.contextmanager
@@ -168,76 +180,108 @@ def _load_balancer():
     return adapter, stack
 
 
+def _call_openai():
+    adapter = _openai()
+    return adapter, lambda messages: asyncio.run(adapter.ainvoke(messages)), None
+
+
+def _call_anthropic():
+    adapter = _anthropic()
+    return adapter, lambda messages: asyncio.run(adapter.ainvoke(messages)), None
+
+
+def _call_gemini():
+    adapter = _gemini()
+    return adapter, lambda messages: asyncio.run(adapter.ainvoke(messages)), None
+
+
+def _call_ollama():
+    adapter, _ = _ollama()
+    return adapter, lambda messages: asyncio.run(adapter.ainvoke(messages)), None
+
+
+def _call_huggingface():
+    stack = contextlib.ExitStack()
+    adapter, _ = stack.enter_context(_huggingface())
+    return adapter, adapter.invoke, stack
+
+
+def _call_load_balancer():
+    adapter, stack = _load_balancer()
+    return adapter, adapter.invoke, stack
+
+
+_ADAPTERS = {
+    "openai": _call_openai,
+    "anthropic": _call_anthropic,
+    "gemini": _call_gemini,
+    "ollama": _call_ollama,
+    "huggingface": _call_huggingface,
+    "load_balancer": _call_load_balancer,
+}
+
+
 class TestRoleSequences:
-    def test_openai_keeps_the_observation_in_place(self):
-        adapter = _openai()
-        requests, invocations = _bound(adapter)
-        asyncio.run(adapter.ainvoke(CONVERSATION))
-        event = _assert_one_joined(requests, invocations, KEPT_IN_PLACE)
+    @pytest.mark.parametrize("name", sorted(_ADAPTERS))
+    def test_every_adapter_reports_the_portable_sequence(self, name):
+        adapter, call, stack = _ADAPTERS[name]()
+        with stack or contextlib.nullcontext():
+            requests, invocations = _bound(adapter)
+            call(CONVERSATION)
+        event = _assert_one_joined(requests, invocations, ROLES)
         assert event.rendered is None
 
-    def test_anthropic_folds_system_text_into_one_leading_system(self):
-        adapter = _anthropic()
-        requests, invocations = _bound(adapter)
-        asyncio.run(adapter.ainvoke(CONVERSATION))
-        _assert_one_joined(requests, invocations, FOLDED)
+    @pytest.mark.parametrize("name", sorted(_ADAPTERS))
+    def test_every_adapter_refuses_a_late_system_message_and_publishes_nothing(
+        self, name
+    ):
+        from fairlib.core.errors import ConfigurationError
 
-    def test_anthropic_reports_a_keyed_tool_result_run_as_tool(self):
-        adapter = _anthropic()
-        requests, _ = _bound(adapter)
+        adapter, call, stack = _ADAPTERS[name]()
+        late = CONVERSATION[:3] + [Message(role="system", content="Observation: 5")]
+        with stack or contextlib.nullcontext():
+            requests, _ = _bound(adapter)
+            with pytest.raises(ConfigurationError, match="refused message 3"):
+                call(late)
+        assert requests == []
+
+    @pytest.mark.parametrize("name", ["anthropic", "huggingface"])
+    def test_a_keyed_tool_message_is_refused_on_a_model_without_tool_results(
+        self, name
+    ):
+        from fairlib.core.errors import ConfigurationError
+
+        adapter, call, stack = _ADAPTERS[name]()
         messages = CONVERSATION[:3] + [
             Message(role="tool", content="5", tool_call_id="call_1")
         ]
-        asyncio.run(adapter.ainvoke(messages))
-        assert requests[0].roles == ("system", "user", "assistant", "tool")
-
-    def test_gemini_maps_model_to_assistant_and_folds_system_text(self):
-        adapter = _gemini()
-        requests, invocations = _bound(adapter)
-        asyncio.run(adapter.ainvoke(CONVERSATION))
-        _assert_one_joined(requests, invocations, FOLDED)
+        with stack or contextlib.nullcontext():
+            requests, _ = _bound(adapter)
+            with pytest.raises(ConfigurationError, match="tool_results"):
+                call(messages)
+        assert requests == []
 
     def test_gemini_reports_an_empty_system_instruction_it_sends(self):
         adapter = _gemini()
         requests, _ = _bound(adapter)
-        messages = [Message(role="system", content="")] + CONVERSATION[1:3]
+        messages = [Message(role="system", content="")] + CONVERSATION[1:]
         asyncio.run(adapter.ainvoke(messages))
-        assert requests[0].roles == FOLDED
+        assert requests[0].roles == ROLES
 
-    def test_ollama_keeps_the_observation_in_place_and_renders_nothing_by_default(
-        self,
-    ):
+    def test_ollama_renders_nothing_by_default(self):
         adapter, client = _ollama()
-        requests, invocations = _bound(adapter)
+        requests, _ = _bound(adapter)
         asyncio.run(adapter.ainvoke(CONVERSATION))
-        event = _assert_one_joined(requests, invocations, KEPT_IN_PLACE)
-        assert event.rendered is None
-        assert client.post.await_count == 1
-
-    def test_huggingface_keeps_the_observation_in_place(self):
-        with _huggingface() as (adapter, _):
-            requests, invocations = _bound(adapter)
-            adapter.invoke(CONVERSATION)
-        event = _assert_one_joined(requests, invocations, KEPT_IN_PLACE)
-        assert event.rendered is None
+        assert requests[0].rendered is None
+        assert len(_chat_posts(client)) == 1
 
     def test_huggingface_reports_the_roles_its_chat_template_receives(self):
-        messages = CONVERSATION[:3] + [
-            Message(role="tool", content="5", tool_call_id="call_1")
-        ]
         with _huggingface() as (adapter, tokenizer):
             requests, _ = _bound(adapter)
-            adapter.invoke(messages)
+            adapter.invoke(CONVERSATION)
         templated = tokenizer.apply_chat_template.call_args.args[0]
         assert requests[0].roles == tuple(d["role"] for d in templated)
-        assert requests[0].roles == KEPT_IN_PLACE
-
-    def test_load_balancer_keeps_the_observation_in_place(self):
-        adapter, stack = _load_balancer()
-        with stack:
-            requests, invocations = _bound(adapter)
-            adapter.invoke(CONVERSATION)
-        _assert_one_joined(requests, invocations, KEPT_IN_PLACE)
+        assert requests[0].roles == ROLES
 
     def test_an_unbound_adapter_publishes_nothing_and_still_answers(self):
         adapter, _ = _ollama()
@@ -255,7 +299,7 @@ class TestStreams:
 
         asyncio.run(drain())
         assert len(requests) == 1
-        assert requests[0].roles == KEPT_IN_PLACE
+        assert requests[0].roles == ROLES
 
 
 class TestRenderedPrompt:
@@ -279,7 +323,7 @@ class TestRenderedPrompt:
         requests, _ = _bound(adapter)
         asyncio.run(adapter.ainvoke(CONVERSATION))
         assert requests[0].rendered == "<|system|>S<|user|>U<|assistant|>"
-        first, second = client.post.await_args_list
+        first, second = _chat_posts(client)
         assert first.kwargs["json"]["_debug_render_only"] is True
         assert first.kwargs["json"]["messages"] == second.kwargs["json"]["messages"]
         assert "_debug_render_only" not in second.kwargs["json"]
@@ -288,7 +332,7 @@ class TestRenderedPrompt:
         adapter, client = _ollama(capture_rendered_prompt=True, options={"seed": 7})
         _bound(adapter)
         asyncio.run(adapter.ainvoke(CONVERSATION))
-        first, second = client.post.await_args_list
+        first, second = _chat_posts(client)
         assert first.kwargs["json"]["options"] == {"seed": 7, "num_predict": 1}
         assert second.kwargs["json"]["options"] == {"seed": 7}
 
@@ -321,14 +365,14 @@ class TestRenderedPrompt:
         client.post.side_effect = no_render
         asyncio.run(adapter.ainvoke(CONVERSATION))
         asyncio.run(adapter.ainvoke(CONVERSATION))
-        assert client.post.await_count == 3
+        assert len(_chat_posts(client)) == 3
         assert [event.rendered for event in requests] == [None, None]
         assert caplog.text.count("without the rendered prompt text") == 1
 
     def test_ollama_capture_without_a_bus_sends_no_render_request(self):
         adapter, client = _ollama(capture_rendered_prompt=True)
         asyncio.run(adapter.ainvoke(CONVERSATION))
-        assert client.post.await_count == 1
+        assert len(_chat_posts(client)) == 1
 
     def test_the_rendered_text_is_bounded_by_the_settings_cap(
         self, restore_settings_singleton
@@ -399,7 +443,7 @@ _PATHS = {
 @pytest.mark.parametrize("path", sorted(_PATHS))
 @pytest.mark.parametrize(
     ("factory", "roles"),
-    [(_openai, KEPT_IN_PLACE), (_anthropic, FOLDED), (_gemini, FOLDED)],
+    [(_openai, ROLES), (_anthropic, ROLES), (_gemini, ROLES)],
     ids=["openai", "anthropic", "gemini"],
 )
 def test_every_call_path_publishes_exactly_one_request_event(factory, roles, path):
@@ -430,7 +474,7 @@ def test_every_ollama_call_path_publishes_exactly_one_request_event(path):
     adapter.client.stream = stream
     _PATHS[path](adapter)
     assert len(requests) == 1
-    assert requests[0].roles == KEPT_IN_PLACE
+    assert requests[0].roles == ROLES
 
 
 class TestCaptureOnTheInterface:
@@ -446,7 +490,7 @@ class TestCaptureOnTheInterface:
     def test_rendered_text_passed_without_the_flag_publishes_none(self):
         model = self._scripted()
         requests, _ = _bound(model)
-        model._emit_request(CONVERSATION, KEPT_IN_PLACE, "tool output and user data")
+        model._emit_request(CONVERSATION, ROLES, "tool output and user data")
         assert len(requests) == 1
         assert requests[0].rendered is None
 
@@ -454,7 +498,7 @@ class TestCaptureOnTheInterface:
         model = self._scripted()
         model._init_capture_rendered_prompt(True)
         requests, _ = _bound(model)
-        model._emit_request(CONVERSATION, KEPT_IN_PLACE, "the prompt")
+        model._emit_request(CONVERSATION, ROLES, "the prompt")
         assert requests[0].rendered == "the prompt"
 
     @pytest.mark.parametrize("value", ["yes", 1, None, 0.0])
@@ -489,17 +533,17 @@ class TestCaptureOnTheInterface:
 
 
 class TestHuggingFacePublishing:
-    def test_an_unbound_adapter_prepares_no_messages_for_the_event(self):
+    def test_an_unbound_adapter_prepares_nothing_for_the_event(self):
         with _huggingface() as (adapter, _):
             with patch.object(adapter, "_prepare_messages") as prepare:
-                adapter._publish_request(CONVERSATION, "prompt", True)
+                adapter._publish_request(CONVERSATION, "prompt")
         prepare.assert_not_called()
 
-    def test_a_bound_adapter_reads_the_template_roles(self):
+    def test_a_bound_adapter_reports_the_message_roles(self):
         with _huggingface() as (adapter, _):
             requests, _ = _bound(adapter)
-            adapter._publish_request(CONVERSATION, "prompt", True)
-        assert requests[0].roles == KEPT_IN_PLACE
+            adapter._publish_request(CONVERSATION, "prompt")
+        assert requests[0].roles == ROLES
 
 
 @contextlib.contextmanager
@@ -544,7 +588,7 @@ def test_every_huggingface_call_path_publishes_exactly_one_request_event(path, v
         requests, _ = _bound(adapter)
         _PATHS[path](adapter)
     assert len(requests) == 1
-    assert requests[0].roles == KEPT_IN_PLACE
+    assert requests[0].roles == ROLES
 
 
 def _ollama_with_open_breaker(cooldown_seconds: float = 30.0):
@@ -555,8 +599,13 @@ def _ollama_with_open_breaker(cooldown_seconds: float = 30.0):
     registry = CircuitBreakerRegistry(
         enabled=True, failure_threshold=1, cooldown_seconds=cooldown_seconds
     )
-    adapter._resilience = Resilience(provider="ollama", breaker=registry)
+    adapter._resilience = Resilience(
+        provider="ollama", breaker=registry, emit=adapter._emit_event
+    )
     registry.get("ollama").record_failure("ollama")
+    # The /api/show read settled on an earlier tool-turn request, so the
+    # render is the only request the open breaker could have skipped.
+    adapter._tool_results = False
     return adapter, client, registry
 
 
@@ -572,15 +621,43 @@ class TestOllamaRenderUnderTheBreaker:
         assert len(requests) == 1
         assert requests[0].rendered is None
 
+    def test_an_open_breaker_before_the_first_read_sends_nothing(self):
+        """A tool-turn request on a cold adapter needs the read, and the breaker refuses it."""
+        from fairlib.core.errors import DegradedResponse
+
+        adapter, client, _ = _ollama_with_open_breaker()
+        adapter._tool_results = None
+        requests, _ = _bound(adapter)
+        call = {
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "calc", "arguments": {"expression": "2+3"}},
+        }
+        tool_turn = [
+            Message(role="system", content="S"),
+            Message(role="user", content="What is 2 + 3?"),
+            Message(role="assistant", content="", tool_calls=[call]),
+            Message(role="tool", content="5", tool_call_id="c1"),
+            Message(role="user", content="Continue."),
+        ]
+        with pytest.raises(DegradedResponse) as caught:
+            asyncio.run(adapter.ainvoke(tool_turn))
+        assert caught.value.kind is DegradedResponse.Kind.CIRCUIT_OPEN
+        assert client.post.await_count == 0
+        assert requests == []
+        assert adapter._tool_results is None
+
     def test_a_closed_breaker_still_renders(self):
         from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
         from fairlib.modules.mal.resilience import Resilience
 
         adapter, client = _ollama(capture_rendered_prompt=True)
         adapter._resilience = Resilience(
-            provider="ollama", breaker=CircuitBreakerRegistry(enabled=True)
+            provider="ollama",
+            breaker=CircuitBreakerRegistry(enabled=True),
+            emit=adapter._emit_event,
         )
         requests, _ = _bound(adapter)
         asyncio.run(adapter.ainvoke(CONVERSATION))
-        assert client.post.await_count == 2
+        assert len(_chat_posts(client)) == 2
         assert requests[0].rendered == "<|system|>S<|user|>U<|assistant|>"

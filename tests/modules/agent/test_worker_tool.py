@@ -642,6 +642,8 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
                 vision=False,
                 max_context_window=None,
                 generation_options=frozenset(GENERATION_OPTION_NAMES),
+                tool_results=False,
+                max_stop_sequences=None,
             )
 
         def describe_config(self):
@@ -820,6 +822,8 @@ def test_bare_baseagent_model_attenuation_binds_ambient_scope():
                 vision=False,
                 max_context_window=None,
                 generation_options=frozenset(GENERATION_OPTION_NAMES),
+                tool_results=False,
+                max_stop_sequences=None,
             )
 
         def describe_config(self):
@@ -937,3 +941,46 @@ def test_compose_task_refuses_an_input_without_a_str_subtask():
         _tool()._compose_task(_NoSubtaskInput())
 
     assert raised.value.tool_name == "echo_worker"
+
+
+def test_a_run_s_generation_options_reach_a_delegated_worker_of_any_agent_type():
+    """The worker is a bare BaseAgent that names no options; its model still carries them."""
+    from fairlib.core.message import FinalAnswer, Message, Thought, ToolCallBatch
+    from fairlib.modules.agent.simple_agent import SimpleAgent
+    from fairlib.modules.memory.base import WorkingMemory
+    from tests.conformance.test_chat_model_conformance import ConformingFakeModel
+    from tests.modules.agent.test_simple_agent_abstract import _FakePlanner
+
+    worker_model = ConformingFakeModel()
+
+    class _ModelWorker(BaseAgent):
+        stateless = True
+
+        async def arun(self, user_input):
+            reply = await worker_model.ainvoke(
+                [Message(role="user", content=user_input)]
+            )
+            return reply.content
+
+    registry = ToolRegistry()
+    registry.register_tool(
+        WorkerAgentTool(
+            _ModelWorker(), name="model_worker", description="Asks a model."
+        )
+    )
+    manager = SimpleAgent(
+        llm=ConformingFakeModel(),
+        planner=_FakePlanner(
+            [
+                ToolCallBatch(
+                    thought=Thought(text="delegate"),
+                    actions=(Action(tool_name="model_worker", tool_input="hello"),),
+                ),
+                FinalAnswer(text="done"),
+            ]
+        ),
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+    )
+    assert asyncio.run(manager.arun("go", generation_options={"seed": 11})) == "done"
+    assert worker_model.requests[-1]["generation"] == {"seed": 11}

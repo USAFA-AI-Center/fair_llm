@@ -130,7 +130,7 @@ from fairlib.core.events import (
 # run concurrently within a turn; the conservative default EXTERNAL is a
 # sequential barrier.
 from fairlib.core.interfaces.tools import SideEffect
-from fairlib.core.message import OBSERVATION_PREFIX
+from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
 
 
 def _delegation_text(tool_input: object) -> str:
@@ -573,7 +573,7 @@ async def run_preset_demo(manager, reporter):
 
     print("\n  Manager memory (one observation per delegation, in call order):")
     for message in manager.memory.get_history():
-        if message.content.startswith(OBSERVATION_PREFIX):
+        if has_marker(message, OBSERVATION_MARKER_KEY):
             print(f"    {message.content[:140]}")
     return result
 

@@ -170,6 +170,16 @@ def test_format_observation_prefix_matches_sanitation_marker():
     from fairlib import OBSERVATION_PREFIX
 
     msg = _parser().format_observation_for_memory("calc", "42")
-    assert msg.role == "system"
+    assert msg.role == "user"
     assert msg.content.startswith(OBSERVATION_PREFIX)
     assert "[calc]" in msg.content
+
+
+def test_a_multi_action_observation_is_a_marked_user_turn_without_a_tool_call_id():
+    from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
+
+    msg = _parser().format_observation_for_memory("calc", "42", call_id="c1")
+    assert msg.role == "user"
+    assert has_marker(msg, OBSERVATION_MARKER_KEY)
+    assert msg.tool_call_id is None
+    assert msg.content.endswith("[calc] 42")

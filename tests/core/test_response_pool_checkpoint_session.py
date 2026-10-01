@@ -657,3 +657,135 @@ def test_save_agent_refuses_a_memory_whose_history_cannot_be_read(
         store.save_agent("session-one", agent)
 
     assert list(tmp_path.iterdir()) == []
+
+
+class TestSessionRecordVersion3:
+    """A version 2 or older record loads upgraded to the portable message shape."""
+
+    @staticmethod
+    def _v2(messages, version=2):
+        return {
+            "version": version,
+            "session_id": "legacy",
+            "status": "idle",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "metadata": {},
+            "messages": messages,
+            "checkpoints": [],
+        }
+
+    @staticmethod
+    def _m(role, content, **metadata):
+        return {"role": role, "content": content, "metadata": metadata}
+
+    def test_non_leading_system_turns_become_marked_user_turns(self, caplog):
+        import logging
+
+        from fairlib.core.message import (
+            CORRECTION_MARKER_KEY,
+            OBSERVATION_MARKER_KEY,
+        )
+        from fairlib.core.session import SessionRecord
+        from fairlib.modules.memory.summarization import _is_observation
+
+        stored = [
+            self._m("system", "Observation: leading stays system"),
+            self._m("user", "What is 2 + 3?"),
+            self._m("system", "Your previous response could not be used."),
+            self._m("assistant", "I will use the calculator."),
+            self._m("system", "Observation: 5"),
+            self._m("system", "Observation: 6", **{OBSERVATION_MARKER_KEY: True}),
+            self._m("system", "Observation: 7", source="kept"),
+            self._m("tool", "8"),
+        ]
+        with caplog.at_level(logging.INFO, logger="fairlib.core.session"):
+            record = SessionRecord.from_dict(self._v2(stored))
+        roles = [m.role for m in record.messages]
+        assert roles == [
+            "system",
+            "user",
+            "user",
+            "assistant",
+            "user",
+            "user",
+            "user",
+            "tool",
+        ]
+        leading, _, correction, _, observation, marked, kept, _ = record.messages
+        assert leading.metadata == {}
+        assert dict(correction.metadata) == {CORRECTION_MARKER_KEY: True}
+        assert dict(observation.metadata) == {OBSERVATION_MARKER_KEY: True}
+        assert dict(marked.metadata) == {OBSERVATION_MARKER_KEY: True}
+        assert dict(kept.metadata) == {"source": "kept", OBSERVATION_MARKER_KEY: True}
+        assert [m.content for m in record.messages] == [m["content"] for m in stored]
+        assert _is_observation(observation) is True
+        assert record.version == 3
+        (line,) = [r.getMessage() for r in caplog.records if "legacy" in r.getMessage()]
+        assert "4 system turns" in line
+        assert "Observation" not in line
+
+    @pytest.mark.parametrize("version", [0, 1])
+    def test_older_versions_upgrade_too(self, version):
+        from fairlib.core.session import SessionRecord
+
+        stored = [self._m("user", "q"), self._m("system", "late")]
+        record = SessionRecord.from_dict(self._v2(stored, version=version))
+        assert [m.role for m in record.messages] == ["user", "user"]
+        assert record.version == 3
+
+    def test_a_version_3_record_loads_as_written(self):
+        from fairlib.core.session import SessionRecord
+
+        stored = [self._m("user", "q"), self._m("system", "late, kept as written")]
+        record = SessionRecord.from_dict(self._v2(stored, version=3))
+        assert [m.role for m in record.messages] == ["user", "system"]
+
+    @pytest.mark.parametrize("version", [4, -1, -5, "3", 3.0, True, None])
+    def test_an_unknown_or_ill_typed_version_is_refused(self, version):
+        from fairlib.core.session import SessionRecord
+
+        with pytest.raises(ConfigurationError):
+            SessionRecord.from_dict(self._v2([], version=version))
+
+    @pytest.mark.parametrize("version", [2, 4, True, "3"])
+    def test_a_record_built_with_another_version_is_refused(self, version):
+        from fairlib.core.session import SessionRecord
+
+        with pytest.raises(ConfigurationError, match="version must be 3"):
+            SessionRecord(session_id="s", version=version)
+
+    def test_an_upgraded_record_saves_as_version_3(self, tmp_path):
+        from fairlib.core.session import JsonSessionStore, SessionRecord
+
+        record = SessionRecord.from_dict(
+            self._v2([self._m("user", "q"), self._m("system", "late")])
+        )
+        assert record.to_dict()["version"] == 3
+        store = JsonSessionStore(tmp_path)
+        saved = store.save("legacy", record.messages, status=record.status)
+        assert saved.version == 3
+        assert store.load("legacy").messages == record.messages
+
+    def test_the_upgrade_is_idempotent_and_one_to_one(self):
+        from fairlib.core.session import SessionRecord, _upgrade_legacy_messages
+
+        stored = [
+            self._m("system", "S"),
+            self._m("user", "q"),
+            self._m("assistant", "a"),
+            self._m("system", "Observation: 5"),
+        ]
+        once, changed = _upgrade_legacy_messages(stored)
+        twice, changed_again = _upgrade_legacy_messages(once)
+        assert changed == 1 and changed_again == 0
+        assert twice == once
+        assert len(once) == len(stored)
+        assert stored[3]["role"] == "system"
+        record = SessionRecord.from_dict(self._v2(once))
+        assert [m.role for m in record.messages] == [
+            "system",
+            "user",
+            "assistant",
+            "user",
+        ]

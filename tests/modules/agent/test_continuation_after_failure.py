@@ -67,6 +67,8 @@ class _RecordingModel(AbstractChatModel):
             vision=False,
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
+            tool_results=False,
+            max_stop_sequences=None,
         )
 
     def describe_config(self) -> ModelDescription:
@@ -121,9 +123,13 @@ async def test_follow_up_prompts_claim_no_success_after_a_failed_call():
     after_success = llm.calls[1][-1]
     after_failure = llm.calls[2][-1]
     assert after_success.role == after_failure.role == "user"
-    # The follow-up turn is the same whatever the last call did, and it
-    # never tells the model the step went well.
-    assert after_success.content == after_failure.content
-    assert "successful" not in after_failure.content.lower()
+    # The follow-up turn joins the observation with the continuation; the
+    # continuation is the same whatever the last call did, and it never
+    # tells the model the step went well.
+    continuation = after_failure.content.split("\n\n")[-1]
+    assert after_success.content.split("\n\n")[-1] == continuation
+    assert after_success.content.startswith("Observation: looked fine")
+    assert after_failure.content.startswith("Observation: Error in tool 'check'")
+    assert "successful" not in continuation.lower()
     # The failure itself reaches the model through its observation.
     assert any("the check failed" in m.content for m in llm.calls[2])

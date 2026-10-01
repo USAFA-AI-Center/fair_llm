@@ -13,6 +13,7 @@ import httpx
 
 from fairlib.conformance import (
     ChatModelConformanceCase,
+    CheckStatus,
     acheck_chat_model_conformance,
 )
 from fairlib.core.message import Message
@@ -36,11 +37,22 @@ def _completion_response() -> MagicMock:
 
 
 def _chunks() -> list:
+    """The text chunks, the finish reason, then the usage chunk include_usage asks for."""
     chunks = []
     for text in _CHUNK_TEXTS:
         delta = MagicMock()
         delta.content = text
-        chunks.append(MagicMock(choices=[MagicMock(delta=delta)]))
+        choice = MagicMock(delta=delta)
+        choice.finish_reason = None
+        chunks.append(MagicMock(choices=[choice], usage=None, model="gpt-conformance"))
+    chunks[-1].choices[0].finish_reason = "stop"
+    chunks.append(
+        MagicMock(
+            choices=[],
+            usage=MagicMock(prompt_tokens=9, completion_tokens=1),
+            model="gpt-conformance",
+        )
+    )
     return chunks
 
 
@@ -56,8 +68,15 @@ class _AsyncChunks:
             raise StopAsyncIteration
 
 
-def _conforming_case() -> ChatModelConformanceCase:
-    adapter = OpenAIAdapter(api_key="conformance-key", model_name="gpt-4o")
+def _conforming_case(options=None) -> ChatModelConformanceCase:
+    """The case over a fresh adapter; options are its construction options.
+
+    The case built without options supplies construction_stop_case, which
+    builds this case again with one construction stop.
+    """
+    adapter = OpenAIAdapter(
+        api_key="conformance-key", model_name="gpt-4o", options=options
+    )
 
     def sync_create(**kwargs):
         if kwargs.get("stream"):
@@ -102,6 +121,9 @@ def _conforming_case() -> ChatModelConformanceCase:
             images=(b"\xff\xd8\xffconformance-frame",),
         ),
         timeout_seconds=10,
+        construction_stop_case=(
+            None if options else lambda stop: _conforming_case({"stop": [stop]})
+        ),
     )
 
 
@@ -110,3 +132,5 @@ def test_openai_adapter_conforms():
         asyncio.wait_for(acheck_chat_model_conformance(_conforming_case()), 60)
     )
     assert report.ok, report.render()
+    merge = next(f for f in report.findings if f.check == "construction_stop_merge")
+    assert merge.status is CheckStatus.PASSED, report.render()

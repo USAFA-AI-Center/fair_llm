@@ -726,3 +726,307 @@ class TestMessageToDictExpansion:
         assert Message.from_dict(json.loads(json.dumps(data))).metadata == {
             "why": "length"
         }
+
+
+class TestCoalesceUserTurns:
+    """Adjacent user messages join into one turn on the list sent to a model."""
+
+    def _join(self, messages):
+        from fairlib.core.message import coalesce_user_turns
+
+        return coalesce_user_turns(messages)
+
+    def test_two_adjacent_users_join_with_one_blank_line(self):
+        first = Message(role="user", content="Observation: 5")
+        second = Message(role="user", content="Continue.")
+        (joined,) = self._join([first, second])
+        assert joined.role == "user"
+        assert joined.content == "Observation: 5\n\nContinue."
+        assert dict(joined.metadata) == {}
+        assert joined.importance == "normal"
+        assert (joined.name, joined.tool_calls, joined.tool_call_id, joined.usage) == (
+            None,
+            None,
+            None,
+            None,
+        )
+
+    def test_three_adjacent_users_join_in_order(self):
+        (joined,) = self._join(
+            [Message(role="user", content=text) for text in ("a", "b", "c")]
+        )
+        assert joined.content == "a\n\nb\n\nc"
+
+    def test_images_are_concatenated_in_order(self):
+        (joined,) = self._join(
+            [
+                Message(role="user", content="a", images=[b"1", b"2"]),
+                Message(role="user", content="b", images=[b"3"]),
+            ]
+        )
+        assert joined.images == (b"1", b"2", b"3")
+
+    def test_the_leading_system_message_stays_first_and_a_single_user_is_kept(self):
+        system = Message(role="system", content="S")
+        user = Message(role="user", content="U", metadata={"k": 1})
+        out = self._join([system, user])
+        assert out[0] is system
+        assert out[1] is user
+
+    def test_an_assistant_turn_is_a_boundary(self):
+        out = self._join(
+            [
+                Message(role="user", content="a"),
+                Message(role="assistant", content="b"),
+                Message(role="user", content="c"),
+            ]
+        )
+        assert [m.role for m in out] == ["user", "assistant", "user"]
+
+    def test_a_tool_turn_is_a_boundary(self):
+        out = self._join(
+            [
+                Message(role="user", content="a"),
+                Message(role="tool", content="r", tool_call_id="c1"),
+                Message(role="user", content="c"),
+            ]
+        )
+        assert [m.role for m in out] == ["user", "tool", "user"]
+
+    def test_an_empty_list_joins_to_an_empty_list(self):
+        assert self._join([]) == []
+
+    def test_the_inputs_are_not_mutated(self):
+        messages = [
+            Message(role="user", content="a"),
+            Message(role="user", content="b"),
+        ]
+        snapshot = list(messages)
+        self._join(messages)
+        assert messages == snapshot
+        assert [m.content for m in messages] == ["a", "b"]
+
+
+class TestHasMarker:
+    def test_true_only_for_exact_true(self):
+        from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
+
+        marked = Message(
+            role="user", content="x", metadata={OBSERVATION_MARKER_KEY: True}
+        )
+        assert has_marker(marked, OBSERVATION_MARKER_KEY) is True
+
+    def test_a_truthy_non_bool_is_false(self):
+        from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
+
+        for value in (1, "yes", [True]):
+            message = Message(
+                role="user", content="x", metadata={OBSERVATION_MARKER_KEY: value}
+            )
+            assert has_marker(message, OBSERVATION_MARKER_KEY) is False
+
+    def test_absent_is_false(self):
+        from fairlib.core.message import CORRECTION_MARKER_KEY, has_marker
+
+        assert (
+            has_marker(Message(role="user", content="x"), CORRECTION_MARKER_KEY)
+            is False
+        )
+
+
+def _call(call_id="c1", arguments=None, **overrides):
+    entry = {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": "calc", "arguments": arguments or {"x": 1}},
+    }
+    entry.update(overrides)
+    return entry
+
+
+def _assistant(*entries):
+    return Message(role="assistant", content="", tool_calls=list(entries))
+
+
+class TestToolTurnViolation:
+    def _check(self, messages):
+        from fairlib.core.message import tool_turn_violation
+
+        return tool_turn_violation(messages)
+
+    def test_a_paired_sequence_is_none(self):
+        assert (
+            self._check(
+                [
+                    Message(role="user", content="q"),
+                    _assistant(_call("c1"), _call("c2")),
+                    Message(role="tool", content="r1", tool_call_id="c1"),
+                    Message(role="tool", content="r2", tool_call_id="c2"),
+                    Message(role="user", content="next"),
+                ]
+            )
+            is None
+        )
+
+    def test_an_unkeyed_tool_message_names_its_index(self):
+        found = self._check([_assistant(_call()), Message(role="tool", content="r")])
+        assert found.startswith("message 1:")
+        assert "no tool_call_id" in found
+
+    def test_an_id_that_matches_no_entry_is_refused(self):
+        found = self._check(
+            [
+                _assistant(_call("c1")),
+                Message(role="tool", content="r", tool_call_id="zz"),
+            ]
+        )
+        assert found.startswith("message 1:")
+        assert "matches no tool_calls entry" in found
+
+    def test_a_tool_message_after_a_user_turn_is_unpaired(self):
+        found = self._check(
+            [
+                _assistant(_call("c1")),
+                Message(role="user", content="u"),
+                Message(role="tool", content="r", tool_call_id="c1"),
+            ]
+        )
+        assert found.startswith("message 2:")
+
+    def test_a_non_mapping_entry_is_refused(self):
+        found = self._check([_assistant("not a mapping")])
+        assert found.startswith("message 0:")
+        assert "not a mapping" in found
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            _call(call_id=""),
+            _call(call_id=7),
+            _call(type="tool"),
+            {"id": "c1", "type": "function", "function": "calc"},
+            {"id": "c1", "type": "function", "function": {"name": "", "arguments": {}}},
+        ],
+        ids=["empty-id", "int-id", "wrong-type", "function-not-mapping", "empty-name"],
+    )
+    def test_a_malformed_entry_is_refused(self, entry):
+        assert self._check([_assistant(entry)]).startswith("message 0:")
+
+    def test_string_arguments_are_refused(self):
+        found = self._check([_assistant(_call(arguments='{"x": 1}'))])
+        assert "arguments are not a mapping" in found
+
+
+def test_tool_calls_entries_are_copied_at_construction():
+    entry = _call()
+    message = _assistant(entry)
+    entry["id"] = "changed"
+    entry["function"]["arguments"]["x"] = 2
+    assert message.tool_calls == (_call(),)
+
+
+def test_tool_calls_entries_are_read_only():
+    message = _assistant(_call())
+    (stored,) = message.tool_calls
+    with pytest.raises(TypeError):
+        stored["id"] = "other"  # type: ignore[index]
+    with pytest.raises(TypeError):
+        stored["function"]["arguments"]["x"] = 2  # type: ignore[index]
+    assert stored == _call()
+
+
+def test_tool_calls_round_trip_through_to_dict():
+    from fairlib.core.session import SessionRecord
+
+    message = _assistant(_call())
+    assert Message.from_dict(message.to_dict()) == message
+    record = SessionRecord(session_id="s", messages=(message,))
+    loaded = SessionRecord.from_dict(record.to_dict())
+    assert loaded.messages == (message,)
+
+
+def test_correction_marker_key_is_exported_beside_the_observation_marker():
+    import fairlib
+    from fairlib.core import message as message_module
+
+    assert fairlib.CORRECTION_MARKER_KEY == "fairlib.correction"
+    assert fairlib.OBSERVATION_MARKER_KEY == message_module.OBSERVATION_MARKER_KEY
+    assert fairlib.FRAMEWORK_MARKER_KEYS == (
+        "fairlib.observation",
+        "fairlib.correction",
+        "fairlib.summary",
+        "fairlib.re_grounded",
+    )
+    assert fairlib.has_marker is message_module.has_marker
+    assert fairlib.coalesce_user_turns is message_module.coalesce_user_turns
+    assert fairlib.tool_turn_violation is message_module.tool_turn_violation
+
+
+class TestToolTurnUniqueness:
+    def _check(self, messages):
+        from fairlib.core.message import tool_turn_violation
+
+        return tool_turn_violation(messages)
+
+    def test_two_entries_sharing_one_id_are_refused(self):
+        found = self._check([_assistant(_call("c1"), _call("c1"))])
+        assert found == "message 0: two tool_calls entries share one id"
+
+    def test_a_second_answer_to_one_entry_is_refused(self):
+        found = self._check(
+            [
+                _assistant(_call("c1"), _call("c2")),
+                Message(role="tool", content="r", tool_call_id="c1"),
+                Message(role="tool", content="again", tool_call_id="c1"),
+            ]
+        )
+        assert found == "message 2: a second answer to one tool_calls entry"
+
+    def test_the_same_id_in_a_later_assistant_turn_is_answered_afresh(self):
+        assert (
+            self._check(
+                [
+                    _assistant(_call("c1")),
+                    Message(role="tool", content="r", tool_call_id="c1"),
+                    _assistant(_call("c1")),
+                    Message(role="tool", content="r", tool_call_id="c1"),
+                ]
+            )
+            is None
+        )
+
+
+class TestToolCallsContainerShape:
+    def test_an_entry_that_contains_itself_is_refused_typed(self):
+        from fairlib.core.errors import ConfigurationError
+
+        entry = _call()
+        entry["function"]["arguments"]["loop"] = entry
+        with pytest.raises(ConfigurationError, match="contains itself"):
+            _assistant(entry)
+
+    def test_a_list_that_contains_itself_is_refused_typed(self):
+        from fairlib.core.errors import ConfigurationError
+
+        loop: list = []
+        loop.append(loop)
+        with pytest.raises(ConfigurationError, match="contains itself"):
+            _assistant(_call(arguments={"items": loop}))
+
+    def test_a_shared_container_that_is_not_a_cycle_is_carried(self):
+        shared = {"k": 1}
+        message = _assistant(_call(arguments={"a": shared, "b": shared}))
+        (stored,) = message.tool_calls
+        assert stored["function"]["arguments"] == {"a": {"k": 1}, "b": {"k": 1}}
+
+
+def test_every_marker_key_but_the_summary_body_is_a_framework_marker():
+    from fairlib.core import message as message_module
+
+    marker_keys = {
+        value
+        for name, value in vars(message_module).items()
+        if name.endswith("_MARKER_KEY")
+    }
+    assert marker_keys == set(message_module.FRAMEWORK_MARKER_KEYS)
+    assert message_module.SUMMARY_BODY_KEY not in message_module.FRAMEWORK_MARKER_KEYS

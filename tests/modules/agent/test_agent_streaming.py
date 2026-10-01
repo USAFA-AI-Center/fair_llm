@@ -80,6 +80,8 @@ class ScriptedStreamModel(AbstractChatModel):
             vision=False,
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
+            tool_results=False,
+            max_stop_sequences=None,
         )
 
     def describe_config(self) -> ModelDescription:
@@ -264,3 +266,63 @@ async def test_rewrite_non_text_ainvoke_content_coerced_to_empty_text():
 
     assert answer == ""
     assert seen == ["The answer is 42.", ""]
+
+
+class TestStreamEventIdentity:
+    """Stream start and end name the model and join its request by digest."""
+
+    @pytest.mark.asyncio
+    async def test_start_and_end_carry_the_model_identity_and_the_request_digest(self):
+        from fairlib.core.events import ModelRequestEvent
+        from fairlib.core.streaming import consume_model_stream
+        from tests.conformance.test_chat_model_conformance import ConformingFakeModel
+
+        model = ConformingFakeModel()
+        bus = AgentEventBus()
+        starts, ends, requests = [], [], []
+        bus.subscribe(ModelStreamStartEvent, starts.append)
+        bus.subscribe(ModelStreamEndEvent, ends.append)
+        bus.subscribe(ModelRequestEvent, requests.append)
+        model.bind_event_bus(bus)
+        messages = [Message(role="user", content="hi")]
+        result = await consume_model_stream(
+            model, messages, events=bus, source=StreamSource.PLANNER, step=0
+        )
+        assert result.text == "ready."
+        (start,), (end,), (request,) = starts, ends, requests
+        for event in (start, end):
+            assert (event.model_name, event.provider) == ("fake-conforming-1", "fake")
+            assert event.request_digest == request.request_digest
+        assert end.usage is not None and end.usage.done_reason is not None
+
+    @pytest.mark.asyncio
+    async def test_without_a_bus_nothing_is_resolved(self):
+        from fairlib.core.streaming import consume_model_stream
+
+        model = ScriptedStreamModel(astream_scripts=[["a", "b"]])
+        model.describe_config = lambda: (_ for _ in ()).throw(RuntimeError("no"))
+        result = await consume_model_stream(
+            model,
+            [Message(role="user", content="hi")],
+            events=None,
+            source=StreamSource.PLANNER,
+        )
+        assert result.text == "ab"
+
+    @pytest.mark.asyncio
+    async def test_an_observed_stream_refuses_a_description_without_identity(self):
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.streaming import consume_model_stream
+
+        model = ScriptedStreamModel(astream_scripts=[["a"]])
+        model.describe_config = lambda: ModelDescription(
+            adapter="x", model_name="", provider="", adapter_kwargs={}
+        )
+        with pytest.raises(ConfigurationError):
+            await consume_model_stream(
+                model,
+                [Message(role="user", content="hi")],
+                events=AgentEventBus(),
+                source=StreamSource.PLANNER,
+            )
+        assert model.astream_calls == 0

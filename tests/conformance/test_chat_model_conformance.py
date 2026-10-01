@@ -8,6 +8,7 @@ import contextlib
 import threading
 import time
 from dataclasses import asdict, dataclass, replace
+from types import MappingProxyType
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
 import pytest
@@ -37,8 +38,24 @@ class ConformingFakeModel(AbstractChatModel):
     """
 
     reply_text = "ready."
+    # A declared stop-count limit, so stop_sequence_limit runs its calls.
+    max_stop: Optional[int] = 3
+    # A provider synonym of max_tokens, so option_synonym_handling runs its
+    # calls; the shared option rule carries and checks it.
+    provider_option_names = frozenset({"fake_budget"})
+    provider_option_aliases = MappingProxyType({"fake_budget": "max_tokens"})
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        model_name: str = "fake-conforming-1",
+        timeout: Optional[float] = None,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        # The construction contract every adapter shares (conformance check
+        # construction); the fake keeps no generation defaults of its own.
+        self.model_name = model_name
+        self.timeout = timeout
+        self.options = dict(options or {})
         self.requests: List[Dict[str, Any]] = []
         self.failing = False
 
@@ -56,6 +73,8 @@ class ConformingFakeModel(AbstractChatModel):
     def _record(
         self, messages: List[Message], options: Optional[Dict[str, Any]] = None
     ) -> None:
+        self._checked_messages(messages)
+        options = self._merged(self._checked_call_options(options or {}))
         self._emit_request(messages, tuple(m.role for m in messages))
         if self.failing:
             raise DegradedResponse.classify(
@@ -73,12 +92,18 @@ class ConformingFakeModel(AbstractChatModel):
                             base64.b64encode(image).decode("ascii")
                             for image in m.images
                         ),
+                        m.tool_calls,
+                        m.tool_call_id,
                     )
                     for m in messages
                 ],
                 "generation": dict(options or {}),
             }
         )
+
+    def _merged(self, call: Dict[str, Any]) -> Dict[str, Any]:
+        """The construction options under the call's, through the shared layer rule."""
+        return self._merged_option_layers(self.options, call)
 
     def _reply(self) -> Message:
         return Message(
@@ -106,20 +131,30 @@ class ConformingFakeModel(AbstractChatModel):
             self._record(messages, kwargs)
             return call.completed(self._reply())
 
+    def _chunks(self) -> List[Message]:
+        """The reply in two chunks, the last carrying the usage record."""
+        return [
+            Message(role="assistant", content=self.reply_text[:3]),
+            Message(
+                role="assistant",
+                content=self.reply_text[3:],
+                usage=self._reply().usage,
+            ),
+        ]
+
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         self._enforce_model_capability()
         self._record(messages, kwargs)
-        for piece in (self.reply_text[:3], self.reply_text[3:]):
-            yield Message(role="assistant", content=piece)
+        yield from self._chunks()
 
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
         self._enforce_model_capability()
         self._record(messages, kwargs)
-        for piece in (self.reply_text[:3], self.reply_text[3:]):
+        for chunk in self._chunks():
             await asyncio.sleep(0)
-            yield Message(role="assistant", content=piece)
+            yield chunk
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return ModelCapabilities(
@@ -128,18 +163,31 @@ class ConformingFakeModel(AbstractChatModel):
             vision=True,
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
+            tool_results=True,
+            max_stop_sequences=self.max_stop,
         )
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(
             adapter=type(self).__name__,
-            model_name="fake-conforming-1",
+            model_name=self.model_name,
             provider="fake",
             adapter_kwargs={},
         )
 
 
 _SAMPLE_IMAGE = b"\xff\xd8\xffconformance-image-bytes"
+
+
+def _construction_stop_factory(model: ConformingFakeModel):
+    """Build the model's class again with one construction stop, keeping its limit."""
+
+    def build(stop: str) -> ChatModelConformanceCase:
+        built = type(model)(options={"stop": [stop]})
+        built.max_stop = model.max_stop
+        return _case(built, construction_stop_case=None)
+
+    return build
 
 
 def _case(model: ConformingFakeModel, **overrides) -> ChatModelConformanceCase:
@@ -150,6 +198,7 @@ def _case(model: ConformingFakeModel, **overrides) -> ChatModelConformanceCase:
         vision_sample=Message(
             role="user", content="what is in this image?", images=(_SAMPLE_IMAGE,)
         ),
+        construction_stop_case=_construction_stop_factory(model),
     )
     fields.update(overrides)
     return ChatModelConformanceCase(**fields)
@@ -175,7 +224,7 @@ def test_conforming_model_passes_every_check():
     assert [f.check for f in report.findings] == list(CHAT_MODEL_CHECKS)
     assert all(f.status is CheckStatus.PASSED for f in report.findings), report.render()
     # Only the exact-True flags are listed; a non-empty option set is not a flag.
-    assert _detail(report, "capabilities") == "declares streaming, vision"
+    assert _detail(report, "capabilities") == "declares streaming, vision, tool_results"
 
 
 def test_report_subject_prefers_the_label_then_the_described_name():
@@ -224,15 +273,18 @@ def test_a_dropped_system_message_is_a_finding():
 
 
 class _StatefulModel(ConformingFakeModel):
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
         self._history: List[Message] = []
 
     def _record(
         self, messages: List[Message], options: Optional[Dict[str, Any]] = None
     ) -> None:
-        self._history.extend(messages)
-        super()._record(list(self._history))
+        # The conversation after the system turn accumulates across the
+        # calls the role contract accepts.
+        self._checked_messages(messages)
+        self._history.extend(m for m in messages if m.role != "system")
+        super()._record([*messages[:1], *self._history])
 
 
 def test_an_adapter_that_accumulates_history_is_a_finding():
@@ -450,8 +502,8 @@ def test_a_blocking_call_lookup_is_bounded_by_the_case():
 
 
 class _WedgedLookupModel(ConformingFakeModel):
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
         self.release = threading.Event()
 
     @property  # type: ignore[override]
@@ -802,11 +854,13 @@ def test_output_budget_check_fails_when_a_model_drops_max_tokens():
     report = check_chat_model_conformance(_case(_DropsBudgetModel()))
     assert _status(report, "output_budget_accepted") is CheckStatus.FAILED
     assert not report.ok
-    # The fixture declares max_tokens and drops it, so both the budget
-    # check and the vocabulary check catch it and nothing else fails.
+    # The fixture declares max_tokens and drops it before the option rule,
+    # so the budget check, the vocabulary check and the synonym check (the
+    # dropped name never meets its synonym) catch it and nothing else fails.
     assert [f.check for f in report.failures] == [
         "output_budget_accepted",
         "generation_option_handling",
+        "option_synonym_handling",
     ]
 
 
@@ -815,6 +869,10 @@ class _DeclaresNothingModel(ConformingFakeModel):
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return replace(super().get_model_capabilities(), generation_options=frozenset())
+
+    def _checked_call_options(self, kwargs):
+        # Accepts every option without the shared check: the silent-drop shape.
+        return dict(kwargs)
 
 
 class _RawRefusalModel(ConformingFakeModel):
@@ -934,46 +992,93 @@ def test_a_failing_call_must_emit_one_failed_event():
     assert "failing call emitted 0" in _detail(report, "model_invocation_event")
 
 
-def test_a_bus_the_case_bound_before_the_suite_is_bound_again_after():
+def test_a_bus_the_case_bound_before_the_suite_stays_bound_alone_after():
     from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ModelInvocationEvent
 
     model = ConformingFakeModel()
     mine = AgentEventBus()
+    heard = []
+    mine.subscribe(ModelInvocationEvent, heard.append)
     model.bind_event_bus(mine)
     check_chat_model_conformance(_case(model))
-    assert model._event_bus is mine
+    assert [bus for bus, _ in model._bound_buses.values()] == [mine]
+    heard.clear()
+    asyncio.run(model.ainvoke([Message(role="user", content="hi")]))
+    assert len(heard) == 1
+
+
+def test_the_suite_leaves_no_bus_bound_on_a_model_it_found_unbound():
+    model = ConformingFakeModel()
+    check_chat_model_conformance(_case(model))
+    assert not model._observed()
 
 
 class _CountingModel(ConformingFakeModel):
-    """The conforming fake, counting every entry-point call for the spend pin."""
+    """The conforming fake, counting every entry-point call for the spend pin.
 
-    def __init__(self) -> None:
-        super().__init__()
+    A call that raises before anything reaches the fake's request log, while
+    no failure mode is active, is counted as a refusal as well. Both tallies
+    are mutable containers, so a shallow copy the suite makes of the model
+    counts into the same totals.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
         self.calls: Dict[str, int] = {
             "invoke": 0,
             "ainvoke": 0,
             "stream": 0,
             "astream": 0,
         }
+        self._refused: List[int] = [0]
+
+    @property
+    def refusals(self) -> int:
+        return self._refused[0]
+
+    def _count_refusal(self, sent_before: int) -> None:
+        if len(self.requests) == sent_before and not self.failing:
+            self._refused[0] += 1
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self.calls["invoke"] += 1
-        return super().invoke(messages, **kwargs)
+        sent = len(self.requests)
+        try:
+            return super().invoke(messages, **kwargs)
+        except Exception:
+            self._count_refusal(sent)
+            raise
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self.calls["ainvoke"] += 1
-        return await super().ainvoke(messages, **kwargs)
+        sent = len(self.requests)
+        try:
+            return await super().ainvoke(messages, **kwargs)
+        except Exception:
+            self._count_refusal(sent)
+            raise
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         self.calls["stream"] += 1
-        yield from super().stream(messages, **kwargs)
+        sent = len(self.requests)
+        try:
+            yield from super().stream(messages, **kwargs)
+        except Exception:
+            self._count_refusal(sent)
+            raise
 
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
         self.calls["astream"] += 1
-        async for chunk in super().astream(messages, **kwargs):
-            yield chunk
+        sent = len(self.requests)
+        try:
+            async for chunk in super().astream(messages, **kwargs):
+                yield chunk
+        except Exception:
+            self._count_refusal(sent)
+            raise
 
 
 def test_a_full_report_spends_the_documented_number_of_calls():
@@ -982,8 +1087,19 @@ def test_a_full_report_spends_the_documented_number_of_calls():
     model = _CountingModel()
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert model.calls == {"invoke": 1, "ainvoke": 24, "stream": 1, "astream": 2}
-    assert sum(model.calls.values()) == 28
+    # Seventy-seven plus four for the fake's one provider option synonym.
+    assert model.calls == {"invoke": 11, "ainvoke": 45, "stream": 12, "astream": 13}
+    assert sum(model.calls.values()) == 81
+    # Forty-one refusals plus four for the synonym, as the case docstring states.
+    assert model.refusals == 45
+
+
+def test_a_model_with_no_stop_limit_spends_five_calls_fewer():
+    model = _CountingModel()
+    model.max_stop = None
+    report = check_chat_model_conformance(_case(model))
+    assert report.ok, report.render()
+    assert sum(model.calls.values()) == 76
 
 
 class _HostileReplyMessage(Message):
@@ -1076,7 +1192,7 @@ class _WiderRecordModel(ConformingFakeModel):
 def test_capability_detail_names_only_the_record_s_own_flags():
     report = check_chat_model_conformance(_case(_WiderRecordModel()))
     assert _status(report, "capabilities") is CheckStatus.PASSED
-    assert _detail(report, "capabilities") == "declares streaming, vision"
+    assert _detail(report, "capabilities") == "declares streaming, vision, tool_results"
 
 
 class _ForgedForeignNameModel(_TypedRefusalModel):
@@ -1137,8 +1253,8 @@ class _DirectProviderRoleModel(ConformingFakeModel):
         from fairlib.core.events import ModelRequestEvent
         from fairlib.core.model_invocation import request_digest
 
-        assert self._event_bus is not None and self._invocation_identity
-        self._event_bus.emit(
+        assert self._observed() and self._invocation_identity
+        self._emit_event(
             ModelRequestEvent(
                 model_name=self._invocation_identity[0],
                 provider=self._invocation_identity[1],
@@ -1183,8 +1299,8 @@ class _CaptureOffLeakModel(ConformingFakeModel):
         from fairlib.core.events import ModelRequestEvent
         from fairlib.core.model_invocation import request_digest
 
-        assert self._event_bus is not None and self._invocation_identity
-        self._event_bus.emit(
+        assert self._observed() and self._invocation_identity
+        self._emit_event(
             ModelRequestEvent(
                 model_name=self._invocation_identity[0],
                 provider=self._invocation_identity[1],
@@ -1198,8 +1314,8 @@ class _CaptureOffLeakModel(ConformingFakeModel):
 class _CaptureOnModel(ConformingFakeModel):
     """Opts in through the interface helper and passes its rendered text."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
         self._init_capture_rendered_prompt(True)
 
     def _emit_request(self, messages, roles, rendered=None) -> None:
@@ -1242,6 +1358,8 @@ class _NoStreamingModel(ConformingFakeModel):
             vision=True,
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
+            tool_results=False,
+            max_stop_sequences=None,
         )
 
 
@@ -1278,3 +1396,765 @@ def test_request_event_skips_the_stream_half_without_streaming():
     report = check_chat_model_conformance(_case(_NoStreamingModel()))
     assert _status(report, "request_event") is CheckStatus.PASSED
     assert "declares no streaming" in _detail(report, "request_event")
+
+
+# The message-role contract checks.
+
+
+def _finding(check_name: str, case: ChatModelConformanceCase):
+    from fairlib.conformance import chat_models
+
+    check = dict(chat_models._CHECKS).get(check_name) or getattr(
+        chat_models, f"_check_{check_name}"
+    )
+    return asyncio.run(check(case))
+
+
+class _FalseToolResultsModel(ConformingFakeModel):
+    """The conforming fake declaring no native tool results: it refuses tool turns."""
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return replace(super().get_model_capabilities(), tool_results=False)
+
+
+class _SkipsRoleCheck(ConformingFakeModel):
+    """Sends whatever it is given; the base for the models that skip the role check."""
+
+    def _record(self, messages, options=None) -> None:
+        self._emit_request(messages, tuple(m.role for m in messages))
+        self.requests.append(
+            {
+                "payload": [
+                    (m.role, m.content, (), m.tool_calls, m.tool_call_id)
+                    for m in messages
+                ],
+                "generation": dict(options or {}),
+            }
+        )
+
+
+class _HoistingModel(_SkipsRoleCheck):
+    """Moves the last user turn into the system instruction."""
+
+    def _record(self, messages, options=None) -> None:
+        if len(messages) > 2 and messages[-1].role == "user":
+            system = Message(
+                role="system", content=f"{messages[0].content} {messages[-1].content}"
+            )
+            messages = [system, *messages[1:-1]]
+        super()._record(messages, options)
+
+
+class _ReorderingModel(_SkipsRoleCheck):
+    """Sends the non-system turns in reverse order."""
+
+    def _record(self, messages, options=None) -> None:
+        head = [m for m in messages if m.role == "system"]
+        tail = [m for m in messages if m.role != "system"]
+        super()._record(head + tail[::-1], options)
+
+
+class _DropsLastTurnModel(_SkipsRoleCheck):
+    def _record(self, messages, options=None) -> None:
+        super()._record(messages[:-1], options)
+
+
+def test_message_order_delivery_passes_a_conforming_model():
+    finding = _finding("message_order_delivery", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_HoistingModel, "out of order"),
+        (_ReorderingModel, "out of order"),
+        (_DropsLastTurnModel, "0 time(s)"),
+    ],
+)
+def test_message_order_delivery_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("message_order_delivery", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+def test_message_order_delivery_skips_without_a_recording_hook():
+    finding = _finding(
+        "message_order_delivery", _case(ConformingFakeModel(), recorded_request=None)
+    )
+    assert finding.status is CheckStatus.SKIPPED
+
+
+class _HoistsLateSystemModel(_SkipsRoleCheck):
+    def _record(self, messages, options=None) -> None:
+        systems = [m for m in messages if m.role == "system"]
+        rest = [m for m in messages if m.role != "system"]
+        super()._record(systems + rest, options)
+
+
+class _SendsLateSystemInPlaceModel(_SkipsRoleCheck):
+    """Sends a late system message where it stands."""
+
+
+class _UntypedRefusalModel(ConformingFakeModel):
+    def _checked_messages(self, messages):
+        if any(m.role == "system" for m in messages[1:]):
+            raise ValueError("late system message")
+        return super()._checked_messages(messages)
+
+
+class _DegradingRefusalModel(ConformingFakeModel):
+    def _checked_messages(self, messages):
+        if any(m.role == "system" for m in messages[1:]):
+            raise DegradedResponse.for_kind(
+                DegradedResponse.Kind.BAD_REQUEST, "late system", provider="fake"
+            )
+        return super()._checked_messages(messages)
+
+
+class _AcceptsUnknownRoleModel(ConformingFakeModel):
+    def _checked_messages(self, messages):
+        return super()._checked_messages(
+            [m for m in messages if m.role in ("system", "user", "assistant", "tool")]
+        )
+
+
+def test_non_leading_system_refusal_passes_a_conforming_model():
+    finding = _finding("non_leading_system_refusal", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_HoistsLateSystemModel, "accepted a system message after"),
+        (_SendsLateSystemInPlaceModel, "accepted a system message after"),
+        (_UntypedRefusalModel, "ValueError"),
+        (_DegradingRefusalModel, "DegradedResponse"),
+        (_AcceptsUnknownRoleModel, "accepted a role outside"),
+    ],
+)
+def test_non_leading_system_refusal_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("non_leading_system_refusal", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+class _RemapsToolToSystemModel(ConformingFakeModel):
+    """Declares tool results but sends the tool turn as a system message."""
+
+    def _record(self, messages, options=None) -> None:
+        self._checked_messages(messages)
+        remapped = [
+            Message(role="system", content=m.content) if m.role == "tool" else m
+            for m in messages
+        ]
+        self._emit_request(messages, tuple(m.role for m in remapped))
+        self.requests.append(
+            {"payload": [(m.role, m.content, m.tool_calls) for m in remapped]}
+        )
+
+
+class _CarriesWhileDeclaringFalseModel(_SkipsRoleCheck):
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return replace(super().get_model_capabilities(), tool_results=False)
+
+
+class _RefusesWhileDeclaringTrueModel(ConformingFakeModel):
+    def _checked_messages(self, messages):
+        if any(m.role == "tool" for m in messages):
+            raise ConfigurationError("no tool turns here")
+        return super()._checked_messages(messages)
+
+
+class _AcceptsUnpairedModel(ConformingFakeModel):
+    def _checked_messages(self, messages):
+        return messages
+
+
+def test_tool_result_handling_passes_a_carrying_model():
+    finding = _finding("tool_result_handling", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert finding.detail.startswith("carries a paired tool turn")
+
+
+def test_tool_result_handling_passes_a_refusing_model():
+    finding = _finding("tool_result_handling", _case(_FalseToolResultsModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert finding.detail.startswith("refuses tool turns")
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_RemapsToolToSystemModel, "request event reports roles"),
+        (
+            _CarriesWhileDeclaringFalseModel,
+            "does not declare tool_results but accepted",
+        ),
+        (_RefusesWhileDeclaringTrueModel, "declares tool_results but refused"),
+        (_AcceptsUnpairedModel, "accepted an unkeyed tool message"),
+    ],
+)
+def test_tool_result_handling_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("tool_result_handling", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+def test_a_refusal_check_runs_every_entry_of_a_streaming_model():
+    model = _CountingModel()
+    finding = _finding("non_leading_system_refusal", _case(model))
+    assert finding.status is CheckStatus.PASSED
+    assert model.calls == {"invoke": 2, "ainvoke": 2, "stream": 2, "astream": 2}
+
+
+class _SkipsRoleCheckOnStreamModel(ConformingFakeModel):
+    """Checks roles on every entry but stream."""
+
+    def stream(self, messages, **kwargs):
+        self._enforce_model_capability()
+        self._emit_request(messages, tuple(m.role for m in messages))
+        self.requests.append({"payload": [(m.role, m.content) for m in messages]})
+        yield Message(role="assistant", content=self.reply_text)
+
+
+def test_a_role_check_forgotten_on_one_entry_fails():
+    finding = _finding(
+        "non_leading_system_refusal", _case(_SkipsRoleCheckOnStreamModel())
+    )
+    assert finding.status is CheckStatus.FAILED
+    assert finding.detail.startswith("stream accepted")
+
+
+class _SkipsGateOnInvokeModel(ConformingFakeModel):
+    """Consults the capability bag on every entry but invoke."""
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        with self._invocation(messages) as call:
+            self._record(messages, kwargs)
+            return call.completed(self._reply())
+
+
+def test_a_capability_gate_forgotten_on_one_entry_fails():
+    report = check_chat_model_conformance(_case(_SkipsGateOnInvokeModel()))
+    assert _status(report, "model_capability_gating") is CheckStatus.FAILED
+    assert _detail(report, "model_capability_gating").startswith("invoke accepted")
+
+
+class _SkipsImageRefusalOnStreamModel(_RefusingTextModel):
+    """Refuses images on every entry but stream, where they are dropped."""
+
+    def stream(self, messages, **kwargs):
+        self._enforce_model_capability()
+        ConformingFakeModel._record(
+            self, [Message(role=m.role, content=m.content) for m in messages]
+        )
+        yield Message(role="assistant", content=self.reply_text)
+
+
+def test_an_image_refusal_forgotten_on_one_entry_fails():
+    report = check_chat_model_conformance(_case(_SkipsImageRefusalOnStreamModel()))
+    assert _status(report, "vision_image_handling") is CheckStatus.FAILED
+    assert _detail(report, "vision_image_handling").startswith("stream accepted")
+
+
+def test_the_gate_and_the_image_refusal_run_on_every_entry_of_a_conforming_model():
+    report = check_chat_model_conformance(_case(_RefusingTextModel()))
+    assert _status(report, "vision_image_handling") is CheckStatus.PASSED
+    assert "on every entry" in _detail(report, "vision_image_handling")
+    assert _status(report, "model_capability_gating") is CheckStatus.PASSED
+
+
+# The bind contract: fan-out and unbind.
+
+
+class _ReplacingBindModel(ConformingFakeModel):
+    """Keeps only the last bus bound, the pre-fan-out behavior."""
+
+    def bind_event_bus(self, bus) -> None:
+        self._bound_buses = {}
+        super().bind_event_bus(bus)
+
+
+class _DoubleDeliveryModel(ConformingFakeModel):
+    """Delivers every event twice to each bus."""
+
+    def _emit_event(self, event) -> None:
+        super()._emit_event(event)
+        super()._emit_event(event)
+
+
+class _IgnoresUnbindModel(ConformingFakeModel):
+    def unbind_event_bus(self, bus) -> None:
+        return None
+
+
+class _DropsOnFirstUnbindModel(ConformingFakeModel):
+    """Forgets a bus at its first unbind however often it was bound."""
+
+    def unbind_event_bus(self, bus) -> None:
+        if self._bound_buses:
+            self._bound_buses.pop(id(bus), None)
+
+
+def test_bus_fan_out_passes_a_conforming_model():
+    finding = _finding("bus_fan_out", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_ReplacingBindModel, "two bound buses heard 0 and 2"),
+        (_DoubleDeliveryModel, "the same event more than once"),
+        (_IgnoresUnbindModel, "an unbound bus still heard"),
+        (_DropsOnFirstUnbindModel, "bound twice and unbound once heard 0"),
+    ],
+)
+def test_bus_fan_out_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("bus_fan_out", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+class _NoStreamUsageModel(ConformingFakeModel):
+    def _chunks(self) -> List[Message]:
+        return [Message(role="assistant", content=self.reply_text)]
+
+
+class _EarlyStreamUsageModel(ConformingFakeModel):
+    def _chunks(self) -> List[Message]:
+        head, tail = super()._chunks()
+        return [
+            Message(role="assistant", content=head.content, usage=tail.usage),
+            tail,
+        ]
+
+
+def test_streaming_usage_passes_a_conforming_model():
+    finding = _finding("streaming_usage", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_NoStreamUsageModel, "the last chunk of stream carries no Usage"),
+        (_EarlyStreamUsageModel, "stream carried a Usage before its last chunk"),
+    ],
+)
+def test_streaming_usage_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("streaming_usage", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+def test_streaming_usage_skips_a_model_that_does_not_stream():
+    finding = _finding("streaming_usage", _case(_NoStreamingModel()))
+    assert finding.status is CheckStatus.SKIPPED
+
+
+class _SkipsOptionCheckOnAstreamModel(ConformingFakeModel):
+    """Checks options on every entry but astream, where anything passes."""
+
+    async def astream(self, messages, **kwargs):
+        self._enforce_model_capability()
+        self._checked_messages(messages)
+        self._emit_request(messages, tuple(m.role for m in messages))
+        self.requests.append({"payload": [(m.role, m.content) for m in messages]})
+        for chunk in self._chunks():
+            yield chunk
+
+
+def test_an_option_check_forgotten_on_one_entry_fails():
+    finding = _finding(
+        "generation_option_handling", _case(_SkipsOptionCheckOnAstreamModel())
+    )
+    assert finding.status is CheckStatus.FAILED
+    assert finding.detail.startswith("astream accepted a request body option")
+
+
+class _IgnoresRunOptionsModel(ConformingFakeModel):
+    """Checks call keywords but never reads the run's options."""
+
+    def _checked_call_options(self, kwargs):
+        from fairlib.core.generation_options import canonical_option_names
+
+        return self._checked_option_names(canonical_option_names(kwargs))
+
+
+def test_a_model_that_drops_the_run_options_fails():
+    finding = _finding("generation_option_handling", _case(_IgnoresRunOptionsModel()))
+    assert finding.status is CheckStatus.FAILED
+    assert "generation_options_scope does not reach the request" in finding.detail
+
+
+class _PositionalOnlyModel(ConformingFakeModel):
+    """Takes no construction keywords: ModelManager could not build it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+
+
+class _NamelessModel(ConformingFakeModel):
+    def describe_config(self) -> ModelDescription:
+        return replace(super().describe_config(), model_name="  ")
+
+
+def test_construction_passes_a_conforming_model():
+    finding = _finding("construction", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_PositionalOnlyModel, "does not accept model_name, timeout, options"),
+        (_NamelessModel, "model_name is not a non-empty str"),
+    ],
+)
+def test_construction_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("construction", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+def test_the_chat_model_docstring_names_every_check():
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    doc = AbstractChatModel.__doc__ or ""
+    missing = [name for name in CHAT_MODEL_CHECKS if name not in doc]
+    assert missing == []
+
+
+# The stop-count limit.
+
+
+def test_the_suite_runs_twenty_eight_checks():
+    assert len(CHAT_MODEL_CHECKS) == 28
+    assert "construction_stop_merge" in CHAT_MODEL_CHECKS
+    assert "tool_calls_role_refusal" in CHAT_MODEL_CHECKS
+    assert "option_synonym_handling" in CHAT_MODEL_CHECKS
+    assert "stop_sequence_limit" in CHAT_MODEL_CHECKS
+
+
+def test_a_declared_stop_limit_that_is_enforced_passes():
+    finding = _finding("stop_sequence_limit", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "3" in finding.detail
+
+
+def test_the_declared_limit_itself_is_carried_to_the_request():
+    model = ConformingFakeModel()
+    _finding("stop_sequence_limit", _case(model))
+    carried = [r for r in model.requests if len(r["generation"].get("stop", ())) == 3]
+    assert carried
+
+
+def test_no_declared_stop_limit_is_skipped_with_the_reason():
+    model = ConformingFakeModel()
+    model.max_stop = None
+    finding = _finding("stop_sequence_limit", _case(model))
+    assert finding.status is CheckStatus.SKIPPED
+    assert "no stop-sequence limit" in finding.detail
+
+
+class _NoStopModel(ConformingFakeModel):
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=True,
+            tool_calling=False,
+            vision=True,
+            max_context_window=None,
+            generation_options=frozenset(GENERATION_OPTION_NAMES - {"stop"}),
+            tool_results=True,
+            max_stop_sequences=2,
+        )
+
+
+def test_a_model_that_does_not_carry_stop_is_skipped():
+    finding = _finding("stop_sequence_limit", _case(_NoStopModel()))
+    assert finding.status is CheckStatus.SKIPPED
+    assert "does not carry stop" in finding.detail
+
+
+class _UnenforcedStopLimitModel(ConformingFakeModel):
+    """Declares a limit of 3 but lets a longer stop list through to the transport."""
+
+    def _checked_call_options(self, kwargs):
+        options = dict(kwargs)
+        stop = options.pop("stop", None)
+        checked = super()._checked_call_options(options)
+        if stop is not None:
+            checked["stop"] = stop
+        return checked
+
+    def _merged(self, call: Dict[str, Any]) -> Dict[str, Any]:
+        return {**self.options, **call}
+
+
+def test_a_declared_limit_that_is_not_enforced_fails():
+    finding = _finding("stop_sequence_limit", _case(_UnenforcedStopLimitModel()))
+    assert finding.status is CheckStatus.FAILED
+    assert "4 stop sequences" in finding.detail
+
+
+class _OverRefusingStopModel(ConformingFakeModel):
+    """Declares a limit of 3 but refuses even 3 stop sequences."""
+
+    def _checked_call_options(self, kwargs):
+        stop = kwargs.get("stop")
+        if isinstance(stop, list) and len(stop) >= 3:
+            from fairlib.core.errors import ConfigurationError
+
+            raise ConfigurationError("too many stops")
+        return super()._checked_call_options(kwargs)
+
+
+def test_a_model_that_refuses_its_own_declared_limit_fails():
+    finding = _finding("stop_sequence_limit", _case(_OverRefusingStopModel()))
+    assert finding.status is CheckStatus.FAILED
+    assert "the declared limit" in finding.detail
+
+
+class _HugeStopLimitModel(ConformingFakeModel):
+    max_stop = 2**40
+
+
+def test_a_limit_too_large_to_probe_is_skipped_without_building_the_list():
+    finding = _finding("stop_sequence_limit", _case(_HugeStopLimitModel()))
+    assert finding.status is CheckStatus.SKIPPED
+    assert "too large to probe" in finding.detail
+
+
+# Only an assistant message carries tool_calls.
+
+
+class _SendsUserToolCallsModel(ConformingFakeModel):
+    """Checks roles but strips tool_calls off a user message before the check."""
+
+    def _checked_messages(self, messages):
+        return super()._checked_messages(
+            [
+                Message(role=m.role, content=m.content)
+                if m.role == "user" and m.tool_calls
+                else m
+                for m in messages
+            ]
+        )
+
+
+class _UntypedUserToolCallsRefusalModel(ConformingFakeModel):
+    def _checked_messages(self, messages):
+        if any(m.role == "user" and m.tool_calls for m in messages):
+            raise KeyError("function")
+        return super()._checked_messages(messages)
+
+
+def test_tool_calls_role_refusal_passes_a_conforming_model():
+    finding = _finding("tool_calls_role_refusal", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_SendsUserToolCallsModel, "accepted a user message carrying tool_calls"),
+        (_UntypedUserToolCallsRefusalModel, "KeyError"),
+    ],
+)
+def test_tool_calls_role_refusal_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("tool_calls_role_refusal", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+# Provider option synonyms.
+
+
+class _NoSynonymModel(ConformingFakeModel):
+    provider_option_names = frozenset()
+    provider_option_aliases = MappingProxyType({})
+
+
+class _CountingNoSynonymModel(_NoSynonymModel, _CountingModel):
+    pass
+
+
+class _AcceptsDoubleNamingModel(ConformingFakeModel):
+    """Drops the synonym before the option rule, so both names are accepted."""
+
+    def _checked_call_options(self, kwargs):
+        kept = {k: v for k, v in kwargs.items() if k != "fake_budget"}
+        return super()._checked_call_options(kept)
+
+
+class _SynonymOfAnUncarriedOptionModel(ConformingFakeModel):
+    provider_option_names = frozenset({"fake_k"})
+    provider_option_aliases = MappingProxyType({"fake_k": "top_k"})
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        record = super().get_model_capabilities()
+        return replace(record, generation_options=record.generation_options - {"top_k"})
+
+
+class _MalformedSynonymModel(ConformingFakeModel):
+    provider_option_names = frozenset({"fake_budget"})
+    provider_option_aliases = [("fake_budget", "max_tokens")]  # type: ignore[assignment]
+
+
+def test_option_synonym_handling_skips_a_model_without_synonyms():
+    finding = _finding("option_synonym_handling", _case(_NoSynonymModel()))
+    assert finding.status is CheckStatus.SKIPPED
+
+
+def test_option_synonym_handling_passes_a_model_whose_synonyms_are_refused_beside_their_option():
+    finding = _finding("option_synonym_handling", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_AcceptsDoubleNamingModel, "accepted max_tokens named together"),
+        (_SynonymOfAnUncarriedOptionModel, "does not carry"),
+        (_MalformedSynonymModel, "provider_option_aliases is refused"),
+    ],
+)
+def test_option_synonym_handling_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("option_synonym_handling", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+def test_a_model_without_synonyms_spends_four_calls_fewer():
+    model = _CountingNoSynonymModel()
+    report = check_chat_model_conformance(_case(model))
+    assert report.ok, report.render()
+    assert sum(model.calls.values()) == 77
+    assert model.refusals == 41
+
+
+# The construction stop layer.
+
+
+class _ReplacingConstructionStopModel(ConformingFakeModel):
+    """Lets a call's options replace the construction options per name, stop included."""
+
+    def _merged(self, call: Dict[str, Any]) -> Dict[str, Any]:
+        return {**self.options, **call}
+
+
+class _UncountedConstructionStopModel(ConformingFakeModel):
+    """Adds the construction stop to the call's but never counts it against the limit."""
+
+    def _merged(self, call: Dict[str, Any]) -> Dict[str, Any]:
+        merged = {**self.options, **call}
+        stops = list(self.options.get("stop", [])) + list(call.get("stop", []))
+        if stops:
+            merged["stop"] = stops
+        return merged
+
+
+def test_construction_stop_merge_passes_a_conforming_model():
+    finding = _finding("construction_stop_merge", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "3" in finding.detail
+
+
+def test_construction_stop_merge_carries_both_stops_to_the_request():
+    built: List[ConformingFakeModel] = []
+    model = ConformingFakeModel()
+    factory = _construction_stop_factory(model)
+
+    def recording(stop: str) -> ChatModelConformanceCase:
+        case = factory(stop)
+        built.append(case.model)
+        return case
+
+    _finding("construction_stop_merge", _case(model, construction_stop_case=recording))
+    (subject,) = built
+    stops = [r["generation"].get("stop") for r in subject.requests]
+    assert any(
+        stop is not None and len(stop) == 2 and stop[0].endswith("construction-stop")
+        for stop in stops
+    ), stops
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_ReplacingConstructionStopModel, "does not reach the request payload"),
+        (_UncountedConstructionStopModel, "accepted"),
+    ],
+)
+def test_construction_stop_merge_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("construction_stop_merge", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+def test_construction_stop_merge_skips_without_a_construction_stop_case():
+    case = _case(ConformingFakeModel(), construction_stop_case=None)
+    finding = _finding("construction_stop_merge", case)
+    assert finding.status is CheckStatus.SKIPPED
+    assert "construction stop" in finding.detail
+
+
+def test_construction_stop_merge_skips_a_model_that_does_not_carry_stop():
+    finding = _finding("construction_stop_merge", _case(_NoStopModel()))
+    assert finding.status is CheckStatus.SKIPPED
+    assert "does not carry stop" in finding.detail
+
+
+def test_construction_stop_merge_without_a_limit_checks_the_carriage_only():
+    model = ConformingFakeModel()
+    model.max_stop = None
+    finding = _finding("construction_stop_merge", _case(model))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "no stop-sequence limit" in finding.detail
+
+
+def test_construction_stop_merge_with_a_limit_of_one_still_refuses_the_pair():
+    model = ConformingFakeModel()
+    model.max_stop = 1
+    finding = _finding("construction_stop_merge", _case(model))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    model = _UncountedConstructionStopModel()
+    model.max_stop = 1
+    finding = _finding("construction_stop_merge", _case(model))
+    assert finding.status is CheckStatus.FAILED
+
+
+def test_construction_stop_merge_fails_when_the_case_factory_raises():
+    def broken(stop: str) -> ChatModelConformanceCase:
+        raise ConfigurationError("cannot build")
+
+    case = _case(ConformingFakeModel(), construction_stop_case=broken)
+    finding = _finding("construction_stop_merge", case)
+    assert finding.status is CheckStatus.FAILED
+    assert "construction_stop_case raised" in finding.detail
+
+
+def test_construction_stop_merge_fails_when_the_factory_returns_no_case():
+    case = _case(ConformingFakeModel(), construction_stop_case=lambda stop: object())
+    finding = _finding("construction_stop_merge", case)
+    assert finding.status is CheckStatus.FAILED
+    assert "did not return a ChatModelConformanceCase" in finding.detail
+
+
+def test_the_construction_stop_model_spends_five_calls():
+    built: List[_CountingModel] = []
+
+    def build(stop: str) -> ChatModelConformanceCase:
+        subject = _CountingModel(options={"stop": [stop]})
+        built.append(subject)
+        return _case(subject, construction_stop_case=None)
+
+    model = _CountingModel()
+    report = check_chat_model_conformance(_case(model, construction_stop_case=build))
+    assert report.ok, report.render()
+    (subject,) = built
+    # One carried call, then the over-long pair refused on every entry.
+    assert subject.calls == {"invoke": 1, "ainvoke": 2, "stream": 1, "astream": 1}

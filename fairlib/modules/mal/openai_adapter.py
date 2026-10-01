@@ -5,6 +5,7 @@ OpenAI's chat completion models, conforming to the AbstractChatModel interface.
 """
 
 import os
+from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -34,8 +35,7 @@ else:
         AsyncOpenAI = None
         OPENAI_INSTALLED = False
 
-from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
-from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.errors import AdapterError, DegradedResponse
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
@@ -44,7 +44,10 @@ from fairlib.core.interfaces.llm import (
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
-from fairlib.modules.mal.usage_mapping import usage_from_openai_response
+from fairlib.modules.mal.usage_mapping import (
+    OpenAIStreamTally,
+    usage_from_openai_response,
+)
 
 logger = get_logger(__name__)
 
@@ -61,8 +64,15 @@ def _payload_roles(prepared: List["ChatCompletionMessageParam"]) -> List[Role]:
 class OpenAIAdapter(AbstractChatModel):
     """Adapter for OpenAI chat models via the official openai library.
 
-    Supports sync and async invocation, streaming, and tool calling.
+    Supports sync and async invocation and streaming. It declares neither
+    tool_calling nor tool_results: it sends no tool definitions, and it
+    refuses a role "tool" message and an assistant message carrying
+    tool_calls (AbstractChatModel._checked_messages).
     """
+
+    # The API's own output-budget name, which max_tokens aliases onto.
+    provider_option_names = frozenset({"max_completion_tokens"})
+    provider_option_aliases = MappingProxyType({"max_completion_tokens": "max_tokens"})
 
     def __init__(
         self,
@@ -99,7 +109,9 @@ class OpenAIAdapter(AbstractChatModel):
                 provider="openai",
             )
 
-        self._resilience = Resilience(provider="openai", timeout=timeout)
+        self._resilience = Resilience(
+            provider="openai", timeout=timeout, emit=self._emit_event
+        )
         self.timeout = self._resilience.timeout
         # The SDK-native timeout is what cancels a hung request (the SDK
         # default is 600s); the async Resilience deadline sits on top of it.
@@ -119,12 +131,11 @@ class OpenAIAdapter(AbstractChatModel):
         )
 
     def _normalize_token_budget(self, options: Dict[str, Any]) -> Dict[str, Any]:
-        """Alias max_tokens onto max_completion_tokens; refuse both spellings."""
-        if "max_tokens" in options and "max_completion_tokens" in options:
-            raise ConfigurationError(
-                "OpenAIAdapter options cannot set both 'max_tokens' and "
-                "'max_completion_tokens'; use one token-budget name."
-            )
+        """Alias max_tokens onto max_completion_tokens.
+
+        The options were held to the option rule, which refuses both
+        spellings in one mapping, so at most one is present.
+        """
         if "max_tokens" in options:
             options = dict(options)
             options["max_completion_tokens"] = options.pop("max_tokens")
@@ -133,42 +144,33 @@ class OpenAIAdapter(AbstractChatModel):
     def _prepare_messages(
         self, messages: List[Message]
     ) -> List["ChatCompletionMessageParam"]:
-        """Convert Message objects to the dict shape the OpenAI API expects."""
+        """Convert Message objects to the dict shape the OpenAI API expects.
+
+        The messages are sent as given, in order; the role contract is
+        checked first, so no tool turn and no late system message reaches
+        the API.
+        """
+        self._checked_messages(messages)
         self._refuse_images_without_vision(messages)
         prepared_messages: List[Dict[str, Any]] = []
         for msg in messages:
-            # OpenAI accepts role="tool" only when tool_call_id pairs it with
-            # a prior assistant tool_calls entry, so an unkeyed tool result
-            # is sent as system text instead.
-            if msg.role == "tool" and not msg.tool_call_id:
-                prepared_messages.append(
-                    {"role": "system", "content": msg.content or ""}
-                )
-                continue
             msg_dict: Dict[str, Any] = {
                 "role": msg.role,
                 "content": msg.content or "",
             }
             if msg.name:
                 msg_dict["name"] = msg.name
-
-            if msg.tool_calls:
-                msg_dict["tool_calls"] = list(msg.tool_calls)
-
-            # OpenAI rejects tool_call_id on any role other than "tool".
-            if msg.role == "tool" and msg.tool_call_id:
-                msg_dict["tool_call_id"] = msg.tool_call_id
-
             prepared_messages.append(msg_dict)
-        # The wire shape is wider than the SDK's per-role dicts in one way:
-        # a tool result keeps its name, which OpenAI-compatible servers read
-        # and the SDK's tool message does not declare.
         return cast("List[ChatCompletionMessageParam]", prepared_messages)
 
     def _request_options(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        """Merge call options; call-time max_tokens overrides a stored budget."""
+        """Merge call options over the stored ones; stop sequences add up.
+
+        A call-time max_tokens overrides a stored budget; a call's stop
+        sequences add to the construction stop (_merged_option_layers).
+        """
         call = self._normalize_token_budget(self._checked_call_options(kwargs))
-        return {**self.options, **call}
+        return self._merged_option_layers(self.options, call)
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
@@ -193,7 +195,6 @@ class OpenAIAdapter(AbstractChatModel):
                     Message(
                         role="assistant",
                         content=response_message.content,
-                        tool_calls=response_message.tool_calls,
                         usage=usage_from_openai_response(response),
                     )
                 )
@@ -225,7 +226,6 @@ class OpenAIAdapter(AbstractChatModel):
                     return Message(
                         role="assistant",
                         content=response_message.content,
-                        tool_calls=response_message.tool_calls,
                         usage=usage_from_openai_response(response),
                     )
                 except Exception as e:
@@ -236,7 +236,9 @@ class OpenAIAdapter(AbstractChatModel):
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """
         Stream the response synchronously; the SDK-native timeout bounds
-        each read, so a stalled stream raises a typed TIMEOUT.
+        each read, so a stalled stream raises a typed TIMEOUT. The stream
+        asks for the usage record (stream_options include_usage), and the
+        last chunk carries it with the finish reason.
 
         Raises:
             DegradedResponse: when the OpenAI client raises, rather than
@@ -246,22 +248,31 @@ class OpenAIAdapter(AbstractChatModel):
         kwargs = self._request_options(kwargs)
         openai_messages = self._prepare_messages(messages)
         self._emit_request(messages, _payload_roles(openai_messages))
+        tally = OpenAIStreamTally()
         try:
             stream = self.sync_client.chat.completions.create(
-                model=self.model_name, messages=openai_messages, stream=True, **kwargs
+                model=self.model_name,
+                messages=openai_messages,
+                stream=True,
+                stream_options={"include_usage": True},
+                **kwargs,
             )
             for chunk in stream:
-                delta = chunk.choices[0].delta
-                if delta and delta.content:
-                    yield Message(role="assistant", content=delta.content)
+                text = tally.text(chunk)
+                if text:
+                    yield Message(role="assistant", content=text)
         except Exception as e:
             raise DegradedResponse.classify(e, provider="openai") from e
+        usage = tally.usage()
+        if usage is not None:
+            yield Message(role="assistant", content="", usage=usage)
 
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
         """
-        Stream the response asynchronously.
+        Stream the response asynchronously. As in stream, the last chunk
+        carries the usage record with the finish reason.
 
         Raises:
             DegradedResponse: when the OpenAI client raises, rather than
@@ -273,32 +284,33 @@ class OpenAIAdapter(AbstractChatModel):
         self._emit_request(messages, _payload_roles(openai_messages))
 
         async def _call() -> AsyncIterator[Message]:
+            tally = OpenAIStreamTally()
             try:
                 stream = await self.async_client.chat.completions.create(
                     model=self.model_name,
                     messages=openai_messages,
                     stream=True,
+                    stream_options={"include_usage": True},
                     **kwargs,
                 )
                 async for chunk in stream:
-                    delta = chunk.choices[0].delta
-                    if delta and delta.content:
-                        yield Message(role="assistant", content=delta.content)
+                    text = tally.text(chunk)
+                    if text:
+                        yield Message(role="assistant", content=text)
             except Exception as e:
                 raise DegradedResponse.classify(e, provider="openai") from e
+            usage = tally.usage()
+            if usage is not None:
+                yield Message(role="assistant", content="", usage=usage)
 
         async for msg in self._resilience.stream_async(_call):
             yield msg
-
-    def bind_event_bus(self, bus: AbstractEventBus) -> None:
-        super().bind_event_bus(bus)
-        self._resilience.bind_event_bus(bus)
 
     def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's known capabilities."""
         return ModelCapabilities(
             streaming=True,
-            tool_calling=True,
+            tool_calling=False,
             vision=False,
             max_context_window=128000,
             # top_k is not a Chat Completions parameter; the rest are.
@@ -313,4 +325,9 @@ class OpenAIAdapter(AbstractChatModel):
                     "top_p",
                 }
             ),
+            # No fairlib producer sends a paired tool turn to this adapter,
+            # and none is proven live, so native tool results are refused.
+            tool_results=False,
+            # The chat completions API takes up to 4 stop sequences.
+            max_stop_sequences=4,
         )

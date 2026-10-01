@@ -166,6 +166,49 @@ def usage_from_openai_response(response: object) -> Optional[Usage]:
     )
 
 
+class OpenAIStreamTally:
+    """What an OpenAI chunk stream reports along the way: text, finish reason, usage.
+
+    With stream_options include_usage the API sends the usage record on a
+    final chunk with no choices, after the chunk that carries the finish
+    reason; the tally keeps both so the stream's last Message carries one
+    Usage. Every read goes through the same guarded accessors as a one-shot
+    response.
+    """
+
+    def __init__(self) -> None:
+        self._finish: object = None
+        self._usage: object = None
+        self._model: object = None
+
+    def text(self, chunk: object) -> str:
+        """The chunk's content delta ("" for none), recording what else it reports."""
+        model = _attr(chunk, "model")
+        if model is not None:
+            self._model = model
+        usage = _attr(chunk, "usage")
+        if usage is not None:
+            self._usage = usage
+        choice = _first_choice(chunk)
+        if choice is None:
+            return ""
+        finish = _attr(choice, "finish_reason")
+        if finish is not None:
+            self._finish = finish
+        content = _attr(_attr(choice, "delta"), "content")
+        return exact_str(content) if exact_isinstance(content, str) else ""
+
+    def usage(self) -> Optional[Usage]:
+        """The stream's Usage, or None when it reported nothing usable."""
+        return build_usage(
+            prompt_tokens=_attr(self._usage, "prompt_tokens"),
+            completion_tokens=_attr(self._usage, "completion_tokens"),
+            model=self._model,
+            raw_done_reason=self._finish,
+            vocabulary=OPENAI_FINISH_REASONS,
+        )
+
+
 def usage_from_openai_json(body: Any) -> Optional[Usage]:
     """Map an OpenAI-shaped JSON body, as an OpenAI-compatible server returns it."""
     usage = _item(body, "usage")
@@ -285,6 +328,10 @@ def usage_from_local_counts(
             and completion >= budget
         )
         raw_done = "length" if hit_budget else "stop"
+    elif ended_on_its_own:
+        # Known to have ended on its own (a stop string or an end id) even
+        # when the completion could not be counted.
+        raw_done = "stop"
     return build_usage(
         prompt_tokens=prompt_tokens,
         completion_tokens=completion,

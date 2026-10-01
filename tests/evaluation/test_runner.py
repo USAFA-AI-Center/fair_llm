@@ -94,6 +94,8 @@ class ScriptedChatModel(AbstractChatModel):
             vision=False,
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
+            tool_results=False,
+            max_stop_sequences=None,
         )
 
     def describe_config(self) -> ModelDescription:
@@ -248,6 +250,7 @@ _GAP_BY_KIND = {
     _KIND.BAD_REQUEST: False,
     _KIND.CONTEXT_LENGTH: False,
     _KIND.MALFORMED_RESPONSE: False,
+    _KIND.NOT_FOUND: False,
     _KIND.RESOURCE_EXHAUSTED: False,
     _KIND.UNKNOWN: False,
 }

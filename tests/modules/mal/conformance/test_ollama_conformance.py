@@ -13,6 +13,7 @@ httpx = pytest.importorskip("httpx", reason="httpx not installed")
 
 from fairlib.conformance import (
     ChatModelConformanceCase,
+    CheckStatus,
     acheck_chat_model_conformance,
 )
 from fairlib.core.message import Message
@@ -47,8 +48,15 @@ class _FakeStreamResponse:
         )
 
 
-def _conforming_case() -> ChatModelConformanceCase:
-    adapter = OllamaAdapter(model_name="conformance-llama", vision=True)
+def _conforming_case(options=None) -> ChatModelConformanceCase:
+    """The case over a fresh adapter; options are its construction options.
+
+    The case built without options supplies construction_stop_case, which
+    builds this case again with one construction stop.
+    """
+    adapter = OllamaAdapter(
+        model_name="conformance-llama", vision=True, options=options
+    )
 
     response = MagicMock()
     response.raise_for_status = MagicMock()
@@ -60,14 +68,28 @@ def _conforming_case() -> ChatModelConformanceCase:
         "total_duration": 3_000_000,
         "done_reason": "stop",
     }
+    # A request carrying a tool turn reads /api/show; this reply states no
+    # native tool-result support, so the case exercises the declared-False
+    # path on purpose.
+    show = MagicMock()
+    show.raise_for_status = MagicMock()
+    show.json.return_value = {"capabilities": ["completion"], "template": ""}
+
+    async def post(url: str, **kwargs: object) -> MagicMock:
+        return show if url.endswith("/api/show") else response
+
     client = MagicMock()
-    client.post = AsyncMock(return_value=response)
+    client.post = AsyncMock(side_effect=post)
     client.stream = MagicMock(side_effect=lambda *args, **kwargs: _FakeStreamResponse())
     adapter.client = client
 
     def recorded_request() -> object:
-        call = client.post.call_args
-        return call.kwargs.get("json") if call else None
+        chats = [
+            call
+            for call in client.post.call_args_list
+            if not call.args[0].endswith("/api/show")
+        ]
+        return chats[-1].kwargs.get("json") if chats else None
 
     @contextlib.contextmanager
     def failure_mode():
@@ -88,6 +110,9 @@ def _conforming_case() -> ChatModelConformanceCase:
             images=(b"\xff\xd8\xffconformance-frame",),
         ),
         timeout_seconds=10,
+        construction_stop_case=(
+            None if options else lambda stop: _conforming_case({"stop": [stop]})
+        ),
     )
 
 
@@ -96,3 +121,5 @@ def test_ollama_adapter_conforms():
         asyncio.wait_for(acheck_chat_model_conformance(_conforming_case()), 60)
     )
     assert report.ok, report.render()
+    merge = next(f for f in report.findings if f.check == "construction_stop_merge")
+    assert merge.status is CheckStatus.PASSED, report.render()

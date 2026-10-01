@@ -8,7 +8,18 @@ import base64
 from dataclasses import dataclass, field, fields
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Dict, Literal, Mapping, Optional, Tuple, get_args
+from typing import (
+    Any,
+    Dict,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    get_args,
+)
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.json_utils import plain_data
@@ -34,10 +45,16 @@ ROLE_VOCABULARY: frozenset[str] = frozenset(get_args(Role))
 # share this one definition.
 OBSERVATION_PREFIX = "Observation: "
 
-# Metadata key stamped on every observation Message so memory can recognize
-# observations structurally regardless of role. A role=system message that
-# carries only OBSERVATION_PREFIX is also recognized, for saved histories.
+# Metadata key stamped on every observation Message so memory recognizes an
+# observation by the marker alone, whatever its role; the text prefix is never
+# read for that. A session saved before the marker existed is stamped when it
+# is loaded (SessionRecord.from_dict).
 OBSERVATION_MARKER_KEY = "fairlib.observation"
+
+# Metadata key stamped on a framework correction: the user-role turn the agent
+# commits when a reply was cut off or could not be used. current_request_index
+# skips it, so a correction is never read as the conversation's own request.
+CORRECTION_MARKER_KEY = "fairlib.correction"
 
 # Metadata key stamped on artifact re-ground messages. SummarizingMemory strips
 # earlier messages carrying it before injecting a fresh one, so re-grounds
@@ -50,6 +67,17 @@ SUMMARY_MARKER_KEY = "fairlib.summary"
 # Metadata key stamped only on the message carrying the summary body, to tell
 # it apart from the paired acknowledgement turn.
 SUMMARY_BODY_KEY = "fairlib.summary_body"
+
+# The framework marker keys a message may carry, at most one per message. A
+# caller-built user message carrying one of them is refused at the agent's
+# entry point, so user text never claims a framework role. SUMMARY_BODY_KEY is
+# not one: it rides beside SUMMARY_MARKER_KEY on the summary body only.
+FRAMEWORK_MARKER_KEYS: Tuple[str, ...] = (
+    OBSERVATION_MARKER_KEY,
+    CORRECTION_MARKER_KEY,
+    SUMMARY_MARKER_KEY,
+    RE_GROUND_MARKER_KEY,
+)
 
 # The sentinel tool name a planner emits to declare the task complete. Code
 # compares against this constant (case-insensitive, via the planner base).
@@ -96,6 +124,35 @@ def _image_bytes(entry: Any) -> bytes:
         f"Message.from_dict: an images entry is {type(entry).__name__}; "
         "expected base64 text or bytes."
     )
+
+
+def _read_only(value: Any, active: Optional[Set[int]] = None) -> Any:
+    """Return plain data with every dict as a read-only mapping and every list as a tuple.
+
+    Raises:
+        ConfigurationError: When a container holds itself, directly or
+            through another, or nests too deep to copy.
+    """
+    if not exact_isinstance(value, (dict, list, tuple)):
+        return value
+    active = set() if active is None else active
+    if id(value) in active:
+        raise ConfigurationError(
+            "Message tool_calls: an entry holds a container that contains itself."
+        )
+    active.add(id(value))
+    try:
+        if exact_isinstance(value, dict):
+            return MappingProxyType(
+                {key: _read_only(item, active) for key, item in value.items()}
+            )
+        return tuple([_read_only(item, active) for item in value])
+    except RecursionError as exc:
+        raise ConfigurationError(
+            "Message tool_calls: an entry nests too deep to copy."
+        ) from exc
+    finally:
+        active.discard(id(value))
 
 
 def _materialized(factory: Any, value: Any, field_name: str) -> Any:
@@ -215,7 +272,9 @@ class Message:
     dataclasses.replace(message, content=...). metadata is a read-only
     mapping over a private copy and tool_calls a tuple, so no holder of a
     message (an event subscriber, a lifecycle hook, a memory reader) can
-    change what memory stores. Values nested inside them are not copied.
+    add, remove or replace a metadata key or a tool call memory stores.
+    Values nested inside metadata are not copied; tool_calls entries are
+    copied and stored read-only.
     """
 
     role: Role
@@ -225,7 +284,14 @@ class Message:
     """The message text; for a tool message, the tool's output."""
 
     tool_calls: Optional[Tuple[Any, ...]] = None
-    """The tool calls the model requested, for native tool-calling APIs."""
+    """The tool calls an assistant turn carries, for native tool turns.
+
+    Each entry is the mapping {"id": str, "type": "function", "function":
+    {"name": str, "arguments": mapping}}; arguments is a mapping, and an
+    adapter whose provider wants a JSON string converts it at its own wire.
+    Entries are copied when the message is built and stored read-only.
+    tool_turn_violation states the shape and the pairing rule.
+    """
 
     name: Optional[str] = None
     """The tool that produced the content; set only on tool messages."""
@@ -286,8 +352,13 @@ class Message:
                     f"Message tool_calls is {type_name(self.tool_calls)}; "
                     "expected a list."
                 )
+            # Each entry is copied through plain_data and stored read-only, so
+            # no holder of the message can change the calls memory stores.
+            entries = _materialized(tuple, self.tool_calls, "tool_calls")
             object.__setattr__(
-                self, "tool_calls", _materialized(tuple, self.tool_calls, "tool_calls")
+                self,
+                "tool_calls",
+                tuple(_read_only(plain_data(entry)) for entry in entries),
             )
         if exact_isinstance(self.images, (list, tuple)):
             object.__setattr__(
@@ -296,16 +367,16 @@ class Message:
 
     def __reduce__(self) -> Tuple[Any, ...]:
         # A read-only mapping cannot be pickled or deep-copied, so a message
-        # reduces to its constructor arguments with metadata as a plain dict.
-        return (
-            type(self),
-            tuple(
-                dict(self.metadata)
-                if item.name == "metadata"
-                else getattr(self, item.name)
-                for item in fields(self)
-            ),
-        )
+        # reduces to its constructor arguments with metadata as a plain dict
+        # and tool_calls as plain data.
+        def argument(name: str) -> Any:
+            if name == "metadata":
+                return dict(self.metadata)
+            if name == "tool_calls" and self.tool_calls is not None:
+                return plain_data(self.tool_calls)
+            return getattr(self, name)
+
+        return (type(self), tuple(argument(item.name) for item in fields(self)))
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to a plain dict; also the stable JSON shape for session storage.
@@ -438,3 +509,119 @@ class ToolCallBatch:
             raise PlannerParseError(
                 "ToolCallBatch requires at least one action; got an empty batch."
             )
+
+
+def has_marker(message: Message, key: str) -> bool:
+    """Whether message carries the framework marker key set to exactly True.
+
+    Markers are metadata the framework writes and are never parsed from
+    content; a truthy value that is not the bool True does not count, so a
+    value's own truth method never runs. Every framework reader of a marker
+    goes through this one read.
+    """
+    return message.metadata.get(key) is True
+
+
+def coalesce_user_turns(messages: Sequence[Message]) -> List[Message]:
+    """Join each run of adjacent user messages into one user message.
+
+    The joined message carries the contents joined by one blank line and the
+    images of the run in order; its metadata is empty, its importance
+    normal, and it has no name, tool_calls, tool_call_id or usage. A run of
+    one is returned as the same object, other roles and the order are
+    untouched, and the input is never mutated. This works on the list sent to
+    a model, never on memory, which keeps the separate marked messages. The
+    join adds no boundary a reader could recover from the text, so nothing in
+    fairlib parses a joined turn back apart.
+    """
+    joined: List[Message] = []
+    run: List[Message] = []
+
+    def close_run() -> None:
+        if len(run) == 1:
+            joined.append(run[0])
+        elif run:
+            joined.append(
+                Message(
+                    role="user",
+                    content="\n\n".join(message.content for message in run),
+                    images=tuple(image for message in run for image in message.images),
+                )
+            )
+        run.clear()
+
+    for message in messages:
+        if message.role == "user":
+            run.append(message)
+            continue
+        close_run()
+        joined.append(message)
+    close_run()
+    return joined
+
+
+def _entry_violation(entry: Any) -> Optional[str]:
+    """The first rule a tool_calls entry breaks, or None for a well-formed entry."""
+    if not exact_isinstance(entry, Mapping):
+        return f"a tool_calls entry is {type_name(entry)}, not a mapping"
+    call_id = entry.get("id")
+    if type(call_id) is not str or not call_id:
+        return "a tool_calls entry has no non-empty str id"
+    kind = entry.get("type")
+    if type(kind) is not str or kind != "function":
+        return "a tool_calls entry's type is not 'function'"
+    function = entry.get("function")
+    if not exact_isinstance(function, Mapping):
+        return "a tool_calls entry's function is not a mapping"
+    name = function.get("name")
+    if type(name) is not str or not name:
+        return "a tool_calls entry's function has no non-empty str name"
+    if not exact_isinstance(function.get("arguments"), Mapping):
+        return "a tool_calls entry's function arguments are not a mapping"
+    return None
+
+
+def tool_turn_violation(messages: Sequence[Message]) -> Optional[str]:
+    """Return the first native tool-turn rule the messages break, or None.
+
+    A tool_calls entry on an assistant message is the mapping
+    {"id": str, "type": "function", "function": {"name": str, "arguments":
+    mapping}}. A role "tool" message carries a non-empty str tool_call_id
+    equal to the id of an entry on the nearest preceding assistant message,
+    with only role "tool" messages between them. The ids of one assistant
+    message are distinct, and each is answered at most once. The text names
+    the index of the offending message and the rule. An assistant call left
+    unanswered is not a violation here; the provider or the template
+    refuses it.
+    """
+    open_ids: Set[str] = set()
+    answered: Set[str] = set()
+    for index, message in enumerate(messages):
+        if message.role == "assistant":
+            answered = set()
+            ids: Set[str] = set()
+            for entry in message.tool_calls or ():
+                violation = _entry_violation(entry)
+                if violation is not None:
+                    return f"message {index}: {violation}"
+                call_id = exact_str(entry["id"])
+                if call_id in ids:
+                    return f"message {index}: two tool_calls entries share one id"
+                ids.add(call_id)
+            open_ids = ids
+        elif message.role == "tool":
+            call_id = message.tool_call_id
+            if type(call_id) is not str or not call_id:
+                return f"message {index}: a role 'tool' message has no tool_call_id"
+            if call_id in answered:
+                return f"message {index}: a second answer to one tool_calls entry"
+            if call_id not in open_ids:
+                return (
+                    f"message {index}: the tool_call_id matches no tool_calls "
+                    "entry of the nearest preceding assistant message"
+                )
+            answered.add(call_id)
+        else:
+            open_ids = set()
+            answered = set()
+    return None

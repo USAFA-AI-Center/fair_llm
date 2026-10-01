@@ -13,7 +13,7 @@ import pytest
 
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.interfaces.llm import ModelDescription
-from fairlib.core.message import Message
+from fairlib.core.message import DoneReason, Message
 
 # ---------------------------------------------------------------------------
 # Helper to build a mock adapter
@@ -130,12 +130,14 @@ class TestConstructor:
         with pytest.raises(ConfigurationError, match="cyclic"):
             _make_adapter(options=options)
 
-    def test_transient_authorization_header_is_not_treated_as_persisted(self):
+    def test_a_call_time_header_is_a_refused_transport_setting(self):
         adapter, _ = _make_adapter()
 
-        assert adapter._checked_call_options(
-            {"extra_headers": {"authorization": "Bearer transient"}}
-        ) == {"extra_headers": {"authorization": "Bearer transient"}}
+        with pytest.raises(ConfigurationError, match="transport setting") as caught:
+            adapter._checked_call_options(
+                {"extra_headers": {"authorization": "Bearer transient"}}
+            )
+        assert "Bearer transient" not in str(caught.value)
 
 
 # TestPrepareMessages
@@ -168,23 +170,54 @@ class TestPrepareMessages:
         assert "tool_call_id" not in d
         assert "metadata" not in d
 
-    def test_tool_fields_included(self):
+    def test_a_paired_tool_turn_is_refused(self):
+        from fairlib.core.errors import ConfigurationError
+
+        adapter, _ = _make_adapter()
+        call = {
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "f", "arguments": {}},
+        }
+        with pytest.raises(
+            ConfigurationError, match="does not declare the tool_results"
+        ):
+            adapter._prepare_messages(
+                [
+                    Message(role="user", content="q"),
+                    Message(role="assistant", content="", tool_calls=[call]),
+                    Message(role="tool", content="result", tool_call_id="c1", name="f"),
+                ]
+            )
+
+    def test_a_late_system_message_is_refused_naming_the_adapter(self):
+        from fairlib.core.errors import ConfigurationError
+
+        adapter, mocks = _make_adapter()
+        late = [
+            Message(role="system", content="S"),
+            Message(role="user", content="U"),
+            Message(role="assistant", content="A"),
+            Message(role="system", content="late"),
+        ]
+        with pytest.raises(ConfigurationError, match="OpenAIAdapter refused message 3"):
+            adapter.invoke(late)
+        assert not mocks["sync_client"].chat.completions.create.called
+
+    def test_openai_carries_a_leading_system_run(self):
         adapter, _ = _make_adapter()
         result = adapter._prepare_messages(
             [
-                Message(
-                    role="assistant",
-                    content="",
-                    tool_calls=[
-                        {"id": "c1", "function": {"name": "f", "arguments": "{}"}}
-                    ],
-                ),
-                Message(role="tool", content="result", tool_call_id="c1", name="f"),
+                Message(role="system", content="Sys-A"),
+                Message(role="system", content="Sys-B"),
+                Message(role="user", content="U"),
             ]
         )
-        assert result[0]["tool_calls"][0]["id"] == "c1"
-        assert result[1]["tool_call_id"] == "c1"
-        assert result[1]["name"] == "f"
+        assert [(m["role"], m["content"]) for m in result] == [
+            ("system", "Sys-A"),
+            ("system", "Sys-B"),
+            ("user", "U"),
+        ]
 
 
 # TestInvoke
@@ -322,17 +355,6 @@ class TestInvoke:
         ):
             _make_adapter(options={"max_tokens": 100, "max_completion_tokens": 200})
 
-    def test_invoke_preserves_tool_calls(self):
-        adapter, mocks = _make_adapter()
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = None
-        mock_response.choices[0].message.tool_calls = [{"id": "c1"}]
-        mocks["sync_client"].chat.completions.create.return_value = mock_response
-
-        result = adapter.invoke([Message(role="user", content="hi")])
-        assert result.tool_calls == ({"id": "c1"},)
-
 
 # TestAInvoke
 
@@ -440,6 +462,63 @@ class TestAStream:
         assert results[1].content == "stream"
 
 
+def _usage_stream(finish_reason="stop"):
+    """Text chunks, the chunk carrying the finish reason, then the usage chunk."""
+    from types import SimpleNamespace
+
+    def chunk(content=None, finish=None, usage=None, choices=True):
+        return SimpleNamespace(
+            model="gpt-test",
+            usage=usage,
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content=content), finish_reason=finish
+                )
+            ]
+            if choices
+            else [],
+        )
+
+    return [
+        chunk("Hel"),
+        chunk("lo"),
+        chunk(None, finish=finish_reason),
+        chunk(
+            usage=SimpleNamespace(prompt_tokens=11, completion_tokens=2),
+            choices=False,
+        ),
+    ]
+
+
+class TestStreamUsage:
+    def test_the_last_chunk_of_a_stream_carries_the_usage(self):
+        adapter, mocks = _make_adapter()
+        mocks["sync_client"].chat.completions.create.return_value = _usage_stream()
+        results = list(adapter.stream([Message(role="user", content="hi")]))
+        assert [m.content for m in results] == ["Hel", "lo", ""]
+        assert all(m.usage is None for m in results[:-1])
+        usage = results[-1].usage
+        assert (usage.prompt_tokens, usage.completion_tokens) == (11, 2)
+        assert usage.done_reason is DoneReason.STOP
+        kwargs = mocks["sync_client"].chat.completions.create.call_args.kwargs
+        assert kwargs["stream_options"] == {"include_usage": True}
+
+    def test_an_async_stream_cut_at_the_budget_reports_length(self):
+        adapter, mocks = _make_adapter()
+
+        async def chunks():
+            for chunk in _usage_stream("length"):
+                yield chunk
+
+        mocks["async_client"].chat.completions.create = AsyncMock(return_value=chunks())
+        results = asyncio.run(
+            _collect_astream(adapter, [Message(role="user", content="hi")])
+        )
+        assert results[-1].usage.done_reason is DoneReason.LENGTH
+        kwargs = mocks["async_client"].chat.completions.create.call_args.kwargs
+        assert kwargs["stream_options"] == {"include_usage": True}
+
+
 async def _collect_astream(adapter, messages, **kwargs):
     results = []
     async for msg in adapter.astream(messages, **kwargs):
@@ -451,11 +530,16 @@ async def _collect_astream(adapter, messages, **kwargs):
 
 
 class TestGetModelCapabilities:
+    def test_capabilities_declare_tool_results_false(self):
+        adapter, _ = _make_adapter()
+        assert adapter.get_model_capabilities().tool_results is False
+
     def test_capabilities(self):
         adapter, _ = _make_adapter()
         caps = adapter.get_model_capabilities()
         assert caps.streaming is True
-        assert caps.tool_calling is True
+        assert caps.tool_calling is False
+        assert caps.tool_results is False
         assert caps.vision is False
         assert caps.max_context_window == 128000
 
@@ -509,3 +593,21 @@ def test_top_k_is_refused_typed_not_reported_as_a_provider_degradation():
     with pytest.raises(ConfigurationError, match="top_k"):
         asyncio.run(adapter.ainvoke([Message(role="user", content="hi")], top_k=40))
     assert not mocks["async_client"].chat.completions.create.called
+
+
+def test_an_undeclared_option_is_refused_without_its_value():
+    adapter, mocks = _make_adapter()
+    with pytest.raises(ConfigurationError, match="does not accept") as caught:
+        adapter.invoke([Message(role="user", content="hi")], logprobs="value-q7")
+    assert "value-q7" not in str(caught.value)
+    assert not mocks["sync_client"].chat.completions.create.called
+
+
+def test_a_declared_provider_name_reaches_the_request():
+    adapter, mocks = _make_adapter()
+    response = MagicMock()
+    response.choices = [MagicMock(message=MagicMock(content="ok"))]
+    mocks["sync_client"].chat.completions.create.return_value = response
+    adapter.invoke([Message(role="user", content="hi")], max_completion_tokens=7)
+    kwargs = mocks["sync_client"].chat.completions.create.call_args.kwargs
+    assert kwargs["max_completion_tokens"] == 7

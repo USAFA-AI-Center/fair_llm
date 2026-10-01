@@ -5,24 +5,35 @@ a broken twin, so the failure a report shows is a real one.
 
 An adapter is the unit that makes fairlib provider-agnostic, and the
 conformance suite is the green/red proof that it honors the
-AbstractChatModel contract: the declared surface, a typed config
-description, an assistant Message from every call, the system turn
-reaching the provider payload, statelessness across identical calls,
-streaming that agrees with the one-shot call, and failures on the typed
-channel. The suite never raises; it returns a report you read.
+AbstractChatModel contract, one check per clause of that class's
+docstring: the declared surface and construction, a typed config
+description, an assistant Message from every call, the system turn and
+every other turn reaching the provider payload in order, a late system
+message refused on every entry, tool turns carried or refused as declared,
+options carried or refused, usage on every reply and on the last stream
+chunk, one request and one invocation event per call on every bound bus,
+and failures on the typed channel. The suite never raises; it returns a
+report you read.
 
 The demo loads one local Hugging Face model, hooks its tokenizer and its
 generation pipeline so the suite can see the whole payload each call
 sends (the messages and the generation options), and prints the report. It then
 wraps the same model in a twin that silently drops system turns - the
 classic quiet divergence the suite exists to catch - and prints that
-report. The twin fails three checks, all real: system_message_delivery
-(the dropped system turn), and model_invocation_event and request_event,
+report. The twin fails six checks, all real: system_message_delivery and
+message_order_delivery (the dropped system turn); non_leading_system_refusal
+(a late system message is dropped instead of refused); construction (the
+wrapper takes the model it wraps, not model_name, timeout and options, so
+settings cannot build it); and model_invocation_event and request_event,
 because a wrapper that does not forward the event bus it is bound to onto
 the model it wraps hides every model call, and every request it sends,
-from the agent's observers. Skipped lines are honest: a live model's responses are not
+from the agent's observers (so bus_fan_out has nothing to observe and
+reports skipped). Skipped lines are honest: a live model's responses are not
 deterministic, so the content-comparison checks report skipped rather
-than passing on evidence they do not have.
+than passing on evidence they do not have. construction_stop_merge reports
+skipped as well: proving that a call's stop adds to a stop the model was
+built with takes a second model built with one (the case's
+construction_stop_case), and the demo loads the weights once.
 
 Set FAIR_LLM_DEMO_MODEL to pick the local model (a settings.yml alias or
 a Hugging Face model id).

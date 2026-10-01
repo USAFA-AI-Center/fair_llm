@@ -347,12 +347,44 @@ class TestMessagesToApiFormat:
             {"role": "user", "content": "Hello"},
         ]
 
-    def test_tool_call_id_included(self, adapter_and_mocks):
+    def test_a_tool_message_is_refused_not_remapped(self, adapter_and_mocks):
+        from fairlib.core.errors import ConfigurationError
+
         adapter, _ = adapter_and_mocks
-        msgs = [Message(role="tool", content="result", tool_call_id="c1", name="fn")]
-        result = adapter._messages_to_api_format(msgs)
-        assert result[0]["tool_call_id"] == "c1"
-        assert result[0]["name"] == "fn"
+        for tool_call_id in ("c1", None):
+            msgs = [
+                Message(role="user", content="q"),
+                Message(role="tool", content="result", tool_call_id=tool_call_id),
+            ]
+            with pytest.raises(ConfigurationError, match="tool_results"):
+                adapter._messages_to_api_format(msgs)
+
+    def test_a_late_system_message_is_refused_naming_the_adapter(
+        self, adapter_and_mocks
+    ):
+        from fairlib.core.errors import ConfigurationError
+
+        adapter, mocks = adapter_and_mocks
+        msgs = [
+            Message(role="user", content="U"),
+            Message(role="assistant", content="A"),
+            Message(role="system", content="late"),
+        ]
+        with pytest.raises(
+            ConfigurationError, match="LoadBalancerAdapter refused message 2"
+        ):
+            adapter.invoke(msgs)
+
+    def test_load_balancer_carries_a_leading_system_run(self, adapter_and_mocks):
+        adapter, _ = adapter_and_mocks
+        result = adapter._messages_to_api_format(
+            [
+                Message(role="system", content="Sys-A"),
+                Message(role="system", content="Sys-B"),
+                Message(role="user", content="U"),
+            ]
+        )
+        assert [m["role"] for m in result] == ["system", "system", "user"]
 
     def test_optional_fields_excluded_when_none(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
@@ -412,16 +444,15 @@ class TestInvoke:
         self, adapter_and_mocks
     ):
         # A per-call "model" would bypass the manager's supported-models check
-        # and desync the trace from the model that served the run.
+        # and desync the trace from the model that served the run, so it is
+        # refused typed before any request, never silently dropped.
         adapter, mock_requests = adapter_and_mocks
         mock_requests.post.return_value = _success_response()
-        adapter.invoke(
-            [Message(role="user", content="hi")], model="other-model", max_tokens=9
-        )
-        payload = mock_requests.post.call_args.kwargs["json"]
-        assert payload["model"] == "mistralai/Mistral-7B-Instruct-v0.3"
-        assert payload["messages"] == [{"role": "user", "content": "hi"}]
-        assert payload["max_tokens"] == 9
+        with pytest.raises(ConfigurationError, match="does not accept the option"):
+            adapter.invoke(
+                [Message(role="user", content="hi")], model="other-model", max_tokens=9
+            )
+        assert not mock_requests.post.called
 
     def test_a_model_key_whose_equality_lies_is_still_kept_off_the_payload(
         self, adapter_and_mocks
@@ -437,13 +468,12 @@ class TestInvoke:
 
         adapter, mock_requests = adapter_and_mocks
         mock_requests.post.return_value = _success_response()
-        adapter.invoke(
-            [Message(role="user", content="hi")],
-            **{_DeniesEquality("model"): "other-model"},
-        )
-        payload = mock_requests.post.call_args.kwargs["json"]
-        assert all(type(key) is str for key in payload)
-        assert payload["model"] == "mistralai/Mistral-7B-Instruct-v0.3"
+        with pytest.raises(ConfigurationError, match="'model'"):
+            adapter.invoke(
+                [Message(role="user", content="hi")],
+                **{_DeniesEquality("model"): "other-model"},
+            )
+        assert not mock_requests.post.called
 
 
 # TestAInvoke
@@ -495,6 +525,10 @@ class TestAStream:
 
 
 class TestGetModelCapabilities:
+    def test_capabilities_declare_tool_results_false(self, adapter_and_mocks):
+        adapter, _ = adapter_and_mocks
+        assert adapter.get_model_capabilities().tool_results is False
+
     def test_capabilities(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
         caps = adapter.get_model_capabilities()
@@ -879,3 +913,12 @@ class TestStreamBudget:
         assert one_call > 0.0
         assert budget.session_spent_usd == pytest.approx(one_call)
         assert budget.reserved_usd == pytest.approx(0.0)
+
+
+def test_the_load_balancer_declares_no_provider_names(adapter_and_mocks):
+    adapter, mock_requests = adapter_and_mocks
+    assert type(adapter).provider_option_names == frozenset()
+    with pytest.raises(ConfigurationError, match="does not accept") as caught:
+        adapter.invoke([Message(role="user", content="hi")], best_of="value-q7")
+    assert "value-q7" not in str(caught.value)
+    assert not mock_requests.post.called

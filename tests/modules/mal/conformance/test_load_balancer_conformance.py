@@ -15,6 +15,7 @@ import requests as _real_requests
 
 from fairlib.conformance import (
     ChatModelConformanceCase,
+    CheckStatus,
     acheck_chat_model_conformance,
 )
 from fairlib.core.message import Message
@@ -70,6 +71,23 @@ def test_load_balancer_adapter_conforms():
             finally:
                 mock_requests.post = healthy
 
+        def construction_stop_case(stop: str) -> ChatModelConformanceCase:
+            # The default declaration carries no stop, so the adapter built
+            # with a construction stop declares it beside the defaults; it
+            # posts through the same mocked requests the hook reads.
+            built = LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="conformance-model",
+                port=8123,
+                preload_model=False,
+                verbose=False,
+                generation_options={"max_tokens", "temperature", "top_p", "stop"},
+                options={"stop": [stop]},
+            )
+            return ChatModelConformanceCase(
+                model=built, recorded_request=recorded_request
+            )
+
         case = ChatModelConformanceCase(
             model=adapter,
             recorded_request=recorded_request,
@@ -80,6 +98,9 @@ def test_load_balancer_adapter_conforms():
                 images=(b"\xff\xd8\xffconformance-frame",),
             ),
             timeout_seconds=10,
+            construction_stop_case=construction_stop_case,
         )
         report = asyncio.run(asyncio.wait_for(acheck_chat_model_conformance(case), 60))
         assert report.ok, report.render()
+        merge = next(f for f in report.findings if f.check == "construction_stop_merge")
+        assert merge.status is CheckStatus.PASSED, report.render()

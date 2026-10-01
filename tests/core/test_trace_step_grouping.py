@@ -26,7 +26,13 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.message import Action, Message, Thought, ToolCallBatch
+from fairlib.core.message import (
+    OBSERVATION_MARKER_KEY,
+    Action,
+    Message,
+    Thought,
+    ToolCallBatch,
+)
 from fairlib.core.trace import TraceRecorder
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -164,7 +170,9 @@ async def test_a_failed_run_trace_groups_each_model_call_under_its_step():
     )
     planner.format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="system", content=f"Observation: [{tool_name}] {observation}"
+            role="user",
+            content=f"Observation: [{tool_name}] {observation}",
+            metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
 
@@ -205,3 +213,35 @@ def test_a_request_event_is_traced_beside_its_invocation():
     payload = trace.steps[0].events[1].payload
     assert payload["roles"] == ["system", "user"]
     assert payload["request_digest"] == "ab" * 16
+
+
+def test_a_chat_template_fallback_is_traced_beside_its_request():
+    from fairlib.core.events import (
+        ChatTemplateFallbackEvent,
+        ChatTemplateFallbackReason,
+        ModelRequestEvent,
+    )
+
+    fallback = ChatTemplateFallbackEvent(
+        model_name="m",
+        provider="huggingface",
+        request_digest="cd" * 16,
+        reason=ChatTemplateFallbackReason.NO_CHAT_TEMPLATE,
+    )
+    request = ModelRequestEvent(
+        model_name="m",
+        provider="huggingface",
+        request_digest="cd" * 16,
+        roles=("user",),
+    )
+    trace = _record(_step(0), fallback, request)
+    assert _grouped(trace) == {
+        0: [
+            (0, "AgentStepEvent"),
+            (1, "ChatTemplateFallbackEvent"),
+            (2, "ModelRequestEvent"),
+        ]
+    }
+    payload = trace.steps[0].events[1].payload
+    assert payload["reason"] == "no_chat_template"
+    assert payload["request_digest"] == "cd" * 16

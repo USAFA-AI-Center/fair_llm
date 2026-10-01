@@ -18,6 +18,11 @@ from fairlib.core.message import Message
 # ---------------------------------------------------------------------------
 
 
+def _payload(adapter, messages, stream, **kwargs):
+    """The chat payload a call with these options builds, the way the entries build it."""
+    return adapter._payload_body(messages, stream, adapter._payload_options(kwargs))
+
+
 def _make_adapter(
     model_name="llama3", host="http://localhost:11434", vision=False, **kwargs
 ):
@@ -82,7 +87,7 @@ class TestPreparePayload:
     def test_basic_payload(self):
         adapter, _ = _make_adapter()
         msgs = [Message(role="user", content="hello")]
-        payload = adapter._prepare_payload(msgs, stream=False)
+        payload = _payload(adapter, msgs, stream=False)
         assert payload["model"] == "llama3"
         assert payload["stream"] is False
         assert payload["messages"] == [{"role": "user", "content": "hello"}]
@@ -90,20 +95,20 @@ class TestPreparePayload:
     def test_streaming_payload(self):
         adapter, _ = _make_adapter()
         msgs = [Message(role="user", content="hi")]
-        payload = adapter._prepare_payload(msgs, stream=True)
+        payload = _payload(adapter, msgs, stream=True)
         assert payload["stream"] is True
 
     def test_max_tokens_is_aliased_to_num_predict(self):
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
         adapter = OllamaAdapter(model_name="test-model", options={"max_tokens": 9})
-        payload = adapter._prepare_payload(
-            [Message(role="user", content="hi")], stream=False, temperature=0.1
+        payload = _payload(
+            adapter, [Message(role="user", content="hi")], stream=False, temperature=0.1
         )
         assert payload["options"]["num_predict"] == 9
         assert "max_tokens" not in payload["options"]
-        per_call = adapter._prepare_payload(
-            [Message(role="user", content="hi")], stream=False, max_tokens=4
+        per_call = _payload(
+            adapter, [Message(role="user", content="hi")], stream=False, max_tokens=4
         )
         assert per_call["options"]["num_predict"] == 4
 
@@ -113,8 +118,8 @@ class TestPreparePayload:
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
         adapter = OllamaAdapter(model_name="test-model", options={"num_predict": 512})
-        payload = adapter._prepare_payload(
-            [Message(role="user", content="hi")], stream=False, max_tokens=2048
+        payload = _payload(
+            adapter, [Message(role="user", content="hi")], stream=False, max_tokens=2048
         )
         assert payload["options"]["num_predict"] == 2048
         assert "max_tokens" not in payload["options"]
@@ -123,27 +128,23 @@ class TestPreparePayload:
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
         adapter = OllamaAdapter(model_name="test-model", options={"max_tokens": 512})
-        payload = adapter._prepare_payload(
-            [Message(role="user", content="hi")], stream=False, num_predict=7
+        payload = _payload(
+            adapter, [Message(role="user", content="hi")], stream=False, num_predict=7
         )
         assert payload["options"]["num_predict"] == 7
 
-    def test_an_explicit_num_predict_wins_over_the_alias(self):
+    def test_a_call_naming_num_predict_and_max_tokens_is_refused(self):
+        from fairlib.core.errors import ConfigurationError
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
         adapter = OllamaAdapter(model_name="test-model")
-        payload = adapter._prepare_payload(
-            [Message(role="user", content="hi")],
-            stream=False,
-            max_tokens=4,
-            num_predict=11,
-        )
-        assert payload["options"]["num_predict"] == 11
+        with pytest.raises(ConfigurationError, match="'max_tokens' and 'num_predict'"):
+            adapter._checked_call_options({"max_tokens": 4, "num_predict": 11})
 
     def test_kwargs_in_options(self):
         adapter, _ = _make_adapter()
         msgs = [Message(role="user", content="hi")]
-        payload = adapter._prepare_payload(msgs, stream=False, temperature=0.5)
+        payload = _payload(adapter, msgs, stream=False, temperature=0.5)
         assert payload["options"]["temperature"] == 0.5
 
     def test_multiple_messages(self):
@@ -154,7 +155,7 @@ class TestPreparePayload:
             Message(role="assistant", content="Hi!"),
             Message(role="user", content="Bye"),
         ]
-        payload = adapter._prepare_payload(msgs, stream=False)
+        payload = _payload(adapter, msgs, stream=False)
         assert len(payload["messages"]) == 4
         assert [m["role"] for m in payload["messages"]] == [
             "system",
@@ -426,7 +427,8 @@ class TestVisionPayload:
 
         raw = b"\xff\xd8\xffnot-really-a-jpeg"
         adapter, _ = _make_adapter(vision=True)
-        payload = adapter._prepare_payload(
+        payload = _payload(
+            adapter,
             [Message(role="user", content="describe", images=(raw,))],
             stream=False,
         )
@@ -436,16 +438,15 @@ class TestVisionPayload:
 
     def test_images_key_absent_when_a_message_carries_none(self):
         adapter, _ = _make_adapter(vision=True)
-        payload = adapter._prepare_payload(
-            [Message(role="user", content="hi")], stream=False
-        )
+        payload = _payload(adapter, [Message(role="user", content="hi")], stream=False)
         assert "images" not in payload["messages"][0]
 
     def test_text_only_payload_shape_is_unchanged(self):
         # A conversation with no images produces exactly the pre-vision
         # payload: role and content per entry, nothing else.
         adapter, _ = _make_adapter()
-        payload = adapter._prepare_payload(
+        payload = _payload(
+            adapter,
             [
                 Message(role="system", content="be brief"),
                 Message(role="user", content="hi"),
@@ -459,7 +460,8 @@ class TestVisionPayload:
 
     def test_only_the_carrying_message_gains_the_key(self):
         adapter, _ = _make_adapter(vision=True)
-        payload = adapter._prepare_payload(
+        payload = _payload(
+            adapter,
             [
                 Message(role="user", content="plain"),
                 Message(role="user", content="look", images=(b"img",)),
@@ -469,12 +471,19 @@ class TestVisionPayload:
         assert "images" not in payload["messages"][0]
         assert "images" in payload["messages"][1]
 
-    def test_tool_role_flattening_is_preserved(self):
+    def test_a_tool_message_is_refused_before_the_read_says_true(self):
+        from fairlib.core.errors import ConfigurationError
+
         adapter, _ = _make_adapter(vision=True)
-        payload = adapter._prepare_payload(
-            [Message(role="tool", content="Observation: done")], stream=False
-        )
-        assert payload["messages"][0]["role"] == "system"
+        with pytest.raises(ConfigurationError, match="tool_results"):
+            _payload(
+                adapter,
+                [
+                    Message(role="user", content="q"),
+                    Message(role="tool", content="done", tool_call_id="c1"),
+                ],
+                stream=False,
+            )
 
 
 class TestVisionCapability:
@@ -555,15 +564,18 @@ class TestImageRefusal:
 
         adapter, _ = _make_adapter(vision=False)
         with pytest.raises(ConfigurationError, match="vision"):
-            adapter._prepare_payload(
+            _payload(
+                adapter,
                 [Message(role="user", content="look", images=(b"img",))],
                 stream=False,
             )
 
     def test_vision_adapter_accepts_images(self):
         adapter, _ = _make_adapter(vision=True)
-        payload = adapter._prepare_payload(
-            [Message(role="user", content="look", images=(b"img",))], stream=False
+        payload = _payload(
+            adapter,
+            [Message(role="user", content="look", images=(b"img",))],
+            stream=False,
         )
         assert "images" in payload["messages"][0]
 
@@ -878,8 +890,8 @@ class TestDefaultOptions:
     def test_options_are_sent_and_call_kwargs_win(self):
         adapter, mocks = _make_adapter()
         adapter.options = {"num_predict": 4, "temperature": 0.1}
-        payload = adapter._prepare_payload(
-            [Message(role="user", content="hi")], stream=False, temperature=0.9
+        payload = _payload(
+            adapter, [Message(role="user", content="hi")], stream=False, temperature=0.9
         )
         assert payload["options"] == {"num_predict": 4, "temperature": 0.9}
 
@@ -902,6 +914,752 @@ def test_a_non_serializable_option_value_is_refused_before_the_post():
     adapter, mocks = _make_adapter()
     with pytest.raises(ConfigurationError, match="JSON-serializable"):
         asyncio.run(
-            adapter.ainvoke([Message(role="user", content="hi")], stop={"a", "b"})
+            adapter.ainvoke([Message(role="user", content="hi")], num_ctx=object())
         )
     assert not mocks["client"].post.called
+
+
+# Native tool-result support is read once from the server's /api/show reply,
+# on the first request that carries a tool turn.
+
+_TOOL_TEMPLATE = (
+    "{{- if .ToolCalls }}<tool_call>{{ range .ToolCalls }}{{ .Function.Name }}"
+    '{{ end }}</tool_call>{{ end }}{{- if eq .Role "tool" }}<tool_response>'
+    "{{ .Content }}</tool_response>{{ end }}"
+)
+# dolphin3:8b's live reply: a template that renders every role as plain text
+# and no "tools" capability.
+_DOLPHIN_TEMPLATE = (
+    "{{- range $i, $_ := .Messages }}\n<|im_start|>{{ .Role }}\n"
+    "{{ .Content }}<|im_end|>\n{{- end }}"
+)
+
+
+class _ShowReply:
+    def __init__(self, body):
+        self._body = body
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+class _RoutingClient:
+    """A client double that answers /api/show and /api/chat separately."""
+
+    def __init__(self, show):
+        self.show = show
+        self.posts = []
+
+    async def post(self, url, json=None):
+        self.posts.append((url, json))
+        if url.endswith("/api/show"):
+            # A ValueError stands for a body json() cannot decode; any other
+            # exception is a transport failure raised by the post itself.
+            if isinstance(self.show, BaseException) and not isinstance(
+                self.show, ValueError
+            ):
+                raise self.show
+            return _ShowReply(self.show)
+        return _ShowReply({"message": {"role": "assistant", "content": "ok"}})
+
+    def show_posts(self):
+        return [entry for entry in self.posts if entry[0].endswith("/api/show")]
+
+
+def _show_adapter(show, **kwargs):
+    adapter, _ = _make_adapter(**kwargs)
+    client = _RoutingClient(show)
+    adapter.client = client
+    return adapter, client
+
+
+def _ask(adapter):
+    return asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+
+
+def _ask_tool(adapter):
+    """Send a request carrying a paired tool turn, the one kind that reads /api/show.
+
+    Returns the reply, or the ConfigurationError the adapter raises when the
+    read settles tool_results False.
+    """
+    from fairlib.core.errors import ConfigurationError
+
+    try:
+        return asyncio.run(adapter.ainvoke(_paired_history()))
+    except ConfigurationError as refused:
+        return refused
+
+
+_ALL_SIGNALS = {"capabilities": ["completion", "tools"], "template": _TOOL_TEMPLATE}
+
+
+def test_ollama_record_reports_false_before_the_first_tool_turn_request():
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    assert adapter.get_model_capabilities().tool_results is False
+    assert client.posts == []
+
+
+def test_ollama_show_is_read_once_and_cached():
+    adapter, client = _show_adapter(_ALL_SIGNALS, model_name="qwen2.5:14b")
+    _ask_tool(adapter)
+    _ask_tool(adapter)
+    assert client.show_posts() == [
+        ("http://localhost:11434/api/show", {"model": "qwen2.5:14b"})
+    ]
+    assert adapter.get_model_capabilities().tool_results is True
+    assert [url for url, _ in client.posts].count(
+        "http://localhost:11434/api/chat"
+    ) == 2
+
+
+@pytest.mark.parametrize(
+    ("show", "expected"),
+    [
+        (_ALL_SIGNALS, True),
+        ({"capabilities": ["completion"], "template": _TOOL_TEMPLATE}, False),
+        (
+            {
+                "capabilities": ["completion", "tools"],
+                "template": _TOOL_TEMPLATE.replace('.Role "tool"', ".Role"),
+            },
+            False,
+        ),
+        (
+            {
+                "capabilities": ["completion", "tools"],
+                "template": _TOOL_TEMPLATE.replace(".ToolCalls", ".Calls"),
+            },
+            False,
+        ),
+        ({"capabilities": ["completion"], "template": _DOLPHIN_TEMPLATE}, False),
+    ],
+    ids=[
+        "all-three",
+        "no-tools-capability",
+        "no-tool-role",
+        "no-tool-calls",
+        "dolphin3",
+    ],
+)
+def test_ollama_tool_results_needs_all_three_signals(show, expected):
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, _ = _show_adapter(show)
+    outcome = _ask_tool(adapter)
+    assert isinstance(outcome, ConfigurationError) is not expected
+    assert adapter.get_model_capabilities().tool_results is expected
+
+
+@pytest.mark.parametrize(
+    "show",
+    [
+        {},
+        {"capabilities": "tools", "template": _TOOL_TEMPLATE},
+        {"capabilities": ["tools"], "template": 7},
+    ],
+    ids=["neither-field", "capabilities-not-a-list", "template-not-a-str"],
+)
+def test_ollama_show_that_states_nothing_reads_false_and_is_cached(show):
+    adapter, client = _show_adapter(show)
+    _ask_tool(adapter)
+    _ask_tool(adapter)
+    assert adapter.get_model_capabilities().tool_results is False
+    assert len(client.show_posts()) == 1
+
+
+def test_ollama_unreachable_show_is_typed_and_not_cached():
+    import httpx
+
+    adapter, client = _show_adapter(httpx.ConnectError("refused"))
+    with pytest.raises(DegradedResponse) as first:
+        _ask_tool(adapter)
+    assert first.value.kind is DegradedResponse.Kind.CONNECTION
+    assert first.value.provider == "ollama"
+    assert client.posts == [client.show_posts()[0]]
+    client.show = _ALL_SIGNALS
+    _ask_tool(adapter)
+    assert len(client.show_posts()) == 2
+    assert adapter.get_model_capabilities().tool_results is True
+
+
+@pytest.mark.parametrize(
+    "body",
+    [["tools"], "not an object", ValueError("Expecting value")],
+    ids=["a-list", "a-str", "not-json"],
+)
+def test_ollama_malformed_show_is_malformed_response(body):
+    adapter, client = _show_adapter(body)
+    with pytest.raises(DegradedResponse) as caught:
+        _ask_tool(adapter)
+    assert caught.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+    assert [url for url, _ in client.posts] == ["http://localhost:11434/api/show"]
+    assert adapter._tool_results is None
+
+
+def test_ollama_failed_show_emits_one_failed_invocation_event():
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ModelInvocationEvent
+
+    adapter, _ = _show_adapter(["not", "an", "object"])
+    bus = AgentEventBus()
+    seen = []
+    bus.subscribe(ModelInvocationEvent, seen.append)
+    adapter.bind_event_bus(bus)
+    with pytest.raises(DegradedResponse):
+        _ask_tool(adapter)
+    assert len(seen) == 1
+    assert seen[0].outcome.value == "failed"
+
+
+def test_a_tool_turn_stream_reads_show_before_the_chat():
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+
+    class _Stream:
+        def __init__(self):
+            self.lines = ['{"message": {"content": "ok"}, "done": true}']
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        async def aiter_lines(self):
+            for line in self.lines:
+                yield line
+
+    streamed = []
+
+    def stream(method, url, json=None):
+        streamed.append(url)
+        return _Stream()
+
+    client.stream = stream
+
+    async def collect():
+        return [c async for c in adapter.astream(_paired_history())]
+
+    chunks = asyncio.run(collect())
+    assert [c.content for c in chunks] == ["ok"]
+    assert len(client.show_posts()) == 1
+    assert streamed == ["http://localhost:11434/api/chat"]
+    assert adapter.get_model_capabilities().tool_results is True
+
+
+def test_the_sync_bridge_performs_the_read_on_its_own_client():
+    import httpx
+
+    adapter, _ = _make_adapter()
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json=_ALL_SIGNALS)
+        return httpx.Response(
+            200, json={"message": {"role": "assistant", "content": "ok"}}
+        )
+
+    created = []
+
+    class Instrumented(httpx.AsyncClient):
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault("transport", httpx.MockTransport(handler))
+            super().__init__(*args, **kwargs)
+            created.append(self)
+
+    installed_seen = []
+    installed = Instrumented(
+        transport=httpx.MockTransport(
+            lambda request: (
+                installed_seen.append(request) or httpx.Response(500, json={})
+            )
+        )
+    )
+    adapter.client = installed
+    with patch.object(httpx, "AsyncClient", Instrumented):
+        reply = adapter.invoke(_paired_history())
+    assert reply.content == "ok"
+    assert seen == ["/api/show", "/api/chat"]
+    assert installed_seen == []
+    assert adapter.get_model_capabilities().tool_results is True
+    asyncio.run(installed.aclose())
+
+
+_PAIRED_CALL = {
+    "id": "c1",
+    "type": "function",
+    "function": {"name": "calc", "arguments": {"expression": "2+3"}},
+}
+
+
+def _paired_history():
+    return [
+        Message(role="system", content="S"),
+        Message(role="user", content="What is 2 + 3?"),
+        Message(role="assistant", content="", tool_calls=[_PAIRED_CALL]),
+        Message(role="tool", content="5", tool_call_id="c1"),
+        Message(role="user", content="Continue."),
+    ]
+
+
+def test_ollama_sends_a_paired_tool_turn():
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    asyncio.run(adapter.ainvoke(_paired_history()))
+    (chat,) = [body for url, body in client.posts if url.endswith("/api/chat")]
+    sent = chat["messages"]
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "tool", "user"]
+    assert sent[2]["tool_calls"] == [
+        {"function": {"name": "calc", "arguments": {"expression": "2+3"}}}
+    ]
+    assert type(sent[2]["tool_calls"][0]["function"]["arguments"]) is dict
+    assert sent[3] == {"role": "tool", "content": "5"}
+
+
+def test_ollama_refuses_a_paired_tool_turn_when_the_read_says_false():
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, client = _show_adapter({"capabilities": ["completion"], "template": ""})
+    with pytest.raises(ConfigurationError, match="does not declare the tool_results"):
+        asyncio.run(adapter.ainvoke(_paired_history()))
+    assert [url for url, _ in client.posts] == ["http://localhost:11434/api/show"]
+
+
+@pytest.mark.parametrize(
+    "late",
+    [
+        [Message(role="user", content="U"), Message(role="system", content="late")],
+        [Message(role="user", content="U"), Message(role="tool", content="r")],
+    ],
+    ids=["late-system", "unkeyed-tool"],
+)
+def test_ollama_refuses_before_the_chat_post(late):
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    with pytest.raises(ConfigurationError, match="OllamaAdapter refused message 1"):
+        asyncio.run(adapter.ainvoke(late))
+    assert all(not url.endswith("/api/chat") for url, _ in client.posts)
+
+
+def test_ollama_carries_a_leading_system_run():
+    adapter, _ = _make_adapter()
+    payload = _payload(
+        adapter,
+        [
+            Message(role="system", content="Sys-A"),
+            Message(role="system", content="Sys-B"),
+            Message(role="user", content="U"),
+        ],
+        stream=False,
+    )
+    assert [m["role"] for m in payload["messages"]] == ["system", "system", "user"]
+
+
+def test_an_undeclared_option_is_refused_without_its_value():
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    with pytest.raises(ConfigurationError, match="does not accept") as caught:
+        asyncio.run(
+            adapter.ainvoke([Message(role="user", content="hi")], num_gpu="value-q7")
+        )
+    assert "value-q7" not in str(caught.value)
+    assert client.posts == []
+
+
+def test_declared_provider_names_reach_the_payload():
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    asyncio.run(
+        adapter.ainvoke(
+            [Message(role="user", content="hi")], num_ctx=4096, num_predict=9
+        )
+    )
+    (chat,) = [body for url, body in client.posts if url.endswith("/api/chat")]
+    assert chat["options"] == {"num_ctx": 4096, "num_predict": 9}
+
+
+class _ChatReply:
+    def __init__(self, body):
+        self._body = body
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        ValueError("Expecting value"),
+        ["not", "an", "object"],
+        {"message": "not an object"},
+        {"message": {"content": 42}},
+        {"message": ["content"]},
+    ],
+    ids=["not-json", "a-list", "message-a-str", "content-not-str", "message-a-list"],
+)
+def test_a_malformed_chat_body_is_malformed_response(body):
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+
+    async def post(url, json=None):
+        client.posts.append((url, json))
+        if url.endswith("/api/show"):
+            return _ShowReply(_ALL_SIGNALS)
+        return _ChatReply(body)
+
+    client.post = post
+    with pytest.raises(DegradedResponse) as caught:
+        _ask(adapter)
+    assert caught.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+
+
+@pytest.mark.parametrize(
+    "line", ["{not json", "[1, 2]", '{"message": "x"}', '{"message": {"content": 1}}']
+)
+def test_a_malformed_stream_line_is_malformed_response(line):
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+
+    class _Stream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        async def aiter_lines(self):
+            yield line
+
+    client.stream = lambda method, url, json=None: _Stream()
+
+    async def collect():
+        return [c async for c in adapter.astream([Message(role="user", content="hi")])]
+
+    with pytest.raises(DegradedResponse) as caught:
+        asyncio.run(collect())
+    assert caught.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+
+
+def _status_error(status):
+    import httpx
+
+    request = httpx.Request("POST", "http://localhost:11434/api/show")
+    return httpx.HTTPStatusError(
+        f"{status}", request=request, response=httpx.Response(status, request=request)
+    )
+
+
+def _show_failures():
+    import httpx
+
+    return [
+        (httpx.ReadTimeout("slow"), DegradedResponse.Kind.TIMEOUT),
+        (httpx.ReadError("reset"), DegradedResponse.Kind.UNKNOWN),
+        (httpx.RemoteProtocolError("broken"), DegradedResponse.Kind.UNKNOWN),
+        (_status_error(404), DegradedResponse.Kind.NOT_FOUND),
+        (_status_error(500), DegradedResponse.Kind.SERVER_ERROR),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failure", "kind"),
+    _show_failures(),
+    ids=["read-timeout", "read-error", "protocol-error", "404", "500"],
+)
+def test_every_show_transport_failure_is_typed_uncached_and_one_failed_event(
+    failure, kind
+):
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ModelInvocationEvent
+
+    adapter, client = _show_adapter(failure)
+    bus = AgentEventBus()
+    seen = []
+    bus.subscribe(ModelInvocationEvent, seen.append)
+    adapter.bind_event_bus(bus)
+    with pytest.raises(DegradedResponse) as caught:
+        _ask_tool(adapter)
+    assert caught.value.kind is kind
+    assert caught.value.provider == "ollama"
+    assert adapter._tool_results is None
+    assert [url for url, _ in client.posts] == ["http://localhost:11434/api/show"]
+    assert [event.outcome.value for event in seen] == ["failed"]
+
+
+def test_a_chat_transport_failure_outside_connect_and_timeout_is_typed():
+    import httpx
+
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+
+    async def post(url, json=None):
+        client.posts.append((url, json))
+        if url.endswith("/api/show"):
+            return _ShowReply(_ALL_SIGNALS)
+        raise httpx.RemoteProtocolError("server hung up")
+
+    client.post = post
+    with pytest.raises(DegradedResponse) as caught:
+        _ask(adapter)
+    assert caught.value.provider == "ollama"
+
+
+def test_a_stream_transport_failure_outside_connect_and_timeout_is_typed():
+    import httpx
+
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+
+    class _Stream:
+        async def __aenter__(self):
+            raise httpx.ReadError("connection reset")
+
+        async def __aexit__(self, *exc):
+            return False
+
+    client.stream = lambda method, url, json=None: _Stream()
+
+    async def collect():
+        return [c async for c in adapter.astream([Message(role="user", content="hi")])]
+
+    with pytest.raises(DegradedResponse) as caught:
+        asyncio.run(collect())
+    assert caught.value.provider == "ollama"
+
+
+@pytest.mark.parametrize("entry", ["ainvoke", "astream"])
+def test_a_refused_request_without_a_tool_turn_sends_nothing_on_a_cold_adapter(entry):
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    late = [Message(role="user", content="U"), Message(role="system", content="late")]
+
+    async def call():
+        if entry == "ainvoke":
+            return await adapter.ainvoke(late)
+        return [c async for c in adapter.astream(late)]
+
+    with pytest.raises(ConfigurationError, match="OllamaAdapter refused message 1"):
+        asyncio.run(call())
+    assert client.posts == []
+    assert adapter._tool_results is None
+
+
+def test_a_refused_request_is_refused_typed_even_when_the_server_is_down():
+    import httpx
+
+    from fairlib.core.errors import ConfigurationError
+
+    adapter, client = _show_adapter(httpx.ConnectError("refused"))
+    with pytest.raises(ConfigurationError):
+        asyncio.run(
+            adapter.ainvoke(
+                [Message(role="user", content="U"), Message(role="system", content="S")]
+            )
+        )
+    assert client.posts == []
+
+
+@pytest.mark.parametrize(("stop", "sent"), [("END", ["END"]), (["A", "B"], ["A", "B"])])
+def test_a_stop_reaches_the_endpoint_as_a_list(stop, sent):
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    asyncio.run(adapter.ainvoke([Message(role="user", content="hi")], stop=stop))
+    (chat,) = [body for url, body in client.posts if url.endswith("/api/chat")]
+    assert chat["options"]["stop"] == sent
+
+
+def test_ollama_streams_a_paired_tool_turn():
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    bodies = []
+
+    class _Stream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        async def aiter_lines(self):
+            yield '{"message": {"content": "ok"}, "done": true}'
+
+    def stream(method, url, json=None):
+        bodies.append(json)
+        return _Stream()
+
+    client.stream = stream
+
+    async def collect():
+        return [c async for c in adapter.astream(_paired_history())]
+
+    asyncio.run(collect())
+    (body,) = bodies
+    sent = body["messages"]
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "tool", "user"]
+    assert type(sent[2]["tool_calls"][0]["function"]["arguments"]) is dict
+    assert sent[3] == {"role": "tool", "content": "5"}
+    assert all("tool_call_id" not in m for m in sent)
+
+
+def _show_failure_bodies():
+    import httpx
+
+    return [failure for failure, _ in _show_failures()] + [
+        httpx.ConnectError("refused"),
+        ["not", "an", "object"],
+        ValueError("Expecting value"),
+    ]
+
+
+_FAILURE_IDS = [
+    "read-timeout",
+    "read-error",
+    "protocol-error",
+    "404",
+    "500",
+    "connect",
+    "a-list",
+    "not-json",
+]
+
+
+@pytest.mark.parametrize("failure", _show_failure_bodies(), ids=_FAILURE_IDS)
+def test_a_plain_chat_never_reads_show_and_never_fails_because_of_it(failure):
+    adapter, client = _show_adapter(failure)
+    reply = _ask(adapter)
+    assert reply.content == "ok"
+    assert client.show_posts() == []
+    assert [url for url, _ in client.posts] == ["http://localhost:11434/api/chat"]
+    assert adapter.get_model_capabilities().tool_results is False
+
+
+@pytest.mark.parametrize("failure", _show_failure_bodies(), ids=_FAILURE_IDS)
+def test_a_plain_stream_never_reads_show_and_never_fails_because_of_it(failure):
+    adapter, client = _show_adapter(failure)
+
+    class _Stream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        async def aiter_lines(self):
+            yield '{"message": {"content": "ok"}, "done": true}'
+
+    client.stream = lambda method, url, json=None: _Stream()
+
+    async def collect():
+        return [c async for c in adapter.astream([Message(role="user", content="hi")])]
+
+    assert [c.content for c in asyncio.run(collect())] == ["ok"]
+    assert client.show_posts() == []
+
+
+def test_a_plain_chat_on_the_sync_bridge_never_reads_show():
+    import httpx
+
+    adapter, _ = _make_adapter()
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if request.url.path == "/api/show":
+            return httpx.Response(404, json={"error": "model not found"})
+        return httpx.Response(
+            200, json={"message": {"role": "assistant", "content": "ok"}}
+        )
+
+    class Instrumented(httpx.AsyncClient):
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault("transport", httpx.MockTransport(handler))
+            super().__init__(*args, **kwargs)
+
+    with patch.object(httpx, "AsyncClient", Instrumented):
+        adapter.client = Instrumented()
+        reply = adapter.invoke([Message(role="user", content="hi")])
+    assert reply.content == "ok"
+    assert seen == ["/api/chat"]
+
+
+def test_a_failed_show_fails_only_the_tool_turn_request_and_is_retried():
+    """A plain chat succeeds beside a failing read; the next tool-turn request reads again."""
+    adapter, client = _show_adapter(_status_error(500))
+    with pytest.raises(DegradedResponse) as caught:
+        _ask_tool(adapter)
+    assert caught.value.kind is DegradedResponse.Kind.SERVER_ERROR
+    assert _ask(adapter).content == "ok"
+    assert len(client.show_posts()) == 1
+    client.show = _ALL_SIGNALS
+    assert _ask_tool(adapter).content == "ok"
+    assert len(client.show_posts()) == 2
+    assert adapter.get_model_capabilities().tool_results is True
+
+
+@pytest.mark.parametrize("entry", ["ainvoke", "astream", "invoke", "stream"])
+def test_each_call_merges_and_checks_its_payload_options_once(entry):
+    adapter, client = _show_adapter(_ALL_SIGNALS, options={"stop": ["END"]})
+    original = adapter._payload_options
+    calls = []
+
+    def counting(kwargs):
+        calls.append(dict(kwargs))
+        return original(kwargs)
+
+    adapter._payload_options = counting
+    messages = [Message(role="user", content="hi")]
+    streamed = []
+
+    class _Stream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        async def aiter_lines(self):
+            yield '{"message": {"content": "ok"}, "done": true}'
+
+    def stream(method, url, json=None):
+        streamed.append(json)
+        return _Stream()
+
+    client.stream = stream
+
+    async def drain():
+        return [chunk async for chunk in adapter.astream(messages, stop="X")]
+
+    if entry == "ainvoke":
+        reply = asyncio.run(adapter.ainvoke(messages, stop="X"))
+    elif entry == "invoke":
+        reply = adapter.invoke(messages, stop="X")
+    elif entry == "stream":
+        (reply,) = list(adapter.stream(messages, stop="X"))
+    else:
+        (reply,) = asyncio.run(drain())
+    assert reply.content == "ok"
+    assert len(calls) == 1
+    if entry in ("stream", "astream"):
+        assert [body["options"]["stop"] for body in streamed] == [["END", "X"]]

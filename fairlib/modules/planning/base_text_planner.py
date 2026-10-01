@@ -27,6 +27,9 @@ Hooks a subclass provides:
         start a line.
     _attach_catalog: optional; the default renders the tool registry plus
         the final_answer instruction.
+    _continuation_prompt: optional; the user turn sent after an
+        observation when the loop continues with no new user input. The
+        default states no outcome of its own; override it to reword.
     _resolve_user_input: optional; transforms the incoming user input
         before the build.
 
@@ -49,11 +52,14 @@ import asyncio
 import copy
 import dataclasses
 import json
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.events import StreamSource, ToolInputRepairedEvent
-from fairlib.core.generation_options import checked_generation_options
+from fairlib.core.generation_options import (
+    checked_generation_options,
+    current_generation_options,
+)
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -150,6 +156,26 @@ class _FinalAnswerEntry(ToolInstruction):
             f"- {self.name}: {self.description}\n"
             f"{render_text_input_hint(FINAL_ANSWER_SHAPE)}"
         )
+
+
+# The stop sequence a text planner's own call adds when the model declares
+# stop: the label that starts a tool's observation, so a reply ends before a
+# model writes an observation of its own.
+_ACTION_BOUNDARY_STOP = "\nObservation:"
+
+# The user turn a continuation step sends; see BaseTextPlanner._continuation_prompt.
+_CONTINUATION_PROMPT = (
+    "Review the original user request and the observations in the history. If "
+    "an observation reports an error or a failed check, that step did not "
+    "work: correct the call or try another way, and never describe it as a "
+    "success or make up its output. Use the 'final_answer' tool only when the "
+    "observations show everything the original request asks for, and report "
+    "it as the observations show it; a confirmation that a change was made "
+    "answers only the request to make it, and anything the request asks you "
+    "to report must appear in an observation first. Otherwise perform the "
+    "very next remaining step of the original request; do not add checks the "
+    "user did not ask for."
+)
 
 
 class BaseTextPlanner(AbstractPlanner):
@@ -347,16 +373,99 @@ class BaseTextPlanner(AbstractPlanner):
             )
         )
 
+    def _with_boundary_stop(self, options: Dict[str, Any]) -> Dict[str, Any]:
+        """The call's options with the action boundary added as a stop sequence.
+
+        When the model declares stop, this planner's own call also stops at
+        _ACTION_BOUNDARY_STOP, so a model that goes on to write the tool's
+        observation itself is cut there. Stop sequences add up across the
+        layers (the model's configured ones, the run's, the call's), so the
+        call carries the run's and its own stops, each once in that order,
+        with the boundary appended once; it is added at this call only and
+        never enters the run's options. A model that does not declare stop
+        gets none. A tool input with a line that starts with the boundary is
+        cut there and fails to parse, and the parse retries end in the typed
+        parse failure, never a dispatched half-call. When the model declares
+        a stop-count limit (max_stop_sequences) the run's and the call's
+        stops plus the boundary must fit it; otherwise the call is refused
+        before any request is sent. Stops configured on the model are the
+        adapter's own; its merged check refuses those past the limit.
+
+        Raises:
+            ConfigurationError: When the run's and the call's stops already
+                hold as many sequences as the model takes, so the boundary
+                cannot be added.
+        """
+        llm = self.llm
+        if llm is None:
+            return options
+        capabilities = llm.get_model_capabilities()
+        declared = capabilities.generation_options
+        if type(declared) is not frozenset or "stop" not in declared:
+            return options
+        stops: List[str] = []
+        # Each entry is checked as an exact str before it is kept, so a set
+        # keeps the dedup linear in the total length of the stop lists.
+        seen: Set[str] = set()
+        for stop in (current_generation_options().get("stop"), options.get("stop")):
+            if stop is None:
+                continue
+            if type(stop) is str:
+                entries: List[object] = [stop]
+            elif type(stop) is list or type(stop) is tuple:
+                entries = list(stop)
+            else:
+                # A malformed stop is the model's option check to refuse, typed.
+                return options
+            for entry in entries:
+                if type(entry) is not str:
+                    return options
+                if entry not in seen:
+                    seen.add(entry)
+                    stops.append(entry)
+        if _ACTION_BOUNDARY_STOP in stops:
+            return options
+        # Read by exact type, like the declaration above; a forged limit
+        # reads as none and the model's own option check still applies.
+        limit = capabilities.max_stop_sequences
+        if type(limit) is int and len(stops) + 1 > limit:
+            noun = "sequence" if limit == 1 else "sequences"
+            raise ConfigurationError(
+                f"{type(self).__name__} cannot add its action boundary stop: the "
+                f"model takes at most {limit} stop {noun} per request and the "
+                f"run's and the call's stops hold {len(stops)}, so pass at most "
+                f"{limit - 1} stop sequences of your own."
+            )
+        return {**options, "stop": [*stops, _ACTION_BOUNDARY_STOP]}
+
+    def _continuation_prompt(self) -> str:
+        """The user turn a continuation step sends after the observations.
+
+        It states no outcome of its own: each call's outcome is already in
+        its observation (a failed call's observation is the typed error's
+        rendering), and a call that ran can still report a failed check in
+        its output. It names an error first and gates the final answer on
+        what the observations show, because a small model reads a write
+        confirmation or an error as the answer when told first to finish;
+        it still asks for no checks the user did not ask for. A subclass
+        overrides it to reword.
+        """
+        return _CONTINUATION_PROMPT
+
     def _resolve_user_input(
         self, history: List[Message], user_input: Optional[str]
     ) -> Optional[str]:
-        """Resolve the input the prompt is built with; the default is as-is.
+        """Resolve the input the prompt is built with.
 
-        Mid-session, SimpleAgent drives follow-up steps with user_input
-        None as the continuation signal. SimpleReActPlanner overrides this
-        to substitute a continuation prompt because small models stall on
-        a turn with no user message.
+        Mid-session, SimpleAgent drives follow-up steps with user_input None
+        as the continuation signal; with a non-empty history the prompt then
+        ends on _continuation_prompt(), a user turn, because a request that
+        ends on an observation gives a model no turn to answer. An explicit
+        string, the empty one included, is a real user message and passes
+        through untouched.
         """
+        if user_input is None and history:
+            return self._continuation_prompt()
         return user_input
 
     # Builder machinery and the prompt cache.
@@ -555,8 +664,8 @@ class BaseTextPlanner(AbstractPlanner):
         tool call whose model call reports done_reason LENGTH.
         """
         prepared = self._prepare_and_build_messages(messages, user_input)
-        options: Dict[str, Any] = checked_generation_options(
-            kwargs.get("generation_options")
+        options: Dict[str, Any] = self._with_boundary_stop(
+            checked_generation_options(kwargs.get("generation_options"))
         )
         usage: Optional[Usage]
         if self._stream:

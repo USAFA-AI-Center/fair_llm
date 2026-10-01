@@ -20,7 +20,14 @@ from fairlib.core.interfaces.action_verifier import (
 )
 from fairlib.core.interfaces.executor import ToolCallResult
 from fairlib.core.interfaces.tools import SideEffect
-from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
+from fairlib.core.message import (
+    OBSERVATION_MARKER_KEY,
+    Action,
+    FinalAnswer,
+    Message,
+    Thought,
+    ToolCallBatch,
+)
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
 
@@ -104,7 +111,9 @@ async def test_agent_appends_verification_feedback_on_reject(agent_components):
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="tool", content=observation
+            role="user",
+            content=observation,
+            metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
     agent_components["tool_executor"].aexecute = AsyncMock(
@@ -150,7 +159,9 @@ async def test_agent_leaves_observation_unchanged_when_verifier_passes(
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="tool", content=observation
+            role="user",
+            content=observation,
+            metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 4")
@@ -194,7 +205,9 @@ async def test_agent_batch_verifies_each_succeeded_outcome(agent_components):
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="tool", content=observation
+            role="user",
+            content=observation,
+            metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
     agent_components["tool_executor"].aexecute_batch = AsyncMock(
@@ -274,7 +287,9 @@ async def test_verifier_cannot_mutate_tool_input_used_by_loop_guard(
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="tool", content=observation
+            role="user",
+            content=observation,
+            metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
@@ -348,7 +363,9 @@ async def test_persistent_verification_rejection_trips_consecutive_error_guard(
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="tool", content=observation
+            role="user",
+            content=observation,
+            metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
@@ -439,7 +456,9 @@ async def test_verification_event_carries_call_id(agent_components):
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="tool", content=observation
+            role="user",
+            content=observation,
+            metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 4")
@@ -469,7 +488,9 @@ async def test_no_verifier_observation_path_matches_baseline(agent_components):
         )
         agent_components["planner"].format_observation_for_memory = MagicMock(
             side_effect=lambda tool_name, observation, call_id=None: Message(
-                role="tool", content=observation
+                role="user",
+                content=observation,
+                metadata={OBSERVATION_MARKER_KEY: True},
             )
         )
         agent_components["tool_executor"].aexecute = AsyncMock(return_value=observation)
@@ -481,7 +502,8 @@ async def test_no_verifier_observation_path_matches_baseline(agent_components):
     baseline_obs = [
         call.args[0].content
         for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message) and call.args[0].role == "tool"
+        if isinstance(call.args[0], Message)
+        and call.args[0].metadata.get(OBSERVATION_MARKER_KEY) is True
     ]
 
     _wire_planner_and_tool()
@@ -492,7 +514,8 @@ async def test_no_verifier_observation_path_matches_baseline(agent_components):
     no_verifier_obs = [
         call.args[0].content
         for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message) and call.args[0].role == "tool"
+        if isinstance(call.args[0], Message)
+        and call.args[0].metadata.get(OBSERVATION_MARKER_KEY) is True
     ]
 
     assert baseline_obs == no_verifier_obs == [observation]
@@ -531,7 +554,9 @@ async def test_verification_feedback_truncated_in_observation(
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="tool", content=observation
+            role="user",
+            content=observation,
+            metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
@@ -544,7 +569,8 @@ async def test_verification_feedback_truncated_in_observation(
     memory_contents = [
         call.args[0].content
         for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message) and call.args[0].role == "tool"
+        if isinstance(call.args[0], Message)
+        and call.args[0].metadata.get(OBSERVATION_MARKER_KEY) is True
     ]
     assert len(memory_contents) == 1
     assert memory_contents[0].endswith(f"Verification failed: {truncated}")
@@ -605,7 +631,9 @@ async def test_a_verification_rejection_is_logged_as_an_observation_not_an_error
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="tool", content=observation
+            role="user",
+            content=observation,
+            metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
     agent_components["tool_executor"].aexecute = AsyncMock(

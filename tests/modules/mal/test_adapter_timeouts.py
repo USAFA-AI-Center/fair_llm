@@ -178,6 +178,12 @@ def _ollama_adapter(**init_kwargs):
         patch("fairlib.modules.mal.local_llama_adapter.httpx") as mock_httpx,
     ):
         mock_client = MagicMock()
+        # A request carrying a tool turn reads /api/show; the double answers
+        # it with a reply that states no native tool-result support.
+        show = MagicMock()
+        show.raise_for_status = MagicMock()
+        show.json.return_value = {"capabilities": ["completion"], "template": ""}
+        mock_client.post = AsyncMock(return_value=show)
         mock_httpx.AsyncClient.return_value = mock_client
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
@@ -421,7 +427,8 @@ class TestHuggingFaceTimeout:
         ):
             chunks = list(adapter.stream([Message(role="user", content="hi")]))
 
-        assert [c.content for c in chunks] == ["chunk"]
+        # The text chunks, then one closing chunk carrying the usage.
+        assert [c.content for c in chunks] == ["chunk", ""]
         assert mock_streamer_cls.call_args.kwargs["timeout"] == 3.0
         assert mock_thread.call_args.kwargs["kwargs"]["max_time"] == 3.0
 
@@ -505,7 +512,9 @@ class TestHuggingFaceTimeout:
 
             chunks = asyncio.run(run())
 
-        assert chunks == []
+        # No text arrived; the one chunk is the closing usage record.
+        assert [c.content for c in chunks] == [""]
+        assert chunks[0].usage is not None
         assert captured["timeout"] == 3.0
         assert mock_thread.call_args.kwargs["kwargs"]["max_time"] == 3.0
 

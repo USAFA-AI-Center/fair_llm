@@ -146,12 +146,12 @@ async def main():
 
     # --- Step 9: astream() - async streaming ---
     # On v5: uses AsyncTextIteratorStreamer for true non-blocking iteration.
-    # On v4: falls back to ainvoke() and yields a single Message.
+    # On v4: runs the checked generation off the loop and yields one Message.
     print("=== astream() - Async Streaming ===")
     if TRANSFORMERS_V5:
         print("  (v5: using AsyncTextIteratorStreamer)")
     else:
-        print("  (v4: falling back to ainvoke)")
+        print("  (v4: one complete Message from a generation run off the loop)")
     print("  Assistant: ", end="", flush=True)
     try:
         async for chunk in llm.astream(

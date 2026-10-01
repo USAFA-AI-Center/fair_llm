@@ -65,31 +65,12 @@ def _quoted_list(labels: tuple[str, ...]) -> str:
     return ", ".join(quoted[:-1]) + ", and " + quoted[-1]
 
 
-# The user turn synthesized for a continuation step. It states no outcome of
-# its own: each call's outcome is already in its observation (a failed call's
-# observation is the typed error's rendering), and a call that ran can still
-# report a failed check in its output. It leads with finishing: a model told
-# first to hunt for failures invents follow-up checks after an observation
-# that already answers the request.
-_CONTINUATION_PROMPT = (
-    "Review the original user request and the observations in the history. "
-    "If the observations already answer every part of the original request, "
-    "your ONLY action is to use the 'final_answer' tool to report that answer "
-    "as the observations show it. If an observation reports an error or a "
-    "failed check, that step did not work: handle it or try another way, and "
-    "never describe it as a success. Otherwise perform the very next "
-    "remaining step of the original request; do not add checks the user did "
-    "not ask for."
-)
-
-
 class SimpleReActPlanner(BaseTextPlanner):
     """A simplified ReAct planner for smaller models, using key-value format.
 
-    BaseTextPlanner owns the class shell; this class supplies the
-    key-value format rules, the parser, and the continuation prompt it
-    synthesizes when a mid-session turn arrives with no user input. A
-    custom prompt_builder has the mandatory format instructions merged
+    BaseTextPlanner owns the class shell and the continuation prompt; this
+    class supplies the key-value format rules and the parser. A custom
+    prompt_builder has the mandatory format instructions merged
     automatically.
     """
 
@@ -145,15 +126,6 @@ class SimpleReActPlanner(BaseTextPlanner):
                 name="response_format",
             )
         ]
-
-    def _resolve_user_input(
-        self, history: List[Message], user_input: Optional[str]
-    ) -> Optional[str]:
-        # None is the loop's continuation signal; an explicit string is a
-        # real user message and passes through untouched.
-        if user_input is None and history:
-            return _CONTINUATION_PROMPT
-        return user_input
 
     def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         return self._parse_simplified_response(response_text)

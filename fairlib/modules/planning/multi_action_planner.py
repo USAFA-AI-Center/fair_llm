@@ -173,14 +173,14 @@ class MultiActionReActPlanner(BaseTextPlanner):
     ) -> Message:
         """Tag each observation with its tool so N results pair to N calls.
 
-        The tag follows the "Observation: " marker and the metadata marker
-        rides along, because memory sanitation and summarization recognize
-        observations by them.
+        The tag follows the "Observation: " label, and the metadata marker
+        rides along because memory recognizes observations by it. The turn is
+        a user turn in position, like the default.
         """
         # tool_call_id belongs only on role="tool" messages, so it is not
         # carried here.
         return Message(
-            role="system",
+            role="user",
             content=f"{OBSERVATION_PREFIX}[{tool_name}] {observation}",
             metadata={OBSERVATION_MARKER_KEY: True},
         )

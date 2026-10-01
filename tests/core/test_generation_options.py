@@ -202,3 +202,52 @@ def test_a_refusal_bounds_and_escapes_a_refused_name():
     assert "\\x00" in message
     assert "\x00" not in message
     assert len(message) < 400
+
+
+class TestScope:
+    """generation_options_scope sets, keeps and restores the run's options."""
+
+    def test_none_keeps_the_enclosing_options(self):
+        from fairlib.core.generation_options import (
+            current_generation_options,
+            generation_options_scope,
+        )
+
+        with generation_options_scope({"seed": 1}):
+            with generation_options_scope(None) as inner:
+                assert dict(inner) == {"seed": 1}
+                assert dict(current_generation_options()) == {"seed": 1}
+            assert dict(current_generation_options()) == {"seed": 1}
+
+    def test_none_at_top_level_yields_the_empty_read_only_mapping(self):
+        from fairlib.core.generation_options import generation_options_scope
+
+        with generation_options_scope(None) as options:
+            assert dict(options) == {}
+            with pytest.raises(TypeError):
+                options["seed"] = 1  # type: ignore[index]
+
+    def test_a_nested_mapping_replaces_and_the_outer_returns_after_a_raise(self):
+        from fairlib.core.generation_options import (
+            current_generation_options,
+            generation_options_scope,
+        )
+
+        with generation_options_scope({"seed": 1}):
+            with pytest.raises(ValueError):
+                with generation_options_scope({"temperature": 0}):
+                    assert dict(current_generation_options()) == {"temperature": 0}
+                    raise ValueError("body failed")
+            assert dict(current_generation_options()) == {"seed": 1}
+        assert dict(current_generation_options()) == {}
+
+    def test_a_list_value_is_copied_on_entry(self):
+        from fairlib.core.generation_options import (
+            current_generation_options,
+            generation_options_scope,
+        )
+
+        stops = ["END"]
+        with generation_options_scope({"stop": stops}):
+            stops.append("MORE")
+            assert current_generation_options()["stop"] == ["END"]

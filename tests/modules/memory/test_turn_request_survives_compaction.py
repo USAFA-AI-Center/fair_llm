@@ -14,10 +14,13 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.message import (
+    CORRECTION_MARKER_KEY,
+    FRAMEWORK_MARKER_KEYS,
     OBSERVATION_MARKER_KEY,
     RE_GROUND_MARKER_KEY,
     SUMMARY_MARKER_KEY,
     Message,
+    has_marker,
 )
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.summarization import SummarizingMemory
@@ -45,7 +48,7 @@ def _call(step: str) -> Message:
 
 def _observation(value: str) -> Message:
     return Message(
-        role="system",
+        role="user",
         content=f"Observation: {value}",
         metadata={OBSERVATION_MARKER_KEY: True},
     )
@@ -55,13 +58,15 @@ def _final(text: str) -> Message:
     return Message(role="assistant", content=f"Final answer: {text}")
 
 
+def _correction(text: str) -> Message:
+    return Message(role="user", content=text, metadata={CORRECTION_MARKER_KEY: True})
+
+
 def _genuine_requests(history):
     return [
         i
         for i, m in enumerate(history)
-        if m.role == "user"
-        and not m.metadata.get(SUMMARY_MARKER_KEY)
-        and not m.metadata.get(RE_GROUND_MARKER_KEY)
+        if m.role == "user" and not any(has_marker(m, k) for k in FRAMEWORK_MARKER_KEYS)
     ]
 
 
@@ -83,6 +88,40 @@ class TestCurrentRequestIndex:
                 content="keyed obs",
                 metadata={OBSERVATION_MARKER_KEY: True},
             ),
+        ]
+        assert AbstractMemory.current_request_index(history) == 0
+
+    def test_trailing_observations_are_skipped(self):
+        history = [
+            _user("the request"),
+            _call("a"),
+            _observation("5"),
+            _observation("6"),
+        ]
+        assert AbstractMemory.current_request_index(history) == 0
+
+    def test_a_correction_is_never_the_request(self):
+        history = [
+            _user("the request"),
+            _correction("Your previous response was cut off."),
+        ]
+        assert AbstractMemory.current_request_index(history) == 0
+
+    def test_observations_and_corrections_together_leave_the_request(self):
+        history = [
+            _user("older"),
+            _final("done"),
+            _user("the request"),
+            _correction("could not be used"),
+            _call("a"),
+            _observation("5"),
+            _correction("cut off"),
+        ]
+        assert AbstractMemory.current_request_index(history) == 2
+
+    def test_a_truthy_non_bool_marker_does_not_hide_a_request(self):
+        history = [
+            Message(role="user", content="q", metadata={OBSERVATION_MARKER_KEY: 1})
         ]
         assert AbstractMemory.current_request_index(history) == 0
 

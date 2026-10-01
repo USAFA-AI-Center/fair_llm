@@ -9,6 +9,257 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** the message-role contract on `AbstractChatModel`. An adapter
+  sends messages as given: the leading run of system messages is the system
+  instruction, and a system message after any non-system message is refused
+  with `ConfigurationError` naming its index (never moved); so is a role
+  outside the Role vocabulary. `ModelCapabilities` requires `tool_results`. A
+  model that declares `tool_results=True` carries a role "tool" message only
+  when its `tool_call_id` equals the `id` of a `tool_calls` entry on the
+  nearest preceding assistant message, as the provider's tool turn in
+  position; it refuses an unkeyed, unpaired or malformed one. A model that
+  declares False refuses every role "tool" message and every assistant message
+  carrying `tool_calls`. A `Message.tool_calls` entry is `{"id": str, "type":
+  "function", "function": {"name": str, "arguments": <mapping>}}`, and only an
+  assistant message carries `tool_calls`: `tool_calls` on any other role is
+  refused with `ConfigurationError` naming its index, whatever the model
+  declares, and the HuggingFace and Ollama payloads attach `tool_calls` only
+  to an assistant turn. Declared values: `OpenAIAdapter`, `AnthropicAdapter`,
+  `GeminiAdapter` and `LoadBalancerAdapter` declare `tool_results=False`;
+  `OpenAIAdapter` also declares `tool_calling=False` (it sends no tool
+  definitions, and its reply carries no `tool_calls`); `HuggingFaceAdapter`
+  decides at load by rendering a paired tool turn through the tokenizer's chat
+  template (True for the cached Qwen2.5, Qwen3-Coder and Ministral-8B
+  templates, False for gemma-3-12b-it, False before load); `OllamaAdapter`
+  reads it once from the server's `/api/show` reply on the first request that
+  carries a tool turn, under that call's deadline and circuit breaker, and
+  declares True only when the capabilities list contains "tools" and the
+  template renders both a tool-role turn and the assistant's tool calls (False
+  before that request; a request with no tool turn never reads it and never
+  fails because of it; a failed read raises `DegradedResponse` on that request
+  only and is read again by the next request that carries a tool turn); on
+  True it sends the assistant's calls with object arguments and the tool turn
+  in position. The shared checks are `AbstractChatModel._checked_messages` and
+  `tool_turn_violation`; conformance checks `message_order_delivery`,
+  `non_leading_system_refusal`, `tool_result_handling` and
+  `tool_calls_role_refusal`, and every input-side refusal (role, tool turn,
+  capability gate, image) is checked on `invoke`, `ainvoke`, `stream` and
+  `astream`. The contract holds at the message level: on the HuggingFace and
+  Ollama routes a template's control strings inside message content are
+  tokenized as control tokens, so content can still open a turn at the token
+  level (docs/THREAT_MODEL.md). Migration: a third-party adapter adds
+  `tool_results=` to its record and calls `self._checked_messages(messages)`
+  where it builds provider messages; a caller that sends system text
+  mid-conversation sends it as a user turn; a caller that sends a role "tool"
+  message to a model that declares `tool_results=False` sends the result as
+  user text itself; `GeminiAdapter` refuses such a message like every other
+  adapter.
+
+- **Breaking:** provider synonyms of neutral generation options are declared
+  on the interface. `AbstractChatModel.provider_option_aliases` maps a
+  provider option name to the neutral option it spells (empty by default);
+  each synonym is one of the adapter's `provider_option_names` and each target
+  a name in `GENERATION_OPTION_NAMES`, and a malformed declaration is refused
+  with `ConfigurationError` on every option check. The option rule applies the
+  neutral option's checks to a synonym's value (a `stop_sequences` value gets
+  the stop shape and `max_stop_sequences` count checks) and refuses a call, or
+  a constructor `options` mapping, that names a neutral option together with a
+  synonym of it, or two synonyms of one neutral option, with
+  `ConfigurationError` naming both, before any transport call. A run's options
+  count as named in the call they apply to. Declarations: `GeminiAdapter`
+  `stop_sequences` -> `stop` and `max_output_tokens` -> `max_tokens`;
+  `AnthropicAdapter` `stop_sequences` -> `stop`; `OpenAIAdapter`
+  `max_completion_tokens` -> `max_tokens`; `HuggingFaceAdapter`
+  `max_new_tokens` -> `max_tokens`; `OllamaAdapter` `num_predict` ->
+  `max_tokens`. `AnthropicAdapter` and `OllamaAdapter` refuse a call naming
+  both spellings, as every adapter does, and `GeminiAdapter` refuses one
+  whatever the key order. A call option outranks a construction option under
+  either spelling, except stop, whose sequences add up (see the stop entry
+  below). A constructor keyword that becomes a generation default (the
+  `HuggingFaceAdapter` `do_sample=`, `max_new_tokens=`, `stop=`,
+  `temperature=`, `top_k=` and `top_p=` keywords, and the
+  `LoadBalancerAdapter` keyword defaults) is held to the same option rule at
+  construction, so `HuggingFaceAdapter(stop="")` is refused with
+  `ConfigurationError`. Conformance check `option_synonym_handling`.
+  Migration: name one spelling per call; a third-party adapter that accepts a
+  provider spelling of a neutral option declares it in
+  `provider_option_aliases`.
+
+- **Breaking:** `HuggingFaceAdapter` raises `ConfigurationError` carrying the
+  template's own message when a chat template refuses the conversation. The
+  plain `role: content` transcript is sent only for a tokenizer with no chat
+  template, and each such call emits `ChatTemplateFallbackEvent`. Migration:
+  send the portable shape (a leading system message, then alternating user
+  and assistant turns ending on a user turn).
+
+- **Breaking:** observations and framework corrections are user-role turns in
+  position. The default `format_observation_for_memory` returns role "user"
+  with `OBSERVATION_MARKER_KEY` in metadata, and `SimpleAgent` refuses a
+  planner whose observation is neither that nor a keyed, paired role "tool"
+  message on a model that declares `tool_results`; the agent's truncation and
+  parse-failure corrections are user turns carrying `CORRECTION_MARKER_KEY`,
+  which `current_request_index` skips; every request fairlib composes (planner
+  call, validator rewrite, summarizer) joins adjacent user turns into one user
+  message through `coalesce_user_turns`; every text planner sends the
+  continuation prompt after an observation
+  (`BaseTextPlanner._continuation_prompt`), which names an error or failed
+  check first (that step did not work: never a success, never a made-up
+  output) and allows `final_answer` only when the observations show
+  everything the request asks for, a change confirmation answering only the
+  request to make the change. Memory recognizes an observation by
+  `OBSERVATION_MARKER_KEY` alone, read through `has_marker`; `History.render`
+  prints a framework-marked turn without the "User Request:" label; the
+  summarizer's transcript labels an observation `observation:` and a correction
+  `correction:`; `arun` refuses a user `Message` that carries a framework marker
+  key. A `Message.tool_calls` entry is copied and stored read-only when the
+  Message is built (compare it with plain dicts; convert with `plain_data`
+  before mutating or serializing). Migration: a planner override of
+  `format_observation_for_memory` returns role "user" (or role "tool" only
+  after reading `tool_results`, with the matching `tool_calls` entry on its
+  assistant turn) and keeps the marker; a consumer that matched
+  `role == "system"` or the "Observation: " prefix reads
+  `has_marker(message, OBSERVATION_MARKER_KEY)`.
+
+- **Breaking:** session records are version 3 (`SESSION_RECORD_VERSION`).
+  `SessionRecord.from_dict` upgrades a record of version 2 or lower at load:
+  every system message after the first non-system message becomes a user
+  message with its metadata kept; one without a framework marker gains
+  `OBSERVATION_MARKER_KEY` when it follows an assistant turn or an observation
+  and `CORRECTION_MARKER_KEY` otherwise. The record is written as version 3 at
+  the next save. A record whose version is above 3, not an int, or a bool is
+  refused with `ConfigurationError`, and so is a `SessionRecord` constructed
+  with a version other than 3. Migration: none for stored sessions; a session
+  store with its own backend stores `record.to_dict()` and loads through
+  `SessionRecord.from_dict`; a tool that reads session files by hand reads
+  version 3.
+
+- **Breaking:** the grading tools send fairlib's grading instruction and the
+  grade schema as the leading system message and the rubric, the analyses and
+  the submission as a user turn; each tool's `EXTRACTION_PROMPT_TEMPLATE`
+  attribute is replaced by `GRADER_INSTRUCTIONS_TEMPLATE` and
+  `GRADING_REQUEST_TEMPLATE`. Migration: code that overrides or reads the old
+  attribute sets the two new ones.
+
+- **Breaking:** `bind_event_bus` adds a bus and `unbind_event_bus` removes it:
+  a model delivers each event once to every bound bus, a bus bound twice is
+  delivered to once and stays bound until unbound twice, and whoever binds a
+  bus unbinds it. `SimpleAgent` binds its bus to its model for the duration of
+  each `arun`, so the agent's bus receives its model's events during its runs,
+  and two runs in progress on one shared model each receive that model's
+  events; a model call made outside a run reaches a bus only if the caller
+  bound it. Conformance check `bus_fan_out`. `ModelInvocation`'s first
+  argument is an `emit` callable (the model's delivery to its bound buses),
+  and `Resilience` requires a keyword-only `emit` at construction, its one
+  path for breaker state changes (`Resilience.bind_event_bus` is removed).
+  Migration: an application
+  that calls a model directly and wants its events binds and unbinds its own
+  bus; an adapter publishes through the base class, overrides neither
+  method, and passes `emit=self._emit_event` to its `Resilience`.
+
+- **Breaking:** call options and constructor `options` are the neutral names
+  the model declares plus the provider names in the adapter's
+  `provider_option_names`; every other name is refused with
+  `ConfigurationError`, and a refused value is never echoed. Transport
+  settings are not options: `extra_headers`, `extra_body`, `extra_query`,
+  `headers`, `http_options`, `base_url` and a call-time `timeout` are refused
+  on every adapter, and `timeout` is a constructor argument. HuggingFace load
+  settings (`batch_size`, `device_map`, `dtype`, `torch_dtype`,
+  `trust_remote_code`, `verbose`) are constructor keywords, not `options`
+  entries. The declared
+  provider names: OpenAI `max_completion_tokens`; Anthropic `stop_sequences`;
+  Gemini `candidate_count`, `max_output_tokens`, `response_json_schema`,
+  `response_mime_type`, `response_schema`, `safety_settings`,
+  `stop_sequences`, `thinking_config`; HuggingFace `do_sample`,
+  `max_new_tokens`; Ollama `num_predict`, `num_ctx`; the load balancer none (a
+  per-call `model=` is refused). A `stop` value is a non-empty str, or a
+  non-empty list or tuple of non-empty str (a tuple is carried as a list).
+  Migration: pass `timeout` to the constructor (settings `llm.timeout`); drop
+  transport names from `options`; a third-party adapter declares
+  `provider_option_names = frozenset({...})` for every provider-specific name
+  it accepts, because the default (empty) refuses them all.
+
+- **Breaking:** a run's `generation_options` reach every model call the run
+  causes. `BaseAgent.arun` takes `generation_options`, and every subclass's
+  `arun` runs inside `generation_options_scope`, whether or not it names the
+  keyword. `AbstractChatModel` applies the current run's options
+  (`current_generation_options`) under a call's own keywords, so delegated
+  workers of any agent type, the summarizer and a tool that calls a model use
+  them. A run option overrides, per name, the same option in a model's
+  constructor `options`, except that options given to
+  `SummarizingMemory(generation_options=)` take precedence per name for the
+  summarizer's calls; an option the receiving model does not declare is
+  refused with `ConfigurationError`. Migration: none for a `BaseAgent`
+  implementation; a caller whose model must keep a configured option during a
+  run leaves that name out of the run's options.
+
+- `HuggingFaceAdapter` declares and implements `stop` (generation ends at the
+  first stop string and the reply is cut before it, streams included); the
+  text planners add the observation label as a stop sequence to their own
+  call when the model declares `stop`.
+
+- **Breaking:** a call's stop sequences add to the model's configured ones.
+  Stop is a set of terminators, and its layers combine in order: the model's
+  construction stop (an `options` entry or a constructor keyword), then the
+  run's (`generation_options_scope`), then the call's, each sequence kept once
+  at its first position. Every other option keeps "a later layer wins per
+  name". The merged list is held to `max_stop_sequences`, so a construction
+  stop counts against the limit: an `OpenAIAdapter` built with four stops
+  refuses a text planner's call (which adds its action boundary) with
+  `ConfigurationError` before any request is sent. The shared rule is
+  `AbstractChatModel._merged_option_layers`, which every shipped adapter's
+  layer merge uses (each layer aliased onto the wire spelling first). A text
+  planner's boundary stop rides beside a stop configured on the model, and its
+  own limit check counts the run's and the call's stops together. Migration: a
+  caller that relied on a call's stop replacing the construction stop builds
+  the model without it; a third-party adapter that holds construction options
+  merges them through `_merged_option_layers`. Conformance check
+  `construction_stop_merge`, which runs when a `ChatModelConformanceCase`
+  supplies `construction_stop_case` (a factory that builds the model again
+  with one construction stop); every shipped adapter's conformance run
+  supplies it.
+
+- **Breaking:** `ModelCapabilities` requires `max_stop_sequences`, the most
+  stop sequences the provider takes in one request (`None` for no limit; a
+  bool, a non-int or a non-positive int is refused with
+  `ConfigurationError`). A model that carries `stop` refuses a longer stop
+  list with `ConfigurationError` on every entry before any request is sent,
+  and a text planner refuses a call whose stop already fills the limit, so
+  its action boundary cannot be added, with a `ConfigurationError` naming
+  both counts. Declared values: `OpenAIAdapter` 4, `GeminiAdapter` 5;
+  `AnthropicAdapter`, `OllamaAdapter`, `HuggingFaceAdapter` and
+  `LoadBalancerAdapter` None. Conformance check `stop_sequence_limit`.
+  Migration: a third-party adapter adds `max_stop_sequences=` to its record;
+  a caller of a text planner on OpenAI passes at most 3 stop sequences of its
+  own (at most 4 on Gemini).
+
+- Every adapter's last stream chunk carries `Usage` with `done_reason`, and no
+  earlier chunk does (`OpenAIAdapter` asks for it with
+  `stream_options.include_usage`; `AnthropicAdapter` reads the final message;
+  `HuggingFaceAdapter` measures it with the length observer; `GeminiAdapter`
+  moves it to the last chunk). `ModelStreamStartEvent` and
+  `ModelStreamEndEvent` carry `model_name`, `provider` and `request_digest`,
+  and a stream observed by a bus is refused with `ConfigurationError` when the
+  model's description cannot supply them. Conformance check `streaming_usage`.
+
+- `OllamaAdapter` classifies a malformed body or stream line as
+  `MALFORMED_RESPONSE`. `ModelManager` always passes `timeout` to the adapter
+  (None for no deadline).
+
+- The `AbstractChatModel` docstring states the surface, reply, role,
+  tool-turn, option, usage, event and bind contracts, each with its
+  conformance check; conformance check `construction`. A full chat-model
+  report runs 28 checks and calls the model up to 77 times, of which 41 are
+  refusals that never reach the provider, plus four refusals per provider
+  option synonym the model declares, and up to five calls (four of them
+  refusals) on the model that `construction_stop_case` builds.
+
+- `AnthropicAdapter.invoke` and `.stream` call the provider through the sync
+  client.
+
+- `DegradedResponse.Kind.NOT_FOUND` classifies HTTP 404 (not retryable, a
+  miss in the evaluation grid); 409, 413 and 422 classify as `BAD_REQUEST`
+  unless the provider's text reports a context-length overflow.
+
 - The run trace (`TraceRecorder`, `BaseAgent.arun_with_trace`) records
   `DegradedResponseEvent`, `ToolInputRepairedEvent`,
   `PlannerKvFallbackEvent`, `LeadingJsonRecoveredEvent` and
@@ -1002,6 +1253,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `SummarizingMemory` measures a message list by the messages it holds: a
+  token estimate is cached per message for one pass, never a list's result
+  under the list's address, so a cheap snip that brings the history under
+  budget always emits `MemorySummarizedEvent` and re-grounds its artifacts.
+
+- The message-role contract refuses two `tool_calls` entries sharing one id
+  and a second answer to one entry; a `tool_calls` entry holding a container
+  that contains itself is a `ConfigurationError`, not a raw `RecursionError`.
+  Every `httpx` failure on the `OllamaAdapter` show, chat and stream calls
+  is a `DegradedResponse`. A single `stop` string reaches Anthropic, Gemini
+  and Ollama as a one-entry list. `bind_event_bus`
+  refuses a bus without a callable `emit`, and binding is thread-safe. A
+  session record with a negative version is refused. An agent `arun` that
+  takes `generation_options` by position runs in its scope, and one that
+  takes `**kwargs` is handed the keyword only when the caller passed it. A
+  HuggingFace chat template's error text is bounded in the refusal.
+
+- Dependencies: `sentence-transformers` 5.6.0 (CVE-2026-68770), relocked with
+  `requirements.txt` regenerated. CVE-2026-80047 in `transformers` 5.1.0 has no
+  fixed release; it is held in the dated pip-audit baseline beside the other
+  `transformers` 5.1.0 entries until one ships.
+
+- Dependencies: `urllib3` 2.8.0 (CVE-2026-97687, CVE-2026-97689) and
+  `pyjwt[crypto]` 2.15.1 (CVE-2026-101918), relocked with `requirements.txt`
+  regenerated; the pip-audit baseline carries no `urllib3` 2.5.0 entry, and
+  `make qa-security` is green.
+
 - `SafeCalculatorTool` raises `ToolInvocationError` for arithmetic it
   cannot do (`10 / 0`), never an untyped `ZeroDivisionError`.
 
@@ -1170,6 +1448,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `docs/evaluation/`: the measured grid summary at the C0 baseline (bef007bc)
+  and at the portable message shape (67bfa904), and their diff under the
+  regression rule (18 cells, none regressed).
+
+- `demos/demo_request_shape_across_routes.py`: one agent on a HuggingFace, an
+  Ollama and a Gemini model, printing each request's role sequence from
+  `ModelRequestEvent` and the prompt text the local models read.
+
+- `ChatTemplateFallbackEvent` and `ChatTemplateFallbackReason`,
+  `CORRECTION_MARKER_KEY`, `FRAMEWORK_MARKER_KEYS`, `coalesce_user_turns`,
+  `has_marker`, `tool_turn_violation`, `generation_options_scope` and
+  `current_generation_options`, exported from `fairlib`; the run trace records
+  `ChatTemplateFallbackEvent`.
+
 - `fairlib.core.config.settings_overlay(overlay)`: a context manager that
   sets dotted settings paths on the settings singleton for the duration of a
   block; every value is validated through its section's schema before
@@ -1267,7 +1559,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declares streaming and requires exactly one event there, fails rendered
   text published while capture is off, and, when a call publishes no event,
   says the roles may have been outside the vocabulary `_emit_request` refuses
-  to publish. A full chat-model report spends up to 28 calls.
+  to publish.
 
 - `AbstractTool.executables` (issue 48): a read+execute grant of named host
   programs for the tool's isolated child, not a bound on what it executes; the

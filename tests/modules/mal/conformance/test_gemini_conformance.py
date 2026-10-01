@@ -59,7 +59,12 @@ async def _achunks():
         yield chunk
 
 
-def _conforming_case() -> ChatModelConformanceCase:
+def _conforming_case(options=None) -> ChatModelConformanceCase:
+    """The case over a fresh adapter; options are its construction options.
+
+    The case built without options supplies construction_stop_case, which
+    builds this case again with one construction stop.
+    """
     with contextlib.ExitStack() as stack:
         from unittest.mock import patch
 
@@ -68,7 +73,9 @@ def _conforming_case() -> ChatModelConformanceCase:
         )
         mock_genai.Client.return_value = MagicMock()
         adapter = GeminiAdapter(
-            api_key="conformance-key", model_name="gemini-conformance"
+            api_key="conformance-key",
+            model_name="gemini-conformance",
+            options=options,
         )
     response = _response(_REPLY, genai_types.FinishReason.STOP, True)
     client = adapter.client
@@ -108,6 +115,9 @@ def _conforming_case() -> ChatModelConformanceCase:
             images=(b"\xff\xd8\xff\xe0conformance-frame",),
         ),
         timeout_seconds=10,
+        construction_stop_case=(
+            None if options else lambda stop: _conforming_case({"stop": [stop]})
+        ),
     )
 
 
@@ -118,6 +128,8 @@ def _report(case: ChatModelConformanceCase):
 def test_gemini_adapter_conforms():
     report = _report(_conforming_case())
     assert report.ok, report.render()
+    merge = next(f for f in report.findings if f.check == "construction_stop_merge")
+    assert merge.status is CheckStatus.PASSED, report.render()
 
 
 def test_gemini_system_message_reaches_the_payload():

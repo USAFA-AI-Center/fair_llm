@@ -6,6 +6,7 @@ start, contiguous chunk deltas, and exactly one end is written once.
 """
 
 import asyncio
+import functools
 import itertools
 from enum import Enum
 from typing import (
@@ -38,6 +39,7 @@ from fairlib.core.model_invocation import (
     reply_usage,
     request_digest,
     reserved_usd,
+    resolve_model_identity,
     stream_budget_scope,
 )
 
@@ -121,15 +123,32 @@ async def consume_model_stream(
 
     A non-None budget must be a CostBudget (including subclasses); any other
     type raises ConfigurationError before reservation or provider I/O.
+
+    When events is not None, the start and end events carry the model's
+    model_name and provider, resolved from describe_config through
+    resolve_model_identity, and the request digest, which equals the
+    stream's ModelRequestEvent digest. A description that cannot supply the
+    identity raises ConfigurationError before the model is called, the same
+    refusal bind_event_bus makes. With events None nothing is resolved.
     """
     # Models without a cost_budget attribute stream without budget accounting.
     budget = require_cost_budget(getattr(llm, "cost_budget", None))
     options: Dict[str, Any] = dict(generation_options or {})
     stream_id = next(_STREAM_IDS)
+    identity: Dict[str, Any] = {}
+    if events is not None:
+        model_name, provider = resolve_model_identity(lambda: llm.describe_config())
+        identity = {"model_name": model_name, "provider": provider}
     reserved = 0.0
     if budget is not None:
         reserved = reserved_usd(budget.reserve_before_model(llm, messages))
-    digest = request_digest(messages) if budget is not None else DIGEST_UNAVAILABLE
+    digest = (
+        request_digest(messages)
+        if budget is not None or events is not None
+        else DIGEST_UNAVAILABLE
+    )
+    if events is not None:
+        identity["request_digest"] = digest
     hold = StreamBudgetHold(budget, reserved, digest)
 
     def _emit(event: FairlibEvent) -> None:
@@ -148,6 +167,8 @@ async def consume_model_stream(
                 emit=_emit,
                 budget=budget,
                 hold=hold,
+                start_event=functools.partial(ModelStreamStartEvent, **identity),
+                end_event=functools.partial(ModelStreamEndEvent, **identity),
             )
     finally:
         if budget is not None:
@@ -165,6 +186,8 @@ async def _consume_model_stream_body(
     emit: Callable[[FairlibEvent], None],
     budget: Optional["CostBudget"],
     hold: StreamBudgetHold,
+    start_event: Callable[..., ModelStreamStartEvent],
+    end_event: Callable[..., ModelStreamEndEvent],
 ) -> StreamResult:
     first_chunk: Message | _StreamEnd
     try:
@@ -181,16 +204,12 @@ async def _consume_model_stream_body(
             _stream_budget_release(budget, hold.take())
         # Simulated mode: the start precedes the replay call so a replay
         # failure still closes the stream with an end event.
-        emit(
-            ModelStreamStartEvent(
-                stream_id=stream_id, source=source, step=step, simulated=True
-            )
-        )
+        emit(start_event(stream_id=stream_id, source=source, step=step, simulated=True))
         try:
             response = await llm.ainvoke(messages, **options)
         except asyncio.CancelledError:
             emit(
-                ModelStreamEndEvent(
+                end_event(
                     stream_id=stream_id,
                     source=source,
                     finish_reason=StreamFinishReason.CANCELLED,
@@ -203,7 +222,7 @@ async def _consume_model_stream_body(
             raise
         except DegradedResponse:
             emit(
-                ModelStreamEndEvent(
+                end_event(
                     stream_id=stream_id,
                     source=source,
                     finish_reason=StreamFinishReason.DEGRADED,
@@ -216,7 +235,7 @@ async def _consume_model_stream_body(
             raise
         except Exception:
             emit(
-                ModelStreamEndEvent(
+                end_event(
                     stream_id=stream_id,
                     source=source,
                     finish_reason=StreamFinishReason.ERROR,
@@ -242,7 +261,7 @@ async def _consume_model_stream_body(
             )
             chunk_count = 1
         emit(
-            ModelStreamEndEvent(
+            end_event(
                 stream_id=stream_id,
                 source=source,
                 finish_reason=StreamFinishReason.COMPLETED,
@@ -255,7 +274,7 @@ async def _consume_model_stream_body(
         )
         return StreamResult(text, usage)
 
-    emit(ModelStreamStartEvent(stream_id=stream_id, source=source, step=step))
+    emit(start_event(stream_id=stream_id, source=source, step=step))
 
     parts: List[str] = []
     chunk_count = 0
@@ -310,7 +329,7 @@ async def _consume_model_stream_body(
                     pass
     except asyncio.CancelledError:
         emit(
-            ModelStreamEndEvent(
+            end_event(
                 stream_id=stream_id,
                 source=source,
                 finish_reason=StreamFinishReason.CANCELLED,
@@ -322,7 +341,7 @@ async def _consume_model_stream_body(
         raise
     except DegradedResponse:
         emit(
-            ModelStreamEndEvent(
+            end_event(
                 stream_id=stream_id,
                 source=source,
                 finish_reason=StreamFinishReason.DEGRADED,
@@ -334,7 +353,7 @@ async def _consume_model_stream_body(
         raise
     except Exception:
         emit(
-            ModelStreamEndEvent(
+            end_event(
                 stream_id=stream_id,
                 source=source,
                 finish_reason=StreamFinishReason.ERROR,
@@ -347,7 +366,7 @@ async def _consume_model_stream_body(
 
     text = "".join(parts)
     emit(
-        ModelStreamEndEvent(
+        end_event(
             stream_id=stream_id,
             source=source,
             finish_reason=StreamFinishReason.COMPLETED,

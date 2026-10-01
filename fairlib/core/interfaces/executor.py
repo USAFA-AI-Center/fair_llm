@@ -124,8 +124,12 @@ class AbstractToolExecutor(ABC):
     with succeeded False carrying the typed error, never an exception raised
     across the batch boundary.
 
-    Observability is opt-in per executor, the same policy the planner and the
-    chat model follow for bind_event_bus. aexecute and aexecute_batch are the
+    Observability is opt-in per executor, the same opt-in policy the planner
+    and the chat model follow for bind_event_bus; the bind semantics differ.
+    An executor serves one bus (the agent refuses a shared executor bound to
+    another bus), while a chat model is the one component fairlib shares
+    across agents, so only the chat model's bind adds a bus beside those
+    already bound. aexecute and aexecute_batch are the
     abstract methods; event_bus and bind_event_bus default to reporting no
     bus and doing nothing, so an executor that implements only the two
     dispatch methods is valid but emits no ToolCallPreEvent,
@@ -162,7 +166,8 @@ class AbstractToolExecutor(ABC):
         The default is a no-op. The agent calls this only when event_bus is
         None; an executor that wants batch turns observable overrides both
         this and event_bus so that after the bind event_bus returns the
-        agent's bus.
+        agent's bus. An executor serves one bus: this adopts it, and it does
+        not fan out the way AbstractChatModel.bind_event_bus does.
         """
 
     @property

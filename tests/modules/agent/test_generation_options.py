@@ -94,7 +94,8 @@ def test_a_truncated_turn_is_reported_as_truncation_not_format(
     assert events[0].retry_max_tokens is None
     # The correction the retry runs with names the budget, not the format.
     correction = mock_components["memory"].add_message.call_args_list[-2].args[0]
-    assert correction.role == "system"
+    assert correction.role == "user"
+    assert correction.metadata == {"fairlib.correction": True}
     assert "cut off by the output budget" in correction.content
     assert "formatting instructions" not in correction.content
     # Policy off: the retry keeps the run's budget.
@@ -241,6 +242,17 @@ class _RecordingStreamLLM:
     def bind_event_bus(self, bus):
         return None
 
+    def unbind_event_bus(self, bus):
+        return None
+
+    def describe_config(self):
+        return ModelDescription(
+            adapter="recording",
+            model_name="recording",
+            provider="test",
+            adapter_kwargs={},
+        )
+
     async def astream(self, messages, **kwargs):
         self.astream_kwargs = kwargs
         if not self.native_stream:
@@ -351,6 +363,8 @@ class _LimitedModel(AbstractChatModel):
             vision=False,
             max_context_window=None,
             generation_options=frozenset({"max_tokens"}),
+            tool_results=False,
+            max_stop_sequences=None,
         )
 
     def describe_config(self):

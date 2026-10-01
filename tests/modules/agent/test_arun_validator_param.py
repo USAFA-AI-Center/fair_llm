@@ -173,8 +173,7 @@ async def test_reject_then_approve_on_retry(real_memory_components, build_agent)
     feedback_in_memory = [
         m
         for m in history
-        if m.role == "system"
-        and (getattr(m, "metadata", None) or {}).get("validator_feedback") is True
+        if (getattr(m, "metadata", None) or {}).get("validator_feedback") is True
     ]
     assert len(feedback_in_memory) == 0, (
         "validator feedback must not be committed to memory"
@@ -964,3 +963,43 @@ async def test_no_role_anywhere_uses_the_default_rewrite_role(
     )
     refusing = await _rewrite_messages(real_memory_components, build_agent)
     assert refusing[0].content == "A helpful AI assistant."
+
+
+@pytest.mark.asyncio
+async def test_the_rewrite_after_a_batch_strictly_alternates(
+    real_memory_components, build_agent
+):
+    """Observations and the request are joined into one user turn for the rewrite;
+    memory keeps them as separate marked messages."""
+    from fairlib.core.message import OBSERVATION_MARKER_KEY
+
+    memory = real_memory_components["memory"]
+    for message in (
+        Message(role="user", content="earlier request"),
+        Message(role="assistant", content="batch of two calls"),
+        Message(
+            role="user",
+            content="Observation: 1",
+            metadata={OBSERVATION_MARKER_KEY: True},
+        ),
+        Message(
+            role="user",
+            content="Observation: 2",
+            metadata={OBSERVATION_MARKER_KEY: True},
+        ),
+    ):
+        memory.add_message(message)
+    messages = await _rewrite_messages(real_memory_components, build_agent)
+    roles = [m.role for m in messages]
+    assert roles[0] == "system"
+    assert roles[1:] == ["user", "assistant", "user", "assistant", "user"]
+    assert messages[3].content == (
+        "Observation: 1\n\nObservation: 2\n\nwhat is 13 * 17?"
+    )
+    stored = [m.content for m in memory.history if m.role == "user"]
+    assert stored[:4] == [
+        "earlier request",
+        "Observation: 1",
+        "Observation: 2",
+        "what is 13 * 17?",
+    ]

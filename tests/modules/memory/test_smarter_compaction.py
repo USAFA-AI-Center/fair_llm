@@ -37,7 +37,7 @@ class _FakeLLM:
 
 def _obs(content: str) -> Message:
     return Message(
-        role="system",
+        role="user",
         content=content
         if content.startswith("Observation: ")
         else f"Observation: {content}",
@@ -1423,3 +1423,51 @@ def test_box_drawing_horizontals_are_exactly_the_bar_shaped_names():
     )
     assert _ct._box_drawing_horizontals() == expected
     assert _ct._BAR_LOOKALIKES == (0x2212, 0x23AF, *expected)
+
+
+def test_a_list_whose_contents_changed_in_place_is_measured_again():
+    """The token check reads the messages, never the identity of the list holding them."""
+    mem = summ_mod.SummarizingMemory(
+        _FakeLLM(), max_history_length=50, max_context_tokens=100
+    )
+    messages = [Message(role="user", content="x" * 4000)]
+    assert mem._over_token_budget(messages) is True
+    messages[:] = [Message(role="user", content="short")]
+    assert mem._over_token_budget(messages) is False
+
+
+@pytest.mark.asyncio
+async def test_a_reused_list_address_never_skips_the_cheap_pass_event(
+    monkeypatch, tmp_path
+):
+    """A new list at a freed list's address is measured, so the cheap pass emits and re-grounds.
+
+    Every list is made to read as one address, the worst case of the
+    allocator reusing a freed list's memory between two checks.
+    """
+    monkeypatch.setattr(summ_mod, "id", lambda obj: 1, raising=False)
+    config = tmp_path / "config.py"
+    config.write_text("MAX_RETRIES = 5\n", encoding="utf-8")
+    events: list[MemorySummarizedEvent] = []
+    bus = AgentEventBus()
+    bus.subscribe(MemorySummarizedEvent, events.append)
+    mem = summ_mod.SummarizingMemory(
+        _FakeLLM(),
+        max_history_length=10,
+        messages_to_keep_at_end=3,
+        max_context_tokens=1200,
+        observation_snip_chars=600,
+        events=bus,
+        artifact_re_grounder=PathArtifactReGrounder([config], root=tmp_path),
+    )
+    mem.add_message(Message(role="user", content="Read build.log"))
+    mem.add_message(Message(role="assistant", content="Action: read_file"))
+    mem.add_message(_obs("Observation: " + "INFO step ok\n" * 1000))
+
+    history = await mem.aget_history()
+
+    assert [event.reason for event in events] == [
+        SummarizationReason.CHEAP_PASS_SUFFICIENT
+    ]
+    assert any("[snipped" in m.content for m in history)
+    assert any("MAX_RETRIES = 5" in m.content for m in history)

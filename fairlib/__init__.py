@@ -28,6 +28,15 @@ from fairlib.core.message import (
     ToolCallBatch,
     OBSERVATION_MARKER_KEY,
     OBSERVATION_PREFIX,
+    CORRECTION_MARKER_KEY,
+    FRAMEWORK_MARKER_KEYS,
+    coalesce_user_turns,
+    has_marker,
+    tool_turn_violation,
+)
+from fairlib.core.generation_options import (
+    current_generation_options,
+    generation_options_scope,
 )
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.errors import (
@@ -83,6 +92,8 @@ from fairlib.core.events import (
     ModelInvocationEvent,
     ModelInvocationOutcome,
     ModelRequestEvent,
+    ChatTemplateFallbackEvent,
+    ChatTemplateFallbackReason,
     ModelStreamChunkEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
@@ -344,6 +355,13 @@ __all__ = [
     "ToolCallBatch",
     "OBSERVATION_MARKER_KEY",
     "OBSERVATION_PREFIX",
+    "CORRECTION_MARKER_KEY",
+    "FRAMEWORK_MARKER_KEYS",
+    "coalesce_user_turns",
+    "has_marker",
+    "tool_turn_violation",
+    "current_generation_options",
+    "generation_options_scope",
     "SideEffect",
     "ToolOutput",
     "TextResult",
@@ -404,6 +422,8 @@ __all__ = [
     "ModelInvocationEvent",
     "ModelInvocationOutcome",
     "ModelRequestEvent",
+    "ChatTemplateFallbackEvent",
+    "ChatTemplateFallbackReason",
     "ModelStreamChunkEvent",
     "ModelStreamEndEvent",
     "ModelStreamStartEvent",

@@ -23,7 +23,11 @@ from typing import TYPE_CHECKING, Callable, Iterator, List, Optional, Sequence, 
 
 from fairlib.core.budget import CostBudget, require_cost_budget
 from fairlib.core.errors import ConfigurationError, FairlibError
-from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
+from fairlib.core.events import (
+    FairlibEvent,
+    ModelInvocationEvent,
+    ModelInvocationOutcome,
+)
 from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
@@ -36,7 +40,6 @@ from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
 
 if TYPE_CHECKING:
-    from fairlib.core.interfaces.event_bus import AbstractEventBus
     from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 
 __all__ = [
@@ -304,7 +307,7 @@ class ModelInvocation:
     messages, the reply) happens at entry or in completed(), through a
     total helper that yields a sentinel or None on any failure, and
     __exit__ reads only values already materialized as base types plus
-    one guarded emit. With no bus bound the block costs one clock read.
+    one guarded emit. With no emit target the block costs one clock read.
 
     Construction refuses a non-None budget outside the CostBudget hierarchy
     with ConfigurationError, before any reservation or provider call.
@@ -312,7 +315,7 @@ class ModelInvocation:
 
     def __init__(
         self,
-        bus: Optional["AbstractEventBus"],
+        emit: Optional[Callable[[FairlibEvent], None]],
         *,
         identity: Optional[ModelIdentity],
         messages: List[Message],
@@ -320,16 +323,15 @@ class ModelInvocation:
         llm: Optional["AbstractChatModel"] = None,
     ) -> None:
         budget = require_cost_budget(budget)
-        if bus is not None and identity is None:
-            # Loud at construction, before any transport call: an override
-            # of bind_event_bus skipped the base implementation, or a
-            # caller built the block by hand without resolving the identity.
+        if emit is not None and identity is None:
+            # Loud at construction, before any transport call: a caller built
+            # the block by hand with an emit target and no resolved identity.
             raise ConfigurationError(
-                "a bus is bound but the model identity was never resolved; "
-                "an adapter overriding bind_event_bus calls the base "
-                "implementation first."
+                "an emit target is set but the model identity was never "
+                "resolved; bind the model to a bus with bind_event_bus, which "
+                "resolves it."
             )
-        self._bus = bus
+        self._emit = emit
         self._identity = identity
         self._messages = messages
         self._budget = budget
@@ -342,7 +344,7 @@ class ModelInvocation:
 
     def __enter__(self) -> "ModelInvocation":
         self._start = time.monotonic()
-        if self._bus is not None:
+        if self._emit is not None:
             self._digest, self._message_count = _materialize_request(self._messages)
         self._reserve_budget()
         return self
@@ -366,7 +368,7 @@ class ModelInvocation:
             reserved_for_event = self._reserved_usd
             self._reserved_usd = 0.0
             self._safe_settle_budget(reserved_for_event)
-        if self._bus is None or self._identity is None:
+        if self._emit is None or self._identity is None:
             return
         try:
             duration_ms = (time.monotonic() - self._start) * 1000.0
@@ -383,7 +385,7 @@ class ModelInvocation:
                 # Already settled above; zero so the bus subscriber does not
                 # double-charge.
                 reserved_usd = 0.0
-            self._bus.emit(
+            self._emit(
                 ModelInvocationEvent(
                     model_name=model_name,
                     provider=provider,
@@ -432,7 +434,7 @@ class ModelInvocation:
         if hold is not None:
             digest = (
                 self._digest
-                if self._bus is not None
+                if self._emit is not None
                 else _materialize_request(self._messages)[0]
             )
             adopted = hold.claim(budget, digest)

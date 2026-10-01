@@ -26,6 +26,8 @@ if TYPE_CHECKING:
     from fairlib.core.budget import BudgetScope
 
 __all__ = [
+    "ChatTemplateFallbackEvent",
+    "ChatTemplateFallbackReason",
     "ActionVerificationEvent",
     "AgentStepEvent",
     "CitationVerificationEvent",
@@ -442,12 +444,20 @@ class ModelStreamStartEvent(FairlibEvent):
         step: The agent loop step when known; None otherwise.
         simulated: True when the adapter does not stream and the buffered
             response is replayed as a single chunk.
+        model_name: The model the adapter reports in describe_config, when
+            a bus observes the stream; None otherwise.
+        provider: The adapter's provider label, alike.
+        request_digest: Hex digest of the request messages, equal to the
+            stream's ModelRequestEvent digest, alike.
     """
 
     stream_id: int
     source: StreamSource
     step: Optional[int] = None
     simulated: bool = False
+    model_name: Optional[str] = None
+    provider: Optional[str] = None
+    request_digest: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -487,6 +497,10 @@ class ModelStreamEndEvent(FairlibEvent):
         usage: The provider usage record when the stream's final chunk
             (or the replayed reply, when simulated) carried one; None for
             a stream that reports no usage or did not complete.
+        model_name: The model the adapter reports in describe_config, when
+            a bus observes the stream; None otherwise.
+        provider: The adapter's provider label, alike.
+        request_digest: Hex digest of the request messages, alike.
     """
 
     stream_id: int
@@ -497,6 +511,9 @@ class ModelStreamEndEvent(FairlibEvent):
     step: Optional[int] = None
     simulated: bool = False
     usage: Optional[Usage] = None
+    model_name: Optional[str] = None
+    provider: Optional[str] = None
+    request_digest: Optional[str] = None
 
 
 class ModelInvocationOutcome(Enum):
@@ -519,9 +536,10 @@ class ModelInvocationEvent(FairlibEvent):
     summarizer, a direct call, or the replay behind a simulated stream.
     The request is represented by a digest so a subscriber can correlate
     calls without seeing what was sent. The event names the model, not the
-    agent or pipeline stage that called it: the bus is bound per adapter
-    instance, so a subscriber that needs per-stage attribution binds one
-    adapter per stage.
+    agent or pipeline stage that called it: it reaches every bus bound to
+    the adapter instance at the time (an agent binds its bus for its run),
+    so two runs in progress on one shared model both see it, and a
+    subscriber that needs per-stage attribution binds one adapter per stage.
 
     Attributes:
         model_name: The model the adapter reports in describe_config.
@@ -587,6 +605,39 @@ class ModelRequestEvent(FairlibEvent):
     request_digest: str
     roles: tuple[Role, ...]
     rendered: Optional[str] = None
+
+
+class ChatTemplateFallbackReason(Enum):
+    """Why an adapter rendered a plain transcript instead of a chat template.
+
+    Compare against the member; .value is the plain string for the wire.
+    """
+
+    NO_CHAT_TEMPLATE = "no_chat_template"
+
+
+@dataclass(frozen=True)
+class ChatTemplateFallbackEvent(FairlibEvent):
+    """A local model read a plain role: content transcript, not its chat template.
+
+    HuggingFaceAdapter emits one per call it sends when the tokenizer has
+    no chat template, so the fallback is observable rather than silent; a
+    tokenizer whose template refuses the conversation raises
+    ConfigurationError instead and emits nothing. The transcript gives the
+    model no role separation. The event carries no prompt text.
+
+    Attributes:
+        model_name: The model the adapter reports in describe_config.
+        provider: The adapter's provider label.
+        request_digest: Hex digest of the request messages, equal to the
+            call's ModelRequestEvent digest.
+        reason: Why the transcript was sent.
+    """
+
+    model_name: str
+    provider: str
+    request_digest: str
+    reason: ChatTemplateFallbackReason
 
 
 @dataclass(frozen=True)

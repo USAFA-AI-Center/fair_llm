@@ -73,9 +73,21 @@ from fairlib.core.limits import (
     exception_type_name,
     limit,
     optional_int,
+    type_name,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Action, DoneReason, FinalAnswer, Message, ToolCallBatch
+from fairlib.core.message import (
+    CORRECTION_MARKER_KEY,
+    OBSERVATION_MARKER_KEY,
+    Action,
+    DoneReason,
+    FinalAnswer,
+    Message,
+    ToolCallBatch,
+    coalesce_user_turns,
+    has_marker,
+    tool_turn_violation,
+)
 from fairlib.core.security_context import (
     reset_security_manager,
     set_security_manager,
@@ -255,8 +267,10 @@ class SimpleAgent(BaseAgent):
         self.events: AbstractEventBus = (
             events if events is not None else AgentEventBus()
         )
-        # The agent binds its bus into the llm, planner, and executor so every
-        # collaborator emits where this agent's subscribers listen. An executor
+        # The agent binds its bus into the planner and executor here, and into
+        # the llm for the duration of each run (arun), so every collaborator
+        # emits where this agent's subscribers listen while the agent runs and
+        # a model shared with other agents does not keep this bus. An executor
         # already bound to a different bus is a conflict, not a fallback: its
         # tool events would land where no subscriber sees them.
         exec_bus = getattr(tool_executor, "event_bus", None)
@@ -274,7 +288,6 @@ class SimpleAgent(BaseAgent):
         require_shared_llm(planner, llm)
         if exec_bus is not self.events:
             self.tool_executor.bind_event_bus(self.events)
-        self.llm.bind_event_bus(self.events)
 
         self.budget = budget
         if self.budget is not None:
@@ -450,20 +463,27 @@ class SimpleAgent(BaseAgent):
             The agent's final answer as a string. Never returns a
             placeholder or apology copy on failure; failures raise.
         """
-        _sec_token = set_security_manager(self.tool_executor.security_manager)
+        # The model delivers its events to this agent's bus for the run only:
+        # bound on entry, unbound on every exit, so an idle agent's bus hears
+        # nothing from another agent's run on a shared model.
+        self.llm.bind_event_bus(self.events)
         try:
-            return await self._arun_with_security_bound(
-                user_input,
-                resume=resume,
-                validator=validator,
-                action_verifier=action_verifier,
-                lifecycle_hooks=lifecycle_hooks,
-                max_retries=max_retries,
-                similarity_threshold=similarity_threshold,
-                generation_options=generation_options,
-            )
+            _sec_token = set_security_manager(self.tool_executor.security_manager)
+            try:
+                return await self._arun_with_security_bound(
+                    user_input,
+                    resume=resume,
+                    validator=validator,
+                    action_verifier=action_verifier,
+                    lifecycle_hooks=lifecycle_hooks,
+                    max_retries=max_retries,
+                    similarity_threshold=similarity_threshold,
+                    generation_options=generation_options,
+                )
+            finally:
+                reset_security_manager(_sec_token)
         finally:
-            reset_security_manager(_sec_token)
+            self.llm.unbind_event_bus(self.events)
 
     async def _arun_with_security_bound(
         self,
@@ -748,7 +768,8 @@ class SimpleAgent(BaseAgent):
                             ),
                         )
                         retry_msg = Message(
-                            role="system",
+                            role="user",
+                            metadata={CORRECTION_MARKER_KEY: True},
                             content=(
                                 "Your previous response was cut off by the "
                                 "output budget before it was complete. Restate "
@@ -769,7 +790,8 @@ class SimpleAgent(BaseAgent):
                             str(exc), limit("limits", "agent", "max_correction_chars")
                         )
                         retry_msg = Message(
-                            role="system",
+                            role="user",
+                            metadata={CORRECTION_MARKER_KEY: True},
                             content=(
                                 f"Your previous response could not be used: {wording} "
                                 "Restate your thought process and try again. You MUST "
@@ -778,7 +800,9 @@ class SimpleAgent(BaseAgent):
                         )
                     # Commit the pending user turn before the correction so
                     # history keeps conversational order; the retry then runs
-                    # as a continuation step.
+                    # as a continuation step. The correction is a user turn in
+                    # position carrying CORRECTION_MARKER_KEY, so it is never
+                    # read as the conversation's own request.
                     for pending in turn_messages:
                         self.memory.add_message(pending)
                     turn_messages = []
@@ -838,7 +862,8 @@ class SimpleAgent(BaseAgent):
                 )
 
             # The planner owns its memory format, so it serializes its own plan.
-            turn_messages.append(self.planner.format_turn_for_memory(plan_result))
+            step_turn = self.planner.format_turn_for_memory(plan_result)
+            turn_messages.append(step_turn)
 
             # Pre-tool hooks run over the whole turn before dispatch; a veto
             # becomes a synthetic failed outcome without dispatch.
@@ -987,10 +1012,13 @@ class SimpleAgent(BaseAgent):
                 # executor wraps it.
                 logger.info("Observation: %s", observation)
                 turn_messages.append(
-                    self.planner.format_observation_for_memory(
-                        outcome.tool_name,
-                        observation,
-                        call_id=outcome.call_id,
+                    self._checked_observation(
+                        step_turn,
+                        self.planner.format_observation_for_memory(
+                            outcome.tool_name,
+                            observation,
+                            call_id=outcome.call_id,
+                        ),
                     )
                 )
 
@@ -1264,7 +1292,12 @@ class SimpleAgent(BaseAgent):
         feedback_msg = Message(
             role="user", content=_validator_rewrite_request(feedback)
         )
-        rewrite_messages = [system_msg, *history, rejected_turn, feedback_msg]
+        # Adjacent user turns are joined, and the one list goes to both the
+        # stream and the one-shot call, so the request and invocation
+        # digests of the rewrite agree.
+        rewrite_messages = coalesce_user_turns(
+            [system_msg, *history, rejected_turn, feedback_msg]
+        )
         try:
             if self._stream:
                 streamed = await consume_model_stream(
@@ -1287,6 +1320,55 @@ class SimpleAgent(BaseAgent):
         content = response_msg.content
         # Non-text content is "" here, matching the streaming branch.
         return content if isinstance(content, str) else ""
+
+    def _checked_observation(self, step_turn: Message, observation: Any) -> Message:
+        """Return the planner's observation when it has a shape every model carries.
+
+        The accepted shapes are a role "user" message carrying
+        OBSERVATION_MARKER_KEY, and a role "tool" message carrying the
+        marker when the model declares tool_results and the message answers
+        a tool_calls entry of this step's assistant turn
+        (tool_turn_violation). Anything else would reach the model as a turn
+        it refuses or misreads, so it is refused before it is committed.
+
+        Raises:
+            ConfigurationError: Naming the planner class and the rule, when
+                the observation has any other shape; nothing is committed.
+        """
+        planner_name = type_name(self.planner)
+        if not exact_isinstance(observation, Message):
+            raise ConfigurationError(
+                f"{planner_name}.format_observation_for_memory returned "
+                f"{type_name(observation)}; it must return a Message."
+            )
+        if not has_marker(observation, OBSERVATION_MARKER_KEY):
+            raise ConfigurationError(
+                f"{planner_name}.format_observation_for_memory returned a message "
+                "without OBSERVATION_MARKER_KEY; an observation carries the marker."
+            )
+        if observation.role == "user":
+            return observation
+        if observation.role == "tool":
+            if self.llm.get_model_capabilities().tool_results is not True:
+                raise ConfigurationError(
+                    f"{planner_name}.format_observation_for_memory returned a role "
+                    f"'tool' observation, but {type_name(self.llm)} does not "
+                    "declare tool_results; return a role 'user' observation."
+                )
+            violation = tool_turn_violation([step_turn, observation])
+            if violation is not None:
+                raise ConfigurationError(
+                    f"{planner_name}.format_observation_for_memory returned a role "
+                    f"'tool' observation that breaks the tool-turn rule: {violation}."
+                )
+            return observation
+        role = observation.role
+        shown = repr(role) if type(role) is str else type_name(role)
+        raise ConfigurationError(
+            f"{planner_name}.format_observation_for_memory returned a role "
+            f"{shown} observation; an observation is a role 'user' "
+            "turn, or a keyed role 'tool' turn on a model that declares tool_results."
+        )
 
     # Event emission helpers
 

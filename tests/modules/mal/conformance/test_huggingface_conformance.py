@@ -3,10 +3,11 @@
 """The HuggingFaceAdapter through the shared chat-model conformance suite.
 
 All heavy dependencies are mocked at the transformers boundary, the same
-way the adapter's own unit tests construct it. The case runs with the v4
-streaming fallback (astream yields one complete Message via ainvoke), the
-adapter's documented behavior when no async streamer exists; the v5 async
-streamer path stays covered by the adapter's own test file.
+way the adapter's own unit tests construct it. The case runs on the v4
+astream path (the checked generation runs off the loop and yields one
+complete Message), the adapter's documented behavior when no async streamer
+exists; the v5 async streamer path stays covered by the adapter's own test
+file.
 """
 
 import asyncio
@@ -19,6 +20,7 @@ pytest.importorskip("transformers", reason="transformers not installed")
 
 from fairlib.conformance import (
     ChatModelConformanceCase,
+    CheckStatus,
     acheck_chat_model_conformance,
 )
 from fairlib.core.message import Message
@@ -52,8 +54,29 @@ def test_huggingface_adapter_conforms(do_sample):
         tokenizer.return_value = mock_inputs
         mock_tok_cls.from_pretrained.return_value = tokenizer
 
+        class _Ids:
+            """Generated ids as a stopping criterion reads them: prompt plus two."""
+
+            shape = (1, 5)
+
+            def __getitem__(self, index):
+                return [7, 7, 7, 7, 7]
+
+        def _observe(criteria) -> None:
+            # A real generate calls every stopping criterion after each step;
+            # one call with the final ids is what the adapter's observer reads.
+            # Only the length observer runs: a stop-string criterion needs a
+            # real tokenizer's vocabulary, which this double does not have.
+            for criterion in criteria or ():
+                if type(criterion).__name__ == "_GeneratedLength":
+                    criterion(input_ids=_Ids())
+
+        def _generate(*args, **kwargs):
+            _observe(kwargs.get("stopping_criteria"))
+            return [{"generated_text": _REPLY}]
+
         generator = MagicMock()
-        generator.return_value = [{"generated_text": _REPLY}]
+        generator.side_effect = _generate
         mock_pipeline.return_value = generator
 
         streamer = MagicMock()
@@ -63,7 +86,12 @@ def test_huggingface_adapter_conforms(do_sample):
         # _join_stream_worker does not record a stuck worker after stream().
         mock_thread = MagicMock()
         mock_thread.is_alive.return_value = False
-        mock_thread_cls.return_value = mock_thread
+
+        def _thread(*args, **kwargs):
+            _observe(kwargs.get("kwargs", {}).get("stopping_criteria"))
+            return mock_thread
+
+        mock_thread_cls.side_effect = _thread
 
         from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
@@ -87,7 +115,18 @@ def test_huggingface_adapter_conforms(do_sample):
             try:
                 yield
             finally:
-                generator.side_effect = None
+                generator.side_effect = _generate
+
+        def construction_stop_case(stop: str) -> ChatModelConformanceCase:
+            # The stop= constructor keyword is the construction stop; the
+            # adapter built with it shares the mocked generator, so the same
+            # hook records its requests.
+            built = HuggingFaceAdapter(
+                verbose=False, stream=True, do_sample=do_sample, stop=[stop]
+            )
+            return ChatModelConformanceCase(
+                model=built, recorded_request=recorded_request
+            )
 
         case = ChatModelConformanceCase(
             model=adapter,
@@ -99,6 +138,9 @@ def test_huggingface_adapter_conforms(do_sample):
                 images=(b"\xff\xd8\xffconformance-frame",),
             ),
             timeout_seconds=10,
+            construction_stop_case=construction_stop_case,
         )
         report = asyncio.run(asyncio.wait_for(acheck_chat_model_conformance(case), 60))
         assert report.ok, report.render()
+        merge = next(f for f in report.findings if f.check == "construction_stop_merge")
+        assert merge.status is CheckStatus.PASSED, report.render()

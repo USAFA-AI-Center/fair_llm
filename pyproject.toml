@@ -118,7 +118,7 @@ dependencies = [
     "typing-extensions==4.16.0",
     "typing-inspection>=0.4.1",
     "tzdata==2025.2",
-    "urllib3==2.5.0",
+    "urllib3==2.8.0",
     "uvicorn==0.34.3",
     "watchfiles==1.2.0",
     "websocket-client==1.8.0",
@@ -171,7 +171,7 @@ rag = [
     "onnxruntime==1.22.0",
     "scikit-learn==1.9.1",
     "scipy==1.17.1",
-    "sentence-transformers==5.2.2",
+    "sentence-transformers==5.6.0",
 ]
 documents = [
     "pdf2image==1.17.0",
@@ -185,7 +185,7 @@ mcp = [
     "mcp==1.30.0",
     "pycparser==3.0",
     "pydantic-settings==2.15.0",
-    "pyjwt[crypto]==2.14.0",
+    "pyjwt[crypto]==2.15.1",
     "python-multipart==0.0.32",
     "pywin32==312; sys_platform == 'win32'",
     "sse-starlette==3.4.11",

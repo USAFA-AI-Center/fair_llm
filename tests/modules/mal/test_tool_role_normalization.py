@@ -1,25 +1,27 @@
-"""Per-adapter normalization of role="tool" observations.
+"""Per-adapter handling of role="tool" messages under the tool-turn contract.
 
-Every adapter must accept a role="tool" Message without raising. A KEYED
-result (tool_call_id present) maps to the provider's native shape where one
-exists (OpenAI tool message, Anthropic tool_result block); an UNKEYED result,
-or any tool message on a text-only backend (Ollama, HuggingFace), degrades to
-the system-text observation shape the text planners' prompts teach.
+A model that declares tool_results False (OpenAI, Anthropic, Gemini, the load
+balancer, Ollama before its /api/show read says True, HuggingFace when the
+paired probe fails) refuses a role "tool" message, keyed or not, with
+ConfigurationError: never remapped to system, never sent as user text, never
+dropped. A model that declares True carries a paired tool turn in position.
 """
 
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelCapabilities
 from fairlib.core.message import Message
 
 
 class _GuardOnlySelf:
-    """Self for unbound converter calls. The converters' only self
-    dependency is the image-refusal guard and the capabilities record it
-    reads; this supplies both without loading a model."""
+    """Self for unbound converter calls: the role and image checks and the
+    capabilities record they read, without loading a model."""
+
+    tool_results = False
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return ModelCapabilities(
@@ -28,9 +30,16 @@ class _GuardOnlySelf:
             vision=False,
             max_context_window=None,
             generation_options=frozenset(GENERATION_OPTION_NAMES),
+            tool_results=self.tool_results,
+            max_stop_sequences=None,
         )
 
+    _checked_messages = AbstractChatModel._checked_messages
     _refuse_images_without_vision = AbstractChatModel._refuse_images_without_vision
+
+
+class _ToolResultsSelf(_GuardOnlySelf):
+    tool_results = True
 
 
 def _history_with_tool(keyed: bool):
@@ -62,20 +71,14 @@ def _openai_adapter():
         return OpenAIAdapter(api_key="test-key", model_name="gpt-4o")
 
 
-def test_openai_keyed_tool_message_passes_natively():
-    prepared = _openai_adapter()._prepare_messages(_history_with_tool(keyed=True))
-    tool_msg = prepared[-1]
-    assert tool_msg["role"] == "tool"
-    assert tool_msg["tool_call_id"] == "call_1"
-    assert tool_msg["content"] == "result text"
+def test_openai_keyed_tool_message_is_refused():
+    with pytest.raises(ConfigurationError, match="OpenAIAdapter refused message 3"):
+        _openai_adapter()._prepare_messages(_history_with_tool(keyed=True))
 
 
-def test_openai_unkeyed_tool_message_degrades_to_system():
-    prepared = _openai_adapter()._prepare_messages(_history_with_tool(keyed=False))
-    tool_msg = prepared[-1]
-    assert tool_msg["role"] == "system"
-    assert tool_msg["content"] == "result text"
-    assert "tool_call_id" not in tool_msg
+def test_openai_unkeyed_tool_message_is_refused_not_sent_as_system():
+    with pytest.raises(ConfigurationError, match="tool_results"):
+        _openai_adapter()._prepare_messages(_history_with_tool(keyed=False))
 
 
 # --- Anthropic -----------------------------------------------------------------
@@ -99,25 +102,14 @@ def _anthropic_adapter():
         return AnthropicAdapter(api_key="test-key", model_name="claude-3-opus-20240229")
 
 
-def test_anthropic_keyed_tool_message_becomes_tool_result_block():
-    system_prompt, messages = _anthropic_adapter()._prepare_messages(
-        _history_with_tool(keyed=True)
-    )
-    tool_msg = messages[-1]
-    assert tool_msg["role"] == "user"
-    block = tool_msg["content"][0]
-    assert block["type"] == "tool_result"
-    assert block["tool_use_id"] == "call_1"
-    assert block["content"] == "result text"
-    assert "result text" not in system_prompt
+def test_anthropic_keyed_tool_message_is_refused():
+    with pytest.raises(ConfigurationError, match="AnthropicAdapter refused message 3"):
+        _anthropic_adapter()._prepare_messages(_history_with_tool(keyed=True))
 
 
-def test_anthropic_unkeyed_tool_message_hoists_into_system():
-    system_prompt, messages = _anthropic_adapter()._prepare_messages(
-        _history_with_tool(keyed=False)
-    )
-    assert "result text" in system_prompt
-    assert all(m["role"] in ("user", "assistant") for m in messages)
+def test_anthropic_unkeyed_tool_message_is_refused_never_hoisted():
+    with pytest.raises(ConfigurationError, match="tool_results"):
+        _anthropic_adapter()._prepare_messages(_history_with_tool(keyed=False))
 
 
 # --- Gemini ----------------------------------------------------------------------
@@ -133,45 +125,56 @@ def _gemini_adapter():
 
 
 @pytest.mark.parametrize("keyed", [True, False])
-def test_gemini_tool_message_is_sent_as_user_text_in_place(keyed):
-    system_instruction, contents = _gemini_adapter()._prepare_messages(
-        _history_with_tool(keyed=keyed)
-    )
-    assert "result text" not in (system_instruction or "")
-    assert [c.role for c in contents] == ["user", "model", "user"]
-    assert contents[-1].parts[0].text == "result text"
+def test_gemini_tool_message_is_refused_not_sent_as_user_text(keyed):
+    with pytest.raises(ConfigurationError, match="GeminiAdapter refused message 3"):
+        _gemini_adapter()._prepare_messages(_history_with_tool(keyed=keyed))
 
 
 # --- Ollama ----------------------------------------------------------------------
 
 
-def test_ollama_tool_message_degrades_to_system():
+def test_ollama_tool_message_is_refused_before_the_read_says_true():
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
     adapter = OllamaAdapter(model_name="test-model")
-    payload = adapter._prepare_payload(_history_with_tool(keyed=True), stream=False)
-    roles = [m["role"] for m in payload["messages"]]
-    assert "tool" not in roles
-    assert payload["messages"][-1] == {"role": "system", "content": "result text"}
+    with pytest.raises(ConfigurationError, match="OllamaAdapter refused message 3"):
+        adapter._payload_body(
+            _history_with_tool(keyed=True), False, adapter._payload_options({})
+        )
 
 
 # --- HuggingFace -------------------------------------------------------------------
 
 
-def test_huggingface_tool_message_degrades_to_system_without_stray_id():
+def test_huggingface_paired_tool_turn_reaches_the_template_in_place():
     from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
-    # Call it unbound to avoid loading a model in a unit test; the only
-    # self touch is the image-refusal guard the stub supplies.
-    prepared = HuggingFaceAdapter._prepare_messages(
-        _GuardOnlySelf(), _history_with_tool(keyed=True)
-    )
-    tool_msg = prepared[-1]
-    assert tool_msg["role"] == "system"
-    assert tool_msg["content"] == "result text"
-    # The degraded system message must NOT carry tool_call_id - a stray key is
-    # exactly the strict-v5-chat-template leak this adapter documents against.
-    assert "tool_call_id" not in tool_msg
+    call = {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "calc", "arguments": {"x": 1}},
+    }
+    history = _history_with_tool(keyed=True)
+    history[2] = Message(role="assistant", content="calling", tool_calls=[call])
+    # Called unbound on a stub that declares tool_results, as a load whose
+    # paired probe rendered would.
+    prepared = HuggingFaceAdapter._prepare_messages(_ToolResultsSelf(), history)
+    assert [m["role"] for m in prepared] == ["system", "user", "assistant", "tool"]
+    assert prepared[2]["tool_calls"] == [call]
+    assert prepared[3] == {
+        "role": "tool",
+        "content": "result text",
+        "tool_call_id": "call_1",
+    }
+
+
+def test_huggingface_tool_message_is_refused_when_the_probe_says_false():
+    from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
+    with pytest.raises(ConfigurationError, match="tool_results"):
+        HuggingFaceAdapter._prepare_messages(
+            _GuardOnlySelf(), _history_with_tool(keyed=True)
+        )
 
 
 def _multi_tool_history():
@@ -186,45 +189,133 @@ def _multi_tool_history():
     ]
 
 
-def test_anthropic_coalesces_multi_tool_batch_into_one_user_turn():
-    # Anthropic requires all tool_result blocks for a turn in ONE user
-    # message; consecutive user turns violate role alternation and the API
-    # rejects them. A run of keyed tool observations must coalesce.
-    _system, messages = _anthropic_adapter()._prepare_messages(_multi_tool_history())
-    # The trailing three tool results collapse into a single user turn.
-    assert messages[-1]["role"] == "user"
-    blocks = messages[-1]["content"]
-    assert [b["tool_use_id"] for b in blocks] == ["call_1", "call_2", "call_3"]
-    assert [b["content"] for b in blocks] == ["r1", "r2", "r3"]
-    # No consecutive user turns.
-    roles = [m["role"] for m in messages]
-    assert not any(roles[i] == roles[i + 1] == "user" for i in range(len(roles) - 1))
+def test_anthropic_refuses_a_multi_tool_batch():
+    with pytest.raises(ConfigurationError, match="tool_results"):
+        _anthropic_adapter()._prepare_messages(_multi_tool_history())
 
 
 def test_openai_does_not_emit_tool_call_id_on_non_tool_roles():
     # A stray tool_call_id on a system/user/assistant message is out-of-schema
     # for OpenAI; the adapter emits it only on role="tool".
     history = [
-        Message(role="system", content="obs", tool_call_id="call_x"),
+        Message(role="system", content="S", tool_call_id="call_x"),
         Message(role="user", content="q"),
     ]
     prepared = _openai_adapter()._prepare_messages(history)
     assert all("tool_call_id" not in m for m in prepared)
 
 
-def test_load_balancer_normalizes_tool_role():
+@pytest.mark.parametrize("keyed", [True, False])
+def test_load_balancer_refuses_a_tool_message(keyed):
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
-    # Call it unbound to avoid constructing a live balancer; the only
-    # self touch is the image-refusal guard the stub supplies.
-    keyed = LoadBalancerAdapter._messages_to_api_format(
-        _GuardOnlySelf(), _history_with_tool(keyed=True)
-    )
-    assert keyed[-1]["role"] == "tool"
-    assert keyed[-1]["tool_call_id"] == "call_1"
+    # Called unbound to avoid constructing a live balancer.
+    with pytest.raises(ConfigurationError, match="tool_results"):
+        LoadBalancerAdapter._messages_to_api_format(
+            _GuardOnlySelf(), _history_with_tool(keyed=keyed)
+        )
 
-    unkeyed = LoadBalancerAdapter._messages_to_api_format(
-        _GuardOnlySelf(), _history_with_tool(keyed=False)
+
+# tool_calls on a non-assistant message.
+
+_WELL_FORMED_CALL = {
+    "id": "call_1",
+    "type": "function",
+    "function": {"name": "calc", "arguments": {"x": 1}},
+}
+
+
+@pytest.mark.parametrize("guard", [_GuardOnlySelf, _ToolResultsSelf])
+@pytest.mark.parametrize(
+    "history, index",
+    [
+        ([Message(role="user", content="q", tool_calls=[_WELL_FORMED_CALL])], 0),
+        (
+            [
+                Message(role="system", content="s", tool_calls=[_WELL_FORMED_CALL]),
+                Message(role="user", content="q"),
+            ],
+            0,
+        ),
+        (
+            [
+                Message(role="user", content="q"),
+                Message(role="user", content="q2", tool_calls=[{"foo": 1}]),
+            ],
+            1,
+        ),
+    ],
+    ids=["user", "system", "malformed-on-user"],
+)
+def test_tool_calls_on_a_non_assistant_message_are_refused(guard, history, index):
+    with pytest.raises(ConfigurationError, match=f"refused message {index}") as info:
+        AbstractChatModel._checked_messages(guard(), history)
+    assert "tool_calls" in str(info.value)
+    assert "assistant" in str(info.value)
+
+
+def test_tool_calls_on_a_tool_message_are_refused():
+    history = [
+        Message(role="user", content="q"),
+        Message(role="assistant", content="", tool_calls=[_WELL_FORMED_CALL]),
+        Message(
+            role="tool",
+            content="r",
+            tool_call_id="call_1",
+            tool_calls=[_WELL_FORMED_CALL],
+        ),
+    ]
+    with pytest.raises(ConfigurationError, match="refused message 2"):
+        AbstractChatModel._checked_messages(_ToolResultsSelf(), history)
+
+
+def test_ollama_emits_tool_calls_only_on_an_assistant_message():
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    adapter = OllamaAdapter(model_name="test-model")
+    # The emitter is the second line: with the role check bypassed, a user
+    # message's tool_calls still never reach the payload.
+    adapter._checked_messages = lambda messages: messages  # type: ignore[method-assign]
+    payload = adapter._payload_body(
+        [Message(role="user", content="q", tool_calls=[_WELL_FORMED_CALL])],
+        False,
+        adapter._payload_options({}),
     )
-    assert unkeyed[-1]["role"] == "system"
-    assert "tool_call_id" not in unkeyed[-1]
+    assert "tool_calls" not in payload["messages"][0]
+
+
+def test_huggingface_emits_tool_calls_only_on_an_assistant_message():
+    from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+
+    class _Unchecked(_ToolResultsSelf):
+        def _checked_messages(self, messages):
+            return messages
+
+    prepared = HuggingFaceAdapter._prepare_messages(
+        _Unchecked(),
+        [Message(role="user", content="q", tool_calls=[{"foo": 1}])],
+    )
+    assert prepared == [{"role": "user", "content": "q"}]
+
+
+def test_a_hostile_session_record_with_user_tool_calls_is_refused_typed():
+    import asyncio
+
+    from fairlib.core.session import SessionRecord
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    record = SessionRecord.from_dict(
+        {
+            "version": 3,
+            "session_id": "s",
+            "status": "idle",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "checkpoints": [],
+            "metadata": {},
+            "messages": [{"role": "user", "content": "hi", "tool_calls": [{"foo": 1}]}],
+        }
+    )
+    adapter = OllamaAdapter(model_name="test-model")
+    with pytest.raises(ConfigurationError, match="refused message 0"):
+        asyncio.run(adapter.ainvoke(list(record.messages)))

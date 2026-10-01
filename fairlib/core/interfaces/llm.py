@@ -7,8 +7,10 @@ messages and is the primary interface for agentic workflows.
 """
 
 import abc
+import threading
 import unicodedata
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -21,15 +23,19 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
+    Set,
+    Tuple,
     TypeGuard,
+    cast,
 )
 
 from fairlib.core.budget import CostBudget, require_cost_budget
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.events import ModelRequestEvent
+from fairlib.core.events import FairlibEvent, ModelRequestEvent
 from fairlib.core.generation_options import (
     GENERATION_OPTION_NAMES,
     canonical_option_names,
+    current_generation_options,
     option_name_labels,
 )
 from fairlib.core.limits import (
@@ -52,7 +58,7 @@ from fairlib.core.security_context import enforce_model_capability_for_llm
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
 
-from ..message import ROLE_VOCABULARY, Message, Role
+from ..message import ROLE_VOCABULARY, Message, Role, tool_turn_violation
 
 logger = get_logger(__name__)
 
@@ -67,7 +73,7 @@ class ModelDescription:
     adapter_kwargs: Dict[str, Any]
 
 
-_CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision")
+_CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision", "tool_results")
 
 
 def _is_role(name: str) -> TypeGuard[Role]:
@@ -239,6 +245,201 @@ def _credential_option_path(
     return None
 
 
+# Transport settings an SDK takes beside the generation options. They
+# change where or how a request travels, not what the model generates, so
+# no adapter accepts them as options, whatever it declares.
+_TRANSPORT_OPTION_NAMES = frozenset(
+    {
+        "base_url",
+        "extra_body",
+        "extra_headers",
+        "extra_query",
+        "headers",
+        "http_options",
+        "timeout",
+    }
+)
+
+
+# Guards the replace of a model's bound bus set; delivery reads the set
+# without it, since a replace never mutates a set a reader holds.
+_BUS_BINDING_LOCK = threading.Lock()
+
+
+def _provider_option_names(model: object) -> frozenset[str]:
+    """The model's declared provider option names, read by exact type.
+
+    Anything but a frozenset of exact str declares none, and a transport
+    setting is never a provider name.
+    """
+    names = getattr(type(model), "provider_option_names", frozenset())
+    if type(names) is not frozenset:
+        return frozenset()
+    return frozenset(
+        exact_str(name)
+        for name in names
+        if type(name) is str and name not in _TRANSPORT_OPTION_NAMES
+    )
+
+
+def _provider_option_aliases(
+    model: object, provider_names: frozenset[str]
+) -> Dict[str, str]:
+    """The model's declared provider synonyms of neutral options, read by exact type.
+
+    A declaration is a dict or a read-only mapping proxy of exact str to
+    exact str. Each synonym is one of the model's provider option names and
+    not a neutral name; each target is a neutral generation option name. A
+    declaration that breaks this is refused rather than read as none, since
+    a synonym dropped here would carry its value past the neutral option's
+    checks.
+
+    Raises:
+        ConfigurationError: Naming the adapter class and the broken entry.
+    """
+    declared = getattr(type(model), "provider_option_aliases", None)
+    if declared is None:
+        return {}
+    adapter = type_name(model)
+    if type(declared) is not dict and type(declared) is not MappingProxyType:
+        raise ConfigurationError(
+            f"{adapter} provider_option_aliases must be a mapping of provider "
+            f"option names to neutral option names, got {type_name(declared)}."
+        )
+    try:
+        # A proxy's read runs the wrapped mapping's own methods, which a
+        # declaration may define to raise; that is refused typed, never
+        # raised raw out of the option check.
+        entries = list(dict(cast(Mapping[object, object], declared)).items())
+    except Exception as exc:  # noqa: BLE001 - a hostile declaration is refused
+        raise ConfigurationError(
+            f"{adapter} provider_option_aliases could not be read: "
+            f"{exception_type_name(exc)}."
+        ) from exc
+    aliases: Dict[str, str] = {}
+    for synonym, target in entries:
+        if type(synonym) is not str or type(target) is not str:
+            raise ConfigurationError(
+                f"{adapter} provider_option_aliases must map a str provider name "
+                f"to a str neutral option name, got {type_name(synonym)} -> "
+                f"{type_name(target)}."
+            )
+        if synonym in GENERATION_OPTION_NAMES:
+            raise ConfigurationError(
+                f"{adapter} provider_option_aliases declares the neutral name "
+                f"{option_name_labels([synonym])} as a synonym; a synonym is a "
+                "provider name."
+            )
+        if synonym not in provider_names:
+            raise ConfigurationError(
+                f"{adapter} provider_option_aliases declares "
+                f"{option_name_labels([synonym])}, which is not one of its "
+                "provider_option_names."
+            )
+        if target not in GENERATION_OPTION_NAMES:
+            raise ConfigurationError(
+                f"{adapter} provider_option_aliases maps "
+                f"{option_name_labels([synonym])} to {option_name_labels([target])}, "
+                "which is not a neutral generation option name."
+            )
+        aliases[exact_str(synonym)] = exact_str(target)
+    return aliases
+
+
+def _check_stop_value(adapter: str, value: object, name: str = "stop") -> None:
+    """Refuse a stop value that is not a non-empty str or list of non-empty str."""
+    if type(value) is str:
+        if value:
+            return
+    elif type(value) is list or type(value) is tuple:
+        items = cast(Sequence[object], value)
+        if items and all(type(item) is str and item for item in items):
+            return
+    raise ConfigurationError(
+        f"{adapter} refuses the {_stop_label(name)} option: a stop value is a "
+        f"non-empty str or a non-empty list of non-empty str, got {type_name(value)}."
+    )
+
+
+def _stop_label(name: str) -> str:
+    """The option name a stop refusal names: stop, or a synonym spelled as one.
+
+    A synonym is a declared name, so it is rendered bounded and quoted like
+    every other option name a refusal shows.
+    """
+    return "stop" if name == "stop" else f"{option_name_labels([name])} (stop)"
+
+
+def _stop_sequence_limit(capabilities: object) -> Optional[int]:
+    """The record's max_stop_sequences when it is an exact positive int, else None.
+
+    Read by exact type, so a forged record's value never runs its own
+    methods and a value the constructor would refuse reads as no limit, the
+    way a forged generation_options reads as no declaration.
+    """
+    limit = getattr(capabilities, "max_stop_sequences", None)
+    if type(limit) is int and limit > 0:
+        return limit
+    return None
+
+
+def _check_stop_count(
+    adapter: str, value: object, capabilities: object, name: str = "stop"
+) -> None:
+    """Refuse a stop value holding more sequences than the model declares it takes."""
+    limit = _stop_sequence_limit(capabilities)
+    if limit is None:
+        return
+    count = 1 if type(value) is str else len(cast(Sequence[object], value))
+    if count > limit:
+        noun = "sequence" if limit == 1 else "sequences"
+        raise ConfigurationError(
+            f"{adapter} refuses the {_stop_label(name)} option: the model takes at "
+            f"most {limit} stop {noun} per request, got {count}."
+        )
+
+
+def _stop_entries(value: object) -> List[str]:
+    """The sequences of a stop value whose shape was checked: a str is one."""
+    if type(value) is str:
+        return [value]
+    return list(cast(Sequence[str], value))
+
+
+def _merged_stop(
+    adapter: str, values: Sequence[object], capabilities: object, name: str = "stop"
+) -> List[str]:
+    """The stop layers combined in order, each sequence kept once at its first position.
+
+    Each layer's value is checked for shape first; the merged list is then
+    held to the record's max_stop_sequences, so stops configured on a model
+    count against the limit together with a call's.
+
+    Raises:
+        ConfigurationError: When a layer's stop value has the wrong shape,
+            or the merged list holds more sequences than the model takes.
+    """
+    merged: List[str] = []
+    # The entries are exact str once their shape is checked, so a set keeps
+    # the dedup linear in the total length rather than rescanning the list.
+    seen: Set[str] = set()
+    for value in values:
+        _check_stop_value(adapter, value, name)
+        for entry in _stop_entries(value):
+            if entry not in seen:
+                seen.add(entry)
+                merged.append(entry)
+    limit = _stop_sequence_limit(capabilities)
+    if limit is not None and len(merged) > limit:
+        noun = "sequence" if limit == 1 else "sequences"
+        raise ConfigurationError(
+            f"{adapter} refuses the {_stop_label(name)} option: the model takes at "
+            f"most {limit} stop {noun} per request, got {len(merged)} once the "
+            "stops configured on the model, the run and the call are combined."
+        )
+    return merged
+
+
 @dataclass(frozen=True)
 class ModelCapabilities:
     """What a chat model can do, declared by its adapter in provider-neutral terms.
@@ -253,12 +454,34 @@ class ModelCapabilities:
     generation_options the provider-neutral generation option names the
     adapter carries to the provider (a subset of GENERATION_OPTION_NAMES).
 
-    A value of the wrong type, a window that is not a positive int, or an
-    option name outside the neutral vocabulary is refused with
-    ConfigurationError at construction; an unknown field is refused by the
-    dataclass itself. Each field must be exactly its declared type (a
-    subclass is refused), so the record never runs a value's own methods
-    while it is checked or rendered.
+    tool_results is whether the model carries a native tool-result turn.
+    True means a role "tool" message whose tool_call_id equals the id of a
+    tool_calls entry on the nearest preceding assistant message (with only
+    role "tool" messages between them) reaches the provider as its
+    tool-result turn in position, after that assistant turn rendered with
+    its calls. False means the model refuses a role "tool" message and an
+    assistant message carrying tool_calls: such a message is never dropped
+    and never sent as text. The field has no default, so an adapter decides
+    it. A value may settle while the model is in use (a local server whose
+    template is read on the first request that carries a tool turn), so a
+    caller reads the record for each decision and never caches it.
+
+    max_stop_sequences is the most stop sequences the provider takes in one
+    request, or None when it states no limit. The field has no default, so
+    an adapter decides it; a model that carries stop and declares a limit
+    refuses a longer stop list with ConfigurationError before any transport
+    call (the option check every entry runs), never sends it for the
+    provider to reject. The list counted is the stops configured on the
+    model, the run's and the call's combined (_merged_option_layers). A
+    caller that adds stops of its own, as the text planners add their
+    action boundary, reads the limit first.
+
+    A value of the wrong type, a window or a stop limit that is not a
+    positive int, or an option name outside the neutral vocabulary is
+    refused with ConfigurationError at construction; an unknown field is
+    refused by the dataclass itself. Each field must be exactly its declared
+    type (a subclass is refused), so the record never runs a value's own
+    methods while it is checked or rendered.
     """
 
     streaming: bool
@@ -266,6 +489,8 @@ class ModelCapabilities:
     vision: bool
     max_context_window: Optional[int]
     generation_options: frozenset[str]
+    tool_results: bool
+    max_stop_sequences: Optional[int]
 
     def __post_init__(self) -> None:
         for name in _CAPABILITY_FLAGS:
@@ -288,6 +513,19 @@ class ModelCapabilities:
                 "ModelCapabilities.max_context_window must be a positive int of "
                 f"at most 64 bits or None, got a {int.bit_length(window)}-bit "
                 f"{'negative' if window < 0 else 'non-negative'} int"
+            )
+        limit = self.max_stop_sequences
+        if limit is not None and type(limit) is not int:
+            raise ConfigurationError(
+                "ModelCapabilities.max_stop_sequences must be a positive int or "
+                f"None, got {type_name(limit)}"
+            )
+        # Bounded and named by size like the window, never by value.
+        if limit is not None and (limit <= 0 or int.bit_length(limit) > 64):
+            raise ConfigurationError(
+                "ModelCapabilities.max_stop_sequences must be a positive int of "
+                f"at most 64 bits or None, got a {int.bit_length(limit)}-bit "
+                f"{'negative' if limit < 0 else 'non-negative'} int"
             )
         options = self.generation_options
         if type(options) is not frozenset:
@@ -349,13 +587,92 @@ class AbstractChatModel(abc.ABC):
 
     This is the primary interface for building agents. It operates on a list
     of Message objects carrying conversational history and roles (system,
-    user, assistant, tool).
+    user, assistant, tool). Each contract below names the conformance check
+    (fairlib.conformance.check_chat_model_conformance) that proves it on an
+    implementation.
 
-    Every call an implementation sends is observable on the bound bus: one
-    ModelRequestEvent (published through _emit_request, after the provider
-    payload is built) carries the role sequence the provider receives, and
-    one-shot calls also emit one ModelInvocationEvent (through _invocation)
-    carrying the accounting; the two share request_digest.
+    Surface and construction: the call methods, get_model_capabilities,
+    describe_config and estimate_token_count are present (declared_surface);
+    describe_config returns a ModelDescription with a non-empty adapter,
+    model_name and provider (describe_config); the class accepts model_name,
+    timeout and options by keyword, the names ModelManager builds it with
+    (construction); get_model_capabilities returns a ModelCapabilities record
+    (capabilities); estimate_token_count is a non-negative int that does not
+    shrink as text grows (token_estimate).
+
+    Replies: ainvoke returns one assistant Message
+    (ainvoke_returns_assistant_message), and invoke agrees with it on the
+    same request (sync_async_parity); stream and astream yield Message chunks that join
+    to ainvoke's content (streaming_consistency); ainvoke yields to the event
+    loop while it waits (ainvoke_cooperates_with_the_loop); identical calls
+    send identical payloads, with no state carried between calls
+    (stateless_calls). A provider failure raises a provider-tagged
+    AdapterError (typically DegradedResponse), never a raw exception
+    (typed_failure).
+
+    Message roles: an implementation sends the messages as given. The
+    leading run of system messages is the system instruction and reaches the
+    provider (system_message_delivery); every other message reaches it once,
+    in order (message_order_delivery). A system message after any
+    non-system message is refused with ConfigurationError naming its index,
+    never moved, merged or sent in place; a role outside the Role vocabulary
+    is refused the same way (non_leading_system_refusal). Only an assistant
+    message carries tool_calls: tool_calls on any other role is refused the
+    same way, whatever the model declares (tool_calls_role_refusal). Every
+    entry checks this through _checked_messages before any transport call.
+
+    Tool turns: a model whose capabilities declare tool_results True carries
+    a role "tool" message only when its tool_call_id equals the id of a
+    tool_calls entry on the nearest preceding assistant message, and sends
+    it as the provider's tool-result turn in position after that assistant
+    turn rendered with its calls; a tool_calls entry is the mapping
+    {"id": str, "type": "function", "function": {"name": str, "arguments":
+    mapping}}, converted to the provider's wire shape by the adapter. A
+    model that declares False refuses every role "tool" message and every
+    assistant message carrying tool_calls. Both are checked by
+    _checked_messages through tool_turn_violation (tool_result_handling).
+    Adjacent same-role turns, a history ending on an assistant turn and an
+    assistant call left unanswered are not refused by the check; the
+    provider or the template refuses them, typed.
+
+    Options: a call option or a constructor option is a neutral generation
+    option the model declares in its capabilities, carried under the
+    provider's own name where it differs, or a provider name in
+    provider_option_names; every other name (a transport setting included)
+    is refused with ConfigurationError, never dropped or echoed, and the
+    options of a run in progress (current_generation_options) are applied
+    under each call's own keywords (generation_option_handling). A stop
+    list longer than the model's declared max_stop_sequences is refused the
+    same way, and one of that length is carried (stop_sequence_limit). A
+    call's stop adds to a stop the model was built with, both reach the
+    request, and the combined list counts against that limit
+    (construction_stop_merge, through _merged_option_layers). A provider
+    name declared in provider_option_aliases as a synonym of a neutral
+    option gets that option's checks, and a call naming both is refused the
+    same way (option_synonym_handling). max_tokens, the output budget,
+    reaches every request (output_budget_accepted). A message carrying
+    images reaches the payload on a model that declares vision and is
+    refused typed otherwise (vision_image_handling).
+
+    Every input-side refusal (role, tool turn, the capability gate of
+    _enforce_model_capability (model_capability_gating), the options of
+    _checked_call_options, the images of _refuse_images_without_vision) runs
+    on each of invoke, ainvoke, stream and astream, and a refused request
+    reaches no transport and publishes no ModelRequestEvent.
+
+    Usage: every one-shot reply carries the provider's Usage
+    (usage_reporting), and the last chunk of a stream carries it, with a
+    done_reason, and no earlier chunk does (streaming_usage).
+
+    Events: every call an implementation sends is observable on every bound
+    bus: one ModelRequestEvent (published through _emit_request, after the
+    provider payload is built) carries the role sequence the provider
+    receives (request_event), and one-shot calls also emit one
+    ModelInvocationEvent (through _invocation) carrying the accounting
+    (model_invocation_event); the two share request_digest. bind_event_bus
+    adds a bus and unbind_event_bus removes one binding; each bound bus hears
+    every event once (bus_fan_out). An adapter publishes through these
+    helpers and overrides neither bind method.
     """
 
     @abc.abstractmethod
@@ -479,6 +796,32 @@ class AbstractChatModel(abc.ABC):
         """Return serializable model identity and generation kwargs for export."""
         ...
 
+    provider_option_names: frozenset[str] = frozenset()
+    """The provider-specific option names this adapter accepts.
+
+    A call option or a constructor options entry is either a neutral
+    generation option the model declares in its capabilities or one of these
+    names. The empty default accepts no provider name, so an adapter declares
+    every provider-specific name it passes through; a transport setting
+    (headers, a request body, a base URL, a timeout) is never one of them.
+    """
+
+    provider_option_aliases: Mapping[str, str] = MappingProxyType({})
+    """The provider synonyms of neutral generation options, synonym -> neutral name.
+
+    A provider name the adapter accepts that spells a neutral option (a
+    stop_sequences that is stop, a max_output_tokens that is max_tokens) is
+    declared here. Each synonym is one of provider_option_names and each
+    target is a name in GENERATION_OPTION_NAMES; the declaration is a dict
+    or a read-only mapping proxy of exact str, and one that breaks this is
+    refused with ConfigurationError on every option check, never read as
+    none. The option rule (_checked_option_names) applies the neutral
+    option's value checks to a synonym's value, and refuses a call that
+    names a neutral option together with a synonym of it, or two synonyms
+    of one neutral option, so an adapter maps at most one of them onto its
+    wire name. The empty default declares no synonym.
+    """
+
     def estimate_token_count(self, text: str) -> int:
         """
         Estimates the number of tokens in a text string.
@@ -515,12 +858,90 @@ class AbstractChatModel(abc.ABC):
         # never has its own truth method run here.
         if self.get_model_capabilities().vision is True:
             return
-        if any(message.images for message in messages):
-            raise ConfigurationError(
-                f"{type(self).__name__} received a message carrying images "
-                "but does not declare the vision capability; use a "
-                "vision-capable model or send messages without images."
-            )
+        for message in messages:
+            images = message.images
+            # A Message stores images as a tuple; anything else was forged
+            # past its constructor, and its own methods are not run to ask
+            # whether it is empty.
+            if type(images) is not tuple or tuple.__len__(images) > 0:
+                raise ConfigurationError(
+                    f"{type(self).__name__} received a message carrying images "
+                    "but does not declare the vision capability; use a "
+                    "vision-capable model or send messages without images."
+                )
+
+    def _checked_messages(self, messages: Sequence[Message]) -> Sequence[Message]:
+        """Return messages unchanged when they keep the message-role contract, or refuse them.
+
+        An adapter calls this where it builds provider messages, on every
+        entry, before any transport call. In order: every role is one of
+        fairlib's Role names; only an assistant message carries tool_calls,
+        so tool_calls on any other role is refused whatever the capabilities
+        declare; system messages form a leading run only, so a system message
+        after any non-system message is refused, never moved or sent in
+        place; and the tool-turn rule of the model's capabilities holds.
+
+        A model that declares tool_results False refuses every role "tool"
+        message and every assistant message carrying tool_calls; a model
+        that declares it True refuses what tool_turn_violation reports (an
+        unkeyed or unpaired tool turn, a malformed tool_calls entry).
+        Nothing is reordered, merged or dropped. Adjacent same-role turns, a
+        history ending on an assistant turn and an assistant call left
+        unanswered are not refused here; the provider or the template
+        refuses those, and the adapter types that refusal.
+
+        Raises:
+            ConfigurationError: Naming the adapter class, the index of the
+                offending message and the rule. The caller fixes the request:
+                system text mid-conversation goes in a user turn, and a tool
+                result for a model without tool_results goes in a user turn.
+        """
+        adapter = type_name(self)
+        began = False
+        tool_messages_seen = False
+        for index, message in enumerate(messages):
+            role = message.role
+            if type(role) is not str or not _is_role(role):
+                raise ConfigurationError(
+                    f"{adapter} refused message {index}: its role is not one of "
+                    f"{', '.join(sorted(ROLE_VOCABULARY))}."
+                )
+            if role != "assistant" and message.tool_calls:
+                raise ConfigurationError(
+                    f"{adapter} refused message {index}: a {role} message carrying "
+                    "tool_calls; only an assistant message carries tool_calls, "
+                    "whatever the model declares."
+                )
+            if role == "system":
+                if began:
+                    raise ConfigurationError(
+                        f"{adapter} refused message {index}: a system message after "
+                        "a non-system message; system messages form a leading run "
+                        "only, so send this text as a user turn."
+                    )
+                continue
+            began = True
+            if role == "tool" or (role == "assistant" and message.tool_calls):
+                tool_messages_seen = True
+        if not tool_messages_seen:
+            return messages
+        # Only an exact True declares native tool results, so a forged
+        # record's value never has its own truth method run here.
+        if self.get_model_capabilities().tool_results is not True:
+            for index, message in enumerate(messages):
+                if message.role == "tool" or (
+                    message.role == "assistant" and message.tool_calls
+                ):
+                    raise ConfigurationError(
+                        f"{adapter} refused message {index}: the model does not "
+                        "declare the tool_results capability, so it carries no role "
+                        "'tool' message and no assistant tool_calls; send the "
+                        "result as user text."
+                    )
+        violation = tool_turn_violation(messages)
+        if violation is not None:
+            raise ConfigurationError(f"{adapter} refused {violation}.")
+        return messages
 
     def _checked_call_options(self, kwargs: Mapping[str, Any]) -> Dict[str, Any]:
         """Return a call's options keyed by base str names, or refuse them.
@@ -528,57 +949,68 @@ class AbstractChatModel(abc.ABC):
         Every call entry rebinds its keyword arguments to this result
         before reading them, so each alias, lookup, and SDK argument that
         follows sees the name the check saw, whatever the caller's key
-        object says about its own equality.
-
-        A model declares the provider-neutral generation options it
-        carries in the generation_options field of its capabilities, the
-        way it declares vision. An option the provider has no field for is
-        refused on the typed channel here, so it is a wiring error the
-        caller can fix rather than a raw error out of the SDK, a provider
-        degradation for a local mistake, or a value the provider quietly
-        ignores.
-
-        Only the neutral vocabulary is policed. An explicit provider name
-        a caller passes on purpose (max_output_tokens, num_predict,
-        max_new_tokens) is not this helper's business and still wins.
+        object says about its own equality. The options of the run in
+        progress (current_generation_options) are applied under the call's
+        own keywords through _merged_option_layers, a call keyword winning
+        per name except stop, whose sequences add to the run's in one list
+        (the call's own after the run's, each kept once), so every model
+        call a run causes carries them. The call's own options and the
+        merged ones are each held to the option rule of
+        _checked_option_names, so a run option this model does not carry is
+        refused, never dropped.
 
         Raises:
             ConfigurationError: When a key is not a str, two keys read as
-                the same name, or the call names a neutral generation
-                option the model does not declare. The caller fixes the
-                setup: drop the option, or bind a model that carries it.
+                the same name, or a name breaks the option rule.
         """
-        options = canonical_option_names(kwargs, f"{type(self).__name__} call options")
-        declared = self.get_model_capabilities().generation_options
-        # A record built by the constructor declares a frozenset of neutral
-        # names. Anything else is a forged record that declares nothing, so
-        # every option passes as it did with no declaration; the container
-        # is classified before it is iterated and each entry before it is
-        # read, and only names in the neutral vocabulary count as carried,
-        # which also bounds the refusal below to that vocabulary.
-        if type(declared) is not frozenset:
-            return options
-        carried = {
-            exact_str(name)
-            for name in declared
-            if type(name) is str and name in GENERATION_OPTION_NAMES
-        }
-        refused = sorted(
-            name
-            for name in options
-            if name in GENERATION_OPTION_NAMES and name not in carried
-        )
-        if refused:
-            raise ConfigurationError(
-                f"{type(self).__name__} does not carry the generation "
-                f"option(s) {', '.join(refused)}; it carries "
-                f"{', '.join(sorted(carried)) or 'none'}."
+        options = canonical_option_names(kwargs, f"{type_name(self)} call options")
+        self._checked_option_names(options)
+        # A run's options are neutral names only, so its stop is spelled stop
+        # and the layer rule adds a call's stop to it.
+        merged = self._merged_option_layers(current_generation_options(), options)
+        return self._checked_option_names(merged)
+
+    def _merged_option_layers(
+        self, *layers: Mapping[str, Any], stop_name: str = "stop"
+    ) -> Dict[str, Any]:
+        """Merge option layers given earliest first; stop sequences add up.
+
+        Every adapter that holds construction options merges them with a
+        call's checked options through this one rule: a later layer's value
+        wins per name, except the stop entry (named stop_name, the spelling
+        the adapter carries each layer under), which is every layer's stop
+        sequences combined in layer order, each kept once at its first
+        position. The layers are construction (options or a constructor
+        keyword), then the call's checked options, which already carry the
+        run's (_checked_call_options). Each layer's stop is checked for
+        shape and the merged list is held to max_stop_sequences, so a stop
+        configured on the model counts against the limit with the call's.
+
+        Raises:
+            ConfigurationError: When a layer's stop value has the wrong shape,
+                or the merged stop list holds more sequences than the model
+                declares it takes. Nothing has been sent.
+        """
+        merged: Dict[str, Any] = {}
+        stops: List[object] = []
+        for layer in layers:
+            merged.update(layer)
+            if stop_name in layer:
+                stops.append(layer[stop_name])
+        if stops:
+            merged[stop_name] = _merged_stop(
+                type_name(self), stops, self.get_model_capabilities(), stop_name
             )
-        return options
+        return merged
 
     def _checked_persisted_options(self, kwargs: Mapping[str, Any]) -> Dict[str, Any]:
-        """Validate call options that describe_config may persist."""
-        options = self._checked_call_options(kwargs)
+        """Validate constructor options that describe_config may persist.
+
+        The credential scan runs before the option rule, so a credential
+        spelled as an option is named as one; persisted options are the
+        constructor's own and never take a run's options.
+        """
+        options = canonical_option_names(kwargs, f"{type_name(self)} options")
         credential_path = _credential_option_path(options)
         if credential_path is not None:
             raise ConfigurationError(
@@ -586,6 +1018,99 @@ class AbstractChatModel(abc.ABC):
                 f"{credential_path!r}; configure credentials through the adapter's "
                 "dedicated constructor argument."
             )
+        return self._checked_option_names(options)
+
+    def _checked_option_names(self, options: Dict[str, Any]) -> Dict[str, Any]:
+        """Return options whose names the model carries, or refuse them.
+
+        A name is carried when it is a neutral generation option the model
+        declares in its capabilities (the way it declares vision), or a
+        provider-specific name in provider_option_names. A neutral option
+        the model does not declare, a transport setting (headers, a request
+        body, a base URL, a call-time timeout), and any other name are
+        refused on the typed channel, so a wiring error surfaces here
+        rather than as a raw SDK error, a provider degradation, or a value
+        the provider quietly ignores. A stop value is a non-empty str or a
+        non-empty list of non-empty str, and holds at most the record's
+        max_stop_sequences entries. A provider synonym declared in
+        provider_option_aliases gets its neutral option's value checks, and
+        a neutral option named together with a synonym of it, or two
+        synonyms of one neutral option, are refused. A refusal names the
+        option, never its value.
+
+        Raises:
+            ConfigurationError: When a name is not carried, a stop value
+                has the wrong shape, it holds more stop sequences than the
+                model declares it takes, one generation option is spelled
+                twice, or provider_option_aliases is malformed.
+        """
+        adapter = type_name(self)
+        provider_names = _provider_option_names(self)
+        capabilities = self.get_model_capabilities()
+        declared = capabilities.generation_options
+        # A record built by the constructor declares a frozenset of neutral
+        # names. Anything else is a forged record that declares none, so no
+        # neutral name is policed; the provider-name rule below still holds.
+        forged = type(declared) is not frozenset
+        carried = (
+            set()
+            if forged
+            else {
+                exact_str(name)
+                for name in declared
+                if type(name) is str and name in GENERATION_OPTION_NAMES
+            }
+        )
+        transport = sorted(name for name in options if name in _TRANSPORT_OPTION_NAMES)
+        if transport:
+            raise ConfigurationError(
+                f"{adapter} refuses the transport setting(s) "
+                f"{option_name_labels(transport)} as options; a transport setting "
+                "is not a generation option (timeout is a constructor argument)."
+            )
+        neutral_refused = sorted(
+            name
+            for name in options
+            if name in GENERATION_OPTION_NAMES and not forged and name not in carried
+        )
+        if neutral_refused:
+            raise ConfigurationError(
+                f"{adapter} does not carry the generation "
+                f"option(s) {', '.join(neutral_refused)}; it carries "
+                f"{', '.join(sorted(carried)) or 'none'}."
+            )
+        unknown = sorted(
+            name
+            for name in options
+            if name not in GENERATION_OPTION_NAMES and name not in provider_names
+        )
+        if unknown:
+            raise ConfigurationError(
+                f"{adapter} does not accept the option(s) "
+                f"{option_name_labels(unknown)}; it accepts the generation options "
+                "it declares and the provider names in its provider_option_names "
+                f"({', '.join(sorted(provider_names)) or 'none'})."
+            )
+        aliases = _provider_option_aliases(self, provider_names)
+        spelled: Dict[str, List[str]] = {}
+        for name in options:
+            target = aliases.get(name, name)
+            if target in GENERATION_OPTION_NAMES:
+                spelled.setdefault(target, []).append(name)
+        for target, names in sorted(spelled.items()):
+            if len(names) > 1:
+                # The neutral name leads, then the synonyms in sorted order.
+                ordered = sorted(names, key=lambda name: (name != target, name))
+                labels = " and ".join(option_name_labels([name]) for name in ordered)
+                raise ConfigurationError(
+                    f"{adapter} refuses the options {labels} in one call: each "
+                    f"spells the generation option {target}; name one of them."
+                )
+        stop_names = spelled.get("stop", [])
+        if stop_names:
+            name = stop_names[0]
+            _check_stop_value(adapter, options[name], name)
+            _check_stop_count(adapter, options[name], capabilities, name)
         return options
 
     def _check_context_window_usage(
@@ -642,7 +1167,9 @@ class AbstractChatModel(abc.ABC):
 
         logger.warning(warning)
 
-    _event_bus: Optional["AbstractEventBus"] = None
+    # id(bus) -> (bus, bind count). The bus is held, so its id cannot be
+    # reused while it is bound; built at the first bind.
+    _bound_buses: Optional[Dict[int, Tuple["AbstractEventBus", int]]] = None
     _invocation_identity: Optional[ModelIdentity] = None
     _cost_budget: Optional["CostBudget"] = None
 
@@ -655,7 +1182,10 @@ class AbstractChatModel(abc.ABC):
     prompt takes the flag as a constructor argument (settings
     models.<alias>.kwargs.capture_rendered_prompt), sets it through
     _init_capture_rendered_prompt, and reports it in describe_config through
-    _capture_rendered_prompt_kwargs; that argument is the one opt-in.
+    _capture_rendered_prompt_kwargs; that argument is the one opt-in. On a
+    model shared by concurrently running agents, the rendered prompt of
+    every call reaches every bound bus, so each agent's subscribers read the
+    others' prompts too.
     """
 
     def _init_capture_rendered_prompt(self, value: object) -> None:
@@ -688,26 +1218,64 @@ class AbstractChatModel(abc.ABC):
         return self._cost_budget
 
     def bind_event_bus(self, bus: "AbstractEventBus") -> None:
-        """Bind the bus that receives this model's ModelInvocationEvent.
+        """Add a bus that receives this model's events.
 
-        The model identity the event carries is resolved here, once, from
+        A model delivers each of its events (ModelRequestEvent,
+        ModelInvocationEvent, the stream events, a circuit breaker's state
+        changes) once to every bound bus, in bind order. Binding adds, never
+        replaces: a bus bound twice is delivered to once and stays bound
+        until it is unbound twice. Whoever binds a bus unbinds it with
+        unbind_event_bus; SimpleAgent binds its bus for the duration of each
+        run, so a consumer that wants the events of an agent's model
+        subscribes to the agent's bus, and a model call made outside a run
+        reaches a bus only if the caller bound it. An adapter publishes
+        through the base class and overrides neither method (conformance
+        check bus_fan_out).
+
+        The model identity the events carry is resolved here from
         describe_config, so a call body never touches the adapter's own
         description and a description that cannot be read fails at wiring
-        time. An adapter that adds its own bus consumers (a circuit
-        breaker, for example) overrides this and calls the base
-        implementation first so the accounting event keeps its bus.
-        Binding replaces any bus bound before; SimpleAgent binds its own
-        bus to the model at construction, so a consumer that wants the
-        events of an agent's model subscribes to the agent's bus.
+        time.
+
+        Binding and unbinding are safe from several threads: each replaces
+        the bound set under one lock, and delivery reads a snapshot.
 
         Raises:
             ConfigurationError: When describe_config cannot supply a
-                non-empty model_name and provider.
+                non-empty model_name and provider, or bus has no callable
+                emit.
         """
+        if not callable(getattr(bus, "emit", None)):
+            raise ConfigurationError(
+                f"{type_name(self)}: a bound event bus needs a callable emit; "
+                f"got {type_name(bus)}."
+            )
         self._invocation_identity = resolve_model_identity(
             lambda: self.describe_config()
         )
-        self._event_bus = bus
+        with _BUS_BINDING_LOCK:
+            buses = dict(self._bound_buses or {})
+            held = buses.get(id(bus))
+            buses[id(bus)] = (bus, held[1] + 1 if held is not None else 1)
+            self._bound_buses = buses
+
+    def unbind_event_bus(self, bus: "AbstractEventBus") -> None:
+        """Remove one binding of a bus; unbinding a bus never bound does nothing.
+
+        A bus bound twice stays bound after one unbind. Unbinding the last
+        bus leaves the resolved identity in place: it is the adapter's static
+        configuration.
+        """
+        with _BUS_BINDING_LOCK:
+            buses = dict(self._bound_buses or {})
+            held = buses.get(id(bus))
+            if held is None or held[0] is not bus:
+                return
+            if held[1] > 1:
+                buses[id(bus)] = (bus, held[1] - 1)
+            else:
+                del buses[id(bus)]
+            self._bound_buses = buses
 
     def bind_cost_budget(self, budget: Optional["CostBudget"]) -> None:
         """Bind one CostBudget for pre-transport reserve on this model.
@@ -744,16 +1312,37 @@ class AbstractChatModel(abc.ABC):
         so every one-shot call emits exactly one ModelInvocationEvent on
         the bound bus. Streams keep the ModelStream events instead.
         """
-        # ModelInvocation itself refuses a bus without an identity, before
-        # any transport call, so an override of bind_event_bus that skipped
-        # the base implementation fails loudly here.
+        # ModelInvocation itself refuses an emit target without an identity,
+        # before any transport call.
         return ModelInvocation(
-            self._event_bus,
+            self._emit_event if self._observed() else None,
             identity=self._invocation_identity,
             messages=messages,
             budget=self._cost_budget,
             llm=self,
         )
+
+    def _observed(self) -> bool:
+        """Whether at least one bound bus receives this model's events."""
+        return bool(self._bound_buses) and self._invocation_identity is not None
+
+    def _emit_event(self, event: FairlibEvent) -> None:
+        """Deliver one event of this model to every bound bus, in bind order.
+
+        Publishing is observability, so a bus that raises is logged and
+        never fails the call or keeps the event from the other buses. With no
+        bus bound nothing is delivered.
+        """
+        for bus, _count in list((self._bound_buses or {}).values()):
+            try:
+                bus.emit(event)
+            except Exception as exc:  # noqa: BLE001 - a bus is consumer code
+                logger.warning(
+                    "%s was not delivered: %s: %s",
+                    type_name(event),
+                    exception_type_name(exc),
+                    exception_text(exc),
+                )
 
     def _emit_request(
         self,
@@ -761,7 +1350,7 @@ class AbstractChatModel(abc.ABC):
         roles: Sequence[Role],
         rendered: Optional[str] = None,
     ) -> None:
-        """Publish the request an adapter built as one ModelRequestEvent on the bound bus.
+        """Publish the request an adapter built as one ModelRequestEvent on every bound bus.
 
         Concrete adapters call it once per call they send (a one-shot call
         or a stream; a transport retry inside that call is not another
@@ -781,9 +1370,8 @@ class AbstractChatModel(abc.ABC):
         role outside the vocabulary is logged and the event is not
         published, since it would misstate the request.
         """
-        bus = self._event_bus
         identity = self._invocation_identity
-        if bus is None or identity is None:
+        if not self._observed() or identity is None:
             return
         try:
             model_name, provider = identity
@@ -814,7 +1402,7 @@ class AbstractChatModel(abc.ABC):
                     rendered, limit("limits", "mal", "max_rendered_prompt_chars")
                 )
             )
-            bus.emit(
+            self._emit_event(
                 ModelRequestEvent(
                     model_name=model_name,
                     provider=provider,

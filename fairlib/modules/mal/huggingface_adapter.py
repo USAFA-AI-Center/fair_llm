@@ -2,7 +2,9 @@
 
 Supports full-precision and 4-bit quantized loading (via bitsandbytes),
 streaming output, alias-based model lookup, chat-template prompt formatting
-with a plain-text fallback, and both transformers v4 and v5. run_cli offers
+(a plain role: content transcript only for a tokenizer with no chat template;
+a template that refuses the conversation is a typed error), and both
+transformers v4 and v5. run_cli offers
 an interactive command-line loop.
 """
 
@@ -12,6 +14,7 @@ import os
 import queue
 import time
 from threading import Event, Lock, Thread
+from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -23,6 +26,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Sequence,
     Tuple,
 )
 
@@ -72,13 +76,16 @@ else:
         TRANSFORMERS_INSTALLED = False
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.events import ChatTemplateFallbackEvent, ChatTemplateFallbackReason
 from fairlib.core.generation_options import canonical_option_names
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
     ModelDescription,
 )
+from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
+    bounded,
     exact_isinstance,
     exception_text,
     exception_type_name,
@@ -86,7 +93,8 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message, Role
+from fairlib.core.message import Message, Role, Usage
+from fairlib.core.model_invocation import request_digest
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.usage_mapping import usage_from_local_counts
 
@@ -256,6 +264,7 @@ _INIT_OPTIONS = frozenset(
         "do_sample",
         "dtype",
         "max_new_tokens",
+        "stop",
         "temperature",
         "timeout",
         "top_k",
@@ -264,6 +273,12 @@ _INIT_OPTIONS = frozenset(
         "trust_remote_code",
         "verbose",
     }
+)
+
+# The constructor keywords that become generation defaults. Each passes the
+# same option rule as an options entry, at construction.
+_GENERATION_KEYWORDS = frozenset(
+    {"do_sample", "max_new_tokens", "stop", "temperature", "top_k", "top_p"}
 )
 
 # The neutral option names transformers reads only while sampling; greedy
@@ -282,6 +297,81 @@ _GREEDY_NEUTRAL_SAMPLING: Dict[str, Any] = {
     "epsilon_cutoff": 0.0,
     "eta_cutoff": 0.0,
 }
+
+
+def _stop_strings(value: Any) -> Tuple[str, ...]:
+    """The stop strings of a generation call; the option rule already checked the shape."""
+    if value is None:
+        return ()
+    if type(value) is str:
+        return (value,)
+    return tuple(value)
+
+
+def _cut_at_stop(text: str, stops: Sequence[str]) -> Tuple[str, bool]:
+    """The text before the first stop string it contains, and whether one was found."""
+    positions = [text.find(stop) for stop in stops]
+    found = [position for position in positions if position >= 0]
+    if not found:
+        return text, False
+    return text[: min(found)], True
+
+
+class _StopStrings:
+    """Stop generation at the first stop string; repr names the strings.
+
+    The transformers criterion is built at its first call, from the
+    tokenizer, so a request's arguments render the same on every call and
+    carry the strings a recording transport can read.
+    """
+
+    def __init__(self, tokenizer: Any, stops: Sequence[str]) -> None:
+        self._tokenizer = tokenizer
+        self.stops = tuple(stops)
+        self._criterion: Any = None
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({list(self.stops)!r})"
+
+    def __call__(self, input_ids: Any = None, scores: Any = None, **kwargs: Any) -> Any:
+        if self._criterion is None:
+            self._criterion = transformers.StopStringCriteria(
+                tokenizer=self._tokenizer, stop_strings=list(self.stops)
+            )
+        return self._criterion(input_ids, scores, **kwargs)
+
+
+class _StopCutter:
+    """Cut streamed text before the first stop string, across chunk boundaries.
+
+    Text that could still be the start of a stop string is held back until
+    the next chunk decides it; after a stop string nothing more is released.
+    """
+
+    def __init__(self, stops: Sequence[str]) -> None:
+        self._stops = tuple(stops)
+        self._held = ""
+        self.stopped = False
+
+    def feed(self, text: str) -> str:
+        if self.stopped or not self._stops:
+            return "" if self.stopped else text
+        self._held += text
+        cut, found = _cut_at_stop(self._held, self._stops)
+        if found:
+            self.stopped = True
+            self._held = ""
+            return cut
+        # The last keep characters could still begin a stop string; when
+        # less than that is held, nothing is released yet.
+        keep = max(len(stop) for stop in self._stops) - 1
+        cut_at = max(0, len(self._held) - keep)
+        release, self._held = self._held[:cut_at], self._held[cut_at:]
+        return release
+
+    def flush(self) -> str:
+        held, self._held = ("" if self.stopped else self._held), ""
+        return held
 
 
 def _checked_do_sample(value: Any) -> bool:
@@ -311,8 +401,83 @@ def _refuse_greedy_sampling(do_sample: bool, names: Iterable[str]) -> None:
         )
 
 
+# The paired tool turn rendered once at load: an assistant turn carrying one
+# tool call and the tool turn that answers it by the same id. The id is nine
+# alphanumerics, the form the strictest shipped templates require, and the
+# arguments are a mapping, the tool-call entry shape fairlib sends.
+_PROBE_CALL_ID = "fairprobe"
+_PROBE_TOOL_NAME = "fairlib_probe"
+_PROBE_RESULT = "fairlib-probe-result"
+_TOOL_TURN_PROBE: Tuple[Dict[str, Any], ...] = (
+    {"role": "user", "content": "fairlib-probe-request"},
+    {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": _PROBE_CALL_ID,
+                "type": "function",
+                "function": {"name": _PROBE_TOOL_NAME, "arguments": {"x": 1}},
+            }
+        ],
+    },
+    {
+        "role": "tool",
+        "content": _PROBE_RESULT,
+        "tool_call_id": _PROBE_CALL_ID,
+        "name": _PROBE_TOOL_NAME,
+    },
+)
+
+
+# A chat template's error text can echo the conversation, so a refusal or a
+# log line carries at most this many of its characters.
+_TEMPLATE_ERROR_CHARS = 500
+
+
+def _renders_paired_tool_turn(tokenizer: Any) -> bool:
+    """Whether the tokenizer's chat template renders a paired tool turn in position.
+
+    True only when the template renders the probe and the tool content lands
+    after the rendered call. A tokenizer with no chat template, a template
+    that refuses the probe, and a render that is not a str all read as
+    False: the model then refuses native tool turns on the typed channel.
+    """
+    if getattr(tokenizer, "chat_template", None) is None:
+        return False
+    try:
+        text = tokenizer.apply_chat_template(
+            [dict(entry) for entry in _TOOL_TURN_PROBE],
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - a template that refuses the probe declares False
+        logger.info(
+            "the chat template refused the paired tool-turn probe (%s: %s); "
+            "the model declares tool_results False",
+            exception_type_name(exc),
+            bounded(exception_text(exc), _TEMPLATE_ERROR_CHARS),
+        )
+        return False
+    if type(text) is not str:
+        return False
+    call = text.find(_PROBE_TOOL_NAME)
+    return call >= 0 and text.find(_PROBE_RESULT, call) > call
+
+
 class HuggingFaceAdapter(AbstractChatModel):
     """Chat adapter for local HuggingFace causal language models on transformers v4 or v5."""
+
+    # transformers' own decoding switch and output budget.
+    provider_option_names = frozenset({"do_sample", "max_new_tokens"})
+    provider_option_aliases = MappingProxyType({"max_new_tokens": "max_tokens"})
+
+    # Decided at load by rendering the paired tool-turn probe; an adapter
+    # built without a load declares False.
+    _tool_results: bool = False
+    # Whether the tokenizer has a chat template: decided at load, or at the
+    # first render of an adapter built without a load.
+    _chat_template_present: Optional[bool] = None
 
     def __init__(
         self,
@@ -342,11 +507,21 @@ class HuggingFaceAdapter(AbstractChatModel):
             configured.get("do_sample", kwargs.get("do_sample", True))
         )
         _refuse_greedy_sampling(self._do_sample, [*configured, *kwargs])
+        # A generation keyword is a generation default like an options entry,
+        # so it is held to the same option rule (stop shape and count, the
+        # names the decoding mode carries) before anything loads.
+        keywords = {
+            name: kwargs[name] for name in _GENERATION_KEYWORDS if name in kwargs
+        }
+        if keywords:
+            self._checked_persisted_options(keywords)
 
         if options is not None:
             options = self._checked_persisted_options(options)
             if "max_tokens" in options:
-                if "max_new_tokens" in options or "max_new_tokens" in kwargs:
+                # Both names inside options are refused by the option rule;
+                # a constructor keyword beside the options entry is not.
+                if "max_new_tokens" in kwargs:
                     raise ConfigurationError(
                         "HuggingFaceAdapter cannot set both 'max_tokens' and "
                         "'max_new_tokens'; use one token-budget name."
@@ -415,6 +590,10 @@ class HuggingFaceAdapter(AbstractChatModel):
             loading_args["trust_remote_code"] = kwargs.pop("trust_remote_code")
 
         self.tokenizer = self._load_tokenizer(loading_args)
+        self._tool_results = _renders_paired_tool_turn(self.tokenizer)
+        self._chat_template_present = (
+            getattr(self.tokenizer, "chat_template", None) is not None
+        )
 
         dtype = kwargs.pop("torch_dtype", kwargs.pop("dtype", "auto"))
         device_map = kwargs.pop("device_map", "auto")
@@ -451,6 +630,8 @@ class HuggingFaceAdapter(AbstractChatModel):
         self.default_gen_kwargs: Dict[str, Any] = {
             "max_new_tokens": kwargs.pop("max_new_tokens", 2048),
         }
+        if "stop" in kwargs:
+            self.default_gen_kwargs["stop"] = kwargs.pop("stop")
         if self._do_sample:
             self.default_gen_kwargs["temperature"] = kwargs.pop("temperature", 0.7)
             self.default_gen_kwargs["top_p"] = kwargs.pop("top_p", 0.9)
@@ -649,24 +830,18 @@ class HuggingFaceAdapter(AbstractChatModel):
             adapter_kwargs=adapter_kwargs,
         )
 
-    def _publish_request(
-        self, messages: List[Message], prompt_string: str, used_chat_template: bool
-    ) -> None:
+    def _publish_request(self, messages: List[Message], prompt_string: str) -> None:
         """Publish the call's ModelRequestEvent: the role order the prompt carries.
 
-        Through the chat template the roles are the ones _prepare_messages
-        handed it; the plain transcript keeps every role as written. The
-        rendered text is the prompt this call tokenizes; _emit_request
-        publishes it only when capture_rendered_prompt is on. With no bus
-        bound nothing is prepared.
+        The messages reach the template, or the plain transcript, as given
+        and in order, so the roles are the messages' own. The rendered text
+        is the prompt this call tokenizes; _emit_request publishes it only
+        when capture_rendered_prompt is on. With no bus bound nothing is
+        prepared.
         """
-        if self._event_bus is None:
+        if not self._observed():
             return
-        roles: List[Role]
-        if used_chat_template:
-            roles = [d["role"] for d in self._prepare_messages(messages)]
-        else:
-            roles = [m.role for m in messages]
+        roles: List[Role] = [m.role for m in messages]
         self._emit_request(messages, roles, prompt_string)
 
     def _log_and_raise(self, msg: str, cause=None):
@@ -894,69 +1069,99 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         Convert Message objects to dicts containing only populated fields.
 
-        Transformers v5 chat templates are strict: unexpected keys such as
-        metadata, or None-valued fields, break rendering or leak into the
-        prompt.
+        The role contract is checked first, so the list is the messages as
+        given, in order. Transformers v5 chat templates are strict:
+        unexpected keys such as metadata, or None-valued fields, break
+        rendering or leak into the prompt. A tool_calls entry reaches the
+        template as a plain dict with its arguments as a mapping, only on an
+        assistant message, and tool_call_id rides only on a role "tool"
+        message.
         """
+        self._checked_messages(messages)
         self._refuse_images_without_vision(messages)
         prepared = []
         for msg in messages:
-            # Most chat templates reject a tool role, and local models are
-            # prompted by text planners, so a tool observation is sent as
-            # system text.
-            role = "system" if msg.role == "tool" else msg.role
-            msg_dict: Dict[str, Any] = {"role": role, "content": msg.content or ""}
+            msg_dict: Dict[str, Any] = {"role": msg.role, "content": msg.content or ""}
             if msg.name:
                 msg_dict["name"] = msg.name
-            if msg.tool_calls:
-                msg_dict["tool_calls"] = list(msg.tool_calls)
-            # Only a message still carrying role="tool" keeps tool_call_id, so
-            # a degraded observation leaks no stray key into the template.
-            if role == "tool" and msg.tool_call_id:
+            if msg.role == "assistant" and msg.tool_calls:
+                msg_dict["tool_calls"] = [plain_data(call) for call in msg.tool_calls]
+            if msg.role == "tool" and msg.tool_call_id:
                 msg_dict["tool_call_id"] = msg.tool_call_id
             prepared.append(msg_dict)
         return prepared
+
+    def _has_chat_template(self) -> bool:
+        """Whether the tokenizer has a chat template, decided once and cached.
+
+        A tokenizer whose chat_template is None has none; a dict of named
+        templates is a template. The load decides it; an adapter built
+        without a load decides at its first render by the same rule.
+        """
+        if self._chat_template_present is None:
+            self._chat_template_present = (
+                getattr(self.tokenizer, "chat_template", None) is not None
+            )
+        return self._chat_template_present
 
     def _format_prompt(self, messages: List[Message]) -> Tuple[str, bool]:
         """
         Render messages to a prompt string with the tokenizer's chat template.
 
         On v5 apply_chat_template may return a BatchEncoding instead of a
-        str; that case is decoded back to text. Models without a chat
-        template fall back to a plain role: content transcript.
+        str; that case is decoded back to text. A tokenizer with no chat
+        template gets a plain role: content transcript, and the call emits
+        one ChatTemplateFallbackEvent; a template that refuses the
+        conversation is a typed error, never a transcript.
 
         Returns:
             (prompt_text, used_chat_template). When the template ran, the
             prompt already carries BOS/specials, so callers must tokenize
-            with add_special_tokens=False; the plain fallback needs True.
+            with add_special_tokens=False; the plain transcript needs True.
+
+        Raises:
+            ConfigurationError: When the role contract is broken, the
+                messages carry images this model cannot deliver, or the
+                chat template refuses the conversation (its own message is
+                carried).
         """
-        # The refusal must fire before the template try below: its broad
-        # fallback exists for models without a chat template and would
-        # otherwise swallow the typed error and drop the images silently.
-        # The same guard inside _prepare_messages stays deliberately, so
-        # that seam is independently safe for any direct caller.
-        self._refuse_images_without_vision(messages)
-        try:
-            chat_history = self._prepare_messages(messages)
-            templated = self.tokenizer.apply_chat_template(
-                chat_history, tokenize=False, add_generation_prompt=True
-            )
-            if isinstance(templated, str):
-                return templated, True
-            if hasattr(templated, "input_ids"):
-                return (
-                    self.tokenizer.decode(
-                        templated.input_ids[0], skip_special_tokens=False
-                    ),
-                    True,
+        chat_history = self._prepare_messages(messages)
+        if not self._has_chat_template():
+            identity = self._invocation_identity
+            if self._observed() and identity is not None:
+                model_name, provider = identity
+                self._emit_event(
+                    ChatTemplateFallbackEvent(
+                        model_name=model_name,
+                        provider=provider,
+                        request_digest=request_digest(messages),
+                        reason=ChatTemplateFallbackReason.NO_CHAT_TEMPLATE,
+                    )
                 )
-            return str(templated), True
-        except Exception:
-            # Fallback for models without a chat template
             return (
                 "\n".join(f"{msg.role}: {msg.content}" for msg in messages),
                 False,
             )
+        try:
+            templated = self.tokenizer.apply_chat_template(
+                chat_history, tokenize=False, add_generation_prompt=True
+            )
+        except Exception as exc:
+            raise ConfigurationError(
+                f"{type(self).__name__}: the chat template of {self.model_name!r} "
+                "refused the conversation: "
+                f"{bounded(exception_text(exc), _TEMPLATE_ERROR_CHARS)}"
+            ) from exc
+        if isinstance(templated, str):
+            return templated, True
+        if hasattr(templated, "input_ids"):
+            return (
+                self.tokenizer.decode(
+                    templated.input_ids[0], skip_special_tokens=False
+                ),
+                True,
+            )
+        return str(templated), True
 
     def _is_oom_error(self, e: Exception) -> bool:
         """Check if an exception is a CUDA out-of-memory error."""
@@ -1001,71 +1206,89 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        kwargs = self._checked_generation_call(kwargs)
+        return self._invoke_generation(messages, self._checked_generation_call(kwargs))
 
-        # Local inference has no transport to cancel, so the wall-clock bound
-        # is transformers' cooperative max_time deadline.
+    def _invoke_generation(
+        self, messages: List[Message], generation: Dict[str, Any]
+    ) -> Message:
+        """Run one checked generation inside the call's invocation block.
+
+        Local inference has no transport to cancel, so the wall-clock bound
+        is transformers' cooperative max_time deadline.
+        """
         with self._invocation(messages) as call:
-            return call.completed(self._generate(messages, **kwargs))
+            return call.completed(self._generate(messages, generation))
 
     def _checked_generation_call(self, kwargs: Mapping[str, Any]) -> Dict[str, Any]:
-        """Return a call's checked options, refusing sampling under greedy.
+        """Return a call's generation kwargs over the defaults, checked before any work.
 
         The shared check refuses a neutral option the adapter does not
         declare. A call may also switch decoding with its own do_sample,
         which must be a bool; a call that turns sampling off and still
-        names a sampling option is refused rather than quietly ignored.
+        names a sampling option is refused rather than quietly ignored. The
+        checked options are merged over the construction defaults here
+        (_generation_kwargs), so a stop list that the defaults and the call
+        take past the model's limit is refused before the request event.
 
         Raises:
             ConfigurationError: When the shared check refuses, do_sample
-                is not a bool, or a greedy call names a sampling option.
+                is not a bool, a greedy call names a sampling option, or
+                the merged stop list is refused.
         """
         options = self._checked_call_options(kwargs)
         if "do_sample" in options:
             do_sample = _checked_do_sample(options["do_sample"])
             _refuse_greedy_sampling(do_sample, options)
-        return options
+        return self._generation_kwargs(options)
 
     def _generation_kwargs(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
         """The call's generation kwargs over the defaults, shared names aliased.
 
         max_tokens is the provider-neutral output budget every adapter
-        accepts; transformers calls it max_new_tokens. An explicit
-        max_new_tokens wins over the alias when a caller sets both. Under
-        greedy decoding every sampling field takes its neutral value, which
-        replaces the adapter's sampling defaults and keeps the model's own
-        from being merged into the call.
+        accepts; transformers calls it max_new_tokens, and a call's budget
+        under either name outranks the construction default (the option
+        rule refuses a call naming both). A call's stop sequences add to the
+        construction ones (_merged_option_layers). Under greedy decoding
+        every sampling field takes its neutral value, which replaces the
+        adapter's sampling defaults and keeps the model's own from being
+        merged into the call.
         """
-        merged = {**self.default_gen_kwargs, **kwargs}
+        merged = self._merged_option_layers(self.default_gen_kwargs, kwargs)
         if "max_tokens" in merged:
-            budget = merged.pop("max_tokens")
-            if "max_new_tokens" not in kwargs:
-                merged["max_new_tokens"] = budget
+            merged["max_new_tokens"] = merged.pop("max_tokens")
         if merged.get("do_sample") is False:
             merged.update(_GREEDY_NEUTRAL_SAMPLING)
         return merged
 
-    def _generate(self, messages: List[Message], **kwargs) -> Message:
-        """Run the pipeline once and build the reply with its usage record."""
+    def _generate(self, messages: List[Message], generation: Dict[str, Any]) -> Message:
+        """Run the pipeline once and build the reply with its usage record.
+
+        generation is the call's merged kwargs from _checked_generation_call.
+        """
         self._claim_generation()
         try:
             try:
                 prompt_string, used_chat_template = self._format_prompt(messages)
-                self._publish_request(messages, prompt_string, used_chat_template)
+                self._publish_request(messages, prompt_string)
                 add_special_tokens = not used_chat_template
-                budget = self._generation_kwargs(kwargs).get("max_new_tokens")
+                generation = dict(generation)
+                stops = _stop_strings(generation.pop("stop", None))
+                budget = generation.get("max_new_tokens")
                 # The pipeline tokenizes the prompt this same way, so the
                 # generated count is the observed sequence minus this length.
                 prompt_tokens = self._token_count(
                     prompt_string, add_special_tokens=add_special_tokens
                 )
                 observed = _GeneratedLength()
-                stopping_criteria = transformers.StoppingCriteriaList([observed])
+                criteria: List[Any] = [observed]
+                if stops:
+                    criteria.append(_StopStrings(self.tokenizer, stops))
+                stopping_criteria = transformers.StoppingCriteriaList(criteria)
                 if TRANSFORMERS_V5:
                     from transformers import GenerationConfig
 
                     merged_kwargs = {
-                        **self._generation_kwargs(kwargs),
+                        **generation,
                         "max_length": None,
                     }
                     if self.timeout is not None:
@@ -1080,7 +1303,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                     )
                 else:
                     generation_args = {
-                        **self._generation_kwargs(kwargs),
+                        **generation,
                         "return_full_text": False,
                         "add_special_tokens": add_special_tokens,
                         "stopping_criteria": stopping_criteria,
@@ -1088,7 +1311,12 @@ class HuggingFaceAdapter(AbstractChatModel):
                     if self.timeout is not None:
                         generation_args.setdefault("max_time", self.timeout)
                     result = self.generator(prompt_string, **generation_args)
-                assistant_reply = result[0]["generated_text"].strip()
+                # A stop string ends the reply before it: generation stops
+                # just after the string, so the text is cut at its start.
+                assistant_reply, stopped = _cut_at_stop(
+                    result[0]["generated_text"], stops
+                )
+                assistant_reply = assistant_reply.strip()
                 # The completion is counted in generated ids, never by
                 # re-tokenizing the stripped reply: stripping drops a trailing
                 # whitespace token and re-tokenizing can merge tokens, which
@@ -1106,8 +1334,11 @@ class HuggingFaceAdapter(AbstractChatModel):
                         completion_tokens=completion_tokens,
                         max_new_tokens=budget,
                         model=self.model_name,
-                        ended_on_its_own=observed.last_id is not None
-                        and observed.last_id in self._end_ids(),
+                        ended_on_its_own=stopped
+                        or (
+                            observed.last_id is not None
+                            and observed.last_id in self._end_ids()
+                        ),
                     ),
                 )
             except ConfigurationError:
@@ -1118,6 +1349,32 @@ class HuggingFaceAdapter(AbstractChatModel):
                 raise self._degraded(e, phase="inference") from e
         finally:
             self._release_generation()
+
+    def _stream_usage(
+        self,
+        prompt_string: str,
+        used_chat_template: bool,
+        generation_args: Mapping[str, Any],
+        observed: "_GeneratedLength",
+        stopped: bool = False,
+    ) -> Optional[Usage]:
+        """The Usage of a finished stream, read from the length observer as invoke reads it."""
+        prompt_tokens = self._token_count(
+            prompt_string, add_special_tokens=not used_chat_template
+        )
+        completion_tokens = (
+            observed.length - prompt_tokens
+            if observed.length is not None and prompt_tokens is not None
+            else None
+        )
+        return usage_from_local_counts(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            max_new_tokens=generation_args.get("max_new_tokens"),
+            model=self.model_name,
+            ended_on_its_own=stopped
+            or (observed.last_id is not None and observed.last_id in self._end_ids()),
+        )
 
     def _end_ids(self) -> frozenset[int]:
         """The ids that end a reply: the tokenizer's and the model's end-of-sequence ids."""
@@ -1173,7 +1430,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         try:
             try:
                 prompt_string, used_chat_template = self._format_prompt(messages)
-                self._publish_request(messages, prompt_string, used_chat_template)
+                self._publish_request(messages, prompt_string)
                 inputs = self.tokenizer(
                     prompt_string,
                     return_tensors="pt",
@@ -1187,18 +1444,28 @@ class HuggingFaceAdapter(AbstractChatModel):
                     skip_special_tokens=True,
                     timeout=self.timeout,
                 )
-                generation_args = self._generation_kwargs(kwargs)
+                generation_args = dict(kwargs)
+                stops = _stop_strings(generation_args.pop("stop", None))
+                cutter = _StopCutter(stops)
                 generation_args.pop("return_full_text", None)
                 if self.timeout is not None:
                     generation_args.setdefault("max_time", self.timeout)
                 generation_args["streamer"] = streamer
+                observed = _GeneratedLength()
+                generation_args["stopping_criteria"] = [observed] + (
+                    [_StopStrings(self.tokenizer, stops)] if stops else []
+                )
                 thread, stop, errors = _start_stream_worker(
                     self.model, inputs, generation_args, streamer
                 )
                 try:
                     for text_chunk in streamer:
-                        if text_chunk:
-                            yield Message(role="assistant", content=text_chunk)
+                        text = cutter.feed(text_chunk) if text_chunk else ""
+                        if text:
+                            yield Message(role="assistant", content=text)
+                    tail = cutter.flush()
+                    if tail:
+                        yield Message(role="assistant", content=tail)
                 finally:
                     # Transformers cancel is cooperative; bounded join +
                     # is_alive tracking avoids a second overlapping generate
@@ -1206,6 +1473,15 @@ class HuggingFaceAdapter(AbstractChatModel):
                     self._join_stream_worker(thread, stop)
                 if errors:
                     raise errors[0]
+                usage = self._stream_usage(
+                    prompt_string,
+                    used_chat_template,
+                    generation_args,
+                    observed,
+                    cutter.stopped,
+                )
+                if usage is not None:
+                    yield Message(role="assistant", content="", usage=usage)
             except queue.Empty as e:
                 raise DegradedResponse.for_kind(
                     DegradedResponse.Kind.TIMEOUT,
@@ -1228,8 +1504,9 @@ class HuggingFaceAdapter(AbstractChatModel):
         Stream response chunks asynchronously.
 
         On v5 AsyncTextIteratorStreamer feeds async for without blocking the
-        event loop. v4 has no async streamer, so the call falls back to
-        ainvoke and yields one complete Message.
+        event loop. v4 has no async streamer, so the call runs the checked
+        generation off the loop, after the same context-window check invoke
+        runs, and yields one complete Message.
 
         Generation claim and worker join run in a thread pool so concurrent
         astream calls wait off the event loop.
@@ -1241,7 +1518,10 @@ class HuggingFaceAdapter(AbstractChatModel):
         kwargs = self._checked_generation_call(kwargs)
 
         if not TRANSFORMERS_V5:
-            result = await self.ainvoke(messages, **kwargs)
+            # The kwargs are already checked and merged, so this path runs the
+            # generation itself rather than checking them again in invoke.
+            self._check_context_window_usage(messages)
+            result = await asyncio.to_thread(self._invoke_generation, messages, kwargs)
             yield result
             return
 
@@ -1254,7 +1534,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                 from transformers import AsyncTextIteratorStreamer
 
                 prompt_string, used_chat_template = self._format_prompt(messages)
-                self._publish_request(messages, prompt_string, used_chat_template)
+                self._publish_request(messages, prompt_string)
                 inputs = self.tokenizer(
                     prompt_string,
                     return_tensors="pt",
@@ -1268,19 +1548,29 @@ class HuggingFaceAdapter(AbstractChatModel):
                     skip_special_tokens=True,
                     timeout=self.timeout,
                 )
-                generation_args = self._generation_kwargs(kwargs)
+                generation_args = dict(kwargs)
+                stops = _stop_strings(generation_args.pop("stop", None))
+                cutter = _StopCutter(stops)
                 generation_args.pop("return_full_text", None)
                 if self.timeout is not None:
                     generation_args.setdefault("max_time", self.timeout)
                 generation_args["streamer"] = async_streamer
+                observed = _GeneratedLength()
+                generation_args["stopping_criteria"] = [observed] + (
+                    [_StopStrings(self.tokenizer, stops)] if stops else []
+                )
 
                 thread, stop, errors = _start_stream_worker(
                     self.model, inputs, generation_args, async_streamer
                 )
                 try:
                     async for text_chunk in async_streamer:
-                        if text_chunk:
-                            yield Message(role="assistant", content=text_chunk)
+                        text = cutter.feed(text_chunk) if text_chunk else ""
+                        if text:
+                            yield Message(role="assistant", content=text)
+                    tail = cutter.flush()
+                    if tail:
+                        yield Message(role="assistant", content=tail)
                 finally:
                     # Shielded: cancel must not unlock before join bookkeeping.
                     await self._arun_generation_thread(
@@ -1288,6 +1578,15 @@ class HuggingFaceAdapter(AbstractChatModel):
                     )
                 if errors:
                     raise errors[0]
+                usage = self._stream_usage(
+                    prompt_string,
+                    used_chat_template,
+                    generation_args,
+                    observed,
+                    cutter.stopped,
+                )
+                if usage is not None:
+                    yield Message(role="assistant", content="", usage=usage)
             except (queue.Empty, asyncio.TimeoutError) as e:
                 raise DegradedResponse.for_kind(
                     DegradedResponse.Kind.TIMEOUT,
@@ -1322,7 +1621,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         # so a greedy adapter carries the output budget alone and refuses
         # the rest on the typed channel.
         generation_options = frozenset(
-            {"max_tokens", *(_SAMPLING_OPTIONS if self._do_sample else ())}
+            {"max_tokens", "stop", *(_SAMPLING_OPTIONS if self._do_sample else ())}
         )
         if tokenizer is None or model is None:
             return ModelCapabilities(
@@ -1331,6 +1630,9 @@ class HuggingFaceAdapter(AbstractChatModel):
                 vision=False,
                 max_context_window=None,
                 generation_options=generation_options,
+                tool_results=False,
+                # The stop criterion is fairlib's own and takes any number.
+                max_stop_sequences=None,
             )
 
         # Some tokenizers advertise a scaled context (such as YaRN) that is
@@ -1355,6 +1657,9 @@ class HuggingFaceAdapter(AbstractChatModel):
             # transformers has no stop, seed or penalty field on the
             # generation config.
             generation_options=generation_options,
+            tool_results=self._tool_results,
+            # The stop criterion is fairlib's own and takes any number.
+            max_stop_sequences=None,
         )
 
 

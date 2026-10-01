@@ -270,13 +270,13 @@ def test_the_retry_carries_the_refusal_back_to_the_model(tool_cls, tool_input):
 
     assert result.grade.final_score == 9
     first, second = llm.calls
-    assert len(first) == 1
-    assert second[0].content == first[0].content
-    assert second[1].role == "assistant"
-    assert second[1].content == over
-    assert second[2].role == "user"
-    assert "above its max_score" in second[2].content
-    assert "graded_criteria.0" in second[2].content
+    assert len(first) == 2
+    assert [m.content for m in second[:2]] == [m.content for m in first]
+    assert second[2].role == "assistant"
+    assert second[2].content == over
+    assert second[3].role == "user"
+    assert "above its max_score" in second[3].content
+    assert "graded_criteria.0" in second[3].content
 
 
 @_TOOLS
@@ -287,7 +287,7 @@ def test_the_retry_carries_a_parse_error_back_to_the_model(tool_cls, tool_input)
     result = asyncio.run(tool_cls(llm).acall(tool_input()))
 
     assert result.grade.final_score == 9
-    feedback = llm.calls[1][2].content
+    feedback = llm.calls[1][3].content
     assert "not valid JSON" in feedback
 
 
@@ -365,7 +365,7 @@ def test_json_the_decoder_refuses_goes_back_to_the_model(
 
     assert result.grade.final_score == 9
     assert len(llm.calls) == 2
-    assert reason in llm.calls[1][2].content
+    assert reason in llm.calls[1][3].content
 
 
 @_TOOLS
@@ -378,8 +378,8 @@ def test_a_grade_with_no_criteria_goes_back_to_the_model(tool_cls, tool_input):
 
     assert result.grade.final_score == 9
     assert len(llm.calls) == 2
-    assert llm.calls[1][1].content == empty
-    assert "has no criteria" in llm.calls[1][2].content
+    assert llm.calls[1][2].content == empty
+    assert "has no criteria" in llm.calls[1][3].content
 
 
 @_TOOLS
@@ -412,7 +412,55 @@ def test_a_grade_that_repeats_a_criterion_goes_back_to_the_model(tool_cls, tool_
     result = asyncio.run(tool_cls(llm).acall(tool_input()))
 
     assert result.grade.final_score == 9
-    feedback = llm.calls[1][2].content
+    feedback = llm.calls[1][3].content
     assert "graded_criteria: The criterion 'Correctness' is graded more than once" in (
         feedback
     )
+
+
+@pytest.mark.parametrize(
+    ("tool_cls", "tool_input", "submission_field"),
+    [
+        (GradeEssayFromRubricTool, _essay_input, "essay"),
+        (GradeCodeFromRubricTool, _code_input, "code"),
+    ],
+)
+def test_the_system_turn_holds_only_the_instruction_and_schema(
+    tool_cls, tool_input, submission_field
+):
+    from fairlib.modules.action.tools.grading_tool import _grade_schema_text
+
+    given = tool_input().model_copy(
+        update={"rubric": "Rubric-Q7X", submission_field: "Submission-Q7X"}
+    )
+    llm = _RecordingLLM()
+    asyncio.run(tool_cls(llm).acall(given))
+    system, request = llm.calls[0]
+    assert (system.role, request.role) == ("system", "user")
+    assert system.content == tool_cls.GRADER_INSTRUCTIONS_TEMPLATE.format(
+        schema=_grade_schema_text()
+    )
+    assert request.content == tool_cls.GRADING_REQUEST_TEMPLATE.format(
+        **given.model_dump()
+    )
+    for caller_text in ("Rubric-Q7X", "Submission-Q7X"):
+        assert caller_text in request.content
+        assert caller_text not in system.content
+    assert not hasattr(tool_cls, "EXTRACTION_PROMPT_TEMPLATE")
+
+
+@pytest.mark.parametrize(
+    ("tool_cls", "tool_input"),
+    [(GradeEssayFromRubricTool, _essay_input), (GradeCodeFromRubricTool, _code_input)],
+)
+def test_a_refused_grade_continues_with_an_assistant_turn_and_a_user_correction(
+    tool_cls, tool_input
+):
+    llm = _RecordingLLM()
+    responses = iter(["not json at all", _GRADE_JSON])
+    llm.chat = lambda messages: (llm.calls.append(messages), next(responses))[1]
+    asyncio.run(tool_cls(llm).acall(tool_input()))
+    second = llm.calls[1]
+    assert [m.role for m in second] == ["system", "user", "assistant", "user"]
+    assert second[2].content == "not json at all"
+    assert "That grade was refused" in second[3].content

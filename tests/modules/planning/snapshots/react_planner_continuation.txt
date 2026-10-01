@@ -1,0 +1,38 @@
+=== system ===
+# --- Available Tools ---
+- pair_tool: Joins two strings (a structured, two-field tool).
+    a (string, required): First string.
+    b (string, required): Second string.
+    Example call: {"a": "[a]", "b": "[b]"}
+- echo_tool: Echoes the input string.
+    input (string, required): no description
+    Example call: {"input": "[input]"}
+- final_answer: Use this tool to provide the final answer when the task is complete.
+    tool_input: the complete answer for the user as plain text, not a JSON object
+
+# --- Output Format ---
+# --- RESPONSE FORMAT (MANDATORY JSON) ---
+Your entire response MUST be a single, valid JSON object.
+This JSON object MUST have exactly two top-level keys: 'thought' and 'action'.
+
+1.  `thought`: A string explaining your reasoning for the current step.
+2.  `action`: An object containing the tool you will use, with two keys:
+    -   `tool_name`: The string name of the tool to use, exactly as the tool list names it; 'final_answer' ends the task.
+    -   `tool_input`: The input for that tool: a JSON object mapping the tool's input field names to values, or the value itself for a tool with one input field. For 'final_answer', tool_input is the complete answer for the user as plain text, not a JSON object.
+# --- JSON RULES ---
+- ALWAYS use double quotes for all keys and string values.
+- Do NOT include any text or markdown formatting (like ```json) outside of the main JSON object.
+- The FIRST character of your response is '{' and the LAST character is '}'. No introduction, no explanation, no 'Here is the JSON' - the JSON object is the entire response.
+# --- ABSOLUTE RULE ---
+Under NO circumstances should you ever respond with anything other than the JSON object described above. Your adherence to this format is non-negotiable.
+
+# --- Current Date Information ---
+<DATE_CONTEXT_MASKED>
+=== user ===
+What is the capital of France?
+=== assistant ===
+Thought: I should look this up.
+=== user ===
+Observation: [echo_tool] Paris
+
+Review the original user request and the observations in the history. If an observation reports an error or a failed check, that step did not work: correct the call or try another way, and never describe it as a success or make up its output. Use the 'final_answer' tool only when the observations show everything the original request asks for, and report it as the observations show it; a confirmation that a change was made answers only the request to make it, and anything the request asks you to report must appear in an observation first. Otherwise perform the very next remaining step of the original request; do not add checks the user did not ask for.

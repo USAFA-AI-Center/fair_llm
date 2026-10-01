@@ -739,3 +739,70 @@ class TestModelRequestEvent:
         from fairlib.core.config_schemas import MalLimits
 
         assert MalLimits().max_rendered_prompt_chars == 0
+
+
+class TestChatTemplateFallbackEvent:
+    """The plain-transcript fallback of a local model, observable and typed."""
+
+    def test_construction_and_immutability(self) -> None:
+        from fairlib.core.events import (
+            ChatTemplateFallbackEvent,
+            ChatTemplateFallbackReason,
+        )
+
+        event = ChatTemplateFallbackEvent(
+            model_name="m",
+            provider="huggingface",
+            request_digest="abc",
+            reason=ChatTemplateFallbackReason.NO_CHAT_TEMPLATE,
+        )
+        assert event.reason.value == "no_chat_template"
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            event.reason = None  # type: ignore[misc,assignment]
+
+    def test_the_reason_is_a_closed_enum_of_one_member(self) -> None:
+        from fairlib.core.events import ChatTemplateFallbackReason
+
+        assert [m.name for m in ChatTemplateFallbackReason] == ["NO_CHAT_TEMPLATE"]
+
+    def test_both_are_exported_from_events_and_fairlib(self) -> None:
+        import fairlib
+        import fairlib.core.events as events_mod
+
+        for name in ("ChatTemplateFallbackEvent", "ChatTemplateFallbackReason"):
+            assert name in events_mod.__all__
+            assert name in fairlib.__all__
+            assert getattr(fairlib, name) is getattr(events_mod, name)
+
+    def test_the_run_trace_records_it(self) -> None:
+        from fairlib.core.events import ChatTemplateFallbackEvent
+        from fairlib.core.trace import _TRACE_EVENT_TYPES
+
+        assert ChatTemplateFallbackEvent in _TRACE_EVENT_TYPES
+
+
+class TestStreamEventIdentityFields:
+    def test_the_identity_fields_are_appended_and_default_to_none(self) -> None:
+        from fairlib.core.events import (
+            ModelStreamEndEvent,
+            ModelStreamStartEvent,
+            StreamFinishReason,
+            StreamSource,
+        )
+
+        start = ModelStreamStartEvent(stream_id=1, source=StreamSource.PLANNER)
+        end = ModelStreamEndEvent(
+            stream_id=1,
+            source=StreamSource.PLANNER,
+            finish_reason=StreamFinishReason.COMPLETED,
+            chunk_count=0,
+            total_chars=0,
+        )
+        for event in (start, end):
+            assert (event.model_name, event.provider, event.request_digest) == (
+                None,
+                None,
+                None,
+            )
+        names = [f.name for f in dataclasses.fields(ModelStreamEndEvent)]
+        assert names[-3:] == ["model_name", "provider", "request_digest"]

@@ -59,7 +59,7 @@ class _EchoLLM:
         self.content = content
         self.calls = 0
 
-    async def ainvoke(self, messages):
+    async def ainvoke(self, messages, **kwargs):
         self.calls += 1
         return Message(role="assistant", content=self.content)
 
@@ -70,6 +70,27 @@ class _EchoLLM:
             adapter="Mock", model_name="m", provider="mal", adapter_kwargs={}
         )
 
+    # The options the model declares; stop among them, so the planner's own
+    # call carries the action boundary.
+    declared = frozenset({"max_tokens", "seed", "stop"})
+    # The provider's stop-count limit; None is no limit.
+    max_stop = None
+
+    def get_model_capabilities(self):
+        from fairlib.core.interfaces.llm import ModelCapabilities
+
+        return ModelCapabilities(
+            streaming=False,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=self.declared,
+            tool_results=False,
+            max_stop_sequences=self.max_stop,
+        )
+
+
+BOUNDARY = "\nObservation:"
 
 HISTORY = [Message(role="user", content="hello")]
 
@@ -354,14 +375,15 @@ def test_generation_options_are_forwarded_to_the_model_call():
     asyncio.run(
         planner.aplan(HISTORY, "q", generation_options={"max_tokens": 32, "seed": 3})
     )
-    assert llm.kwargs_seen == [{"max_tokens": 32, "seed": 3}]
+    assert llm.kwargs_seen == [{"max_tokens": 32, "seed": 3, "stop": [BOUNDARY]}]
 
 
 def test_no_generation_options_means_a_bare_model_call():
     llm = _RecordingLLM("Thought: t\nAction:\ntool_name: final_answer\ntool_input: d")
     planner = SimpleReActPlanner(llm, _registry(1))
     asyncio.run(planner.aplan(HISTORY, "q"))
-    assert llm.kwargs_seen == [{}]
+    # Only the planner's own action boundary: the model declares stop.
+    assert llm.kwargs_seen == [{"stop": [BOUNDARY]}]
 
 
 def test_a_parse_failure_carries_the_usage_of_the_call():
@@ -384,3 +406,141 @@ def test_the_planner_refuses_transport_options_before_the_model_call():
             planner.aplan(HISTORY, "q", generation_options={"extra_body": {"a": 1}})
         )
     assert llm.calls == 0
+
+
+class TestActionBoundaryStop:
+    """A text planner's own call stops at the observation label when the model declares stop."""
+
+    _FINAL = "Thought: t\nAction:\ntool_name: final_answer\ntool_input: d"
+
+    def test_a_model_that_does_not_declare_stop_gets_none(self):
+        llm = _RecordingLLM(self._FINAL)
+        llm.declared = frozenset({"max_tokens"})
+        asyncio.run(SimpleReActPlanner(llm, _registry(1)).aplan(HISTORY, "q"))
+        assert llm.kwargs_seen == [{}]
+
+    def test_a_caller_stop_is_kept_and_the_boundary_appended(self):
+        llm = _RecordingLLM(self._FINAL)
+        planner = SimpleReActPlanner(llm, _registry(1))
+        asyncio.run(planner.aplan(HISTORY, "q", generation_options={"stop": "END"}))
+        assert llm.kwargs_seen == [{"stop": ["END", BOUNDARY]}]
+
+    def test_the_boundary_is_not_doubled(self):
+        llm = _RecordingLLM(self._FINAL)
+        planner = SimpleReActPlanner(llm, _registry(1))
+        asyncio.run(
+            planner.aplan(HISTORY, "q", generation_options={"stop": [BOUNDARY]})
+        )
+        assert llm.kwargs_seen == [{"stop": [BOUNDARY]}]
+
+    def test_the_boundary_fits_a_limit_with_room(self):
+        llm = _RecordingLLM(self._FINAL)
+        llm.max_stop = 4
+        planner = SimpleReActPlanner(llm, _registry(1))
+        asyncio.run(
+            planner.aplan(HISTORY, "q", generation_options={"stop": ["A", "B", "C"]})
+        )
+        assert llm.kwargs_seen == [{"stop": ["A", "B", "C", BOUNDARY]}]
+
+    @pytest.mark.parametrize(
+        "stop", [["A", "B", "C", "D"], ["A", "B", "C", "D", "E"]], ids=["4", "5"]
+    )
+    def test_a_boundary_past_the_limit_is_refused_before_the_model_call(self, stop):
+        llm = _RecordingLLM(self._FINAL)
+        llm.max_stop = 4
+        planner = SimpleReActPlanner(llm, _registry(1))
+        with pytest.raises(ConfigurationError) as info:
+            asyncio.run(planner.aplan(HISTORY, "q", generation_options={"stop": stop}))
+        text = str(info.value)
+        assert "at most 4 stop sequences" in text
+        assert f"the run's and the call's stops hold {len(stop)}" in text
+        assert "action boundary" in text
+        assert llm.calls == 0
+
+    def test_a_run_stop_past_the_limit_is_refused_before_the_model_call(self):
+        from fairlib.core.generation_options import generation_options_scope
+
+        llm = _RecordingLLM(self._FINAL)
+        llm.max_stop = 1
+        planner = SimpleReActPlanner(llm, _registry(1))
+        with generation_options_scope({"stop": "END"}):
+            with pytest.raises(ConfigurationError, match="at most 1 stop sequence"):
+                asyncio.run(planner.aplan(HISTORY, "q"))
+        assert llm.calls == 0
+
+    def test_a_limit_of_one_still_carries_the_boundary_alone(self):
+        llm = _RecordingLLM(self._FINAL)
+        llm.max_stop = 1
+        asyncio.run(SimpleReActPlanner(llm, _registry(1)).aplan(HISTORY, "q"))
+        assert llm.kwargs_seen == [{"stop": [BOUNDARY]}]
+
+    def test_the_run_s_stop_is_the_effective_stop_and_is_not_changed(self):
+        from fairlib.core.generation_options import (
+            current_generation_options,
+            generation_options_scope,
+        )
+
+        llm = _RecordingLLM(self._FINAL)
+        planner = SimpleReActPlanner(llm, _registry(1))
+        with generation_options_scope({"stop": ["END"]}):
+            asyncio.run(planner.aplan(HISTORY, "q"))
+            assert dict(current_generation_options()) == {"stop": ["END"]}
+        assert llm.kwargs_seen == [{"stop": ["END", BOUNDARY]}]
+
+    def test_a_tool_input_cut_at_the_boundary_ends_in_the_typed_parse_failure(self):
+        """The cut reply fails to parse on every retry; nothing is dispatched."""
+        from fairlib.modules.action.executor import ToolExecutor
+        from fairlib.modules.agent.simple_agent import SimpleAgent
+        from fairlib.modules.memory.base import WorkingMemory
+        from tests.modules.planning.scripted_model import ReplyModel
+
+        class _Recording(ReplyModel):
+            def __init__(self, text):
+                super().__init__(text)
+                self.kwargs_seen = []
+
+            async def ainvoke(self, messages, **kwargs):
+                self.kwargs_seen.append(self._checked_call_options(kwargs))
+                return self.invoke(messages)
+
+        # What the model sends once the stop cut its reply at a tool input line
+        # that began with the observation label: an Action with no tool_input.
+        llm = _Recording("Thought: t\nAction:\ntool_name: tool_0\n")
+        registry = _registry(1)
+        agent = SimpleAgent(
+            llm=llm,
+            planner=SimpleReActPlanner(llm, registry),
+            tool_executor=ToolExecutor(registry),
+            memory=WorkingMemory(),
+        )
+        with pytest.raises(PlannerParseError):
+            asyncio.run(agent.arun("go"))
+        assert all(kwargs["stop"][-1] == BOUNDARY for kwargs in llm.kwargs_seen)
+        assert len(llm.kwargs_seen) >= 2
+
+
+def test_the_boundary_limit_counts_the_run_s_and_the_call_s_stops_together():
+    from fairlib.core.generation_options import generation_options_scope
+
+    llm = _RecordingLLM(TestActionBoundaryStop._FINAL)
+    llm.max_stop = 2
+    planner = SimpleReActPlanner(llm, _registry(1))
+    with generation_options_scope({"stop": ["RUN"]}):
+        with pytest.raises(ConfigurationError) as info:
+            asyncio.run(
+                planner.aplan(HISTORY, "q", generation_options={"stop": ["CALL"]})
+            )
+    assert "at most 2 stop sequences" in str(info.value)
+    assert llm.calls == 0
+
+
+def test_the_boundary_rides_the_run_s_and_the_call_s_stops_in_layer_order():
+    from fairlib.core.generation_options import generation_options_scope
+
+    llm = _RecordingLLM(TestActionBoundaryStop._FINAL)
+    planner = SimpleReActPlanner(llm, _registry(1))
+    with generation_options_scope({"stop": ["RUN", "BOTH"]}):
+        asyncio.run(
+            planner.aplan(HISTORY, "q", generation_options={"stop": ["BOTH", "CALL"]})
+        )
+    assert llm.kwargs_seen == [{"stop": ["RUN", "BOTH", "CALL", BOUNDARY]}]

@@ -52,6 +52,10 @@ from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.memory.base import WorkingMemory
 
 
+def _ignore(event):
+    """An emit target for a Resilience whose breaker changes the test does not read."""
+
+
 def _format_turn_for_memory(step):
     if isinstance(step, FinalAnswer):
         return Message(role="assistant", content=step.text)
@@ -130,7 +134,7 @@ def test_provider_failure_storm_opens_breaker_and_recovers(seed: int) -> None:
 
 
 def test_timeout_fault_classified_by_resilience() -> None:
-    resilience = Resilience("chaos-timeout", timeout=0.15)
+    resilience = Resilience("chaos-timeout", timeout=0.15, emit=_ignore)
 
     async def hang() -> Message:
         await asyncio.sleep(2.0)
@@ -557,11 +561,24 @@ async def test_mixed_faults_run_scheduled_returns_partial_results_before_abort()
 
 
 def test_chaos_scenario_bind_event_bus_forwards_to_resilience() -> None:
+    from fairlib.core.events import BreakerStateChangeEvent
+
     scenario = get_scenario("timeout_focus")
     bus = AgentEventBus()
+    seen: list = []
+    bus.subscribe(BreakerStateChangeEvent, seen.append)
     scenario.bind_event_bus(bus)
-    resilience = scenario._timeout_resilience(_DEFAULT_TIMEOUT_SECONDS)
-    assert bus in resilience._bound_buses
+    registry = CircuitBreakerRegistry(enabled=True, failure_threshold=1)
+    resilience = Resilience(
+        "chaos-probe",
+        timeout=_DEFAULT_TIMEOUT_SECONDS,
+        breaker=registry,
+        emit=scenario._emit,
+    )
+    scenario._timeout_resilience(_DEFAULT_TIMEOUT_SECONDS)
+    registry.get(resilience.provider).record_failure(resilience.provider)
+    # The emit target reads the scenario's bus at delivery time.
+    assert [event.new_state for event in seen] == ["open"]
 
 
 def test_get_scenario_unknown_raises_configuration_error() -> None:

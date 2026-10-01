@@ -3,10 +3,19 @@
 Branch on what a model can do without knowing which provider it is.
 
 Every chat model answers get_model_capabilities() with a ModelCapabilities
-record: streaming, tool_calling, vision, max_context_window and the
-provider-neutral generation options it carries. The same five fields come
-back from every adapter, so the code below builds a list of models and
-asks each one the same questions - it never names an adapter class.
+record: streaming, tool_calling, vision, max_context_window, the
+provider-neutral generation options it carries, tool_results, whether it
+carries a native tool-result turn, and max_stop_sequences, the most stop
+sequences it takes in one request. The same seven fields come back from
+every adapter, so the code below builds a list of models and asks each one
+the same questions - it never names an adapter class.
+
+A record may settle while the model is in use: the Ollama model reads
+tool_results from its server's /api/show reply on the first request that
+carries a tool turn, and a plain chat never reads it. So the demo prints
+tool_results before any call, after the plain calls, and after one request
+carrying a paired tool turn (sent or refused typed). Read the record for
+each decision; never cache it.
 
 Two local models take part: a vision model served by Ollama, and a text
 model loaded through Hugging Face transformers. For each, the demo prints
@@ -118,12 +127,39 @@ def ask_with_a_seed(model: AbstractChatModel) -> None:
     print(f"  without the seed, reply: {reply.content.strip()}")
 
 
+def send_a_tool_turn(model: AbstractChatModel) -> None:
+    call = {
+        "id": "call-1",
+        "type": "function",
+        "function": {"name": "add", "arguments": {"a": 2, "b": 3}},
+    }
+    history = [
+        Message(role="user", content="What is 2 + 3? Use the add tool."),
+        Message(role="assistant", content="", tool_calls=[call]),
+        Message(role="tool", content="5", tool_call_id="call-1"),
+        Message(role="user", content="State the result in one short sentence."),
+    ]
+    try:
+        reply = model.invoke(history, max_tokens=30)
+        print(f"  the paired tool turn was carried: {reply.content.strip()}")
+    except ConfigurationError as exc:
+        print(f"  the paired tool turn is refused: {exc}")
+
+
 def main() -> None:
     print("One record per model; the loop never asks which provider it holds.\n")
     for label, model in build_models():
         show_record(label, model)
+        before = model.get_model_capabilities().tool_results
         ask_about_the_image(model)
         ask_with_a_seed(model)
+        plain = model.get_model_capabilities().tool_results
+        send_a_tool_turn(model)
+        after = model.get_model_capabilities().tool_results
+        print(
+            f"  tool_results before any call: {before}; after the plain calls: "
+            f"{plain}; after the tool-turn request: {after}"
+        )
         print()
 
 

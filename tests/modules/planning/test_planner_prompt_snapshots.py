@@ -26,7 +26,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.message import Message
+from fairlib.core.message import OBSERVATION_MARKER_KEY, Message
 from fairlib.modules.action.tools.registry import ToolRegistry
 
 SNAPSHOT_DIR = Path(__file__).parent / "snapshots"
@@ -71,7 +71,11 @@ def _history() -> list:
     return [
         Message(role="user", content="What is the capital of France?"),
         Message(role="assistant", content="Thought: I should look this up."),
-        Message(role="system", content="Observation: [echo_tool] Paris"),
+        Message(
+            role="user",
+            content="Observation: [echo_tool] Paris",
+            metadata={OBSERVATION_MARKER_KEY: True},
+        ),
     ]
 
 
@@ -135,7 +139,7 @@ def test_simple_react_planner_prompt_snapshot():
 
 
 def test_simple_react_planner_empty_input_snapshot():
-    # SimpleReActPlanner synthesizes a continuation prompt when user_input is
+    # Every text planner synthesizes a continuation prompt when user_input is
     # None (the loop's continuation signal) and history is non-empty; the
     # synthesized text is part of the planner's prompt contract and is
     # pinned here.
@@ -144,6 +148,26 @@ def test_simple_react_planner_empty_input_snapshot():
     planner = SimpleReActPlanner(llm=None, tool_registry=_registry())
     messages = planner._prepare_and_build_messages(_history(), None)
     _check("simple_react_planner_empty_input", _render(messages))
+
+
+def test_react_planner_continuation_snapshot():
+    from fairlib.modules.planning.react_planner import ReActPlanner
+
+    planner = ReActPlanner(llm=None, tool_registry=_registry())
+    messages = planner._prepare_and_build_messages(_history(), None)
+    _check("react_planner_continuation", _render(messages))
+
+
+def test_multi_action_planner_continuation_snapshot():
+    from fairlib.modules.planning.multi_action_planner import (
+        MultiActionReActPlanner,
+    )
+
+    planner = MultiActionReActPlanner(
+        llm=None, tool_registry=_registry(), max_actions_per_turn=16
+    )
+    messages = planner._prepare_and_build_messages(_history(), None)
+    _check("multi_action_planner_continuation", _render(messages))
 
 
 def test_multi_action_planner_prompt_snapshot():
