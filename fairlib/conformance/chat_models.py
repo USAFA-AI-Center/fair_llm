@@ -134,7 +134,7 @@ class ChatModelConformanceCase:
     the model declares streaming, tool_results and a stop-sequence limit;
     generation_option_handling spends one call per name of the neutral
     vocabulary), plus four per provider option synonym the model declares.
-    Forty-one of the seventy-seven are refusals that never reach the wire:
+    Forty-five of the seventy-seven are refusals that never reach the wire:
     the four deny calls of model_capability_gating, the role and tool-turn
     refusals of non_leading_system_refusal, tool_result_handling and
     tool_calls_role_refusal, the transport and undeclared option names of

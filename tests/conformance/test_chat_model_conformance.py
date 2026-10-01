@@ -1015,7 +1015,13 @@ def test_the_suite_leaves_no_bus_bound_on_a_model_it_found_unbound():
 
 
 class _CountingModel(ConformingFakeModel):
-    """The conforming fake, counting every entry-point call for the spend pin."""
+    """The conforming fake, counting every entry-point call for the spend pin.
+
+    A call that raises before anything reaches the fake's request log, while
+    no failure mode is active, is counted as a refusal as well. Both tallies
+    are mutable containers, so a shallow copy the suite makes of the model
+    counts into the same totals.
+    """
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -1025,25 +1031,54 @@ class _CountingModel(ConformingFakeModel):
             "stream": 0,
             "astream": 0,
         }
+        self._refused: List[int] = [0]
+
+    @property
+    def refusals(self) -> int:
+        return self._refused[0]
+
+    def _count_refusal(self, sent_before: int) -> None:
+        if len(self.requests) == sent_before and not self.failing:
+            self._refused[0] += 1
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self.calls["invoke"] += 1
-        return super().invoke(messages, **kwargs)
+        sent = len(self.requests)
+        try:
+            return super().invoke(messages, **kwargs)
+        except Exception:
+            self._count_refusal(sent)
+            raise
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self.calls["ainvoke"] += 1
-        return await super().ainvoke(messages, **kwargs)
+        sent = len(self.requests)
+        try:
+            return await super().ainvoke(messages, **kwargs)
+        except Exception:
+            self._count_refusal(sent)
+            raise
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         self.calls["stream"] += 1
-        yield from super().stream(messages, **kwargs)
+        sent = len(self.requests)
+        try:
+            yield from super().stream(messages, **kwargs)
+        except Exception:
+            self._count_refusal(sent)
+            raise
 
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
         self.calls["astream"] += 1
-        async for chunk in super().astream(messages, **kwargs):
-            yield chunk
+        sent = len(self.requests)
+        try:
+            async for chunk in super().astream(messages, **kwargs):
+                yield chunk
+        except Exception:
+            self._count_refusal(sent)
+            raise
 
 
 def test_a_full_report_spends_the_documented_number_of_calls():
@@ -1055,6 +1090,8 @@ def test_a_full_report_spends_the_documented_number_of_calls():
     # Seventy-seven plus four for the fake's one provider option synonym.
     assert model.calls == {"invoke": 11, "ainvoke": 45, "stream": 12, "astream": 13}
     assert sum(model.calls.values()) == 81
+    # Forty-one refusals plus four for the synonym, as the case docstring states.
+    assert model.refusals == 45
 
 
 def test_a_model_with_no_stop_limit_spends_five_calls_fewer():
@@ -1996,6 +2033,7 @@ def test_a_model_without_synonyms_spends_four_calls_fewer():
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
     assert sum(model.calls.values()) == 77
+    assert model.refusals == 41
 
 
 # The construction stop layer.
