@@ -406,6 +406,12 @@ class TestProcessesAndSignals:
 
 @supported_host_only
 class TestWhatTheChildHolds:
+    def test_the_child_loads_a_system_library_its_loader_finds(self):
+        loaded = _isolated(
+            BasicSecurityManager(), "load_library", library="libgcc_s.so.1"
+        )
+        assert loaded == ""
+
     def test_the_agent_environment_does_not_reach_the_child(self, monkeypatch):
         monkeypatch.setenv("FAIRLIB_ESCAPE_SENTINEL", SENTINEL_KEY)
         seen = _isolated(BasicSecurityManager(), "report_environment")

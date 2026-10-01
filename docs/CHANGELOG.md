@@ -1322,6 +1322,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The isolated child reads the system library directory the interpreter's
+  dynamic loader lies in, with its twin across `/usr`, so a standalone
+  interpreter such as setup-python's or uv's imports fairlib in the child
+  (an extension module's `libgcc_s.so.1` was unreadable there). The
+  directory must lie in a system library tree and pass the read-root
+  refusal; `/` and `/usr` are never granted whole. The ELF loader reader
+  and the loader-directory rule live in `confinement`, shared with the
+  declared-program grant of `bounded_runner`. The selftest entry point
+  `load_library` reports whether the child can load a shared library.
+
 - `ToolExecutor.aexecute_batch` schedules a call whose registry lookup raises
   any exception as MUTATING; the lookup's failure is that call's typed failed
   result inside the batch, and the other calls run. KeyboardInterrupt and

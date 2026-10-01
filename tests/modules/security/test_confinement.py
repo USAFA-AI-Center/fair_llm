@@ -2512,3 +2512,173 @@ class TestTheDirectoryGrantRefusalIsTheRuleSetsOwn:
         assert refusal is not None
         assert "/dev/shm" in refusal
         assert refusal == build_rule_set(str(tmp_path), layout, read_dirs=("/dev",))
+
+
+def _host_loader() -> str:
+    """The dynamic loader mapped into this process, read apart from confinement.
+
+    It is the loader the running interpreter's file names, resolved.
+    """
+    try:
+        maps = Path("/proc/self/maps").read_text().splitlines()
+    except OSError:
+        pytest.skip("this host has no /proc/self/maps to read the loader from")
+    for line in maps:
+        fields = line.split(maxsplit=5)
+        path = fields[5] if len(fields) == 6 else ""
+        if os.path.basename(path).startswith("ld-") and ".so" in path:
+            return path
+    pytest.skip("no dynamic loader is mapped into this process")
+
+
+def _host_loader_directory() -> str:
+    directory = os.path.dirname(os.path.realpath(_host_loader()))
+    if not any(_inside(directory, tree) for tree in confinement._SYSTEM_LIBRARY_TREES):
+        pytest.skip("the interpreter's loader lies outside the system library trees")
+    return directory
+
+
+STANDALONE = "/opt/hostedtoolcache/Python/3.12.3/x64"
+
+
+@pytest.fixture
+def split_usr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A host root whose /lib and /usr/lib are separate directories.
+
+    That is the layout of a host whose /usr is not merged. The system
+    library trees are the root's, and the twin across /usr is taken inside
+    the root.
+    """
+    root = tmp_path.resolve() / "host"
+    for tree in ("lib", "usr/lib"):
+        (root / tree / "x86_64-linux-gnu").mkdir(parents=True)
+        (root / tree / "x86_64-linux-gnu" / "ld-linux.so.2").write_bytes(b"")
+    monkeypatch.setattr(
+        confinement,
+        "_SYSTEM_LIBRARY_TREES",
+        (str(root / "lib"), str(root / "usr" / "lib")),
+    )
+    twin = confinement._usr_twin
+    monkeypatch.setattr(
+        confinement,
+        "_usr_twin",
+        lambda directory: str(root) + twin(directory[len(str(root)) :]),
+    )
+    return root
+
+
+class TestALoaderDirectoryOnAHostWhoseUsrIsNotMerged:
+    """The loader's directory is granted with its twin across /usr."""
+
+    def test_the_twin_is_the_same_directory_on_the_other_side_of_usr(self) -> None:
+        assert confinement._usr_twin("/usr/lib/x") == "/lib/x"
+        assert confinement._usr_twin("/lib/x") == "/usr/lib/x"
+
+    @pytest.mark.parametrize("side", ["usr/lib", "lib"])
+    def test_both_directories_are_granted(self, split_usr: Path, side: str) -> None:
+        loader = split_usr / side / "x86_64-linux-gnu" / "ld-linux.so.2"
+        found = confinement.loader_directories(str(loader), _layout("/opt/py"))
+        both = {
+            str(split_usr / "usr" / "lib" / "x86_64-linux-gnu"),
+            str(split_usr / "lib" / "x86_64-linux-gnu"),
+        }
+        assert isinstance(found, tuple)
+        assert found[0] == str(loader.parent)
+        assert set(found) == both
+
+    def test_a_twin_inside_a_never_granted_tree_is_refused(
+        self, split_usr: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        twin = split_usr / "lib" / "x86_64-linux-gnu"
+        monkeypatch.setattr(
+            confinement,
+            "_NEVER_GRANTED_TREES",
+            (*confinement._NEVER_GRANTED_TREES, str(split_usr / "lib")),
+        )
+        loader = split_usr / "usr" / "lib" / "x86_64-linux-gnu" / "ld-linux.so.2"
+        found = confinement.loader_directories(str(loader), _layout("/opt/py"))
+        assert isinstance(found, str)
+        assert str(twin) in found
+        assert "never granted" in found
+
+    def test_a_loader_the_roots_hold_needs_no_directory(self, split_usr: Path) -> None:
+        loader = split_usr / "lib" / "x86_64-linux-gnu" / "ld-linux.so.2"
+        found = confinement.loader_directories(
+            str(loader), _layout("/opt/py"), held=(str(split_usr / "lib"),)
+        )
+        assert found == ()
+
+
+class TestTheInterpretersOwnLoaderDirectory:
+    """An interpreter built apart from the system's reads its loader's directory.
+
+    The system library directory the loader lies in holds the C runtime's
+    companions an extension module loads, such as libgcc_s; an interpreter
+    whose own library directory is its own tree, as setup-python and uv
+    install, is granted it in the child.
+    """
+
+    def test_the_current_layout_names_the_interpreters_loader(self) -> None:
+        loader = InterpreterLayout.current().loader
+        assert loader
+        assert os.path.realpath(loader) == _host_loader()
+
+    def test_a_standalone_interpreter_reads_its_loaders_directory(
+        self, tmp_path: Path
+    ) -> None:
+        directory = _host_loader_directory()
+        layout = _layout(STANDALONE, loader=_host_loader())
+        assert directory in confinement.library_roots(layout)
+        rules = build_rule_set(str(tmp_path), layout)
+        assert isinstance(rules, RuleSet), rules
+        assert directory in rules.read_dirs
+        for path in _all_paths(rules):
+            assert path not in ("/", "/usr"), path
+
+    @pytest.mark.parametrize("side", ["usr/lib", "lib"])
+    def test_a_standalone_interpreter_reads_the_twin_across_usr(
+        self, split_usr: Path, side: str
+    ) -> None:
+        loader = split_usr / side / "x86_64-linux-gnu" / "ld-linux.so.2"
+        roots = confinement.library_roots(_layout(STANDALONE, loader=str(loader)))
+        assert str(split_usr / "usr" / "lib" / "x86_64-linux-gnu") in roots
+        assert str(split_usr / "lib" / "x86_64-linux-gnu") in roots
+
+    def test_a_loader_outside_the_system_library_trees_adds_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        loader = tmp_path / "private" / "ld-private.so"
+        loader.parent.mkdir()
+        loader.write_bytes(b"")
+        layout = _layout(STANDALONE, loader=str(loader))
+        assert confinement.library_paths(layout) == confinement.library_paths(
+            _layout(STANDALONE)
+        )
+
+    @pytest.mark.parametrize("loader", ["/ld-linux.so.2", "/usr/ld-linux.so.2"])
+    def test_a_whole_system_root_is_never_the_loaders_grant(self, loader: str) -> None:
+        layout = _layout(STANDALONE, loader=loader)
+        assert confinement.library_paths(layout) == confinement.library_paths(
+            _layout(STANDALONE)
+        )
+
+    def test_a_loader_the_library_roots_hold_adds_nothing(self) -> None:
+        directory = _host_loader_directory()
+        layout = _layout(STANDALONE, libdir=directory, loader=_host_loader())
+        assert confinement.library_paths(layout) == confinement.library_paths(
+            _layout(STANDALONE, libdir=directory)
+        )
+
+    def test_a_loader_directory_no_read_root_may_be_is_not_granted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _host_loader_directory()
+        monkeypatch.setattr(
+            confinement,
+            "directory_grant_refusal",
+            lambda path, layout: f"The read root {path} is never granted.",
+        )
+        layout = _layout(STANDALONE, loader=_host_loader())
+        assert confinement.library_paths(layout) == confinement.library_paths(
+            _layout(STANDALONE)
+        )
