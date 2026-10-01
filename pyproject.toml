@@ -171,7 +171,7 @@ rag = [
     "onnxruntime==1.22.0",
     "scikit-learn==1.9.1",
     "scipy==1.17.1",
-    "sentence-transformers==5.2.2",
+    "sentence-transformers==5.6.0",
 ]
 documents = [
     "pdf2image==1.17.0",

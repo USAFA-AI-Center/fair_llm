@@ -1209,6 +1209,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   takes `**kwargs` is handed the keyword only when the caller passed it. A
   HuggingFace chat template's error text is bounded in the refusal.
 
+- Dependencies: `sentence-transformers` 5.6.0 (CVE-2026-68770), relocked with
+  `requirements.txt` regenerated. CVE-2026-80047 in `transformers` 5.1.0 has no
+  fixed release; it is held in the dated pip-audit baseline beside the other
+  `transformers` 5.1.0 entries until one ships.
+
 - Dependencies: `urllib3` 2.8.0 (CVE-2026-97687, CVE-2026-97689) and
   `pyjwt[crypto]` 2.15.1 (CVE-2026-101918), relocked with `requirements.txt`
   regenerated; the pip-audit baseline carries no `urllib3` 2.5.0 entry, and
