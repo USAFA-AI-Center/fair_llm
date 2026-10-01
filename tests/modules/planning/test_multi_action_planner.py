@@ -183,3 +183,23 @@ def test_a_multi_action_observation_is_a_marked_user_turn_without_a_tool_call_id
     assert has_marker(msg, OBSERVATION_MARKER_KEY)
     assert msg.tool_call_id is None
     assert msg.content.endswith("[calc] 42")
+
+
+def test_an_unresolved_tool_name_is_tagged_bounded_in_memory():
+    from fairlib import OBSERVATION_PREFIX
+    from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
+
+    msg = _parser().format_observation_for_memory("n" * 5000, "refused")
+    assert msg.content.startswith(OBSERVATION_PREFIX + "[")
+    tag = msg.content[len(OBSERVATION_PREFIX) + 1 :].split("] ", 1)[0]
+    assert len(tag) <= MAX_QUOTED_KEY_CHARS
+    assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in msg.content
+    assert msg.content.endswith("] refused")
+
+
+def test_a_registered_tool_name_is_tagged_unchanged_in_memory():
+    from fairlib import OBSERVATION_PREFIX
+
+    name = "t" * 64
+    msg = _parser().format_observation_for_memory(name, "42")
+    assert msg.content == f"{OBSERVATION_PREFIX}[{name}] 42"

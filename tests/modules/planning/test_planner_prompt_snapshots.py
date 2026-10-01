@@ -226,6 +226,18 @@ def test_multi_action_prompt_states_batching_rule_once():
     assert "INDEPENDENT" not in system_prompt
     assert "wait for its Observation" not in system_prompt
     assert system_prompt.count("at most 16") == 1
+    # Data flow is a fact, not a schedule: stated once, next to the ceiling.
+    fact = "An input can use only results you have already seen in an Observation."
+    assert system_prompt.count(fact) == 1
+    assert f"A turn holds at most 16 actions. {fact}" in system_prompt
+    # The catalog's final_answer line says it is the only action of its turn.
+    assert (
+        system_prompt.count(
+            "Use this as the only action to provide the final answer when the task "
+            "is complete."
+        )
+        == 1
+    )
     assert "--- Example" not in system_prompt, (
         "fairlib ships no examples; any example in a bare prompt is a leak"
     )

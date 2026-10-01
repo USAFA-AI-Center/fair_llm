@@ -24,6 +24,8 @@ from typing import List, Optional, Union
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
+from fairlib.core.limits import bounded
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
@@ -118,7 +120,9 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 "'tool_name' (string) and 'tool_input': exactly the input that tool's "
                 "entry in the tool list shows (its 'Example call' object with your "
                 "values, or plain text where the entry says so).\n\n"
-                f"A turn holds at most {self._max_actions_per_turn} actions.",
+                f"A turn holds at most {self._max_actions_per_turn} actions. "
+                "An input can use only results you have already seen in an "
+                "Observation.",
                 name="response_format",
             ),
             FormatInstruction(
@@ -128,6 +132,12 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 name="json_rules",
             ),
         ]
+
+    # A final answer ends the turn, so its catalog line says it stands alone.
+    _final_answer_summary = (
+        "Use this as the only action to provide the final answer when the task "
+        "is complete."
+    )
 
     def format_turn_for_memory(
         self, step: Union[ToolCallBatch, FinalAnswer]
@@ -167,10 +177,12 @@ class MultiActionReActPlanner(BaseTextPlanner):
         a user turn in position, like the default.
         """
         # tool_call_id belongs only on role="tool" messages, so it is not
-        # carried here.
+        # carried here. The tag is bounded because a name the registry did
+        # not resolve is model text; a registered name is never that long.
+        tag = bounded(tool_name, MAX_QUOTED_KEY_CHARS)
         return Message(
             role="user",
-            content=f"{OBSERVATION_PREFIX}[{tool_name}] {observation}",
+            content=f"{OBSERVATION_PREFIX}[{tag}] {observation}",
             metadata={OBSERVATION_MARKER_KEY: True},
         )
 

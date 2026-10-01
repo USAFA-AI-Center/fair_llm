@@ -52,23 +52,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tool_dispatch.parallel_read_only`, the rule `AbstractToolExecutor` states;
   `PromptBuilder.add_tool_registry(registry, *, show_scheduling=False)` and
   `ToolCatalogEntry(..., *, side_effect=None, parallel_read_only=True)` render
-  it. `MultiActionReActPlanner` states only the per-turn ceiling; the executor
-  decides what runs together. Every text planner teaches one call shape:
-  `tool_input` is exactly what that tool's catalog entry shows, its
-  `Example call` object with the model's values or plain text where the entry
-  says so; a tool with no input fields shows `Example call: {}` (a tool whose
-  schema allows any key shows none), in the catalog and in the refusal hint
-  alike; there is no planner header under the builder's and no Markdown
-  formatting (the "```json" fence is named only as what not to write); the
-  `final_answer` input rule is stated once, in its catalog entry
-  (`FINAL_ANSWER_INPUT_RULE` is removed). ReAct's `absolute_rule` format entry
-  is removed; its rule is a `json_rules` bullet, and an application may name
-  its own format entry `absolute_rule`. The unknown-tool refusal text is
+  it. `MultiActionReActPlanner` states the per-turn ceiling and one data-flow
+  fact ("An input can use only results you have already seen in an
+  Observation."), and its `final_answer` catalog line says to use it as the
+  only action; the executor decides what runs together. Every text planner
+  teaches one call shape: `tool_input` is exactly what that tool's catalog
+  entry shows, its `Example call` object with the model's values or plain
+  text where the entry says so; a tool with no input fields shows
+  `Example call: {}` (a tool whose schema allows any key shows none), in the
+  catalog and in the refusal hint alike; there is no planner header under the
+  builder's and no Markdown formatting (the "```json" fence is named only as
+  what not to write); the `final_answer` input rule is stated once, in its
+  catalog entry (`FINAL_ANSWER_INPUT_RULE` is removed). ReAct's
+  `absolute_rule` format entry is removed; its rule is a `json_rules` bullet,
+  and an application may name its own format entry `absolute_rule`. The
+  unknown-tool refusal text is
   `Unknown tool '<name>'. The tools are: <registered names>.`, or
   `Unknown tool '<name>'. No tools are registered.` when there are none, or
   `Unknown tool '<name>'. The registered tools could not be listed.` when the
   registry fails to list them (logged as a registry defect) (the name quoted
   bounded, also as the error's `tool_name`; kind TOOL_NOT_FOUND unchanged).
+  A registry whose `get_by_name` returns None gets the same refusal, and
+  `MultiActionReActPlanner`'s observation tag quotes the name bounded alike.
   Every tool-input refusal asks for a JSON object with the schema's fields,
   including the refusal of input wrapped in a code fence.
   Prompt snapshots regenerated; the continuation text is unchanged.

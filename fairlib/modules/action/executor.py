@@ -353,6 +353,15 @@ class ToolExecutor(AbstractToolExecutor):
             # Every lookup failure leaves through this one refusal, so a name
             # the registry did not resolve is never echoed raw.
             self._refuse_lookup(tool_name, exc)
+        if tool is None:
+            # A registry that answers a miss with None instead of raising has
+            # still not resolved the name; it is refused as not found.
+            self._refuse_lookup(
+                tool_name,
+                ToolNotFoundError(
+                    f"Tool registry {type_name(self.tool_registry)} returned no tool."
+                ),
+            )
 
         model = self._normalize_input(tool, tool_input)
 

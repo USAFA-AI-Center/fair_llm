@@ -696,6 +696,15 @@ class _LookupFailsRegistry(ToolRegistry):
         raise self._failure
 
 
+class _LookupReturnsNoneRegistry(ToolRegistry):
+    """A registry whose lookup returns None, except for echo, instead of raising."""
+
+    def get_by_name(self, name):  # type: ignore[override]
+        if name == "echo":
+            return super().get_by_name(name)
+        return None
+
+
 def _lookup_failure_registry(mode: str) -> ToolRegistry:
     """A registry for one lookup-failure mode, holding echo unless it is empty."""
     if mode == "empty":
@@ -711,6 +720,8 @@ def _lookup_failure_registry(mode: str) -> ToolRegistry:
         registry = _LookupFailsRegistry(ConfigurationError("the tool store is down"))
     elif mode == "untyped_failure":
         registry = _LookupFailsRegistry(RuntimeError("lookup is broken"))
+    elif mode == "returns_none":
+        registry = _LookupReturnsNoneRegistry()
     else:
         registry = _LookupFailsRegistry(
             ToolInvocationError(
@@ -728,6 +739,7 @@ _LOOKUP_FAILURE_KINDS = {
     "empty": ToolInvocationError.Kind.TOOL_NOT_FOUND,
     "cannot_list": ToolInvocationError.Kind.TOOL_NOT_FOUND,
     "unsortable": ToolInvocationError.Kind.TOOL_NOT_FOUND,
+    "returns_none": ToolInvocationError.Kind.TOOL_NOT_FOUND,
     "typed_failure": ToolInvocationError.Kind.UNKNOWN,
     "untyped_failure": ToolInvocationError.Kind.UNKNOWN,
     "tool_invocation_failure": ToolInvocationError.Kind.TIMEOUT,
