@@ -1448,6 +1448,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `docs/evaluation/`: the measured grid summary at the C0 baseline (bef007bc)
+  and at the portable message shape (67bfa904), and their diff under the
+  regression rule (18 cells, none regressed).
+
 - `demos/demo_request_shape_across_routes.py`: one agent on a HuggingFace, an
   Ollama and a Gemini model, printing each request's role sequence from
   `ModelRequestEvent` and the prompt text the local models read.
