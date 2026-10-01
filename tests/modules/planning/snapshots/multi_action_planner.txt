@@ -22,9 +22,6 @@ Put SEVERAL actions in the array only when they are INDEPENDENT and could run at
 - ALWAYS use double quotes for all keys and string values.
 - Do NOT include any text or markdown (like ```json) outside the JSON object.
 - 'final_answer' must be the only action in the array when you use it.
-
-# --- Current Date Information ---
-<DATE_CONTEXT_MASKED>
 === user ===
 What is the capital of France?
 === assistant ===

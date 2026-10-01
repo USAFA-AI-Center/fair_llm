@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from datetime import datetime
-from typing import Dict, Iterable, List, Optional
+from typing import Iterable, List, Optional
 
 from pydantic import BaseModel
 
@@ -148,32 +147,6 @@ class Example(PromptItem):
         return self.text
 
 
-class DateContextMixin:
-    """Mixin that supplies the current date as prompt context."""
-
-    @staticmethod
-    def get_current_date_context() -> Dict[str, str]:
-        """Return the current date in several string forms, keyed by name."""
-        now = datetime.now()
-        return {
-            "current_date": now.strftime("%Y-%m-%d"),
-            "current_year": str(now.year),
-            "current_month": now.strftime("%B"),
-            "current_day": str(now.day),
-            "date_context": f"Today is {now.strftime('%A, %B %d, %Y')}",
-            "timestamp": now.isoformat(),
-        }
-
-    def enhance_with_date(self, text: str) -> str:
-        """Append a parenthesized current-date note to text."""
-        date_info = self.get_current_date_context()
-        date_context = (
-            f" (Current date: {date_info['current_month']} "
-            f"{date_info['current_day']}, {date_info['current_year']})"
-        )
-        return text + date_context
-
-
 __all__ = [
     "PromptItem",
     "RoleDefinition",
@@ -182,5 +155,4 @@ __all__ = [
     "WorkerInstruction",
     "FormatInstruction",
     "Example",
-    "DateContextMixin",
 ]

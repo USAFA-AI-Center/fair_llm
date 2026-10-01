@@ -27,9 +27,6 @@ tool_name: [the name of the tool]
 tool_input: {"host": "ok-plc", "port": 502}
 
 ==> IMPORTANT: Every Action block carries BOTH lines, 'tool_name:' and then 'tool_input:'. Your response MUST end immediately after that Action block.
-
-# --- Current Date Information ---
-<DATE_CONTEXT_MASKED>
 === user ===
 What is the capital of France?
 === assistant ===

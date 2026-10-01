@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime
 from typing import Iterable, List, Optional, Type, Union
 
 from fairlib.core.errors import ConfigurationError
@@ -10,7 +11,6 @@ from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.message import Message, coalesce_user_turns
 from fairlib.core.prompts.items import (
-    DateContextMixin,
     Example,
     FormatInstruction,
     RoleDefinition,
@@ -22,6 +22,18 @@ from fairlib.core.prompts.items import (
 )
 
 _NamedItem = Union[FormatInstruction, Example]
+
+# The time line names the weekday in English whatever the host locale is;
+# strftime("%A") would follow LC_TIME.
+_WEEKDAYS = (
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+)
 
 
 def _checked_name(name: object) -> str:
@@ -65,6 +77,12 @@ class PromptBuilder:
     replaced or removed by that name, so a consumer customizes one
     instruction without rewriting the section; unnamed entries are plain
     list items as before.
+
+    temporal_context switches the Current Time section for this builder:
+    True or False beats the setting prompts.temporal_context, and None (the
+    default) follows it. A planner reads the attribute when it prepares its
+    builder, a cached copy, so set it before the first plan or call the
+    planner's invalidate_prompt_cache() after changing it.
     """
 
     def __init__(self):
@@ -73,7 +91,7 @@ class PromptBuilder:
         self.worker_instructions: List[WorkerInstruction] = []
         self.format_instructions: List[FormatInstruction] = []
         self.examples: List[Example] = []
-        self.date_context: DateContextMixin = DateContextMixin()
+        self.temporal_context: Optional[bool] = None
 
     def clone(self) -> "PromptBuilder":
         """Return a deep copy of this builder."""
@@ -158,22 +176,57 @@ class PromptBuilder:
         """Render the available-tools section from the configured tool entries."""
         return "\n".join(item.render() for item in self.tool_instructions)
 
-    def get_date_context_line(self) -> str | None:
-        """Return the run-scoped date line, or None when date context is disabled."""
-        if not self.date_context:
-            return None
-        return self.date_context.get_current_date_context()["date_context"]
+    def _temporal_context_on(self) -> bool:
+        """Whether the time line renders: the attribute, else the setting."""
+        from fairlib.core.config import resolve_setting
 
-    def build_system_prompt_string(self, *, include_date_context: bool = True) -> str:
+        return bool(
+            resolve_setting(self.temporal_context, "prompts", "temporal_context")
+        )
+
+    def _temporal_context_line(self) -> str:
+        """The time line for the pinned instant, else for the clock read now."""
+        from fairlib.core.config import resolve_setting
+
+        instant = resolve_setting(None, "prompts", "temporal_context_time")
+        if instant is None:
+            instant = datetime.now().astimezone()
+        stamp = instant.isoformat(timespec="seconds")
+        return f"Current time: {stamp} ({_WEEKDAYS[instant.weekday()]})"
+
+    def render_temporal_context(self) -> Optional[str]:
+        """Return the Current Time line when the switch resolves on, else None.
+
+        The line is the instant in ISO-8601 to the second with its UTC
+        offset, then the English weekday. The instant is the setting
+        prompts.temporal_context_time when it is set, else the local clock
+        read at this call.
+        """
+        if not self._temporal_context_on():
+            return None
+        return self._temporal_context_line()
+
+    def build_system_prompt_string(
+        self, *, temporal_context: Optional[bool] = None
+    ) -> str:
         """Build the system prompt string from all configured items.
 
-        include_date_context=False leaves the date section out, which gives a
-        stable string for export and comparison.
+        The sections run Role and Goal, Current Time, Available Tools,
+        Available Workers, Example Workflows, Output Format, so the format
+        rules close the prompt. temporal_context True or False beats the
+        builder's attribute and the setting; False gives the stable string
+        used for export and comparison.
         """
+        if temporal_context is None:
+            temporal_context = self._temporal_context_on()
         prompt_parts = []
         if self.role_definition:
             prompt_parts.append(
                 f"# --- Role and Goal ---\n{self.role_definition.render()}"
+            )
+        if temporal_context:
+            prompt_parts.append(
+                f"# --- Current Time ---\n{self._temporal_context_line()}"
             )
         if self.tool_instructions:
             prompt_parts.append(
@@ -184,11 +237,6 @@ class PromptBuilder:
                 [item.render() for item in self.worker_instructions]
             )
             prompt_parts.append(f"# --- Available Workers ---\n{rendered_workers}")
-        if self.format_instructions:
-            rendered_formats = "\n".join(
-                [item.render() for item in self.format_instructions]
-            )
-            prompt_parts.append(f"# --- Output Format ---\n{rendered_formats}")
         if self.examples:
             rendered_examples = "\n\n".join(
                 [
@@ -197,13 +245,11 @@ class PromptBuilder:
                 ]
             )
             prompt_parts.append(f"# --- Example Workflows ---\n{rendered_examples}")
-        if include_date_context and self.date_context:
-            # Only the date line, so prompt bytes stay stable within a day
-            # for provider prompt caching. Set date_context to None to disable.
-            date_line = self.get_date_context_line()
-            if date_line:
-                prompt_parts.append(f"# --- Current Date Information ---\n{date_line}")
-
+        if self.format_instructions:
+            rendered_formats = "\n".join(
+                [item.render() for item in self.format_instructions]
+            )
+            prompt_parts.append(f"# --- Output Format ---\n{rendered_formats}")
         return "\n\n".join(prompt_parts)
 
     def build_message_list(

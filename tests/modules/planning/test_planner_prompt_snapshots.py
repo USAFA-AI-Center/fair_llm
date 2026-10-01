@@ -14,7 +14,6 @@ A failing test prints a unified diff of what changed.
 
 import difflib
 import os
-import re
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -87,16 +86,7 @@ def _render(messages) -> str:
     for msg in messages:
         parts.append(f"=== {msg.role} ===")
         parts.append(msg.content)
-    rendered = "\n".join(parts) + "\n"
-    # Every PromptBuilder carries a DateContextMixin that renders the
-    # human-readable current-date line into the system prompt; mask it so
-    # the snapshot pins everything EXCEPT the intentionally date-varying
-    # line (stable within a day, different across days).
-    return re.sub(
-        r"Today is [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}, \d{4}",
-        "<DATE_CONTEXT_MASKED>",
-        rendered,
-    )
+    return "\n".join(parts) + "\n"
 
 
 def _check(name: str, rendered: str) -> None:

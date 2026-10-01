@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from typing import Any, List, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from fairlib.core.prompts.builders import PromptBuilder
@@ -76,6 +83,8 @@ class PromptContent(BaseModel):
     worker_instructions: List[WorkerInstructionEntry] = Field(default_factory=list)
     format_instructions: List[Union[str, PromptEntry]] = Field(default_factory=list)
     examples: List[Union[str, PromptEntry]] = Field(default_factory=list)
+    temporal_context: Optional[StrictBool] = None
+    """The builder's time-line switch; None follows the setting prompts.temporal_context."""
 
     @model_validator(mode="after")
     def _reject_repeated_entry_names(self) -> PromptContent:
@@ -135,6 +144,7 @@ class PromptContent(BaseModel):
             ],
             format_instructions=[_entry_for(fi) for fi in builder.format_instructions],
             examples=[_entry_for(ex) for ex in builder.examples],
+            temporal_context=builder.temporal_context,
         )
 
     def apply_to(self, builder: PromptBuilder) -> PromptBuilder:
@@ -143,6 +153,7 @@ class PromptContent(BaseModel):
         if self.role_definition:
             role = RoleDefinition(self.role_definition)
         builder.role_definition = role
+        builder.temporal_context = self.temporal_context
         builder.worker_instructions.clear()
         builder.worker_instructions.extend(
             WorkerInstruction(w.name, w.role_description)
@@ -173,7 +184,6 @@ class PromptRendered(BaseModel):
     mandatory_instructions: List[str] = Field(default_factory=list)
     tool_instructions: str = ""
     system_prompt: str = ""
-    date_context: Optional[str] = None
 
     @field_validator("mandatory_instructions", mode="before")
     @classmethod
@@ -215,12 +225,16 @@ class PromptCapture(BaseModel):
     mandatory_instructions: List[str] = Field(default_factory=list)
     tool_instructions: str = ""
     system_prompt: str = ""
-    date_context: Optional[str] = None
     planner_class: Optional[str] = None
     provider: Optional[str] = None
     sanitizer_enabled: Optional[bool] = None
     stream_enabled: Optional[bool] = None
     max_actions_per_turn: Optional[int] = None
+    temporal_context: Optional[bool] = None
+    """The time-line switch the planner resolved; None when the planner reports none."""
+
+    temporal_context_time: Optional[str] = None
+    """The configured pinned instant in ISO-8601, or None when the clock is read."""
 
     @field_validator("mandatory_instructions", mode="before")
     @classmethod
@@ -236,6 +250,5 @@ class PromptCapture(BaseModel):
                 mandatory_instructions=self.mandatory_instructions,
                 tool_instructions=self.tool_instructions,
                 system_prompt=self.system_prompt,
-                date_context=self.date_context,
             ),
         )

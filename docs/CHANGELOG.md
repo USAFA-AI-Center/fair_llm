@@ -9,6 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** the prompt's time line is `PromptBuilder.temporal_context`
+  (default off; `None` follows the setting `prompts.temporal_context`). When
+  on, the system prompt carries `Current time: <local ISO-8601 to the second
+  with UTC offset> (<English weekday>)` in its own `Current Time` section right
+  after the role section; `prompts.temporal_context_time` pins the instant (an
+  ISO-8601 time with an offset; null reads the clock at each render).
+  `PromptBuilder.render_temporal_context()` returns the line or None. The
+  builder attribute is read when a planner prepares its builder; set it before
+  the first plan or call `invalidate_prompt_cache()`. Example Workflows render
+  before Output Format, so the format rules close the system prompt. Removed:
+  `DateContextMixin` (with `enhance_with_date`), `PromptBuilder.date_context`,
+  `get_date_context_line`, the `include_date_context` keyword (the keyword is
+  `build_system_prompt_string(*, temporal_context=None)`),
+  `PromptCapture.date_context`, `PromptRendered.date_context`, and
+  `fairlib.utils.rag_prompts` (`RAGPromptBuilder`, which nothing imported).
+  Agent config documents, single and multi-agent, are version 1.3:
+  `prompts.content.temporal_context` (a strict bool or null) loads;
+  `resolved_settings.prompts` records the resolved switch and the configured
+  pin (null when the clock is read; never a clock reading), and is absent when
+  the planner's capture reports neither; a `prompts.rendered.date_context` key
+  loads and is dropped in a 1.0-1.2 document and is refused in a 1.3 document;
+  1.0-1.2 documents load unchanged otherwise. Migration: the time line is off
+  unless turned on; to keep one, set `prompts.temporal_context: true` or
+  `builder.temporal_context = True`. Replace `builder.date_context = None` with
+  `builder.temporal_context = False`, and `include_date_context=False` with
+  `temporal_context=False`. Build the string you need from
+  `datetime.now().astimezone()` where code called
+  `DateContextMixin().get_current_date_context()`.
+
 - **Breaking:** the message-role contract on `AbstractChatModel`. An adapter
   sends messages as given: the leading run of system messages is the system
   instruction, and a system message after any non-system message is refused
@@ -1454,6 +1483,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SideEffect member, else MUTATING (missing, None or any other value), the one
   read the executor and the catalog use; `ToolCallResult.side_effect` and the
   scheduled groups carry MUTATING for a tool declaring no member.
+
+- `AppSettings.prompts` (`PromptsSettings`: `temporal_context`,
+  `temporal_context_time`); `PromptContent.temporal_context`;
+  `PromptCapture.temporal_context` and `PromptCapture.temporal_context_time`
+  (Optional); `ResolvedSettings.prompts` (`PromptsRecord`).
 
 - `docs/evaluation/`: the measured grid summary at the C0 baseline (bef007bc)
   and at the portable message shape (67bfa904), and their diff under the

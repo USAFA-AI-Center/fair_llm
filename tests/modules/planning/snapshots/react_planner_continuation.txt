@@ -25,9 +25,6 @@ This JSON object MUST have exactly two top-level keys: 'thought' and 'action'.
 - The FIRST character of your response is '{' and the LAST character is '}'. No introduction, no explanation, no 'Here is the JSON' - the JSON object is the entire response.
 # --- ABSOLUTE RULE ---
 Under NO circumstances should you ever respond with anything other than the JSON object described above. Your adherence to this format is non-negotiable.
-
-# --- Current Date Information ---
-<DATE_CONTEXT_MASKED>
 === user ===
 What is the capital of France?
 === assistant ===

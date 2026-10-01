@@ -21,7 +21,6 @@ _LAZY_LOAD_MAP = {
     "WorkerInstruction": "fairlib.core.prompts.items",
     "FormatInstruction": "fairlib.core.prompts.items",
     "Example": "fairlib.core.prompts.items",
-    "DateContextMixin": "fairlib.core.prompts.items",
     # Schema-to-text rendering
     "render_schema_fields": "fairlib.core.prompts.schema_render",
     "render_schema_example": "fairlib.core.prompts.schema_render",
@@ -48,7 +47,6 @@ __all__ = [
     "WorkerInstruction",
     "FormatInstruction",
     "Example",
-    "DateContextMixin",
     "render_schema_fields",
     "render_schema_example",
     "render_schema_hint",
@@ -84,7 +82,6 @@ if TYPE_CHECKING:
     from fairlib.core.history import History
     from fairlib.core.prompts.builders import PromptBuilder
     from fairlib.core.prompts.items import (
-        DateContextMixin,
         Example,
         FormatInstruction,
         PromptItem,

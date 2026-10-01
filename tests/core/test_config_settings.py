@@ -564,3 +564,46 @@ def test_overlapping_async_settings_overlays_never_leave_the_singleton_changed(
     asyncio.run(main())
     assert refused == [original + 2]
     assert config_mod.settings.llm.timeout == original
+
+
+def test_the_prompt_features_are_off_by_default(tmp_path: Path) -> None:
+    import yaml
+
+    settings_file = tmp_path / "s.yml"
+    settings_file.write_text(_MINIMAL_SETTINGS, encoding="utf-8")
+    loaded = load_settings(settings_file)
+    assert loaded.prompts.temporal_context is False
+    assert loaded.prompts.temporal_context_time is None
+    shipped = Path(fairlib.__file__).parent / "config" / "settings.yml"
+    section = yaml.safe_load(shipped.read_text(encoding="utf-8"))["prompts"]
+    assert section == {"temporal_context": False, "temporal_context_time": None}
+
+
+def test_a_pinned_time_needs_a_utc_offset(tmp_path: Path) -> None:
+    aware = tmp_path / "aware.yml"
+    aware.write_text(
+        _MINIMAL_SETTINGS
+        + '\nprompts:\n  temporal_context_time: "2026-09-29T00:45:10-06:00"\n',
+        encoding="utf-8",
+    )
+    pinned = load_settings(path=aware).prompts.temporal_context_time
+    assert pinned is not None
+    assert pinned.isoformat() == "2026-09-29T00:45:10-06:00"
+    naive = tmp_path / "naive.yml"
+    naive.write_text(
+        _MINIMAL_SETTINGS
+        + '\nprompts:\n  temporal_context_time: "2026-09-29T00:45:10"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="Invalid settings"):
+        load_settings(path=naive)
+
+
+def test_the_prompts_section_refuses_an_unknown_key(tmp_path: Path) -> None:
+    settings_file = tmp_path / "unknown_prompts.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS + "\nprompts:\n  date_context: true\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="Invalid settings"):
+        load_settings(path=settings_file)

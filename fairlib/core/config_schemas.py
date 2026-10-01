@@ -1,6 +1,6 @@
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 from pydantic_core import PydanticCustomError
 
 from fairlib.core.limits import optional_float
@@ -657,6 +657,18 @@ class TextHygieneSettings(BaseModel):
     """If True, untrusted text bound for a prompt line is collapsed to one visible line."""
 
 
+class PromptsSettings(BaseModel):
+    """Prompt features PromptBuilder renders; each is off by default."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    temporal_context: bool = False
+    """If True, the system prompt carries the current time in its own section after the role."""
+
+    temporal_context_time: Optional[AwareDatetime] = None
+    """The instant the time line states, with its UTC offset; None reads the clock at each render."""
+
+
 class AppSettings(BaseModel):
     """Top-level settings schema aggregating every section."""
 
@@ -704,3 +716,6 @@ class AppSettings(BaseModel):
 
     text_hygiene: TextHygieneSettings = Field(default_factory=TextHygieneSettings)
     """Untrusted-text cleaning switches (opt-in)."""
+
+    prompts: PromptsSettings = Field(default_factory=PromptsSettings)
+    """Prompt features the builder renders (opt-in)."""

@@ -24,7 +24,9 @@ from fairlib.core.limits import exact_isinstance
 from fairlib.core.prompts.models import PromptsSection
 from fairlib.core.version import __version__ as fairlib_version
 
-_SUPPORTED_VERSIONS = frozenset({"1.0", "1.1", "1.2"})
+_SUPPORTED_VERSIONS = frozenset({"1.0", "1.1", "1.2", "1.3"})
+# Document versions whose rendered prompts may carry the date_context key.
+_DATE_CONTEXT_VERSIONS = frozenset({"1.0", "1.1", "1.2"})
 CONFIG_RECURSION_MSG = "config nesting exceeds the interpreter's recursion limit"
 # Reject version values whose string form would be pathological to compare.
 _MAX_VERSION_INT = 10**6
@@ -67,6 +69,55 @@ def _coerce_version(value: Any) -> Any:
     if value is None:
         return value
     return str(value)
+
+
+def _legacy_date_context_dropped(data: Any) -> Any:
+    """Drop rendered.date_context from a 1.0-1.2 document and every node it holds.
+
+    The document's own version decides for every manager and worker node
+    inside it, so a nested node without a version follows its document. A
+    1.3 document carrying the key at any node is refused.
+    """
+    if not isinstance(data, dict):
+        return data
+    legacy = _coerce_version(data.get("version")) in _DATE_CONTEXT_VERSIONS
+    return _date_context_walk(data, legacy=legacy)
+
+
+def _date_context_walk(node: Dict[str, Any], *, legacy: bool) -> Dict[str, Any]:
+    """Return node without rendered.date_context at any depth, copying what changes."""
+    result = node
+    prompts = node.get("prompts")
+    if isinstance(prompts, dict):
+        rendered = prompts.get("rendered")
+        if isinstance(rendered, dict) and "date_context" in rendered:
+            if not legacy:
+                raise PydanticCustomError(
+                    "date_context_retired",
+                    "'prompts.rendered.date_context' is a 1.0-1.2 key; a 1.3 "
+                    "document does not carry it.",
+                    {},
+                )
+            kept = {
+                key: value for key, value in rendered.items() if key != "date_context"
+            }
+            result = {**node, "prompts": {**prompts, "rendered": kept}}
+    manager = node.get("manager")
+    if isinstance(manager, dict):
+        walked = _date_context_walk(manager, legacy=legacy)
+        if walked is not manager:
+            result = {**result, "manager": walked}
+    workers = node.get("workers")
+    if isinstance(workers, dict):
+        walked_workers = {
+            name: _date_context_walk(worker, legacy=legacy)
+            if isinstance(worker, dict)
+            else worker
+            for name, worker in workers.items()
+        }
+        if any(walked_workers[name] is not workers[name] for name in workers):
+            result = {**result, "workers": walked_workers}
+    return result
 
 
 class ModelSection(BaseModel):
@@ -116,6 +167,41 @@ class ToolDispatchRecord(BaseModel):
     max_parallel_tools: int = Field(ge=1)
 
 
+class PromptsRecord(BaseModel):
+    """Wire-side prompts slice with strict validation.
+
+    temporal_context is the time-line switch the planner resolved, and
+    temporal_context_time the configured pinned instant as an ISO-8601
+    string with its UTC offset, or None when the clock is read at each
+    render; the record never holds a clock reading. A hand-edited YAML
+    document quotes the time: unquoted, YAML reads it as a datetime, which
+    this strict string field refuses.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    temporal_context: bool
+    temporal_context_time: Optional[str] = None
+
+    @field_validator("temporal_context_time")
+    @classmethod
+    def _require_an_aware_instant(cls, value: Optional[str]) -> Optional[str]:
+        """Accept only an ISO-8601 time that carries a UTC offset."""
+        if value is None:
+            return value
+        try:
+            instant: Optional[datetime] = datetime.fromisoformat(value)
+        except ValueError:
+            instant = None
+        if instant is None or instant.utcoffset() is None:
+            raise PydanticCustomError(
+                "aware_instant_required",
+                "'temporal_context_time' must be an ISO-8601 time with a UTC offset.",
+                {},
+            )
+        return value
+
+
 class ResolvedSettings(BaseModel):
     """Runtime settings slice captured for audit and diffing."""
 
@@ -125,6 +211,7 @@ class ResolvedSettings(BaseModel):
     streaming: StreamingRecord
     tool_dispatch: ToolDispatchRecord
     default_model: DefaultModelOverlay
+    prompts: Optional[PromptsRecord] = None
 
 
 class AgentSpec(BaseModel):
@@ -156,20 +243,12 @@ class ConfigMetadata(BaseModel):
     source: str = Field(default_factory=lambda: f"fairlib {fairlib_version}")
 
 
-def _strip_prompts_for_view(prompts: PromptsSection) -> Dict[str, Any]:
-    """Drop run-scoped rendered fields for deterministic comparison."""
-    return prompts.model_dump(
-        mode="json",
-        exclude={"rendered": {"date_context"}},
-    )
-
-
 class AgentConfigDocument(BaseModel):
     """Single-agent configuration wire format."""
 
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal["1.0", "1.1", "1.2"] = "1.2"
+    version: Literal["1.0", "1.1", "1.2", "1.3"] = "1.3"
     type: Literal["agent"] = "agent"
     snapshot_id: Optional[str] = None
     description: Optional[str] = Field(
@@ -193,6 +272,12 @@ class AgentConfigDocument(BaseModel):
         """Coerce version to a string for Literal matching."""
         return _coerce_version(value)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_legacy_date_context(cls, data: Any) -> Any:
+        """Drop rendered.date_context from a 1.0-1.2 document; refuse it at 1.3."""
+        return _legacy_date_context_dropped(data)
+
     @field_validator("resolved_settings", mode="before")
     @classmethod
     def _normalize_resolved_settings(cls, value: Any) -> Any:
@@ -210,7 +295,7 @@ class AgentConfigDocument(BaseModel):
             "version": self.version,
             "type": self.type,
             "description": self.description,
-            "prompts": _strip_prompts_for_view(self.prompts),
+            "prompts": self.prompts.model_dump(mode="json"),
             "model": self.model.model_dump(mode="json") if self.model else None,
             "agent": self.agent.model_dump(mode="json", exclude_none=True),
             "resolved_settings": (
@@ -230,7 +315,7 @@ class MultiAgentConfigDocument(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal["1.0", "1.1", "1.2"] = "1.2"
+    version: Literal["1.0", "1.1", "1.2", "1.3"] = "1.3"
     type: Literal["multi_agent"] = "multi_agent"
     manager: AgentConfigDocument
     max_delegation_steps: int = Field(default=15, ge=1)
@@ -247,6 +332,12 @@ class MultiAgentConfigDocument(BaseModel):
     def _validate_max_delegation_steps(cls, value: Any) -> Any:
         """Validate max_delegation_steps as a real int."""
         return _validate_integer_field("max_delegation_steps", value)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_legacy_date_context(cls, data: Any) -> Any:
+        """Drop rendered.date_context from a 1.0-1.2 document; refuse it at 1.3."""
+        return _legacy_date_context_dropped(data)
 
     @model_validator(mode="before")
     @classmethod
@@ -456,6 +547,7 @@ __all__ = [
     "DefaultModelOverlay",
     "ModelSection",
     "MultiAgentConfigDocument",
+    "PromptsRecord",
     "ResolvedSettings",
     "SanitizerRecord",
     "StreamingRecord",

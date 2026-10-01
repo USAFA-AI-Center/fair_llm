@@ -606,25 +606,37 @@ class BaseTextPlanner(AbstractPlanner):
         self.invalidate_prompt_cache()
 
     def capture_prompt_configuration(self) -> PromptCapture:
-        """Capture the structured prompt surface this planner would send the model."""
+        """Capture the structured prompt surface this planner would send the model.
+
+        system_prompt is rendered with the time line off, so it is stable;
+        temporal_context records the switch the prepared builder resolves,
+        and temporal_context_time the configured pin, never a clock reading.
+        """
+        from fairlib.core.config import resolve_setting
+
         prepared = self._prepared_builder()
-        date_line = prepared.get_date_context_line()
-        system_without_date = prepared.build_system_prompt_string(
-            include_date_context=False
+        stable_system_prompt = prepared.build_system_prompt_string(
+            temporal_context=False
         )
+        pinned = resolve_setting(None, "prompts", "temporal_context_time")
         return PromptCapture(
             content=PromptContent.from_builder(self.prompt_builder),
             mandatory_instructions=[
                 instruction.text for instruction in self._mandatory_instructions()
             ],
             tool_instructions=prepared.render_tool_catalog(),
-            system_prompt=system_without_date,
-            date_context=date_line,
+            system_prompt=stable_system_prompt,
             planner_class=type(self).__name__,
             provider=self._provider,
             sanitizer_enabled=self._sanitizer_enabled,
             stream_enabled=self._stream,
             max_actions_per_turn=self.max_actions_per_turn,
+            temporal_context=bool(
+                resolve_setting(
+                    prepared.temporal_context, "prompts", "temporal_context"
+                )
+            ),
+            temporal_context_time=None if pinned is None else pinned.isoformat(),
         )
 
     # Plan entry points.

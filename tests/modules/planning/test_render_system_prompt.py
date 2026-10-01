@@ -72,10 +72,10 @@ def test_render_matches_what_plan_sends():
     rendered = planner.render_system_prompt()
     system_msg = planner._prepare_and_build_messages([], "hi")[0]
 
-    # The date-context section renders a fresh timestamp per call; everything
-    # before it must match exactly.
-    marker = "# --- Current Date Information ---"
-    assert rendered.split(marker)[0] == system_msg.content.split(marker)[0]
+    # With the time line off by default the view and the sent prompt are the
+    # same bytes, whole.
+    assert system_msg.role == "system"
+    assert rendered == system_msg.content
 
 
 def _rendered(planner_class) -> str:
