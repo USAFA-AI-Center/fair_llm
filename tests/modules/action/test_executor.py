@@ -681,3 +681,106 @@ def test_an_interrupt_in_the_scheduling_lookup_propagates() -> None:
     executor = ToolExecutor(_InterruptingRegistry())
     with pytest.raises(KeyboardInterrupt):
         asyncio.run(executor.aexecute_batch([Action(tool_name="any", tool_input="x")]))
+
+
+class _LookupFailsRegistry(ToolRegistry):
+    """A registry whose lookup fails, except for echo, with a given exception."""
+
+    def __init__(self, failure: Exception) -> None:
+        super().__init__()
+        self._failure = failure
+
+    def get_by_name(self, name):  # type: ignore[override]
+        if name == "echo":
+            return super().get_by_name(name)
+        raise self._failure
+
+
+def _lookup_failure_registry(mode: str) -> ToolRegistry:
+    """A registry for one lookup-failure mode, holding echo unless it is empty."""
+    if mode == "empty":
+        return ToolRegistry()
+    registry: ToolRegistry
+    if mode == "not_found":
+        registry = ToolRegistry()
+    elif mode == "cannot_list":
+        registry = _UnlistableRegistry()
+    elif mode == "unsortable":
+        registry = _UnsortableRegistry()
+    elif mode == "typed_failure":
+        registry = _LookupFailsRegistry(ConfigurationError("the tool store is down"))
+    elif mode == "untyped_failure":
+        registry = _LookupFailsRegistry(RuntimeError("lookup is broken"))
+    else:
+        registry = _LookupFailsRegistry(
+            ToolInvocationError(
+                "the remote catalog timed out",
+                tool_name="m" * 5000,
+                kind=ToolInvocationError.Kind.TIMEOUT,
+            )
+        )
+    registry.register_tool(_EchoTool())
+    return registry
+
+
+_LOOKUP_FAILURE_KINDS = {
+    "not_found": ToolInvocationError.Kind.TOOL_NOT_FOUND,
+    "empty": ToolInvocationError.Kind.TOOL_NOT_FOUND,
+    "cannot_list": ToolInvocationError.Kind.TOOL_NOT_FOUND,
+    "unsortable": ToolInvocationError.Kind.TOOL_NOT_FOUND,
+    "typed_failure": ToolInvocationError.Kind.UNKNOWN,
+    "untyped_failure": ToolInvocationError.Kind.UNKNOWN,
+    "tool_invocation_failure": ToolInvocationError.Kind.TIMEOUT,
+}
+
+
+@pytest.mark.parametrize("path", ["batch", "single"])
+@pytest.mark.parametrize("mode", sorted(_LOOKUP_FAILURE_KINDS))
+def test_every_lookup_failure_quotes_the_model_written_name_bounded(
+    mode: str, path: str, caplog
+) -> None:
+    """A name the registry did not resolve is model text, bounded everywhere."""
+    import logging
+
+    from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
+    from fairlib.core.message import Action
+
+    executor = ToolExecutor(_lookup_failure_registry(mode))
+    long_name = "n" * 5000
+    error: ToolInvocationError
+    with caplog.at_level(logging.INFO, logger="fairlib"):
+        if path == "batch":
+            failed, sibling = asyncio.run(
+                executor.aexecute_batch(
+                    [
+                        Action(tool_name=long_name, tool_input="x"),
+                        Action(tool_name="echo", tool_input="hi"),
+                    ]
+                )
+            )
+            assert not failed.succeeded
+            assert failed.error is not None
+            assert failed.side_effect is SideEffect.MUTATING
+            error = failed.error
+            texts = [failed.observation]
+            if mode == "empty":
+                assert not sibling.succeeded
+                assert str(sibling.error) == (
+                    "Unknown tool 'echo'. No tools are registered."
+                )
+            else:
+                assert sibling.succeeded and sibling.observation == "hi"
+        else:
+            with pytest.raises(ToolInvocationError) as info:
+                asyncio.run(executor.aexecute(long_name, "x"))
+            error = info.value
+            texts = []
+    assert error.kind is _LOOKUP_FAILURE_KINDS[mode]
+    assert len(error.tool_name) == MAX_QUOTED_KEY_CHARS
+    assert error.tool_name.endswith("...")
+    texts.append(str(error))
+    texts.extend(record.getMessage() for record in caplog.records)
+    for text in texts:
+        assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in text
+        assert "m" * (MAX_QUOTED_KEY_CHARS + 1) not in text
+        assert len(text) < 4 * MAX_QUOTED_KEY_CHARS

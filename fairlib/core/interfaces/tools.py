@@ -51,9 +51,10 @@ class SideEffect(Enum):
     predicate that says so); only READ_ONLY may be cached. MUTATING and
     EXTERNAL both run sequentially and are never cached; they differ only in
     whether the effect lands on local state or on a remote service, which
-    informs capability and security reasoning rather than dispatch. EXTERNAL_READ reaches the network like EXTERNAL but is
-    idempotent. Session-stateful device tools (a PLC connection that mutates
-    remote state across calls) use EXTERNAL, not EXTERNAL_READ, even when
+    informs capability and security reasoning rather than dispatch.
+    EXTERNAL_READ reaches the network like EXTERNAL but is idempotent.
+    Session-stateful device tools (a PLC connection that mutates remote
+    state across calls) use EXTERNAL, not EXTERNAL_READ, even when
     individual calls look like reads.
 
     The rule for picking a value: if the tool mutates local state at all it

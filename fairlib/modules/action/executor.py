@@ -7,6 +7,7 @@ from typing import (
     Callable,
     List,
     Mapping,
+    NoReturn,
     Optional,
     Sequence,
     Tuple,
@@ -348,37 +349,10 @@ class ToolExecutor(AbstractToolExecutor):
         tool_input = action.tool_input
         try:
             tool = self.tool_registry.get_by_name(tool_name)
-        except ToolNotFoundError as exc:
-            # A hallucinated tool name is a tool failure from the agent's point
-            # of view. The name is model output, so it is quoted bounded in the
-            # message and in the error's tool_name (the observation prefix);
-            # the refusal lists the registered names the model can call.
-            quoted = bounded(tool_name, MAX_QUOTED_KEY_CHARS)
-            try:
-                names = ", ".join(sorted(self.tool_registry.get_all_tools()))
-            except Exception as list_exc:
-                # A registry that cannot list its tools breaks its contract:
-                # logged once as a defect, and the refusal still quotes only
-                # the bounded name.
-                logger.error(
-                    "Tool registry %s could not list its tools for an "
-                    "unknown-tool refusal (%s).",
-                    type_name(self.tool_registry),
-                    exception_type_name(list_exc),
-                    exc_info=list_exc,
-                )
-                raise ToolInvocationError(
-                    f"Unknown tool {quoted!r}. The registered tools could not "
-                    "be listed.",
-                    tool_name=quoted,
-                    kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
-                ) from list_exc
-            listed = f"The tools are: {names}." if names else "No tools are registered."
-            raise ToolInvocationError(
-                f"Unknown tool {quoted!r}. {listed}",
-                tool_name=quoted,
-                kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
-            ) from exc
+        except Exception as exc:
+            # Every lookup failure leaves through this one refusal, so a name
+            # the registry did not resolve is never echoed raw.
+            self._refuse_lookup(tool_name, exc)
 
         model = self._normalize_input(tool, tool_input)
 
@@ -556,6 +530,62 @@ class ToolExecutor(AbstractToolExecutor):
                 raw_output=type(result).__name__,
             )
         return self._cap_observation(rendered)
+
+    def _refuse_lookup(self, tool_name: str, exc: Exception) -> NoReturn:
+        """Raise the typed failure for a call whose tool lookup did not succeed.
+
+        The single exit for every lookup failure on the dispatch path. A name
+        the registry did not resolve is model output, so it is quoted bounded
+        to MAX_QUOTED_KEY_CHARS in the message, as the error's tool_name (the
+        observation prefix), and nowhere else; log lines name only the
+        registry's type and the exception's type. A registered tool's name
+        never comes here and is never altered.
+
+        A ToolNotFoundError is a TOOL_NOT_FOUND refusal listing the registered
+        names the model can call, or saying none are registered; a registry
+        that cannot list them breaks its contract, is logged once as a defect,
+        and the refusal says the tools could not be listed. Any other failure
+        breaks the lookup contract too: it is wrapped with the bounded name,
+        so a ToolInvocationError keeps its kind and any other exception is
+        classified (a ConfigurationError or RuntimeError is UNKNOWN), and an
+        untyped one is logged once as a registry defect.
+        """
+        quoted = bounded(tool_name, MAX_QUOTED_KEY_CHARS)
+        if exact_isinstance(exc, ToolNotFoundError):
+            try:
+                names = ", ".join(sorted(self.tool_registry.get_all_tools()))
+            except Exception as list_exc:
+                logger.error(
+                    "Tool registry %s could not list its tools for an "
+                    "unknown-tool refusal (%s).",
+                    type_name(self.tool_registry),
+                    exception_type_name(list_exc),
+                    exc_info=list_exc,
+                )
+                raise ToolInvocationError(
+                    f"Unknown tool {quoted!r}. The registered tools could not "
+                    "be listed.",
+                    tool_name=quoted,
+                    kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
+                ) from list_exc
+            listed = f"The tools are: {names}." if names else "No tools are registered."
+            raise ToolInvocationError(
+                f"Unknown tool {quoted!r}. {listed}",
+                tool_name=quoted,
+                kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
+            ) from exc
+        if not exact_isinstance(exc, FairlibError):
+            logger.error(
+                "Tool registry %s raised an untyped %s looking up a tool; the "
+                "call fails with its text.",
+                type_name(self.tool_registry),
+                exception_type_name(exc),
+                exc_info=exc,
+            )
+        wrapped = ToolInvocationError.wrap(quoted, exc)
+        if wrapped is exc:
+            raise wrapped
+        raise wrapped from exc
 
     def _dispatch_for(
         self, tool: AbstractTool, tool_name: str

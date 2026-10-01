@@ -18,9 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PromptBuilder.render_temporal_context()` returns the line or None. The
   builder attribute is read when a planner prepares its builder; set it before
   the first plan or call `invalidate_prompt_cache()`. It is True, False or
-  None; any other value is refused with `ConfigurationError` naming its type. Example Workflows render
-  before Output Format, so the format rules close the system prompt. Removed:
-  `DateContextMixin` (with `enhance_with_date`), `PromptBuilder.date_context`,
+  None; any other value is refused with `ConfigurationError` naming its
+  type. Example Workflows render before Output Format, so the format rules
+  close the system prompt. Removed: `DateContextMixin` (with
+  `enhance_with_date`), `PromptBuilder.date_context`,
   `get_date_context_line`, the `include_date_context` keyword (the keyword is
   `build_system_prompt_string(*, temporal_context=None)`),
   `PromptCapture.date_context`, `PromptRendered.date_context`, and
@@ -1321,7 +1322,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   result inside the batch, and the other calls run. KeyboardInterrupt and
   SystemExit propagate. `ToolExecutor.aexecute` raises such a failure as a
   `ToolInvocationError` wrapping the registry's error, like every other
-  dispatch-path failure.
+  dispatch-path failure. Every lookup failure quotes the tool name bounded,
+  in the message and as the error's `tool_name`; a `ToolInvocationError`
+  from the lookup keeps its kind, and an untyped one is logged once as a
+  registry defect naming the registry's type and the exception's type.
 
 - A chat model without vision refuses with `ConfigurationError` a message
   whose `images` read raises anything other than a fairlib error, naming the
