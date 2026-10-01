@@ -80,10 +80,11 @@ class PromptBuilder:
     list items as before.
 
     temporal_context switches the Current Time section for this builder:
-    True or False beats the setting prompts.temporal_context, and None (the
-    default) follows it. A planner reads the attribute when it prepares its
-    builder, a cached copy, so set it before the first plan or call the
-    planner's invalidate_prompt_cache() after changing it.
+    True or False beats the setting prompts.temporal_context, None (the
+    default) follows it, and any other value is refused. A planner reads
+    the attribute when it prepares its builder, a cached copy, so set it
+    before the first plan or call the planner's invalidate_prompt_cache()
+    after changing it.
     """
 
     def __init__(self):
@@ -92,10 +93,29 @@ class PromptBuilder:
         self.worker_instructions: List[WorkerInstruction] = []
         self.format_instructions: List[FormatInstruction] = []
         self.examples: List[Example] = []
-        self.temporal_context: Optional[bool] = None
+        self._temporal_context: Optional[bool] = None
         # The scheduling rule the catalog opens with, set by add_tool_registry
         # for a planner that issues several calls per turn.
         self._scheduling_rule: Optional[str] = None
+
+    @property
+    def temporal_context(self) -> Optional[bool]:
+        """The Current Time switch: True, False, or None to follow the setting."""
+        return self._temporal_context
+
+    @temporal_context.setter
+    def temporal_context(self, value: Optional[bool]) -> None:
+        """Set the switch, refusing anything but True, False, or None.
+
+        Raises:
+            ConfigurationError: When value is not True, False, or None.
+        """
+        if value is not True and value is not False and value is not None:
+            raise ConfigurationError(
+                "PromptBuilder.temporal_context must be True, False, or None; "
+                f"got {type_name(value)}."
+            )
+        self._temporal_context = value
 
     def clone(self) -> "PromptBuilder":
         """Return a deep copy of this builder."""
@@ -218,8 +238,9 @@ class PromptBuilder:
         """Whether the time line renders: the attribute, else the setting."""
         from fairlib.core.config import resolve_setting
 
-        return bool(
+        return (
             resolve_setting(self.temporal_context, "prompts", "temporal_context")
+            is True
         )
 
     def _temporal_context_line(self) -> str:

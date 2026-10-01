@@ -48,10 +48,10 @@ class SideEffect(Enum):
     value is the dispatch-safety summary, not an enumeration of everything
     the tool touches (that is the domain of required_capability). READ_ONLY
     and EXTERNAL_READ are safe to run in parallel (parallel_safe is the one
-    predicate that says so); only READ_ONLY may be cached. MUTATING and EXTERNAL both run sequentially and are never cached;
-    they differ only in whether the effect lands on local state or on a
-    remote service, which informs capability and security reasoning rather
-    than dispatch. EXTERNAL_READ reaches the network like EXTERNAL but is
+    predicate that says so); only READ_ONLY may be cached. MUTATING and
+    EXTERNAL both run sequentially and are never cached; they differ only in
+    whether the effect lands on local state or on a remote service, which
+    informs capability and security reasoning rather than dispatch. EXTERNAL_READ reaches the network like EXTERNAL but is
     idempotent. Session-stateful device tools (a PLC connection that mutates
     remote state across calls) use EXTERNAL, not EXTERNAL_READ, even when
     individual calls look like reads.

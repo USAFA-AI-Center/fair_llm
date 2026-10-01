@@ -564,3 +564,120 @@ def test_a_long_unknown_tool_name_is_quoted_bounded() -> None:
     assert "n" * (MAX_QUOTED_KEY_CHARS // 2) in result.observation
     assert len(result.error.tool_name) <= MAX_QUOTED_KEY_CHARS
     assert result.observation.endswith("The tools are: echo.")
+
+
+def test_unknown_tool_refusal_on_an_empty_registry_says_none_are_registered() -> None:
+    from fairlib.core.message import Action
+
+    (result,) = asyncio.run(
+        _executor().aexecute_batch([Action(tool_name="ls", tool_input="x")])
+    )
+    assert not result.succeeded
+    assert result.error is not None
+    assert result.error.kind is ToolInvocationError.Kind.TOOL_NOT_FOUND
+    assert str(result.error) == "Unknown tool 'ls'. No tools are registered."
+    assert "The tools are" not in result.observation
+
+
+class _LookupOnlyRegistry(ToolRegistry):
+    """Finds tools by name without going through get_all_tools."""
+
+    def get_by_name(self, name):  # type: ignore[override]
+        from fairlib.core.errors import ToolNotFoundError
+
+        tool = ToolRegistry.get_all_tools(self).get(name)
+        if tool is None:
+            raise ToolNotFoundError(f"No tool is registered under the name '{name}'.")
+        return tool
+
+
+class _UnlistableRegistry(_LookupOnlyRegistry):
+    """A registry that finds tools by name but cannot list them."""
+
+    def get_all_tools(self):  # type: ignore[override]
+        raise RuntimeError("listing is broken")
+
+
+class _UnsortableRegistry(_LookupOnlyRegistry):
+    """A registry whose listing breaks the string-key contract."""
+
+    def get_all_tools(self):  # type: ignore[override]
+        return {1: _EchoTool(), "a": _EchoTool()}
+
+
+@pytest.mark.parametrize("registry_type", [_UnlistableRegistry, _UnsortableRegistry])
+def test_a_registry_that_cannot_list_keeps_the_unknown_name_bounded(
+    registry_type, caplog
+) -> None:
+    import logging
+
+    from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
+    from fairlib.core.message import Action
+
+    registry = registry_type()
+    registry.register_tool(_EchoTool())
+    executor = ToolExecutor(registry)
+    long_name = "n" * 5000
+    with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
+        failed, ran = asyncio.run(
+            executor.aexecute_batch(
+                [
+                    Action(tool_name=long_name, tool_input="x"),
+                    Action(tool_name="echo", tool_input="hi"),
+                ]
+            )
+        )
+    assert not failed.succeeded
+    assert failed.error is not None
+    assert failed.error.kind is ToolInvocationError.Kind.TOOL_NOT_FOUND
+    assert len(failed.error.tool_name) <= MAX_QUOTED_KEY_CHARS
+    assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in failed.observation
+    assert len(failed.observation) < 4 * MAX_QUOTED_KEY_CHARS
+    assert ran.succeeded and ran.observation == "hi"
+    for record in caplog.records:
+        assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in record.getMessage()
+    with pytest.raises(ToolInvocationError) as info:
+        asyncio.run(executor.aexecute(long_name, "x"))
+    assert len(info.value.tool_name) <= MAX_QUOTED_KEY_CHARS
+
+
+class _LookupBrokenRegistry(ToolRegistry):
+    """A registry whose lookup raises something other than ToolNotFoundError."""
+
+    def get_by_name(self, name):  # type: ignore[override]
+        if name == "broken":
+            raise RuntimeError("lookup is broken")
+        return super().get_by_name(name)
+
+
+def test_a_raising_lookup_schedules_mutating_and_fails_inside_the_batch() -> None:
+    from fairlib.core.message import Action
+
+    registry = _LookupBrokenRegistry()
+    registry.register_tool(_EchoTool())
+    executor = ToolExecutor(registry)
+    broken, ran = asyncio.run(
+        executor.aexecute_batch(
+            [
+                Action(tool_name="broken", tool_input="x"),
+                Action(tool_name="echo", tool_input="hi"),
+            ]
+        )
+    )
+    assert not broken.succeeded
+    assert isinstance(broken.error, ToolInvocationError)
+    assert broken.side_effect is SideEffect.MUTATING
+    assert ran.succeeded and ran.observation == "hi"
+
+
+class _InterruptingRegistry(ToolRegistry):
+    def get_by_name(self, name):  # type: ignore[override]
+        raise KeyboardInterrupt
+
+
+def test_an_interrupt_in_the_scheduling_lookup_propagates() -> None:
+    from fairlib.core.message import Action
+
+    executor = ToolExecutor(_InterruptingRegistry())
+    with pytest.raises(KeyboardInterrupt):
+        asyncio.run(executor.aexecute_batch([Action(tool_name="any", tool_input="x")]))

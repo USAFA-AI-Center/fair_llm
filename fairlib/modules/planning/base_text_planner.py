@@ -634,11 +634,10 @@ class BaseTextPlanner(AbstractPlanner):
             sanitizer_enabled=self._sanitizer_enabled,
             stream_enabled=self._stream,
             max_actions_per_turn=self.max_actions_per_turn,
-            temporal_context=bool(
-                resolve_setting(
-                    prepared.temporal_context, "prompts", "temporal_context"
-                )
-            ),
+            temporal_context=resolve_setting(
+                prepared.temporal_context, "prompts", "temporal_context"
+            )
+            is True,
             temporal_context_time=None if pinned is None else pinned.isoformat(),
         )
 

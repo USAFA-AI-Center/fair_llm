@@ -2,8 +2,8 @@
 """Multi-action ReAct planner.
 
 A planner whose per-turn output carries several tool calls under one
-Thought, so an agent can issue independent calls in one turn and let the
-executor dispatch them side-effect-aware.
+Thought, so an agent can issue several calls in one turn; the executor
+decides which run at the same time from each tool's declared side effect.
 
 The contract is JSON: one object with a 'thought' string and an 'actions'
 array, each element an object with 'tool_name' and 'tool_input'. A turn
@@ -58,10 +58,11 @@ class MultiActionReActPlanner(BaseTextPlanner):
 
     The executor decides which calls of a turn run at the same time; the
     catalog states that schedule from each tool's declared side effect, and
-    the format rules state only the per-turn ceiling. Returns a ToolCallBatch for every tool-calling turn (a single-call turn
-    is a batch of one) and a FinalAnswer when the model emits the
-    'final_answer' action. A custom prompt_builder has the mandatory JSON
-    format instructions merged automatically.
+    the format rules state only the per-turn ceiling. Returns a
+    ToolCallBatch for every tool-calling turn (a single-call turn is a batch
+    of one) and a FinalAnswer when the model emits the 'final_answer'
+    action. A custom prompt_builder has the mandatory JSON format
+    instructions merged automatically.
     """
 
     # The base tool_registry setter rejects None.

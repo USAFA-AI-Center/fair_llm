@@ -1021,3 +1021,24 @@ def test_add_tool_registry_renders_effect_lines_and_one_rule_only_with_show_sche
     assert "    Effect: read_only; may run at the same time as adjacent calls." in lines
     assert "    Effect: mutating; runs alone." in lines
     assert catalog.count("Effect:") == 2
+
+
+@pytest.mark.parametrize("value", ["false", "true", 1, 0, "", [], 1.0])
+def test_the_time_line_switch_refuses_anything_but_a_bool_or_none(
+    builder: PromptBuilder, value: object
+) -> None:
+    with pytest.raises(ConfigurationError, match=type(value).__name__):
+        builder.temporal_context = value  # type: ignore[assignment]
+    assert builder.temporal_context is None
+
+
+def test_the_time_line_switch_survives_clone_and_content_round_trip(
+    builder: PromptBuilder,
+) -> None:
+    from fairlib.core.prompts.models import PromptContent
+
+    for value in (True, False, None):
+        builder.temporal_context = value
+        assert builder.clone().temporal_context is value
+        fresh = PromptContent.from_builder(builder).apply_to(PromptBuilder())
+        assert fresh.temporal_context is value

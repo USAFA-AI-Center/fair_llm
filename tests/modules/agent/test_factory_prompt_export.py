@@ -2335,3 +2335,129 @@ def test_saved_multi_agent_documents_are_version_1_3(tmp_path):
     assert raw["manager"]["version"] == "1.3"
     assert raw["manager"]["workers"]["alpha"]["version"] == "1.3"
     assert load_multi_agent(str(path), llm).planner is not None
+
+
+def _worker_chain(depth: int) -> dict:
+    node: dict = {}
+    for _ in range(depth):
+        node = {"workers": {"w": node}}
+    return node
+
+
+@pytest.mark.parametrize("version", ["1.2", "1.3"])
+def test_a_deep_worker_chain_is_a_configuration_error_from_every_dict_api(version):
+    from fairlib.core.agent_config import (
+        parse_agent_document,
+        parse_multi_agent_document,
+    )
+
+    chain = _worker_chain(1000)
+    with pytest.raises(ConfigurationError):
+        parse_agent_document({**chain, "version": version})
+    with pytest.raises(ConfigurationError):
+        deterministic_view({**chain, "version": version})
+    with pytest.raises(ConfigurationError):
+        parse_multi_agent_document(
+            {"version": version, "type": "multi_agent", "manager": chain}
+        )
+
+
+def test_the_date_context_walk_has_no_recursion_and_copies_only_what_changes():
+    from fairlib.core.agent_config import _legacy_date_context_dropped
+
+    rendered = {"system_prompt": "deep", "date_context": "Today is Monday"}
+    leaf = {"prompts": {"content": {}, "rendered": rendered}}
+    untouched = {"prompts": {"content": {}, "rendered": {"system_prompt": "x"}}}
+    node: dict = {"workers": {"leaf": leaf, "clean": untouched}}
+    for _ in range(5000):
+        node = {"workers": {"w": node}}
+    walked = _legacy_date_context_dropped({**node, "version": "1.2"})
+    for _ in range(5000):
+        walked = walked["workers"]["w"]
+    assert walked["workers"]["leaf"]["prompts"]["rendered"] == {"system_prompt": "deep"}
+    assert walked["workers"]["clean"] is untouched
+    assert rendered["date_context"] == "Today is Monday"
+    clean_root = {"version": "1.2", "workers": {"clean": untouched}}
+    assert _legacy_date_context_dropped(clean_root) is clean_root
+
+
+def test_a_shared_worker_node_is_dropped_once_for_every_parent():
+    from fairlib.core.agent_config import _legacy_date_context_dropped
+
+    shared = {
+        "prompts": {
+            "content": {},
+            "rendered": {"system_prompt": "s", "date_context": "Today is Monday"},
+        }
+    }
+    root = {"version": "1.2", "workers": {"a": shared, "b": {"workers": {"c": shared}}}}
+    walked = _legacy_date_context_dropped(root)
+    first = walked["workers"]["a"]
+    second = walked["workers"]["b"]["workers"]["c"]
+    assert first is second
+    assert "date_context" not in first["prompts"]["rendered"]
+
+
+@pytest.mark.parametrize("version", [["1.2"], "9.9", 2])
+def test_an_unsupported_version_with_date_context_reports_the_version(version):
+    from fairlib.core.agent_config import parse_agent_document
+
+    document = _legacy_document(
+        "1.3", {"system_prompt": "prompt", "date_context": "Today is Monday"}
+    )
+    document["version"] = version
+    with pytest.raises(ConfigurationError) as info:
+        parse_agent_document(document)
+    assert "version: Input should be" in str(info.value)
+    assert "1.0-1.2 key" not in str(info.value)
+
+
+def test_a_version_less_document_with_date_context_is_refused():
+    from fairlib.core.agent_config import parse_agent_document
+
+    document = _legacy_document(
+        "1.3", {"system_prompt": "prompt", "date_context": "Today is Monday"}
+    )
+    del document["version"]
+    with pytest.raises(ConfigurationError, match="date_context"):
+        parse_agent_document(document)
+
+
+@pytest.mark.parametrize("tail", ["\x00", "\n", "\t", chr(0xA0), chr(0x2028), " \x7f"])
+def test_the_prompts_record_refuses_non_printable_or_non_ascii_time_text(tail):
+    from pydantic import ValidationError
+
+    from fairlib.core.agent_config import PromptsRecord
+
+    PromptsRecord(
+        temporal_context=True, temporal_context_time="2026-10-01T12:00:00+00:00"
+    )
+    with pytest.raises(ValidationError, match="UTC offset"):
+        PromptsRecord(
+            temporal_context=True,
+            temporal_context_time="2026-10-01T12:00:00+00:00" + tail,
+        )
+
+
+def test_the_root_document_walks_its_nodes_once(monkeypatch):
+    import fairlib.core.agent_config as agent_config
+
+    calls = []
+    walk = agent_config._date_context_walk
+
+    def counting_walk(root, *, legacy):
+        calls.append(legacy)
+        return walk(root, legacy=legacy)
+
+    monkeypatch.setattr(agent_config, "_date_context_walk", counting_walk)
+    chain = _worker_chain(20)
+    agent_config.parse_agent_document({**chain, "version": "1.2"})
+    assert calls == [True]
+    calls.clear()
+    agent_config.parse_multi_agent_document(
+        {"version": "1.3", "type": "multi_agent", "manager": chain}
+    )
+    assert calls == [False]
+    calls.clear()
+    agent_config.parse_agent_document(chain["workers"]["w"])
+    assert calls == [False]

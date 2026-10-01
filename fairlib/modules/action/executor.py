@@ -55,6 +55,7 @@ from fairlib.core.limits import (
     exact_str,
     exception_text,
     exception_type_name,
+    type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action
@@ -353,9 +354,28 @@ class ToolExecutor(AbstractToolExecutor):
             # message and in the error's tool_name (the observation prefix);
             # the refusal lists the registered names the model can call.
             quoted = bounded(tool_name, MAX_QUOTED_KEY_CHARS)
-            names = ", ".join(sorted(self.tool_registry.get_all_tools()))
+            try:
+                names = ", ".join(sorted(self.tool_registry.get_all_tools()))
+            except Exception as list_exc:
+                # A registry that cannot list its tools breaks its contract:
+                # logged once as a defect, and the refusal still quotes only
+                # the bounded name.
+                logger.error(
+                    "Tool registry %s could not list its tools for an "
+                    "unknown-tool refusal (%s).",
+                    type_name(self.tool_registry),
+                    exception_type_name(list_exc),
+                    exc_info=list_exc,
+                )
+                raise ToolInvocationError(
+                    f"Unknown tool {quoted!r}. The registered tools could not "
+                    "be listed.",
+                    tool_name=quoted,
+                    kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
+                ) from list_exc
+            listed = f"The tools are: {names}." if names else "No tools are registered."
             raise ToolInvocationError(
-                f"Unknown tool {quoted!r}. The tools are: {names}.",
+                f"Unknown tool {quoted!r}. {listed}",
                 tool_name=quoted,
                 kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
             ) from exc
@@ -605,10 +625,10 @@ class ToolExecutor(AbstractToolExecutor):
         EXTERNAL_READ) form a parallel group bounded by max_parallel_tools;
         each other call is a sequential barrier. Groups run in input order,
         so a barrier observes everything before it and is observed by
-        everything after it. The
-        returned list is aligned 1:1 with calls, and a failed call is a
-        ToolCallResult with succeeded False rather than an exception. With
-        parallel_read_only False every call is a barrier.
+        everything after it. The returned list is aligned 1:1 with calls,
+        and a failed call is a ToolCallResult with succeeded False rather
+        than an exception. With parallel_read_only False every call is a
+        barrier.
 
         step is the agent loop step the batch belongs to and is stamped on
         every event; None means a direct drive outside any agent loop.
@@ -765,16 +785,19 @@ class ToolExecutor(AbstractToolExecutor):
     def _scheduling_side_effect(self, action: Action) -> SideEffect:
         """The side-effect class used to schedule a call.
 
-        An unknown tool name is scheduled as MUTATING, the most conservative
-        class; a registered tool is read through scheduling_side_effect, so
-        one that declares no SideEffect member (missing, None, or any other
-        value) is MUTATING too and never runs concurrently. Scheduling runs
-        before _arun_one and outside its capture, so nothing raises here; the
-        not-found failure surfaces when _arun_one runs the call.
+        An unknown tool name, or a lookup the registry fails with any other
+        exception, is scheduled as MUTATING, the most conservative class; a
+        registered tool is read through scheduling_side_effect, so one that
+        declares no SideEffect member (missing, None, or any other value) is
+        MUTATING too and never runs concurrently. Scheduling runs before
+        _arun_one and outside its capture, so the lookup's failure is not
+        raised here: it surfaces, typed, when _arun_one runs the call. Only
+        an exception that is not an Exception (KeyboardInterrupt, SystemExit)
+        propagates.
         """
         try:
             tool = self.tool_registry.get_by_name(action.tool_name)
-        except ToolNotFoundError:
+        except Exception:
             return SideEffect.MUTATING
         return scheduling_side_effect(tool)
 
@@ -976,8 +999,8 @@ class ToolExecutor(AbstractToolExecutor):
 
         A maximal contiguous run of calls whose member is
         SideEffect.parallel_safe is one parallel group; every other call is
-        its own barrier. With
-        parallel_read_only disabled every call is a singleton barrier.
+        its own barrier. With parallel_read_only disabled every call is a
+        singleton barrier.
         """
         n = len(side_effects)
         if not self._parallel_read_only:

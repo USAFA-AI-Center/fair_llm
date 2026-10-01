@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ISO-8601 time with an offset; null reads the clock at each render).
   `PromptBuilder.render_temporal_context()` returns the line or None. The
   builder attribute is read when a planner prepares its builder; set it before
-  the first plan or call `invalidate_prompt_cache()`. Example Workflows render
+  the first plan or call `invalidate_prompt_cache()`. It is True, False or
+  None; any other value is refused with `ConfigurationError` naming its type. Example Workflows render
   before Output Format, so the format rules close the system prompt. Removed:
   `DateContextMixin` (with `enhance_with_date`), `PromptBuilder.date_context`,
   `get_date_context_line`, the `include_date_context` keyword (the keyword is
@@ -28,9 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `prompts.content.temporal_context` (a strict bool or null) loads;
   `resolved_settings.prompts` records the resolved switch and the configured
   pin (null when the clock is read; never a clock reading), and is absent when
-  the planner's capture reports neither; a `prompts.rendered.date_context` key
-  loads and is dropped in a 1.0-1.2 document and is refused in a 1.3 document;
-  1.0-1.2 documents load unchanged otherwise. Migration: the time line is off
+  the planner's capture reports neither, and its `temporal_context_time` is
+  printable ASCII; a `prompts.rendered.date_context` key loads and is dropped
+  in a 1.0-1.2 document and is refused in a 1.3 or version-less document, the
+  root document's version deciding for every node it holds (a document whose
+  version is unsupported reports the version); a worker chain too deep to
+  validate is a `ConfigurationError` from `parse_agent_document`,
+  `parse_multi_agent_document` and `deterministic_view`; 1.0-1.2 documents
+  load unchanged otherwise. Migration: the time line is off
   unless turned on; to keep one, set `prompts.temporal_context: true` or
   `builder.temporal_context = True`. Replace `builder.date_context = None` with
   `builder.temporal_context = False`, and `include_date_context=False` with
@@ -57,7 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`FINAL_ANSWER_INPUT_RULE` is removed). ReAct's `absolute_rule` format entry
   is removed; its rule is a `json_rules` bullet, and an application may name
   its own format entry `absolute_rule`. The unknown-tool refusal text is
-  `Unknown tool '<name>'. The tools are: <registered names>.` (the name quoted
+  `Unknown tool '<name>'. The tools are: <registered names>.`, or
+  `Unknown tool '<name>'. No tools are registered.` when there are none, or
+  `Unknown tool '<name>'. The registered tools could not be listed.` when the
+  registry fails to list them (logged as a registry defect) (the name quoted
   bounded, also as the error's `tool_name`; kind TOOL_NOT_FOUND unchanged).
   Every tool-input refusal asks for a JSON object with the schema's fields,
   including the refusal of input wrapped in a code fence.
@@ -1306,6 +1315,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ast.Constant`).
 
 ### Fixed
+
+- `ToolExecutor.aexecute_batch` schedules a call whose registry lookup raises
+  any exception as MUTATING; the lookup's failure is that call's typed failed
+  result inside the batch, and the other calls run. KeyboardInterrupt and
+  SystemExit propagate. `ToolExecutor.aexecute` raises such a failure as a
+  `ToolInvocationError` wrapping the registry's error, like every other
+  dispatch-path failure.
 
 - A chat model without vision refuses with `ConfigurationError` a message
   whose `images` read raises anything other than a fairlib error, naming the

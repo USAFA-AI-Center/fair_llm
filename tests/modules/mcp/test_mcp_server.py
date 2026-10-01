@@ -62,7 +62,7 @@ async def test_unknown_tool_is_reported_as_a_protocol_error():
 
 
 @pytest.mark.asyncio
-async def test_a_typed_failure_that_is_not_a_tool_error_is_a_protocol_error():
+async def test_a_typed_registry_failure_is_a_protocol_error():
     registry = _UnavailableRegistry()
     registry.register_tool(SafeCalculatorTool())
     result = await _call(
@@ -71,7 +71,8 @@ async def test_a_typed_failure_that_is_not_a_tool_error_is_a_protocol_error():
     assert result.isError is True
     text = result.content[0].text
     assert text.startswith(
-        "Error executing tool 'safe_calculator': the tool store is unavailable"
+        "Error executing tool 'safe_calculator': Tool 'safe_calculator' raised: "
+        "the tool store is unavailable"
     )
     assert len(text) <= 4000
     assert text.endswith("...")
