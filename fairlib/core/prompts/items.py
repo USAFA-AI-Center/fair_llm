@@ -87,7 +87,8 @@ class ToolCatalogEntry(ToolInstruction):
     The field lines and the example call are the schema hint the executor
     shows when it refuses an input, rendered by the same function, so the
     model sees the call shape before its first call and the catalog and the
-    refusal can never disagree. A schema with no fields gets no example call.
+    refusal can never disagree. A closed schema with no fields shows the
+    empty call {}; a schema with no fields that allows any key shows none.
 
     side_effect, when given, adds the effect line a batching planner's
     catalog shows: the declared side effect and whether the tool's calls may

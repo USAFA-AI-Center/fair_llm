@@ -105,13 +105,10 @@ _CatalogSnapshot = Tuple[Tuple[str, object], ...]
 # Prompt-cache entry: (source builder, catalog snapshot, prepared builder).
 _PreparedCache = Tuple[PromptBuilder, _CatalogSnapshot, PromptBuilder]
 
-# The call shape of the final_answer sentinel. The catalog entry and every
-# planner's format instruction state it from these two definitions, so the
-# model reads one shape wherever it looks and never a JSON object to fill.
+# The call shape of the final_answer sentinel, stated once, in its catalog
+# entry. Every planner's format instruction points at the entry a call copies,
+# so the model reads one shape and never a JSON object to fill.
 FINAL_ANSWER_SHAPE = "the complete answer for the user as plain text, not a JSON object"
-FINAL_ANSWER_INPUT_RULE = (
-    f"For '{FINAL_ANSWER_TOOL}', tool_input is {FINAL_ANSWER_SHAPE}."
-)
 
 
 def final_answer_text(tool_input: object) -> str:

@@ -37,7 +37,6 @@ from fairlib.core.message import (
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder
 from fairlib.modules.planning.base_text_planner import (
-    FINAL_ANSWER_INPUT_RULE,
     BaseTextPlanner,
     final_answer_text,
     final_answer_tool_input,
@@ -111,31 +110,23 @@ class MultiActionReActPlanner(BaseTextPlanner):
         """
         return [
             FormatInstruction(
-                "# --- RESPONSE FORMAT (MANDATORY JSON) ---\n"
                 "Your entire response MUST be a single, valid JSON object with exactly "
                 "two top-level keys: 'thought' and 'actions'.\n\n"
                 "1.  thought: a string explaining your reasoning for this turn.\n"
                 "2.  actions: a non-empty array. Each element is an object with "
-                "'tool_name' (string) and 'tool_input': a JSON object mapping the tool's "
-                "input field names to values, or the value itself for a tool with one "
-                f"input field. {FINAL_ANSWER_INPUT_RULE}\n\n"
-                f"A turn holds at most {self._max_actions_per_turn} actions. To finish, "
-                "emit a single action whose tool_name is 'final_answer'.",
+                "'tool_name' (string) and 'tool_input': exactly the input that tool's "
+                "entry in the tool list shows (its 'Example call' object with your "
+                "values, or plain text where the entry says so).\n\n"
+                f"A turn holds at most {self._max_actions_per_turn} actions.",
                 name="response_format",
             ),
             FormatInstruction(
-                "# --- JSON RULES ---\n"
                 "- ALWAYS use double quotes for all keys and string values.\n"
                 "- Do NOT include any text or markdown (like ```json) outside the JSON object.\n"
                 "- 'final_answer' must be the only action in the array when you use it.",
                 name="json_rules",
             ),
         ]
-
-    _final_answer_summary = (
-        "Use this as the only action to provide the final answer when the task "
-        "is complete."
-    )
 
     def format_turn_for_memory(
         self, step: Union[ToolCallBatch, FinalAnswer]

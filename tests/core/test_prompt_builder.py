@@ -656,10 +656,27 @@ def test_catalog_entry_renders_the_refusal_hint_for_the_same_schema(schema) -> N
     assert body.endswith(f"\n    Example call: {render_schema_example(schema)}")
 
 
-def test_catalog_entry_for_a_field_less_schema_has_no_example_call() -> None:
+def test_catalog_entry_for_a_closed_field_less_schema_shows_the_empty_call() -> None:
+    from fairlib.core.prompts import render_schema_hint
+
     body = _catalog_body(_NoFields)
+    assert body == "    (no input)\n    Example call: {}"
+    assert body == render_schema_hint(_NoFields)
+
+
+class _OpenBag(BaseModel):
+    """Takes any keys: the schema declares no field and allows extra keys."""
+
+    model_config = ConfigDict(extra="allow")
+
+
+def test_an_open_bag_schema_renders_no_example_call() -> None:
+    from fairlib.core.prompts import render_schema_hint
+
+    body = _catalog_body(_OpenBag)
     assert body == "    (no input)"
     assert "Example call" not in body
+    assert body == render_schema_hint(_OpenBag)
 
 
 def test_catalog_entry_single_text_field_shows_the_json_object_form() -> None:

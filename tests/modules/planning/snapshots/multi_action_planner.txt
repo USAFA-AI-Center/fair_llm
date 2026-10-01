@@ -10,18 +10,16 @@ Calls run in the order you list them; adjacent calls to tools whose effect is re
     input (string, required): no description
     Example call: {"input": "[input]"}
     Effect: mutating; runs alone.
-- final_answer: Use this as the only action to provide the final answer when the task is complete.
+- final_answer: Use this tool to provide the final answer when the task is complete.
     tool_input: the complete answer for the user as plain text, not a JSON object
 
 # --- Output Format ---
-# --- RESPONSE FORMAT (MANDATORY JSON) ---
 Your entire response MUST be a single, valid JSON object with exactly two top-level keys: 'thought' and 'actions'.
 
 1.  thought: a string explaining your reasoning for this turn.
-2.  actions: a non-empty array. Each element is an object with 'tool_name' (string) and 'tool_input': a JSON object mapping the tool's input field names to values, or the value itself for a tool with one input field. For 'final_answer', tool_input is the complete answer for the user as plain text, not a JSON object.
+2.  actions: a non-empty array. Each element is an object with 'tool_name' (string) and 'tool_input': exactly the input that tool's entry in the tool list shows (its 'Example call' object with your values, or plain text where the entry says so).
 
-A turn holds at most 16 actions. To finish, emit a single action whose tool_name is 'final_answer'.
-# --- JSON RULES ---
+A turn holds at most 16 actions.
 - ALWAYS use double quotes for all keys and string values.
 - Do NOT include any text or markdown (like ```json) outside the JSON object.
 - 'final_answer' must be the only action in the array when you use it.

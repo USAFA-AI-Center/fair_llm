@@ -529,3 +529,38 @@ def test_an_untyped_raise_on_the_dispatch_path_logs_once_at_error(caplog) -> Non
     assert "Dispatching tool 'big'" in errors[0].getMessage()
     assert "RuntimeError" in errors[0].getMessage()
     assert errors[0].exc_info is not None
+
+
+def test_unknown_tool_refusal_names_the_registered_tools() -> None:
+    from fairlib.core.message import Action
+
+    executor = _executor(_PingTool(), _EchoTool(), _PairTool())
+    (result,) = asyncio.run(
+        executor.aexecute_batch([Action(tool_name="ls", tool_input="x")])
+    )
+    assert not result.succeeded
+    assert isinstance(result.error, ToolInvocationError)
+    assert result.error.kind is ToolInvocationError.Kind.TOOL_NOT_FOUND
+    assert str(result.error) == "Unknown tool 'ls'. The tools are: echo, pair, ping."
+    assert result.observation == (
+        "Error in tool 'ls': Unknown tool 'ls'. The tools are: echo, pair, ping."
+    )
+    assert "final_answer" not in result.observation
+
+
+def test_a_long_unknown_tool_name_is_quoted_bounded() -> None:
+    from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
+    from fairlib.core.message import Action
+
+    executor = _executor(_EchoTool())
+    long_name = "n" * 500
+    (result,) = asyncio.run(
+        executor.aexecute_batch([Action(tool_name=long_name, tool_input="x")])
+    )
+    assert not result.succeeded
+    assert result.error is not None
+    assert result.error.kind is ToolInvocationError.Kind.TOOL_NOT_FOUND
+    assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in result.observation
+    assert "n" * (MAX_QUOTED_KEY_CHARS // 2) in result.observation
+    assert len(result.error.tool_name) <= MAX_QUOTED_KEY_CHARS
+    assert result.observation.endswith("The tools are: echo.")

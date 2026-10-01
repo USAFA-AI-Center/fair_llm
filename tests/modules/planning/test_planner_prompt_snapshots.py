@@ -173,6 +173,39 @@ def test_multi_action_planner_prompt_snapshot():
     _check("multi_action_planner", _render(messages))
 
 
+def test_simple_react_planner_continuation_snapshot():
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+
+    planner = SimpleReActPlanner(llm=None, tool_registry=_registry())
+    messages = planner._prepare_and_build_messages(_history(), None)
+    _check("simple_react_planner_continuation", _render(messages))
+
+
+# A fixed instant, so the snapshot with the time line on is byte-stable.
+_PINNED_INSTANT = "2026-09-29T00:45:10-06:00"
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["react", "simple_react", "multi_action"],
+)
+def test_planner_prompt_snapshot_with_the_time_line_on(
+    kind, restore_settings_singleton
+):
+    from fairlib.core.config import settings_overlay
+
+    kwargs = {"max_actions_per_turn": 16} if kind == "multi_action" else {}
+    with settings_overlay(
+        {
+            "prompts.temporal_context": True,
+            "prompts.temporal_context_time": _PINNED_INSTANT,
+        }
+    ):
+        planner = _planner(kind, **kwargs)
+        messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+    _check(f"{kind}_planner_temporal_on", _render(messages))
+
+
 def test_multi_action_prompt_states_batching_rule_once():
     # The planner states only its per-turn ceiling; the schedule is the
     # catalog's generated rule, stated once as the first catalog line, and
@@ -308,3 +341,37 @@ def test_every_demonstrated_action_block_carries_the_tool_name_line():
         assert "after the 'tool_input:' line" not in system_prompt, (
             f"{name}: the closing instruction names tool_input alone"
         )
+
+
+# The section headers the builder writes; a planner's format text adds none.
+_BUILDER_HEADERS = {
+    "# --- Role and Goal ---",
+    "# --- Current Time ---",
+    "# --- Available Tools ---",
+    "# --- Available Workers ---",
+    "# --- Example Workflows ---",
+    "# --- Output Format ---",
+}
+
+
+@pytest.mark.parametrize("kind", ["react", "simple_react", "multi_action"])
+def test_no_planner_header_under_the_builders(kind):
+    planner = _planner(kind)
+    system_prompt = planner._prepare_and_build_messages(_history(), USER_INPUT)[
+        0
+    ].content
+    headers = [line for line in system_prompt.splitlines() if line.startswith("#")]
+    assert set(headers) <= _BUILDER_HEADERS, headers
+    for marker in ("RESPONSE FORMAT", "JSON RULES", "ABSOLUTE RULE", "MANDATORY"):
+        assert marker not in system_prompt
+
+
+@pytest.mark.parametrize("kind", ["react", "simple_react", "multi_action"])
+def test_no_backtick_outside_the_fence_sentence(kind):
+    # The json fence is named only as what not to write; no other text in
+    # the prompt carries Markdown code formatting.
+    planner = _planner(kind)
+    system_prompt = planner._prepare_and_build_messages(_history(), USER_INPUT)[
+        0
+    ].content
+    assert "`" not in system_prompt.replace("```json", "")

@@ -356,11 +356,19 @@ def render_schema_example(schema: object) -> str:
 def render_schema_hint(schema: object) -> str:
     """The field lines plus an example call, as the tool catalog and the validation-error observation both show them.
 
+    A schema with no fields shows the empty call {} when it is closed (its
+    input JSON Schema states additionalProperties false), so every tool the
+    model calls has an example to copy. A schema with no fields that allows
+    any key shows no example call: {} would teach it to send nothing.
+
     Raises:
         ConfigurationError: as render_schema_fields.
     """
     if not input_schema_keys(schema):
-        return render_schema_fields(schema)
+        fields = render_schema_fields(schema)
+        if input_json_schema(schema).get("additionalProperties") is False:
+            return f"{fields}\n{_HINT_INDENT}Example call: {{}}"
+        return fields
     return (
         f"{render_schema_fields(schema)}\n"
         f"{_HINT_INDENT}Example call: {render_schema_example(schema)}"

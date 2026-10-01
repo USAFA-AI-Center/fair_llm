@@ -48,7 +48,9 @@ from fairlib.core.interfaces.tools import (
     scheduling_side_effect,
     validate_network_egress_declaration,
 )
+from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 from fairlib.core.limits import (
+    bounded,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -346,10 +348,15 @@ class ToolExecutor(AbstractToolExecutor):
         try:
             tool = self.tool_registry.get_by_name(tool_name)
         except ToolNotFoundError as exc:
-            # A hallucinated tool name is a tool failure from the agent's point of view.
+            # A hallucinated tool name is a tool failure from the agent's point
+            # of view. The name is model output, so it is quoted bounded in the
+            # message and in the error's tool_name (the observation prefix);
+            # the refusal lists the registered names the model can call.
+            quoted = bounded(tool_name, MAX_QUOTED_KEY_CHARS)
+            names = ", ".join(sorted(self.tool_registry.get_all_tools()))
             raise ToolInvocationError(
-                f"Tool '{tool_name}' not found.",
-                tool_name=tool_name,
+                f"Unknown tool {quoted!r}. The tools are: {names}.",
+                tool_name=quoted,
                 kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
             ) from exc
 

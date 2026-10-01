@@ -46,7 +46,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PromptBuilder.add_tool_registry(registry, *, show_scheduling=False)` and
   `ToolCatalogEntry(..., *, side_effect=None, parallel_read_only=True)` render
   it. `MultiActionReActPlanner` states only the per-turn ceiling; the executor
-  decides what runs together.
+  decides what runs together. Every text planner teaches one call shape:
+  `tool_input` is exactly what that tool's catalog entry shows, its
+  `Example call` object with the model's values or plain text where the entry
+  says so; a tool with no input fields shows `Example call: {}` (a tool whose
+  schema allows any key shows none), in the catalog and in the refusal hint
+  alike; there is no planner header under the builder's and no Markdown
+  formatting (the "```json" fence is named only as what not to write); the
+  `final_answer` input rule is stated once, in its catalog entry
+  (`FINAL_ANSWER_INPUT_RULE` is removed). ReAct's `absolute_rule` format entry
+  is removed; its rule is a `json_rules` bullet, and an application may name
+  its own format entry `absolute_rule`. The unknown-tool refusal text is
+  `Unknown tool '<name>'. The tools are: <registered names>.` (the name quoted
+  bounded, also as the error's `tool_name`; kind TOOL_NOT_FOUND unchanged).
+  Prompt snapshots regenerated; the continuation text is unchanged.
 
 - **Breaking:** the message-role contract on `AbstractChatModel`. An adapter
   sends messages as given: the leading run of system messages is the system

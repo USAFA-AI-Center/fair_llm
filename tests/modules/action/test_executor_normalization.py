@@ -390,7 +390,7 @@ def test_a_key_given_to_a_tool_that_takes_no_input_is_refused(tool_input):
         asyncio.run(ToolExecutor(registry).aexecute("probe", tool_input))
     assert tool.received == []
     assert "'x'" in str(caught.value)
-    assert caught.value.schema_hint == "    (no input)"
+    assert caught.value.schema_hint == "    (no input)\n    Example call: {}"
 
 
 def test_a_payload_tool_receives_an_object_without_the_input_key_as_json_text():

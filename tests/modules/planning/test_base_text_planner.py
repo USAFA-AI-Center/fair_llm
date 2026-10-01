@@ -180,7 +180,7 @@ def test_cache_invalidates_on_prompt_builder_assignment():
     assert "A very different role." in prompt
     # The mandatory rules survive the swap - the parser contract cannot be
     # customized away.
-    assert "RESPONSE FORMAT (MANDATORY JSON)" in prompt
+    assert "Your entire response MUST be a single, valid JSON object" in prompt
 
 
 def test_prepared_builder_is_not_mutated_by_repeat_builds():
@@ -190,8 +190,8 @@ def test_prepared_builder_is_not_mutated_by_repeat_builds():
     first = planner._prepare_and_build_messages(HISTORY, "go")[0].content
     for _ in range(5):
         again = planner._prepare_and_build_messages(HISTORY, "go")[0].content
-    assert first.count("RESPONSE FORMAT (MANDATORY JSON)") == 1
-    assert again.count("RESPONSE FORMAT (MANDATORY JSON)") == 1
+    assert first.count("Your entire response MUST be a single, valid JSON object") == 1
+    assert again.count("Your entire response MUST be a single, valid JSON object") == 1
     assert again.count("- tool_00:") == 1
 
 
