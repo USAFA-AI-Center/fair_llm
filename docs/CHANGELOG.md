@@ -1305,6 +1305,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A chat model without vision refuses with `ConfigurationError` a message
+  whose `images` read raises anything other than a fairlib error, naming the
+  adapter class and the exception's type and text; a fairlib error from the
+  read passes unchanged.
+
+- A validator-approved rewrite is stored with the usage of the model call
+  that wrote it, on the one-shot and the streaming rewrite path.
+
 - `SummarizingMemory` measures a message list by the messages it holds: a
   token estimate is cached per message for one pass, never a list's result
   under the list's address, so a cheap snip that brings the history under

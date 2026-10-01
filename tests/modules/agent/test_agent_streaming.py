@@ -326,3 +326,38 @@ class TestStreamEventIdentity:
                 source=StreamSource.PLANNER,
             )
         assert model.astream_calls == 0
+
+
+class _UsageOnFinalChunkModel(ScriptedStreamModel):
+    """A streaming model whose last chunk carries the call's usage record."""
+
+    def __init__(self, usage, **kwargs):
+        super().__init__(**kwargs)
+        self.usage = usage
+
+    async def astream(self, messages, **kwargs) -> AsyncGenerator[Message, None]:
+        async for chunk in super().astream(messages, **kwargs):
+            yield chunk
+        yield Message(role="assistant", content="", usage=self.usage)
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_approved_rewrite_is_stored_with_its_usage():
+    from fairlib.core.message import Usage
+
+    usage = Usage(prompt_tokens=13, completion_tokens=5, model="scripted")
+    llm = _UsageOnFinalChunkModel(usage, astream_scripts=[["Better ", "answer."]])
+    agent = make_agent(llm, planner_stream=False, agent_stream=True)
+
+    verdicts = iter([Verdict.reject("be nicer"), Verdict.approve()])
+
+    async def validator(text: str) -> Verdict:
+        return next(verdicts)
+
+    answer = await agent.arun("hi", validator=validator)
+
+    assert answer == "Better answer."
+    stored = agent.memory.get_history()[-1]
+    assert stored.role == "assistant"
+    assert "Better answer." in stored.content
+    assert stored.usage == usage
