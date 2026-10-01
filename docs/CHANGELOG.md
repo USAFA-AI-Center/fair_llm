@@ -248,8 +248,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `AbstractChatModel` docstring states the surface, reply, role,
   tool-turn, option, usage, event and bind contracts, each with its
   conformance check; conformance check `construction`. A full chat-model
-  report runs 25 checks and makes up to 73 calls, of which 37 are refusals
-  that never reach the provider.
+  report runs 28 checks and calls the model up to 77 times, of which 41 are
+  refusals that never reach the provider, plus four refusals per provider
+  option synonym the model declares and up to five calls on the model that
+  `construction_stop_case` builds.
 
 - `AnthropicAdapter.invoke` and `.stream` call the provider through the sync
   client.
