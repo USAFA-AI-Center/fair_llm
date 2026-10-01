@@ -18,6 +18,11 @@ from fairlib.core.message import Message
 # ---------------------------------------------------------------------------
 
 
+def _payload(adapter, messages, stream, **kwargs):
+    """The chat payload a call with these options builds, the way the entries build it."""
+    return adapter._payload_body(messages, stream, adapter._payload_options(kwargs))
+
+
 def _make_adapter(
     model_name="llama3", host="http://localhost:11434", vision=False, **kwargs
 ):
@@ -82,7 +87,7 @@ class TestPreparePayload:
     def test_basic_payload(self):
         adapter, _ = _make_adapter()
         msgs = [Message(role="user", content="hello")]
-        payload = adapter._prepare_payload(msgs, stream=False)
+        payload = _payload(adapter, msgs, stream=False)
         assert payload["model"] == "llama3"
         assert payload["stream"] is False
         assert payload["messages"] == [{"role": "user", "content": "hello"}]
@@ -90,20 +95,20 @@ class TestPreparePayload:
     def test_streaming_payload(self):
         adapter, _ = _make_adapter()
         msgs = [Message(role="user", content="hi")]
-        payload = adapter._prepare_payload(msgs, stream=True)
+        payload = _payload(adapter, msgs, stream=True)
         assert payload["stream"] is True
 
     def test_max_tokens_is_aliased_to_num_predict(self):
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
         adapter = OllamaAdapter(model_name="test-model", options={"max_tokens": 9})
-        payload = adapter._prepare_payload(
-            [Message(role="user", content="hi")], stream=False, temperature=0.1
+        payload = _payload(
+            adapter, [Message(role="user", content="hi")], stream=False, temperature=0.1
         )
         assert payload["options"]["num_predict"] == 9
         assert "max_tokens" not in payload["options"]
-        per_call = adapter._prepare_payload(
-            [Message(role="user", content="hi")], stream=False, max_tokens=4
+        per_call = _payload(
+            adapter, [Message(role="user", content="hi")], stream=False, max_tokens=4
         )
         assert per_call["options"]["num_predict"] == 4
 
@@ -113,8 +118,8 @@ class TestPreparePayload:
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
         adapter = OllamaAdapter(model_name="test-model", options={"num_predict": 512})
-        payload = adapter._prepare_payload(
-            [Message(role="user", content="hi")], stream=False, max_tokens=2048
+        payload = _payload(
+            adapter, [Message(role="user", content="hi")], stream=False, max_tokens=2048
         )
         assert payload["options"]["num_predict"] == 2048
         assert "max_tokens" not in payload["options"]
@@ -123,8 +128,8 @@ class TestPreparePayload:
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
         adapter = OllamaAdapter(model_name="test-model", options={"max_tokens": 512})
-        payload = adapter._prepare_payload(
-            [Message(role="user", content="hi")], stream=False, num_predict=7
+        payload = _payload(
+            adapter, [Message(role="user", content="hi")], stream=False, num_predict=7
         )
         assert payload["options"]["num_predict"] == 7
 
@@ -139,7 +144,7 @@ class TestPreparePayload:
     def test_kwargs_in_options(self):
         adapter, _ = _make_adapter()
         msgs = [Message(role="user", content="hi")]
-        payload = adapter._prepare_payload(msgs, stream=False, temperature=0.5)
+        payload = _payload(adapter, msgs, stream=False, temperature=0.5)
         assert payload["options"]["temperature"] == 0.5
 
     def test_multiple_messages(self):
@@ -150,7 +155,7 @@ class TestPreparePayload:
             Message(role="assistant", content="Hi!"),
             Message(role="user", content="Bye"),
         ]
-        payload = adapter._prepare_payload(msgs, stream=False)
+        payload = _payload(adapter, msgs, stream=False)
         assert len(payload["messages"]) == 4
         assert [m["role"] for m in payload["messages"]] == [
             "system",
@@ -422,7 +427,8 @@ class TestVisionPayload:
 
         raw = b"\xff\xd8\xffnot-really-a-jpeg"
         adapter, _ = _make_adapter(vision=True)
-        payload = adapter._prepare_payload(
+        payload = _payload(
+            adapter,
             [Message(role="user", content="describe", images=(raw,))],
             stream=False,
         )
@@ -432,16 +438,15 @@ class TestVisionPayload:
 
     def test_images_key_absent_when_a_message_carries_none(self):
         adapter, _ = _make_adapter(vision=True)
-        payload = adapter._prepare_payload(
-            [Message(role="user", content="hi")], stream=False
-        )
+        payload = _payload(adapter, [Message(role="user", content="hi")], stream=False)
         assert "images" not in payload["messages"][0]
 
     def test_text_only_payload_shape_is_unchanged(self):
         # A conversation with no images produces exactly the pre-vision
         # payload: role and content per entry, nothing else.
         adapter, _ = _make_adapter()
-        payload = adapter._prepare_payload(
+        payload = _payload(
+            adapter,
             [
                 Message(role="system", content="be brief"),
                 Message(role="user", content="hi"),
@@ -455,7 +460,8 @@ class TestVisionPayload:
 
     def test_only_the_carrying_message_gains_the_key(self):
         adapter, _ = _make_adapter(vision=True)
-        payload = adapter._prepare_payload(
+        payload = _payload(
+            adapter,
             [
                 Message(role="user", content="plain"),
                 Message(role="user", content="look", images=(b"img",)),
@@ -470,7 +476,8 @@ class TestVisionPayload:
 
         adapter, _ = _make_adapter(vision=True)
         with pytest.raises(ConfigurationError, match="tool_results"):
-            adapter._prepare_payload(
+            _payload(
+                adapter,
                 [
                     Message(role="user", content="q"),
                     Message(role="tool", content="done", tool_call_id="c1"),
@@ -557,15 +564,18 @@ class TestImageRefusal:
 
         adapter, _ = _make_adapter(vision=False)
         with pytest.raises(ConfigurationError, match="vision"):
-            adapter._prepare_payload(
+            _payload(
+                adapter,
                 [Message(role="user", content="look", images=(b"img",))],
                 stream=False,
             )
 
     def test_vision_adapter_accepts_images(self):
         adapter, _ = _make_adapter(vision=True)
-        payload = adapter._prepare_payload(
-            [Message(role="user", content="look", images=(b"img",))], stream=False
+        payload = _payload(
+            adapter,
+            [Message(role="user", content="look", images=(b"img",))],
+            stream=False,
         )
         assert "images" in payload["messages"][0]
 
@@ -880,8 +890,8 @@ class TestDefaultOptions:
     def test_options_are_sent_and_call_kwargs_win(self):
         adapter, mocks = _make_adapter()
         adapter.options = {"num_predict": 4, "temperature": 0.1}
-        payload = adapter._prepare_payload(
-            [Message(role="user", content="hi")], stream=False, temperature=0.9
+        payload = _payload(
+            adapter, [Message(role="user", content="hi")], stream=False, temperature=0.9
         )
         assert payload["options"] == {"num_predict": 4, "temperature": 0.9}
 
@@ -1243,7 +1253,8 @@ def test_ollama_refuses_before_the_chat_post(late):
 
 def test_ollama_carries_a_leading_system_run():
     adapter, _ = _make_adapter()
-    payload = adapter._prepare_payload(
+    payload = _payload(
+        adapter,
         [
             Message(role="system", content="Sys-A"),
             Message(role="system", content="Sys-B"),
@@ -1616,19 +1627,39 @@ def test_each_call_merges_and_checks_its_payload_options_once(entry):
 
     adapter._payload_options = counting
     messages = [Message(role="user", content="hi")]
+    streamed = []
+
+    class _Stream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        async def aiter_lines(self):
+            yield '{"message": {"content": "ok"}, "done": true}'
+
+    def stream(method, url, json=None):
+        streamed.append(json)
+        return _Stream()
+
+    client.stream = stream
 
     async def drain():
         return [chunk async for chunk in adapter.astream(messages, stop="X")]
 
     if entry == "ainvoke":
-        asyncio.run(adapter.ainvoke(messages, stop="X"))
+        reply = asyncio.run(adapter.ainvoke(messages, stop="X"))
     elif entry == "invoke":
-        adapter.invoke(messages, stop="X")
+        reply = adapter.invoke(messages, stop="X")
     elif entry == "stream":
-        # The routing double has no stream method; the payload is built first.
-        with pytest.raises(AttributeError):
-            list(adapter.stream(messages, stop="X"))
+        (reply,) = list(adapter.stream(messages, stop="X"))
     else:
-        with pytest.raises(AttributeError):
-            asyncio.run(drain())
+        (reply,) = asyncio.run(drain())
+    assert reply.content == "ok"
     assert len(calls) == 1
+    if entry in ("stream", "astream"):
+        assert [body["options"]["stop"] for body in streamed] == [["END", "X"]]

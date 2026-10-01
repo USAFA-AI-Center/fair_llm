@@ -1377,7 +1377,7 @@ class TestStreaming:
         )
 
     def test_astream_v4_fallback(self):
-        """On v4, astream falls back to ainvoke."""
+        """On v4, astream runs the checked generation off the loop and yields one Message."""
         with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False):
             adapter, mocks = _make_adapter(stream=True)
             mocks["generator"].return_value = [{"generated_text": "fallback reply"}]
@@ -3045,3 +3045,16 @@ class TestStopStrings:
             cutter = _StopCutter(stops)
             out = "".join(cutter.feed(chunk) for chunk in chunks) + cutter.flush()
             assert out == _cut_at_stop(text, stops)[0], (stops, text, chunks)
+
+
+def test_astream_v4_runs_the_context_window_check_like_invoke():
+    """The v4 astream path checks the context window once before its generation."""
+    with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False):
+        adapter, mocks = _make_adapter(stream=True)
+        mocks["generator"].return_value = [{"generated_text": "reply"}]
+        spy = MagicMock()
+        adapter._check_context_window_usage = spy
+        messages = [Message(role="user", content="hi")]
+        results = asyncio.run(_collect_astream(adapter, messages))
+    assert [r.content for r in results] == ["reply"]
+    spy.assert_called_once_with(messages)

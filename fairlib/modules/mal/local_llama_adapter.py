@@ -335,7 +335,7 @@ class OllamaAdapter(AbstractChatModel):
         Only the tool-turn rule depends on the read, so only a request that
         carries a tool turn reads it (_read_tool_results). A request without
         one never reads it and never fails because of it; it is checked in
-        full by _prepare_payload before any transport call.
+        full by _payload_body before any transport call.
 
         Raises:
             DegradedResponse: When a request carrying a tool turn needs the
@@ -387,12 +387,6 @@ class OllamaAdapter(AbstractChatModel):
         self._tool_results = await self._resilience.invoke_async(
             _show, operation="show"
         )
-
-    def _prepare_payload(
-        self, messages: List[Message], stream: bool, **kwargs: Any
-    ) -> Dict[str, Any]:
-        """Build the JSON payload for the Ollama chat endpoint from a call's options."""
-        return self._payload_body(messages, stream, self._payload_options(kwargs))
 
     def _payload_body(
         self, messages: List[Message], stream: bool, options: Dict[str, Any]

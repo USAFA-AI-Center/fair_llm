@@ -341,8 +341,6 @@ def test_construction_run_and_call_stops_combine_in_that_order(name):
 @pytest.mark.parametrize("name", ["openai", "gemini"])
 @pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
 def test_construction_stops_count_against_the_limit_with_the_calls(name, entry):
-    from fairlib.core.interfaces.llm import AbstractChatModel
-
     limit = _DECLARED_LIMITS[name]
     construction = [f"S{index}" for index in range(limit)]
     if name == "openai":
@@ -360,7 +358,6 @@ def test_construction_stops_count_against_the_limit_with_the_calls(name, entry):
             client.models.generate_content.called
             or client.aio.models.generate_content.called
         )
-    assert isinstance(adapter, AbstractChatModel)
     messages = [Message(role="user", content="hi")]
     with pytest.raises(ConfigurationError, match=f"at most {limit} stop sequences"):
         if entry == "invoke":
@@ -466,3 +463,42 @@ def test_a_huggingface_stop_keyword_past_a_declared_limit_is_refused():
     with patch.object(HuggingFaceAdapter, "get_model_capabilities", limited):
         with pytest.raises(ConfigurationError, match="at most 1 stop sequence"):
             _make_adapter(stop=["a", "b"])
+
+
+# A long stop list is refused in time linear in its length: the merge keeps
+# each sequence once without rescanning the list it has built so far.
+
+_LONG_RUN_STOPS = [f"s{index}" for index in range(100_000)]
+
+
+def test_a_long_run_stop_list_and_a_call_stop_are_refused_quickly_on_openai():
+    import time
+
+    from fairlib.core.generation_options import generation_options_scope
+    from tests.modules.mal.test_openai_adapter import _make_adapter
+
+    adapter, mocks = _make_adapter()
+    started = time.monotonic()
+    with generation_options_scope({"stop": _LONG_RUN_STOPS}):
+        with pytest.raises(ConfigurationError, match="at most 4 stop sequences"):
+            adapter.invoke([Message(role="user", content="hi")], stop=["z"])
+    assert time.monotonic() - started < 1.0
+    assert not mocks["sync_client"].chat.completions.create.called
+
+
+def test_a_long_run_stop_list_is_refused_quickly_through_the_planner():
+    import time
+
+    from fairlib.core.generation_options import generation_options_scope
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+    from tests.modules.mal.test_openai_adapter import _make_adapter
+    from tests.modules.planning.test_base_text_planner import HISTORY, _registry
+
+    adapter, mocks = _make_adapter()
+    planner = SimpleReActPlanner(adapter, _registry(1))
+    started = time.monotonic()
+    with generation_options_scope({"stop": _LONG_RUN_STOPS}):
+        with pytest.raises(ConfigurationError, match="at most 4 stop sequences"):
+            asyncio.run(planner.aplan(HISTORY, "q"))
+    assert time.monotonic() - started < 1.0
+    assert not mocks["async_client"].chat.completions.create.called

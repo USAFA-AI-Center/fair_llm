@@ -23,6 +23,7 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
+    Set,
     Tuple,
     TypeGuard,
     cast,
@@ -419,10 +420,14 @@ def _merged_stop(
             or the merged list holds more sequences than the model takes.
     """
     merged: List[str] = []
+    # The entries are exact str once their shape is checked, so a set keeps
+    # the dedup linear in the total length rather than rescanning the list.
+    seen: Set[str] = set()
     for value in values:
         _check_stop_value(adapter, value, name)
         for entry in _stop_entries(value):
-            if entry not in merged:
+            if entry not in seen:
+                seen.add(entry)
                 merged.append(entry)
     limit = _stop_sequence_limit(capabilities)
     if limit is not None and len(merged) > limit:
@@ -639,12 +644,15 @@ class AbstractChatModel(abc.ABC):
     under each call's own keywords (generation_option_handling). A stop
     list longer than the model's declared max_stop_sequences is refused the
     same way, and one of that length is carried (stop_sequence_limit). A
-    provider name declared in provider_option_aliases as a synonym of a
-    neutral option gets that option's checks, and a call naming both is
-    refused the same way (option_synonym_handling). max_tokens, the output
-    budget, reaches every request (output_budget_accepted). A message
-    carrying images reaches the payload on a model that declares vision and
-    is refused typed otherwise (vision_image_handling).
+    call's stop adds to a stop the model was built with, both reach the
+    request, and the combined list counts against that limit
+    (construction_stop_merge, through _merged_option_layers). A provider
+    name declared in provider_option_aliases as a synonym of a neutral
+    option gets that option's checks, and a call naming both is refused the
+    same way (option_synonym_handling). max_tokens, the output budget,
+    reaches every request (output_budget_accepted). A message carrying
+    images reaches the payload on a model that declares vision and is
+    refused typed otherwise (vision_image_handling).
 
     Every input-side refusal (role, tool turn, the capability gate of
     _enforce_model_capability (model_capability_gating), the options of
@@ -943,12 +951,13 @@ class AbstractChatModel(abc.ABC):
         follows sees the name the check saw, whatever the caller's key
         object says about its own equality. The options of the run in
         progress (current_generation_options) are applied under the call's
-        own keywords, a call keyword winning per name except stop, whose
-        sequences add to the run's (the call's own after the run's, each
-        kept once), so every model call a run causes carries them. The
-        call's own options and the merged ones are each held to the option
-        rule of _checked_option_names, so a run option this model does not
-        carry is refused, never dropped.
+        own keywords through _merged_option_layers, a call keyword winning
+        per name except stop, whose sequences add to the run's in one list
+        (the call's own after the run's, each kept once), so every model
+        call a run causes carries them. The call's own options and the
+        merged ones are each held to the option rule of
+        _checked_option_names, so a run option this model does not carry is
+        refused, never dropped.
 
         Raises:
             ConfigurationError: When a key is not a str, two keys read as
@@ -956,16 +965,9 @@ class AbstractChatModel(abc.ABC):
         """
         options = canonical_option_names(kwargs, f"{type_name(self)} call options")
         self._checked_option_names(options)
-        run = current_generation_options()
-        merged = {**run, **options}
-        # A run's options are neutral names only, so its stop is spelled stop;
-        # a call's stop adds to it rather than replacing it.
-        if "stop" in run and "stop" in options:
-            merged["stop"] = _merged_stop(
-                type_name(self),
-                [run["stop"], options["stop"]],
-                self.get_model_capabilities(),
-            )
+        # A run's options are neutral names only, so its stop is spelled stop
+        # and the layer rule adds a call's stop to it.
+        merged = self._merged_option_layers(current_generation_options(), options)
         return self._checked_option_names(merged)
 
     def _merged_option_layers(

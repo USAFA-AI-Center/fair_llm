@@ -138,7 +138,9 @@ def test_ollama_tool_message_is_refused_before_the_read_says_true():
 
     adapter = OllamaAdapter(model_name="test-model")
     with pytest.raises(ConfigurationError, match="OllamaAdapter refused message 3"):
-        adapter._prepare_payload(_history_with_tool(keyed=True), stream=False)
+        adapter._payload_body(
+            _history_with_tool(keyed=True), False, adapter._payload_options({})
+        )
 
 
 # --- HuggingFace -------------------------------------------------------------------
@@ -274,9 +276,10 @@ def test_ollama_emits_tool_calls_only_on_an_assistant_message():
     # The emitter is the second line: with the role check bypassed, a user
     # message's tool_calls still never reach the payload.
     adapter._checked_messages = lambda messages: messages  # type: ignore[method-assign]
-    payload = adapter._prepare_payload(
+    payload = adapter._payload_body(
         [Message(role="user", content="q", tool_calls=[_WELL_FORMED_CALL])],
-        stream=False,
+        False,
+        adapter._payload_options({}),
     )
     assert "tool_calls" not in payload["messages"][0]
 

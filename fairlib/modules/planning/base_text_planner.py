@@ -52,7 +52,7 @@ import asyncio
 import copy
 import dataclasses
 import json
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.events import StreamSource, ToolInputRepairedEvent
@@ -404,6 +404,9 @@ class BaseTextPlanner(AbstractPlanner):
         if type(declared) is not frozenset or "stop" not in declared:
             return options
         stops: List[str] = []
+        # Each entry is checked as an exact str before it is kept, so a set
+        # keeps the dedup linear in the total length of the stop lists.
+        seen: Set[str] = set()
         for stop in (current_generation_options().get("stop"), options.get("stop")):
             if stop is None:
                 continue
@@ -417,7 +420,8 @@ class BaseTextPlanner(AbstractPlanner):
             for entry in entries:
                 if type(entry) is not str:
                     return options
-                if entry not in stops:
+                if entry not in seen:
+                    seen.add(entry)
                     stops.append(entry)
         if _ACTION_BOUNDARY_STOP in stops:
             return options

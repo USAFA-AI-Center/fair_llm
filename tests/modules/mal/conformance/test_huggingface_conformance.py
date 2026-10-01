@@ -3,10 +3,11 @@
 """The HuggingFaceAdapter through the shared chat-model conformance suite.
 
 All heavy dependencies are mocked at the transformers boundary, the same
-way the adapter's own unit tests construct it. The case runs with the v4
-streaming fallback (astream yields one complete Message via ainvoke), the
-adapter's documented behavior when no async streamer exists; the v5 async
-streamer path stays covered by the adapter's own test file.
+way the adapter's own unit tests construct it. The case runs on the v4
+astream path (the checked generation runs off the loop and yields one
+complete Message), the adapter's documented behavior when no async streamer
+exists; the v5 async streamer path stays covered by the adapter's own test
+file.
 """
 
 import asyncio
@@ -19,6 +20,7 @@ pytest.importorskip("transformers", reason="transformers not installed")
 
 from fairlib.conformance import (
     ChatModelConformanceCase,
+    CheckStatus,
     acheck_chat_model_conformance,
 )
 from fairlib.core.message import Message
@@ -115,6 +117,17 @@ def test_huggingface_adapter_conforms(do_sample):
             finally:
                 generator.side_effect = _generate
 
+        def construction_stop_case(stop: str) -> ChatModelConformanceCase:
+            # The stop= constructor keyword is the construction stop; the
+            # adapter built with it shares the mocked generator, so the same
+            # hook records its requests.
+            built = HuggingFaceAdapter(
+                verbose=False, stream=True, do_sample=do_sample, stop=[stop]
+            )
+            return ChatModelConformanceCase(
+                model=built, recorded_request=recorded_request
+            )
+
         case = ChatModelConformanceCase(
             model=adapter,
             recorded_request=recorded_request,
@@ -125,6 +138,9 @@ def test_huggingface_adapter_conforms(do_sample):
                 images=(b"\xff\xd8\xffconformance-frame",),
             ),
             timeout_seconds=10,
+            construction_stop_case=construction_stop_case,
         )
         report = asyncio.run(asyncio.wait_for(acheck_chat_model_conformance(case), 60))
         assert report.ok, report.render()
+        merge = next(f for f in report.findings if f.check == "construction_stop_merge")
+        assert merge.status is CheckStatus.PASSED, report.render()

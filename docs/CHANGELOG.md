@@ -212,7 +212,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own limit check counts the run's and the call's stops together. Migration: a
   caller that relied on a call's stop replacing the construction stop builds
   the model without it; a third-party adapter that holds construction options
-  merges them through `_merged_option_layers`.
+  merges them through `_merged_option_layers`. Conformance check
+  `construction_stop_merge`, which runs when a `ChatModelConformanceCase`
+  supplies `construction_stop_case` (a factory that builds the model again
+  with one construction stop); every shipped adapter's conformance run
+  supplies it.
 
 - **Breaking:** `ModelCapabilities` requires `max_stop_sequences`, the most
   stop sequences the provider takes in one request (`None` for no limit; a

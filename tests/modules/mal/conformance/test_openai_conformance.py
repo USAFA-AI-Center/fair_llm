@@ -13,6 +13,7 @@ import httpx
 
 from fairlib.conformance import (
     ChatModelConformanceCase,
+    CheckStatus,
     acheck_chat_model_conformance,
 )
 from fairlib.core.message import Message
@@ -67,8 +68,15 @@ class _AsyncChunks:
             raise StopAsyncIteration
 
 
-def _conforming_case() -> ChatModelConformanceCase:
-    adapter = OpenAIAdapter(api_key="conformance-key", model_name="gpt-4o")
+def _conforming_case(options=None) -> ChatModelConformanceCase:
+    """The case over a fresh adapter; options are its construction options.
+
+    The case built without options supplies construction_stop_case, which
+    builds this case again with one construction stop.
+    """
+    adapter = OpenAIAdapter(
+        api_key="conformance-key", model_name="gpt-4o", options=options
+    )
 
     def sync_create(**kwargs):
         if kwargs.get("stream"):
@@ -113,6 +121,9 @@ def _conforming_case() -> ChatModelConformanceCase:
             images=(b"\xff\xd8\xffconformance-frame",),
         ),
         timeout_seconds=10,
+        construction_stop_case=(
+            None if options else lambda stop: _conforming_case({"stop": [stop]})
+        ),
     )
 
 
@@ -121,3 +132,5 @@ def test_openai_adapter_conforms():
         asyncio.wait_for(acheck_chat_model_conformance(_conforming_case()), 60)
     )
     assert report.ok, report.render()
+    merge = next(f for f in report.findings if f.check == "construction_stop_merge")
+    assert merge.status is CheckStatus.PASSED, report.render()

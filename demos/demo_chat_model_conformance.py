@@ -30,7 +30,10 @@ the model it wraps hides every model call, and every request it sends,
 from the agent's observers (so bus_fan_out has nothing to observe and
 reports skipped). Skipped lines are honest: a live model's responses are not
 deterministic, so the content-comparison checks report skipped rather
-than passing on evidence they do not have.
+than passing on evidence they do not have. construction_stop_merge reports
+skipped as well: proving that a call's stop adds to a stop the model was
+built with takes a second model built with one (the case's
+construction_stop_case), and the demo loads the weights once.
 
 Set FAIR_LLM_DEMO_MODEL to pick the local model (a settings.yml alias or
 a Hugging Face model id).

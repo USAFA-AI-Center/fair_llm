@@ -61,6 +61,12 @@ class _ReaderModel:
 
         return AbstractChatModel._checked_option_names.__get__(self)
 
+    @property
+    def _merged_option_layers(self):
+        from fairlib.core.interfaces.llm import AbstractChatModel
+
+        return AbstractChatModel._merged_option_layers.__get__(self)
+
 
 def _window_warnings(record, monkeypatch, tokens):
     import fairlib.core.interfaces.llm as llm_module
@@ -512,6 +518,7 @@ def _options_model(provider_names=frozenset()):
         provider_option_names = provider_names
 
         _checked_call_options = AbstractChatModel._checked_call_options
+        _merged_option_layers = AbstractChatModel._merged_option_layers
         _checked_persisted_options = AbstractChatModel._checked_persisted_options
 
     return _Model(_record(generation_options=frozenset({"max_tokens", "stop"})))
@@ -527,7 +534,9 @@ def test_a_stop_value_of_the_wrong_shape_is_refused(stop):
 
 @pytest.mark.parametrize("stop", ["END", ["END", "\nObservation:"], ("END",)])
 def test_a_stop_str_or_list_of_str_is_carried(stop):
-    assert _options_model()._checked_call_options({"stop": stop}) == {"stop": stop}
+    # The stop layers merge into one list, so a str or a tuple reads as a list.
+    expected = [stop] if type(stop) is str else list(stop)
+    assert _options_model()._checked_call_options({"stop": stop}) == {"stop": expected}
 
 
 def test_an_unknown_non_credential_name_is_refused_without_its_value():
@@ -626,8 +635,9 @@ def _stop_reader(limit):
 def test_a_stop_within_the_limit_is_carried(stop):
     from fairlib.core.interfaces.llm import AbstractChatModel
 
+    expected = [stop] if type(stop) is str else list(stop)
     assert AbstractChatModel._checked_call_options(_stop_reader(2), {"stop": stop}) == {
-        "stop": stop
+        "stop": expected
     }
 
 
@@ -678,6 +688,7 @@ def _alias_model(aliases, provider_names=None, limit=None):
         provider_option_aliases = declared
 
         _checked_call_options = AbstractChatModel._checked_call_options
+        _merged_option_layers = AbstractChatModel._merged_option_layers
         _checked_persisted_options = AbstractChatModel._checked_persisted_options
 
     return _Model(

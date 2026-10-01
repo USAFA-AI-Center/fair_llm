@@ -1504,8 +1504,9 @@ class HuggingFaceAdapter(AbstractChatModel):
         Stream response chunks asynchronously.
 
         On v5 AsyncTextIteratorStreamer feeds async for without blocking the
-        event loop. v4 has no async streamer, so the call falls back to
-        ainvoke and yields one complete Message.
+        event loop. v4 has no async streamer, so the call runs the checked
+        generation off the loop, after the same context-window check invoke
+        runs, and yields one complete Message.
 
         Generation claim and worker join run in a thread pool so concurrent
         astream calls wait off the event loop.
@@ -1517,8 +1518,9 @@ class HuggingFaceAdapter(AbstractChatModel):
         kwargs = self._checked_generation_call(kwargs)
 
         if not TRANSFORMERS_V5:
-            # The kwargs are already checked and merged, so the fallback runs
-            # the generation itself rather than checking them again in invoke.
+            # The kwargs are already checked and merged, so this path runs the
+            # generation itself rather than checking them again in invoke.
+            self._check_context_window_usage(messages)
             result = await asyncio.to_thread(self._invoke_generation, messages, kwargs)
             yield result
             return

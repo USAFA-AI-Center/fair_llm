@@ -74,7 +74,7 @@ class ConformingFakeModel(AbstractChatModel):
         self, messages: List[Message], options: Optional[Dict[str, Any]] = None
     ) -> None:
         self._checked_messages(messages)
-        options = self._checked_call_options(options or {})
+        options = self._merged(self._checked_call_options(options or {}))
         self._emit_request(messages, tuple(m.role for m in messages))
         if self.failing:
             raise DegradedResponse.classify(
@@ -100,6 +100,10 @@ class ConformingFakeModel(AbstractChatModel):
                 "generation": dict(options or {}),
             }
         )
+
+    def _merged(self, call: Dict[str, Any]) -> Dict[str, Any]:
+        """The construction options under the call's, through the shared layer rule."""
+        return self._merged_option_layers(self.options, call)
 
     def _reply(self) -> Message:
         return Message(
@@ -175,6 +179,17 @@ class ConformingFakeModel(AbstractChatModel):
 _SAMPLE_IMAGE = b"\xff\xd8\xffconformance-image-bytes"
 
 
+def _construction_stop_factory(model: ConformingFakeModel):
+    """Build the model's class again with one construction stop, keeping its limit."""
+
+    def build(stop: str) -> ChatModelConformanceCase:
+        built = type(model)(options={"stop": [stop]})
+        built.max_stop = model.max_stop
+        return _case(built, construction_stop_case=None)
+
+    return build
+
+
 def _case(model: ConformingFakeModel, **overrides) -> ChatModelConformanceCase:
     fields = dict(
         model=model,
@@ -183,6 +198,7 @@ def _case(model: ConformingFakeModel, **overrides) -> ChatModelConformanceCase:
         vision_sample=Message(
             role="user", content="what is in this image?", images=(_SAMPLE_IMAGE,)
         ),
+        construction_stop_case=_construction_stop_factory(model),
     )
     fields.update(overrides)
     return ChatModelConformanceCase(**fields)
@@ -1778,8 +1794,9 @@ def test_the_chat_model_docstring_names_every_check():
 # The stop-count limit.
 
 
-def test_the_suite_runs_twenty_seven_checks():
-    assert len(CHAT_MODEL_CHECKS) == 27
+def test_the_suite_runs_twenty_eight_checks():
+    assert len(CHAT_MODEL_CHECKS) == 28
+    assert "construction_stop_merge" in CHAT_MODEL_CHECKS
     assert "tool_calls_role_refusal" in CHAT_MODEL_CHECKS
     assert "option_synonym_handling" in CHAT_MODEL_CHECKS
     assert "stop_sequence_limit" in CHAT_MODEL_CHECKS
@@ -1835,6 +1852,9 @@ class _UnenforcedStopLimitModel(ConformingFakeModel):
         if stop is not None:
             checked["stop"] = stop
         return checked
+
+    def _merged(self, call: Dict[str, Any]) -> Dict[str, Any]:
+        return {**self.options, **call}
 
 
 def test_a_declared_limit_that_is_not_enforced_fails():
@@ -1976,3 +1996,127 @@ def test_a_model_without_synonyms_spends_four_calls_fewer():
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
     assert sum(model.calls.values()) == 77
+
+
+# The construction stop layer.
+
+
+class _ReplacingConstructionStopModel(ConformingFakeModel):
+    """Lets a call's options replace the construction options per name, stop included."""
+
+    def _merged(self, call: Dict[str, Any]) -> Dict[str, Any]:
+        return {**self.options, **call}
+
+
+class _UncountedConstructionStopModel(ConformingFakeModel):
+    """Adds the construction stop to the call's but never counts it against the limit."""
+
+    def _merged(self, call: Dict[str, Any]) -> Dict[str, Any]:
+        merged = {**self.options, **call}
+        stops = list(self.options.get("stop", [])) + list(call.get("stop", []))
+        if stops:
+            merged["stop"] = stops
+        return merged
+
+
+def test_construction_stop_merge_passes_a_conforming_model():
+    finding = _finding("construction_stop_merge", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "3" in finding.detail
+
+
+def test_construction_stop_merge_carries_both_stops_to_the_request():
+    built: List[ConformingFakeModel] = []
+    model = ConformingFakeModel()
+    factory = _construction_stop_factory(model)
+
+    def recording(stop: str) -> ChatModelConformanceCase:
+        case = factory(stop)
+        built.append(case.model)
+        return case
+
+    _finding("construction_stop_merge", _case(model, construction_stop_case=recording))
+    (subject,) = built
+    stops = [r["generation"].get("stop") for r in subject.requests]
+    assert any(
+        stop is not None and len(stop) == 2 and stop[0].endswith("construction-stop")
+        for stop in stops
+    ), stops
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_ReplacingConstructionStopModel, "does not reach the request payload"),
+        (_UncountedConstructionStopModel, "accepted"),
+    ],
+)
+def test_construction_stop_merge_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("construction_stop_merge", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+def test_construction_stop_merge_skips_without_a_construction_stop_case():
+    case = _case(ConformingFakeModel(), construction_stop_case=None)
+    finding = _finding("construction_stop_merge", case)
+    assert finding.status is CheckStatus.SKIPPED
+    assert "construction stop" in finding.detail
+
+
+def test_construction_stop_merge_skips_a_model_that_does_not_carry_stop():
+    finding = _finding("construction_stop_merge", _case(_NoStopModel()))
+    assert finding.status is CheckStatus.SKIPPED
+    assert "does not carry stop" in finding.detail
+
+
+def test_construction_stop_merge_without_a_limit_checks_the_carriage_only():
+    model = ConformingFakeModel()
+    model.max_stop = None
+    finding = _finding("construction_stop_merge", _case(model))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "no stop-sequence limit" in finding.detail
+
+
+def test_construction_stop_merge_with_a_limit_of_one_still_refuses_the_pair():
+    model = ConformingFakeModel()
+    model.max_stop = 1
+    finding = _finding("construction_stop_merge", _case(model))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    model = _UncountedConstructionStopModel()
+    model.max_stop = 1
+    finding = _finding("construction_stop_merge", _case(model))
+    assert finding.status is CheckStatus.FAILED
+
+
+def test_construction_stop_merge_fails_when_the_case_factory_raises():
+    def broken(stop: str) -> ChatModelConformanceCase:
+        raise ConfigurationError("cannot build")
+
+    case = _case(ConformingFakeModel(), construction_stop_case=broken)
+    finding = _finding("construction_stop_merge", case)
+    assert finding.status is CheckStatus.FAILED
+    assert "construction_stop_case raised" in finding.detail
+
+
+def test_construction_stop_merge_fails_when_the_factory_returns_no_case():
+    case = _case(ConformingFakeModel(), construction_stop_case=lambda stop: object())
+    finding = _finding("construction_stop_merge", case)
+    assert finding.status is CheckStatus.FAILED
+    assert "did not return a ChatModelConformanceCase" in finding.detail
+
+
+def test_the_construction_stop_model_spends_five_calls():
+    built: List[_CountingModel] = []
+
+    def build(stop: str) -> ChatModelConformanceCase:
+        subject = _CountingModel(options={"stop": [stop]})
+        built.append(subject)
+        return _case(subject, construction_stop_case=None)
+
+    model = _CountingModel()
+    report = check_chat_model_conformance(_case(model, construction_stop_case=build))
+    assert report.ok, report.render()
+    (subject,) = built
+    # One carried call, then the over-long pair refused on every entry.
+    assert subject.calls == {"invoke": 1, "ainvoke": 2, "stream": 1, "astream": 1}

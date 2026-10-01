@@ -170,6 +170,16 @@ class ChatModelConformanceCase:
         timeout_seconds: Wall-clock bound on each call of the model; a
             call that overruns it is a failed finding. 0 means unbounded.
         label: A name for the report; the described model_name when None.
+        construction_stop_case: Given one stop text, returns a case whose
+            model is the model under test built again with that text as its
+            one construction stop (in its options, or the constructor
+            keyword that sets it), with its own recorded_request. The
+            construction-stop check sends a call stop beside it: both must
+            reach the request payload, and where the model declares a
+            stop-sequence limit, the construction stop plus a call list
+            filling the limit is refused typed on every entry. That case's
+            model spends up to five calls (one carried, then the refusal on
+            each entry). None skips the check.
     """
 
     model: AbstractChatModel
@@ -180,6 +190,7 @@ class ChatModelConformanceCase:
     deterministic: bool = True
     timeout_seconds: float = 0
     label: Optional[str] = None
+    construction_stop_case: Optional[Callable[[str], "ChatModelConformanceCase"]] = None
 
     @property
     def report_name(self) -> str:
@@ -878,6 +889,31 @@ async def _check_option_synonym_handling(
     )
 
 
+# The stop texts the construction-stop check builds the model with and
+# sends beside it; distinct from every other sentinel, so a match in the
+# recorded payload is this check's own.
+_CONSTRUCTION_STOP = "fairlib-conformance-construction-stop"
+_CALL_STOP = "fairlib-conformance-call-stop"
+
+
+def _stop_declaration(model: AbstractChatModel) -> Tuple[str, Optional[int], bool]:
+    """Whether the model carries stop and its declared limit, read by exact type."""
+    capabilities = model.get_model_capabilities()
+    if not exact_isinstance(capabilities, ModelCapabilities):
+        return (
+            "get_model_capabilities() did not return a ModelCapabilities, so "
+            "its stop-sequence limit is unknown",
+            None,
+            False,
+        )
+    declared = capabilities.generation_options
+    carries = type(declared) is frozenset and "stop" in declared
+    limit = capabilities.max_stop_sequences
+    if limit is not None and (type(limit) is not int or limit <= 0):
+        return "max_stop_sequences is not a positive int or None", None, carries
+    return "", limit, carries
+
+
 # The largest declared stop-count limit the check probes; a list one longer
 # is built and sent, so a larger declaration is skipped, never allocated.
 _MAX_PROBED_STOP_LIMIT = 256
@@ -894,28 +930,7 @@ async def _check_stop_sequence_limit(
     does not carry stop, or declares no limit, has nothing to prove here.
     """
     check = "stop_sequence_limit"
-
-    def _declared() -> Tuple[str, Optional[int], bool]:
-        capabilities = case.model.get_model_capabilities()
-        if not exact_isinstance(capabilities, ModelCapabilities):
-            return (
-                "get_model_capabilities() did not return a ModelCapabilities, so "
-                "its stop-sequence limit is unknown",
-                None,
-                False,
-            )
-        declared = capabilities.generation_options
-        carries = type(declared) is frozenset and "stop" in declared
-        limit = capabilities.max_stop_sequences
-        if limit is not None and (type(limit) is not int or limit <= 0):
-            return (
-                "max_stop_sequences is not a positive int or None",
-                None,
-                carries,
-            )
-        return "", limit, carries
-
-    error, limit, carries = await _off_loop(case, _declared)
+    error, limit, carries = await _off_loop(case, lambda: _stop_declaration(case.model))
     if error:
         return _failed(check, error)
     if not carries:
@@ -957,6 +972,122 @@ async def _check_stop_sequence_limit(
     return _passed(
         check,
         f"carries {limit} stop sequences and refuses {limit + 1} typed on every entry",
+    )
+
+
+async def _check_construction_stop_merge(
+    case: ChatModelConformanceCase,
+) -> ConformanceFinding:
+    """Pin the stop layers: a construction stop and a call stop add up.
+
+    Stop is a set of terminators, so a call's stop adds to the one the model
+    was built with rather than replacing it, and the combined list counts
+    against max_stop_sequences. A model built with one construction stop
+    carries it and a call's stop to the request; when the model declares a
+    limit N, that construction stop plus N call stops is refused with
+    ConfigurationError on every entry before any transport call. A case
+    that supplies no construction_stop_case, or a model that does not carry
+    stop, has nothing to prove here.
+    """
+    check = "construction_stop_merge"
+    factory = case.construction_stop_case
+    if factory is None:
+        return _skipped(
+            check, "the case supplies no model built with a construction stop"
+        )
+    try:
+        built = await _off_loop(case, lambda: factory(_CONSTRUCTION_STOP))
+    except Exception as exc:
+        return _failed(check, f"construction_stop_case raised {_failure_text(exc)}")
+    if not exact_isinstance(built, ChatModelConformanceCase):
+        return _failed(
+            check, "construction_stop_case did not return a ChatModelConformanceCase"
+        )
+    built_case = cast(ChatModelConformanceCase, built)
+    if not exact_isinstance(built_case.model, AbstractChatModel):
+        return _failed(
+            check, "the construction_stop_case model is not an AbstractChatModel"
+        )
+    # The built model runs under this case's bound and sample, and the built
+    # case's own hook observes its transport.
+    subject = ChatModelConformanceCase(
+        model=built_case.model,
+        sample_messages=case.sample_messages,
+        recorded_request=built_case.recorded_request,
+        deterministic=case.deterministic,
+        timeout_seconds=case.timeout_seconds,
+        label=case.label,
+    )
+    error, limit, carries = await _off_loop(
+        subject, lambda: _stop_declaration(subject.model)
+    )
+    if error:
+        return _failed(check, error)
+    if not carries:
+        return _skipped(check, "the model does not carry stop")
+    hook = subject.recorded_request
+    if hook is None and limit is None:
+        return _skipped(
+            check,
+            "the construction_stop_case has no recorded_request and the model "
+            "declares no stop-sequence limit, so nothing is observable",
+        )
+    carried_detail = ""
+    if limit is None or limit >= 2:
+        try:
+            await _acall(
+                subject,
+                lambda: subject.model.ainvoke(subject.messages, stop=[_CALL_STOP]),
+            )
+        except Exception as exc:
+            return _failed(
+                check,
+                f"a call stop beside the construction stop raised {_failure_text(exc)}",
+            )
+        if hook is not None:
+            payload = await _off_loop(subject, lambda: exact_str(repr(hook())))
+            for name, stop in (
+                ("construction", _CONSTRUCTION_STOP),
+                ("call", _CALL_STOP),
+            ):
+                if stop not in payload:
+                    return _failed(
+                        check,
+                        f"the {name} stop does not reach the request payload; a "
+                        "call's stop adds to the construction stop "
+                        "(_merged_option_layers), never replaces it",
+                    )
+            carried_detail = "carries the construction stop and a call stop together"
+    if limit is None:
+        return _passed(
+            check,
+            f"{carried_detail or 'accepts a call stop beside the construction stop'}; "
+            "the model declares no stop-sequence limit",
+        )
+    if limit > _MAX_PROBED_STOP_LIMIT:
+        return _skipped(
+            check,
+            f"the declared limit is too large to probe (over {_MAX_PROBED_STOP_LIMIT})",
+        )
+    stops = [f"{_CALL_STOP}-{index}" for index in range(limit)]
+    problem = await _refused_on_every_entry(
+        subject,
+        subject.messages,
+        {"stop": stops},
+        ConfigurationError,
+        f"the construction stop plus {limit} call stop sequences",
+    )
+    if problem is not None:
+        return _failed(
+            check,
+            f"{problem} (the model declares {limit}; the construction stop counts "
+            "against the limit with the call's)",
+        )
+    lead = f"{carried_detail}; " if carried_detail else ""
+    return _passed(
+        check,
+        f"{lead}refuses the construction stop plus {limit} call stops typed on "
+        f"every entry (the model declares {limit})",
     )
 
 
@@ -2047,6 +2178,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("output_budget_accepted", _check_output_budget),
     ("generation_option_handling", _check_generation_option_handling),
     ("stop_sequence_limit", _check_stop_sequence_limit),
+    ("construction_stop_merge", _check_construction_stop_merge),
     ("option_synonym_handling", _check_option_synonym_handling),
     ("model_invocation_event", _check_model_invocation_event),
     ("request_event", _check_request_event),

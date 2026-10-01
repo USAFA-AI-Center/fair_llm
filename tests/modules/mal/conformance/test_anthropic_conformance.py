@@ -61,8 +61,15 @@ class _FakeMessageStream:
         return final
 
 
-def _conforming_case() -> ChatModelConformanceCase:
-    adapter = AnthropicAdapter(api_key="conformance-key", model_name="claude-3-opus")
+def _conforming_case(options=None) -> ChatModelConformanceCase:
+    """The case over a fresh adapter; options are its construction options.
+
+    The case built without options supplies construction_stop_case, which
+    builds this case again with one construction stop.
+    """
+    adapter = AnthropicAdapter(
+        api_key="conformance-key", model_name="claude-3-opus", options=options
+    )
     response = MagicMock()
     # Real Claude replies often lead with thinking; pin that shape here.
     text_block = MagicMock(type="text", text=_REPLY)
@@ -126,6 +133,9 @@ def _conforming_case() -> ChatModelConformanceCase:
             images=(b"\xff\xd8\xffconformance-frame",),
         ),
         timeout_seconds=10,
+        construction_stop_case=(
+            None if options else lambda stop: _conforming_case({"stop": [stop]})
+        ),
     )
 
 
@@ -136,6 +146,8 @@ def _report(case: ChatModelConformanceCase):
 def test_anthropic_adapter_conforms():
     report = _report(_conforming_case())
     assert report.ok, report.render()
+    merge = next(f for f in report.findings if f.check == "construction_stop_merge")
+    assert merge.status is CheckStatus.PASSED, report.render()
 
 
 def test_anthropic_system_message_reaches_the_payload():
