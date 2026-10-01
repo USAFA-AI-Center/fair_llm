@@ -1602,3 +1602,33 @@ def test_a_failed_show_fails_only_the_tool_turn_request_and_is_retried():
     assert _ask_tool(adapter).content == "ok"
     assert len(client.show_posts()) == 2
     assert adapter.get_model_capabilities().tool_results is True
+
+
+@pytest.mark.parametrize("entry", ["ainvoke", "astream", "invoke", "stream"])
+def test_each_call_merges_and_checks_its_payload_options_once(entry):
+    adapter, client = _show_adapter(_ALL_SIGNALS, options={"stop": ["END"]})
+    original = adapter._payload_options
+    calls = []
+
+    def counting(kwargs):
+        calls.append(dict(kwargs))
+        return original(kwargs)
+
+    adapter._payload_options = counting
+    messages = [Message(role="user", content="hi")]
+
+    async def drain():
+        return [chunk async for chunk in adapter.astream(messages, stop="X")]
+
+    if entry == "ainvoke":
+        asyncio.run(adapter.ainvoke(messages, stop="X"))
+    elif entry == "invoke":
+        adapter.invoke(messages, stop="X")
+    elif entry == "stream":
+        # The routing double has no stream method; the payload is built first.
+        with pytest.raises(AttributeError):
+            list(adapter.stream(messages, stop="X"))
+    else:
+        with pytest.raises(AttributeError):
+            asyncio.run(drain())
+    assert len(calls) == 1

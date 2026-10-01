@@ -1352,7 +1352,7 @@ class SimpleAgent(BaseAgent):
             if self.llm.get_model_capabilities().tool_results is not True:
                 raise ConfigurationError(
                     f"{planner_name}.format_observation_for_memory returned a role "
-                    f"'tool' observation, but {type(self.llm).__name__} does not "
+                    f"'tool' observation, but {type_name(self.llm)} does not "
                     "declare tool_results; return a role 'user' observation."
                 )
             violation = tool_turn_violation([step_turn, observation])

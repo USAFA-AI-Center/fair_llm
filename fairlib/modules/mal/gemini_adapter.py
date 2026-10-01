@@ -377,8 +377,13 @@ class GeminiAdapter(AbstractChatModel):
                 rejects.
         """
         # The call's options override the construction-time defaults key by
-        # key, after both have been aliased and checked.
-        options = {**self.options, **self._generation_names(dict(kwargs))}
+        # key, after both have been aliased and checked; a call's stop
+        # sequences add to the construction ones.
+        options = self._merged_option_layers(
+            self.options,
+            self._generation_names(dict(kwargs)),
+            stop_name="stop_sequences",
+        )
         if system_instruction is not None:
             options["system_instruction"] = system_instruction
         try:

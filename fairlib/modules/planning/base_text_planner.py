@@ -378,19 +378,23 @@ class BaseTextPlanner(AbstractPlanner):
 
         When the model declares stop, this planner's own call also stops at
         _ACTION_BOUNDARY_STOP, so a model that goes on to write the tool's
-        observation itself is cut there. The boundary is appended to a copy
-        of the effective stop (the call's own, else the run's), once; it is
-        added at this call only and never enters the run's options. A model
-        that does not declare stop gets none. A tool input with a line that
-        starts with the boundary is cut there and fails to parse, and the
-        parse retries end in the typed parse failure, never a dispatched
-        half-call. When the model declares a stop-count limit
-        (max_stop_sequences) the effective stop plus the boundary must fit
-        it; otherwise the call is refused before any request is sent.
+        observation itself is cut there. Stop sequences add up across the
+        layers (the model's configured ones, the run's, the call's), so the
+        call carries the run's and its own stops, each once in that order,
+        with the boundary appended once; it is added at this call only and
+        never enters the run's options. A model that does not declare stop
+        gets none. A tool input with a line that starts with the boundary is
+        cut there and fails to parse, and the parse retries end in the typed
+        parse failure, never a dispatched half-call. When the model declares
+        a stop-count limit (max_stop_sequences) the run's and the call's
+        stops plus the boundary must fit it; otherwise the call is refused
+        before any request is sent. Stops configured on the model are the
+        adapter's own; its merged check refuses those past the limit.
 
         Raises:
-            ConfigurationError: When the effective stop already holds as many
-                sequences as the model takes, so the boundary cannot be added.
+            ConfigurationError: When the run's and the call's stops already
+                hold as many sequences as the model takes, so the boundary
+                cannot be added.
         """
         llm = self.llm
         if llm is None:
@@ -399,16 +403,22 @@ class BaseTextPlanner(AbstractPlanner):
         declared = capabilities.generation_options
         if type(declared) is not frozenset or "stop" not in declared:
             return options
-        stop = options.get("stop", current_generation_options().get("stop"))
-        if stop is None:
-            stops: List[str] = []
-        elif type(stop) is str:
-            stops = [stop]
-        elif type(stop) is list or type(stop) is tuple:
-            stops = list(stop)
-        else:
-            # A malformed stop is the model's option check to refuse, typed.
-            return options
+        stops: List[str] = []
+        for stop in (current_generation_options().get("stop"), options.get("stop")):
+            if stop is None:
+                continue
+            if type(stop) is str:
+                entries: List[object] = [stop]
+            elif type(stop) is list or type(stop) is tuple:
+                entries = list(stop)
+            else:
+                # A malformed stop is the model's option check to refuse, typed.
+                return options
+            for entry in entries:
+                if type(entry) is not str:
+                    return options
+                if entry not in stops:
+                    stops.append(entry)
         if _ACTION_BOUNDARY_STOP in stops:
             return options
         # Read by exact type, like the declaration above; a forged limit
@@ -419,8 +429,8 @@ class BaseTextPlanner(AbstractPlanner):
             raise ConfigurationError(
                 f"{type(self).__name__} cannot add its action boundary stop: the "
                 f"model takes at most {limit} stop {noun} per request and the "
-                f"call's stop has {len(stops)}, so pass at most {limit - 1} stop "
-                "sequences of your own."
+                f"run's and the call's stops hold {len(stops)}, so pass at most "
+                f"{limit - 1} stop sequences of your own."
             )
         return {**options, "stop": [*stops, _ACTION_BOUNDARY_STOP]}
 

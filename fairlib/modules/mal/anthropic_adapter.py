@@ -56,8 +56,8 @@ def _stop_carried(options: Dict[str, Any]) -> Dict[str, Any]:
 
     The option rule refuses a mapping that names both, so at most one is
     present; each layer (construction options, call options) is carried
-    before the merge, so a call's stop outranks a construction-time
-    stop_sequences the way every other call option outranks its default.
+    before the merge, so a call's stop under either spelling adds to a
+    construction stop under either spelling.
     """
     out = dict(options)
     if "stop" in out:
@@ -217,10 +217,16 @@ class AnthropicAdapter(AbstractChatModel):
         """The construction options under the call's checked options.
 
         Each layer carries stop under the API's name before the merge, so a
-        call option outranks a construction option under either spelling.
+        call option outranks a construction option under either spelling,
+        and a call's stop sequences add to the construction ones
+        (_merged_option_layers).
         """
         call = self._checked_call_options(kwargs)
-        return {**_stop_carried(self.options), **_stop_carried(call)}
+        return self._merged_option_layers(
+            _stop_carried(self.options),
+            _stop_carried(call),
+            stop_name="stop_sequences",
+        )
 
     def _prepare_messages(
         self, messages: List[Message]

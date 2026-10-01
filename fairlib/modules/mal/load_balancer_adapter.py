@@ -299,6 +299,9 @@ class LoadBalancerAdapter(AbstractChatModel):
                 f"Unsupported LoadBalancerAdapter option(s): "
                 f"{', '.join(map(repr, unsupported))}."
             )
+        # A keyword default is a generation default like an options entry, so
+        # it is held to the same option rule (stop shape and count).
+        self._checked_persisted_options(kwargs)
         self.default_gen_kwargs = {}
         for name, default in (("temperature", 0.7), ("max_tokens", 512)):
             if name in self.generation_options:
@@ -375,7 +378,10 @@ class LoadBalancerAdapter(AbstractChatModel):
         )
 
         try:
-            self._send_chat_request(dummy_messages, **probe_kwargs)
+            self._send_chat_request(
+                dummy_messages,
+                **self._merged_option_layers(self.default_gen_kwargs, probe_kwargs),
+            )
             if self.verbose:
                 logger.info("Model '%s' is loaded and ready", self.model)
         except Exception as e:
@@ -392,7 +398,8 @@ class LoadBalancerAdapter(AbstractChatModel):
         Args:
             messages: Message dicts in OpenAI format.
             retry: Whether to retry on transient failures.
-            **kwargs: Generation parameters overriding the defaults.
+            **kwargs: The request's generation parameters, the construction
+                defaults already merged in (_merged_option_layers).
 
         Returns:
             The parsed JSON response.
@@ -400,7 +407,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         Raises:
             DegradedResponse: If the request fails after any retry.
         """
-        gen_kwargs = {**self.default_gen_kwargs, **kwargs}
+        gen_kwargs = dict(kwargs)
         # The model and the messages are the adapter's, never a call's: a
         # per-call "model" would bypass the manager's supported-models check
         # and desync the trace from the model that served the run.
@@ -534,6 +541,9 @@ class LoadBalancerAdapter(AbstractChatModel):
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
+        # The construction defaults under the call's options, a call's stop
+        # sequences added to the construction ones; refused before any event.
+        gen_kwargs = self._merged_option_layers(self.default_gen_kwargs, kwargs)
         api_messages = self._messages_to_api_format(messages)
 
         # The per-attempt requests timeout is the wall-clock bound, so one
@@ -545,7 +555,7 @@ class LoadBalancerAdapter(AbstractChatModel):
             self._emit_request(
                 messages, [cast(Role, str(entry["role"])) for entry in api_messages]
             )
-            response = self._send_chat_request(api_messages, **kwargs)
+            response = self._send_chat_request(api_messages, **gen_kwargs)
 
             choices = response.get("choices", [])
             if not choices:

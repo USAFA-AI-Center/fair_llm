@@ -275,6 +275,12 @@ _INIT_OPTIONS = frozenset(
     }
 )
 
+# The constructor keywords that become generation defaults. Each passes the
+# same option rule as an options entry, at construction.
+_GENERATION_KEYWORDS = frozenset(
+    {"do_sample", "max_new_tokens", "stop", "temperature", "top_k", "top_p"}
+)
+
 # The neutral option names transformers reads only while sampling; greedy
 # decoding has no use for them and warns when a generate call carries them.
 _SAMPLING_OPTIONS = ("temperature", "top_k", "top_p")
@@ -501,6 +507,14 @@ class HuggingFaceAdapter(AbstractChatModel):
             configured.get("do_sample", kwargs.get("do_sample", True))
         )
         _refuse_greedy_sampling(self._do_sample, [*configured, *kwargs])
+        # A generation keyword is a generation default like an options entry,
+        # so it is held to the same option rule (stop shape and count, the
+        # names the decoding mode carries) before anything loads.
+        keywords = {
+            name: kwargs[name] for name in _GENERATION_KEYWORDS if name in kwargs
+        }
+        if keywords:
+            self._checked_persisted_options(keywords)
 
         if options is not None:
             options = self._checked_persisted_options(options)
@@ -1192,30 +1206,40 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        kwargs = self._checked_generation_call(kwargs)
+        return self._invoke_generation(messages, self._checked_generation_call(kwargs))
 
-        # Local inference has no transport to cancel, so the wall-clock bound
-        # is transformers' cooperative max_time deadline.
+    def _invoke_generation(
+        self, messages: List[Message], generation: Dict[str, Any]
+    ) -> Message:
+        """Run one checked generation inside the call's invocation block.
+
+        Local inference has no transport to cancel, so the wall-clock bound
+        is transformers' cooperative max_time deadline.
+        """
         with self._invocation(messages) as call:
-            return call.completed(self._generate(messages, **kwargs))
+            return call.completed(self._generate(messages, generation))
 
     def _checked_generation_call(self, kwargs: Mapping[str, Any]) -> Dict[str, Any]:
-        """Return a call's checked options, refusing sampling under greedy.
+        """Return a call's generation kwargs over the defaults, checked before any work.
 
         The shared check refuses a neutral option the adapter does not
         declare. A call may also switch decoding with its own do_sample,
         which must be a bool; a call that turns sampling off and still
-        names a sampling option is refused rather than quietly ignored.
+        names a sampling option is refused rather than quietly ignored. The
+        checked options are merged over the construction defaults here
+        (_generation_kwargs), so a stop list that the defaults and the call
+        take past the model's limit is refused before the request event.
 
         Raises:
             ConfigurationError: When the shared check refuses, do_sample
-                is not a bool, or a greedy call names a sampling option.
+                is not a bool, a greedy call names a sampling option, or
+                the merged stop list is refused.
         """
         options = self._checked_call_options(kwargs)
         if "do_sample" in options:
             do_sample = _checked_do_sample(options["do_sample"])
             _refuse_greedy_sampling(do_sample, options)
-        return options
+        return self._generation_kwargs(options)
 
     def _generation_kwargs(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
         """The call's generation kwargs over the defaults, shared names aliased.
@@ -1223,27 +1247,31 @@ class HuggingFaceAdapter(AbstractChatModel):
         max_tokens is the provider-neutral output budget every adapter
         accepts; transformers calls it max_new_tokens, and a call's budget
         under either name outranks the construction default (the option
-        rule refuses a call naming both). Under greedy decoding every
-        sampling field takes its neutral value, which replaces the adapter's
-        sampling defaults and keeps the model's own from being merged into
-        the call.
+        rule refuses a call naming both). A call's stop sequences add to the
+        construction ones (_merged_option_layers). Under greedy decoding
+        every sampling field takes its neutral value, which replaces the
+        adapter's sampling defaults and keeps the model's own from being
+        merged into the call.
         """
-        merged = {**self.default_gen_kwargs, **kwargs}
+        merged = self._merged_option_layers(self.default_gen_kwargs, kwargs)
         if "max_tokens" in merged:
             merged["max_new_tokens"] = merged.pop("max_tokens")
         if merged.get("do_sample") is False:
             merged.update(_GREEDY_NEUTRAL_SAMPLING)
         return merged
 
-    def _generate(self, messages: List[Message], **kwargs) -> Message:
-        """Run the pipeline once and build the reply with its usage record."""
+    def _generate(self, messages: List[Message], generation: Dict[str, Any]) -> Message:
+        """Run the pipeline once and build the reply with its usage record.
+
+        generation is the call's merged kwargs from _checked_generation_call.
+        """
         self._claim_generation()
         try:
             try:
                 prompt_string, used_chat_template = self._format_prompt(messages)
                 self._publish_request(messages, prompt_string)
                 add_special_tokens = not used_chat_template
-                generation = self._generation_kwargs(kwargs)
+                generation = dict(generation)
                 stops = _stop_strings(generation.pop("stop", None))
                 budget = generation.get("max_new_tokens")
                 # The pipeline tokenizes the prompt this same way, so the
@@ -1416,7 +1444,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                     skip_special_tokens=True,
                     timeout=self.timeout,
                 )
-                generation_args = self._generation_kwargs(kwargs)
+                generation_args = dict(kwargs)
                 stops = _stop_strings(generation_args.pop("stop", None))
                 cutter = _StopCutter(stops)
                 generation_args.pop("return_full_text", None)
@@ -1489,7 +1517,9 @@ class HuggingFaceAdapter(AbstractChatModel):
         kwargs = self._checked_generation_call(kwargs)
 
         if not TRANSFORMERS_V5:
-            result = await self.ainvoke(messages, **kwargs)
+            # The kwargs are already checked and merged, so the fallback runs
+            # the generation itself rather than checking them again in invoke.
+            result = await asyncio.to_thread(self._invoke_generation, messages, kwargs)
             yield result
             return
 
@@ -1516,7 +1546,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                     skip_special_tokens=True,
                     timeout=self.timeout,
                 )
-                generation_args = self._generation_kwargs(kwargs)
+                generation_args = dict(kwargs)
                 stops = _stop_strings(generation_args.pop("stop", None))
                 cutter = _StopCutter(stops)
                 generation_args.pop("return_full_text", None)

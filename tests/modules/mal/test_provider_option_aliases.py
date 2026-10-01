@@ -161,14 +161,14 @@ def test_anthropic_carries_stop_sequences_alone():
     assert body["stop_sequences"] == ["END"]
 
 
-def test_anthropic_a_calls_stop_outranks_a_construction_stop_sequences():
-    # Call options override construction defaults, under either spelling:
-    # the planner's boundary stop on a call is never shadowed by a
-    # construction-time stop_sequences.
+def test_anthropic_a_calls_stop_adds_to_a_construction_stop_sequences():
+    # Each layer is carried under the API's name before the merge, so a
+    # call's stop adds to a construction stop under either spelling: the
+    # planner's boundary stop never erases a configured one.
     body = _anthropic_body({"stop_sequences": ["DEFAULT"]}, stop=["CALL"])
-    assert body["stop_sequences"] == ["CALL"]
+    assert body["stop_sequences"] == ["DEFAULT", "CALL"]
     body = _anthropic_body({"stop": ["DEFAULT"]}, stop_sequences=["CALL"])
-    assert body["stop_sequences"] == ["CALL"]
+    assert body["stop_sequences"] == ["DEFAULT", "CALL"]
 
 
 def test_anthropic_construction_options_naming_both_are_refused():
@@ -183,3 +183,50 @@ def test_ollama_construction_options_naming_both_are_refused():
 
     with pytest.raises(ConfigurationError, match="num_predict"):
         OllamaAdapter(model_name="m", options={"max_tokens": 4, "num_predict": 8})
+
+
+def _declaring(names, aliases):
+    from tests.modules.planning.scripted_model import ReplyModel
+
+    class _Declaring(ReplyModel):
+        provider_option_names = names
+        provider_option_aliases = aliases
+
+    return _Declaring("ok")
+
+
+def test_a_proxy_whose_wrapped_mapping_raises_is_refused_typed():
+    from types import MappingProxyType
+
+    class _Hostile(dict):
+        def keys(self):
+            raise RuntimeError("hostile keys")
+
+        def items(self):
+            raise RuntimeError("hostile items")
+
+        def __iter__(self):
+            raise RuntimeError("hostile iter")
+
+    model = _declaring(
+        frozenset({"stop_sequences"}),
+        MappingProxyType(_Hostile({"stop_sequences": "stop"})),
+    )
+    with pytest.raises(ConfigurationError, match="provider_option_aliases"):
+        model._checked_option_names({})
+
+
+@pytest.mark.parametrize("value", ["", ["a"] * 3])
+def test_a_huge_declared_stop_synonym_is_named_bounded(value):
+    import dataclasses
+    from types import MappingProxyType
+
+    huge = "s" * 1_000_000
+    model = _declaring(frozenset({huge}), MappingProxyType({huge: "stop"}))
+    real = model.get_model_capabilities()
+    type(model).get_model_capabilities = lambda self: dataclasses.replace(
+        real, max_stop_sequences=2
+    )
+    with pytest.raises(ConfigurationError) as info:
+        model._checked_option_names({huge: value})
+    assert len(str(info.value)) < 1000

@@ -24,62 +24,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   assistant message carries `tool_calls`: `tool_calls` on any other role is
   refused with `ConfigurationError` naming its index, whatever the model
   declares, and the HuggingFace and Ollama payloads attach `tool_calls` only
-  to an assistant turn. Declared values: `OpenAIAdapter`, `AnthropicAdapter`, `GeminiAdapter` and
-  `LoadBalancerAdapter` declare `tool_results=False`; `OpenAIAdapter` also
-  declares `tool_calling=False` (it sends no tool definitions, and its reply
-  carries no `tool_calls`);
-  `HuggingFaceAdapter` decides at load by rendering a paired tool turn through
-  the tokenizer's chat template (True for the cached Qwen2.5, Qwen3-Coder and
-  Ministral-8B templates, False for gemma-3-12b-it, False before load);
-  `OllamaAdapter` reads it once from the server's `/api/show` reply on the
-  first request that carries a tool turn, under that call's deadline and
-  circuit breaker, and declares True only when the capabilities list contains
-  "tools" and the template renders both a tool-role turn and the assistant's
-  tool calls (False before that request; a request with no tool turn never
-  reads it and never fails because of it; a failed read raises
-  `DegradedResponse` on that request only and is read again by the next
-  request that carries a tool turn); on True it sends the assistant's calls
-  with object arguments and the tool turn in position. The shared checks are
-  `AbstractChatModel._checked_messages` and `tool_turn_violation`; conformance
-  checks `message_order_delivery`, `non_leading_system_refusal`,
-  `tool_result_handling` and `tool_calls_role_refusal`, and every input-side refusal (role, tool turn,
+  to an assistant turn. Declared values: `OpenAIAdapter`, `AnthropicAdapter`,
+  `GeminiAdapter` and `LoadBalancerAdapter` declare `tool_results=False`;
+  `OpenAIAdapter` also declares `tool_calling=False` (it sends no tool
+  definitions, and its reply carries no `tool_calls`); `HuggingFaceAdapter`
+  decides at load by rendering a paired tool turn through the tokenizer's chat
+  template (True for the cached Qwen2.5, Qwen3-Coder and Ministral-8B
+  templates, False for gemma-3-12b-it, False before load); `OllamaAdapter`
+  reads it once from the server's `/api/show` reply on the first request that
+  carries a tool turn, under that call's deadline and circuit breaker, and
+  declares True only when the capabilities list contains "tools" and the
+  template renders both a tool-role turn and the assistant's tool calls (False
+  before that request; a request with no tool turn never reads it and never
+  fails because of it; a failed read raises `DegradedResponse` on that request
+  only and is read again by the next request that carries a tool turn); on
+  True it sends the assistant's calls with object arguments and the tool turn
+  in position. The shared checks are `AbstractChatModel._checked_messages` and
+  `tool_turn_violation`; conformance checks `message_order_delivery`,
+  `non_leading_system_refusal`, `tool_result_handling` and
+  `tool_calls_role_refusal`, and every input-side refusal (role, tool turn,
   capability gate, image) is checked on `invoke`, `ainvoke`, `stream` and
   `astream`. The contract holds at the message level: on the HuggingFace and
   Ollama routes a template's control strings inside message content are
   tokenized as control tokens, so content can still open a turn at the token
-  level (docs/THREAT_MODEL.md). Migration: a third-party adapter adds `tool_results=` to its record and
-  calls `self._checked_messages(messages)` where it builds provider messages;
-  a caller that sends system text mid-conversation sends it as a user turn; a
-  caller that sends a role "tool" message to a model that declares
-  `tool_results=False` sends the result as user text itself; `GeminiAdapter`
-  refuses such a message like every other adapter.
+  level (docs/THREAT_MODEL.md). Migration: a third-party adapter adds
+  `tool_results=` to its record and calls `self._checked_messages(messages)`
+  where it builds provider messages; a caller that sends system text
+  mid-conversation sends it as a user turn; a caller that sends a role "tool"
+  message to a model that declares `tool_results=False` sends the result as
+  user text itself; `GeminiAdapter` refuses such a message like every other
+  adapter.
 
 - **Breaking:** provider synonyms of neutral generation options are declared
   on the interface. `AbstractChatModel.provider_option_aliases` maps a
   provider option name to the neutral option it spells (empty by default);
-  each synonym is one of the adapter's `provider_option_names` and each
-  target a name in `GENERATION_OPTION_NAMES`, and a malformed declaration is
-  refused with `ConfigurationError` on every option check. The option rule
-  applies the neutral option's checks to a synonym's value (a `stop_sequences`
-  value gets the stop shape and `max_stop_sequences` count checks) and refuses
-  a call, or a constructor `options` mapping, that names a neutral option
-  together with a synonym of it, or two synonyms of one neutral option, with
-  `ConfigurationError` naming both, before any transport call. A run's
-  options count as named in the call they apply to. Declarations:
-  `GeminiAdapter` `stop_sequences` -> `stop` and `max_output_tokens` ->
-  `max_tokens`; `AnthropicAdapter` `stop_sequences` -> `stop`;
-  `OpenAIAdapter` `max_completion_tokens` -> `max_tokens`;
-  `HuggingFaceAdapter` `max_new_tokens` -> `max_tokens`; `OllamaAdapter`
-  `num_predict` -> `max_tokens`. `AnthropicAdapter` and `OllamaAdapter`
-  refuse a call naming both spellings, as every adapter does, and
-  `GeminiAdapter` refuses one whatever the key order. A call
-  option outranks a construction option under either spelling; on
-  `AnthropicAdapter` a call's `stop` outranks a construction-time
-  `stop_sequences`. Constructor keywords outside `options` (the
-  `HuggingFaceAdapter` `max_new_tokens=` keyword) keep their own handling.
-  Conformance check `option_synonym_handling`. Migration: name one spelling
-  per call; a third-party adapter that accepts a provider spelling of a
-  neutral option declares it in `provider_option_aliases`.
+  each synonym is one of the adapter's `provider_option_names` and each target
+  a name in `GENERATION_OPTION_NAMES`, and a malformed declaration is refused
+  with `ConfigurationError` on every option check. The option rule applies the
+  neutral option's checks to a synonym's value (a `stop_sequences` value gets
+  the stop shape and `max_stop_sequences` count checks) and refuses a call, or
+  a constructor `options` mapping, that names a neutral option together with a
+  synonym of it, or two synonyms of one neutral option, with
+  `ConfigurationError` naming both, before any transport call. A run's options
+  count as named in the call they apply to. Declarations: `GeminiAdapter`
+  `stop_sequences` -> `stop` and `max_output_tokens` -> `max_tokens`;
+  `AnthropicAdapter` `stop_sequences` -> `stop`; `OpenAIAdapter`
+  `max_completion_tokens` -> `max_tokens`; `HuggingFaceAdapter`
+  `max_new_tokens` -> `max_tokens`; `OllamaAdapter` `num_predict` ->
+  `max_tokens`. `AnthropicAdapter` and `OllamaAdapter` refuse a call naming
+  both spellings, as every adapter does, and `GeminiAdapter` refuses one
+  whatever the key order. A call option outranks a construction option under
+  either spelling, except stop, whose sequences add up (see the stop entry
+  below). A constructor keyword that becomes a generation default (the
+  `HuggingFaceAdapter` `do_sample=`, `max_new_tokens=`, `stop=`,
+  `temperature=`, `top_k=` and `top_p=` keywords, and the
+  `LoadBalancerAdapter` keyword defaults) is held to the same option rule at
+  construction, so `HuggingFaceAdapter(stop="")` is refused with
+  `ConfigurationError`. Conformance check `option_synonym_handling`.
+  Migration: name one spelling per call; a third-party adapter that accepts a
+  provider spelling of a neutral option declares it in
+  `provider_option_aliases`.
 
 - **Breaking:** `HuggingFaceAdapter` raises `ConfigurationError` carrying the
   template's own message when a chat template refuses the conversation. The
@@ -192,6 +196,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first stop string and the reply is cut before it, streams included); the
   text planners add the observation label as a stop sequence to their own
   call when the model declares `stop`.
+
+- **Breaking:** a call's stop sequences add to the model's configured ones.
+  Stop is a set of terminators, and its layers combine in order: the model's
+  construction stop (an `options` entry or a constructor keyword), then the
+  run's (`generation_options_scope`), then the call's, each sequence kept once
+  at its first position. Every other option keeps "a later layer wins per
+  name". The merged list is held to `max_stop_sequences`, so a construction
+  stop counts against the limit: an `OpenAIAdapter` built with four stops
+  refuses a text planner's call (which adds its action boundary) with
+  `ConfigurationError` before any request is sent. The shared rule is
+  `AbstractChatModel._merged_option_layers`, which every shipped adapter's
+  layer merge uses (each layer aliased onto the wire spelling first). A text
+  planner's boundary stop rides beside a stop configured on the model, and its
+  own limit check counts the run's and the call's stops together. Migration: a
+  caller that relied on a call's stop replacing the construction stop builds
+  the model without it; a third-party adapter that holds construction options
+  merges them through `_merged_option_layers`.
 
 - **Breaking:** `ModelCapabilities` requires `max_stop_sequences`, the most
   stop sequences the provider takes in one request (`None` for no limit; a

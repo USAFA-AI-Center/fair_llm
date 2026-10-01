@@ -552,3 +552,29 @@ class TestTheObservationIsCheckedAtCommit:
         assert await agent.arun("hi") == "done"
         history = await agent.memory.aget_history()
         assert [m.role for m in history] == ["user", "assistant", "tool", "assistant"]
+
+
+def test_a_tool_observation_check_names_a_model_whose_type_name_raises():
+    from types import SimpleNamespace
+
+    from fairlib.core.errors import ConfigurationError
+
+    class _NamelessMeta(type):
+        @property
+        def __name__(cls):
+            raise RuntimeError("hostile name")
+
+    class _NamelessModel(metaclass=_NamelessMeta):
+        def get_model_capabilities(self):
+            return _DummyLLM().get_model_capabilities()
+
+    fake = SimpleNamespace(planner=object(), llm=_NamelessModel())
+    observation = Message(
+        role="tool",
+        content="x",
+        tool_call_id="c1",
+        metadata={OBSERVATION_MARKER_KEY: True},
+    )
+    step = Message(role="assistant", content="")
+    with pytest.raises(ConfigurationError, match="does not declare tool_results"):
+        SimpleAgent._checked_observation(fake, step, observation)

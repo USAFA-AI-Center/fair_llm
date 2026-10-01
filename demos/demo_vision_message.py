@@ -69,14 +69,14 @@ def build_recording_adapter(vision: bool) -> ChatModelConformanceCase:
     """One live adapter, hooked to record the payload each call builds."""
     adapter = OllamaAdapter(model_name=MODEL_NAME, vision=vision)
     recorded = {}
-    original_prepare = adapter._prepare_payload
+    original_body = adapter._payload_body
 
-    def recording_prepare(messages, stream, **kwargs):
-        payload = original_prepare(messages, stream, **kwargs)
+    def recording_body(messages, stream, options):
+        payload = original_body(messages, stream, options)
         recorded["json"] = payload
         return payload
 
-    adapter._prepare_payload = recording_prepare
+    adapter._payload_body = recording_body
 
     return ChatModelConformanceCase(
         model=adapter,

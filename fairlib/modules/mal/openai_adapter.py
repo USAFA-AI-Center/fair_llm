@@ -164,9 +164,13 @@ class OpenAIAdapter(AbstractChatModel):
         return cast("List[ChatCompletionMessageParam]", prepared_messages)
 
     def _request_options(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        """Merge call options; call-time max_tokens overrides a stored budget."""
+        """Merge call options over the stored ones; stop sequences add up.
+
+        A call-time max_tokens overrides a stored budget; a call's stop
+        sequences add to the construction stop (_merged_option_layers).
+        """
         call = self._normalize_token_budget(self._checked_call_options(kwargs))
-        return {**self.options, **call}
+        return self._merged_option_layers(self.options, call)
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """

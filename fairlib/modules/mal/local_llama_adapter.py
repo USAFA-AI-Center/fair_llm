@@ -308,15 +308,18 @@ class OllamaAdapter(AbstractChatModel):
         """The generation options a payload carries, refused when JSON cannot encode them.
 
         Each layer is aliased before the merge, so a call's max_tokens
-        outranks a construction-time num_predict; a call naming both is
-        refused by the option rule before this runs.
+        outranks a construction-time num_predict (a call naming both is
+        refused by the option rule before this runs), and a call's stop
+        sequences add to the construction ones.
 
         Raises:
             ConfigurationError: When a value cannot be serialized as JSON;
                 the body goes to the endpoint as JSON, so this is a wiring
                 error the caller fixes, not a raw error out of the transport.
         """
-        options = {**_ollama_options(self.options), **_ollama_options(kwargs)}
+        options = self._merged_option_layers(
+            _ollama_options(self.options), _ollama_options(kwargs)
+        )
         try:
             json.dumps(options)
         except (TypeError, ValueError) as exc:
@@ -388,7 +391,13 @@ class OllamaAdapter(AbstractChatModel):
     def _prepare_payload(
         self, messages: List[Message], stream: bool, **kwargs: Any
     ) -> Dict[str, Any]:
-        """Build the JSON payload for the Ollama chat endpoint.
+        """Build the JSON payload for the Ollama chat endpoint from a call's options."""
+        return self._payload_body(messages, stream, self._payload_options(kwargs))
+
+    def _payload_body(
+        self, messages: List[Message], stream: bool, options: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Build the JSON payload from the options _payload_options returned.
 
         The messages are sent as given, in order, after the role contract is
         checked against the record the /api/show read settled. When the
@@ -425,7 +434,7 @@ class OllamaAdapter(AbstractChatModel):
             "model": self.model_name,
             "messages": dict_messages,
             "stream": stream,
-            "options": self._payload_options(kwargs),
+            "options": options,
         }
 
     async def _publish_request(
@@ -503,9 +512,9 @@ class OllamaAdapter(AbstractChatModel):
             # A refused option sends nothing; a request carrying a tool turn
             # reads /api/show before the payload is built, so the record the
             # payload is checked against is settled.
-            self._payload_options(kwargs)
+            options = self._payload_options(kwargs)
             await self._settle_record(messages, client)
-            payload = self._prepare_payload(messages, stream=False, **kwargs)
+            payload = self._payload_body(messages, False, options)
             await self._publish_request(messages, payload, client)
 
             async def _call() -> Message:
@@ -579,9 +588,9 @@ class OllamaAdapter(AbstractChatModel):
         self, messages: List[Message], client: Any, **kwargs: Any
     ) -> AsyncIterator[Message]:
         """Stream one chat call on the given client, resilience included."""
-        self._payload_options(kwargs)
+        options = self._payload_options(kwargs)
         await self._settle_record(messages, client)
-        payload = self._prepare_payload(messages, stream=True, **kwargs)
+        payload = self._payload_body(messages, True, options)
         await self._publish_request(messages, payload, client)
 
         async def _call() -> AsyncIterator[Message]:

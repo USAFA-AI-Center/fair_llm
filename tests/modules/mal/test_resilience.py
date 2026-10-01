@@ -260,3 +260,18 @@ class TestEmitContract:
             asyncio.run(Resilience(provider="p", emit=_ignore).invoke_async(call))
             is marker
         )
+
+
+class _NamelessMeta(type):
+    @property
+    def __name__(cls):  # noqa: D401 - a hostile metaclass
+        raise RuntimeError("hostile name")
+
+
+class _Nameless(metaclass=_NamelessMeta):
+    pass
+
+
+def test_an_uncallable_emit_whose_type_name_raises_is_refused_typed():
+    with pytest.raises(ConfigurationError, match="requires emit"):
+        Resilience(provider="p", emit=_Nameless())

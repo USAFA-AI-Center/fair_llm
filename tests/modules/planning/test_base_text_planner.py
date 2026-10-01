@@ -453,7 +453,7 @@ class TestActionBoundaryStop:
             asyncio.run(planner.aplan(HISTORY, "q", generation_options={"stop": stop}))
         text = str(info.value)
         assert "at most 4 stop sequences" in text
-        assert f"the call's stop has {len(stop)}" in text
+        assert f"the run's and the call's stops hold {len(stop)}" in text
         assert "action boundary" in text
         assert llm.calls == 0
 
@@ -517,3 +517,30 @@ class TestActionBoundaryStop:
             asyncio.run(agent.arun("go"))
         assert all(kwargs["stop"][-1] == BOUNDARY for kwargs in llm.kwargs_seen)
         assert len(llm.kwargs_seen) >= 2
+
+
+def test_the_boundary_limit_counts_the_run_s_and_the_call_s_stops_together():
+    from fairlib.core.generation_options import generation_options_scope
+
+    llm = _RecordingLLM(TestActionBoundaryStop._FINAL)
+    llm.max_stop = 2
+    planner = SimpleReActPlanner(llm, _registry(1))
+    with generation_options_scope({"stop": ["RUN"]}):
+        with pytest.raises(ConfigurationError) as info:
+            asyncio.run(
+                planner.aplan(HISTORY, "q", generation_options={"stop": ["CALL"]})
+            )
+    assert "at most 2 stop sequences" in str(info.value)
+    assert llm.calls == 0
+
+
+def test_the_boundary_rides_the_run_s_and_the_call_s_stops_in_layer_order():
+    from fairlib.core.generation_options import generation_options_scope
+
+    llm = _RecordingLLM(TestActionBoundaryStop._FINAL)
+    planner = SimpleReActPlanner(llm, _registry(1))
+    with generation_options_scope({"stop": ["RUN", "BOTH"]}):
+        asyncio.run(
+            planner.aplan(HISTORY, "q", generation_options={"stop": ["BOTH", "CALL"]})
+        )
+    assert llm.kwargs_seen == [{"stop": ["RUN", "BOTH", "CALL", BOUNDARY]}]

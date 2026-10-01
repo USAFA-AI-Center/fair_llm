@@ -17,6 +17,7 @@ from typing import AsyncIterator, Awaitable, Callable, Optional, TypeVar, Union
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.events import BreakerStateChangeEvent, FairlibEvent
+from fairlib.core.limits import type_name
 from fairlib.core.message import Message
 from fairlib.modules.mal.circuit_breaker import (
     CircuitBreakerRegistry,
@@ -55,7 +56,7 @@ class Resilience:
         if not callable(emit):
             raise ConfigurationError(
                 "Resilience requires emit, the callable that delivers its "
-                f"breaker state changes; got {type(emit).__name__}."
+                f"breaker state changes; got {type_name(emit)}."
             )
         self.provider = provider
         self.timeout = self.normalize_timeout(timeout)

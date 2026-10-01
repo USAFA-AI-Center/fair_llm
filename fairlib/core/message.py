@@ -589,9 +589,10 @@ def tool_turn_violation(messages: Sequence[Message]) -> Optional[str]:
     mapping}}. A role "tool" message carries a non-empty str tool_call_id
     equal to the id of an entry on the nearest preceding assistant message,
     with only role "tool" messages between them. The ids of one assistant
-    message are distinct, and each is answered at most once. The text names the index of
-    the offending message and the rule. An assistant call left unanswered is
-    not a violation here; the provider or the template refuses it.
+    message are distinct, and each is answered at most once. The text names
+    the index of the offending message and the rule. An assistant call left
+    unanswered is not a violation here; the provider or the template
+    refuses it.
     """
     open_ids: Set[str] = set()
     answered: Set[str] = set()

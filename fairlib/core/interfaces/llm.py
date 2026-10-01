@@ -305,8 +305,18 @@ def _provider_option_aliases(
             f"{adapter} provider_option_aliases must be a mapping of provider "
             f"option names to neutral option names, got {type_name(declared)}."
         )
+    try:
+        # A proxy's read runs the wrapped mapping's own methods, which a
+        # declaration may define to raise; that is refused typed, never
+        # raised raw out of the option check.
+        entries = list(dict(cast(Mapping[object, object], declared)).items())
+    except Exception as exc:  # noqa: BLE001 - a hostile declaration is refused
+        raise ConfigurationError(
+            f"{adapter} provider_option_aliases could not be read: "
+            f"{exception_type_name(exc)}."
+        ) from exc
     aliases: Dict[str, str] = {}
-    for synonym, target in dict(cast(Mapping[object, object], declared)).items():
+    for synonym, target in entries:
         if type(synonym) is not str or type(target) is not str:
             raise ConfigurationError(
                 f"{adapter} provider_option_aliases must map a str provider name "
@@ -351,8 +361,12 @@ def _check_stop_value(adapter: str, value: object, name: str = "stop") -> None:
 
 
 def _stop_label(name: str) -> str:
-    """The option name a stop refusal names: stop, or a synonym spelled as one."""
-    return "stop" if name == "stop" else f"{name} (stop)"
+    """The option name a stop refusal names: stop, or a synonym spelled as one.
+
+    A synonym is a declared name, so it is rendered bounded and quoted like
+    every other option name a refusal shows.
+    """
+    return "stop" if name == "stop" else f"{option_name_labels([name])} (stop)"
 
 
 def _stop_sequence_limit(capabilities: object) -> Optional[int]:
@@ -382,6 +396,43 @@ def _check_stop_count(
             f"{adapter} refuses the {_stop_label(name)} option: the model takes at "
             f"most {limit} stop {noun} per request, got {count}."
         )
+
+
+def _stop_entries(value: object) -> List[str]:
+    """The sequences of a stop value whose shape was checked: a str is one."""
+    if type(value) is str:
+        return [value]
+    return list(cast(Sequence[str], value))
+
+
+def _merged_stop(
+    adapter: str, values: Sequence[object], capabilities: object, name: str = "stop"
+) -> List[str]:
+    """The stop layers combined in order, each sequence kept once at its first position.
+
+    Each layer's value is checked for shape first; the merged list is then
+    held to the record's max_stop_sequences, so stops configured on a model
+    count against the limit together with a call's.
+
+    Raises:
+        ConfigurationError: When a layer's stop value has the wrong shape,
+            or the merged list holds more sequences than the model takes.
+    """
+    merged: List[str] = []
+    for value in values:
+        _check_stop_value(adapter, value, name)
+        for entry in _stop_entries(value):
+            if entry not in merged:
+                merged.append(entry)
+    limit = _stop_sequence_limit(capabilities)
+    if limit is not None and len(merged) > limit:
+        noun = "sequence" if limit == 1 else "sequences"
+        raise ConfigurationError(
+            f"{adapter} refuses the {_stop_label(name)} option: the model takes at "
+            f"most {limit} stop {noun} per request, got {len(merged)} once the "
+            "stops configured on the model, the run and the call are combined."
+        )
+    return merged
 
 
 @dataclass(frozen=True)
@@ -415,8 +466,10 @@ class ModelCapabilities:
     an adapter decides it; a model that carries stop and declares a limit
     refuses a longer stop list with ConfigurationError before any transport
     call (the option check every entry runs), never sends it for the
-    provider to reject. A caller that adds stops of its own, as the text
-    planners add their action boundary, reads the limit first.
+    provider to reject. The list counted is the stops configured on the
+    model, the run's and the call's combined (_merged_option_layers). A
+    caller that adds stops of its own, as the text planners add their
+    action boundary, reads the limit first.
 
     A value of the wrong type, a window or a stop limit that is not a
     positive int, or an option name outside the neutral vocabulary is
@@ -818,13 +871,15 @@ class AbstractChatModel(abc.ABC):
         so tool_calls on any other role is refused whatever the capabilities
         declare; system messages form a leading run only, so a system message
         after any non-system message is refused, never moved or sent in
-        place; and the tool-turn rule of the model's capabilities holds. A model that declares tool_results False refuses every role
-        "tool" message and every assistant message carrying tool_calls; a
-        model that declares it True refuses what tool_turn_violation
-        reports (an unkeyed or unpaired tool turn, a malformed tool_calls
-        entry). Nothing is reordered, merged or dropped. Adjacent same-role
-        turns, a history ending on an assistant turn and an assistant call
-        left unanswered are not refused here; the provider or the template
+        place; and the tool-turn rule of the model's capabilities holds.
+
+        A model that declares tool_results False refuses every role "tool"
+        message and every assistant message carrying tool_calls; a model
+        that declares it True refuses what tool_turn_violation reports (an
+        unkeyed or unpaired tool turn, a malformed tool_calls entry).
+        Nothing is reordered, merged or dropped. Adjacent same-role turns, a
+        history ending on an assistant turn and an assistant call left
+        unanswered are not refused here; the provider or the template
         refuses those, and the adapter types that refusal.
 
         Raises:
@@ -888,8 +943,10 @@ class AbstractChatModel(abc.ABC):
         follows sees the name the check saw, whatever the caller's key
         object says about its own equality. The options of the run in
         progress (current_generation_options) are applied under the call's
-        own keywords, a call keyword winning per name, so every model call a
-        run causes carries them; the merged names are held to the option
+        own keywords, a call keyword winning per name except stop, whose
+        sequences add to the run's (the call's own after the run's, each
+        kept once), so every model call a run causes carries them. The
+        call's own options and the merged ones are each held to the option
         rule of _checked_option_names, so a run option this model does not
         carry is refused, never dropped.
 
@@ -898,7 +955,51 @@ class AbstractChatModel(abc.ABC):
                 the same name, or a name breaks the option rule.
         """
         options = canonical_option_names(kwargs, f"{type_name(self)} call options")
-        return self._checked_option_names({**current_generation_options(), **options})
+        self._checked_option_names(options)
+        run = current_generation_options()
+        merged = {**run, **options}
+        # A run's options are neutral names only, so its stop is spelled stop;
+        # a call's stop adds to it rather than replacing it.
+        if "stop" in run and "stop" in options:
+            merged["stop"] = _merged_stop(
+                type_name(self),
+                [run["stop"], options["stop"]],
+                self.get_model_capabilities(),
+            )
+        return self._checked_option_names(merged)
+
+    def _merged_option_layers(
+        self, *layers: Mapping[str, Any], stop_name: str = "stop"
+    ) -> Dict[str, Any]:
+        """Merge option layers given earliest first; stop sequences add up.
+
+        Every adapter that holds construction options merges them with a
+        call's checked options through this one rule: a later layer's value
+        wins per name, except the stop entry (named stop_name, the spelling
+        the adapter carries each layer under), which is every layer's stop
+        sequences combined in layer order, each kept once at its first
+        position. The layers are construction (options or a constructor
+        keyword), then the call's checked options, which already carry the
+        run's (_checked_call_options). Each layer's stop is checked for
+        shape and the merged list is held to max_stop_sequences, so a stop
+        configured on the model counts against the limit with the call's.
+
+        Raises:
+            ConfigurationError: When a layer's stop value has the wrong shape,
+                or the merged stop list holds more sequences than the model
+                declares it takes. Nothing has been sent.
+        """
+        merged: Dict[str, Any] = {}
+        stops: List[object] = []
+        for layer in layers:
+            merged.update(layer)
+            if stop_name in layer:
+                stops.append(layer[stop_name])
+        if stops:
+            merged[stop_name] = _merged_stop(
+                type_name(self), stops, self.get_model_capabilities(), stop_name
+            )
+        return merged
 
     def _checked_persisted_options(self, kwargs: Mapping[str, Any]) -> Dict[str, Any]:
         """Validate constructor options that describe_config may persist.
