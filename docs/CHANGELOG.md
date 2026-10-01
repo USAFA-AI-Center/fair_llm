@@ -38,6 +38,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `datetime.now().astimezone()` where code called
   `DateContextMixin().get_current_date_context()`.
 
+- **Breaking:** a planner whose `max_actions_per_turn` is above 1
+  (`MultiActionReActPlanner`) shows each tool's declared effect in its catalog
+  and one generated sentence, the first catalog line, saying which adjacent
+  calls run at the same time, from `SideEffect.parallel_safe` and
+  `tool_dispatch.parallel_read_only`, the rule `AbstractToolExecutor` states;
+  `PromptBuilder.add_tool_registry(registry, *, show_scheduling=False)` and
+  `ToolCatalogEntry(..., *, side_effect=None, parallel_read_only=True)` render
+  it. `MultiActionReActPlanner` states only the per-turn ceiling; the executor
+  decides what runs together.
+
 - **Breaking:** the message-role contract on `AbstractChatModel`. An adapter
   sends messages as given: the leading run of system messages is the system
   instruction, and a system message after any non-system message is refused
@@ -1483,6 +1493,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SideEffect member, else MUTATING (missing, None or any other value), the one
   read the executor and the catalog use; `ToolCallResult.side_effect` and the
   scheduled groups carry MUTATING for a tool declaring no member.
+
+- `render_side_effect_hint` and `render_scheduling_rule` in
+  `fairlib.core.prompts`.
 
 - `AppSettings.prompts` (`PromptsSettings`: `temporal_context`,
   `temporal_context_time`); `PromptContent.temporal_context`;

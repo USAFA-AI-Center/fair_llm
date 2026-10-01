@@ -55,9 +55,11 @@ logger = get_logger(__name__)
 
 
 class MultiActionReActPlanner(BaseTextPlanner):
-    """A ReAct planner that can issue several independent tool calls per turn.
+    """A ReAct planner that can issue several tool calls per turn.
 
-    Returns a ToolCallBatch for every tool-calling turn (a single-call turn
+    The executor decides which calls of a turn run at the same time; the
+    catalog states that schedule from each tool's declared side effect, and
+    the format rules state only the per-turn ceiling. Returns a ToolCallBatch for every tool-calling turn (a single-call turn
     is a batch of one) and a FinalAnswer when the model emits the
     'final_answer' action. A custom prompt_builder has the mandatory JSON
     format instructions merged automatically.
@@ -117,12 +119,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 "'tool_name' (string) and 'tool_input': a JSON object mapping the tool's "
                 "input field names to values, or the value itself for a tool with one "
                 f"input field. {FINAL_ANSWER_INPUT_RULE}\n\n"
-                "Put SEVERAL actions in the array only when they are INDEPENDENT and "
-                "could run at the same time (for example, several lookups that do not "
-                "depend on each other's result). If one action's input depends on "
-                "another's result, emit just that one action this turn and wait for "
-                f"its Observation. Never issue more than {self._max_actions_per_turn} "
-                "actions in one turn; split larger work across turns. To finish, "
+                f"A turn holds at most {self._max_actions_per_turn} actions. To finish, "
                 "emit a single action whose tool_name is 'final_answer'.",
                 name="response_format",
             ),

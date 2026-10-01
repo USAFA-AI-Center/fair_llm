@@ -16,6 +16,7 @@ import difflib
 import os
 from pathlib import Path
 
+import pytest
 from pydantic import BaseModel, Field
 
 from fairlib.core.interfaces.tools import (
@@ -53,7 +54,7 @@ class _EchoTool(AbstractTool):
     description = "Echoes the input string."
     input_schema = StringInput
     output_schema = TextResult
-    side_effect = SideEffect.READ_ONLY
+    side_effect = SideEffect.MUTATING
 
     async def acall(self, tool_input: StringInput) -> ToolOutput:
         return TextResult(result=tool_input.input)
@@ -173,9 +174,10 @@ def test_multi_action_planner_prompt_snapshot():
 
 
 def test_multi_action_prompt_states_batching_rule_once():
-    # The batching rule lives ONLY in the mandatory format instructions, the
-    # ceiling is advertised once, and fairlib contributes no examples - the
-    # prompt is contract and catalog, nothing else.
+    # The planner states only its per-turn ceiling; the schedule is the
+    # catalog's generated rule, stated once as the first catalog line, and
+    # fairlib contributes no examples - the prompt is contract and catalog.
+    from fairlib.core.prompts import render_scheduling_rule
     from fairlib.modules.planning.multi_action_planner import (
         MultiActionReActPlanner,
     )
@@ -185,16 +187,52 @@ def test_multi_action_prompt_states_batching_rule_once():
     )
     messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
     system_prompt = messages[0].content
-    assert (
-        system_prompt.count(
-            "Put SEVERAL actions in the array only when they are INDEPENDENT"
-        )
-        == 1
-    ), "batching rule must be stated exactly once (in the mandatory rules)"
-    assert system_prompt.count("Never issue more than 16") == 1
+    rule = render_scheduling_rule(True)
+    assert system_prompt.count(rule) == 1
+    assert f"# --- Available Tools ---\n{rule}\n" in system_prompt
+    assert "INDEPENDENT" not in system_prompt
+    assert "wait for its Observation" not in system_prompt
+    assert system_prompt.count("at most 16") == 1
     assert "--- Example" not in system_prompt, (
         "fairlib ships no examples; any example in a bare prompt is a leak"
     )
+
+
+def _planner(kind: str, **kwargs):
+    if kind == "react":
+        from fairlib.modules.planning.react_planner import ReActPlanner
+
+        return ReActPlanner(llm=None, tool_registry=_registry(), **kwargs)
+    if kind == "simple_react":
+        from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+
+        return SimpleReActPlanner(llm=None, tool_registry=_registry(), **kwargs)
+    from fairlib.modules.planning.multi_action_planner import (
+        MultiActionReActPlanner,
+    )
+
+    return MultiActionReActPlanner(llm=None, tool_registry=_registry(), **kwargs)
+
+
+def _assert_no_schedule(system_prompt: str) -> None:
+    from fairlib.core.prompts import render_scheduling_rule
+
+    assert "Effect:" not in system_prompt
+    assert render_scheduling_rule(True) not in system_prompt
+    assert render_scheduling_rule(False) not in system_prompt
+
+
+@pytest.mark.parametrize("kind", ["react", "simple_react"])
+def test_react_and_simple_react_catalogs_carry_no_effect_line(kind):
+    planner = _planner(kind)
+    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+    _assert_no_schedule(messages[0].content)
+
+
+def test_a_multi_action_planner_with_ceiling_one_shows_no_schedule():
+    planner = _planner("multi_action", max_actions_per_turn=1)
+    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+    _assert_no_schedule(messages[0].content)
 
 
 def test_user_builder_merge_snapshot():

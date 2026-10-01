@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Iterable, List, Optional, Type, Union
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.interfaces.tools import AbstractToolRegistry, scheduling_side_effect
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.message import Message, coalesce_user_turns
 from fairlib.core.prompts.items import (
@@ -20,6 +20,7 @@ from fairlib.core.prompts.items import (
     entry_name,
     repeated_names,
 )
+from fairlib.core.prompts.schema_render import render_scheduling_rule
 
 _NamedItem = Union[FormatInstruction, Example]
 
@@ -92,6 +93,9 @@ class PromptBuilder:
         self.format_instructions: List[FormatInstruction] = []
         self.examples: List[Example] = []
         self.temporal_context: Optional[bool] = None
+        # The scheduling rule the catalog opens with, set by add_tool_registry
+        # for a planner that issues several calls per turn.
+        self._scheduling_rule: Optional[str] = None
 
     def clone(self) -> "PromptBuilder":
         """Return a deep copy of this builder."""
@@ -165,16 +169,50 @@ class PromptBuilder:
                 "be overridden; choose another name."
             )
 
-    def add_tool_registry(self, tool_registry: AbstractToolRegistry) -> None:
-        """Add a ToolCatalogEntry for every registered tool, derived from its input schema."""
+    def add_tool_registry(
+        self, tool_registry: AbstractToolRegistry, *, show_scheduling: bool = False
+    ) -> None:
+        """Add a ToolCatalogEntry for every registered tool, derived from its input schema.
+
+        show_scheduling is for a planner that issues several calls per turn:
+        each entry then states the tool's side effect, read through
+        scheduling_side_effect, and the catalog opens with the one rule
+        sentence saying which adjacent calls run at the same time. Both
+        follow the rule AbstractToolExecutor states, with the setting
+        tool_dispatch.parallel_read_only read here; an executor built with an
+        explicit parallel_read_only that differs from the setting is not
+        described by this catalog.
+        """
+        parallel_read_only = False
+        if show_scheduling:
+            from fairlib.core.config import resolve_setting
+
+            parallel_read_only = bool(
+                resolve_setting(None, "tool_dispatch", "parallel_read_only")
+            )
+            self._scheduling_rule = render_scheduling_rule(parallel_read_only)
         for name, tool in tool_registry.get_all_tools().items():
             self.tool_instructions.append(
-                ToolCatalogEntry(name, tool.description, tool.input_schema)
+                ToolCatalogEntry(
+                    name,
+                    tool.description,
+                    tool.input_schema,
+                    side_effect=(
+                        scheduling_side_effect(tool) if show_scheduling else None
+                    ),
+                    parallel_read_only=parallel_read_only,
+                )
             )
 
     def render_tool_catalog(self) -> str:
-        """Render the available-tools section from the configured tool entries."""
-        return "\n".join(item.render() for item in self.tool_instructions)
+        """Render the available-tools section from the configured tool entries.
+
+        When add_tool_registry was asked to show scheduling, the scheduling
+        rule is the first line, stated once for the whole catalog.
+        """
+        lines = [] if self._scheduling_rule is None else [self._scheduling_rule]
+        lines.extend(item.render() for item in self.tool_instructions)
+        return "\n".join(lines)
 
     def _temporal_context_on(self) -> bool:
         """Whether the time line renders: the attribute, else the setting."""

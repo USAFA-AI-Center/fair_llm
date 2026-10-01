@@ -972,3 +972,35 @@ def test_history_render_prints_a_marked_turn_without_the_request_label() -> None
         "Observation: 5",
         "Your previous response was cut off.",
     ]
+
+
+class _WritingTool(_EchoTool):
+    """A tool that changes state; it never runs alongside another call."""
+
+    side_effect = SideEffect.MUTATING
+
+
+@pytest.mark.parametrize("show_scheduling", [False, True])
+def test_add_tool_registry_renders_effect_lines_and_one_rule_only_with_show_scheduling(
+    show_scheduling: bool,
+) -> None:
+    from fairlib.core.prompts import render_scheduling_rule
+
+    registry = ToolRegistry()
+    registry.register_tool(_EchoTool("look_up", "[summary]"))
+    registry.register_tool(_WritingTool("write_down", "[summary]"))
+    builder = PromptBuilder()
+    builder.add_tool_registry(registry, show_scheduling=show_scheduling)
+    catalog = builder.render_tool_catalog()
+
+    rule = render_scheduling_rule(True)
+    if not show_scheduling:
+        assert "Effect:" not in catalog
+        assert rule not in catalog
+        return
+    lines = catalog.splitlines()
+    assert lines[0] == rule
+    assert catalog.count(rule) == 1
+    assert "    Effect: read_only; may run at the same time as adjacent calls." in lines
+    assert "    Effect: mutating; runs alone." in lines
+    assert catalog.count("Effect:") == 2

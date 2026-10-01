@@ -8,8 +8,12 @@ from typing import Iterable, List, Optional
 from pydantic import BaseModel
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
-from fairlib.core.prompts.schema_render import render_schema_hint
+from fairlib.core.prompts.schema_render import (
+    render_schema_hint,
+    render_side_effect_hint,
+)
 
 
 def entry_name(item: object) -> Optional[str]:
@@ -84,17 +88,38 @@ class ToolCatalogEntry(ToolInstruction):
     shows when it refuses an input, rendered by the same function, so the
     model sees the call shape before its first call and the catalog and the
     refusal can never disagree. A schema with no fields gets no example call.
+
+    side_effect, when given, adds the effect line a batching planner's
+    catalog shows: the declared side effect and whether the tool's calls may
+    run at the same time as adjacent calls under parallel_read_only (the
+    setting tool_dispatch.parallel_read_only). Without it the entry has no
+    effect line.
+
+    Raises:
+        ConfigurationError: When side_effect is given and is not a SideEffect
+            member, or as render_schema_hint.
     """
 
-    def __init__(self, name: str, summary: str, input_schema: type[BaseModel]):
+    def __init__(
+        self,
+        name: str,
+        summary: str,
+        input_schema: type[BaseModel],
+        *,
+        side_effect: Optional[SideEffect] = None,
+        parallel_read_only: bool = True,
+    ):
         super().__init__(name, summary)
         self.input_schema = input_schema
         # Rendered once at construction; the entry is immutable and a prepared
         # builder lives across plan calls.
-        self._rendered: str = (
+        rendered = (
             f"- {self.name}: {self.description}\n"
             f"{render_schema_hint(self.input_schema)}"
         )
+        if side_effect is not None:
+            rendered += "\n" + render_side_effect_hint(side_effect, parallel_read_only)
+        self._rendered: str = rendered
 
     def render(self) -> str:
         return self._rendered

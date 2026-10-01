@@ -352,7 +352,13 @@ class BaseTextPlanner(AbstractPlanner):
     def _attach_catalog(self, builder: PromptBuilder) -> None:
         """Attach what this planner can call to the prepared builder."""
         if self.tool_registry is not None:
-            builder.add_tool_registry(self.tool_registry)
+            # A planner that may issue several calls per turn shows the
+            # schedule the executor applies; nothing can batch under a
+            # ceiling of one.
+            builder.add_tool_registry(
+                self.tool_registry,
+                show_scheduling=(self.max_actions_per_turn or 1) > 1,
+            )
         final_instruction = self._final_answer_instruction()
         if final_instruction is not None:
             builder.tool_instructions.append(final_instruction)
