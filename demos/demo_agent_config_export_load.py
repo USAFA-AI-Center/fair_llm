@@ -45,6 +45,7 @@ from fairlib import (
     Example,
     FormatInstruction,
     HuggingFaceAdapter,
+    MaxStepsExceeded,
     PromptBuilder,
     ReActPlanner,
     RoleDefinition,
@@ -435,6 +436,8 @@ async def demonstrate_multi_agent_round_trip(llm):
         print(f"Delegation query response: {response}")
     except PlannerParseError as e:
         print(f"Delegation query (typed parse failure): {e}")
+    except MaxStepsExceeded as e:
+        print(f"Delegation query (typed step limit reached): {e}")
     ticker.report()
 
 
@@ -519,8 +522,11 @@ async def demonstrate_live_registry_swap(agent: SimpleAgent):
 
     agent.memory.clear()
     print("\nQuery: What is the weather in Denver?")
-    response = await agent.arun("What is the weather in Denver?")
-    print(f"Response: {response}")
+    try:
+        response = await agent.arun("What is the weather in Denver?")
+        print(f"Response: {response}")
+    except MaxStepsExceeded as e:
+        print(f"Response (typed step limit reached): {e}")
 
 
 if __name__ == "__main__":
