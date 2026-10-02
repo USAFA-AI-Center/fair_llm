@@ -35,10 +35,13 @@ class AbstractPlanner(abc.ABC):
     step whose model call reports done_reason LENGTH is refused when it
     would call tools, never dispatched, because its last value runs to
     where the model was stopped; the agent's length-retry path asks again.
-    A final answer cut off the same way is returned with its usage; it
-    reaches the caller, not a tool. A step with no usage cannot be judged,
-    so an adapter whose stream reports no usage leaves a cut tool call
-    undetected.
+    A final answer cut off the same way is not complete either: with the
+    agent's length-retry policy on it is re-planned at a larger budget, and
+    with the policy off it is returned and TruncatedFinalAnswerEvent fires.
+    A planner also carries the reply text it parsed a step from
+    (ToolCallBatch.raw_text, FinalAnswer.raw_text), which a refusal of the
+    step quotes. A step with no usage cannot be judged, so an adapter whose
+    stream reports no usage leaves a cut step undetected.
 
     A planner that opens a PLANNER stream states the wire format it asked
     the model for on the stream's start event (ModelStreamStartEvent

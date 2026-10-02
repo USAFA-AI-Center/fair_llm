@@ -318,6 +318,7 @@ async def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(
      assistant msg with the rejected response (ephemeral),
      user msg with feedback + framing]
     """
+    _planner_with_role(real_memory_components, None)
     agent = build_agent(real_memory_components)
     agent.role_description = "TUTOR_ROLE"
     _planner_returns_final_answer(real_memory_components, "rejected text")
@@ -896,11 +897,23 @@ async def test_the_rewrite_request_asks_for_the_answer_alone(
 
 
 def _planner_with_role(components, role_definition):
-    """Give the mock planner a prompt capture carrying role_definition."""
+    """Give the mock planner a prompt configuration holding role_definition.
+
+    Capture reports the content last applied, so a role the agent writes
+    through apply_prompt_configuration is the role the planner then reports.
+    """
     from fairlib.core.prompts.models import PromptCapture, PromptContent
 
-    capture = PromptCapture(content=PromptContent(role_definition=role_definition))
-    components["planner"].capture_prompt_configuration = MagicMock(return_value=capture)
+    state = {"content": PromptContent(role_definition=role_definition)}
+
+    def _apply(content):
+        state["content"] = content
+
+    components["planner"].capture_prompt_configuration = MagicMock(
+        side_effect=lambda: PromptCapture(content=state["content"])
+    )
+    components["planner"].apply_prompt_configuration = MagicMock(side_effect=_apply)
+    return state
 
 
 @pytest.mark.asyncio
@@ -918,23 +931,26 @@ async def test_an_unset_role_description_falls_back_to_the_planner_role(
 
 
 @pytest.mark.asyncio
-async def test_an_explicit_role_description_wins_over_the_planner_role(
+async def test_an_explicit_role_description_is_the_planner_role_and_the_rewrites(
     real_memory_components, build_agent
 ):
-    _planner_with_role(real_memory_components, "You are a terse math tutor.")
+    """One source: the role passed to the agent replaces the planner's role,
+    and the rewrite runs under it."""
+    state = _planner_with_role(real_memory_components, "You are a terse math tutor.")
 
     messages = await _rewrite_messages(
         real_memory_components, build_agent, role_description="REWRITE_ROLE"
     )
 
     assert messages[0].content == "REWRITE_ROLE"
+    assert state["content"].role_definition == "REWRITE_ROLE"
 
 
 @pytest.mark.asyncio
-async def test_a_role_description_assigned_later_wins_over_the_planner_role(
+async def test_a_role_description_assigned_later_is_the_planner_role_and_the_rewrites(
     real_memory_components, build_agent
 ):
-    _planner_with_role(real_memory_components, "You are a terse math tutor.")
+    state = _planner_with_role(real_memory_components, "You are a terse math tutor.")
     agent = build_agent(real_memory_components)
     agent.role_description = "ASSIGNED_ROLE"
     _planner_returns_final_answer(real_memory_components, "221")
@@ -948,6 +964,7 @@ async def test_a_role_description_assigned_later_wins_over_the_planner_role(
 
     messages = real_memory_components["llm"].ainvoke.call_args[0][0]
     assert messages[0].content == "ASSIGNED_ROLE"
+    assert state["content"].role_definition == "ASSIGNED_ROLE"
 
 
 @pytest.mark.asyncio

@@ -481,11 +481,14 @@ class FinalAnswer:
 
     usage is the provider usage record of the model call that produced
     the answer, when the planner had one; the stored turn carries it so a
-    session trace reproduces cost and truncation on its own.
+    session trace reproduces cost and truncation on its own. raw_text is
+    the reply text the model returned that the answer was parsed from, when
+    the planner had one; it plays no part in equality or repr.
     """
 
     text: str
     usage: Optional[Usage] = None
+    raw_text: Optional[str] = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -495,11 +498,15 @@ class ToolCallBatch:
     Every tool-calling turn is a batch, a single action being a batch of one.
     The agent loop dispatches the actions in order and commits exactly one
     observation per action, keeping the call/observation pairing balanced.
+    raw_text is the reply text the model returned that the batch was parsed
+    from, when the planner had one; a refusal of the batch quotes it. It
+    plays no part in equality or repr.
     """
 
     thought: Thought
     actions: Tuple[Action, ...]
     usage: Optional[Usage] = None
+    raw_text: Optional[str] = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         # Coerce to tuple so a list from JSON parsing cannot be mutated after

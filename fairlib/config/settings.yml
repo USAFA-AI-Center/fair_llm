@@ -135,6 +135,10 @@ tool_dispatch:
   # Upper bound on tool calls one planner turn may issue; an oversized turn
   # is rejected as a malformed plan before any call dispatches.
   max_actions_per_turn: 16
+  # Re-dispatch budget for retryable READ_ONLY / EXTERNAL_READ tool failures
+  # (timeout, connection, rate limit) within one turn; 0 disables. An agent's
+  # max_tool_retries argument beats it.
+  max_tool_retries: 0
 
 # --- Circuit Breaker Configuration ---
 # Per-provider fail-fast on async MAL calls (ainvoke/astream only).

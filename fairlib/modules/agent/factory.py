@@ -47,7 +47,7 @@ from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.limits import exception_text, limit, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
-from fairlib.core.prompts.models import PromptCapture, PromptContent
+from fairlib.core.prompts.models import PromptCapture
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
@@ -406,9 +406,8 @@ class AgentFactory:
     def load_prompts_into(self, agent: SimpleAgent, path: str) -> None:
         """Hot-reload prompt content from a config file into a running agent.
 
-        When the file gives a role_definition, the agent's role_description
-        reads the planner's role from then on, replacing a value set on the
-        agent.
+        The agent's role_description reads the planner's role, so a
+        role_definition the file gives is the agent's role from then on.
         """
         doc = self.read_document(path)
         if isinstance(doc, MultiAgentConfigDocument):
@@ -419,7 +418,6 @@ class AgentFactory:
             )
         content = doc.prompts.content
         agent.planner.apply_prompt_configuration(content)
-        self._derive_role_description_from_planner(agent, content)
         agent.events.emit(
             PromptsReloadedEvent(
                 agent_type=agent.__class__.__name__,
@@ -685,20 +683,6 @@ class AgentFactory:
             raise ConfigurationError(
                 f"Cannot construct planner {planner_type!r}: {exception_text(exc)}"
             ) from exc
-
-    def _derive_role_description_from_planner(
-        self,
-        agent: SimpleAgent,
-        content: PromptContent,
-    ) -> None:
-        """Let agent.role_description follow the planner's loaded role.
-
-        When the loaded content carries a role_definition, the value set on
-        the agent is cleared, so role_description reads the planner's
-        role_definition: the loaded one, and any later change to it.
-        """
-        if content.role_definition is not None:
-            agent.role_description = None
 
     def _force_worker_stateless(
         self,

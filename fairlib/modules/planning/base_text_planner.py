@@ -908,12 +908,13 @@ class BaseTextPlanner(AbstractPlanner):
             raise
         if not path.constrained and path.mode == "lenient":
             step = self._read_tool_input_fields(step)
-        if usage is None:
-            return step
         # The step carries the usage of the call that produced it, so the
         # turn stored in memory (format_turn_for_memory) keeps the record and
-        # the agent refuses a tool call the output budget cut off.
-        return dataclasses.replace(step, usage=usage)
+        # the agent judges a step the output budget cut off; and the reply
+        # text, so a refusal of the step quotes what the model wrote.
+        if usage is None:
+            return dataclasses.replace(step, raw_text=content)
+        return dataclasses.replace(step, usage=usage, raw_text=content)
 
     # The call path: constrained or text, and the tool-input mode.
 

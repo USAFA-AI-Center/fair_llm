@@ -821,3 +821,39 @@ def test_executor_raising_a_hostile_class_is_a_typed_error(
     with pytest.raises(ConfigurationError) as info:
         asyncio.run(agent.arun("go"))
     assert "payload" in str(info.value)
+
+
+def test_an_unset_max_tool_retries_reads_the_setting(mock_components, build_agent):
+    from fairlib.core.config import settings_overlay
+
+    with settings_overlay({"tool_dispatch.max_tool_retries": 2}):
+        agent = build_agent(mock_components)
+    assert agent.max_tool_retries == 2
+
+
+def test_an_explicit_max_tool_retries_beats_the_setting(mock_components, build_agent):
+    from fairlib.core.config import settings_overlay
+
+    with settings_overlay({"tool_dispatch.max_tool_retries": 2}):
+        agent = build_agent(mock_components, max_tool_retries=0)
+    assert agent.max_tool_retries == 0
+
+
+@pytest.mark.parametrize("value", ["2", True, -1, 1.0])
+def test_a_max_tool_retries_that_is_not_an_exact_non_negative_int_is_refused(
+    mock_components, build_agent, value
+):
+    from fairlib.core.errors import ConfigurationError
+
+    with pytest.raises(ConfigurationError, match="max_tool_retries"):
+        build_agent(mock_components, max_tool_retries=value)
+
+
+@pytest.mark.parametrize("value", ["2", -1])
+def test_the_max_tool_retries_setting_is_refused_unless_a_non_negative_int(value):
+    from fairlib.core.config import settings_overlay
+    from fairlib.core.errors import ConfigurationError
+
+    with pytest.raises(ConfigurationError):
+        with settings_overlay({"tool_dispatch.max_tool_retries": value}):
+            pass

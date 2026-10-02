@@ -252,6 +252,8 @@ class TestALengthCutBatchIsNeverDispatched:
             thought=Thought(text="write it"),
             actions=(Action("write_file", {"content": "def f():\n    retu"}),),
             usage=Usage(prompt_tokens=5, completion_tokens=8, done_reason=done_reason),
+            raw_text='{"thought": "write it", "action": {"tool_name": "write_file", '
+            '"tool_input": {"content": "def f():\\n    retu',
         )
 
     def _agent(self, steps, registry, bus=None):
@@ -331,6 +333,172 @@ class TestALengthCutBatchIsNeverDispatched:
         assert await agent.arun("Write a.py.") == "done"
 
         assert [t.content for t in tool.received] == ["def f():\n    retu"]
+
+    @pytest.mark.asyncio
+    async def test_a_cut_batch_with_no_reply_text_refuses_with_no_raw_output(self):
+        """The refusal quotes the model's own text; a step that carries none quotes nothing."""
+        import dataclasses
+
+        from fairlib.core.event_bus import AgentEventBus
+        from fairlib.core.events import PlannerParseErrorEvent
+        from fairlib.core.message import DoneReason
+
+        registry, tool = _RecordingTool.build()
+        bus = AgentEventBus()
+        errors: List[PlannerParseErrorEvent] = []
+        bus.subscribe(PlannerParseErrorEvent, errors.append)
+        cut = dataclasses.replace(self._cut_batch(DoneReason.LENGTH), raw_text=None)
+        agent = self._agent([cut, FinalAnswer(text="done")], registry, bus)
+
+        assert await agent.arun("Write a.py.") == "done"
+
+        assert tool.received == []
+        assert [e.raw_output for e in errors] == [None]
+
+
+class TestALengthCutFinalAnswerIsNotComplete:
+    """A final answer whose model call stopped on the output budget is never silent.
+
+    With the length-retry policy on it is re-planned like a cut tool call;
+    with the policy off it is returned and TruncatedFinalAnswerEvent fires.
+    """
+
+    @staticmethod
+    def _answer(done_reason, text="The answer is forty"):
+        from fairlib.core.message import Usage
+
+        return FinalAnswer(
+            text=text,
+            usage=Usage(prompt_tokens=5, completion_tokens=8, done_reason=done_reason),
+            raw_text=text,
+        )
+
+    @staticmethod
+    def _agent(steps, bus):
+        return SimpleAgent(
+            llm=_DummyLLM(),
+            planner=_FakePlanner(steps),
+            tool_executor=ToolExecutor(ToolRegistry()),
+            memory=WorkingMemory(),
+            events=bus,
+        )
+
+    @staticmethod
+    def _bus():
+        from fairlib.core.event_bus import AgentEventBus
+        from fairlib.core.events import (
+            PlannerParseErrorEvent,
+            TruncatedFinalAnswerEvent,
+        )
+
+        bus = AgentEventBus()
+        seen: dict = {"truncated": [], "errors": []}
+        bus.subscribe(TruncatedFinalAnswerEvent, seen["truncated"].append)
+        bus.subscribe(PlannerParseErrorEvent, seen["errors"].append)
+        return bus, seen
+
+    @pytest.mark.asyncio
+    async def test_policy_off_the_answer_is_returned_and_the_event_fires(self):
+        from fairlib.core.message import DoneReason
+
+        bus, seen = self._bus()
+        cut = self._answer(DoneReason.LENGTH)
+        agent = self._agent([cut], bus)
+
+        assert await agent.arun("How many?") == "The answer is forty"
+
+        assert len(seen["truncated"]) == 1
+        event = seen["truncated"][0]
+        assert (event.step, event.output, event.usage) == (0, cut.text, cut.usage)
+        assert seen["errors"] == []
+
+    @pytest.mark.asyncio
+    async def test_an_answer_that_stopped_normally_fires_nothing(self):
+        from fairlib.core.message import DoneReason
+
+        bus, seen = self._bus()
+        agent = self._agent([self._answer(DoneReason.STOP)], bus)
+
+        assert await agent.arun("How many?") == "The answer is forty"
+
+        assert seen["truncated"] == []
+
+    @pytest.mark.asyncio
+    async def test_an_answer_with_no_usage_cannot_be_judged_and_fires_nothing(self):
+        from fairlib.core.config import settings_overlay
+
+        bus, seen = self._bus()
+        agent = self._agent([FinalAnswer(text="done")], bus)
+
+        with settings_overlay({"limits.agent.length_retry_max_tokens_step": 64}):
+            assert await agent.arun("How many?") == "done"
+
+        assert seen["truncated"] == []
+        assert seen["errors"] == []
+
+    @pytest.mark.asyncio
+    async def test_policy_on_the_answer_is_re_planned_at_a_larger_budget(self):
+        from fairlib.core.config import settings_overlay
+        from fairlib.core.message import DoneReason
+
+        bus, seen = self._bus()
+        cut = self._answer(DoneReason.LENGTH, text="The answer is fo")
+        whole = self._answer(DoneReason.STOP)
+        agent = self._agent([cut, whole], bus)
+
+        with settings_overlay({"limits.agent.length_retry_max_tokens_step": 64}):
+            answer = await agent.arun(
+                "How many?", generation_options={"max_tokens": 32}
+            )
+
+        assert answer == "The answer is forty"
+        assert seen["truncated"] == []
+        assert len(seen["errors"]) == 1
+        error = seen["errors"][0]
+        assert (error.truncated, error.will_retry, error.retry_max_tokens) == (
+            True,
+            True,
+            96,
+        )
+        assert error.raw_output == "The answer is fo"
+        history = await agent.memory.aget_history()
+        assert [m.content for m in history if m.role == "assistant"] == [
+            "[fake-final]The answer is forty"
+        ]
+
+    @pytest.mark.asyncio
+    async def test_policy_on_an_answer_cut_on_every_attempt_raises_with_its_usage(
+        self,
+    ):
+        from fairlib.core.config import settings_overlay
+        from fairlib.core.errors import PlannerParseError
+        from fairlib.core.message import DoneReason
+
+        bus, seen = self._bus()
+        cut = self._answer(DoneReason.LENGTH)
+        agent = self._agent([cut, cut, cut], bus)
+
+        with settings_overlay({"limits.agent.length_retry_max_tokens_step": 64}):
+            with pytest.raises(PlannerParseError, match="cut off") as caught:
+                await agent.arun("How many?")
+
+        assert caught.value.usage == cut.usage
+        assert caught.value.raw_output == cut.text
+        assert seen["truncated"] == []
+
+    def test_the_event_is_a_detection_only_fairlib_event(self):
+        import dataclasses
+
+        import fairlib
+        from fairlib.core.events import FairlibEvent, TruncatedFinalAnswerEvent
+
+        assert fairlib.TruncatedFinalAnswerEvent is TruncatedFinalAnswerEvent
+        assert issubclass(TruncatedFinalAnswerEvent, FairlibEvent)
+        assert [f.name for f in dataclasses.fields(TruncatedFinalAnswerEvent)] == [
+            "step",
+            "output",
+            "usage",
+        ]
 
 
 def _echo_registry():

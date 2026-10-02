@@ -6,6 +6,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictBool,
+    StrictInt,
     field_validator,
 )
 from pydantic_core import PydanticCustomError
@@ -275,6 +276,9 @@ class ToolDispatchSettings(BaseModel):
 
     max_actions_per_turn: int = Field(default=16, ge=1)
     """Upper bound on actions per planner turn; an oversized turn raises PlannerParseError before dispatch."""
+
+    max_tool_retries: StrictInt = Field(default=0, ge=0)
+    """Re-dispatch budget for retryable read-only tool failures within one turn; 0 disables. SimpleAgent's max_tool_retries None reads it."""
 
 
 class BreakerSettings(BaseModel):

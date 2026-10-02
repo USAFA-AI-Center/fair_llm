@@ -1836,11 +1836,16 @@ def test_construction_and_export_reject_registry_mismatch(
     replacement = ToolRegistry()
     if swap_component == "planner":
         agent.planner.tool_registry = replacement
+        with pytest.raises(ConfigurationError, match="different objects") as export:
+            factory.export(agent)
+        assert str(export.value) == str(construction.value)
     else:
-        agent.tool_executor = ToolExecutor(replacement)
-    with pytest.raises(ConfigurationError, match="different objects") as export:
-        factory.export(agent)
-    assert str(export.value) == str(construction.value)
+        # Assigning the executor runs the construction guards, so the
+        # mismatch is refused where it is made, before any export.
+        with pytest.raises(ConfigurationError, match="different objects") as swap:
+            agent.tool_executor = ToolExecutor(replacement)
+        assert str(swap.value) == str(construction.value)
+        assert factory.export(agent).agent.tools == []
 
     agent.planner.tool_registry = replacement
     agent.tool_executor = ToolExecutor(replacement)

@@ -62,8 +62,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Stored SimpleReAct text turns keep the key-value shape whatever the answer's line count, and a thought that shape
   cannot carry is stored as JSON; on a constrained call SimpleReAct teaches and stores the JSON action object. ReAct and
   MultiAction store compact JSON. `ReActPlanner` states the JSON-only rule once. A null or missing `tool_input` is `{}`
-  for a tool with no input fields under `lenient`, and a parse error naming `tool_input` under `strict`. Removed:
-  `render_text_input_hint`, `FINAL_ANSWER_SHAPE`. Migration: read the final answer's `text` field.
+  for a tool with no input fields under `lenient`, and a parse error naming `tool_input` under `strict`. A final answer
+  whose model call reports done_reason LENGTH is not complete: with `limits.agent.length_retry_*` set it is re-planned
+  at a larger budget, otherwise it is returned and `TruncatedFinalAnswerEvent` fires. Removed:
+  `render_text_input_hint`, `FINAL_ANSWER_SHAPE`. Migration: read the final answer's `text` field; subscribe to
+  `TruncatedFinalAnswerEvent` or set the length policy.
 
 - The key-value stream filter reads its labels from the SimpleReAct parser and streams the decoded text of a
   `{"text": ...}` final answer. The key-value finders fold only ASCII letters to match a label in any case, so a
@@ -72,6 +75,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** on Gemini the call option `response_schema` is fairlib's neutral JSON Schema option, carried as
   `response_json_schema` with `response_mime_type: application/json`; the SDK's OpenAPI-subset schema field is not a
   call option. Migration: pass a JSON Schema as `response_schema`.
+
+- **Breaking:** `SimpleAgent.role_description` sets the planner's role definition and the validator rewrite's system
+  message together. Migration: pass a `PromptBuilder` to the planner to keep them apart.
+
+- **Breaking:** assigning `SimpleAgent.tool_executor` runs the construction guards and refuses an executor whose registry
+  differs from the planner's. Migration: assign a planner and executor built on one registry.
+
+- **Breaking:** `SimpleAgent(max_tool_retries=None)` is the default and reads `tool_dispatch.max_tool_retries`
+  (default 0); an explicit value is an exact non-negative int, and a string is refused with `ConfigurationError`.
+  Migration: pass an int, or set `tool_dispatch.max_tool_retries`.
 
 - **Breaking:** the prompt's time line is `PromptBuilder.temporal_context`
   (default off; `None` follows the setting `prompts.temporal_context`). When
@@ -621,12 +634,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never dispatched: the agent raises `PlannerParseError` carrying that usage,
   so a cut tool call (a `write_file` whose content was cut mid-line) is never
   run, and the length-retry path asks again (`PlannerParseErrorEvent.truncated`
-  is True; its `raw_output` renders the refused step). The rule is the agent
-  loop's, so every `AbstractPlanner` is covered; a planner carries the usage of
-  its model call on the step it returns (`ToolCallBatch.usage`), and
-  `AbstractPlanner`'s docstring states that contract. A step whose model call
-  reports no usage cannot be judged and is dispatched. A final answer cut off
-  the same way is returned with its usage.
+  is True; its `raw_output` is the reply text the step was parsed from). The
+  rule is the agent loop's, so every `AbstractPlanner` is covered; a planner
+  carries the usage of its model call on the step it returns
+  (`ToolCallBatch.usage`), and `AbstractPlanner`'s docstring states that
+  contract. A step whose model call reports no usage cannot be judged and is
+  dispatched. A final answer cut off the same way is re-planned under the
+  length-retry policy, or returned with `TruncatedFinalAnswerEvent`.
 
 - A foreign `Final Answer:` label is refused. In the key-value tool_input
   reader (SimpleReAct, and ReAct's key-value fallback) a `Final Answer:`
@@ -1324,20 +1338,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `BaseAgent.role_description` is a property: a value set on the agent
   (in a constructor or assigned later) wins, and unset (never set, or set
   to `None`) it reads as the agent's `_default_role_description()`, "An AI
-  agent." on `BaseAgent`. On `SimpleAgent` it is the system message of the
-  validator rewrite, and the description a manager sees for the agent as a
-  worker when its config gives none; the agent's role in the planner's
-  prompt is the planner's `role_definition`
-  (`planner.prompt_builder.role_definition` on a text planner), which
-  `role_description` does not reach. `SimpleAgent`'s unset default is the
-  planner's `role_definition` through `capture_prompt_configuration`, or "A
-  helpful AI assistant." when the planner has none, so a validator rewrite
-  runs under the role the agent answered under. `AgentFactory`
-  (`load_agent`, `load_multi_agent` and the hot-reload `load_prompts_into`)
-  leaves `role_description` unset when the loaded prompts carry a
-  `role_definition` (clearing a value set on a hot-reloaded agent), so it
-  reads the planner's loaded role and follows a later change to it; a
-  loaded empty `role_definition` reads as "A helpful AI assistant.".
+  agent." on `BaseAgent`. On `SimpleAgent` it is one text: the planner's
+  `role_definition` (set through `apply_prompt_configuration`), the system
+  message of the validator rewrite, and the description a manager sees for
+  the agent as a worker when its config gives none. It reads the planner's
+  `role_definition` through `capture_prompt_configuration`, or "A helpful AI
+  assistant." when the planner has none, so a validator rewrite runs under
+  the role the agent answered under; a planner that captures no prompt
+  configuration leaves the value on the agent. `AgentFactory` (`load_agent`,
+  `load_multi_agent` and the hot-reload `load_prompts_into`) loads the
+  planner's `role_definition`, so `role_description` reads the loaded role
+  and follows a later change to it; a loaded empty `role_definition` reads
+  as "A helpful AI assistant.".
   **Migration:** a `BaseAgent` subclass that declared `role_description` as
   a class attribute overrides `_default_role_description` instead (or sets
   `role_description` in its constructor).
@@ -1626,13 +1638,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the schema `ConstrainedDecodingDeclinedEvent` fires. `planner.tool_input_mode` (`lenient` | `strict`, default
   `lenient`); each text planner takes `constrained_decoding` and `tool_input_mode` keywords that beat the settings
   (None follows them); both are read on every call, while `stream` and the sanitizer switch are read when the planner is
-  built.
+  built. `tool_dispatch.max_tool_retries`.
 
 - `ModelStreamStartEvent.reply_format` (`ReplyFormat`: `KEY_VALUE`, `JSON_ACTION`), stated by the planner for each
   stream it opens (SimpleReAct's text path: `KEY_VALUE`; ReAct, MultiAction and every constrained call:
   `JSON_ACTION`) through `consume_model_stream(..., reply_format=...)`; `final_answer_stream_filter(reply_format)`
   (None for None) and `JsonFinalAnswerStreamFilter`, which streams a final answer from a reply that opens with `{` and
-  nothing otherwise.
+  nothing otherwise. `FinalAnswer.raw_text` and `ToolCallBatch.raw_text` (the reply text the step was parsed from; a
+  LENGTH refusal's `raw_output` is that text); `TruncatedFinalAnswerEvent`.
 
 - The tool conformance suite checks that an undeclared key is refused
   (`undeclared_key_refused`); the generative closure harness

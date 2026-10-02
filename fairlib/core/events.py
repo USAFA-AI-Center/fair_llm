@@ -76,6 +76,7 @@ __all__ = [
     "ToolCallPostEvent",
     "ToolCallPreEvent",
     "ToolCallRetryEvent",
+    "TruncatedFinalAnswerEvent",
     "UnverifiedCompletionEvent",
     "Validator",
     "Verdict",
@@ -1099,6 +1100,27 @@ class ConstrainedDecodingDeclinedEvent(FairlibEvent):
     provider: str
     reason: str
     step: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class TruncatedFinalAnswerEvent(FairlibEvent):
+    """Fired when the agent returns a final answer whose model call stopped on LENGTH.
+
+    Detection only: with the length-retry policy off (the
+    limits.agent.length_retry_* settings at 0) the answer the output budget
+    cut off is still returned, so a consumer can flag or discard an answer
+    that may end mid-sentence. With the policy on the answer is re-planned
+    instead and this event does not fire.
+
+    Attributes:
+        step: The step at which the final answer was produced.
+        output: The final answer text, as returned.
+        usage: The usage record of the model call that wrote it.
+    """
+
+    step: int
+    output: str
+    usage: Usage
 
 
 @dataclass(frozen=True)
