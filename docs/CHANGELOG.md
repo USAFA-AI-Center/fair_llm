@@ -52,6 +52,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declares a plain Enum with scalar values; a tool that reads a network from an Any field parses its text; a dict
   keyed by objects passes JSON-scalar keys. A Flag or IntFlag member is accepted (it was refused).
 
+- **Breaking:** on Gemini the call option `response_schema` is fairlib's neutral JSON Schema option, carried as
+  `response_json_schema` with `response_mime_type: application/json`; the SDK's OpenAPI-subset schema field is not a
+  call option. Migration: pass a JSON Schema as `response_schema`.
+
 - **Breaking:** the prompt's time line is `PromptBuilder.temporal_context`
   (default off; `None` follows the setting `prompts.temporal_context`). When
   on, the system prompt carries `Current time: <local ISO-8601 to the second
@@ -171,7 +175,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on the interface. `AbstractChatModel.provider_option_aliases` maps a
   provider option name to the neutral option it spells (empty by default);
   each synonym is one of the adapter's `provider_option_names` and each target
-  a name in `GENERATION_OPTION_NAMES`, and a malformed declaration is refused
+  a name in `GENERATION_OPTION_NAMES` or `CALL_ONLY_OPTION_NAMES`, and a malformed declaration is refused
   with `ConfigurationError` on every option check. The option rule applies the
   neutral option's checks to a synonym's value (a `stop_sequences` value gets
   the stop shape and `max_stop_sequences` count checks) and refuses a call, or
@@ -179,7 +183,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   synonym of it, or two synonyms of one neutral option, with
   `ConfigurationError` naming both, before any transport call. A run's options
   count as named in the call they apply to. Declarations: `GeminiAdapter`
-  `stop_sequences` -> `stop` and `max_output_tokens` -> `max_tokens`;
+  `stop_sequences` -> `stop`, `max_output_tokens` -> `max_tokens` and
+  `response_json_schema` -> `response_schema`;
   `AnthropicAdapter` `stop_sequences` -> `stop`; `OpenAIAdapter`
   `max_completion_tokens` -> `max_tokens`; `HuggingFaceAdapter`
   `max_new_tokens` -> `max_tokens`; `OllamaAdapter` `num_predict` ->
@@ -360,10 +365,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `AbstractChatModel` docstring states the surface, reply, role,
   tool-turn, option, usage, event and bind contracts, each with its
   conformance check; conformance check `construction`. A full chat-model
-  report runs 28 checks and calls the model up to 77 times, of which 41 are
-  refusals that never reach the provider, plus four refusals per provider
-  option synonym the model declares, and up to five calls (four of them
-  refusals) on the model that `construction_stop_case` builds.
+  report runs 29 checks and calls the model up to 83 times: 77 outside
+  `response_schema_handling`, of which 41 are refusals that never reach the
+  provider, and six there on a model that declares `response_schema` (each
+  probe schema it refuses is a refusal) or four refusals on one that does
+  not; plus four refusals per provider option synonym the model declares, six
+  more calls per synonym of `response_schema`, and up to five calls (four of
+  them refusals) on the model that `construction_stop_case` builds.
 
 - `AnthropicAdapter.invoke` and `.stream` call the provider through the sync
   client.
@@ -1587,6 +1595,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that no grade was produced.
 
 ### Added
+
+- `response_schema`, a call-only neutral generation option: a JSON Schema (a dict whose root type is object) the
+  model's reply is constrained to (`CALL_ONLY_OPTION_NAMES`). A run's `generation_options` and a model's construction
+  options refuse it. Ollama carries it as `format`, OpenAI as strict `json_schema`, Anthropic as `output_config.format`,
+  Gemini as `response_json_schema`, the load balancer as strict `json_schema` when declared, HuggingFace through an
+  xgrammar logits processor under the optional extra `fair-llm[grammar]` (part of `all`; without it HuggingFaceAdapter
+  does not declare the option). `AbstractChatModel.response_schema_refusal(schema)` returns why a route cannot express a
+  schema, or None; a model that declares `response_schema` names its schema dialect; such a call is refused with
+  `ConfigurationError` before transport, and constraints a provider cannot enforce but validation judges are left out
+  of what is sent. `ModelRequestEvent.response_schema_digest` states that a call carried a schema. The chat-model
+  conformance suite checks `response_schema_handling`.
 
 - The tool conformance suite checks that an undeclared key is refused
   (`undeclared_key_refused`); the generative closure harness

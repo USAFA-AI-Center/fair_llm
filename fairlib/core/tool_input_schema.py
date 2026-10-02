@@ -69,6 +69,7 @@ from fairlib.core.limits import (
     exception_type_name,
     type_name,
 )
+from fairlib.core.message import FINAL_ANSWER_TOOL
 
 __all__ = [
     "input_json_schema",
@@ -253,6 +254,181 @@ def input_json_schema(schema: object) -> dict[str, Any]:
             construct), or pydantic cannot generate its JSON Schema.
     """
     return copy.deepcopy(_key_schema(schema))
+
+
+# The input schema of the final_answer action: the answer's text.
+_FINAL_ANSWER_INPUT: Mapping[str, Any] = {
+    "type": "object",
+    "properties": {"text": {"type": "string"}},
+    "required": ["text"],
+    "additionalProperties": False,
+}
+
+# Keywords whose value is one subschema, a name -> subschema map, or a list
+# of subschemas; an action schema's annotations are removed only there, so a
+# property named title or default keeps its schema.
+_ONE_SUBSCHEMA = frozenset(
+    {
+        "additionalProperties",
+        "contentSchema",
+        "else",
+        "if",
+        "items",
+        "not",
+        "propertyNames",
+        "then",
+        "unevaluatedProperties",
+    }
+)
+_NAMED_SUBSCHEMAS = frozenset(
+    {"$defs", "dependentSchemas", "patternProperties", "properties"}
+)
+_LISTED_SUBSCHEMAS = frozenset({"allOf", "anyOf", "oneOf", "prefixItems"})
+
+
+def _escaped(name: str) -> str:
+    """name as one segment of a JSON pointer (RFC 6901)."""
+    return name.replace("~", "~0").replace("/", "~1")
+
+
+def _for_action(node: object, renamed: Mapping[str, str]) -> object:
+    """A tool's schema node as an action schema carries it.
+
+    Local references are renamed to the hoisted definitions, title and
+    examples are removed, and a default is removed unless it is null: a null
+    default tells a provider dialect that null and absence mean the same
+    for that field, and a default of any other value is the tool's own
+    business. A schema node is rebuilt, never changed in place.
+    """
+    if not exact_isinstance(node, dict):
+        return node
+    rebuilt: dict[str, Any] = {}
+    for key, value in node.items():
+        if key in ("title", "examples"):
+            continue
+        if key == "default" and value is not None:
+            continue
+        if key == "$ref" and exact_isinstance(value, str):
+            rebuilt[key] = _renamed_ref(exact_str(value), renamed)
+        elif key in _ONE_SUBSCHEMA:
+            rebuilt[key] = _for_action(value, renamed)
+        elif key in _NAMED_SUBSCHEMAS and exact_isinstance(value, dict):
+            rebuilt[key] = {
+                name: _for_action(sub, renamed) for name, sub in value.items()
+            }
+        elif key in _LISTED_SUBSCHEMAS and exact_isinstance(value, list):
+            rebuilt[key] = [_for_action(sub, renamed) for sub in value]
+        elif key == "discriminator" and exact_isinstance(value, dict):
+            mapping = value.get("mapping")
+            rebuilt[key] = dict(value)
+            if exact_isinstance(mapping, dict):
+                rebuilt[key]["mapping"] = {
+                    tag: _renamed_ref(ref, renamed)
+                    if exact_isinstance(ref, str)
+                    else ref
+                    for tag, ref in mapping.items()
+                }
+        else:
+            rebuilt[key] = copy.deepcopy(value)
+    return rebuilt
+
+
+def _renamed_ref(ref: str, renamed: Mapping[str, str]) -> str:
+    """A tool schema's local reference pointed at its hoisted definition."""
+    if ref == "#":
+        return _LOCAL_REF + _escaped(renamed["#"])
+    if ref.startswith(_LOCAL_REF) and ref[len(_LOCAL_REF) :] in renamed:
+        return _LOCAL_REF + _escaped(renamed[ref[len(_LOCAL_REF) :]])
+    return ref
+
+
+def _action_member(name: str, tool_input: object) -> dict[str, Any]:
+    """One action: the tool's name, tagged by a single-value enum, and its input."""
+    return {
+        "type": "object",
+        "properties": {
+            "tool_name": {"type": "string", "enum": [name]},
+            "tool_input": tool_input,
+        },
+        "required": ["tool_name", "tool_input"],
+        "additionalProperties": False,
+    }
+
+
+def action_json_schema(
+    tools: Mapping[str, type[BaseModel]], *, max_actions: Optional[int]
+) -> dict[str, Any]:
+    """The JSON Schema of a planner's action object over a tool catalog.
+
+    Each tool's member names the tool by a single-value enum and takes the
+    tool's input_json_schema as its tool_input; the final_answer member,
+    whose input is {"text": string}, is added here, so no caller can leave
+    it out. With max_actions None the object is one action, {"thought",
+    "action"}; with an int it is a batch, {"thought", "actions"}, whose
+    actions are either one to max_actions tool actions or the final_answer
+    action alone. Each tool's definitions are hoisted into one $defs under
+    the tool's name (its input schema under the name itself, each of its
+    own definitions as "<tool>__<definition>"), and title, examples and any
+    default other than null are left out; descriptions are kept as the
+    catalog shows them.
+
+    Raises:
+        ConfigurationError: When a tool is named final_answer, two hoisted
+            definitions take one name, max_actions is not None or an int of
+            at least 1, or a tool's input schema is refused (input_json_schema).
+    """
+    if max_actions is not None and (type(max_actions) is not int or max_actions < 1):
+        raise ConfigurationError(
+            f"max_actions must be None or an int of at least 1, got {type_name(max_actions)}."
+        )
+    definitions: dict[str, Any] = {}
+    members: list[dict[str, Any]] = []
+    for name, schema in tools.items():
+        name = exact_str(name)
+        if name == FINAL_ANSWER_TOOL:
+            raise ConfigurationError(
+                f"a tool may not be named {FINAL_ANSWER_TOOL}: the action schema "
+                "adds that action itself."
+            )
+        published = input_json_schema(schema)
+        own = published.pop("$defs", {})
+        renamed = {"#": name, **{key: f"{name}__{key}" for key in own}}
+        hoisted = {name: published, **{renamed[key]: own[key] for key in own}}
+        for key, body in hoisted.items():
+            if key in definitions:
+                raise ConfigurationError(
+                    f"the action schema's definition {_quoted_text(key)} is taken "
+                    "twice; rename the tool or the model."
+                )
+            definitions[key] = _for_action(body, renamed)
+        members.append(_action_member(name, {"$ref": _LOCAL_REF + _escaped(name)}))
+    final = _action_member(FINAL_ANSWER_TOOL, copy.deepcopy(dict(_FINAL_ANSWER_INPUT)))
+    if max_actions is None:
+        key = "action"
+        value: dict[str, Any] = {"anyOf": [*members, final]}
+    else:
+        key = "actions"
+        batches: list[dict[str, Any]] = []
+        if members:
+            batches.append(
+                {
+                    "type": "array",
+                    "items": {"anyOf": members} if len(members) > 1 else members[0],
+                    "minItems": 1,
+                    "maxItems": max_actions,
+                }
+            )
+        batches.append({"type": "array", "items": final, "minItems": 1, "maxItems": 1})
+        value = {"anyOf": batches}
+    action: dict[str, Any] = {
+        "type": "object",
+        "properties": {"thought": {"type": "string"}, key: value},
+        "required": ["thought", key],
+        "additionalProperties": False,
+    }
+    if definitions:
+        action["$defs"] = definitions
+    return action
 
 
 def input_schema_keys(schema: object) -> tuple[str, ...]:

@@ -52,6 +52,7 @@ __all__ = [
     "request_digest",
     "reserved_usd",
     "resolve_model_identity",
+    "response_schema_digest",
     "stream_budget_scope",
 ]
 
@@ -84,6 +85,29 @@ def request_digest(messages: Sequence[Message]) -> str:
             exact_str(payload).encode("utf-8"), digest_size=_DIGEST_BYTES
         ).hexdigest()
     except Exception:  # noqa: BLE001 - message metadata is caller data
+        return DIGEST_UNAVAILABLE
+
+
+def response_schema_digest(schema: object) -> str:
+    """Return a stable hex digest of a response_schema, never the schema.
+
+    The schema is written as canonical JSON (sorted keys, no spaces), so two
+    equal schemas share a digest whatever their key order. Like
+    request_digest it never fails the call it describes: a schema that
+    cannot be written digests to DIGEST_UNAVAILABLE.
+    """
+    try:
+        payload = json.dumps(
+            schema,
+            sort_keys=True,
+            ensure_ascii=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        return hashlib.blake2b(
+            exact_str(payload).encode("utf-8"), digest_size=_DIGEST_BYTES
+        ).hexdigest()
+    except Exception:  # noqa: BLE001 - the schema is caller data
         return DIGEST_UNAVAILABLE
 
 

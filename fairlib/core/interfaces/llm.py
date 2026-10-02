@@ -7,6 +7,8 @@ messages and is the primary interface for agentic workflows.
 """
 
 import abc
+import json
+import math
 import threading
 import unicodedata
 from dataclasses import dataclass
@@ -33,6 +35,7 @@ from fairlib.core.budget import CostBudget, require_cost_budget
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import FairlibEvent, ModelRequestEvent
 from fairlib.core.generation_options import (
+    CALL_ONLY_OPTION_NAMES,
     GENERATION_OPTION_NAMES,
     canonical_option_names,
     current_generation_options,
@@ -53,6 +56,7 @@ from fairlib.core.model_invocation import (
     ModelInvocation,
     request_digest,
     resolve_model_identity,
+    response_schema_digest,
 )
 from fairlib.core.security_context import enforce_model_capability_for_llm
 
@@ -75,6 +79,10 @@ class ModelDescription:
 
 
 _CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision", "tool_results")
+
+# The neutral names a model may declare and a call may carry: the run's
+# generation options and the call-only ones.
+_CALL_OPTION_NAMES: frozenset[str] = GENERATION_OPTION_NAMES | CALL_ONLY_OPTION_NAMES
 
 
 def _is_role(name: str) -> TypeGuard[Role]:
@@ -143,6 +151,8 @@ _CREDENTIAL_OPTION_SKIP_KEYS = frozenset(
 )
 _MAX_OPTION_DEPTH = 64
 _MAX_OPTION_NODES = 10_000
+# The most of a model's response_schema refusal reason a refusal quotes.
+_SCHEMA_REASON_CHARS = 500
 
 
 def _credential_option_path(
@@ -290,7 +300,8 @@ def _provider_option_aliases(
 
     A declaration is a dict or a read-only mapping proxy of exact str to
     exact str. Each synonym is one of the model's provider option names and
-    not a neutral name; each target is a neutral generation option name. A
+    not a neutral name; each target is a neutral option name a call may
+    carry (a generation option or a call-only one). A
     declaration that breaks this is refused rather than read as none, since
     a synonym dropped here would carry its value past the neutral option's
     checks.
@@ -325,7 +336,7 @@ def _provider_option_aliases(
                 f"to a str neutral option name, got {type_name(synonym)} -> "
                 f"{type_name(target)}."
             )
-        if synonym in GENERATION_OPTION_NAMES:
+        if synonym in _CALL_OPTION_NAMES:
             raise ConfigurationError(
                 f"{adapter} provider_option_aliases declares the neutral name "
                 f"{option_name_labels([synonym])} as a synonym; a synonym is a "
@@ -337,11 +348,11 @@ def _provider_option_aliases(
                 f"{option_name_labels([synonym])}, which is not one of its "
                 "provider_option_names."
             )
-        if target not in GENERATION_OPTION_NAMES:
+        if target not in _CALL_OPTION_NAMES:
             raise ConfigurationError(
                 f"{adapter} provider_option_aliases maps "
                 f"{option_name_labels([synonym])} to {option_name_labels([target])}, "
-                "which is not a neutral generation option name."
+                "which is not a neutral option name."
             )
         aliases[exact_str(synonym)] = exact_str(target)
     return aliases
@@ -369,6 +380,86 @@ def _stop_label(name: str) -> str:
     every other option name a refusal shows.
     """
     return "stop" if name == "stop" else f"{option_name_labels([name])} (stop)"
+
+
+def _schema_label(name: str) -> str:
+    """The option name a response_schema refusal names, as _stop_label does for stop."""
+    if name == "response_schema":
+        return name
+    return f"{option_name_labels([name])} (response_schema)"
+
+
+_JSON_LEAF_TYPES = (str, int, bool, type(None))
+
+
+def _check_response_schema_value(
+    adapter: str, value: object, name: str = "response_schema"
+) -> None:
+    """Refuse a response_schema that is not a JSON Schema object made of JSON values.
+
+    The value is an exact dict whose root type is the exact text object,
+    built only of exact dicts with str keys, lists, str, int, bool, None and
+    finite floats, at most _MAX_OPTION_DEPTH containers deep and
+    _MAX_OPTION_NODES containers in all, with no container inside itself,
+    that json.dumps writes with allow_nan=False. Every value is read by its
+    exact type, so no method of the caller's objects runs. A refusal names
+    the option and what is wrong, never the value.
+    """
+    label = _schema_label(name)
+
+    def refuse(reason: str) -> ConfigurationError:
+        return ConfigurationError(
+            f"{adapter} refuses the {label} option: a response_schema is a JSON "
+            f"Schema dict whose root type is object; {reason}."
+        )
+
+    if type(value) is not dict:
+        raise refuse(f"got {type_name(value)}")
+    root = cast(Dict[object, object], value)
+    root_type = root.get("type")
+    if type(root_type) is not str or root_type != "object":
+        raise refuse("its root type is not object")
+    containers = [0]
+    # The ids of the containers open on the path to the value read now, so
+    # a container inside itself is refused rather than walked forever; a
+    # container held at two places is read at each.
+    path: Set[int] = set()
+
+    def walk(item: object, depth: int) -> None:
+        kind = type(item)
+        if kind is dict or kind is list:
+            if id(item) in path:
+                raise refuse("a container holds itself")
+            containers[0] += 1
+            if depth > _MAX_OPTION_DEPTH:
+                raise refuse(f"it nests deeper than {_MAX_OPTION_DEPTH} containers")
+            if containers[0] > _MAX_OPTION_NODES:
+                raise refuse(f"it holds more than {_MAX_OPTION_NODES} containers")
+            path.add(id(item))
+            try:
+                if kind is dict:
+                    for key, nested in cast(Dict[object, object], item).items():
+                        if type(key) is not str:
+                            raise refuse(f"a key is {type_name(key)}, not str")
+                        walk(nested, depth + 1)
+                else:
+                    for nested in cast(List[object], item):
+                        walk(nested, depth + 1)
+            finally:
+                path.discard(id(item))
+        elif kind is float:
+            if not math.isfinite(cast(float, item)):
+                raise refuse("a number is not finite")
+        elif kind not in _JSON_LEAF_TYPES:
+            raise refuse(f"a value is {type_name(item)}, not a JSON value")
+
+    walk(value, 1)
+    try:
+        json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise refuse(
+            f"it cannot be written as JSON ({exception_type_name(exc)})"
+        ) from exc
 
 
 def _stop_sequence_limit(capabilities: object) -> Optional[int]:
@@ -452,8 +543,10 @@ class ModelCapabilities:
     provider takes native tool definitions; vision whether the payload
     path carries a message's images; max_context_window the model's
     context length in tokens, or None when the adapter cannot know it;
-    generation_options the provider-neutral generation option names the
-    adapter carries to the provider (a subset of GENERATION_OPTION_NAMES).
+    generation_options the provider-neutral option names the adapter
+    carries to the provider (a subset of GENERATION_OPTION_NAMES and
+    CALL_ONLY_OPTION_NAMES; a model declares response_schema only when it
+    constrains its reply to the schema a call passes).
 
     tool_results is whether the model carries a native tool-result turn.
     True means a role "tool" message whose tool_call_id equals the id of a
@@ -537,12 +630,12 @@ class ModelCapabilities:
         unknown = [
             name
             for name in options
-            if type(name) is not str or name not in GENERATION_OPTION_NAMES
+            if type(name) is not str or name not in _CALL_OPTION_NAMES
         ]
         if unknown:
             raise ConfigurationError(
                 "ModelCapabilities.generation_options names outside the neutral "
-                f"vocabulary ({', '.join(sorted(GENERATION_OPTION_NAMES))}): "
+                f"vocabulary ({', '.join(sorted(_CALL_OPTION_NAMES))}): "
                 f"{option_name_labels(unknown)}"
             )
 
@@ -654,6 +747,16 @@ class AbstractChatModel(abc.ABC):
     reaches every request (output_budget_accepted). A message carrying
     images reaches the payload on a model that declares vision and is
     refused typed otherwise (vision_image_handling).
+
+    A call may carry response_schema, a JSON Schema whose root type is
+    object, that the reply is constrained to; it is a call-only option
+    (CALL_ONLY_OPTION_NAMES), so a run's options and a model's construction
+    options refuse it. A model that declares it in its capabilities carries
+    it, under any declared synonym alike, and names its schema dialect by
+    overriding response_schema_refusal; a schema the model cannot express,
+    and any schema on a model that does not declare it, is refused with
+    ConfigurationError before transport. The ModelRequestEvent of a call
+    that carried one states its digest (response_schema_handling).
 
     Every input-side refusal (role, tool turn, the capability gate of
     _enforce_model_capability (model_capability_gating), the options of
@@ -813,7 +916,8 @@ class AbstractChatModel(abc.ABC):
     A provider name the adapter accepts that spells a neutral option (a
     stop_sequences that is stop, a max_output_tokens that is max_tokens) is
     declared here. Each synonym is one of provider_option_names and each
-    target is a name in GENERATION_OPTION_NAMES; the declaration is a dict
+    target is a name in GENERATION_OPTION_NAMES or CALL_ONLY_OPTION_NAMES;
+    the declaration is a dict
     or a read-only mapping proxy of exact str, and one that breaks this is
     refused with ConfigurationError on every option check, never read as
     none. The option rule (_checked_option_names) applies the neutral
@@ -980,8 +1084,109 @@ class AbstractChatModel(abc.ABC):
         self._checked_option_names(options)
         # A run's options are neutral names only, so its stop is spelled stop
         # and the layer rule adds a call's stop to it.
-        merged = self._merged_option_layers(current_generation_options(), options)
-        return self._checked_option_names(merged)
+        merged = self._checked_option_names(
+            self._merged_option_layers(current_generation_options(), options)
+        )
+        schema = self._response_schema_entry(merged)
+        if schema is not None:
+            self._refuse_inexpressible_schema(schema[0], schema[1])
+        return merged
+
+    def _response_schema_entry(
+        self, options: Mapping[str, Any]
+    ) -> Optional[Tuple[str, Any]]:
+        """The name and value of the response_schema options carry, under any spelling.
+
+        The option rule allows one spelling per call, so the first name
+        that is response_schema or a declared synonym of it is the one.
+        """
+        aliases = _provider_option_aliases(self, _provider_option_names(self))
+        for name, value in options.items():
+            if aliases.get(name, name) == "response_schema":
+                return name, value
+        return None
+
+    def _refuse_inexpressible_schema(self, name: str, schema: Any) -> None:
+        """Refuse a call's schema when response_schema_refusal gives a reason.
+
+        The reason is the model's own text, read as an exact str and
+        bounded; a refusal method that raises anything but a fairlib error,
+        or returns anything but None or a str, is refused typed too.
+
+        Raises:
+            ConfigurationError: Naming the option and the model's reason.
+        """
+        adapter = type_name(self)
+        try:
+            reason = self.response_schema_refusal(schema)
+        except Exception as exc:  # noqa: BLE001 - a refusal method is adapter code
+            if exact_isinstance(exc, FairlibError):
+                raise
+            raise ConfigurationError(
+                f"{adapter} could not judge the {_schema_label(name)} option: "
+                f"{exception_type_name(exc)}: {exception_text(exc)}"
+            ) from exc
+        if reason is None:
+            return
+        text = (
+            bounded(exact_str(reason), _SCHEMA_REASON_CHARS)
+            if exact_isinstance(reason, str)
+            else f"its refusal check returned {type_name(reason)}"
+        )
+        raise ConfigurationError(
+            f"{adapter} refuses the {_schema_label(name)} option: {text}"
+        )
+
+    def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
+        """Why this model cannot constrain its reply to schema, or None when it can.
+
+        A planner asks before it sends a schema, and every call entry asks
+        again through _checked_call_options, so a schema the model cannot
+        express is refused with ConfigurationError before any transport
+        call, never sent for the provider to reject or to ignore in part.
+        The reason names the JSON Schema keyword and where it sits, never a
+        value. A model that declares response_schema in its capabilities
+        overrides this with its own schema dialect: the keywords its
+        provider enforces are sent, a value constraint the provider cannot
+        enforce but validation still judges (a numeric or length bound,
+        maxItems, a pattern) is left out of what is sent, and anything else
+        is refused. The default refuses: a model that does not declare
+        response_schema answers that it does not, and one that declares it
+        without overriding this method answers that it names no schema
+        dialect (conformance check response_schema_handling).
+
+        Args:
+            schema: The JSON Schema a call would carry as response_schema.
+
+        Returns:
+            None when the model carries schema; otherwise the reason it
+            cannot.
+        """
+        adapter = type_name(self)
+        declared = self.get_model_capabilities().generation_options
+        if type(declared) is not frozenset or "response_schema" not in declared:
+            return f"{adapter} does not declare response_schema"
+        return (
+            f"{adapter} declares response_schema but names no schema dialect; "
+            "a model that declares it overrides response_schema_refusal"
+        )
+
+    def _call_response_schema(
+        self, options: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        """Pop the call's response_schema from options, under any spelling, and return it.
+
+        options are a call's checked options (_checked_call_options), so the
+        schema is held to its value rule and to response_schema_refusal
+        already, and at most one spelling (the neutral name or a declared
+        synonym) is present. The adapter maps the schema it returns onto its
+        provider's request field, and passes it to _emit_request so the
+        event states the call carried it. None when the call carries none.
+        """
+        entry = self._response_schema_entry(options)
+        if entry is None:
+            return None
+        return cast(Dict[str, Any], options.pop(entry[0]))
 
     def _merged_option_layers(
         self, *layers: Mapping[str, Any], stop_name: str = "stop"
@@ -1019,11 +1224,30 @@ class AbstractChatModel(abc.ABC):
     def _checked_persisted_options(self, kwargs: Mapping[str, Any]) -> Dict[str, Any]:
         """Validate constructor options that describe_config may persist.
 
-        The credential scan runs before the option rule, so a credential
-        spelled as an option is named as one; persisted options are the
-        constructor's own and never take a run's options.
+        A call-only option (CALL_ONLY_OPTION_NAMES, under its neutral name or
+        a declared synonym) is refused first: options set at construction
+        apply to every call of the model, and a response_schema is one
+        call's. The credential scan runs before the option rule, so a
+        credential spelled as an option is named as one; persisted options
+        are the constructor's own and never take a run's options.
+
+        Raises:
+            ConfigurationError: When an option is call-only, names a
+                credential, or breaks the option rule.
         """
         options = canonical_option_names(kwargs, f"{type_name(self)} options")
+        aliases = _provider_option_aliases(self, _provider_option_names(self))
+        call_only = sorted(
+            name
+            for name in options
+            if aliases.get(name, name) in CALL_ONLY_OPTION_NAMES
+        )
+        if call_only:
+            raise ConfigurationError(
+                f"{type_name(self)} refuses {option_name_labels(call_only)} as a "
+                "construction option: it is a per-call option, passed with the "
+                "one call it shapes, never applied to every call of a model."
+            )
         credential_path = _credential_option_path(options)
         if credential_path is not None:
             raise ConfigurationError(
@@ -1045,7 +1269,9 @@ class AbstractChatModel(abc.ABC):
         rather than as a raw SDK error, a provider degradation, or a value
         the provider quietly ignores. A stop value is a non-empty str or a
         non-empty list of non-empty str, and holds at most the record's
-        max_stop_sequences entries. A provider synonym declared in
+        max_stop_sequences entries. A response_schema value is a JSON Schema
+        dict whose root type is object (_check_response_schema_value). A
+        provider synonym declared in
         provider_option_aliases gets its neutral option's value checks, and
         a neutral option named together with a synonym of it, or two
         synonyms of one neutral option, are refused. A refusal names the
@@ -1054,8 +1280,9 @@ class AbstractChatModel(abc.ABC):
         Raises:
             ConfigurationError: When a name is not carried, a stop value
                 has the wrong shape, it holds more stop sequences than the
-                model declares it takes, one generation option is spelled
-                twice, or provider_option_aliases is malformed.
+                model declares it takes, a response_schema value is not a
+                JSON Schema object, one generation option is spelled twice,
+                or provider_option_aliases is malformed.
         """
         adapter = type_name(self)
         provider_names = _provider_option_names(self)
@@ -1071,7 +1298,7 @@ class AbstractChatModel(abc.ABC):
             else {
                 exact_str(name)
                 for name in declared
-                if type(name) is str and name in GENERATION_OPTION_NAMES
+                if type(name) is str and name in _CALL_OPTION_NAMES
             }
         )
         transport = sorted(name for name in options if name in _TRANSPORT_OPTION_NAMES)
@@ -1084,7 +1311,7 @@ class AbstractChatModel(abc.ABC):
         neutral_refused = sorted(
             name
             for name in options
-            if name in GENERATION_OPTION_NAMES and not forged and name not in carried
+            if name in _CALL_OPTION_NAMES and not forged and name not in carried
         )
         if neutral_refused:
             raise ConfigurationError(
@@ -1095,7 +1322,7 @@ class AbstractChatModel(abc.ABC):
         unknown = sorted(
             name
             for name in options
-            if name not in GENERATION_OPTION_NAMES and name not in provider_names
+            if name not in _CALL_OPTION_NAMES and name not in provider_names
         )
         if unknown:
             raise ConfigurationError(
@@ -1108,7 +1335,7 @@ class AbstractChatModel(abc.ABC):
         spelled: Dict[str, List[str]] = {}
         for name in options:
             target = aliases.get(name, name)
-            if target in GENERATION_OPTION_NAMES:
+            if target in _CALL_OPTION_NAMES:
                 spelled.setdefault(target, []).append(name)
         for target, names in sorted(spelled.items()):
             if len(names) > 1:
@@ -1124,6 +1351,10 @@ class AbstractChatModel(abc.ABC):
             name = stop_names[0]
             _check_stop_value(adapter, options[name], name)
             _check_stop_count(adapter, options[name], capabilities, name)
+        schema_names = spelled.get("response_schema", [])
+        if schema_names:
+            name = schema_names[0]
+            _check_response_schema_value(adapter, options[name], name)
         return options
 
     def _check_context_window_usage(
@@ -1362,6 +1593,7 @@ class AbstractChatModel(abc.ABC):
         messages: Sequence[Message],
         roles: Sequence[Role],
         rendered: Optional[str] = None,
+        response_schema: Optional[Mapping[str, Any]] = None,
     ) -> None:
         """Publish the request an adapter built as one ModelRequestEvent on every bound bus.
 
@@ -1377,7 +1609,10 @@ class AbstractChatModel(abc.ABC):
         digest of the same call. rendered is the exact text a local model
         reads; it is published only when capture_rendered_prompt is True
         (otherwise the event carries None whatever is passed) and is
-        bounded by limits.mal.max_rendered_prompt_chars. With no bus bound
+        bounded by limits.mal.max_rendered_prompt_chars. response_schema is
+        the schema the call carries (_call_response_schema), as the caller
+        passed it; the event carries its digest, never the schema, and None
+        when the call carries none. With no bus bound
         nothing is computed. Publishing is observability, so a failure to
         build or deliver the event is logged and never fails the call; a
         role outside the vocabulary is logged and the event is not
@@ -1422,6 +1657,11 @@ class AbstractChatModel(abc.ABC):
                     request_digest=request_digest(messages),
                     roles=tuple(vocabulary),
                     rendered=text,
+                    response_schema_digest=(
+                        None
+                        if response_schema is None
+                        else response_schema_digest(response_schema)
+                    ),
                 )
             )
         except Exception as exc:  # noqa: BLE001 - a bus is consumer code

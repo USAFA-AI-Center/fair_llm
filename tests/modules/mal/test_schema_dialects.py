@@ -1,0 +1,281 @@
+"""The provider schema dialects: one keyword rule, the structural limits, and OpenAI's null removal."""
+
+import json
+
+import pytest
+
+from fairlib.core.errors import ConfigurationError
+from fairlib.modules.mal.schema_dialects import (
+    ANTHROPIC,
+    GEMINI,
+    GRAMMAR,
+    OPENAI_STRICT,
+    prepared_schema,
+    schema_refusal,
+    without_added_nulls,
+)
+
+_DIALECTS = (OPENAI_STRICT, ANTHROPIC, GEMINI, GRAMMAR)
+
+
+def _closed(properties, required=None):
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties) if required is None else required,
+        "additionalProperties": False,
+    }
+
+
+@pytest.mark.parametrize("dialect", _DIALECTS)
+def test_a_plain_closed_object_is_expressed_on_every_dialect(dialect):
+    schema = _closed({"a": {"type": "string"}, "b": {"type": "integer"}})
+    assert schema_refusal(schema, dialect) is None
+    assert prepared_schema(schema, dialect).schema == schema
+
+
+@pytest.mark.parametrize("dialect", _DIALECTS)
+def test_value_constraints_and_annotations_are_left_out_never_refused(dialect):
+    schema = _closed(
+        {
+            "a": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9,
+                "title": "A",
+                "default": 3,
+                "examples": [4],
+            },
+            "b": {"type": "string", "pattern": "^x$", "maxLength": 3, "format": "date"},
+            "m": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "uniqueItems": True,
+            },
+        }
+    )
+    assert schema_refusal(schema, dialect) is None
+    sent = prepared_schema(schema, dialect).schema
+    sent_text = json.dumps(sent)
+    for keyword in ("minimum", "maximum", "title", "default", "examples", "pattern"):
+        assert f'"{keyword}"' not in sent_text
+    # The schema the caller passed is never changed.
+    assert schema["properties"]["a"]["minimum"] == 1
+
+
+@pytest.mark.parametrize("dialect", _DIALECTS)
+def test_an_unknown_keyword_is_refused_naming_it_and_where(dialect):
+    schema = _closed({"a": {"type": "string", "x-note": "v"}})
+    reason = schema_refusal(schema, dialect)
+    assert reason == (
+        f"the {dialect} schema dialect cannot express the keyword 'x-note' at "
+        "'#/properties/a'"
+    )
+    assert "v'" not in reason.split("at")[-1]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "refused"),
+    [(OPENAI_STRICT, True), (ANTHROPIC, True), (GEMINI, False), (GRAMMAR, False)],
+)
+def test_an_open_object_is_refused_where_every_object_is_closed(dialect, refused):
+    bag = _closed({"bag": {"type": "object", "additionalProperties": True}})
+    reason = schema_refusal(bag, dialect)
+    assert (reason is not None) is refused
+    if refused:
+        assert "an open object" in reason and "'#/properties/bag'" in reason
+
+
+@pytest.mark.parametrize("dialect", [OPENAI_STRICT, ANTHROPIC])
+def test_a_map_is_an_open_object_where_every_object_is_closed(dialect):
+    schema = _closed(
+        {
+            "m": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+                "propertyNames": {"pattern": "^[0-9]+$"},
+            }
+        }
+    )
+    assert "an open object" in schema_refusal(schema, dialect)
+
+
+@pytest.mark.parametrize("dialect", [GEMINI, GRAMMAR])
+def test_a_pattern_keyed_map_keeps_its_values_and_drops_its_key_pattern(dialect):
+    schema = _closed(
+        {
+            "m": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+                "propertyNames": {"pattern": "^[0-9]+$"},
+            }
+        }
+    )
+    sent = prepared_schema(schema, dialect).schema
+    assert sent["properties"]["m"] == {
+        "type": "object",
+        "additionalProperties": {"type": "string"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("dialect", "refused"),
+    [(OPENAI_STRICT, False), (ANTHROPIC, True), (GEMINI, False), (GRAMMAR, False)],
+)
+def test_recursion_is_refused_on_anthropic_only(dialect, refused):
+    schema = {
+        "type": "object",
+        "properties": {"next": {"anyOf": [{"$ref": "#/$defs/Node"}, {"type": "null"}]}},
+        "required": ["next"],
+        "additionalProperties": False,
+        "$defs": {"Node": _closed({"child": {"$ref": "#/$defs/Node"}})},
+    }
+    reason = schema_refusal(schema, dialect)
+    assert (reason is not None) is refused
+    if refused:
+        assert "a recursive schema" in reason
+
+
+@pytest.mark.parametrize("dialect", _DIALECTS)
+def test_a_reference_outside_defs_is_refused(dialect):
+    schema = _closed({"a": {"$ref": "https://example.com/schema"}})
+    assert "a $ref outside #/$defs" in schema_refusal(schema, dialect)
+
+
+@pytest.mark.parametrize(
+    ("keyword", "dialects"),
+    [
+        ("oneOf", (OPENAI_STRICT, ANTHROPIC, GEMINI)),
+        ("prefixItems", (OPENAI_STRICT, ANTHROPIC, GEMINI)),
+        ("const", (GEMINI,)),
+    ],
+)
+def test_structure_a_dialect_does_not_take_is_refused_by_keyword(keyword, dialects):
+    nodes = {
+        "oneOf": {"oneOf": [{"type": "string"}, {"type": "integer"}]},
+        "prefixItems": {
+            "type": "array",
+            "prefixItems": [{"type": "string"}],
+            "minItems": 1,
+            "maxItems": 1,
+        },
+        "const": {"const": "x"},
+    }
+    schema = _closed({"a": nodes[keyword]})
+    for dialect in _DIALECTS:
+        reason = schema_refusal(schema, dialect)
+        assert (reason is not None) is (dialect in dialects), dialect
+        if reason is not None:
+            assert f"the keyword '{keyword}'" in reason
+
+
+def test_openai_strict_requires_every_property_and_makes_an_optional_one_nullable():
+    schema = _closed(
+        {
+            "a": {"type": "string"},
+            "b": {"type": "integer", "default": 3},
+            "c": {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None},
+        },
+        required=["a"],
+    )
+    prepared = prepared_schema(schema, OPENAI_STRICT)
+    sent = prepared.schema
+    assert sent["required"] == ["a", "b", "c"]
+    assert sent["properties"]["b"] == {"anyOf": [{"type": "integer"}, {"type": "null"}]}
+    assert sent["properties"]["c"] == {"anyOf": [{"type": "string"}, {"type": "null"}]}
+    assert prepared.adds_nulls
+
+
+def test_openai_strict_removes_only_the_nulls_it_added():
+    schema = _closed(
+        {
+            "a": {"type": "string"},
+            "b": {"type": "integer"},
+            "c": {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None},
+        },
+        required=["a"],
+    )
+    prepared = prepared_schema(schema, OPENAI_STRICT)
+    text, removed = without_added_nulls('{"a": "x", "b": null, "c": null}', prepared)
+    assert json.loads(text) == {"a": "x", "c": None}
+    assert removed == ["#/b"]
+    unchanged = '{"a": "x", "b": 2, "c": null}'
+    assert without_added_nulls(unchanged, prepared) == (unchanged, [])
+
+
+def test_null_removal_follows_references_and_tagged_members():
+    member = {
+        "type": "object",
+        "properties": {
+            "tool_name": {"type": "string", "enum": ["t"]},
+            "tool_input": {"$ref": "#/$defs/t"},
+        },
+        "required": ["tool_name", "tool_input"],
+        "additionalProperties": False,
+    }
+    final = _closed(
+        {
+            "tool_name": {"type": "string", "enum": ["final_answer"]},
+            "tool_input": _closed({"text": {"type": "string"}}),
+        }
+    )
+    schema = {
+        **_closed(
+            {"thought": {"type": "string"}, "action": {"anyOf": [member, final]}}
+        ),
+        "$defs": {
+            "t": _closed({"q": {"type": "string"}, "n": {"type": "integer"}}, ["q"])
+        },
+    }
+    prepared = prepared_schema(schema, OPENAI_STRICT)
+    reply = {
+        "thought": "go",
+        "action": {"tool_name": "t", "tool_input": {"q": "x", "n": None}},
+    }
+    text, removed = without_added_nulls(json.dumps(reply), prepared)
+    assert json.loads(text)["action"]["tool_input"] == {"q": "x"}
+    assert removed == ["#/action/tool_input/n"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ['{"a": "x", "a": "y", "b": null}', '{"a": NaN, "b": null}', "not json"],
+    ids=["repeated-key", "nan", "not-json"],
+)
+def test_a_reply_validation_must_refuse_is_returned_as_written(reply):
+    prepared = prepared_schema(
+        _closed({"a": {"type": "string"}, "b": {"type": "integer"}}, ["a"]),
+        OPENAI_STRICT,
+    )
+    assert without_added_nulls(reply, prepared) == (reply, [])
+
+
+def test_openai_strict_refuses_a_nullable_field_with_another_default():
+    schema = _closed(
+        {"n": {"anyOf": [{"type": "integer"}, {"type": "null"}], "default": 5}},
+        required=[],
+    )
+    reason = schema_refusal(schema, OPENAI_STRICT)
+    assert "admits null and has a default other than null" in reason
+    for dialect in (ANTHROPIC, GEMINI, GRAMMAR):
+        assert schema_refusal(schema, dialect) is None
+
+
+@pytest.mark.parametrize("dialect", [OPENAI_STRICT, ANTHROPIC])
+def test_a_schema_with_no_type_is_refused_where_every_schema_is_typed(dialect):
+    assert "a schema with no type" in schema_refusal(_closed({"a": {}}), dialect)
+
+
+def test_an_unknown_dialect_is_a_configuration_error():
+    with pytest.raises(ConfigurationError, match="no schema dialect"):
+        schema_refusal(_closed({}), "yaml")
+
+
+def test_a_refused_schema_cannot_be_prepared():
+    with pytest.raises(ConfigurationError, match="the keyword 'not'"):
+        prepared_schema(_closed({"a": {"not": {"type": "string"}}}), GRAMMAR)
+
+
+@pytest.mark.parametrize("value", [[], "x", None])
+def test_a_schema_that_is_not_a_dict_is_refused(value):
+    assert "must be a dict" in schema_refusal(value, GRAMMAR)

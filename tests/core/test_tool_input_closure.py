@@ -27,6 +27,13 @@ under test. For every schema and input:
    text's content schema is an annotation to a validator), and the clean
    input, validated and dumped under its wire keys (input_wire_dump), is
    accepted again and validates to the same value;
+3. the action schema over each generated schema has every keyword
+   classified by every provider dialect (carried, left out, or a refusal
+   the dialect is expected to make), and a dialect that takes it sends a
+   schema that takes the clean action, OpenAI strict's added nulls
+   round-trip, and the grammar compiled from it accepts the action text;
+4. on a host with a live Ollama server, a reply constrained to an action
+   schema is one the validation accepts;
 5. the core kinds and map key kinds the corpus reaches are the grammar
    check's accepted sets exactly, so a kind the check accepts has an axis
    here, and both kinds of level are reached.
@@ -54,6 +61,7 @@ from __future__ import annotations
 import array
 import asyncio
 import collections
+import copy
 import dataclasses
 import datetime
 import decimal
@@ -93,6 +101,7 @@ from pydantic import (
     model_validator,
 )
 from pydantic.dataclasses import dataclass as pydantic_dataclass
+from pydantic_core import to_jsonable_python
 from typing_extensions import NotRequired, TypedDict
 
 from fairlib.core.errors import ConfigurationError, ToolInputValidationError
@@ -102,12 +111,26 @@ from fairlib.core.tool_input_schema import (
     _ACCEPTED_NODE_KINDS,
     _KEY_KINDS,
     _grammar_nodes,
+    action_json_schema,
     input_json_schema,
     input_wire_dump,
     validate_tool_input,
 )
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.mal.schema_dialects import (
+    _ANNOTATIONS,
+    _CARRIED,
+    _VALUE_CONSTRAINTS,
+    ANTHROPIC,
+    GEMINI,
+    GRAMMAR,
+    OPENAI_STRICT,
+    _Nulls,
+    prepared_schema,
+    schema_refusal,
+    without_added_nulls,
+)
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 SEEDS = (20260929, 20260930, 20261001)
@@ -1775,3 +1798,198 @@ def test_no_unvalidated_instance_reaches_a_tool_and_no_value_method_runs(seed, p
         reached |= _property_run(each, path).kinds
     every = set(_WRAPS) | set(_LEAVES) | set(_INNER_LEAVES)
     assert reached == every, sorted(every - reached)
+
+
+# Row 3: the action schema over each generated tool schema, in every
+# provider dialect. Every keyword the action schema holds is one a dialect
+# carries, leaves out, or is expected to refuse; a schema a dialect takes is
+# sent in a form that still takes the clean action (on OpenAI strict once
+# the nulls its required rule adds are written and removed again), and the
+# grammar the HuggingFace route compiles from it accepts that action as text.
+
+_EXPECTED_REFUSED = {
+    OPENAI_STRICT: frozenset({"oneOf", "prefixItems"}),
+    ANTHROPIC: frozenset({"oneOf", "prefixItems"}),
+    GEMINI: frozenset({"oneOf", "prefixItems", "const"}),
+    GRAMMAR: frozenset(),
+}
+_STRUCTURAL_REFUSALS = (
+    "an open object",
+    "a schema with no type",
+    "a recursive schema",
+    "a field that admits null and has a default other than null",
+)
+_SUBSCHEMA_KEYS = {"properties", "$defs"}
+_SUBSCHEMA_LISTS = {"anyOf", "oneOf", "prefixItems"}
+_SUBSCHEMA_ONE = {"items", "additionalProperties", "propertyNames", "contentSchema"}
+
+
+def _keywords(node: Any, into: set[str]) -> None:
+    if not isinstance(node, dict):
+        return
+    for key, value in node.items():
+        into.add(key)
+        if key in _SUBSCHEMA_KEYS:
+            for sub in value.values():
+                _keywords(sub, into)
+        elif key in _SUBSCHEMA_LISTS:
+            for sub in value:
+                _keywords(sub, into)
+        elif key in _SUBSCHEMA_ONE:
+            _keywords(value, into)
+
+
+def _with_added_nulls(value: Any, node: Any, prepared: Any, nulls: Any) -> None:
+    """Write null for each key strict mode made required, as a strict-mode model does."""
+    node = nulls.resolved(node)
+    if not isinstance(node, dict):
+        return
+    members = node.get("anyOf")
+    if isinstance(members, list):
+        for member in members:
+            if nulls.fits(value, member, 0) or (
+                isinstance(value, dict) and _fits_after_nulls(value, member, nulls)
+            ):
+                _with_added_nulls(value, member, prepared, nulls)
+                return
+        return
+    if isinstance(value, dict):
+        properties = node.get("properties", {})
+        for key in prepared._added_nulls.get(id(node), ()):
+            value.setdefault(key, None)
+        for key, item in value.items():
+            if key in properties:
+                _with_added_nulls(item, properties[key], prepared, nulls)
+    elif isinstance(value, list) and "items" in node:
+        for item in value:
+            _with_added_nulls(item, node["items"], prepared, nulls)
+
+
+def _fits_after_nulls(value: dict, member: Any, nulls: Any) -> bool:
+    member = nulls.resolved(member)
+    if not isinstance(member, dict) or member.get("type") != "object":
+        return False
+    properties = member.get("properties", {})
+    return all(key in properties for key in value)
+
+
+def _tokenizer_compiler() -> Any:
+    xgrammar = pytest.importorskip("xgrammar")
+    vocab = [chr(code) for code in range(32, 127)] + ["<eos>"]
+    info = xgrammar.TokenizerInfo(vocab, stop_token_ids=[len(vocab) - 1])
+    return xgrammar, xgrammar.GrammarCompiler(info)
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_every_dialect_classifies_the_action_schema_and_takes_the_clean_action(seed):
+    xgrammar, compiler = _tokenizer_compiler()
+    problems: list[str] = []
+    taken = dict.fromkeys(_EXPECTED_REFUSED, 0)
+    for grammar, spec, schema in _cases(seed):
+        action_schema = action_json_schema({"probe": schema}, max_actions=None)
+        seen: set[str] = set()
+        _keywords(action_schema, seen)
+        clean = _written(grammar.value(spec, [], ()))
+        tool_input = json.loads(
+            json.dumps(
+                input_wire_dump(validate_tool_input(schema, clean, tool_name="probe")),
+                default=to_jsonable_python,
+            )
+        )
+        action = {
+            "thought": "t",
+            "action": {"tool_name": "probe", "tool_input": tool_input},
+        }
+        for dialect, refused_keywords in _EXPECTED_REFUSED.items():
+            known = _CARRIED[dialect] | _ANNOTATIONS | _VALUE_CONSTRAINTS
+            stray = seen - known - refused_keywords
+            if stray:
+                problems.append(f"{dialect}: unclassified {sorted(stray)} in {schema}")
+            reason = schema_refusal(action_schema, dialect)
+            if reason is not None:
+                if not any(
+                    f"the keyword {keyword!r}" in reason for keyword in refused_keywords
+                ) and not any(phrase in reason for phrase in _STRUCTURAL_REFUSALS):
+                    problems.append(f"{dialect}: unexpected refusal {reason}")
+                continue
+            taken[dialect] += 1
+            prepared = prepared_schema(action_schema, dialect)
+            sent = copy.deepcopy(action)
+            if dialect == OPENAI_STRICT:
+                nulls = _Nulls(prepared)
+                _with_added_nulls(sent, prepared.schema, prepared, nulls)
+                text, _ = without_added_nulls(json.dumps(sent), prepared)
+                if json.loads(text) != action:
+                    problems.append(f"{dialect}: nulls do not round-trip for {schema}")
+            validator = jsonschema.Draft202012Validator(prepared.schema)
+            if not validator.is_valid(sent):
+                problems.append(
+                    f"{dialect}: sent schema refuses the action of {schema}"
+                )
+            if dialect == GRAMMAR:
+                compiled = compiler.compile_json_schema(
+                    json.dumps(prepared.schema), any_whitespace=False
+                )
+                matcher = xgrammar.GrammarMatcher(
+                    compiled, terminate_without_stop_token=True
+                )
+                if not (
+                    matcher.accept_string(json.dumps(action))
+                    and matcher.is_terminated()
+                ):
+                    problems.append(f"grammar refuses the action text of {schema}")
+    assert not problems, "\n".join(problems[:20])
+    for dialect, count in taken.items():
+        assert count > SCHEMAS // 10, (dialect, count)
+
+
+# Row 4: a live Ollama server constrains a reply to the action schema, and
+# the tool input it writes is accepted by the one validation.
+
+_OLLAMA_HOST = "http://localhost:11434"
+_OLLAMA_TAG = "qwen2.5:14b"
+
+
+def _ollama_serves(tag: str) -> bool:
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"{_OLLAMA_HOST}/api/tags", timeout=5) as reply:
+            return tag in [m["name"] for m in json.loads(reply.read())["models"]]
+    except Exception:  # noqa: BLE001 - no server on this host is a skip
+        return False
+
+
+class _Calculation(BaseModel):
+    expression: str = Field(description="An arithmetic expression.")
+
+
+@pytest.mark.skipif(
+    not _ollama_serves(_OLLAMA_TAG), reason=f"no Ollama server serves {_OLLAMA_TAG}"
+)
+def test_a_live_ollama_reply_under_the_action_schema_is_accepted():
+    from fairlib.core.message import Message
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    adapter = OllamaAdapter(model_name=_OLLAMA_TAG, host=_OLLAMA_HOST, timeout=300)
+    schema = action_json_schema({"calculator": _Calculation}, max_actions=None)
+    reply = asyncio.run(
+        adapter.ainvoke(
+            [
+                Message(
+                    role="system",
+                    content="You choose one action. The calculator evaluates "
+                    "an arithmetic expression.",
+                ),
+                Message(role="user", content="What is 17 * 3?"),
+            ],
+            response_schema=schema,
+            temperature=0,
+            max_tokens=200,
+        )
+    )
+    action = json.loads(reply.content)
+    assert jsonschema.Draft202012Validator(schema).is_valid(action)
+    chosen = action["action"]
+    if chosen["tool_name"] == "calculator":
+        validate_tool_input(_Calculation, chosen["tool_input"], tool_name="calculator")

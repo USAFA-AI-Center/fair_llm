@@ -592,12 +592,20 @@ class ModelRequestEvent(FairlibEvent):
     render request), and the adapter logs why; OllamaAdapter's render round
     trip is part of the call's ModelInvocationEvent duration.
 
+    response_schema_digest states that the call carried a response_schema
+    option: a hex digest of the schema as the caller passed it, before any
+    adapter rewrote it for its provider, so two calls that carried the same
+    schema share it. It is None when the call carried no schema. The event
+    never carries the schema itself.
+
     Attributes:
         model_name: The model the adapter reports in describe_config.
         provider: The adapter's provider label.
         request_digest: Hex digest of the request messages.
         roles: The provider-side role sequence, in fairlib's vocabulary.
         rendered: The rendered prompt text, or None when not captured.
+        response_schema_digest: Hex digest of the carried response_schema,
+            or None when the call carried none.
     """
 
     model_name: str
@@ -605,6 +613,7 @@ class ModelRequestEvent(FairlibEvent):
     request_digest: str
     roles: tuple[Role, ...]
     rendered: Optional[str] = None
+    response_schema_digest: Optional[str] = None
 
 
 class ChatTemplateFallbackReason(Enum):

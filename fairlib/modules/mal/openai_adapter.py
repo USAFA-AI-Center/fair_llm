@@ -13,7 +13,9 @@ from typing import (
     Dict,
     Iterator,
     List,
+    Mapping,
     Optional,
+    Tuple,
     cast,
 )
 
@@ -44,6 +46,14 @@ from fairlib.core.interfaces.llm import (
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.schema_dialects import (
+    OPENAI_STRICT,
+    PreparedSchema,
+    prepared_schema,
+    reply_without_added_nulls,
+    schema_refusal,
+    strict_response_format,
+)
 from fairlib.modules.mal.usage_mapping import (
     OpenAIStreamTally,
     usage_from_openai_response,
@@ -67,7 +77,12 @@ class OpenAIAdapter(AbstractChatModel):
     Supports sync and async invocation and streaming. It declares neither
     tool_calling nor tool_results: it sends no tool definitions, and it
     refuses a role "tool" message and an assistant message carrying
-    tool_calls (AbstractChatModel._checked_messages).
+    tool_calls (AbstractChatModel._checked_messages). A call's
+    response_schema is sent as a strict json_schema response_format in the
+    openai_strict dialect (fairlib.modules.mal.schema_dialects); the nulls
+    strict mode makes the model write for unset optional fields are removed
+    from the reply, and a stream carrying such a schema yields its text as
+    one chunk, once they are removed.
     """
 
     # The API's own output-budget name, which max_tokens aliases onto.
@@ -163,14 +178,28 @@ class OpenAIAdapter(AbstractChatModel):
             prepared_messages.append(msg_dict)
         return cast("List[ChatCompletionMessageParam]", prepared_messages)
 
-    def _request_options(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
+        """Why strict mode cannot constrain a reply to schema (the openai_strict dialect)."""
+        return schema_refusal(schema, OPENAI_STRICT)
+
+    def _request_options(
+        self, kwargs: Dict[str, Any]
+    ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[PreparedSchema]]:
         """Merge call options over the stored ones; stop sequences add up.
 
         A call-time max_tokens overrides a stored budget; a call's stop
-        sequences add to the construction stop (_merged_option_layers).
+        sequences add to the construction stop (_merged_option_layers). A
+        call's response_schema becomes the strict response_format; the
+        schema as passed and as sent are returned beside the options.
         """
         call = self._normalize_token_budget(self._checked_call_options(kwargs))
-        return self._merged_option_layers(self.options, call)
+        schema = self._call_response_schema(call)
+        options = self._merged_option_layers(self.options, call)
+        prepared = None
+        if schema is not None:
+            prepared = prepared_schema(schema, OPENAI_STRICT)
+            options["response_format"] = strict_response_format(prepared)
+        return options, schema, prepared
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
@@ -182,10 +211,12 @@ class OpenAIAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        kwargs = self._request_options(kwargs)
+        kwargs, schema, prepared = self._request_options(kwargs)
         openai_messages = self._prepare_messages(messages)
         with self._invocation(messages) as call:
-            self._emit_request(messages, _payload_roles(openai_messages))
+            self._emit_request(
+                messages, _payload_roles(openai_messages), response_schema=schema
+            )
             try:
                 response = self.sync_client.chat.completions.create(
                     model=self.model_name, messages=openai_messages, **kwargs
@@ -194,7 +225,12 @@ class OpenAIAdapter(AbstractChatModel):
                 return call.completed(
                     Message(
                         role="assistant",
-                        content=response_message.content,
+                        content=cast(
+                            str,
+                            reply_without_added_nulls(
+                                response_message.content, prepared, "openai"
+                            ),
+                        ),
                         usage=usage_from_openai_response(response),
                     )
                 )
@@ -211,11 +247,13 @@ class OpenAIAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        kwargs = self._request_options(kwargs)
+        kwargs, schema, prepared = self._request_options(kwargs)
 
         with self._invocation(messages) as call:
             openai_messages = self._prepare_messages(messages)
-            self._emit_request(messages, _payload_roles(openai_messages))
+            self._emit_request(
+                messages, _payload_roles(openai_messages), response_schema=schema
+            )
 
             async def _call() -> Message:
                 try:
@@ -225,7 +263,12 @@ class OpenAIAdapter(AbstractChatModel):
                     response_message = response.choices[0].message
                     return Message(
                         role="assistant",
-                        content=response_message.content,
+                        content=cast(
+                            str,
+                            reply_without_added_nulls(
+                                response_message.content, prepared, "openai"
+                            ),
+                        ),
                         usage=usage_from_openai_response(response),
                     )
                 except Exception as e:
@@ -245,10 +288,14 @@ class OpenAIAdapter(AbstractChatModel):
                 yielding an error chunk.
         """
         self._enforce_model_capability()
-        kwargs = self._request_options(kwargs)
+        kwargs, schema, prepared = self._request_options(kwargs)
         openai_messages = self._prepare_messages(messages)
-        self._emit_request(messages, _payload_roles(openai_messages))
+        self._emit_request(
+            messages, _payload_roles(openai_messages), response_schema=schema
+        )
         tally = OpenAIStreamTally()
+        held = prepared is not None and prepared.adds_nulls
+        parts: List[str] = []
         try:
             stream = self.sync_client.chat.completions.create(
                 model=self.model_name,
@@ -259,10 +306,15 @@ class OpenAIAdapter(AbstractChatModel):
             )
             for chunk in stream:
                 text = tally.text(chunk)
-                if text:
+                if text and held:
+                    parts.append(text)
+                elif text:
                     yield Message(role="assistant", content=text)
         except Exception as e:
             raise DegradedResponse.classify(e, provider="openai") from e
+        if parts:
+            whole = reply_without_added_nulls("".join(parts), prepared, "openai")
+            yield Message(role="assistant", content=whole or "")
         usage = tally.usage()
         if usage is not None:
             yield Message(role="assistant", content="", usage=usage)
@@ -279,12 +331,16 @@ class OpenAIAdapter(AbstractChatModel):
                 yielding an error chunk.
         """
         self._enforce_model_capability()
-        kwargs = self._request_options(kwargs)
+        kwargs, schema, prepared = self._request_options(kwargs)
         openai_messages = self._prepare_messages(messages)
-        self._emit_request(messages, _payload_roles(openai_messages))
+        self._emit_request(
+            messages, _payload_roles(openai_messages), response_schema=schema
+        )
+        held = prepared is not None and prepared.adds_nulls
 
         async def _call() -> AsyncIterator[Message]:
             tally = OpenAIStreamTally()
+            parts: List[str] = []
             try:
                 stream = await self.async_client.chat.completions.create(
                     model=self.model_name,
@@ -295,10 +351,15 @@ class OpenAIAdapter(AbstractChatModel):
                 )
                 async for chunk in stream:
                     text = tally.text(chunk)
-                    if text:
+                    if text and held:
+                        parts.append(text)
+                    elif text:
                         yield Message(role="assistant", content=text)
             except Exception as e:
                 raise DegradedResponse.classify(e, provider="openai") from e
+            if parts:
+                whole = reply_without_added_nulls("".join(parts), prepared, "openai")
+                yield Message(role="assistant", content=whole or "")
             usage = tally.usage()
             if usage is not None:
                 yield Message(role="assistant", content="", usage=usage)
@@ -319,6 +380,7 @@ class OpenAIAdapter(AbstractChatModel):
                     "frequency_penalty",
                     "max_tokens",
                     "presence_penalty",
+                    "response_schema",
                     "seed",
                     "stop",
                     "temperature",

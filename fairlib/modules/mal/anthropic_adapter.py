@@ -9,6 +9,7 @@ from typing import (
     Dict,
     Iterator,
     List,
+    Mapping,
     Optional,
     Tuple,
     cast,
@@ -41,6 +42,11 @@ from fairlib.core.limits import (
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.schema_dialects import (
+    ANTHROPIC,
+    prepared_schema,
+    schema_refusal,
+)
 from fairlib.modules.mal.usage_mapping import usage_from_anthropic_response
 
 logger = get_logger(__name__)
@@ -146,7 +152,9 @@ class AnthropicAdapter(AbstractChatModel):
     is sent in order. A system message after a non-system message, a role
     "tool" message and an assistant message carrying tool_calls are refused
     (AbstractChatModel._checked_messages): the adapter declares no
-    tool_results.
+    tool_results. A call's response_schema is sent as output_config.format,
+    a json_schema in the anthropic dialect
+    (fairlib.modules.mal.schema_dialects).
     """
 
     # The API's own stop name, which spells the neutral stop.
@@ -213,20 +221,44 @@ class AnthropicAdapter(AbstractChatModel):
             adapter_kwargs={"options": dict(self.options)},
         )
 
-    def _request_options(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        """The construction options under the call's checked options.
+    def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
+        """Why structured outputs cannot constrain a reply to schema (the anthropic dialect)."""
+        return schema_refusal(schema, ANTHROPIC)
+
+    def _request_options(
+        self, kwargs: Dict[str, Any]
+    ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+        """The construction options under the call's checked options, and the call's schema.
 
         Each layer carries stop under the API's name before the merge, so a
         call option outranks a construction option under either spelling,
         and a call's stop sequences add to the construction ones
-        (_merged_option_layers).
+        (_merged_option_layers). A call's response_schema is returned beside
+        the options, as passed; _sdk_kwargs sends it.
         """
         call = self._checked_call_options(kwargs)
-        return self._merged_option_layers(
+        schema = self._call_response_schema(call)
+        options = self._merged_option_layers(
             _stop_carried(self.options),
             _stop_carried(call),
             stop_name="stop_sequences",
         )
+        return options, schema
+
+    @staticmethod
+    def _sdk_kwargs(
+        kwargs: Dict[str, Any], schema: Optional[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """The SDK's keyword arguments, with the schema as output_config.format."""
+        sdk_kwargs = _sdk_request_kwargs(kwargs)
+        if schema is not None:
+            sdk_kwargs["output_config"] = {
+                "format": {
+                    "type": "json_schema",
+                    "schema": prepared_schema(schema, ANTHROPIC).schema,
+                }
+            }
+        return sdk_kwargs
 
     def _prepare_messages(
         self, messages: List[Message]
@@ -262,11 +294,11 @@ class AnthropicAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        kwargs = self._request_options(kwargs)
+        kwargs, schema = self._request_options(kwargs)
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         # pop so a caller-supplied max_tokens is not passed twice.
         max_tokens = kwargs.pop("max_tokens", 2048)
-        sdk_kwargs = _sdk_request_kwargs(kwargs)
+        sdk_kwargs = self._sdk_kwargs(kwargs, schema)
 
         async def _call() -> Message:
             try:
@@ -283,7 +315,9 @@ class AnthropicAdapter(AbstractChatModel):
 
         with self._invocation(messages) as call:
             self._emit_request(
-                messages, _payload_roles(system_prompt, anthropic_messages)
+                messages,
+                _payload_roles(system_prompt, anthropic_messages),
+                response_schema=schema,
             )
             return call.completed(await self._resilience.invoke_async(_call))
 
@@ -296,13 +330,15 @@ class AnthropicAdapter(AbstractChatModel):
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        kwargs = self._request_options(kwargs)
+        kwargs, schema = self._request_options(kwargs)
         system_prompt, anthropic_messages = self._prepare_messages(messages)
         max_tokens = kwargs.pop("max_tokens", 2048)
-        sdk_kwargs = _sdk_request_kwargs(kwargs)
+        sdk_kwargs = self._sdk_kwargs(kwargs, schema)
         with self._invocation(messages) as call:
             self._emit_request(
-                messages, _payload_roles(system_prompt, anthropic_messages)
+                messages,
+                _payload_roles(system_prompt, anthropic_messages),
+                response_schema=schema,
             )
             try:
                 response = self.sync_client.messages.create(
@@ -328,12 +364,16 @@ class AnthropicAdapter(AbstractChatModel):
                 rather than yielding an error chunk.
         """
         self._enforce_model_capability()
-        kwargs = self._request_options(kwargs)
+        kwargs, schema = self._request_options(kwargs)
         system_prompt, anthropic_messages = self._prepare_messages(messages)
-        self._emit_request(messages, _payload_roles(system_prompt, anthropic_messages))
         # pop so a caller-supplied max_tokens is not passed twice.
         max_tokens = kwargs.pop("max_tokens", 2048)
-        sdk_kwargs = _sdk_request_kwargs(kwargs)
+        sdk_kwargs = self._sdk_kwargs(kwargs, schema)
+        self._emit_request(
+            messages,
+            _payload_roles(system_prompt, anthropic_messages),
+            response_schema=schema,
+        )
 
         async def _call() -> AsyncIterator[Message]:
             try:
@@ -369,11 +409,15 @@ class AnthropicAdapter(AbstractChatModel):
                 rather than yielding an error chunk.
         """
         self._enforce_model_capability()
-        kwargs = self._request_options(kwargs)
+        kwargs, schema = self._request_options(kwargs)
         system_prompt, anthropic_messages = self._prepare_messages(messages)
-        self._emit_request(messages, _payload_roles(system_prompt, anthropic_messages))
         max_tokens = kwargs.pop("max_tokens", 2048)
-        sdk_kwargs = _sdk_request_kwargs(kwargs)
+        sdk_kwargs = self._sdk_kwargs(kwargs, schema)
+        self._emit_request(
+            messages,
+            _payload_roles(system_prompt, anthropic_messages),
+            response_schema=schema,
+        )
         try:
             with self.sync_client.messages.stream(
                 model=self.model_name,
@@ -401,7 +445,14 @@ class AnthropicAdapter(AbstractChatModel):
             # The Messages API has no seed or penalty fields; stop is
             # carried under the API's own name, stop_sequences.
             generation_options=frozenset(
-                {"max_tokens", "stop", "temperature", "top_k", "top_p"}
+                {
+                    "max_tokens",
+                    "response_schema",
+                    "stop",
+                    "temperature",
+                    "top_k",
+                    "top_p",
+                }
             ),
             tool_results=False,
             # The Messages API states no stop-sequence limit.

@@ -67,6 +67,15 @@ class _ReaderModel:
 
         return AbstractChatModel._merged_option_layers.__get__(self)
 
+    def __getattr__(self, name):
+        # Any other base-class helper the option rule calls (the schema
+        # entry and its refusal) is bound to this double the same way.
+        from fairlib.core.interfaces.llm import AbstractChatModel
+
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return getattr(AbstractChatModel, name).__get__(self)
+
 
 def _window_warnings(record, monkeypatch, tokens):
     import fairlib.core.interfaces.llm as llm_module

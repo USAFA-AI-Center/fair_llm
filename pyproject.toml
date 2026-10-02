@@ -191,7 +191,14 @@ mcp = [
     "sse-starlette==3.4.11",
     "starlette==1.6.0",
 ]
-all = ["fair-llm[local,rag,documents,mcp]"]
+# Constrained decoding for HuggingFaceAdapter: with it installed the adapter
+# declares response_schema and applies the schema through a logits processor.
+grammar = [
+    "fair-llm[local]",
+    "apache-tvm-ffi==0.1.14.post1",
+    "xgrammar==0.2.8",
+]
+all = ["fair-llm[local,rag,documents,mcp,grammar]"]
 test = [
     # Sandboxed code in the security suite imports matplotlib as a
     # cache-writing library; fairlib itself never imports it.

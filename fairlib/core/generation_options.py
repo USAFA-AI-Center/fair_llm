@@ -10,6 +10,11 @@ Keys are read through the base str type so a subclass cannot pass the
 check under one name and travel under another; canonical_option_names is
 that one reader, shared with every chat model's call entry. Adapters keep
 their own per-call vocabularies for direct callers.
+
+A call also takes the call-only neutral options of CALL_ONLY_OPTION_NAMES
+(response_schema): a model declares and aliases them like the run names,
+but a run's options and a model's construction options refuse them, since
+a value there would apply to every model call the run or the model makes.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ from fairlib.core.limits import (
 )
 
 __all__ = [
+    "CALL_ONLY_OPTION_NAMES",
     "GENERATION_OPTION_NAMES",
     "canonical_option_names",
     "checked_generation_options",
@@ -50,6 +56,12 @@ GENERATION_OPTION_NAMES: frozenset[str] = frozenset(
         "top_p",
     }
 )
+
+# The neutral options one model call may carry and a run or a construction
+# may not. response_schema is a JSON Schema (a dict whose root type is
+# object) the reply is constrained to; a planner sets it for the call it
+# makes, and nothing else may apply it to a model's every call.
+CALL_ONLY_OPTION_NAMES: frozenset[str] = frozenset({"response_schema"})
 
 _OPTION_LABEL_CAP = 80
 _OPTION_LIST_CAP = 5

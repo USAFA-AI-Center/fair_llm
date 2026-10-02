@@ -1087,11 +1087,14 @@ def test_a_full_report_spends_the_documented_number_of_calls():
     model = _CountingModel()
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    # Seventy-seven plus four for the fake's one provider option synonym.
-    assert model.calls == {"invoke": 11, "ainvoke": 45, "stream": 12, "astream": 13}
-    assert sum(model.calls.values()) == 81
-    # Forty-one refusals plus four for the synonym, as the case docstring states.
-    assert model.refusals == 45
+    # Seventy-seven plus four for the fake's one provider option synonym, and
+    # four for response_schema_handling, which refuses the schema the fake
+    # does not declare on every entry.
+    assert model.calls == {"invoke": 12, "ainvoke": 46, "stream": 13, "astream": 14}
+    assert sum(model.calls.values()) == 85
+    # Forty-one refusals plus four for the synonym and four for the schema,
+    # as the case docstring states.
+    assert model.refusals == 49
 
 
 def test_a_model_with_no_stop_limit_spends_five_calls_fewer():
@@ -1099,7 +1102,7 @@ def test_a_model_with_no_stop_limit_spends_five_calls_fewer():
     model.max_stop = None
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert sum(model.calls.values()) == 76
+    assert sum(model.calls.values()) == 80
 
 
 class _HostileReplyMessage(Message):
@@ -1831,8 +1834,9 @@ def test_the_chat_model_docstring_names_every_check():
 # The stop-count limit.
 
 
-def test_the_suite_runs_twenty_eight_checks():
-    assert len(CHAT_MODEL_CHECKS) == 28
+def test_the_suite_runs_twenty_nine_checks():
+    assert len(CHAT_MODEL_CHECKS) == 29
+    assert "response_schema_handling" in CHAT_MODEL_CHECKS
     assert "construction_stop_merge" in CHAT_MODEL_CHECKS
     assert "tool_calls_role_refusal" in CHAT_MODEL_CHECKS
     assert "option_synonym_handling" in CHAT_MODEL_CHECKS
@@ -2032,8 +2036,8 @@ def test_a_model_without_synonyms_spends_four_calls_fewer():
     model = _CountingNoSynonymModel()
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert sum(model.calls.values()) == 77
-    assert model.refusals == 41
+    assert sum(model.calls.values()) == 81
+    assert model.refusals == 45
 
 
 # The construction stop layer.
@@ -2158,3 +2162,139 @@ def test_the_construction_stop_model_spends_five_calls():
     (subject,) = built
     # One carried call, then the over-long pair refused on every entry.
     assert subject.calls == {"invoke": 1, "ainvoke": 2, "stream": 1, "astream": 1}
+
+
+# The response_schema contract.
+
+
+class _SchemaDeclaringModel(ConformingFakeModel):
+    """Declares response_schema and a synonym, judged by the grammar dialect."""
+
+    provider_option_names = frozenset({"fake_budget", "fake_schema"})
+    provider_option_aliases = MappingProxyType(
+        {"fake_budget": "max_tokens", "fake_schema": "response_schema"}
+    )
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        record = super().get_model_capabilities()
+        return replace(
+            record,
+            generation_options=record.generation_options | {"response_schema"},
+        )
+
+    def response_schema_refusal(self, schema):
+        from fairlib.modules.mal.schema_dialects import OPENAI_STRICT, schema_refusal
+
+        return schema_refusal(schema, OPENAI_STRICT)
+
+    def _record(self, messages, options=None):
+        self._checked_messages(messages)
+        checked = self._merged(self._checked_call_options(options or {}))
+        schema = self._call_response_schema(checked)
+        self._emit_request(
+            messages, tuple(m.role for m in messages), response_schema=schema
+        )
+        if self.failing:
+            raise DegradedResponse.classify(
+                ConnectionError("transport down"), provider="fake"
+            )
+        self.requests.append(
+            {
+                "payload": [
+                    (
+                        m.role,
+                        m.content,
+                        tuple(
+                            base64.b64encode(image).decode("ascii")
+                            for image in m.images
+                        ),
+                        m.tool_calls,
+                        m.tool_call_id,
+                    )
+                    for m in messages
+                ],
+                "generation": checked,
+                "schema": schema,
+            }
+        )
+
+
+class _SchemaWithoutDialectModel(_SchemaDeclaringModel):
+    def response_schema_refusal(self, schema):
+        return AbstractChatModel.response_schema_refusal(self, schema)
+
+
+class _SchemaIgnoringVerdictModel(_SchemaDeclaringModel):
+    """Sends the open bag its verdict refuses, by dropping it before the option check."""
+
+    def _record(self, messages, options=None):
+        options = dict(options or {})
+        schema = options.get("response_schema", {})
+        if "fairlib_conformance_open_bag" in str(schema):
+            options.pop("response_schema")
+        super()._record(messages, options)
+
+
+class _SchemaWithoutDigestModel(_SchemaDeclaringModel):
+    def _emit_request(self, messages, roles, rendered=None, response_schema=None):
+        super()._emit_request(messages, roles, rendered)
+
+
+class _SchemaPersistedModel(_SchemaDeclaringModel):
+    def _checked_persisted_options(self, kwargs):
+        return dict(kwargs)
+
+
+class _SchemaDroppedModel(_SchemaDeclaringModel):
+    """Emits the digest but never sends the schema."""
+
+    def _record(self, messages, options=None):
+        super()._record(messages, options)
+        self.requests[-1].pop("schema")
+        self.requests[-1]["generation"].pop("response_schema", None)
+
+
+def test_response_schema_handling_passes_a_declarer_with_a_dialect():
+    model = _SchemaDeclaringModel()
+    finding = _finding("response_schema_handling", _case(model))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "2 spelling(s)" in finding.detail
+    assert "open bag refused" in finding.detail
+    assert "recursion carried" in finding.detail
+
+
+def test_response_schema_handling_passes_a_model_that_refuses_it_everywhere():
+    finding = _finding("response_schema_handling", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "does not declare response_schema" in finding.detail
+
+
+def test_a_full_report_on_a_schema_declarer_passes():
+    report = check_chat_model_conformance(_case(_SchemaDeclaringModel()))
+    assert report.ok, report.render()
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_SchemaWithoutDialectModel, "refuses a plain closed object"),
+        (_SchemaIgnoringVerdictModel, "it is refused typed, never sent"),
+        (_SchemaWithoutDigestModel, "does not state its digest"),
+        (_SchemaPersistedModel, "accepted as a construction option"),
+        (_SchemaDroppedModel, "does not reach the request payload"),
+    ],
+)
+def test_response_schema_handling_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("response_schema_handling", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+def test_request_event_fails_a_digest_on_a_call_without_a_schema():
+    class _AlwaysDigest(ConformingFakeModel):
+        def _emit_request(self, messages, roles, rendered=None, response_schema=None):
+            super()._emit_request(messages, roles, rendered, response_schema={})
+
+    finding = _finding("request_event", _case(_AlwaysDigest()))
+    assert finding.status is CheckStatus.FAILED
+    assert "carried no schema" in finding.detail

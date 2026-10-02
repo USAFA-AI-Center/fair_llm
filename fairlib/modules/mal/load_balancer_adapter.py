@@ -17,6 +17,7 @@ from typing import (
     Iterable,
     Iterator,
     List,
+    Mapping,
     Optional,
     cast,
 )
@@ -40,6 +41,13 @@ from fairlib.core.limits import (
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.schema_dialects import (
+    OPENAI_STRICT,
+    prepared_schema,
+    reply_without_added_nulls,
+    schema_refusal,
+    strict_response_format,
+)
 from fairlib.modules.mal.usage_mapping import usage_from_openai_json
 
 logger = get_logger(__name__)
@@ -197,7 +205,11 @@ class LoadBalancerAdapter(AbstractChatModel):
 
     Forwards chat requests in OpenAI-compatible format, with model
     validation, optional pre-loading, and a single retry on transient
-    failures.
+    failures. When the deployer declares response_schema among the
+    generation_options, a call's schema is sent as a strict json_schema
+    response_format in the openai_strict dialect
+    (fairlib.modules.mal.schema_dialects), and the nulls strict mode makes
+    the model write for unset optional fields are removed from the reply.
     """
 
     def __init__(
@@ -228,7 +240,8 @@ class LoadBalancerAdapter(AbstractChatModel):
                 fronted server carries. The adapter fronts an arbitrary
                 OpenAI-compatible server, so the wirer declares what their
                 backend takes; the default is the portable set every such
-                server accepts.
+                server accepts. response_schema is declared only for a
+                backend that takes a strict json_schema response_format.
             options: Generation defaults under the neutral names; merged into
                 the keyword defaults before the unsupported-option check.
             model_name: Shared spelling of model; exactly one of the two.
@@ -508,6 +521,17 @@ class LoadBalancerAdapter(AbstractChatModel):
             provider="load_balancer",
         )
 
+    def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
+        """Why the fronted server cannot constrain a reply to schema.
+
+        A balancer whose deployer declared response_schema answers in the
+        openai_strict dialect; one that did not answers that it does not
+        declare it.
+        """
+        if "response_schema" not in self.generation_options:
+            return super().response_schema_refusal(schema)
+        return schema_refusal(schema, OPENAI_STRICT)
+
     def _messages_to_api_format(self, messages: List[Message]) -> List[Dict[str, Any]]:
         """Convert Message objects to OpenAI-compatible message dicts, in order.
 
@@ -541,9 +565,14 @@ class LoadBalancerAdapter(AbstractChatModel):
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
+        schema = self._call_response_schema(kwargs)
         # The construction defaults under the call's options, a call's stop
         # sequences added to the construction ones; refused before any event.
         gen_kwargs = self._merged_option_layers(self.default_gen_kwargs, kwargs)
+        prepared = None
+        if schema is not None:
+            prepared = prepared_schema(schema, OPENAI_STRICT)
+            gen_kwargs["response_format"] = strict_response_format(prepared)
         api_messages = self._messages_to_api_format(messages)
 
         # The per-attempt requests timeout is the wall-clock bound, so one
@@ -553,7 +582,9 @@ class LoadBalancerAdapter(AbstractChatModel):
             # Each name is passed as read; _emit_request refuses one outside
             # the Role vocabulary at run time.
             self._emit_request(
-                messages, [cast(Role, str(entry["role"])) for entry in api_messages]
+                messages,
+                [cast(Role, str(entry["role"])) for entry in api_messages],
+                response_schema=schema,
             )
             response = self._send_chat_request(api_messages, **gen_kwargs)
 
@@ -568,6 +599,10 @@ class LoadBalancerAdapter(AbstractChatModel):
 
             assistant_message = choices[0].get("message", {})
             content = assistant_message.get("content", "")
+            if exact_isinstance(content, str):
+                content = reply_without_added_nulls(
+                    exact_str(content), prepared, "load_balancer"
+                )
             return call.completed(
                 Message(
                     role="assistant",

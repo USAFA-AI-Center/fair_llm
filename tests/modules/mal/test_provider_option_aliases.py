@@ -20,13 +20,26 @@ from tests.modules.mal.test_stop_option_per_adapter import _ADAPTERS
 _EXPECTED_ALIASES = {
     "openai": {"max_completion_tokens": "max_tokens"},
     "anthropic": {"stop_sequences": "stop"},
-    "gemini": {"stop_sequences": "stop", "max_output_tokens": "max_tokens"},
+    "gemini": {
+        "stop_sequences": "stop",
+        "max_output_tokens": "max_tokens",
+        "response_json_schema": "response_schema",
+    },
     "huggingface": {"max_new_tokens": "max_tokens"},
     "ollama": {"num_predict": "max_tokens"},
     "load_balancer": {},
 }
 
-_VALUES = {"stop": ["END"], "max_tokens": 64}
+_VALUES = {
+    "stop": ["END"],
+    "max_tokens": 64,
+    "response_schema": {
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+        "additionalProperties": False,
+    },
+}
 
 _PAIRS = [
     (name, synonym, target)
