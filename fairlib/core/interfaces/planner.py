@@ -39,6 +39,12 @@ class AbstractPlanner(abc.ABC):
     reaches the caller, not a tool. A step with no usage cannot be judged,
     so an adapter whose stream reports no usage leaves a cut tool call
     undetected.
+
+    A planner that opens a PLANNER stream states the wire format it asked
+    the model for on the stream's start event (ModelStreamStartEvent
+    reply_format), so a consumer chooses that stream's filter from the
+    event; a planner that states none leaves the consumer to print the
+    returned answer.
     """
 
     @property

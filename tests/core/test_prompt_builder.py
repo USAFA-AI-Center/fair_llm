@@ -720,19 +720,6 @@ def test_schema_example_for_the_read_file_schema_omits_the_open_limit() -> None:
     ReadFileInput.model_validate(example)
 
 
-def test_text_input_hint_uses_the_catalog_hint_indent() -> None:
-    from fairlib.core.prompts import render_schema_fields, render_text_input_hint
-
-    hint = render_text_input_hint("[shape]")
-    assert hint == "    tool_input: [shape]"
-    field_line = render_schema_fields(StringInput)
-    assert (
-        hint[: len(hint) - len(hint.lstrip())]
-        == field_line[: len(field_line) - len(field_line.lstrip())]
-    )
-    assert "Example call" not in hint
-
-
 class _AliasOnlyPath(BaseModel):
     path: str = Field(alias="file", description="The file.")
 

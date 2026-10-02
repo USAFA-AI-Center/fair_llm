@@ -163,6 +163,19 @@ sanitizer:
 streaming:
   enabled: false
 
+# --- Planner ---
+# How a text planner asks its model for the next action. Both switches are
+# read on every planner call; a planner keyword given at construction beats
+# them. constrained_decoding: a model that declares response_schema and can
+# express the planner's action schema is constrained to that schema (a
+# route that cannot fires ConstrainedDecodingDeclinedEvent and takes the
+# text path). tool_input_mode: strict reads each tool_input as one JSON
+# object and repairs nothing; lenient also reads key-value field text, bare
+# text and a repaired JSON reply.
+planner:
+  constrained_decoding: true
+  tool_input_mode: lenient
+
 # --- Limits (opt-in hardening) ---
 # Every cap is 0 by default, which means unlimited. fairlib ships without
 # bounds so the effect of an unbounded tool result, summary, or upload is

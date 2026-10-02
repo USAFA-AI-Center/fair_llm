@@ -52,6 +52,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declares a plain Enum with scalar values; a tool that reads a network from an Any field parses its text; a dict
   keyed by objects passes JSON-scalar keys. A Flag or IntFlag member is accepted (it was refused).
 
+- **Breaking:** `final_answer` is a catalog entry with the input schema `{text: string}`; every text planner teaches
+  `{"text": "..."}` and a SimpleReAct final answer is `tool_input: {"text": "..."}` (a multi-line answer is
+  JSON-escaped). Under `planner.tool_input_mode: strict` and on a constrained call, text after the final answer's object
+  is refused and a `tool_input` that is not one JSON object is a parse error the planner retries; under `lenient` a
+  key-value final-answer body runs to the end of the response and a string `tool_input` for `final_answer` is the
+  answer text (a body that is one `{"text": ...}` object is that text; a body that opens with that object and goes on
+  is a parse error the planner retries). Strict and constrained replies are read by `read_json_strict`, never repaired.
+  Stored SimpleReAct text turns keep the key-value shape whatever the answer's line count, and a thought that shape
+  cannot carry is stored as JSON; on a constrained call SimpleReAct teaches and stores the JSON action object. ReAct and
+  MultiAction store compact JSON. `ReActPlanner` states the JSON-only rule once. A null or missing `tool_input` is `{}`
+  for a tool with no input fields under `lenient`, and a parse error naming `tool_input` under `strict`. Removed:
+  `render_text_input_hint`, `FINAL_ANSWER_SHAPE`. Migration: read the final answer's `text` field.
+
+- The key-value stream filter reads its labels from the SimpleReAct parser and streams the decoded text of a
+  `{"text": ...}` final answer. The key-value finders fold only ASCII letters to match a label in any case, so a
+  character whose lowercase is longer (U+0130) no longer moves the offsets they read.
+
 - **Breaking:** on Gemini the call option `response_schema` is fairlib's neutral JSON Schema option, carried as
   `response_json_schema` with `response_mime_type: application/json`; the SDK's OpenAPI-subset schema field is not a
   call option. Migration: pass a JSON Schema as `response_schema`.
@@ -923,12 +940,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at their concrete defaults; an optional field without one is omitted.
   Planner prompt snapshots gain these lines.
 
-- The final_answer catalog entry of every text planner states its call
-  shape ("tool_input: the complete answer for the user as plain text, not a
-  JSON object"), and the SimpleReAct, ReAct and MultiAction format
-  instructions state the same rule from one shared definition, so a model
-  that sees a JSON example call on every other tool answers in text. New
-  `render_text_input_hint` in `fairlib.core.prompts` renders the hint line;
+- The final_answer catalog entry of every text planner is generated like
+  every other entry: its text field and the Example call `{"text": "[text]"}`.
   `SimpleReActPlanner`'s final_answer summary reads "Use this tool to provide
   the final answer when the task is complete." like `ReActPlanner`'s.
 
@@ -1491,11 +1504,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the research-team demo prints each delegation's subtask.
 
 - `format_turn_for_memory` in all three text planners stores a final answer
-  whose text is itself one JSON string literal (such as `"hi"`) as its JSON
-  rendering, so the stored turn reads back to the same text; SimpleReAct
-  stores a tool call in the key-value form only when its tool_input is one
-  line equal to its strip that the parser would not read as a format label,
-  and in the JSON form otherwise.
+  as its `{"text": "..."}` input, so the stored turn reads back to the same
+  text whatever the answer holds; SimpleReAct stores an object tool_input in
+  the key-value form as one JSON object on one line, a text tool_input there
+  only when it is one line equal to its strip that the parser would not read
+  as a format label, and the turn in the JSON form otherwise.
 - SimpleReAct's worked-example splitter ends a turn at a line-start
   `Observation:` after its `tool_input:` line, as well as at the next
   `Thought:`.
@@ -1606,6 +1619,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ConfigurationError` before transport, and constraints a provider cannot enforce but validation judges are left out
   of what is sent. `ModelRequestEvent.response_schema_digest` states that a call carried a schema. The chat-model
   conformance suite checks `response_schema_handling`.
+
+- `planner.constrained_decoding` (default true): a text planner whose model declares `response_schema` and can express
+  the action schema requests its action object under a schema generated from the tool catalog (single-value `enum` tool
+  tags; MultiAction's final answer alone in its batch); otherwise it uses the text path, and when the route declines
+  the schema `ConstrainedDecodingDeclinedEvent` fires. `planner.tool_input_mode` (`lenient` | `strict`, default
+  `lenient`); each text planner takes `constrained_decoding` and `tool_input_mode` keywords that beat the settings
+  (None follows them); both are read on every call, while `stream` and the sanitizer switch are read when the planner is
+  built.
+
+- `ModelStreamStartEvent.reply_format` (`ReplyFormat`: `KEY_VALUE`, `JSON_ACTION`), stated by the planner for each
+  stream it opens (SimpleReAct's text path: `KEY_VALUE`; ReAct, MultiAction and every constrained call:
+  `JSON_ACTION`) through `consume_model_stream(..., reply_format=...)`; `final_answer_stream_filter(reply_format)`
+  (None for None) and `JsonFinalAnswerStreamFilter`, which streams a final answer from a reply that opens with `{` and
+  nothing otherwise.
 
 - The tool conformance suite checks that an undeclared key is refused
   (`undeclared_key_refused`); the generative closure harness

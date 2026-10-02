@@ -197,13 +197,14 @@ def test_multi_action_reads_every_action_of_the_batch():
     assert [event.tool_name for event in events] == ["grep", "read_file"]
 
 
-def test_simple_react_stores_a_read_turn_as_json_that_reparses_to_the_dict():
+def test_simple_react_stores_a_read_turn_as_one_json_object_that_reparses_to_the_dict():
     step, _, planner = _plan("simple", _completion("simple", "read_file", "path:a.py"))
     assert isinstance(planner, SimpleReActPlanner)
     assert isinstance(step, ToolCallBatch)
     stored = planner.format_turn_for_memory(step)
     assert "path:a.py" not in str(stored.content)
-    reparsed = planner._parse_simplified_response(str(stored.content))
+    assert str(stored.content).endswith('tool_input: {"path": "a.py"}')
+    reparsed = planner._parse_strict(str(stored.content))
     assert _only_input(reparsed) == {"path": "a.py"}
 
 

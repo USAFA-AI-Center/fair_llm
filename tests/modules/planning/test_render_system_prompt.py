@@ -44,8 +44,9 @@ def test_render_contains_app_content_mandatory_rules_and_catalog():
     rendered = planner.render_system_prompt()
 
     assert "An app-supplied test role." in rendered  # app content
-    assert "Your entire response MUST be a single, valid JSON object." in (
-        rendered
+    assert (
+        "Your entire response is exactly one JSON object, with nothing before or after it"
+        in (rendered)
     )  # code-side contract
     assert "echo_tool" in rendered  # rendered catalog
 
@@ -60,7 +61,10 @@ def test_render_of_bare_planner_is_contract_and_catalog_only():
 
     rendered = planner.render_system_prompt()
 
-    assert "Your entire response MUST be a single, valid JSON object." in rendered
+    assert (
+        "Your entire response is exactly one JSON object, with nothing before or after it"
+        in rendered
+    )
     assert "echo_tool" in rendered
     assert "# --- Role and Goal ---" not in rendered
     assert "# --- Example Workflows ---" not in rendered
@@ -89,12 +93,11 @@ def _rendered(planner_class) -> str:
 # The one taught call shape: tool_input is what that tool's catalog entry shows.
 _JSON_SHAPE = (
     "'tool_input': exactly the input that tool's entry in the tool list shows "
-    "(its 'Example call' object with your values, or plain text where the "
-    "entry says so)."
+    "(its 'Example call' object with your values)."
 )
 _KV_SHAPE = (
     "tool_input: [Exactly the input that tool's entry shows: its 'Example call' "
-    "object with your values, or plain text where the entry says so.]"
+    "object with your values.]"
 )
 
 
@@ -123,7 +126,17 @@ def test_json_planners_describe_tool_input_as_the_entry_shows_it():
 
 def test_react_json_rules_state_the_json_only_rule_once():
     rendered = _rendered(ReActPlanner)
-    rule = "- Never respond with anything other than this JSON object."
+    rule = (
+        "Your entire response is exactly one JSON object, with nothing before "
+        "or after it: no introduction, no explanation, no markdown fence."
+    )
     assert rendered.count(rule) == 1
+    for restatement in (
+        "MUST be a single, valid JSON object",
+        "outside of the main JSON object",
+        "The FIRST character of your response",
+        "Never respond with anything other than this JSON object",
+    ):
+        assert restatement not in rendered
     assert "Under NO circumstances" not in rendered
     assert "non-negotiable" not in rendered

@@ -25,7 +25,6 @@ _LAZY_LOAD_MAP = {
     "render_schema_fields": "fairlib.core.prompts.schema_render",
     "render_schema_example": "fairlib.core.prompts.schema_render",
     "render_schema_hint": "fairlib.core.prompts.schema_render",
-    "render_text_input_hint": "fairlib.core.prompts.schema_render",
     "render_side_effect_hint": "fairlib.core.prompts.schema_render",
     "render_scheduling_rule": "fairlib.core.prompts.schema_render",
     # Builders
@@ -52,7 +51,6 @@ __all__ = [
     "render_schema_fields",
     "render_schema_example",
     "render_schema_hint",
-    "render_text_input_hint",
     "render_side_effect_hint",
     "render_scheduling_rule",
     "PromptBuilder",
@@ -107,5 +105,4 @@ if TYPE_CHECKING:
         render_schema_fields,
         render_schema_hint,
         render_side_effect_hint,
-        render_text_input_hint,
     )

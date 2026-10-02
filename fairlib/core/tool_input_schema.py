@@ -50,7 +50,7 @@ import weakref
 from collections import deque
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-from pydantic import BaseModel, RootModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, RootModel, ValidationError
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, model_json_schema
 from pydantic_core import to_jsonable_python
 
@@ -256,13 +256,16 @@ def input_json_schema(schema: object) -> dict[str, Any]:
     return copy.deepcopy(_key_schema(schema))
 
 
-# The input schema of the final_answer action: the answer's text.
-_FINAL_ANSWER_INPUT: Mapping[str, Any] = {
-    "type": "object",
-    "properties": {"text": {"type": "string"}},
-    "required": ["text"],
-    "additionalProperties": False,
-}
+# The input of the final_answer action: the answer's text. The text planners
+# render the final_answer catalog entry from this schema like any tool's, and
+# action_json_schema adds the final_answer member with its input JSON Schema,
+# so the prompt and the constraint state one shape. It carries no docstring:
+# pydantic would publish one as the schema's description.
+class FinalAnswerInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(description="The complete answer for the user.")
+
 
 # Keywords whose value is one subschema, a name -> subschema map, or a list
 # of subschemas; an action schema's annotations are removed only there, so a
@@ -402,7 +405,9 @@ def action_json_schema(
                 )
             definitions[key] = _for_action(body, renamed)
         members.append(_action_member(name, {"$ref": _LOCAL_REF + _escaped(name)}))
-    final = _action_member(FINAL_ANSWER_TOOL, copy.deepcopy(dict(_FINAL_ANSWER_INPUT)))
+    final = _action_member(
+        FINAL_ANSWER_TOOL, _for_action(input_json_schema(FinalAnswerInput), {})
+    )
     if max_actions is None:
         key = "action"
         value: dict[str, Any] = {"anyOf": [*members, final]}

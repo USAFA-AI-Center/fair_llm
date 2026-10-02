@@ -378,7 +378,7 @@ def test_a_planner_run_on_openai_with_four_construction_stops_is_refused_typed()
     from tests.modules.planning.test_base_text_planner import HISTORY, _registry
 
     adapter, mocks = _make_adapter(options={"stop": ["A", "B", "C", "D"]})
-    planner = SimpleReActPlanner(adapter, _registry(1))
+    planner = SimpleReActPlanner(adapter, _registry(1), constrained_decoding=False)
     with pytest.raises(ConfigurationError, match="at most 4 stop sequences"):
         asyncio.run(planner.aplan(HISTORY, "q"))
     assert not mocks["async_client"].chat.completions.create.called
@@ -408,7 +408,8 @@ def test_a_planner_run_on_a_model_with_a_construction_stop_keeps_it():
     adapter, _ = _show_adapter(_ALL_SIGNALS, options={"stop": ["END"]})
     client = _FinalAnswer(_ALL_SIGNALS)
     adapter.client = client
-    asyncio.run(SimpleReActPlanner(adapter, _registry(1)).aplan(HISTORY, "q"))
+    planner = SimpleReActPlanner(adapter, _registry(1), constrained_decoding=False)
+    asyncio.run(planner.aplan(HISTORY, "q"))
     (chat,) = [body for url, body in client.posts if url.endswith("/api/chat")]
     assert chat["options"]["stop"] == ["END", _BOUNDARY]
 
@@ -495,7 +496,96 @@ def test_a_long_run_stop_list_is_refused_quickly_through_the_planner():
     from tests.modules.planning.test_base_text_planner import HISTORY, _registry
 
     adapter, mocks = _make_adapter()
+    planner = SimpleReActPlanner(adapter, _registry(1), constrained_decoding=False)
+    started = time.monotonic()
+    with generation_options_scope({"stop": _LONG_RUN_STOPS}):
+        with pytest.raises(ConfigurationError, match="at most 4 stop sequences"):
+            asyncio.run(planner.aplan(HISTORY, "q"))
+    assert time.monotonic() - started < 1.0
+    assert not mocks["async_client"].chat.completions.create.called
+
+
+# The constrained counterparts: a planner call that carries the action schema
+# adds no boundary stop, so only the stops the run and the model configure
+# count against a limit.
+
+_CONSTRAINED_FINAL = (
+    '{"thought": "t", "action": {"tool_name": "final_answer", '
+    '"tool_input": {"text": "d"}}}'
+)
+
+
+def _openai_reply(content: str) -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content=content, tool_calls=None),
+                finish_reason="stop",
+            )
+        ],
+        usage=None,
+    )
+
+
+def test_a_constrained_planner_call_on_openai_keeps_four_construction_stops():
+    from unittest.mock import AsyncMock
+
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+    from tests.modules.mal.test_openai_adapter import _make_adapter
+    from tests.modules.planning.test_base_text_planner import HISTORY, _registry
+
+    adapter, mocks = _make_adapter(options={"stop": ["A", "B", "C", "D"]})
+    create = AsyncMock(return_value=_openai_reply(_CONSTRAINED_FINAL))
+    mocks["async_client"].chat.completions.create = create
+    step = asyncio.run(SimpleReActPlanner(adapter, _registry(1)).aplan(HISTORY, "q"))
+    assert step.text == "d"
+    sent = create.await_args.kwargs
+    assert sent["stop"] == ["A", "B", "C", "D"]
+    assert sent["response_format"]["type"] == "json_schema"
+
+
+def test_a_constrained_planner_call_on_ollama_sends_format_and_no_boundary():
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+    from tests.modules.mal.test_ollama_adapter import (
+        _ALL_SIGNALS,
+        _RoutingClient,
+        _show_adapter,
+        _ShowReply,
+    )
+    from tests.modules.planning.test_base_text_planner import HISTORY, _registry
+
+    class _FinalAnswer(_RoutingClient):
+        async def post(self, url, json=None):
+            if url.endswith("/api/chat"):
+                self.posts.append((url, json))
+                return _ShowReply(
+                    {"message": {"role": "assistant", "content": _CONSTRAINED_FINAL}}
+                )
+            return await super().post(url, json=json)
+
+    adapter, _ = _show_adapter(_ALL_SIGNALS, options={"stop": ["END"]})
+    client = _FinalAnswer(_ALL_SIGNALS)
+    adapter.client = client
+    step = asyncio.run(SimpleReActPlanner(adapter, _registry(1)).aplan(HISTORY, "q"))
+    assert step.text == "d"
+    (chat,) = [body for url, body in client.posts if url.endswith("/api/chat")]
+    assert chat["options"]["stop"] == ["END"]
+    assert chat["format"]["required"] == ["thought", "action"]
+
+
+def test_a_long_run_stop_list_is_refused_quickly_on_a_constrained_planner_call():
+    import time
+
+    from fairlib.core.generation_options import generation_options_scope
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+    from tests.modules.mal.test_openai_adapter import _make_adapter
+    from tests.modules.planning.test_base_text_planner import HISTORY, _registry
+
+    adapter, mocks = _make_adapter()
     planner = SimpleReActPlanner(adapter, _registry(1))
+    assert planner._call_path().constrained
     started = time.monotonic()
     with generation_options_scope({"stop": _LONG_RUN_STOPS}):
         with pytest.raises(ConfigurationError, match="at most 4 stop sequences"):

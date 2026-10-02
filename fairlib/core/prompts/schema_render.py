@@ -48,7 +48,6 @@ __all__ = [
     "render_schema_fields",
     "render_schema_example",
     "render_schema_hint",
-    "render_text_input_hint",
     "render_side_effect_hint",
     "render_scheduling_rule",
     "undeclared_keys_message",
@@ -380,16 +379,6 @@ def render_schema_hint(schema: object) -> str:
         f"{render_schema_fields(schema)}\n"
         f"{_HINT_INDENT}Example call: {render_schema_example(schema)}"
     )
-
-
-def render_text_input_hint(shape: str) -> str:
-    """The hint line for an entry whose tool_input is a text value, not a JSON object.
-
-    A schema entry's hint lists fields and a JSON example call; an entry
-    that takes plain text states that shape on one line in the same indent,
-    with no example call, so the model is never shown an object to copy.
-    """
-    return f"{_HINT_INDENT}tool_input: {shape}"
 
 
 def render_side_effect_hint(side_effect: SideEffect, parallel_read_only: bool) -> str:

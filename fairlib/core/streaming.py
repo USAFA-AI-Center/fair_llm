@@ -27,6 +27,7 @@ from fairlib.core.events import (
     ModelStreamChunkEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
+    ReplyFormat,
     StreamFinishReason,
     StreamSource,
 )
@@ -93,13 +94,16 @@ async def consume_model_stream(
     source: StreamSource,
     step: Optional[int] = None,
     generation_options: Optional[Mapping[str, Any]] = None,
+    reply_format: Optional[ReplyFormat] = None,
 ) -> StreamResult:
     """Consume llm.astream to exhaustion, emitting typed stream events, and return the result.
 
-    generation_options are the call's provider-neutral generation options
-    (max_tokens, temperature, ...), forwarded to the adapter as keyword
-    arguments on the stream, or on the one-shot call a simulated stream
-    replays.
+    generation_options are the call's options (max_tokens, temperature,
+    response_schema, ...), forwarded to the adapter as keyword arguments on
+    the stream, or on the one-shot call a simulated stream replays.
+    reply_format is the wire format the caller asked the model to write;
+    the start event carries it, so a consumer picks the stream's filter
+    from the event (None when the caller states none).
 
     When events is None the model is still consumed via astream but nothing
     is emitted. The start event fires once the first chunk attempt resolves
@@ -167,7 +171,9 @@ async def consume_model_stream(
                 emit=_emit,
                 budget=budget,
                 hold=hold,
-                start_event=functools.partial(ModelStreamStartEvent, **identity),
+                start_event=functools.partial(
+                    ModelStreamStartEvent, reply_format=reply_format, **identity
+                ),
                 end_event=functools.partial(ModelStreamEndEvent, **identity),
             )
     finally:

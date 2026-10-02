@@ -21,7 +21,11 @@ import json
 from typing import List, Optional, Union
 
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.events import LeadingJsonRecoveredEvent, PlannerKvFallbackEvent
+from fairlib.core.events import (
+    LeadingJsonRecoveredEvent,
+    PlannerKvFallbackEvent,
+    ReplyFormat,
+)
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.json_utils import NO_ESCAPE_MIX, EscapeMix
@@ -35,10 +39,14 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder
+from fairlib.core.prompts.schema_render import render_schema_example
+from fairlib.core.tool_input_schema import FinalAnswerInput
 from fairlib.modules.planning.base_text_planner import (
     BaseTextPlanner,
     final_answer_text,
     final_answer_tool_input,
+    json_format_instructions,
+    kv_final_answer_text,
 )
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
@@ -70,6 +78,9 @@ class ReActPlanner(BaseTextPlanner):
     # tools is a miswiring.
     _registry_required = True
 
+    # Every call, on either path, asks for the JSON action object.
+    _text_reply_format = ReplyFormat.JSON_ACTION
+
     def __init__(
         self,
         llm: AbstractChatModel,
@@ -78,7 +89,11 @@ class ReActPlanner(BaseTextPlanner):
         sanitizer_enabled: Optional[bool] = None,
         provider: Optional[str] = None,
         stream: Optional[bool] = None,
+        *,
+        constrained_decoding: Optional[bool] = None,
+        tool_input_mode: Optional[str] = None,
     ):
+        """Build the planner; see BaseTextPlanner for the keywords."""
         super().__init__(
             llm,
             tool_registry,
@@ -86,6 +101,8 @@ class ReActPlanner(BaseTextPlanner):
             sanitizer_enabled=sanitizer_enabled,
             provider=provider,
             stream=stream,
+            constrained_decoding=constrained_decoding,
+            tool_input_mode=tool_input_mode,
         )
 
     def _strip_tool_input(self, tool_name: str, tool_input: object) -> object:
@@ -107,29 +124,11 @@ class ReActPlanner(BaseTextPlanner):
 
         They live in code next to the parser because editing one without
         the other breaks every turn. The base merges them ahead of any
-        builder content, so the contract cannot be customized away.
+        builder content, so the contract cannot be customized away. The
+        rules state the one-JSON-object reply once; a constrained call
+        renders the same rules.
         """
-        return [
-            FormatInstruction(
-                "Your entire response MUST be a single, valid JSON object.\n"
-                "This JSON object MUST have exactly two top-level keys: 'thought' and 'action'.\n\n"
-                "1.  'thought': A string explaining your reasoning for the current step.\n"
-                "2.  'action': An object containing the tool you will use, with two keys:\n"
-                "    -   'tool_name': The string name of the tool to use, exactly as the tool list names it; 'final_answer' ends the task.\n"
-                "    -   'tool_input': exactly the input that tool's entry in the tool "
-                "list shows (its 'Example call' object with your values, or plain text "
-                "where the entry says so).",
-                name="response_format",
-            ),
-            FormatInstruction(
-                "- ALWAYS use double quotes for all keys and string values.\n"
-                "- Do NOT include any text or markdown formatting (like ```json) outside of the main JSON object.\n"
-                "- The FIRST character of your response is '{' and the LAST character is '}'. "
-                "No introduction, no explanation, no 'Here is the JSON' - the JSON object is the entire response.\n"
-                "- Never respond with anything other than this JSON object.",
-                name="json_rules",
-            ),
-        ]
+        return json_format_instructions()
 
     def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
         return self._parse_json_response(response_text)
@@ -142,7 +141,8 @@ class ReActPlanner(BaseTextPlanner):
         Stored history then reinforces the format the model is expected to
         emit. A batch here is always a batch of one, serialized to the
         single-action payload the prompt teaches. A final answer is stored
-        through final_answer_tool_input, so it reparses to the same text.
+        as its {"text": "..."} input (final_answer_tool_input), so it
+        reparses to the same text. The JSON is written on one line.
         """
         if isinstance(step, FinalAnswer):
             payload = {
@@ -183,11 +183,13 @@ class ReActPlanner(BaseTextPlanner):
             # Multi-line final answers: keep everything after tool_input:.
             remainder = kv_match.tool_input_remainder()
             # A body of whitespace only is empty, as the anchored stream
-            # filter sends it; any other body keeps its edges.
-            self._emit_or_log_kv_fallback(response_text, tool_name)
-            return FinalAnswer(
-                text=final_answer_text(remainder if remainder.strip() else "")
+            # filter sends it; any other body keeps its edges, and a body
+            # that is one {"text": ...} object is that text.
+            text = kv_final_answer_text(
+                remainder if remainder.strip() else "", response_text
             )
+            self._emit_or_log_kv_fallback(response_text, tool_name)
+            return FinalAnswer(text=text)
         tool_input = kv_match.tool_input_value(self._tool_schema(tool_name))
         tool_input = self._strip_tool_input(tool_name, tool_input)
         self._emit_or_log_kv_fallback(response_text, tool_name)
@@ -247,9 +249,9 @@ class ReActPlanner(BaseTextPlanner):
         tool_name = action_data.get("tool_name")
         tool_input = action_data.get("tool_input")
 
-        if not tool_name or tool_input is None:
+        if not tool_name:
             raise PlannerParseError(
-                "The 'action' object is missing 'tool_name' or 'tool_input' keys.",
+                "The 'action' object is missing its 'tool_name'.",
                 raw_output=response_text,
             )
 
@@ -257,6 +259,10 @@ class ReActPlanner(BaseTextPlanner):
         # The sentinel comparison strips whitespace, so a padded tool name
         # must dispatch equally cleanly instead of missing the registry.
         tool_name = str(tool_name).strip()
+        if tool_input is None:
+            # A missing or null tool_input is {} for a tool with no input
+            # fields and refused, naming the input, for any other.
+            tool_input = self._lenient_tool_input(tool_name, response_text)
         tool_input = self._strip_tool_input(tool_name, tool_input)
 
         if self._is_final_answer_name(tool_name):
@@ -359,7 +365,8 @@ class ReActPlanner(BaseTextPlanner):
                 message = (
                     foreign_final_answer_refusal(
                         'a final answer is the action {"tool_name": '
-                        '"final_answer", "tool_input": "<the answer>"}'
+                        '"final_answer", "tool_input": '
+                        f"{render_schema_example(FinalAnswerInput)}}}"
                     )
                     + " "
                     + message

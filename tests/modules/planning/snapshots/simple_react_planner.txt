@@ -8,7 +8,8 @@
     input (string, required): no description
     Example call: {"input": "[input]"}
 - final_answer: Use this tool to provide the final answer when the task is complete.
-    tool_input: the complete answer for the user as plain text, not a JSON object
+    text (string, required): The complete answer for the user.
+    Example call: {"text": "[text]"}
 
 # --- Output Format ---
 On every turn, you MUST provide your reasoning in a 'Thought' and your action in an 'Action' block.
@@ -17,7 +18,7 @@ Your response must use this exact key-value format:
 Thought: [Your analysis and step-by-step reasoning for what to do next.]
 Action:
 tool_name: [The name of the ONE tool to use, or 'final_answer']
-tool_input: [Exactly the input that tool's entry shows: its 'Example call' object with your values, or plain text where the entry says so.]
+tool_input: [Exactly the input that tool's entry shows: its 'Example call' object with your values.]
 
 The Action block is the 'tool_name:' line, then the 'tool_input:' line. Never write the tool name and its input together on one line.
 

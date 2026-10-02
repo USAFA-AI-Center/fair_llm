@@ -387,3 +387,35 @@ def test_no_backtick_outside_the_fence_sentence(kind):
         0
     ].content
     assert "`" not in system_prompt.replace("```json", "")
+
+
+def _constrained_planner(kind: str):
+    """A planner whose model declares response_schema and carries any schema."""
+    from tests.modules.planning.scripted_model import SchemaReplyModel
+
+    planner = _planner(
+        kind,
+        **({"max_actions_per_turn": 16} if kind == "multi_action" else {}),
+    )
+    planner.llm = SchemaReplyModel("{}")
+    return planner
+
+
+@pytest.mark.parametrize("kind", ["react", "simple_react", "multi_action"])
+def test_planner_prompt_snapshot_on_a_constrained_call(kind):
+    planner = _constrained_planner(kind)
+    assert planner._call_path().constrained
+    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+    _check(f"{kind}_planner_constrained", _render(messages))
+
+
+@pytest.mark.parametrize("kind", ["react", "multi_action"])
+def test_a_json_planner_teaches_the_same_prompt_on_both_paths(kind):
+    constrained = _constrained_planner(kind)
+    text = _planner(
+        kind, **({"max_actions_per_turn": 16} if kind == "multi_action" else {})
+    )
+    assert not text._call_path().constrained
+    assert _render(
+        constrained._prepare_and_build_messages(_history(), USER_INPUT)
+    ) == _render(text._prepare_and_build_messages(_history(), USER_INPUT))

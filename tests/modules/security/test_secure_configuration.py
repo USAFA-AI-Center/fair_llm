@@ -231,7 +231,7 @@ def test_secure_agent_tool_path_and_host_grants(
 
     monkeypatch.setattr(Path, "open", record_open)
     tool_name = "read_file" if axis is GrantKind.PATH else probe.name
-    tool_input = {"path": target.name} if axis is GrantKind.PATH else "fetch"
+    tool_input = {"path": target.name} if axis is GrantKind.PATH else {"input": "fetch"}
     grants = CapabilityBag.from_grants(
         tools=[] if axis is GrantKind.TOOL and not granted else [tool_name],
         path_prefixes=[] if axis is GrantKind.PATH and not granted else [str(tmp_path)],
@@ -245,7 +245,7 @@ def test_secure_agent_tool_path_and_host_grants(
     agent.events.subscribe(CapabilityDeniedEvent, denials.append)
     transport.side_effect = [
         _response(tool_name, tool_input),
-        _response("final_answer", "done"),
+        _response("final_answer", {"text": "done"}),
     ]
 
     assert asyncio.run(agent.arun("Perform the requested action.")) == "done"
@@ -296,7 +296,7 @@ def test_secure_agent_model_grant(offline_model, model_grant):
     agent = build_secure_agent(llm, ToolRegistry(), **kwargs)
     denials = []
     agent.events.subscribe(CapabilityDeniedEvent, denials.append)
-    transport.return_value = _response("final_answer", "done")
+    transport.return_value = _response("final_answer", {"text": "done"})
 
     if model_grant == "approved-model":
         assert asyncio.run(agent.arun("Say hello.")) == "done"

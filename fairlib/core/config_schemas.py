@@ -1,6 +1,13 @@
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    field_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from fairlib.core.limits import optional_float
@@ -291,6 +298,23 @@ class SanitizerSettings(BaseModel):
 
     enabled: bool = False
     """If False, planner parse failures do not attempt degenerate trim."""
+
+
+class PlannerSettings(BaseModel):
+    """How a text planner asks its model for the next action.
+
+    Both switches are read on every planner call, so a settings change
+    reaches a planner already built; a planner keyword given at
+    construction beats the setting.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    constrained_decoding: StrictBool = True
+    """If True, a call on a model that declares response_schema and can express the planner's action schema is constrained to it; otherwise the call takes the text path."""
+
+    tool_input_mode: Literal["lenient", "strict"] = "lenient"
+    """How a text-path reply is read: strict reads one JSON object as each tool_input and repairs nothing; lenient also reads key-value field text, bare text and a repaired JSON reply."""
 
 
 class StreamingSettings(BaseModel):
@@ -707,6 +731,9 @@ class AppSettings(BaseModel):
 
     streaming: StreamingSettings = Field(default_factory=StreamingSettings)
     """Streaming model calls through the agent loop as typed events (opt-in)."""
+
+    planner: PlannerSettings = Field(default_factory=PlannerSettings)
+    """How a text planner asks for and reads the next action (constrained decoding, tool-input mode)."""
 
     limits: LimitsSettings = Field(default_factory=LimitsSettings)
     """Every cap, grouped by component; 0 means unlimited (opt-in hardening)."""

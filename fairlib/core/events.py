@@ -58,6 +58,8 @@ __all__ = [
     "ScheduledGroup",
     "StreamFinishReason",
     "StreamSource",
+    "ReplyFormat",
+    "ConstrainedDecodingDeclinedEvent",
     "SummarizationReason",
     "ToolBatchScheduledEvent",
     "NetworkEgressDeniedEvent",
@@ -419,6 +421,21 @@ class StreamSource(Enum):
     VALIDATOR_REWRITE = "validator_rewrite"
 
 
+class ReplyFormat(Enum):
+    """The wire format a planner's model call is asked to write.
+
+    The planner that opens a PLANNER stream states it on the start event,
+    so a consumer chooses the stream filter for that stream from the event
+    (final_answer_stream_filter) rather than from the planner's class.
+    KEY_VALUE: the Thought / Action / tool_name / tool_input lines.
+    JSON_ACTION: one JSON object holding a thought and the action, or the
+    actions, the planner parses.
+    """
+
+    KEY_VALUE = "key_value"
+    JSON_ACTION = "json_action"
+
+
 class StreamFinishReason(Enum):
     """How a model stream terminated.
 
@@ -449,6 +466,9 @@ class ModelStreamStartEvent(FairlibEvent):
         provider: The adapter's provider label, alike.
         request_digest: Hex digest of the request messages, equal to the
             stream's ModelRequestEvent digest, alike.
+        reply_format: The wire format the call asked for, stated by the
+            planner that opened the stream; None for a stream whose
+            producer states none (every VALIDATOR_REWRITE stream).
     """
 
     stream_id: int
@@ -458,6 +478,7 @@ class ModelStreamStartEvent(FairlibEvent):
     model_name: Optional[str] = None
     provider: Optional[str] = None
     request_digest: Optional[str] = None
+    reply_format: Optional[ReplyFormat] = None
 
 
 @dataclass(frozen=True)
@@ -1056,6 +1077,28 @@ class CitationVerificationEvent(FairlibEvent):
     could_not_check_count: int
     source_unreachable_count: int
     fabrication_rate: Optional[float]
+
+
+@dataclass(frozen=True)
+class ConstrainedDecodingDeclinedEvent(FairlibEvent):
+    """Fired when a planner's call takes the text path because the model cannot express its action schema.
+
+    Detection only: the call is still made, on the text path, so a
+    consumer can count the calls a route that declares response_schema
+    did not constrain. A route that does not declare response_schema
+    fires nothing; it has no constrained path to decline.
+
+    Attributes:
+        model_name: The model the adapter reports in describe_config.
+        provider: The adapter's provider label.
+        reason: The model's own reason (response_schema_refusal), bounded.
+        step: The agent loop step when known; None otherwise.
+    """
+
+    model_name: str
+    provider: str
+    reason: str
+    step: Optional[int] = None
 
 
 @dataclass(frozen=True)

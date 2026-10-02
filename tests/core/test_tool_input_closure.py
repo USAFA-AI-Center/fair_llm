@@ -1993,3 +1993,154 @@ def test_a_live_ollama_reply_under_the_action_schema_is_accepted():
     chosen = action["action"]
     if chosen["tool_name"] == "calculator":
         validate_tool_input(_Calculation, chosen["tool_input"], tool_name="calculator")
+
+
+# Row 6: each planner's strict text path, followed by the executor's one
+# validation, accepts and refuses exactly the actions a standard validator
+# reading action_json_schema accepts and refuses: a generated clean action
+# and mutations of it (no tool_input, a null one, a JSON-encoded string, an
+# undeclared key in the input, at the top or in the action, a string final
+# answer, an unknown tool, a thought that is not a string).
+
+
+def _row6_mutations(tool_input: Any) -> list[tuple[str, dict]]:
+    def action(**fields: Any) -> dict:
+        return {"tool_name": "probe", "tool_input": tool_input, **fields}
+
+    without_input = {"tool_name": "probe"}
+    return [
+        ("clean", {"thought": "t", "action": action()}),
+        ("no_tool_input", {"thought": "t", "action": without_input}),
+        ("null_tool_input", {"thought": "t", "action": action(tool_input=None)}),
+        (
+            "encoded_input",
+            {"thought": "t", "action": action(tool_input=json.dumps(tool_input))},
+        ),
+        (
+            "undeclared_input_key",
+            {"thought": "t", "action": action(tool_input={**tool_input, "zz_x": 1})},
+        ),
+        ("undeclared_action_key", {"thought": "t", "action": action(extra=1)}),
+        ("undeclared_top_key", {"thought": "t", "action": action(), "extra": 1}),
+        ("thought_not_text", {"thought": 5, "action": action()}),
+        (
+            "unknown_tool",
+            {"thought": "t", "action": action(tool_name="unknown")},
+        ),
+        (
+            "string_final_answer",
+            {
+                "thought": "t",
+                "action": {"tool_name": "final_answer", "tool_input": "done"},
+            },
+        ),
+        (
+            "final_answer",
+            {
+                "thought": "t",
+                "action": {"tool_name": "final_answer", "tool_input": {"text": "x"}},
+            },
+        ),
+    ]
+
+
+def _batch_form(single: dict) -> dict:
+    batch = {key: value for key, value in single.items() if key != "action"}
+    if "action" in single:
+        batch["actions"] = [single["action"]]
+    return batch
+
+
+def _strict_text(kind: str, single: dict) -> str:
+    """The text a planner's strict path reads for an action; the JSON form where key-value cannot say it."""
+    if kind == "multi_action":
+        return json.dumps(_batch_form(single))
+    action = single.get("action")
+    if (
+        kind == "simple_react"
+        and set(single) == {"thought", "action"}
+        and isinstance(single["thought"], str)
+        and "\n" not in single["thought"]
+        and isinstance(action, dict)
+        and set(action) == {"tool_name", "tool_input"}
+    ):
+        return (
+            f"Thought: {single['thought']}\nAction:\ntool_name: "
+            f"{action['tool_name']}\ntool_input: {json.dumps(action['tool_input'])}"
+        )
+    return json.dumps(single)
+
+
+def _planner_and_executor_accept(planner: Any, schema: Any, text: str) -> bool:
+    from fairlib.core.errors import PlannerParseError
+    from fairlib.core.message import FinalAnswer
+
+    try:
+        step = planner._parse_strict(text)
+    except PlannerParseError:
+        return False
+    if isinstance(step, FinalAnswer):
+        return True
+    for action in step.actions:
+        if action.tool_name != "probe":
+            return False
+        try:
+            validate_tool_input(schema, action.tool_input, tool_name="probe")
+        except ToolInputValidationError:
+            return False
+    return True
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_each_planners_strict_path_agrees_with_the_action_schema(seed):
+    from fairlib.modules.planning.multi_action_planner import (
+        MultiActionReActPlanner,
+    )
+    from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+
+    problems: list[str] = []
+    checked = 0
+    for grammar, spec, schema in _cases(seed):
+        registry = ToolRegistry()
+        registry.register_tool(_Probe(schema))
+        planners = {
+            "simple_react": SimpleReActPlanner(llm=None, tool_registry=registry),
+            "react": ReActPlanner(llm=None, tool_registry=registry),
+            "multi_action": MultiActionReActPlanner(
+                llm=None, tool_registry=registry, max_actions_per_turn=4
+            ),
+        }
+        validators = {
+            False: jsonschema.Draft202012Validator(
+                action_json_schema({"probe": schema}, max_actions=None)
+            ),
+            True: jsonschema.Draft202012Validator(
+                action_json_schema({"probe": schema}, max_actions=4)
+            ),
+        }
+        clean = _written(grammar.value(spec, [], ()))
+        tool_input = json.loads(
+            json.dumps(
+                input_wire_dump(validate_tool_input(schema, clean, tool_name="probe")),
+                default=to_jsonable_python,
+            )
+        )
+        for label, single in _row6_mutations(tool_input):
+            for kind, planner in planners.items():
+                batch = kind == "multi_action"
+                expected = validators[batch].is_valid(
+                    _batch_form(single) if batch else single
+                )
+                got = _planner_and_executor_accept(
+                    planner, schema, _strict_text(kind, single)
+                )
+                checked += 1
+                if got != expected:
+                    problems.append(
+                        f"{kind} {label}: planner and executor "
+                        f"{'accept' if got else 'refuse'}, the action schema "
+                        f"{'accepts' if expected else 'refuses'} for {schema}"
+                    )
+    assert not problems, "\n".join(problems[:20])
+    assert checked == SCHEMAS * 11 * 3
