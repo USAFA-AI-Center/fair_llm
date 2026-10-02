@@ -58,6 +58,7 @@ from tests.modules.conftest import (
     _stat_fields,
     _wait_gone,
     _wait_group_gone,
+    host_loader,
     linux_only,
     supported_host_only,
     task_scope_only,
@@ -2884,12 +2885,8 @@ def _with_sh(directory: Path) -> str:
 
 
 def _loader() -> str:
-    """The loader this host's own programs name, which the library roots cover."""
-    head = Path(_INTERPRETER).read_bytes()[:4096]
-    start = head.find(b"/lib")
-    if start < 0:
-        pytest.skip("the interpreter names no loader this test can read")
-    return head[start : head.index(b"\0", start)].decode()
+    """The loader this host's own programs name, resolved, read apart from confinement."""
+    return host_loader()
 
 
 class _LoudList(list):
@@ -3456,6 +3453,24 @@ class TestALoaderOutsideTheInterpretersLibraries:
         assert "fairlib-probe-elf" in text
         assert str(loader) in text
         assert "system library" in text
+
+    @pytest.mark.parametrize("named", ["directory", "missing", "relative"])
+    def test_a_loader_that_is_not_an_absolute_file_is_refused_naming_why(
+        self, search_dir, foreign_roots, named
+    ):
+        loader = {
+            "directory": _loader_directory(),
+            "missing": os.path.join(_loader_directory(), "fairlib-no-such-ld.so"),
+            "relative": os.path.basename(_loader()),
+        }[named]
+        _elf(search_dir / "fairlib-probe-elf", loader)
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
+        text = str(info.value)
+        assert "fairlib-probe-elf" in text
+        assert loader in text
+        reason = "not an absolute path" if named == "relative" else "not a file"
+        assert reason in text
 
     def test_a_loader_directory_no_read_root_may_be_is_refused_naming_the_cause(
         self, search_dir, foreign_roots, monkeypatch

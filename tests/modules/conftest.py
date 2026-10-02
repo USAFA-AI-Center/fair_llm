@@ -268,3 +268,22 @@ def expected_core_limit() -> int:
     import resource
 
     return 0 if resource.getrlimit(resource.RLIMIT_CORE)[1] == 0 else 1
+
+
+def host_loader() -> str:
+    """The dynamic loader mapped into this process, resolved.
+
+    It is read from /proc/self/maps, apart from confinement's ELF reader,
+    so a test can check that reader against it. It is the loader the
+    running interpreter's file names, whatever the interpreter's layout.
+    """
+    try:
+        maps = Path("/proc/self/maps").read_text().splitlines()
+    except OSError:
+        pytest.skip("this host has no /proc/self/maps to read the loader from")
+    for line in maps:
+        fields = line.split(maxsplit=5)
+        path = fields[5] if len(fields) == 6 else ""
+        if os.path.basename(path).startswith("ld-") and ".so" in path:
+            return path
+    pytest.skip("no dynamic loader is mapped into this process")

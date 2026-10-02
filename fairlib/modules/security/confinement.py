@@ -1294,9 +1294,14 @@ def loader_directories(
     granted with its twin across /usr, since a host whose /usr is not merged
     splits the system libraries between the two. The loader must lie in a
     system library tree, and each directory passes the same refusal as
-    every other read root.
+    every other read root. A loader that is not an absolute path, or whose
+    resolved path is not a regular file, is refused.
     """
+    if not os.path.isabs(loader):
+        return f"it is loaded by {loader!r}, which is not an absolute path"
     resolved = _real(loader)
+    if not os.path.isfile(resolved):
+        return f"it is loaded by {loader}, which is not a file"
     if any(_within(resolved, root) for root in held):
         return ()
     cause = (

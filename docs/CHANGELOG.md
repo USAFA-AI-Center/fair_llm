@@ -1324,13 +1324,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The isolated child reads the system library directory the interpreter's
   dynamic loader lies in, with its twin across `/usr`, so a standalone
-  interpreter such as setup-python's or uv's imports fairlib in the child
-  (an extension module's `libgcc_s.so.1` was unreadable there). The
+  interpreter such as setup-python's or uv's imports fairlib in the child:
+  an extension module loads `libgcc_s.so.1` from that directory. The
   directory must lie in a system library tree and pass the read-root
-  refusal; `/` and `/usr` are never granted whole. The ELF loader reader
-  and the loader-directory rule live in `confinement`, shared with the
-  declared-program grant of `bounded_runner`. The selftest entry point
-  `load_library` reports whether the child can load a shared library.
+  refusal; `/` and `/usr` are never granted whole. The loader must be an
+  absolute path that resolves to a regular file; a loader that names a
+  directory, nothing, or a relative path grants no directory; a declared
+  program with such a loader is refused with the reason. The
+  ELF loader reader and the loader-directory rule live in `confinement`,
+  shared with the declared-program grant of `bounded_runner`. The selftest
+  entry point `load_library` reports whether the child can load a shared
+  library.
 
 - `ToolExecutor.aexecute_batch` schedules a call whose registry lookup raises
   any exception as MUTATING; the lookup's failure is that call's typed failed
@@ -1568,6 +1572,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/evaluation/`: the measured grid summary at the C0 baseline (bef007bc)
   and at the portable message shape (67bfa904), and their diff under the
   regression rule (18 cells, none regressed).
+
+- `docs/evaluation/`: the grid at the prompt-language head (5b59d5f6)
+  against a same-day control at 9dc94c80: 16 of 18 cells within the
+  regression rule, two MultiAction cells regressed (hf-gemma3-12b 21 -> 19,
+  ollama-llama31-8b 20 -> 16). The six MultiAction cells re-measured at
+  048eb50d, where MultiAction states that an input uses only results already
+  seen in an Observation, against the same control: none regressed
+  (hf-gemma3-12b 21 -> 21, ollama-llama31-8b 20 -> 21).
 
 - `demos/demo_request_shape_across_routes.py`: one agent on a HuggingFace, an
   Ollama and a Gemini model, printing each request's role sequence from

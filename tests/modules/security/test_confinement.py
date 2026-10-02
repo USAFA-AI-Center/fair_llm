@@ -42,6 +42,7 @@ from fairlib.modules.security.confinement import (
     landlock_masks,
     probe_support,
 )
+from tests.modules.conftest import host_loader
 
 MODULE_PATH = Path(confinement.__file__).resolve()
 FAIRLIB_ROOT = MODULE_PATH.parents[2]
@@ -2514,25 +2515,8 @@ class TestTheDirectoryGrantRefusalIsTheRuleSetsOwn:
         assert refusal == build_rule_set(str(tmp_path), layout, read_dirs=("/dev",))
 
 
-def _host_loader() -> str:
-    """The dynamic loader mapped into this process, read apart from confinement.
-
-    It is the loader the running interpreter's file names, resolved.
-    """
-    try:
-        maps = Path("/proc/self/maps").read_text().splitlines()
-    except OSError:
-        pytest.skip("this host has no /proc/self/maps to read the loader from")
-    for line in maps:
-        fields = line.split(maxsplit=5)
-        path = fields[5] if len(fields) == 6 else ""
-        if os.path.basename(path).startswith("ld-") and ".so" in path:
-            return path
-    pytest.skip("no dynamic loader is mapped into this process")
-
-
 def _host_loader_directory() -> str:
-    directory = os.path.dirname(os.path.realpath(_host_loader()))
+    directory = os.path.dirname(os.path.realpath(host_loader()))
     if not any(_inside(directory, tree) for tree in confinement._SYSTEM_LIBRARY_TREES):
         pytest.skip("the interpreter's loader lies outside the system library trees")
     return directory
@@ -2601,6 +2585,39 @@ class TestALoaderDirectoryOnAHostWhoseUsrIsNotMerged:
         assert str(twin) in found
         assert "never granted" in found
 
+    def test_a_loader_that_names_a_directory_is_refused(self, split_usr: Path) -> None:
+        loader = split_usr / "lib" / "x86_64-linux-gnu"
+        found = confinement.loader_directories(str(loader), _layout("/opt/py"))
+        assert isinstance(found, str)
+        assert str(loader) in found
+        assert "not a file" in found
+
+    def test_a_loader_that_names_nothing_is_refused(self, split_usr: Path) -> None:
+        loader = split_usr / "lib" / "x86_64-linux-gnu" / "missing" / "ld.so"
+        found = confinement.loader_directories(str(loader), _layout("/opt/py"))
+        assert isinstance(found, str)
+        assert str(loader) in found
+        assert "not a file" in found
+
+    def test_a_relative_loader_is_refused(
+        self, split_usr: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(split_usr / "lib" / "x86_64-linux-gnu")
+        found = confinement.loader_directories("ld-linux.so.2", _layout("/opt/py"))
+        assert isinstance(found, str)
+        assert "'ld-linux.so.2'" in found
+        assert "not an absolute path" in found
+
+    def test_a_loader_that_is_not_a_file_is_refused_even_when_held(
+        self, split_usr: Path
+    ) -> None:
+        loader = split_usr / "lib" / "x86_64-linux-gnu"
+        found = confinement.loader_directories(
+            str(loader), _layout("/opt/py"), held=(str(split_usr / "lib"),)
+        )
+        assert isinstance(found, str)
+        assert "not a file" in found
+
     def test_a_loader_the_roots_hold_needs_no_directory(self, split_usr: Path) -> None:
         loader = split_usr / "lib" / "x86_64-linux-gnu" / "ld-linux.so.2"
         found = confinement.loader_directories(
@@ -2621,13 +2638,13 @@ class TestTheInterpretersOwnLoaderDirectory:
     def test_the_current_layout_names_the_interpreters_loader(self) -> None:
         loader = InterpreterLayout.current().loader
         assert loader
-        assert os.path.realpath(loader) == _host_loader()
+        assert os.path.realpath(loader) == host_loader()
 
     def test_a_standalone_interpreter_reads_its_loaders_directory(
         self, tmp_path: Path
     ) -> None:
         directory = _host_loader_directory()
-        layout = _layout(STANDALONE, loader=_host_loader())
+        layout = _layout(STANDALONE, loader=host_loader())
         assert directory in confinement.library_roots(layout)
         rules = build_rule_set(str(tmp_path), layout)
         assert isinstance(rules, RuleSet), rules
@@ -2662,9 +2679,17 @@ class TestTheInterpretersOwnLoaderDirectory:
             _layout(STANDALONE)
         )
 
+    def test_a_loader_that_is_not_a_file_adds_nothing(self) -> None:
+        directory = _host_loader_directory()
+        for loader in (directory, os.path.join(directory, "fairlib-no-such-ld.so")):
+            layout = _layout(STANDALONE, loader=loader)
+            assert confinement.library_paths(layout) == confinement.library_paths(
+                _layout(STANDALONE)
+            )
+
     def test_a_loader_the_library_roots_hold_adds_nothing(self) -> None:
         directory = _host_loader_directory()
-        layout = _layout(STANDALONE, libdir=directory, loader=_host_loader())
+        layout = _layout(STANDALONE, libdir=directory, loader=host_loader())
         assert confinement.library_paths(layout) == confinement.library_paths(
             _layout(STANDALONE, libdir=directory)
         )
@@ -2678,7 +2703,7 @@ class TestTheInterpretersOwnLoaderDirectory:
             "directory_grant_refusal",
             lambda path, layout: f"The read root {path} is never granted.",
         )
-        layout = _layout(STANDALONE, loader=_host_loader())
+        layout = _layout(STANDALONE, loader=host_loader())
         assert confinement.library_paths(layout) == confinement.library_paths(
             _layout(STANDALONE)
         )

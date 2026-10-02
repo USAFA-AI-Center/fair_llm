@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import ctypes.util
 import importlib
 import json
 import os
@@ -407,6 +408,8 @@ class TestProcessesAndSignals:
 @supported_host_only
 class TestWhatTheChildHolds:
     def test_the_child_loads_a_system_library_its_loader_finds(self):
+        if ctypes.util.find_library("gcc_s") is None:
+            pytest.skip("this host's loader finds no libgcc_s to load")
         loaded = _isolated(
             BasicSecurityManager(), "load_library", library="libgcc_s.so.1"
         )
