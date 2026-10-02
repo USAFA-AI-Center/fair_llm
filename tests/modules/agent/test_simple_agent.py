@@ -2,6 +2,8 @@
 import asyncio
 from unittest.mock import AsyncMock
 
+import pytest
+
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
@@ -111,10 +113,12 @@ def test_an_assigned_role_description_reaches_the_planner_prompt():
 def test_a_role_description_beside_a_planner_without_prompt_configuration_is_held_by_the_agent(
     mock_components,
 ):
-    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.errors import PromptConfigurationUnsupportedError
 
     planner = mock_components["planner"]
-    planner.capture_prompt_configuration.side_effect = ConfigurationError("none")
+    planner.capture_prompt_configuration.side_effect = (
+        PromptConfigurationUnsupportedError("none")
+    )
     agent = SimpleAgent(
         llm=mock_components["llm"],
         planner=planner,
@@ -175,3 +179,45 @@ def test_an_assigned_executor_is_bound_to_the_agents_bus():
     agent.tool_executor = replacement
     assert agent.tool_executor is replacement
     assert replacement.event_bus is agent.events
+
+
+def test_a_planner_whose_prompt_configuration_cannot_be_captured_refuses_the_role(
+    mock_components,
+):
+    from fairlib.core.errors import ConfigurationError
+
+    planner = mock_components["planner"]
+    planner.capture_prompt_configuration.side_effect = ConfigurationError(
+        "the action schema cannot be built"
+    )
+    with pytest.raises(ConfigurationError, match="action schema cannot be built"):
+        SimpleAgent(
+            llm=mock_components["llm"],
+            planner=planner,
+            tool_executor=mock_components["tool_executor"],
+            memory=mock_components["memory"],
+            role_description="A Mars rover operator.",
+        )
+    agent = SimpleAgent(
+        llm=mock_components["llm"],
+        planner=planner,
+        tool_executor=mock_components["tool_executor"],
+        memory=mock_components["memory"],
+    )
+    with pytest.raises(ConfigurationError, match="action schema cannot be built"):
+        agent.role_description
+    with pytest.raises(ConfigurationError, match="action schema cannot be built"):
+        agent.role_description = "A Mars rover operator."
+
+
+def test_the_new_error_and_event_are_exported_from_fairlib():
+    import fairlib
+    from fairlib.core import errors, events
+
+    assert fairlib.PromptConfigurationUnsupportedError is (
+        errors.PromptConfigurationUnsupportedError
+    )
+    assert issubclass(
+        errors.PromptConfigurationUnsupportedError, errors.ConfigurationError
+    )
+    assert fairlib.AddedNullsRemovedEvent is events.AddedNullsRemovedEvent

@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as leaves; enum members per the input language below; IPv4Network and IPv6Network as their text form), validates
   that once with pydantic's validation-time `extra="forbid"`, and hands the tool the validated instance. Serializers,
   serialization aliases, `exclude` and secret types play no part in input validity, and a validator runs once per
-  dict input. Refused with `ToolInputValidationError` (tool name and schema hint): an undeclared key at any depth,
+  dict input. `read_json_strict` names where its decoder stopped as `<reason>: line L column C`. Refused with `ToolInputValidationError` (tool name and schema hint): an undeclared key at any depth,
   named by its dotted path (a union member's label is not part of the path); the refusal text names the input's paths
   and keys and none of its values: a pydantic message that carries input text (a parser's error, the tag a
   discriminated union read) is written from its error type, an empty message is named by its type, and a count past
@@ -53,34 +53,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   validated instance, never the caller's object, except a non-container value inside an Any field; an Enum whose
   members mix in tuple or frozenset, or a plain Enum whose values are tuples, passes the member's name or value, or
   declares a plain Enum with scalar values; a tool that reads a network from an Any field parses its text; a dict
-  keyed by objects passes JSON-scalar keys. A Flag or IntFlag member is accepted (it was refused).
+  keyed by objects passes JSON-scalar keys. A Flag or IntFlag member is accepted.
 
 - **Breaking:** `final_answer` is a catalog entry with the input schema `{text: string}`; every text planner teaches
   `{"text": "..."}` and a SimpleReAct final answer is `tool_input: {"text": "..."}` (a multi-line answer is
   JSON-escaped). Under `planner.tool_input_mode: strict` and on a constrained call, text after the final answer's object
   is refused and a `tool_input` that is not one JSON object is a parse error the planner retries; under `lenient` a
   key-value final-answer body runs to the end of the response and a string `tool_input` for `final_answer` is the
-  answer text (a body that is one `{"text": ...}` object is that text; a body that opens with that object and goes on
-  is a parse error the planner retries). Strict and constrained replies are read by `read_json_strict`, never repaired.
+  answer text (a body that is one `{"text": ...}` object is that text; a body that opens with that object and goes on,
+  or opens it and is not complete JSON, is a parse error the planner retries). Strict and constrained replies are read by `read_json_strict`, never repaired.
   Stored SimpleReAct text turns keep the key-value shape whatever the answer's line count, and a thought that shape
   cannot carry is stored as JSON; on a constrained call SimpleReAct teaches and stores the JSON action object. ReAct and
   MultiAction store compact JSON. `ReActPlanner` states the JSON-only rule once. A null or missing `tool_input` is `{}`
   for a tool with no input fields under `lenient`, and a parse error naming `tool_input` under `strict`. A final answer
   whose model call reports done_reason LENGTH is not complete: with `limits.agent.length_retry_*` set it is re-planned
-  at a larger budget, otherwise it is returned and `TruncatedFinalAnswerEvent` fires. Removed:
+  at a larger budget, otherwise it is returned and `TruncatedFinalAnswerEvent` fires; a validator rewrite cut off the
+  same way is asked again at a larger budget under the policy (a `PlannerParseError` carrying its usage when it is still
+  cut off after `max_parse_attempts` calls), and an approved one fires the event otherwise, with the step of the answer
+  it rewrote. Removed:
   `render_text_input_hint`, `FINAL_ANSWER_SHAPE`. Migration: read the final answer's `text` field; subscribe to
   `TruncatedFinalAnswerEvent` or set the length policy.
 
 - The key-value stream filter reads its labels from the SimpleReAct parser and streams the decoded text of a
   `{"text": ...}` final answer. The key-value finders fold only ASCII letters to match a label in any case, so a
-  character whose lowercase is longer (U+0130) no longer moves the offsets they read.
+  character whose lowercase is longer (U+0130) leaves the offsets they read unchanged.
 
 - **Breaking:** on Gemini the call option `response_schema` is fairlib's neutral JSON Schema option, carried as
   `response_json_schema` with `response_mime_type: application/json`; the SDK's OpenAPI-subset schema field is not a
   call option. Migration: pass a JSON Schema as `response_schema`.
 
 - **Breaking:** `SimpleAgent.role_description` sets the planner's role definition and the validator rewrite's system
-  message together. Migration: pass a `PromptBuilder` to the planner to keep them apart.
+  message together. A planner with no prompt configuration refuses with `PromptConfigurationUnsupportedError` (a
+  `ConfigurationError`; the `AbstractPlanner` default for capture and apply), and the agent then holds the role
+  itself; any other `ConfigurationError` from the planner's capture is raised when the role is set or read. Migration:
+  pass a `PromptBuilder` to the planner to keep them apart; a planner that has no prompt configuration inherits the
+  default or raises `PromptConfigurationUnsupportedError`.
 
 - **Breaking:** assigning `SimpleAgent.tool_executor` runs the construction guards and refuses an executor whose registry
   differs from the planner's. Migration: assign a planner and executor built on one registry.
@@ -1633,7 +1640,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   schema, or None; a model that declares `response_schema` names its schema dialect; such a call is refused with
   `ConfigurationError` before transport, and constraints a provider cannot enforce but validation judges are left out
   of what is sent. `ModelRequestEvent.response_schema_digest` states that a call carried a schema. The chat-model
-  conformance suite checks `response_schema_handling`. The OpenAI strict dialect reads each schema node once, so unions
+  conformance suite checks `response_schema_handling` (SKIPPED, not passed, when a carried schema's payload cannot be
+  observed because the case gives no `recorded_request` hook). `declares_response_schema(model)`
+  (fairlib.core.interfaces.llm) is the one reading of the declaration. A strict-mode reply the model refused (its
+  `refusal` field) on OpenAI and the load balancer raises `DegradedResponse` (kind `MALFORMED_RESPONSE`) carrying the
+  refusal text, bounded, on every entry point; reply content that is not text reads as the empty text. When the null
+  removal removes a key, `AddedNullsRemovedEvent(provider, paths)` fires and the trace records it. On HuggingFace the
+  grammar's vocabulary is the model's (its config's, its text config's or its output embedding's size; a model whose
+  size cannot be read is refused with `ConfigurationError`), and a grammar backend that cannot be loaded or built
+  over the tokenizer is a `ConfigurationError`. The OpenAI strict dialect reads each schema node once, so unions
   that share their targets cost one reading per node, and refuses a schema whose unions reach more than 100,000 nodes;
   its null removal reads each reply value against each node once, and a reply past that cap is returned as written.
 
@@ -1644,7 +1659,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `planner.constrained_decoding` (default true): a text planner whose model declares `response_schema` and can express
   the action schema requests its action object under a schema generated from the tool catalog (single-value `enum` tool
   tags; MultiAction's final answer alone in its batch); otherwise it uses the text path, and when the route declines
-  the schema `ConstrainedDecodingDeclinedEvent` fires. `planner.tool_input_mode` (`lenient` | `strict`, default
+  the schema `ConstrainedDecodingDeclinedEvent` fires (a warning log line when no bus is bound). `planner.tool_input_mode` (`lenient` | `strict`, default
   `lenient`); each text planner takes `constrained_decoding` and `tool_input_mode` keywords that beat the settings
   (None follows them); both are read on every call, while `stream` and the sanitizer switch are read when the planner is
   built. `tool_dispatch.max_tool_retries`.
@@ -1689,7 +1704,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "not declared" where a route lacks `response_schema`), each with every prompt feature on; the report's
   `placeholder_inputs`, `declined_calls` and `truncated_final_answers` columns, and a `constrained` column (the calls
   that carried a schema, read from `ModelRequestEvent.response_schema_digest`, or "not declared"); evidence written
-  before the columns reports them as "-". The trace records `TruncatedFinalAnswerEvent` and
+  before the columns reports them as "-", and so does `placeholder_inputs` for a run whose tools' inputs cannot be
+  judged (no `AbstractToolExecutor`, or a tool input schema with no JSON Schema). `placeholder_inputs` compares with
+  `example_placeholder(slot)` (fairlib.core.prompts.schema_render), the text the catalog's Example call writes. Two
+  conditions with one name are refused with `ConfigurationError` at import. The trace records `TruncatedFinalAnswerEvent` and
   `ConstrainedDecodingDeclinedEvent`.
 
 - `docs/evaluation/`: the measured grid summary at the C0 baseline (bef007bc)

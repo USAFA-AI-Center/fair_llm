@@ -107,7 +107,24 @@ CONDITIONS: Tuple[Condition, ...] = (
 )
 """The conditions the grid can run, in report order."""
 
-_BY_NAME: Dict[str, Condition] = {condition.name: condition for condition in CONDITIONS}
+
+def _by_name(conditions: Tuple[Condition, ...]) -> Dict[str, Condition]:
+    """The conditions keyed by name, refusing two that share one.
+
+    Raises:
+        ConfigurationError: When two conditions have the same name.
+    """
+    by_name: Dict[str, Condition] = {}
+    for condition in conditions:
+        if condition.name in by_name:
+            raise ConfigurationError(
+                f"Two evaluation conditions are named {condition.name!r}."
+            )
+        by_name[condition.name] = condition
+    return by_name
+
+
+_BY_NAME: Dict[str, Condition] = _by_name(CONDITIONS)
 
 
 def condition_by_name(name: str) -> Condition:

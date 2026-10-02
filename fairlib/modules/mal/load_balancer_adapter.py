@@ -30,6 +30,7 @@ from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
     ModelDescription,
+    declares_response_schema,
 )
 from fairlib.core.limits import (
     clamp_retry_after_seconds,
@@ -44,6 +45,7 @@ from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
     OPENAI_STRICT,
     prepared_schema,
+    refused_reply,
     reply_without_added_nulls,
     schema_refusal,
     strict_response_format,
@@ -528,7 +530,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         openai_strict dialect; one that did not answers that it does not
         declare it.
         """
-        if "response_schema" not in self.generation_options:
+        if not declares_response_schema(self):
             return super().response_schema_refusal(schema)
         return schema_refusal(schema, OPENAI_STRICT)
 
@@ -598,11 +600,17 @@ class LoadBalancerAdapter(AbstractChatModel):
                 )
 
             assistant_message = choices[0].get("message", {})
-            content = assistant_message.get("content", "")
-            if exact_isinstance(content, str):
-                content = reply_without_added_nulls(
-                    exact_str(content), prepared, "load_balancer"
-                )
+            refused = refused_reply(assistant_message.get("refusal"), "load_balancer")
+            if refused is not None:
+                raise refused
+            raw_content = assistant_message.get("content", "")
+            # Content that is not text is read as the empty text.
+            content = reply_without_added_nulls(
+                exact_str(raw_content) if exact_isinstance(raw_content, str) else "",
+                prepared,
+                "load_balancer",
+                self._emit_event,
+            )
             return call.completed(
                 Message(
                     role="assistant",

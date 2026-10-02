@@ -73,7 +73,7 @@ from fairlib.core.events import (
     TruncatedFinalAnswerEvent,
 )
 from fairlib.core.interfaces.executor import AbstractToolExecutor
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, declares_response_schema
 from fairlib.core.interfaces.trace import AbstractAgentRunTrace
 from fairlib.core.json_utils import read_json_strict
 from fairlib.core.limits import (
@@ -82,6 +82,7 @@ from fairlib.core.limits import (
     exception_type_name,
 )
 from fairlib.core.log import get_logger
+from fairlib.core.prompts.schema_render import example_placeholder
 from fairlib.core.tool_input_schema import input_json_schema
 from fairlib.evaluation.conditions import Condition, applied
 from fairlib.evaluation.tasks import TaskSpec, copy_fixtures
@@ -192,7 +193,7 @@ class TaskResult:
     schema_calls: int = 0
     declined_calls: int = 0
     truncated_final_answers: int = 0
-    placeholder_inputs: int = 0
+    placeholder_inputs: Optional[int] = 0
 
     @property
     def gap(self) -> bool:
@@ -315,27 +316,23 @@ def _count(events: Sequence[FairlibEvent], kind: type) -> int:
     return sum(1 for event in events if isinstance(event, kind))
 
 
-def _declares_response_schema(llm: AbstractChatModel) -> bool:
-    """Whether the route's capability record declares the response_schema option."""
-    declared = llm.get_model_capabilities().generation_options
-    return type(declared) is frozenset and "response_schema" in declared
-
-
-def _tool_fields(agent: BaseAgent) -> Dict[str, FrozenSet[str]]:
+def _tool_fields(agent: BaseAgent) -> Optional[Dict[str, FrozenSet[str]]]:
     """Each tool's top-level input keys, read from the agent's executor registry.
 
-    An agent with no AbstractToolExecutor, or a tool whose input schema has
-    no JSON Schema, gives no keys; its bare-text inputs are then not judged.
+    None when the placeholder copies cannot be judged: the agent has no
+    AbstractToolExecutor, or a tool's input schema has no JSON Schema. The
+    row then records placeholder_inputs as None (shown as "-"), never as a
+    measured 0.
     """
     executor = getattr(agent, "tool_executor", None)
     if not isinstance(executor, AbstractToolExecutor):
-        return {}
+        return None
     fields: Dict[str, FrozenSet[str]] = {}
     for name, tool in executor.tool_registry.get_all_tools().items():
         try:
             properties = input_json_schema(tool.input_schema).get("properties")
         except ConfigurationError:
-            continue
+            return None
         if isinstance(properties, dict):
             fields[name] = frozenset(key for key in properties if isinstance(key, str))
     return fields
@@ -353,7 +350,7 @@ def _copies_placeholder(tool_input: object, fields: FrozenSet[str]) -> bool:
     JSON object as its text) is read as that value.
     """
     if exact_isinstance(tool_input, str):
-        if any(tool_input == f"[{name}]" for name in fields):
+        if any(tool_input == example_placeholder(name) for name in fields):
             return True
         try:
             tool_input = read_json_strict(tool_input)
@@ -370,7 +367,11 @@ def _copies_placeholder(tool_input: object, fields: FrozenSet[str]) -> bool:
             )
         elif exact_isinstance(value, (list, tuple)):
             pending.extend((item, slot) for item in cast(Sequence[object], value))
-        elif slot is not None and exact_isinstance(value, str) and value == f"[{slot}]":
+        elif (
+            slot is not None
+            and exact_isinstance(value, str)
+            and value == example_placeholder(slot)
+        ):
             return True
     return False
 
@@ -384,9 +385,8 @@ def _task_result(
     wall_seconds: float,
     *,
     schema_declared: bool = False,
-    tool_fields: Optional[Mapping[str, FrozenSet[str]]] = None,
+    tool_fields: Optional[Mapping[str, FrozenSet[str]]],
 ) -> TaskResult:
-    fields = tool_fields or {}
     parse_errors = [e for e in events if isinstance(e, PlannerParseErrorEvent)]
     posts = [e for e in events if isinstance(e, ToolCallPostEvent)]
     refused = sum(
@@ -440,11 +440,15 @@ def _task_result(
         ),
         declined_calls=_count(events, ConstrainedDecodingDeclinedEvent),
         truncated_final_answers=_count(events, TruncatedFinalAnswerEvent),
-        placeholder_inputs=sum(
+        placeholder_inputs=None
+        if tool_fields is None
+        else sum(
             1
             for e in events
             if isinstance(e, ToolCallPreEvent)
-            and _copies_placeholder(e.tool_input, fields.get(e.tool_name, frozenset()))
+            and _copies_placeholder(
+                e.tool_input, tool_fields.get(e.tool_name, frozenset())
+            )
         ),
     )
 
@@ -527,7 +531,7 @@ async def _run_task(
         error,
         success,
         wall,
-        schema_declared=_declares_response_schema(llm),
+        schema_declared=declares_response_schema(llm),
         tool_fields=tool_fields,
     )
     return result, calls, retry_after

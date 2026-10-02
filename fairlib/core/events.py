@@ -60,6 +60,7 @@ __all__ = [
     "StreamSource",
     "ReplyFormat",
     "ConstrainedDecodingDeclinedEvent",
+    "AddedNullsRemovedEvent",
     "SummarizationReason",
     "ToolBatchScheduledEvent",
     "NetworkEgressDeniedEvent",
@@ -1103,6 +1104,24 @@ class ConstrainedDecodingDeclinedEvent(FairlibEvent):
 
 
 @dataclass(frozen=True)
+class AddedNullsRemovedEvent(FairlibEvent):
+    """Fired when an adapter removes from a reply the nulls its strict schema dialect added.
+
+    OpenAI strict mode makes every optional field required and nullable; a
+    model writes null for one it leaves unset, and the adapter removes that
+    key so validation applies the field's default. The reply the call
+    returns is the rewritten text; the model wrote null at each path.
+
+    Attributes:
+        provider: The adapter's provider label.
+        paths: The JSON pointers of the keys removed, in reply order.
+    """
+
+    provider: str
+    paths: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class TruncatedFinalAnswerEvent(FairlibEvent):
     """Fired when the agent returns a final answer whose model call stopped on LENGTH.
 
@@ -1110,10 +1129,12 @@ class TruncatedFinalAnswerEvent(FairlibEvent):
     limits.agent.length_retry_* settings at 0) the answer the output budget
     cut off is still returned, so a consumer can flag or discard an answer
     that may end mid-sentence. With the policy on the answer is re-planned
-    instead and this event does not fire.
+    (a validator rewrite is asked again) instead and this event does not
+    fire. An approved validator rewrite cut off the same way fires it too.
 
     Attributes:
-        step: The step at which the final answer was produced.
+        step: The step at which the final answer was produced; for a
+            validator rewrite, the step of the answer it rewrote.
         output: The final answer text, as returned.
         usage: The usage record of the model call that wrote it.
     """

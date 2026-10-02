@@ -66,6 +66,7 @@ import asyncio
 import copy
 import dataclasses
 import json
+import re
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, FairlibError, PlannerParseError
@@ -80,7 +81,7 @@ from fairlib.core.generation_options import (
     current_generation_options,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.llm import AbstractChatModel, declares_response_schema
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.json_utils import (
@@ -199,24 +200,37 @@ def final_answer_tool_input(text: str) -> Dict[str, str]:
     return {"text": text}
 
 
+# A body whose first key is text: the opening of the taught final-answer object.
+_OPENS_TEXT_OBJECT = re.compile(r'\{\s*"text"\s*:')
+
+
 def kv_final_answer_text(body: str, response_text: str) -> str:
     """The lenient reading of a key-value final answer's body (the text after tool_input:).
 
     A body that is exactly one {"text": "..."} object (surrounding
     whitespace aside) is that text, the taught shape. A body that opens
     with that object and goes on is refused: which of the two the model
-    meant is not known. Any other body is read by final_answer_text, so
-    plain text runs to the end of the response.
+    meant is not known; so is a body that opens that object and never
+    closes it (a reply cut off inside the answer). Any other body is read
+    by final_answer_text, so plain text runs to the end of the response.
 
     Raises:
         PlannerParseError: When the body opens with a {"text": ...} object
-            and more text follows it.
+            and more text follows it, or opens one that does not parse.
     """
     stripped = body.strip()
     if stripped.startswith("{"):
         try:
             value, retained, _ = read_first_json_value(stripped)
-        except PlannerParseError:
+        except PlannerParseError as exc:
+            if _OPENS_TEXT_OBJECT.match(stripped):
+                raise PlannerParseError(
+                    'The final answer\'s tool_input opens a {"text": ...} object '
+                    "that is not complete JSON; send the whole answer as the "
+                    "text of that one object: tool_input: "
+                    f"{render_schema_example(FinalAnswerInput)}",
+                    raw_output=response_text,
+                ) from exc
             value, retained = None, ""
         text = _final_answer_object_text(value)
         if text is not None:
@@ -948,8 +962,8 @@ class BaseTextPlanner(AbstractPlanner):
         response_schema, and its response_schema_refusal gives no reason
         for the action schema. When the model declares the option and
         gives a reason, the call takes the text path, and with announce
-        ConstrainedDecodingDeclinedEvent fires on the bound bus (a log line
-        when none is bound). A model that does not declare the option takes
+        ConstrainedDecodingDeclinedEvent fires on the bound bus (a warning
+        log line when none is bound). A model that does not declare the option takes
         the text path with no event.
 
         Raises:
@@ -961,8 +975,7 @@ class BaseTextPlanner(AbstractPlanner):
         llm = getattr(self, "_llm", None)
         if llm is None or not self._constrained_decoding_on():
             return _CallPath(False, None, mode)
-        declared = llm.get_model_capabilities().generation_options
-        if type(declared) is not frozenset or "response_schema" not in declared:
+        if not declares_response_schema(llm):
             return _CallPath(False, None, mode)
         schema = self._action_schema()
         reason = self._schema_refusal(llm, schema)
@@ -1031,7 +1044,7 @@ class BaseTextPlanner(AbstractPlanner):
         """Fire ConstrainedDecodingDeclinedEvent for a call the model cannot constrain."""
         bus = getattr(self, "_event_bus", None)
         if bus is None:
-            logger.info(
+            logger.warning(
                 "%s: the model declines the action schema, so the call takes "
                 "the text path: %s",
                 type(self).__name__,

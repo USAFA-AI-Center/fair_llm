@@ -136,8 +136,8 @@ def run_tool(
         model = validate_tool_input(schema, tool_input, tool_name=tool_name)
     except ToolInputValidationError as exc:
         raise ToolInputValidationError(
-            "Tool "
-            f"{tool_name!r} refused its input inside the bounded child: {exception_text(exc)}",
+            f"Tool {tool_name!r} refused its input inside the bounded child: "
+            f"{exception_text(exc)}",
             tool_name=tool_name,
         ) from exc
     token = set_security_manager(manager)

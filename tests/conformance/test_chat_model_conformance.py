@@ -2263,6 +2263,13 @@ def test_response_schema_handling_passes_a_declarer_with_a_dialect():
     assert "recursion carried" in finding.detail
 
 
+def test_response_schema_handling_is_skipped_without_a_payload_hook():
+    model = _SchemaDroppedModel()
+    finding = _finding("response_schema_handling", _case(model, recorded_request=None))
+    assert finding.status is CheckStatus.SKIPPED
+    assert "no recorded_request hook to observe the payload" in finding.detail
+
+
 def test_response_schema_handling_passes_a_model_that_refuses_it_everywhere():
     finding = _finding("response_schema_handling", _case(ConformingFakeModel()))
     assert finding.status is CheckStatus.PASSED, finding.detail

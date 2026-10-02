@@ -213,8 +213,8 @@ def _count(row: Mapping[str, object], key: str) -> int:
 
 
 def _optional_total(rows: Sequence[Mapping[str, object]], key: str) -> Optional[int]:
-    """The sum of key over rows, or None when a row lacks it."""
-    if not all(key in row for row in rows):
+    """The sum of key over rows, or None when a row lacks it or records None (not judged)."""
+    if not all(row.get(key) is not None for row in rows):
         return None
     return sum(_count(row, key) for row in rows)
 

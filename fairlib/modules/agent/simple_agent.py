@@ -16,7 +16,7 @@ verification (post-action checks), and screening (the shared outcome shape).
 
 import dataclasses
 import difflib
-from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.budget import CostBudget
@@ -29,6 +29,7 @@ from fairlib.core.errors import (
     InvalidAgentInputError,
     MaxStepsExceeded,
     PlannerParseError,
+    PromptConfigurationUnsupportedError,
     ToolInvocationError,
     ValidatorError,
     ValidatorRejectedError,
@@ -116,6 +117,14 @@ logger = get_logger(__name__)
 # The rewrite's system message when neither role_description nor the
 # planner's role_definition names a role.
 _DEFAULT_REWRITE_ROLE = "A helpful AI assistant."
+
+
+class _TurnEnd(NamedTuple):
+    """How a run's loop ended: the answer text, its memory message, and its step."""
+
+    text: str
+    message: Message
+    step: int
 
 
 def _validator_rewrite_request(feedback: str) -> str:
@@ -391,9 +400,14 @@ class SimpleAgent(BaseAgent):
         apply_prompt_configuration with the role replaced), so the role the
         model is prompted with and the role the validator rewrite runs under
         are one value; an empty text clears the planner's role. None leaves
-        the planner's role as it is. A planner whose prompt configuration
-        cannot be captured (its capture refuses with ConfigurationError) has
-        no role to write, and the agent holds the value itself.
+        the planner's role as it is. A planner with no prompt configuration
+        (its capture refuses with PromptConfigurationUnsupportedError) has no
+        role to write, and the agent holds the value itself.
+
+        Raises:
+            ConfigurationError: When value is not a str or None, or the
+                planner's prompt configuration cannot be captured or applied
+                (any refusal other than PromptConfigurationUnsupportedError).
         """
         if value is None:
             self._role_description = None
@@ -405,7 +419,7 @@ class SimpleAgent(BaseAgent):
             )
         try:
             capture = self.planner.capture_prompt_configuration()
-        except ConfigurationError:
+        except PromptConfigurationUnsupportedError:
             self._role_description = exact_str(value)
             return
         self.planner.apply_prompt_configuration(
@@ -606,7 +620,7 @@ class SimpleAgent(BaseAgent):
         # Fast path: no validator.
         if validator is None:
             initial_turn = [] if resume else [user_msg]
-            response, _ = await self._arun_loop(
+            ended = await self._arun_loop(
                 initial_turn_messages=initial_turn,
                 initial_request=current_request,
                 commit_final_answer=True,
@@ -614,7 +628,7 @@ class SimpleAgent(BaseAgent):
                 action_verifier=active_verifier,
                 lifecycle_hooks=active_hooks,
             )
-            return response
+            return ended.text
 
         # Validator path.
         if max_retries < 0:
@@ -628,7 +642,7 @@ class SimpleAgent(BaseAgent):
         if not resume:
             self.memory.add_message(user_msg)
 
-        response, final_msg = await self._arun_loop(
+        ended = await self._arun_loop(
             initial_turn_messages=[],
             initial_request=current_request,
             commit_final_answer=False,
@@ -637,9 +651,10 @@ class SimpleAgent(BaseAgent):
             lifecycle_hooks=active_hooks,
         )
 
+        response = ended.text
         verdict = await self._safe_validate(validator, response, attempt=1)
         if verdict.approved:
-            self.memory.add_message(final_msg)
+            self.memory.add_message(ended.message)
             return response
 
         last_response = response
@@ -649,7 +664,7 @@ class SimpleAgent(BaseAgent):
         # Retries are direct model rewrites over the same history; the
         # planner is bypassed and tools do not re-run.
         for attempt in range(2, total_attempts + 1):
-            retry_response, retry_usage = await self._retry_via_direct_llm(
+            retry_response, retry_usage = await self._whole_rewrite(
                 previous_response=last_response,
                 feedback=last_feedback,
                 generation_options=generation_options,
@@ -666,12 +681,12 @@ class SimpleAgent(BaseAgent):
                 validator, retry_response, attempt=attempt
             )
             if verdict.approved:
+                approved = FinalAnswer(text=retry_response, usage=retry_usage)
+                self._report_length_cut_final_answer(approved, ended.step)
                 # Serialize through the planner's memory format so the
                 # next turn's planner sees a history shape consistent
                 # with what its parser expects.
-                approved_msg = self.planner.format_turn_for_memory(
-                    FinalAnswer(text=retry_response, usage=retry_usage)
-                )
+                approved_msg = self.planner.format_turn_for_memory(approved)
                 self.memory.add_message(approved_msg)
                 return retry_response
 
@@ -695,7 +710,7 @@ class SimpleAgent(BaseAgent):
         generation_options: Optional[Mapping[str, Any]] = None,
         action_verifier: Optional[AbstractActionVerifier] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
-    ) -> Tuple[str, Message]:
+    ) -> _TurnEnd:
         """Core ReAct loop. Used by both arun() entry paths internally.
 
         initial_turn_messages is the pending-commit buffer at loop start.
@@ -1165,14 +1180,14 @@ class SimpleAgent(BaseAgent):
         commit_final_answer: bool,
         turn_messages: List[Message],
         veto: bool = False,
-    ) -> Tuple[str, Message]:
+    ) -> _TurnEnd:
         """Complete a turn that ends in a FinalAnswer.
 
         Both the pre-model lifecycle-hook veto and the planner's own
         FinalAnswer converge here: emit the unverified-completion event when
         the run attempted tools and none succeeded, serialize the answer
         through the planner's memory format, flush the pending turn buffer,
-        and return (text, final_msg). commit_final_answer decides whether the
+        and return the text, the message and the step (_TurnEnd). commit_final_answer decides whether the
         final message is committed here or left for the validator path to
         commit on approval; it is returned either way. veto only changes the
         log line; the completion sequence is identical.
@@ -1200,11 +1215,11 @@ class SimpleAgent(BaseAgent):
             turn_messages.append(final_msg)
             for msg in turn_messages:
                 self.memory.add_message(msg)
-            return final_answer_text, final_msg
+            return _TurnEnd(final_answer_text, final_msg, step)
         # The final answer is handed back for the caller to commit on approval.
         for msg in turn_messages:
             self.memory.add_message(msg)
-        return final_answer_text, final_msg
+        return _TurnEnd(final_answer_text, final_msg, step)
 
     # Final-answer validation and corrective retry
 
@@ -1291,9 +1306,11 @@ class SimpleAgent(BaseAgent):
     def _report_length_cut_final_answer(self, answer: FinalAnswer, step: int) -> None:
         """Fire TruncatedFinalAnswerEvent for a cut final answer the policy lets through.
 
-        Reached only when _refuse_length_cut_final_answer returned, so a
-        final answer cut off on LENGTH here is returned with the policy off;
-        the event says so, never silently.
+        Reached only when _refuse_length_cut_final_answer (or, for a
+        validator rewrite, _whole_rewrite) returned, so a final answer cut
+        off on LENGTH here is returned with the policy off; the event says
+        so, never silently. A rewrite reports the step of the answer it
+        rewrote.
         """
         usage = answer.usage
         if usage is None or usage.done_reason is not DoneReason.LENGTH:
@@ -1380,15 +1397,62 @@ class SimpleAgent(BaseAgent):
         """The planner's role_definition text, or None when it has none.
 
         Read through AbstractPlanner.capture_prompt_configuration, whose
-        default refuses with ConfigurationError for a planner that has no
-        prompt configuration.
+        default refuses with PromptConfigurationUnsupportedError for a
+        planner that has no prompt configuration.
+
+        Raises:
+            ConfigurationError: When the planner has a prompt configuration
+                that cannot be captured.
         """
         try:
             capture = self.planner.capture_prompt_configuration()
-        except ConfigurationError:
+        except PromptConfigurationUnsupportedError:
             return None
         role = getattr(getattr(capture, "content", None), "role_definition", None)
         return exact_str(role) if exact_isinstance(role, str) else None
+
+    async def _whole_rewrite(
+        self,
+        *,
+        previous_response: str,
+        feedback: str,
+        generation_options: Optional[Mapping[str, Any]] = None,
+    ) -> Tuple[str, Optional[Usage]]:
+        """A validator rewrite (_retry_via_direct_llm) judged by the final answer's LENGTH rule.
+
+        A rewrite whose model call reports done_reason LENGTH is not
+        complete. With the length-retry policy on it is asked again at a
+        larger max_tokens, within max_parse_attempts calls; with the policy
+        off it is returned, and an approved one fires
+        TruncatedFinalAnswerEvent.
+
+        Raises:
+            PlannerParseError: When the policy is on and the rewrite is still
+                cut off after max_parse_attempts calls or at the budget
+                ceiling, carrying its usage and text.
+        """
+        options = dict(generation_options or {})
+        calls = 0
+        while True:
+            text, usage = await self._retry_via_direct_llm(
+                previous_response=previous_response,
+                feedback=feedback,
+                generation_options=options,
+            )
+            calls += 1
+            cut = usage is not None and usage.done_reason is DoneReason.LENGTH
+            if not cut or not self._length_retry_policy_on():
+                return text, usage
+            if (
+                calls >= self._max_parse_attempts
+                or self._raise_length_budget(options) is None
+            ):
+                raise PlannerParseError(
+                    "The validator rewrite was cut off by the output budget, "
+                    "so the answer is incomplete.",
+                    raw_output=text,
+                    usage=usage,
+                )
 
     async def _retry_via_direct_llm(
         self,

@@ -52,6 +52,7 @@ __all__ = [
     "render_scheduling_rule",
     "undeclared_keys_message",
     "input_errors_message",
+    "example_placeholder",
     "FIELD_KEY_PADDING",
     "FIELD_PAIR_SIGNS",
     "ToolInputShape",
@@ -279,7 +280,7 @@ def _example_value(
                 return []
             if kind == "object":
                 return {}
-            return f"[{slot}]"
+            return example_placeholder(slot)
         on_path = on_path | {name}
     members = schema.members(node)
     if members is not None:
@@ -290,11 +291,11 @@ def _example_value(
         )
     choices = _choices(node)
     if choices is not None:
-        return choices[0] if choices else f"[{slot}]"
+        return choices[0] if choices else example_placeholder(slot)
     if is_json_text(node):
         content = node.get("contentSchema")
         if content is None:
-            return f"[{slot}]"
+            return example_placeholder(slot)
         return json.dumps(_example_value(schema, content, slot, depth, on_path))
     kind = _json_type(node)
     if kind == "array":
@@ -333,6 +334,11 @@ def _example_value(
         return _numeric_example(node, kind == "integer")
     if kind == "null":
         return None
+    return example_placeholder(slot)
+
+
+def example_placeholder(slot: str) -> str:
+    """The text an Example call writes for a value the model fills in: the slot's key in brackets."""
     return f"[{slot}]"
 
 

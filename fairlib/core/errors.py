@@ -30,6 +30,7 @@ Hierarchy:
         ConfigurationError
             CapabilityAttenuationError
             SandboxUnavailableError
+            PromptConfigurationUnsupportedError
         DocumentProcessingError
         CitationVerificationError
         ToolLookupError
@@ -89,6 +90,7 @@ __all__ = [
     "LifecycleHookError",
     "EventBusError",
     "ConfigurationError",
+    "PromptConfigurationUnsupportedError",
     "DayLedgerBusyError",
     "DocumentProcessingError",
     "CitationVerificationError",
@@ -1027,6 +1029,16 @@ class ConfigurationError(FairlibError):
 
     A setup problem the caller must fix before a call can succeed, as
     opposed to AdapterError, which is a runtime provider failure.
+    """
+
+
+class PromptConfigurationUnsupportedError(ConfigurationError):
+    """Raised by a planner that has no prompt configuration to capture or apply.
+
+    AbstractPlanner's capture_prompt_configuration and
+    apply_prompt_configuration refuse with it by default, so a caller can
+    tell a planner without prompt configuration from one whose
+    configuration is broken (any other ConfigurationError).
     """
 
 

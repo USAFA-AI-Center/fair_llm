@@ -152,3 +152,15 @@ def test_a_decoding_condition_sets_both_switches_and_every_prompt_feature(
         assert config_mod.settings.prompts.temporal_context is True
         assert config_mod.settings.prompts.temporal_context_time is not None
     assert config_mod.settings.model_dump() == before
+
+
+def test_two_conditions_with_one_name_are_refused():
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.evaluation import conditions
+
+    first = conditions.condition_by_name("C1")
+    with pytest.raises(ConfigurationError, match="named 'C1'"):
+        conditions._by_name((first, first))
+    assert list(conditions._by_name(conditions.CONDITIONS)) == [
+        condition.name for condition in conditions.CONDITIONS
+    ]

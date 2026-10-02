@@ -10,6 +10,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     AsyncIterator,
+    Callable,
     Dict,
     Iterator,
     List,
@@ -38,11 +39,13 @@ else:
         OPENAI_INSTALLED = False
 
 from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.events import FairlibEvent
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
     ModelDescription,
 )
+from fairlib.core.limits import exact_isinstance, exact_str
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
@@ -50,6 +53,7 @@ from fairlib.modules.mal.schema_dialects import (
     OPENAI_STRICT,
     PreparedSchema,
     prepared_schema,
+    refused_reply,
     reply_without_added_nulls,
     schema_refusal,
     strict_response_format,
@@ -69,6 +73,28 @@ def _payload_roles(prepared: List["ChatCompletionMessageParam"]) -> List[Role]:
     vocabulary at run time.
     """
     return [cast(Role, str(entry["role"])) for entry in prepared]
+
+
+def _reply_message(
+    response: Any,
+    prepared: Optional[PreparedSchema],
+    emit: Callable[[FairlibEvent], None],
+) -> Tuple[Message, Optional[DegradedResponse]]:
+    """The reply as a Message, and the failure to raise when the model refused the call.
+
+    A reply with a refusal (refused_reply) is that failure; content that is
+    not text is read as the empty text.
+    """
+    response_message = response.choices[0].message
+    refused = refused_reply(getattr(response_message, "refusal", None), "openai")
+    content = response_message.content
+    text = exact_str(content) if exact_isinstance(content, str) else ""
+    reply = Message(
+        role="assistant",
+        content=reply_without_added_nulls(text, prepared, "openai", emit),
+        usage=usage_from_openai_response(response),
+    )
+    return reply, refused
 
 
 class OpenAIAdapter(AbstractChatModel):
@@ -221,21 +247,12 @@ class OpenAIAdapter(AbstractChatModel):
                 response = self.sync_client.chat.completions.create(
                     model=self.model_name, messages=openai_messages, **kwargs
                 )
-                response_message = response.choices[0].message
-                return call.completed(
-                    Message(
-                        role="assistant",
-                        content=cast(
-                            str,
-                            reply_without_added_nulls(
-                                response_message.content, prepared, "openai"
-                            ),
-                        ),
-                        usage=usage_from_openai_response(response),
-                    )
-                )
+                reply, refused = _reply_message(response, prepared, self._emit_event)
             except Exception as e:
                 raise DegradedResponse.classify(e, provider="openai") from e
+            if refused is not None:
+                raise refused
+            return call.completed(reply)
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
@@ -260,19 +277,14 @@ class OpenAIAdapter(AbstractChatModel):
                     response = await self.async_client.chat.completions.create(
                         model=self.model_name, messages=openai_messages, **kwargs
                     )
-                    response_message = response.choices[0].message
-                    return Message(
-                        role="assistant",
-                        content=cast(
-                            str,
-                            reply_without_added_nulls(
-                                response_message.content, prepared, "openai"
-                            ),
-                        ),
-                        usage=usage_from_openai_response(response),
+                    reply, refused = _reply_message(
+                        response, prepared, self._emit_event
                     )
                 except Exception as e:
                     raise DegradedResponse.classify(e, provider="openai") from e
+                if refused is not None:
+                    raise refused
+                return reply
 
             return call.completed(await self._resilience.invoke_async(_call))
 
@@ -312,8 +324,13 @@ class OpenAIAdapter(AbstractChatModel):
                     yield Message(role="assistant", content=text)
         except Exception as e:
             raise DegradedResponse.classify(e, provider="openai") from e
+        refused = refused_reply(tally.refusal(), "openai")
+        if refused is not None:
+            raise refused
         if parts:
-            whole = reply_without_added_nulls("".join(parts), prepared, "openai")
+            whole = reply_without_added_nulls(
+                "".join(parts), prepared, "openai", self._emit_event
+            )
             yield Message(role="assistant", content=whole or "")
         usage = tally.usage()
         if usage is not None:
@@ -357,8 +374,13 @@ class OpenAIAdapter(AbstractChatModel):
                         yield Message(role="assistant", content=text)
             except Exception as e:
                 raise DegradedResponse.classify(e, provider="openai") from e
+            refused = refused_reply(tally.refusal(), "openai")
+            if refused is not None:
+                raise refused
             if parts:
-                whole = reply_without_added_nulls("".join(parts), prepared, "openai")
+                whole = reply_without_added_nulls(
+                    "".join(parts), prepared, "openai", self._emit_event
+                )
                 yield Message(role="assistant", content=whole or "")
             usage = tally.usage()
             if usage is not None:

@@ -1495,6 +1495,7 @@ class TestTheWireFormInTheBoundedChild:
         with pytest.raises(ToolInputValidationError) as info:
             _child_received("raw_bytes", {"data": b"\xff\xfe"})
         assert "security scan cannot read as JSON text" in str(info.value)
+        assert info.value.tool_name == "input_selftest_tool"
 
     def test_bytes_that_are_not_utf8_are_refused_by_the_request_builder(
         self, work_root
@@ -1507,6 +1508,7 @@ class TestTheWireFormInTheBoundedChild:
         with pytest.raises(ToolInputValidationError) as info:
             asyncio.run(_shape_manager().arun_tool_bounded(tool, model, _bounded()))
         assert "'data' holds bytes that are not UTF-8 text" in str(info.value)
+        assert info.value.tool_name == "input_selftest_tool"
 
     @pytest.mark.parametrize("value", [float("nan"), float("inf")], ids=["nan", "inf"])
     def test_a_number_that_is_not_finite_is_refused_before_the_child(
@@ -1517,6 +1519,7 @@ class TestTheWireFormInTheBoundedChild:
         with pytest.raises(ToolInputValidationError) as info:
             _child_received("number", {"x": value})
         assert "'x' holds a number that is not finite" in str(info.value)
+        assert info.value.tool_name == "input_selftest_tool"
 
     def test_an_integer_of_the_digit_limit_is_carried_and_one_longer_is_refused(
         self, work_root
@@ -1531,6 +1534,7 @@ class TestTheWireFormInTheBoundedChild:
         with pytest.raises(ToolInputValidationError) as info:
             _child_received("integer", {"n": 10**limit})
         assert f"longer than {limit} digits" in str(info.value)
+        assert info.value.tool_name == "input_selftest_tool"
 
     @pytest.mark.parametrize("total", [255, 256])
     def test_a_value_up_to_the_depth_bound_reaches_the_child(
@@ -1545,6 +1549,7 @@ class TestTheWireFormInTheBoundedChild:
         with pytest.raises(ToolInputValidationError) as info:
             _child_received("anything", _nested(257))
         assert "nests deeper than 256 levels" in str(info.value)
+        assert info.value.tool_name == "input_selftest_tool"
 
     def test_a_refusal_in_the_child_holds_no_secret_value(self, work_root) -> None:
         manager = BasicSecurityManager()

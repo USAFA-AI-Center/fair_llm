@@ -11,6 +11,7 @@ from typing import Any, Iterable, Optional
 from uuid import uuid4
 
 from fairlib.core.events import (
+    AddedNullsRemovedEvent,
     AgentStepEvent,
     BoundedRunEvent,
     ChatTemplateFallbackEvent,
@@ -84,6 +85,9 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     # and a final answer returned although the output budget cut it off.
     ConstrainedDecodingDeclinedEvent,
     TruncatedFinalAnswerEvent,
+    # The keys an adapter removed from a strict-mode reply because the model
+    # wrote null for them, so the reply the model wrote is reproducible.
+    AddedNullsRemovedEvent,
     # A model call that failed as a DegradedResponse, with its kind, status
     # and retry_after, so a degraded run is reproducible from its trace.
     DegradedResponseEvent,

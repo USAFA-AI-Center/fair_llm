@@ -1,7 +1,7 @@
 import abc
 from typing import TYPE_CHECKING, List, Optional, Union
 
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import PromptConfigurationUnsupportedError
 from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
     OBSERVATION_PREFIX,
@@ -146,14 +146,25 @@ class AbstractPlanner(abc.ABC):
         """
 
     def capture_prompt_configuration(self) -> "PromptCapture":
-        """Return structured prompt content for agent config export."""
-        raise ConfigurationError(
+        """Return structured prompt content for agent config export.
+
+        A planner with no prompt configuration refuses with
+        PromptConfigurationUnsupportedError (the default); any other
+        ConfigurationError means its configuration cannot be captured.
+        """
+        raise PromptConfigurationUnsupportedError(
             "Planner does not support prompt configuration capture."
         )
 
     def apply_prompt_configuration(self, content: "PromptContent") -> None:
-        """Apply loadable prompt content onto this planner."""
-        raise ConfigurationError("Planner does not support prompt configuration apply.")
+        """Apply loadable prompt content onto this planner.
+
+        A planner with no prompt configuration refuses with
+        PromptConfigurationUnsupportedError (the default).
+        """
+        raise PromptConfigurationUnsupportedError(
+            "Planner does not support prompt configuration apply."
+        )
 
     @abc.abstractmethod
     def format_turn_for_memory(

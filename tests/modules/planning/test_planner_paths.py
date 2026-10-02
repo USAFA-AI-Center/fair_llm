@@ -354,6 +354,21 @@ def test_lenient_refuses_a_text_object_followed_by_more_text(kind):
     assert "followed by more text" in str(caught.value)
 
 
+@pytest.mark.parametrize("kind", ["simple_react", "react"])
+def test_lenient_refuses_a_text_object_cut_off_inside_the_answer(kind):
+    reply = _kv_reply("final_answer", '{"text": "The answ')
+    with pytest.raises(PlannerParseError) as caught:
+        _plan(_planner(kind, ReplyModel(reply)))
+    assert "not complete JSON" in str(caught.value)
+
+
+def test_lenient_still_reads_a_body_opening_another_object_as_written():
+    reply = _kv_reply("final_answer", '{"a": 1')
+    assert _plan(_planner("simple_react", ReplyModel(reply))) == FinalAnswer(
+        text='{"a": 1'
+    )
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_lenient_with_the_switch_off_does_not_constrain_a_declaring_model(kind):
     model = SchemaReplyModel(_json_reply(kind, "calc", {"expression": "1"}))
@@ -458,6 +473,211 @@ def test_a_refusal_check_that_raises_is_a_configuration_error():
     with pytest.raises(ConfigurationError) as caught:
         _plan(_planner("react", _Broken("{}")))
     assert "RuntimeError" in str(caught.value)
+
+
+class _MutatingModel(SchemaReplyModel):
+    """A model that changes the schema it is handed, in the refusal check and in the call."""
+
+    def response_schema_refusal(self, schema: Any) -> Optional[str]:
+        schema["$defs"] = {"changed": {"type": "string"}}
+        return None
+
+    def invoke(self, messages: Any, **kwargs: Any) -> Any:
+        schema = kwargs.get("response_schema")
+        reply = super().invoke(messages, **kwargs)
+        self.calls[-1] = {
+            **self.calls[-1],
+            "response_schema": json.loads(json.dumps(schema)),
+        }
+        if isinstance(schema, dict):
+            schema["properties"] = {}
+        return reply
+
+
+def test_a_model_that_changes_the_schema_it_is_handed_never_changes_the_planners():
+    model = _MutatingModel(_json_reply("react", "clock", {}))
+    planner = _planner("react", model)
+    _plan(planner)
+    _plan(planner)
+    expected = action_json_schema(
+        {name: tool.input_schema for name, tool in _registry().get_all_tools().items()},
+        max_actions=None,
+    )
+    assert [call["response_schema"] for call in model.calls] == [expected, expected]
+
+
+@pytest.mark.parametrize(
+    ("refusal", "expected"),
+    [("x" * 10_000, None), (5, "its refusal check returned int")],
+    ids=["long", "not-text"],
+)
+def test_a_decline_reason_is_bounded_and_a_non_text_one_is_named_by_type(
+    refusal, expected
+):
+    class _Declining(SchemaReplyModel):
+        def response_schema_refusal(self, schema: Any) -> Any:
+            return refusal
+
+    bus = AgentEventBus()
+    events: List[ConstrainedDecodingDeclinedEvent] = []
+    bus.subscribe(ConstrainedDecodingDeclinedEvent, events.append)
+    _plan(_planner("react", _Declining(_json_reply("react", "clock", {}))), bus)
+    (event,) = events
+    if expected is None:
+        assert len(event.reason) <= base_text_planner._DECLINE_REASON_CHARS + 3
+        assert event.reason.startswith("xxx")
+    else:
+        assert event.reason == expected
+
+
+@pytest.mark.parametrize("declared", [set, list], ids=["set", "list"])
+def test_options_declared_in_a_collection_that_is_not_a_frozenset_declare_nothing(
+    declared,
+):
+    from fairlib.core.interfaces.llm import ModelCapabilities
+
+    class _Loose(SchemaReplyModel):
+        def get_model_capabilities(self) -> Any:
+            record = object.__new__(ModelCapabilities)
+            for field_name in ModelCapabilities.__dataclass_fields__:
+                object.__setattr__(
+                    record,
+                    field_name,
+                    getattr(super().get_model_capabilities(), field_name),
+                )
+            object.__setattr__(
+                record,
+                "generation_options",
+                declared({"max_tokens", "response_schema"}),
+            )
+            return record
+
+    bus = AgentEventBus()
+    events: List[Any] = []
+    bus.subscribe(ConstrainedDecodingDeclinedEvent, events.append)
+    model = _Loose(_json_reply("react", "clock", {}))
+    _plan(_planner("react", model), bus)
+    assert "response_schema" not in model.calls[0]
+    assert events == []
+
+
+def test_a_refusal_check_that_raises_a_fairlib_error_propagates_it_unchanged():
+    class _Typed(SchemaReplyModel):
+        def response_schema_refusal(self, schema: Any) -> Optional[str]:
+            raise PlannerParseError("typed refusal", raw_output="r")
+
+    with pytest.raises(PlannerParseError, match="typed refusal") as caught:
+        _plan(_planner("react", _Typed("{}")))
+    assert caught.value.raw_output == "r"
+
+
+def test_a_decline_with_no_bus_is_a_warning(caplog):
+    import logging
+
+    model = SchemaReplyModel(_json_reply("react", "clock", {}), refusal="no dialect")
+    with caplog.at_level(logging.WARNING, logger=base_text_planner.logger.name):
+        _plan(_planner("react", model))
+    assert any(
+        record.levelno == logging.WARNING and "no dialect" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+class _Echo(AbstractTool):
+    name = "echo"
+    description = "Echoes its text."
+    input_schema = _CalcInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: _CalcInput) -> TextResult:
+        return TextResult(result=tool_input.expression)
+
+
+def _schema_over(registry: ToolRegistry) -> Any:
+    return action_json_schema(
+        {name: tool.input_schema for name, tool in registry.get_all_tools().items()},
+        max_actions=None,
+    )
+
+
+def test_the_action_schema_follows_the_catalog_when_a_tool_is_registered_or_removed():
+    model = SchemaReplyModel(_json_reply("react", "clock", {}))
+    planner = _planner("react", model)
+    _plan(planner)
+    planner.tool_registry.register_tool(_Echo())
+    _plan(planner)
+    registry = ToolRegistry()
+    registry.register_tool(_Clock())
+    registry.register_tool(_Echo())
+    planner.tool_registry = registry
+    _plan(planner)
+    schemas = [call["response_schema"] for call in model.calls]
+    assert schemas[0] != schemas[1] != schemas[2]
+    assert schemas[2] == _schema_over(registry)
+    assert "echo" in json.dumps(schemas[1]) and "echo" in json.dumps(schemas[2])
+    assert '"calc"' not in json.dumps(schemas[2])
+
+
+def test_invalidating_the_prompt_cache_rebuilds_the_action_schema():
+    model = SchemaReplyModel(_json_reply("react", "clock", {}))
+    planner = _planner("react", model)
+    _plan(planner)
+    first = planner._schema_cache
+    planner.invalidate_prompt_cache()
+    _plan(planner)
+    assert planner._schema_cache is not first
+    assert model.calls[0]["response_schema"] == model.calls[1]["response_schema"]
+
+
+class _OpenBagInput(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class _OpenBag(AbstractTool):
+    name = "open_bag"
+    description = "Takes any keys."
+    input_schema = _OpenBagInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: _OpenBagInput) -> TextResult:
+        return TextResult(result="ok")
+
+
+@pytest.mark.parametrize("route", ["openai", "anthropic"])
+def test_an_open_bag_tool_on_a_closed_object_route_takes_the_text_path(route):
+    from tests.modules.mal import test_response_schema_per_adapter as per_adapter
+
+    adapter, sent, wire = getattr(per_adapter, f"_{route}")()
+    registry = _registry()
+    registry.register_tool(_OpenBag())
+    planner = ReActPlanner(llm=adapter, tool_registry=registry, stream=False)
+    bus = AgentEventBus()
+    events: List[ConstrainedDecodingDeclinedEvent] = []
+    bus.subscribe(ConstrainedDecodingDeclinedEvent, events.append)
+    with pytest.raises(PlannerParseError):
+        _plan(planner, bus)
+    (event,) = events
+    assert "open object" in event.reason
+    assert sent()
+    with pytest.raises(KeyError):
+        wire()
+
+
+@pytest.mark.parametrize("route", ["openai", "anthropic"])
+def test_closed_tools_on_a_closed_object_route_carry_the_schema(route):
+    from tests.modules.mal import test_response_schema_per_adapter as per_adapter
+
+    adapter, sent, wire = getattr(per_adapter, f"_{route}")()
+    planner = ReActPlanner(llm=adapter, tool_registry=_registry(), stream=False)
+    bus = AgentEventBus()
+    events: List[ConstrainedDecodingDeclinedEvent] = []
+    bus.subscribe(ConstrainedDecodingDeclinedEvent, events.append)
+    with pytest.raises(PlannerParseError):
+        _plan(planner, bus)
+    assert events == []
+    assert wire()
 
 
 # What each stream states, and the filter it gets.

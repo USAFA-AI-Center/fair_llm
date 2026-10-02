@@ -506,6 +506,9 @@ class HuggingFaceAdapter(AbstractChatModel):
     # Whether the tokenizer has a chat template: decided at load, or at the
     # first render of an adapter built without a load.
     _chat_template_present: Optional[bool] = None
+    # The grammar compiler over the tokenizer, built at the first constrained
+    # call (_grammar_compiler).
+    _compiler: Optional["xgrammar.GrammarCompiler"] = None
 
     def __init__(
         self,
@@ -688,6 +691,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         # its join must not overlap a second generate on the same model.
         self._generation_lock = Lock()
         self._active_generation_thread: Optional[Thread] = None
+        self._compiler = None
 
     def _lock_wait_timeout(self) -> DegradedResponse:
         """TIMEOUT refusal when the generation lock cannot be claimed in time."""
@@ -872,26 +876,67 @@ class HuggingFaceAdapter(AbstractChatModel):
         """The adapter's grammar compiler over its tokenizer, built once.
 
         Its cache keeps each compiled schema under _GRAMMAR_CACHE_BYTES, so a
-        schema a planner sends on every call compiles once.
-        """
-        compiler = getattr(self, "_compiler", None)
-        if compiler is None:
-            import xgrammar
+        schema a planner sends on every call compiles once. The compiler's
+        vocabulary is the model's (_vocabulary_size).
 
-            vocab_size = getattr(
-                getattr(getattr(self, "model", None), "config", None),
-                "vocab_size",
-                None,
-            )
-            info = xgrammar.TokenizerInfo.from_huggingface(
-                self.tokenizer,
-                vocab_size=vocab_size if type(vocab_size) is int else None,
-            )
-            compiler = xgrammar.GrammarCompiler(
-                info, cache_limit_bytes=_GRAMMAR_CACHE_BYTES
-            )
+        Raises:
+            ConfigurationError: When the model's vocabulary size cannot be
+                read, or the grammar backend cannot be built over the
+                tokenizer (a backend version the adapter does not read).
+        """
+        compiler = self._compiler
+        if compiler is None:
+            vocab_size = self._vocabulary_size()
+            try:
+                import xgrammar
+
+                info = xgrammar.TokenizerInfo.from_huggingface(
+                    self.tokenizer, vocab_size=vocab_size
+                )
+                compiler = xgrammar.GrammarCompiler(
+                    info, cache_limit_bytes=_GRAMMAR_CACHE_BYTES
+                )
+            except Exception as exc:  # noqa: BLE001 - the backend is third-party code
+                raise ConfigurationError(
+                    f"{type(self).__name__} could not build the grammar backend "
+                    f"over its tokenizer: {exception_type_name(exc)}: "
+                    f"{exception_text(exc)}"
+                ) from exc
             self._compiler = compiler
         return compiler
+
+    def _vocabulary_size(self) -> int:
+        """The model's vocabulary size: its config's, its text config's, or its output embedding's rows.
+
+        The grammar mask must cover every token the model can write, so the
+        size is read from the model, never guessed from the tokenizer.
+
+        Raises:
+            ConfigurationError: When none of them gives a positive int.
+        """
+        model = getattr(self, "model", None)
+        config = getattr(model, "config", None)
+        candidates = [getattr(config, "vocab_size", None)]
+        text_config = getattr(config, "get_text_config", None)
+        if callable(text_config):
+            try:
+                candidates.append(getattr(text_config(), "vocab_size", None))
+            except Exception:  # noqa: BLE001 - a config is model code
+                pass
+        embeddings = getattr(model, "get_output_embeddings", None)
+        if callable(embeddings):
+            try:
+                weight = getattr(embeddings(), "weight", None)
+                candidates.append(int(getattr(weight, "shape")[0]))
+            except Exception:  # noqa: BLE001 - a model without a weight shape
+                pass
+        for size in candidates:
+            if type(size) is int and size > 0:
+                return size
+        raise ConfigurationError(
+            f"{type(self).__name__} cannot read the model's vocabulary size, so "
+            "it cannot build a grammar for response_schema."
+        )
 
     def _schema_processors(self, schema: Optional[Dict[str, Any]]) -> Any:
         """A fresh logits processor list that constrains one generation to schema.
@@ -906,7 +951,13 @@ class HuggingFaceAdapter(AbstractChatModel):
         """
         if schema is None:
             return None
-        from xgrammar.contrib.hf import LogitsProcessor
+        try:
+            from xgrammar.contrib.hf import LogitsProcessor
+        except Exception as exc:  # noqa: BLE001 - the backend is third-party code
+            raise ConfigurationError(
+                f"{type(self).__name__} could not load the grammar logits "
+                f"processor: {exception_type_name(exc)}: {exception_text(exc)}"
+            ) from exc
 
         sent = json.dumps(prepared_schema(schema, GRAMMAR).schema)
         try:

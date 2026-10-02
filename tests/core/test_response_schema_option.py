@@ -87,6 +87,52 @@ def test_a_run_scope_refuses_response_schema():
             pass
 
 
+@pytest.mark.parametrize("name", ["response_json_schema", "response_format"])
+def test_the_run_channel_refuses_a_provider_spelling_of_the_schema(name):
+    with pytest.raises(ConfigurationError, match=f"refused: '{name}'"):
+        checked_generation_options({name: _SCHEMA})
+    with pytest.raises(ConfigurationError, match=f"refused: '{name}'"):
+        with generation_options_scope({name: _SCHEMA}):
+            pass
+
+
+def test_a_gemini_run_refuses_the_schema_under_its_synonym_before_the_transport():
+    from tests.modules.mal.test_gemini_adapter import _make_adapter
+
+    adapter, client, _ = _make_adapter()
+    with pytest.raises(ConfigurationError, match="refused: 'response_json_schema'"):
+        with generation_options_scope({"response_json_schema": _SCHEMA}):
+            asyncio.run(adapter.ainvoke(_MESSAGES))
+    assert not client.aio.models.generate_content.called
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"options": {"response_schema": _SCHEMA}}, {"response_schema": _SCHEMA}],
+    ids=["options", "flat"],
+)
+def test_a_model_setting_cannot_carry_the_schema(kwargs):
+    from types import SimpleNamespace
+
+    from fairlib.core.config_schemas import APIKeys, ModelSettings
+    from fairlib.modules.mal.model_manager import ModelManager
+
+    manager = ModelManager(
+        SimpleNamespace(
+            models={
+                "local": ModelSettings(
+                    provider="ollama", model_name="qwen:7b", kwargs=kwargs
+                )
+            },
+            default_model="local",
+            api_keys=APIKeys(),
+            llm=SimpleNamespace(timeout=30),
+        )
+    )
+    with pytest.raises(ConfigurationError, match="response_schema"):
+        manager.get_model("local")
+
+
 def test_a_record_may_declare_response_schema_and_nothing_outside_the_vocabulary():
     record = ConformingFakeModel().get_model_capabilities()
     assert (

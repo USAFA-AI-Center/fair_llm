@@ -1932,6 +1932,15 @@ async def _check_response_schema_handling(
                     )
             verdicts.append(f"{what} carried")
     probes = ", ".join(verdicts[: len(_SCHEMA_PROBES) + 1])
+    if hook is None and any(verdict.endswith("carried") for verdict in verdicts):
+        # The request events state the digest, but the payload half of the
+        # check cannot run, so the check does not pass on half its evidence.
+        return _skipped(
+            check,
+            f"the request events state the digest under {len(spellings)} "
+            f"spelling(s) ({probes}); no recorded_request hook to observe the "
+            "payload",
+        )
     return _passed(
         check,
         f"carries response_schema under {len(spellings)} spelling(s); {probes}",

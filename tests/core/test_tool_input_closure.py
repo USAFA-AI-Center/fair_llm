@@ -1954,7 +1954,7 @@ def _ollama_serves(tag: str) -> bool:
     import urllib.request
 
     try:
-        with urllib.request.urlopen(f"{_OLLAMA_HOST}/api/tags", timeout=5) as reply:
+        with urllib.request.urlopen(f"{_OLLAMA_HOST}/api/tags", timeout=1) as reply:
             return tag in [m["name"] for m in json.loads(reply.read())["models"]]
     except Exception:  # noqa: BLE001 - no server on this host is a skip
         return False
@@ -1964,10 +1964,14 @@ class _Calculation(BaseModel):
     expression: str = Field(description="An arithmetic expression.")
 
 
-@pytest.mark.skipif(
-    not _ollama_serves(_OLLAMA_TAG), reason=f"no Ollama server serves {_OLLAMA_TAG}"
-)
-def test_a_live_ollama_reply_under_the_action_schema_is_accepted():
+@pytest.fixture
+def live_ollama() -> None:
+    """Skip the test unless the Ollama server serves the model; probed when the test runs, never at collection."""
+    if not _ollama_serves(_OLLAMA_TAG):
+        pytest.skip(f"no Ollama server serves {_OLLAMA_TAG}")
+
+
+def test_a_live_ollama_reply_under_the_action_schema_is_accepted(live_ollama):
     from fairlib.core.message import Message
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
@@ -1979,7 +1983,8 @@ def test_a_live_ollama_reply_under_the_action_schema_is_accepted():
                 Message(
                     role="system",
                     content="You choose one action. The calculator evaluates "
-                    "an arithmetic expression.",
+                    "an arithmetic expression; use it for any arithmetic before "
+                    "you answer.",
                 ),
                 Message(role="user", content="What is 17 * 3?"),
             ],
@@ -1991,8 +1996,8 @@ def test_a_live_ollama_reply_under_the_action_schema_is_accepted():
     action = json.loads(reply.content)
     assert jsonschema.Draft202012Validator(schema).is_valid(action)
     chosen = action["action"]
-    if chosen["tool_name"] == "calculator":
-        validate_tool_input(_Calculation, chosen["tool_input"], tool_name="calculator")
+    assert chosen["tool_name"] == "calculator"
+    validate_tool_input(_Calculation, chosen["tool_input"], tool_name="calculator")
 
 
 # Row 6: each planner's strict text path, followed by the executor's one

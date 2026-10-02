@@ -640,6 +640,16 @@ class ModelCapabilities:
             )
 
 
+def declares_response_schema(model: "AbstractChatModel") -> bool:
+    """Whether model's capability record declares the response_schema option.
+
+    The one reading of that declaration: a record whose generation_options
+    is not a frozenset declares nothing.
+    """
+    declared = model.get_model_capabilities().generation_options
+    return type(declared) is frozenset and "response_schema" in declared
+
+
 class AbstractLanguageModel(abc.ABC):
     """
     An abstract interface for a text-completion language model: a single
@@ -1163,8 +1173,7 @@ class AbstractChatModel(abc.ABC):
             cannot.
         """
         adapter = type_name(self)
-        declared = self.get_model_capabilities().generation_options
-        if type(declared) is not frozenset or "response_schema" not in declared:
+        if not declares_response_schema(self):
             return f"{adapter} does not declare response_schema"
         return (
             f"{adapter} declares response_schema but names no schema dialect; "

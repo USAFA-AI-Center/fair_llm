@@ -31,10 +31,22 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, cast, overload
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Set,
+    Tuple,
+    cast,
+    overload,
+)
 
-from fairlib.core.errors import ConfigurationError
-from fairlib.core.limits import bounded, exact_str, type_name
+from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.events import AddedNullsRemovedEvent, FairlibEvent
+from fairlib.core.limits import bounded, exact_isinstance, exact_str, type_name
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
@@ -716,23 +728,34 @@ def strict_response_format(prepared: PreparedSchema) -> Dict[str, Any]:
 
 @overload
 def reply_without_added_nulls(
-    text: str, prepared: Optional[PreparedSchema], provider: str
+    text: str,
+    prepared: Optional[PreparedSchema],
+    provider: str,
+    emit: Callable[[FairlibEvent], None],
 ) -> str: ...
 
 
 @overload
 def reply_without_added_nulls(
-    text: Optional[str], prepared: Optional[PreparedSchema], provider: str
+    text: Optional[str],
+    prepared: Optional[PreparedSchema],
+    provider: str,
+    emit: Callable[[FairlibEvent], None],
 ) -> Optional[str]: ...
 
 
 def reply_without_added_nulls(
-    text: Optional[str], prepared: Optional[PreparedSchema], provider: str
+    text: Optional[str],
+    prepared: Optional[PreparedSchema],
+    provider: str,
+    emit: Callable[[FairlibEvent], None],
 ) -> Optional[str]:
-    """The reply text with the nulls strict mode added removed, logging where they were.
+    """The reply text with the nulls strict mode added removed, stating where they were.
 
     The text is unchanged when the call carried no schema, the schema added
-    no null, or the reply holds none to remove (without_added_nulls).
+    no null, or the reply holds none to remove (without_added_nulls). When
+    a null is removed, emit receives AddedNullsRemovedEvent naming the
+    paths, so the reply the model wrote is reproducible from the trace.
     """
     if text is None or prepared is None or not prepared.adds_nulls:
         return text
@@ -743,4 +766,29 @@ def reply_without_added_nulls(
             provider,
             ", ".join(removed),
         )
+        emit(AddedNullsRemovedEvent(provider=provider, paths=tuple(removed)))
     return rewritten
+
+
+# The most of a model's refusal text a refusal error carries.
+_REFUSAL_CHARS = 500
+
+
+def refused_reply(refusal: object, provider: str) -> Optional[DegradedResponse]:
+    """The typed failure of a reply the model declined in strict mode, or None.
+
+    An OpenAI-compatible strict-mode reply carries the model's refusal text
+    in its refusal field and no content. The failure carries that text,
+    bounded, in its message and raw_output (kind MALFORMED_RESPONSE, not
+    retryable), so the reason reaches the error, its event and the trace.
+    None when refusal is not a non-empty str.
+    """
+    if not exact_isinstance(refusal, str) or not exact_str(refusal):
+        return None
+    text = bounded(exact_str(refusal), _REFUSAL_CHARS)
+    return DegradedResponse.for_kind(
+        DegradedResponse.Kind.MALFORMED_RESPONSE,
+        f"{provider}: the model refused the call: {text}",
+        provider=provider,
+        raw_output=text,
+    )

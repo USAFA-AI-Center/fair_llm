@@ -971,12 +971,11 @@ async def test_a_role_description_assigned_later_is_the_planner_role_and_the_rew
 async def test_no_role_anywhere_uses_the_default_rewrite_role(
     real_memory_components, build_agent
 ):
-    """A planner that refuses prompt capture, or has no role_definition,
-    leaves the default role."""
-    from fairlib.core.errors import ConfigurationError
+    """A planner that has no prompt configuration leaves the default role."""
+    from fairlib.core.errors import PromptConfigurationUnsupportedError
 
     real_memory_components["planner"].capture_prompt_configuration = MagicMock(
-        side_effect=ConfigurationError("no prompt configuration")
+        side_effect=PromptConfigurationUnsupportedError("no prompt configuration")
     )
     refusing = await _rewrite_messages(real_memory_components, build_agent)
     assert refusing[0].content == "A helpful AI assistant."

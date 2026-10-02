@@ -826,10 +826,16 @@ def test_a_declaring_route_counts_the_calls_that_carried_the_schema(
 def test_a_tool_input_copying_its_example_placeholder_is_counted(
     tmp_path: Path,
 ) -> None:
+    from fairlib.core.prompts.schema_render import render_schema_example
+
+    # The placeholder is the one the catalog's Example call writes.
+    shown = json.loads(render_schema_example(SafeCalculatorTool.input_schema))
+    placeholder = shown["expression"]
     llm = ScriptedChatModel(
         [
-            _call("[expression]"),
-            "Thought: t\nAction:\ntool_name: safe_calculator\ntool_input: [expression]",
+            _call(placeholder),
+            "Thought: t\nAction:\ntool_name: safe_calculator\n"
+            f"tool_input: {placeholder}",
             _call("2 + 3"),
             _final("5"),
         ]
@@ -870,3 +876,74 @@ def test_a_cut_final_answer_and_a_declined_call_are_counted(tmp_path: Path) -> N
     (row,) = _lines(cell.directory / "tasks.jsonl")
     assert row["declined_calls"] == row["model_calls"] == 2
     assert row["schema_calls"] == 0
+
+
+def test_placeholder_copies_that_cannot_be_judged_are_recorded_as_none() -> None:
+    from fairlib.evaluation import runner
+
+    class _NoExecutor:
+        tool_executor = object()
+
+    assert runner._tool_fields(_NoExecutor()) is None
+    result = runner._task_result(
+        task_by_id("T01"), [], "49", None, True, 0.1, tool_fields=None
+    )
+    assert result.placeholder_inputs is None
+    judged = runner._task_result(
+        task_by_id("T01"), [], "49", None, True, 0.1, tool_fields={}
+    )
+    assert judged.placeholder_inputs == 0
+
+
+def test_a_tool_whose_schema_cannot_be_read_leaves_the_copies_unjudged(
+    monkeypatch,
+) -> None:
+    from fairlib.evaluation import runner
+
+    def unreadable(schema: Any) -> Any:
+        raise ConfigurationError("no JSON Schema")
+
+    monkeypatch.setattr(runner, "input_json_schema", unreadable)
+    registry = ToolRegistry()
+    registry.register_tool(SafeCalculatorTool())
+
+    class _Agent:
+        tool_executor = ToolExecutor(registry)
+
+    assert runner._tool_fields(_Agent()) is None
+
+
+def test_the_report_shows_an_unjudged_placeholder_total_as_unknown() -> None:
+    from fairlib.evaluation import report
+
+    rows = [{"placeholder_inputs": 1}, {"placeholder_inputs": None}]
+    assert report._optional_total(rows, "placeholder_inputs") is None
+    assert report._optional_total(rows[:1], "placeholder_inputs") == 1
+
+
+def test_the_strict_condition_reaches_the_planner_of_a_real_cell(
+    tmp_path: Path,
+) -> None:
+    bare = "Thought: t\nAction:\ntool_name: safe_calculator\ntool_input: 2 + 3"
+    script = [bare, _call("2 + 3"), _final('{"text": "5"}')]
+
+    def run(condition: str) -> dict:
+        cell = asyncio.run(
+            run_cell(
+                CalculatorComposition(),
+                ScriptedChatModel(list(script)),
+                route="scripted",
+                planner_name="simple_react",
+                condition=condition_by_name(condition),
+                tasks=[task_by_id("T01")],
+                out_dir=tmp_path / condition,
+            )
+        )
+        (row,) = _lines(cell.directory / "tasks.jsonl")
+        return row
+
+    strict = run("C2")
+    assert strict["parse_failures"] == 1
+    assert strict["first_attempt_parse_failures"] == 1
+    lenient = run("C1")
+    assert lenient["parse_failures"] == 0

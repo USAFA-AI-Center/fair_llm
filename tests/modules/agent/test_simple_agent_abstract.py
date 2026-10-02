@@ -486,6 +486,190 @@ class TestALengthCutFinalAnswerIsNotComplete:
         assert caught.value.raw_output == cut.text
         assert seen["truncated"] == []
 
+    class _RewriteLLM(_DummyLLM):
+        """Answers each validator rewrite with the next scripted reply, recording max_tokens."""
+
+        def __init__(self, replies):
+            self.replies = list(replies)
+            self.budgets = []
+
+        async def ainvoke(self, messages, **kwargs):
+            self.budgets.append(kwargs.get("max_tokens"))
+            return self.replies.pop(0)
+
+    @staticmethod
+    def _reply(text, done_reason):
+        from fairlib.core.message import Usage
+
+        return Message(
+            role="assistant",
+            content=text,
+            usage=Usage(prompt_tokens=5, completion_tokens=8, done_reason=done_reason),
+        )
+
+    def _rewrite_agent(self, llm, bus):
+        from fairlib.core.message import DoneReason
+
+        return SimpleAgent(
+            llm=llm,
+            planner=_FakePlanner([self._answer(DoneReason.STOP, text="draft")]),
+            tool_executor=ToolExecutor(ToolRegistry()),
+            memory=WorkingMemory(),
+            events=bus,
+        )
+
+    @staticmethod
+    async def _second_wins(response):
+        from fairlib.core.events import Verdict
+
+        if response == "draft":
+            return Verdict(approved=False, feedback="shorter")
+        return Verdict(approved=True)
+
+    @pytest.mark.asyncio
+    async def test_policy_off_an_approved_rewrite_cut_on_length_fires_the_event(self):
+        from fairlib.core.message import DoneReason
+
+        bus, seen = self._bus()
+        cut = self._reply("A rewri", DoneReason.LENGTH)
+        agent = self._rewrite_agent(self._RewriteLLM([cut]), bus)
+
+        answer = await agent.arun(
+            "How many?", validator=self._second_wins, max_retries=1
+        )
+
+        assert answer == "A rewri"
+        assert len(seen["truncated"]) == 1
+        event = seen["truncated"][0]
+        assert (event.step, event.output, event.usage) == (0, "A rewri", cut.usage)
+
+    @pytest.mark.asyncio
+    async def test_policy_on_a_rewrite_cut_on_length_is_asked_again_at_a_larger_budget(
+        self,
+    ):
+        from fairlib.core.config import settings_overlay
+        from fairlib.core.message import DoneReason
+
+        bus, seen = self._bus()
+        llm = self._RewriteLLM(
+            [
+                self._reply("A rewri", DoneReason.LENGTH),
+                self._reply("A rewrite.", DoneReason.STOP),
+            ]
+        )
+        agent = self._rewrite_agent(llm, bus)
+
+        with settings_overlay({"limits.agent.length_retry_max_tokens_step": 64}):
+            answer = await agent.arun(
+                "How many?",
+                validator=self._second_wins,
+                max_retries=1,
+                generation_options={"max_tokens": 32},
+            )
+
+        assert answer == "A rewrite."
+        assert llm.budgets == [32, 96]
+        assert seen["truncated"] == []
+
+    @pytest.mark.asyncio
+    async def test_policy_on_a_rewrite_cut_on_every_call_raises_with_its_usage(self):
+        from fairlib.core.config import settings_overlay
+        from fairlib.core.errors import PlannerParseError
+        from fairlib.core.message import DoneReason
+
+        bus, seen = self._bus()
+        cut = self._reply("A rewri", DoneReason.LENGTH)
+        agent = self._rewrite_agent(self._RewriteLLM([cut] * 5), bus)
+
+        with settings_overlay({"limits.agent.length_retry_max_tokens_step": 64}):
+            with pytest.raises(
+                PlannerParseError, match="rewrite was cut off"
+            ) as caught:
+                await agent.arun(
+                    "How many?",
+                    validator=self._second_wins,
+                    max_retries=1,
+                    generation_options={"max_tokens": 32},
+                )
+
+        assert caught.value.usage == cut.usage
+        assert caught.value.raw_output == "A rewri"
+        assert seen["truncated"] == []
+
+    @pytest.mark.asyncio
+    async def test_a_streamed_cut_final_answer_is_streamed_then_re_planned_in_order(
+        self,
+    ):
+        import json as json_module
+
+        from fairlib.core.config import settings_overlay
+        from fairlib.core.event_bus import AgentEventBus
+        from fairlib.core.events import (
+            ModelStreamChunkEvent,
+            ModelStreamStartEvent,
+            PlannerParseErrorEvent,
+        )
+        from fairlib.core.message import DoneReason, Usage
+        from fairlib.modules.planning.react_planner import ReActPlanner
+
+        def reply(text):
+            return json_module.dumps(
+                {
+                    "thought": "t",
+                    "action": {
+                        "tool_name": "final_answer",
+                        "tool_input": {"text": text},
+                    },
+                }
+            )
+
+        class _Streaming(_DummyLLM):
+            def __init__(self):
+                self.replies = [
+                    (reply("The answer is fo"), DoneReason.LENGTH),
+                    (reply("The answer is forty"), DoneReason.STOP),
+                ]
+
+            async def astream(self, messages, **kwargs):
+                text, done = self.replies.pop(0)
+                for start in range(0, len(text), 16):
+                    yield Message(role="assistant", content=text[start : start + 16])
+                yield Message(
+                    role="assistant",
+                    content="",
+                    usage=Usage(prompt_tokens=1, completion_tokens=8, done_reason=done),
+                )
+
+        bus = AgentEventBus()
+        order = []
+        bus.subscribe(ModelStreamStartEvent, lambda e: order.append("start"))
+        bus.subscribe(
+            ModelStreamChunkEvent,
+            lambda e: order.append("chunk") if order[-1:] != ["chunk"] else None,
+        )
+        bus.subscribe(
+            PlannerParseErrorEvent,
+            lambda e: order.append(("error", e.truncated, e.will_retry)),
+        )
+        llm = _Streaming()
+        registry = ToolRegistry()
+        agent = SimpleAgent(
+            llm=llm,
+            planner=ReActPlanner(
+                llm, registry, stream=True, constrained_decoding=False
+            ),
+            tool_executor=ToolExecutor(registry),
+            memory=WorkingMemory(),
+            events=bus,
+        )
+        with settings_overlay({"limits.agent.length_retry_max_tokens_step": 64}):
+            answer = await agent.arun(
+                "How many?", generation_options={"max_tokens": 32}
+            )
+
+        assert answer == "The answer is forty"
+        assert order == ["start", "chunk", ("error", True, True), "start", "chunk"]
+
     def test_the_event_is_a_detection_only_fairlib_event(self):
         import dataclasses
 
