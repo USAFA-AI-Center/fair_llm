@@ -69,28 +69,26 @@ class AbstractToolExecutor(ABC):
 
     Conversion never dispatches input the schema rejects, never drops or
     picks from what the model wrote, and never guesses where a value ends.
-    Every value validated is compared first, key by key at every depth,
-    with the tool's input JSON Schema (fairlib.core.tool_input_schema,
-    input_json_schema, the standard JSON Schema the catalog renders;
-    undeclared_input_keys): a dict, an already-built model of another class
-    (read under its wire keys, input_wire_dump; one that holds no dict is
-    refused), a string holding one JSON object, and text wrapped into a
-    field. An object level takes the keys its properties name and no other
-    unless it declares additionalProperties (extra="allow": any key, and
-    the tool decides); a map takes any key, and an integer-keyed map each
-    integer once, written in plain form; a Json string field's text is read
-    as JSON and its keys compared; a union takes a key only when every
-    member the value could be declares it, and a discriminated union reads
-    the member its tag names. Where the schema takes no object (a text,
-    number or boolean field), every key of an object given there is
-    refused; where it takes no array, an array's members are read against
-    it; a container that is not a dict, list, tuple, set, frozenset or
-    deque is refused. Any refused key is named by its dotted path in a
-    ToolInputValidationError, before the tool runs; the input is then
-    validated by the schema. A StringInput schema takes an object without
-    the input key, or a model holding no dict, as JSON text in input, since
-    it is its payload. A blank string is a no-argument call for a schema
-    with no required field and is refused for any other schema.
+    Every value is validated once by validate_tool_input
+    (fairlib.core.tool_input_schema): a dict, an already-built model of any
+    class, the tool's own included (read under its wire keys; one that
+    holds no dict is refused), a string holding one JSON object, and text
+    wrapped into a field. The value is read as its wire dump in the input
+    language (text; dict, list, tuple, set, frozenset and deque with their
+    subclasses read as their base; models and dataclasses as their fields;
+    enum members; IPv4Network and IPv6Network; non-iterable values); any
+    other iterable is refused by its type; the result is validated once
+    and the tool receives that validated instance. Pydantic validates with
+    extra="forbid" at validation time, so a key the schema does not declare
+    is refused at any depth, named by its dotted path in a
+    ToolInputValidationError before the tool runs; a schema that declares
+    extra="allow" validates with its declared configuration, declaring
+    extra at every level, and the tool decides on the other keys. A union
+    takes an input when one of its members does. A StringInput schema takes
+    an object without the input key, or a model holding no dict, as JSON
+    text in input, since it is its payload. A blank string is a no-argument
+    call for a schema with no required field and is refused for any other
+    schema.
 
     Any other string is classified against the schema
     (fairlib.core.prompts.schema_render.read_tool_input_text, the classifier
@@ -109,7 +107,7 @@ class AbstractToolExecutor(ABC):
     text the value as written; either is wrapped only into a single plain
     text target (a schema with one field, or with one required field and
     the rest defaulted, whose JSON Schema is a string, or a string or null,
-    and not JSON text) and key-checked like any object. A literal or plain
+    and not JSON text) and validated like any object. A literal or plain
     text for any other schema is refused.
 
     Every refusal is a ToolInputValidationError raised before dispatch, with

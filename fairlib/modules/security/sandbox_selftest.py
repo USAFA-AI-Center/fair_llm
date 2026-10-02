@@ -12,7 +12,10 @@ pid so the caller can account for it.
 
 import asyncio
 import ctypes
+import decimal
+import enum
 import errno
+import ipaddress
 import json
 import os
 import select
@@ -23,7 +26,19 @@ import subprocess
 import sys
 import time
 from functools import partial
-from typing import Callable
+from typing import Annotated, Any, Callable, Dict, List, Optional
+
+from pydantic import (
+    AfterValidator,
+    AliasChoices,
+    BaseModel,
+    Field,
+    Json,
+    SecretBytes,
+    SecretStr,
+    field_serializer,
+)
+from pydantic_core import PydanticCustomError
 
 from fairlib.core.capability_bag import bag_to_wire
 from fairlib.core.errors import (
@@ -31,6 +46,7 @@ from fairlib.core.errors import (
     ConfigurationError,
     GrantKind,
     ToolInputValidationError,
+    ToolInvocationError,
 )
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -1059,3 +1075,200 @@ class SelftestTool(AbstractTool):
                 f"got {argument!r}",
                 tool_name=self.name,
             ) from exc
+
+
+# The input shapes _InputSelftestTool is built with: each a field kind whose
+# value a dispatch must carry to the child unchanged, by the shape's name.
+
+
+class _AliasRequired(BaseModel):
+    p: str = Field(alias="P")
+
+
+class _AliasDefaulted(BaseModel):
+    p: str = Field("default", alias="P")
+
+
+class _ValidationAlias(BaseModel):
+    p: str = Field(validation_alias="q")
+
+
+class _AliasChoice(BaseModel):
+    p: str = Field(validation_alias=AliasChoices("file_path"))
+
+
+class _JsonText(BaseModel):
+    j: Json[List[int]]
+
+
+class _Excluded(BaseModel):
+    b: int = Field(5, exclude=True)
+
+
+class _LossySerializer(BaseModel):
+    d: decimal.Decimal
+
+    @field_serializer("d")
+    def _as_float(self, value: decimal.Decimal) -> float:
+        return float(value)
+
+
+class _Mode(str, enum.Enum):
+    FAST = "fast"
+
+
+class _TextEnum(BaseModel):
+    m: _Mode
+
+
+class _V4Network(BaseModel):
+    n: ipaddress.IPv4Network
+
+
+class _V6Network(BaseModel):
+    n: ipaddress.IPv6Network
+
+
+def _exclaim(value: str) -> str:
+    return value + "!"
+
+
+class _NotIdempotent(BaseModel):
+    s: Annotated[str, AfterValidator(_exclaim)]
+
+
+class _SecretHolder(BaseModel):
+    token: SecretStr
+
+
+class _Secrets(BaseModel):
+    token: Optional[SecretStr] = None
+    raw: Optional[SecretBytes] = None
+    nested: Optional[_SecretHolder] = None
+    held: Optional[Dict[str, SecretStr]] = None
+
+
+def _refuse_unless_open(value: SecretStr) -> SecretStr:
+    if not value.get_secret_value().startswith("open"):
+        raise PydanticCustomError("token_refused", "the token is refused")
+    return value
+
+
+class _CheckedSecret(BaseModel):
+    token: Annotated[SecretStr, AfterValidator(_refuse_unless_open)]
+
+
+class _Raw(BaseModel):
+    data: bytes
+
+
+class _Number(BaseModel):
+    x: float
+
+
+class _Integer(BaseModel):
+    n: int
+
+
+class _Anything(BaseModel):
+    f: Any = None
+
+
+_INPUT_SHAPES: dict[str, type[BaseModel]] = {
+    "alias_required": _AliasRequired,
+    "alias_defaulted": _AliasDefaulted,
+    "validation_alias": _ValidationAlias,
+    "alias_choice": _AliasChoice,
+    "json_text": _JsonText,
+    "excluded": _Excluded,
+    "lossy_serializer": _LossySerializer,
+    "text_enum": _TextEnum,
+    "ipv4_network": _V4Network,
+    "ipv6_network": _V6Network,
+    "not_idempotent": _NotIdempotent,
+    "secrets": _Secrets,
+    "checked_secret": _CheckedSecret,
+    "raw_bytes": _Raw,
+    "number": _Number,
+    "integer": _Integer,
+    "anything": _Anything,
+}
+
+
+def _received(value: object) -> JsonValue:
+    """What a tool input field holds, as JSON that names the kind of each value."""
+    if isinstance(value, (SecretStr, SecretBytes)):
+        secret = value.get_secret_value()
+        text = secret.decode("utf-8") if isinstance(secret, bytes) else secret
+        return {"secret": text}
+    if isinstance(value, enum.Enum):
+        return {"enum": f"{type(value).__name__}.{value.name}"}
+    if isinstance(value, bool) or value is None or isinstance(value, (str, float)):
+        return value
+    if isinstance(value, int):
+        return {"digits": len(str(value))} if abs(value) >= 10**18 else value
+    if isinstance(value, (bytes, decimal.Decimal, ipaddress.IPv4Network)) or isinstance(
+        value, ipaddress.IPv6Network
+    ):
+        return {type(value).__name__: str(value)}
+    if isinstance(value, BaseModel):
+        return {
+            name: _received(getattr(value, name)) for name in type(value).model_fields
+        }
+    if isinstance(value, dict):
+        return {str(key): _received(item) for key, item in value.items()}
+    if isinstance(value, list):
+        depth = 1
+        inner: object = value
+        while (
+            isinstance(inner, list) and len(inner) == 1 and isinstance(inner[0], list)
+        ):
+            depth += 1
+            inner = inner[0]
+        if depth > 2:
+            return {"nested_lists": depth}
+        return [_received(item) for item in value]
+    return {"type": type(value).__name__}
+
+
+# The field value on which _InputSelftestTool raises its typed failure.
+_FAIL = "selftest:fail"
+
+
+class _InputSelftestTool(AbstractTool):
+    """A tool that runs bounded and reports, as JSON, the input it received in the child, for proving the input's wire form.
+
+    It is built with the name of one input shape (a field kind such as an
+    aliased field, a JSON text field, a secret or a network), which is its
+    input_schema and crosses to the child in bounded_construction(). acall
+    returns each field's value as JSON that names its kind (a secret as
+    its value, an enum member by name, a nested list by its depth) and the
+    fields set, so a test reads what the child's validation handed it. A
+    field holding the text "selftest:fail" raises ToolInvocationError, the
+    typed failure a dispatch reports.
+    """
+
+    name = "input_selftest_tool"
+    description = "Reports the input it received inside the bounded child."
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    def __init__(self, shape: str = "anything") -> None:
+        if type(shape) is not str or shape not in _INPUT_SHAPES:
+            raise ConfigurationError(
+                f"shape must be one of {sorted(_INPUT_SHAPES)}, not {shape!r}."
+            )
+        self.shape = shape
+        self.input_schema = _INPUT_SHAPES[shape]
+
+    def bounded_construction(self) -> dict[str, JsonValue]:
+        return {"shape": self.shape}
+
+    async def acall(self, tool_input: BaseModel) -> ToolOutput:
+        if _FAIL in tool_input.__dict__.values():
+            raise ToolInvocationError(f"a field holds {_FAIL!r}", tool_name=self.name)
+        report = {
+            "fields": _received(tool_input),
+            "fields_set": sorted(tool_input.model_fields_set),
+        }
+        return TextResult(result=json.dumps(report))

@@ -136,7 +136,7 @@ def test_conformance_suite_importable_from_fairlib() -> None:
     assert callable(check_chat_model_conformance)
     assert callable(acheck_chat_model_conformance)
     assert ChatModelConformanceCase is not None
-    assert len(TOOL_CHECKS) == 16
+    assert len(TOOL_CHECKS) == 17
     assert len(CHAT_MODEL_CHECKS) == 28
     assert ToolConformanceCase is not None
     assert ConformanceFinding is not None

@@ -7,6 +7,7 @@ import pytest
 from fairlib.core.errors import NoJsonValueError, PlannerParseError
 from fairlib.core.json_utils import (
     read_first_json_value,
+    read_json_strict,
     read_json_value,
     read_leading_json,
     safe_json_loads,
@@ -770,3 +771,51 @@ class TestTheEscapeMixOfATopLevelString:
     def test_a_top_level_string_with_one_kind_is_not_mixed(self):
         _, escapes = read_json_value('"\\d \\q"')
         assert not escapes.mixed_within()
+
+
+class TestTheStrictRead:
+    """read_json_strict reads exactly one JSON value and repairs nothing."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            '{"a": "\\d"}',
+            '{"a": "line\none"}',
+            '{"a": 1, "a": 2}',
+            '{"a": 1} trailing',
+            '{"a": NaN}',
+            '{"a": 1e400}',
+            "[" * 100000,
+            '{"a": ' + "9" * 5000 + "}",
+        ],
+        ids=[
+            "invalid_escape",
+            "raw_newline",
+            "repeated_key",
+            "trailing_text",
+            "nan",
+            "overflowing_number",
+            "deep_text",
+            "long_integer",
+        ],
+    )
+    def test_what_the_repairing_read_takes_or_refuses_otherwise_is_a_parse_error(
+        self, text
+    ):
+        with pytest.raises(PlannerParseError) as caught:
+            read_json_strict(text)
+        assert caught.value.raw_output is not None
+
+    def test_one_value_with_surrounding_whitespace_is_read(self):
+        assert read_json_strict(' \n{"a": [1, 2.5, "\\u00e9"]}\t') == {
+            "a": [1, 2.5, "\u00e9"]
+        }
+
+    def test_nesting_is_counted_with_the_root_as_one(self):
+        assert read_json_strict("[" * 256 + "]" * 256) is not None
+        with pytest.raises(PlannerParseError):
+            read_json_strict("[" * 257 + "]" * 257)
+
+    def test_text_that_is_no_json_value_is_the_no_value_error(self):
+        with pytest.raises(NoJsonValueError):
+            read_json_strict("not json")

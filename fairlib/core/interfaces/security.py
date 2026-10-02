@@ -7,10 +7,12 @@ an agent.
 import abc
 import importlib.util
 import inspect
+import math
 import sys
 from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, cast
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretBytes, SecretStr
+from pydantic_core import to_jsonable_python
 
 from fairlib.core.capability_bag import bag_to_wire
 from fairlib.core.errors import (
@@ -18,6 +20,7 @@ from fairlib.core.errors import (
     ConfigurationError,
     GrantKind,
     SandboxUnavailableError,
+    ToolInputValidationError,
     ToolInvocationError,
 )
 from fairlib.core.interfaces.tools import (
@@ -25,7 +28,13 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
     declares_network_reach,
 )
-from fairlib.core.limits import bounded, exception_text, exception_type_name, type_name
+from fairlib.core.limits import (
+    bounded,
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    type_name,
+)
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
     CODE_RUN_ENTRY_POINT,
@@ -40,6 +49,7 @@ from fairlib.core.sandbox import (
     isolation_satisfies,
     names_missing_module,
 )
+from fairlib.core.tool_input_schema import input_wire_dump
 
 if TYPE_CHECKING:
     from fairlib.core.capability_bag import CapabilityBag
@@ -707,6 +717,17 @@ def bounded_tool_request(
     argument: the backend resolves and grants the names for an isolated
     dispatch and removes the entry before the entry point runs, as
     fairlib's runner does for every dispatch.
+
+    The request's tool_input is the validated input's wire form: its wire
+    dump (input_wire_dump: validation keys, a JSON text field as its text)
+    with each leaf made a JSON value, which the child validates again with
+    validate_tool_input, so validators run in the parent and in the child.
+    A secret (SecretStr, SecretBytes) crosses as its value, since the child
+    is the tool and receives it as the tool in this process would. A value
+    JSON cannot carry (NaN, an infinity, an integer longer than
+    sys.get_int_max_str_digits() digits, bytes that are not UTF-8 text) is
+    refused with ToolInputValidationError naming its field before any
+    child starts.
     """
     tool_name = _tool_name_of(tool, tool_name)
     cls = type(tool)
@@ -805,13 +826,108 @@ def bounded_tool_request(
     request: dict[str, JsonValue] = {
         "tool": f"{module}:{qualname}",
         "construction": arguments,
-        "tool_input": tool_input.model_dump(mode="json"),
+        "tool_input": _tool_input_wire(tool_input, tool_name),
     }
     if capability_bag is not None:
         request["capability_bag"] = bag_to_wire(capability_bag)
     if programs:
         request["executables"] = programs
     return request
+
+
+def _tool_input_wire(tool_input: BaseModel, tool_name: str) -> JsonValue:
+    """A validated tool input as the JSON the bounded child validates again (bounded_tool_request)."""
+    try:
+        dumped = input_wire_dump(tool_input)
+    except ConfigurationError as exc:
+        raise ToolInputValidationError(
+            f"Tool {tool_name!r}: the input cannot be sent to its bounded child: "
+            f"{exception_text(exc)}",
+            tool_name=tool_name,
+        ) from exc
+    holder: dict[str, Any] = {}
+    # Each entry: the path for a refusal, the dumped value, and where its
+    # JSON value goes. The dump's containers are plain dicts and lists.
+    pending: list[tuple[str, object, Any, Any]] = [("", dumped, holder, "root")]
+    while pending:
+        path, item, parent, slot = pending.pop()
+        if type(item) is dict:
+            made: dict[str, Any] = {}
+            for key, child in item.items():
+                text = _json_key_text(key)
+                pending.append((f"{path}.{text}" if path else text, child, made, text))
+            parent[slot] = made
+        elif type(item) is list:
+            items: list[Any] = [None] * len(item)
+            for index, child in enumerate(item):
+                pending.append(
+                    (f"{path}.{index}" if path else str(index), child, items, index)
+                )
+            parent[slot] = items
+        else:
+            parent[slot] = _wire_leaf(item, path, tool_name)
+    return cast(JsonValue, holder["root"])
+
+
+def _json_key_text(key: object) -> str:
+    """A dumped dict key (a JSON scalar) as the text JSON writes for it."""
+    if type(key) is str:
+        return key
+    if key is None or type(key) is bool:
+        return "null" if key is None else ("true" if key else "false")
+    return repr(key)
+
+
+def _wire_leaf(item: object, path: str, tool_name: str) -> JsonValue:
+    """One leaf of a tool input's wire dump as a JSON value, or a refusal naming its field."""
+
+    def refuse(what: str) -> ToolInputValidationError:
+        field = repr(bounded(path, 80)) if path else "the input"
+        return ToolInputValidationError(
+            f"Tool {tool_name!r}: the input field {field} holds {what}, which an "
+            "isolated dispatch cannot send to its child as JSON.",
+            tool_name=tool_name,
+        )
+
+    if item is None or type(item) is bool:
+        return cast(JsonValue, item)
+    if exact_isinstance(item, (SecretStr, SecretBytes)):
+        item = item.get_secret_value()  # type: ignore[union-attr]
+        if exact_isinstance(item, bytes):
+            try:
+                return bytes.decode(item, "utf-8")  # type: ignore[arg-type]
+            except UnicodeDecodeError as exc:
+                raise refuse("secret bytes that are not UTF-8 text") from exc
+    if exact_isinstance(item, str):
+        return str.__str__(item)  # type: ignore[arg-type]
+    if exact_isinstance(item, int) and not exact_isinstance(item, bool):
+        number = int.__int__(item)  # type: ignore[arg-type]
+        try:
+            int.__repr__(number)
+        except ValueError as exc:
+            raise refuse(
+                f"an integer longer than {sys.get_int_max_str_digits()} digits"
+            ) from exc
+        return number
+    if exact_isinstance(item, float):
+        real = float.__float__(item)  # type: ignore[arg-type]
+        if not math.isfinite(real):
+            raise refuse("a number that is not finite")
+        return real
+    if exact_isinstance(item, (bytes, bytearray)):
+        try:
+            return bytes.decode(bytes(item), "utf-8")  # type: ignore[arg-type]
+        except UnicodeDecodeError as exc:
+            raise refuse("bytes that are not UTF-8 text") from exc
+    try:
+        converted = to_jsonable_python(item)
+    except Exception as exc:  # a leaf pydantic cannot write as JSON is refused typed
+        raise refuse(f"a {type_name(item)} value") from exc
+    if type(converted) is float and not math.isfinite(converted):
+        raise refuse("a number that is not finite")
+    if not is_json_value(converted):
+        raise refuse(f"a {type_name(item)} value")
+    return converted
 
 
 def _program_names_refusal(

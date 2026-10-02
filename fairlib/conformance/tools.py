@@ -78,6 +78,7 @@ from fairlib.conformance._bounded import CallDeadlineError, bounded_await, off_l
 from fairlib.core.errors import (
     ConfigurationError,
     SandboxUnavailableError,
+    ToolInputValidationError,
     ToolInvocationError,
 )
 from fairlib.core.interfaces.security import (
@@ -116,7 +117,9 @@ from fairlib.core.text_hygiene import log_safe
 from fairlib.core.tool_input_schema import (
     input_json_schema,
     input_schema_keys,
+    input_schema_required,
     input_wire_dump,
+    validate_tool_input,
 )
 from fairlib.modules.action.executor import (
     OBSERVATION_TRUNCATION_MARKER,
@@ -588,52 +591,29 @@ def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
         input_json_schema(schema)
     except ConfigurationError as exc:
         return _failed("input_schema", exception_text(exc))
-    required = [n for n, f in schema.model_fields.items() if f.is_required()]
+    # Pydantic's required set, named by the key validation reads each field
+    # under (input_schema_required): one validation of an empty payload
+    # observes every required field at once, keeping the probe linear in a
+    # schema the tool under test declared. The grammar makes each field one
+    # key and refuses validators that run before fields are read, so a
+    # required field's missing error is at that key exactly when nothing
+    # filled it.
+    required = input_schema_required(schema)
     if required:
-        # One validation of an empty payload observes every required field at
-        # once, keeping the probe linear in a schema the tool under test
-        # declared. Enforcement is evidenced only for plainly named fields:
-        # a field with no alias of any kind is populated by its name alone,
-        # whatever the model config, so its missing error appears at that
-        # name exactly when nothing filled it. A field that validates
-        # through an alias has population routes the probe cannot enumerate
-        # (aliases, choices, by-name configs), so it is reported unobserved,
-        # never passed on inferred evidence.
-        observable = [n for n in required if _plainly_named(schema.model_fields[n])]
-        unobserved = [n for n in required if n not in set(observable)]
         try:
-            schema.model_validate({})
+            schema.model_validate({}, extra="forbid")
         except ValidationError as exc:
-            errors = exc.errors()
-            # A plainly named field's missing error is always a single
-            # segment naming the field; a multi-segment loc belongs to an
-            # AliasPath field, which is already unobserved.
-            missing_locs: Set[object] = {
-                e["loc"][0]
-                for e in errors
-                if e.get("type") == "missing" and len(e.get("loc", ())) == 1
+            missing: Set[object] = {
+                error["loc"][0]
+                for error in exc.errors(include_input=False, include_url=False)
+                if error.get("type") == "missing" and len(error.get("loc", ())) == 1
             }
-            unenforced = [n for n in observable if n not in missing_locs]
+            unenforced = [key for key in required if key not in missing]
             if unenforced:
-                masked = any(e.get("type") != "missing" for e in errors) or bool(
-                    missing_locs - set(observable)
-                )
-                if masked:
-                    return _skipped(
-                        "input_schema",
-                        f"required field {unenforced[0]!r} is unobserved: "
-                        "another validation error masks it",
-                    )
                 return _failed(
                     "input_schema",
                     f"required field {unenforced[0]!r} is not enforced: "
                     "a payload without it raises no missing error for it",
-                )
-            if unobserved:
-                return _skipped(
-                    "input_schema",
-                    f"required field {unobserved[0]!r} is unobserved: "
-                    "it validates through an alias",
                 )
         else:
             return _failed(
@@ -645,18 +625,54 @@ def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
     return _passed("input_schema", detail)
 
 
-def _plainly_named(field: object) -> bool:
-    """True when the field's only population route is its own name.
+# The key the undeclared-key check adds; no schema declares it, since a
+# field's key is an identifier or its alias, and the check skips a schema
+# that does.
+_UNDECLARED_PROBE_KEY = "conformance probe: undeclared key"
 
-    A field that declares no alias and no validation alias is looked up by
-    its name under every model config, so a missing error at that name is
-    direct evidence about the field. Any declared alias opens population
-    routes the probe does not model, and the field reads as unobservable.
-    """
-    return (
-        getattr(field, "alias", None) is None
-        and getattr(field, "validation_alias", None) is None
+
+def _check_undeclared_key(case: ToolConformanceCase) -> ConformanceFinding:
+    """An input holding a key the schema does not declare is refused before the tool runs, naming the key."""
+    check = "undeclared_key_refused"
+    schema = getattr(case.tool, "input_schema", None)
+    if not (inspect.isclass(schema) and issubclass(schema, BaseModel)):
+        return _failed(check, "input_schema must be a pydantic BaseModel subclass")
+    try:
+        declared = input_json_schema(schema)
+    except ConfigurationError as exc:
+        return _failed(check, exception_text(exc))
+    if declared.get("additionalProperties") is not False:
+        return _skipped(
+            check, "the input declares extra='allow'; the tool decides on other keys"
+        )
+    if _UNDECLARED_PROBE_KEY in input_schema_keys(schema):
+        return _skipped(check, "the input declares the probe's key")
+    base: object = {}
+    if case.sample_input is not None:
+        try:
+            base = input_wire_dump(case.sample_input)
+        except ConfigurationError as exc:
+            return _failed(
+                check, f"sample_input cannot be dumped: {exception_text(exc)}"
+            )
+    payload = (
+        {**base, _UNDECLARED_PROBE_KEY: 1}
+        if exact_isinstance(base, dict)
+        else {_UNDECLARED_PROBE_KEY: 1}
     )
+    name = getattr(case.tool, "name", "tool")
+    tool_name = exact_str(name) if exact_isinstance(name, str) else "tool"
+    try:
+        validate_tool_input(schema, payload, tool_name=tool_name)
+    except ToolInputValidationError as exc:
+        if repr(_UNDECLARED_PROBE_KEY) in exception_text(exc):
+            return _passed(check, "refused before dispatch, naming the key")
+        return _failed(
+            check,
+            "refused, but not for the undeclared key: "
+            f"{bounded(exception_text(exc), _SNIPPET_CHARS)}",
+        )
+    return _failed(check, "an input holding an undeclared key validated")
 
 
 def _check_output_schema(case: ToolConformanceCase) -> ConformanceFinding:
@@ -1277,6 +1293,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("name", _bounded_static(_check_name)),
     ("description", _bounded_static(_check_description)),
     ("input_schema", _bounded_static(_check_input_schema)),
+    ("undeclared_key_refused", _bounded_static(_check_undeclared_key)),
     ("output_schema", _bounded_static(_check_output_schema)),
     ("side_effect", _bounded_static(_check_side_effect)),
     ("required_capability", _bounded_static(_check_capability)),

@@ -256,16 +256,20 @@ class AbstractTool(ABC):
     value. Its JSON Schema as input_json_schema builds it, standard JSON
     Schema, declares every key the tool takes, at every depth: the tool
     catalog renders it, an MCP server publishes it, and the executor
-    refuses any other key before the tool runs. A field is written under
-    one key, its alias or its name; a model, TypedDict or pydantic
-    dataclass that declares extra="allow" takes other keys at its own
-    level, and the tool decides on them. Registration refuses, with
+    validates every input once with validate_tool_input, whose
+    validation-time extra="forbid" refuses any other key before the tool
+    runs. A field is written under one key, its alias or its name; a
+    model, TypedDict or pydantic dataclass that declares extra="allow"
+    takes other keys at its own level, and the tool decides on them; such a
+    schema declares extra at every level. Registration refuses, with
     ConfigurationError naming the class, the field and the construct, any
     other shape: among them a NamedTuple, an Iterable or Sequence, a
     before, wrap or plain validator around a value with keys or items, a
     map key that is matched by a pattern, rewritten or validated, an
-    AliasPath, several AliasChoices, an alias beside name reading, and a
-    custom JSON Schema hook.
+    AliasPath, several AliasChoices, an alias beside name reading, a level
+    that reads object attributes (from_attributes=True), a level without
+    its own extra in a schema that declares extra="allow", and a custom
+    JSON Schema hook.
     """
 
     name: str
@@ -289,8 +293,9 @@ class AbstractTool(ABC):
     # configured. IsolationLevel.BOUNDED runs acall in a bounded child process
     # once compute bounds are configured (with none it runs in-process):
     # fairlib rebuilds the tool there from its class and
-    # bounded_construction(), validates the input through input_schema and
-    # returns the output_schema value; the tool writes no sandbox code.
+    # bounded_construction(), sends the validated input's wire form, validates
+    # it again with validate_tool_input and returns the output_schema value;
+    # the tool writes no sandbox code.
     # IsolationLevel.ISOLATED always runs in an isolated child, bounds or
     # none, and where no manager reaches that level the dispatch raises
     # SandboxUnavailableError, never in-process. The manager's capability

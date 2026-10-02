@@ -29,7 +29,13 @@ from fairlib.core.json_utils import (
     json_string_literal_text,
     read_json_value,
 )
-from fairlib.core.limits import bounded, exact_isinstance, exception_text, type_name
+from fairlib.core.limits import (
+    bounded,
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    type_name,
+)
 from fairlib.core.tool_input_schema import (
     input_json_schema,
     input_schema_keys,
@@ -46,6 +52,7 @@ __all__ = [
     "render_side_effect_hint",
     "render_scheduling_rule",
     "undeclared_keys_message",
+    "input_errors_message",
     "FIELD_KEY_PADDING",
     "FIELD_PAIR_SIGNS",
     "ToolInputShape",
@@ -431,7 +438,7 @@ _KEYS_NAMED = 8
 
 
 def undeclared_keys_message(tool_name: str, paths: Sequence[str]) -> str:
-    """The refusal of a tool input holding keys its schema does not declare (undeclared_input_keys).
+    """The refusal of a tool input holding keys its schema does not declare (pydantic's extra_forbidden).
 
     Each key path is the model's text, so it is quoted and bounded to
     MAX_QUOTED_KEY_CHARS; the first few are named and the rest counted.
@@ -445,6 +452,289 @@ def undeclared_keys_message(tool_name: str, paths: Sequence[str]) -> str:
         f"Input for tool '{tool_name}' has keys the tool does not declare: "
         f"{listed}; send only the fields below, each under the key shown."
     )
+
+
+# The longest pydantic error message a refusal quotes for one error.
+_ERROR_TEXT_CHARS = 200
+
+# The most pydantic errors a refusal reads. Nested unions make pydantic
+# report every member's errors at every level, so their count can grow with
+# the depth of the input; the refusal is written from the first ones.
+_ERRORS_READ = 10000
+
+# The pydantic error types that mean a key the schema does not declare: a
+# model or TypedDict level's, and a dataclass's.
+_UNDECLARED_KEY_ERRORS = frozenset({"extra_forbidden", "unexpected_keyword_argument"})
+
+
+def input_errors_message(
+    tool_name: str, schema: object, errors: Sequence[Mapping[str, Any]]
+) -> str:
+    """The refusal of a tool input pydantic refused, written from its errors with no input value in it.
+
+    errors is pydantic's error list read without input values or URLs
+    (ValidationError.errors(include_input=False, include_url=False)), so no
+    value the input holds, a secret included, reaches the text. Each error's
+    loc is read against the schema's input JSON Schema: a segment at a union
+    position is the label of a member, not a key, and is dropped, so a path
+    is the dotted keys and indexes the model wrote. Of a union's members,
+    the one with the fewest errors is reported (each of them on a tie). At
+    most the first _ERRORS_READ errors are read. When any error is an
+    undeclared key (extra_forbidden, or unexpected_keyword_argument for a
+    dataclass), the refusal is undeclared_keys_message naming those paths;
+    otherwise it names each error's path and pydantic's message, bounded,
+    the first few named and the rest counted.
+
+    Raises:
+        ConfigurationError: as input_json_schema.
+    """
+    root = input_json_schema(schema)
+    defs = root.get("$defs")
+    reader = _LocReader(defs if exact_isinstance(defs, dict) else {})
+    numbered = [
+        (_error_loc(error), (order, error))
+        for order, error in enumerate(errors[:_ERRORS_READ])
+    ]
+    chosen = sorted(reader.select(numbered, [root], 0, ()), key=lambda item: item[1][0])
+    # Ordered sets: each path or line once, in pydantic's order.
+    undeclared: dict[str, None] = {}
+    others: dict[str, None] = {}
+    for path, (_, error) in chosen:
+        dotted = ".".join(path)
+        if error.get("type") in _UNDECLARED_KEY_ERRORS:
+            undeclared[dotted] = None
+        elif not undeclared:
+            text = bounded(error.get("msg", ""), _ERROR_TEXT_CHARS)
+            quoted = repr(bounded(dotted, MAX_QUOTED_KEY_CHARS))
+            others[f"{quoted}: {text}" if dotted else text] = None
+    if undeclared:
+        return undeclared_keys_message(tool_name, list(undeclared))
+    lines = list(others)
+    listed = "; ".join(lines[:_KEYS_NAMED])
+    if len(lines) > _KEYS_NAMED:
+        listed = f"{listed}; and {len(lines) - _KEYS_NAMED} more"
+    name = _class_label(schema)
+    return f"Input for tool '{tool_name}' did not match its schema {name}: {listed}"
+
+
+def _class_label(schema: object) -> str:
+    """A schema class's name as exact text, or its type's name when it is no class."""
+    if not exact_isinstance(schema, type):
+        return type_name(schema)
+    try:
+        return exact_str(schema.__name__)
+    except Exception:  # a class whose name cannot be read is named by its kind
+        return "input_schema"
+
+
+def _error_loc(error: Mapping[str, Any]) -> tuple[object, ...]:
+    loc = error.get("loc")
+    return tuple(loc) if exact_isinstance(loc, tuple) else ()
+
+
+def _loc_segment(segment: object) -> str:
+    """A loc segment as path text: a key as it is, an index as its digits."""
+    if exact_isinstance(segment, str):
+        return str.__str__(segment)
+    if type(segment) is int:
+        return str(segment)
+    return type_name(segment)
+
+
+def _segment_key(segment: object) -> object:
+    """A loc segment as a key that tells a key from an index ("1" from 1)."""
+    return (type(segment) is int, _loc_segment(segment))
+
+
+def _distinct(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """nodes with each schema node once, in order."""
+    seen: set[int] = set()
+    kept: list[dict[str, Any]] = []
+    for node in nodes:
+        if id(node) not in seen:
+            seen.add(id(node))
+            kept.append(node)
+    return kept
+
+
+class _LocReader:
+    """Reads pydantic error locs against an input JSON Schema, dropping union member labels."""
+
+    def __init__(self, defs: Mapping[str, Any]) -> None:
+        self._defs = defs
+        # The union members of each node read so far, by the node's id (the
+        # schema is held for the whole read, so an id is never reused).
+        self._unions: dict[int, Optional[list[dict[str, Any]]]] = {}
+        self._steps: dict[tuple[tuple[int, ...], object], list[dict[str, Any]]] = {}
+
+    def _resolved(self, node: object) -> Optional[dict[str, Any]]:
+        """node with its references followed, a JSON text field read as its content, and an optional read as the one schema it makes optional."""
+        for _ in range(len(self._defs) + 2):
+            resolved, _ = resolve_ref(node, self._defs)
+            if not exact_isinstance(resolved, dict):
+                return None
+            content = resolved.get("contentSchema")
+            if is_json_text(resolved) and exact_isinstance(content, dict):
+                # A JSON text field's errors are located inside its content.
+                node = content
+                continue
+            choices = resolved.get("anyOf", resolved.get("oneOf"))
+            if exact_isinstance(choices, list):
+                kept = [
+                    choice
+                    for choice in choices
+                    if not (
+                        exact_isinstance(choice, dict) and choice.get("type") == "null"
+                    )
+                ]
+                if len(kept) == 1:
+                    # An optional is validated as its one schema, with no
+                    # member label in its errors' locs.
+                    node = kept[0]
+                    continue
+            return resolved
+        return None
+
+    def _members(
+        self, nodes: Sequence[dict[str, Any]]
+    ) -> Optional[list[dict[str, Any]]]:
+        """The non-null members of the unions at this position, or None when no node is a union of two or more."""
+        found: list[dict[str, Any]] = []
+        union = False
+        for node in nodes:
+            members = self._union_of(node)
+            if members is not None:
+                union = True
+                found.extend(members)
+        return _distinct(found) if union else None
+
+    def _union_of(self, node: dict[str, Any]) -> Optional[list[dict[str, Any]]]:
+        """A node's non-null union members when it has two or more, else None."""
+        if id(node) in self._unions:
+            return self._unions[id(node)]
+        choices = node.get("anyOf", node.get("oneOf"))
+        members: Optional[list[dict[str, Any]]] = None
+        if exact_isinstance(choices, list):
+            listed = [
+                member
+                for member in (self._resolved(choice) for choice in choices)
+                if member is not None and member.get("type") != "null"
+            ]
+            members = listed if len(listed) > 1 else None
+        self._unions[id(node)] = members
+        return members
+
+    def _children(
+        self, nodes: Sequence[dict[str, Any]], segment: object
+    ) -> list[dict[str, Any]]:
+        """The schema nodes a loc segment leads to from nodes."""
+        step = (tuple(id(node) for node in nodes), _segment_key(segment))
+        known = self._steps.get(step)
+        if known is not None:
+            return known
+        found: list[dict[str, Any]] = []
+        for node in nodes:
+            for target in self._union_of(node) or [node]:
+                child: object = None
+                properties = target.get("properties")
+                if exact_isinstance(segment, str) and exact_isinstance(
+                    properties, dict
+                ):
+                    child = properties.get(segment)
+                if child is None and exact_isinstance(segment, int):
+                    prefix = target.get("prefixItems")
+                    if exact_isinstance(prefix, list) and 0 <= segment < len(prefix):
+                        child = prefix[segment]
+                    else:
+                        child = target.get("items")
+                if child is None and exact_isinstance(segment, str):
+                    child = target.get("additionalProperties")
+                resolved = self._resolved(child)
+                if resolved is not None:
+                    found.append(resolved)
+        found = _distinct(found)
+        self._steps[step] = found
+        return found
+
+    def select(
+        self,
+        errors: list[tuple[tuple[object, ...], Any]],
+        nodes: list[dict[str, Any]],
+        index: int,
+        path: tuple[str, ...],
+    ) -> list[tuple[tuple[str, ...], Any]]:
+        """Each error with its label-free path, keeping at every union the member whose errors, so chosen, are fewest.
+
+        errors pairs each loc with what the caller wants back for it; the
+        result pairs that with the path, in no particular order. A member's
+        errors are counted after the unions inside it are chosen, so a
+        member is judged by what it would report. The read keeps its own
+        stack, so a deep loc never recurses.
+        """
+        root = _LocStep(errors, [self._resolved(node) for node in nodes], index, path)
+        stack = [root]
+        while stack:
+            step = stack[-1]
+            if step.children is None:
+                self._expand(step)
+                stack.extend(step.children or ())
+                continue
+            stack.pop()
+            kept = step.children
+            if step.union and kept:
+                fewest = min(len(child.result) for child in kept)
+                kept = [child for child in kept if len(child.result) == fewest]
+            step.result = step.direct + [
+                item for child in kept for item in child.result
+            ]
+        return root.result
+
+    def _expand(self, step: "_LocStep") -> None:
+        """Split a step's errors by their next loc segment into the steps under it."""
+        current = [node for node in step.nodes if node is not None]
+        members = self._members(current)
+        groups: dict[object, list[tuple[tuple[object, ...], Any]]] = {}
+        for loc, error in step.errors:
+            if len(loc) <= step.position:
+                step.direct.append((step.path, error))
+            else:
+                groups.setdefault(loc[step.position], []).append((loc, error))
+        if members is not None:
+            step.union = True
+            step.children = [
+                _LocStep(items, list(members), step.position + 1, step.path)
+                for items in groups.values()
+            ]
+            return
+        step.children = [
+            _LocStep(
+                items,
+                list(self._children(current, segment)),
+                step.position + 1,
+                step.path + (_loc_segment(segment),),
+            )
+            for segment, items in groups.items()
+        ]
+
+
+class _LocStep:
+    """One position of the loc read: the errors that reach it, the schema nodes there, and what it reports."""
+
+    def __init__(
+        self,
+        errors: list[tuple[tuple[object, ...], Any]],
+        nodes: list[Optional[dict[str, Any]]],
+        position: int,
+        path: tuple[str, ...],
+    ) -> None:
+        self.errors = errors
+        self.nodes = nodes
+        self.position = position
+        self.path = path
+        self.union = False
+        self.children: Optional[list["_LocStep"]] = None
+        self.direct: list[tuple[tuple[str, ...], Any]] = []
+        self.result: list[tuple[tuple[str, ...], Any]] = []
 
 
 # The inverse of the renderings above: recognizing a schema's fields written

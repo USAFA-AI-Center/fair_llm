@@ -1,4 +1,4 @@
-"""The input JSON Schema of a tool: what it names, what it refuses, and the key walk over it."""
+"""The input JSON Schema of a tool: what it names, what it refuses, and what validation refuses against it."""
 
 from __future__ import annotations
 
@@ -7,8 +7,6 @@ import dataclasses
 import datetime
 import enum
 import pathlib
-import sys
-import time
 import types
 import uuid
 from typing import (
@@ -54,7 +52,7 @@ from pydantic.dataclasses import dataclass as pydantic_dataclass
 from pydantic.json_schema import Examples, SkipJsonSchema
 from typing_extensions import TypedDict
 
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, ToolInputValidationError
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult
 from fairlib.core.tool_input_schema import (
     input_json_schema,
@@ -63,7 +61,7 @@ from fairlib.core.tool_input_schema import (
     input_wire_dump,
     is_json_text,
     resolve_ref,
-    undeclared_input_keys,
+    validate_tool_input,
 )
 from fairlib.modules.action.tools.registry import ToolRegistry
 
@@ -72,6 +70,15 @@ def _refusal(schema: object) -> str:
     with pytest.raises(ConfigurationError) as caught:
         input_json_schema(schema)
     return str(caught.value)
+
+
+def _verdict(schema: type[BaseModel], given: object) -> str:
+    """The refusal validate_tool_input gives, or the empty string when it accepts."""
+    try:
+        validate_tool_input(schema, given, tool_name="shaped")
+    except ToolInputValidationError as exc:
+        return str(exc)
+    return ""
 
 
 class _Job(BaseModel):
@@ -138,8 +145,8 @@ class _OneChoice(BaseModel):
 
 def test_one_alias_choice_is_the_key_and_several_are_refused():
     assert input_schema_keys(_OneChoice) == ("filename",)
-    assert undeclared_input_keys({"filename": "a"}, _OneChoice) == ()
-    assert undeclared_input_keys({"path": "a"}, _OneChoice) == ("path",)
+    assert _verdict(_OneChoice, {"filename": "a"}) == ""
+    assert "does not declare: 'path'" in _verdict(_OneChoice, {"path": "a"})
     assert "_Choices.path reads its value under several spellings" in _refusal(_Choices)
 
 
@@ -186,8 +193,8 @@ class _WithPlain(BaseModel):
 def test_a_dataclass_field_with_no_init_argument_is_not_a_key():
     props = input_json_schema(_WithPlain)["$defs"]["_Plain"]["properties"]
     assert list(props) == ["x"]
-    assert undeclared_input_keys({"plain": {"x": 1, "y": 2}}, _WithPlain) == (
-        "plain.y",
+    assert "does not declare: 'plain.y'" in _verdict(
+        _WithPlain, {"plain": {"x": 1, "y": 2}}
     )
 
 
@@ -276,7 +283,9 @@ def test_a_map_keyed_by_text_takes_any_key(key_type):
 
     names = input_json_schema(_Map)["properties"]["m"].get("propertyNames", {})
     assert "pattern" not in names
-    assert undeclared_input_keys({"m": {"anything": 1}}, _Map) == ()
+    # A map's key is never undeclared; a key the key type refuses is
+    # pydantic's own refusal of that key.
+    assert "does not declare" not in _verdict(_Map, {"m": {"anything": 1}})
 
 
 class _IntMap(BaseModel):
@@ -297,9 +306,10 @@ def test_an_int_enum_keyed_map_is_an_integer_keyed_map():
     assert schema["properties"]["m"]["propertyNames"] == {
         "pattern": "^-?(0|[1-9][0-9]*)$"
     }
-    assert undeclared_input_keys({"m": {"1": 1, "2": 2}}, _RankMap) == ()
-    assert undeclared_input_keys({"m": {"01": 1}}, _RankMap) == ("m.01",)
-    _RankMap.model_validate({"m": {"1": 1, "2": 2}})
+    assert _verdict(_RankMap, {"m": {"1": 1, "2": 2}}) == ""
+    assert "'01' is not an integer in plain form" in _verdict(
+        _RankMap, {"m": {"01": 1}}
+    )
 
 
 def test_an_integer_keyed_map_takes_each_plain_integer_once():
@@ -314,23 +324,17 @@ def test_an_integer_keyed_map_takes_each_plain_integer_once():
             3: {"cmd": "d"},
         }
     }
-    assert undeclared_input_keys(clean, _IntMap) == ()
-    _IntMap.model_validate(clean)
-    refused = {
-        "m": {
-            "01": {"cmd": "a"},
-            "+1": {"cmd": "b"},
-            " 2": {"cmd": "c"},
-            "x": {"cmd": "d"},
-        }
-    }
-    assert undeclared_input_keys(refused, _IntMap) == ("m.01", "m.+1", "m. 2", "m.x")
-    assert undeclared_input_keys(
-        {"m": {1: {"cmd": "a"}, "1": {"cmd": "b"}}}, _IntMap
-    ) == ("m.1",)
-    assert undeclared_input_keys({"m": {"5": {"cmd": "a", "sudo": 1}}}, _IntMap) == (
-        "m.5.sudo",
+    assert _verdict(_IntMap, clean) == ""
+    # Validation reads each of these as an integer, so they are refused
+    # before two keys could name one entry.
+    for key in ("01", "+1", " 2", "x"):
+        assert "not an integer in plain form" in _verdict(
+            _IntMap, {"m": {key: {"cmd": "a"}}}
+        )
+    assert "names an integer another key names" in _verdict(
+        _IntMap, {"m": {1: {"cmd": "a"}, "1": {"cmd": "b"}}}
     )
+    assert "'m.5.sudo'" in _verdict(_IntMap, {"m": {"5": {"cmd": "a", "sudo": 1}}})
 
 
 def test_a_type_pydantic_has_no_json_schema_for_is_refused():
@@ -377,27 +381,10 @@ class _Node(BaseModel):
     child: Optional["_Node"] = None
 
 
-def test_a_deep_input_is_walked_under_a_small_recursion_limit():
-    given: dict = {"name": "leaf", "junk": 1}
-    for level in range(150):
-        given = {"name": f"n{level}", "child": given}
-    input_json_schema(_Node)
-    limit = sys.getrecursionlimit()
-    sys.setrecursionlimit(80)
-    try:
-        refused = undeclared_input_keys(given, _Node)
-    finally:
-        sys.setrecursionlimit(limit)
-    assert refused == (".".join(["child"] * 150 + ["junk"]),)
-
-
-def test_a_dict_that_holds_itself_is_walked_once():
+def test_a_dict_that_holds_itself_is_refused_typed():
     given: dict = {"name": "loop"}
     given["child"] = given
-    assert undeclared_input_keys(given, _Node) == ()
-    given["junk"] = 1
-    # The key is reached at the top and again through the dict's own child.
-    assert "junk" in undeclared_input_keys(given, _Node)
+    assert "nests deeper than 256 levels or refers to itself" in _verdict(_Node, given)
 
 
 class _Left(BaseModel):
@@ -413,17 +400,6 @@ class _Right(BaseModel):
 _Left.model_rebuild()
 
 
-def test_nested_unions_are_walked_without_repeating_work():
-    """Every depth is a union of two members that both take the value, which a naive walk doubles per level."""
-    given: dict = {"tag": "leaf", "junk": 1}
-    for _ in range(255):
-        given = {"tag": "t", "next": given}
-    started = time.monotonic()
-    refused = undeclared_input_keys(given, _Left)
-    assert time.monotonic() - started < 5
-    assert refused == (".".join(["next"] * 255 + ["junk"]),)
-
-
 class _Hostile:
     def __str__(self) -> str:
         raise RuntimeError("no text")
@@ -432,9 +408,9 @@ class _Hostile:
         return 1
 
 
-def test_a_key_that_is_not_text_is_named_by_its_type():
-    assert undeclared_input_keys({"cmd": "a", _Hostile(): 1}, _Job) == (
-        "<_Hostile key>",
+def test_a_key_that_is_not_text_is_refused_by_its_type():
+    assert "a _Hostile dict key is not a JSON key" in _verdict(
+        _Job, {"cmd": "a", _Hostile(): 1}
     )
 
 
@@ -447,14 +423,12 @@ class _JsonInput(BaseModel):
 
 
 def test_a_json_text_field_is_decoded_and_its_keys_compared():
-    assert undeclared_input_keys({"cfg": '{"x": 1}'}, _JsonInput) == ()
-    assert undeclared_input_keys({"cfg": '{"x": 1, "junk": 2}'}, _JsonInput) == (
-        "cfg.junk",
-    )
-    # Text the decoder refuses is refused at the field; text that is not
-    # JSON at all is left to validation, which refuses it too.
-    assert undeclared_input_keys({"cfg": '{"x": 1, "x": 2}'}, _JsonInput) == ("cfg",)
-    assert undeclared_input_keys({"cfg": "not json"}, _JsonInput) == ()
+    assert _verdict(_JsonInput, {"cfg": '{"x": 1}'}) == ""
+    assert "'cfg.junk'" in _verdict(_JsonInput, {"cfg": '{"x": 1, "junk": 2}'})
+    # The text is read like any JSON text of a tool input, so a repeated
+    # key, or text that is not JSON at all, is refused.
+    assert "repeats the key 'x'" in _verdict(_JsonInput, {"cfg": '{"x": 1, "x": 2}'})
+    assert "not one JSON" in _verdict(_JsonInput, {"cfg": "not json"})
 
 
 class _A(BaseModel):
@@ -473,10 +447,8 @@ class _Unions(BaseModel):
 
 
 def test_a_discriminated_union_reads_the_member_its_tag_names():
-    assert undeclared_input_keys({"tagged": {"kind": "a", "x": 1}}, _Unions) == ()
-    assert undeclared_input_keys(
-        {"tagged": {"kind": "a", "x": 1, "y": 2}}, _Unions
-    ) == ("tagged.y",)
+    assert _verdict(_Unions, {"tagged": {"kind": "a", "x": 1}}) == ""
+    assert "'tagged.y'" in _verdict(_Unions, {"tagged": {"kind": "a", "x": 1, "y": 2}})
 
 
 class _WideA(BaseModel):
@@ -493,22 +465,22 @@ class _WideTags(BaseModel):
 
 
 def test_a_tag_with_several_values_reads_the_member_it_maps_to():
-    """No member is ruled out by a constant here, so only the tag mapping reads x as the member's."""
-    assert undeclared_input_keys({"op": {"kind": "a", "x": 1}}, _WideTags) == ()
-    assert undeclared_input_keys({"op": {"kind": "d", "x": 1}}, _WideTags) == ("op.x",)
-    _WideTags.model_validate({"op": {"kind": "a", "x": 1}})
+    """The tag names the member, and the member's own keys are the ones it takes."""
+    assert _verdict(_WideTags, {"op": {"kind": "a", "x": 1}}) == ""
+    assert "'op.x'" in _verdict(_WideTags, {"op": {"kind": "d", "x": 1}})
 
 
-def test_a_plain_union_rules_out_a_member_by_its_constant_and_required_keys():
-    assert undeclared_input_keys({"plain": {"kind": "b", "y": 1}}, _Unions) == ()
-    assert undeclared_input_keys({"plain": {"kind": "a", "x": 1, "y": 2}}, _Unions) == (
-        "plain.y",
-    )
+def test_a_plain_union_reports_the_member_with_the_fewest_errors():
+    assert _verdict(_Unions, {"plain": {"kind": "b", "y": 1}}) == ""
+    message = _verdict(_Unions, {"plain": {"kind": "a", "x": 1, "y": 2}})
+    assert "'plain.y'" in message
+    assert "'plain.x'" not in message
 
 
-def test_when_no_union_member_remains_every_member_of_the_type_is_read():
-    refused = undeclared_input_keys({"plain": {"kind": "c", "z": 1}}, _Unions)
-    assert set(refused) == {"plain.z"}
+def test_when_union_members_tie_each_one_is_read():
+    message = _verdict(_Unions, {"plain": {"kind": "c", "z": 1}})
+    assert "'plain.z'" in message
+    assert message.count("'plain.z'") == 1
 
 
 def test_a_model_that_refers_to_itself_has_its_properties_at_the_top():
@@ -653,7 +625,7 @@ _REFUSED_CONSTRUCTS = [
         ),
         "_Js.t has a validator that declares its own JSON Schema input",
     ),
-    (_TwoExtras, "is validated under two extra settings"),
+    (_TwoExtras, "declares no extra setting of its own (forbid or allow)"),
     (_OwnInit, "_OwnInit defines its own __init__"),
     (
         _named(
@@ -764,7 +736,7 @@ def test_every_object_level_states_additional_properties():
 
 def test_a_standard_validator_refuses_what_the_check_refuses():
     given = {"query": "q", "sub": {"x": 1, "y": 2}, "z": 1}
-    assert undeclared_input_keys(given, _Closed) == ("z", "sub.y")
+    assert "'sub.y', 'z'" in _verdict(_Closed, given)
     validator = jsonschema.Draft202012Validator(input_json_schema(_Closed))
     assert not validator.is_valid(given)
     assert validator.is_valid({"query": "q", "sub": {"x": 1}})
@@ -780,24 +752,28 @@ def test_an_integer_keyed_map_is_valid_standard_json_schema():
     assert not validator.is_valid({"m": {"01": {"cmd": "a"}}})
 
 
+class _ClosedSub(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    x: int = 0
+
+
 class _Extras(BaseModel):
     model_config = ConfigDict(extra="allow")
-    __pydantic_extra__: Dict[str, _Sub]
+    __pydantic_extra__: Dict[str, _ClosedSub]
 
     query: str
 
 
 def test_typed_extra_keys_are_read_against_their_schema():
     assert input_json_schema(_Extras)["additionalProperties"] == {
-        "$ref": "#/$defs/_Sub"
+        "$ref": "#/$defs/_ClosedSub"
     }
-    assert undeclared_input_keys({"query": "q", "other": {"x": 1}}, _Extras) == ()
-    assert undeclared_input_keys(
-        {"query": "q", "other": {"x": 1, "zz": 2}}, _Extras
-    ) == ("other.zz",)
+    assert _verdict(_Extras, {"query": "q", "other": {"x": 1}}) == ""
+    assert "'other.zz'" in _verdict(_Extras, {"query": "q", "other": {"x": 1, "zz": 2}})
 
 
-# Where the schema takes no object, an object's keys are refused.
+# Where the schema takes no object, pydantic refuses the object at its field.
 
 
 class _Scalars(BaseModel):
@@ -808,18 +784,22 @@ class _Scalars(BaseModel):
 
 
 @pytest.mark.parametrize(
-    ("given", "refused"),
+    ("given", "field"),
     [
-        ({"text": {"k": 1}}, ("text.k",)),
-        ({"text": "t", "maybe": {"k": 1}}, ("maybe.k",)),
-        ({"text": "t", "either": {"k": 1, "j": 2}}, ("either.k", "either.j")),
-        ({"text": "t", "pick": {"k": 1}}, ("pick.k",)),
-        ({"text": ["a", {"k": 1}]}, ("text.1.k",)),
-        ({"text": "t", "either": [[{"k": 1}]]}, ("either.0.0.k",)),
+        ({"text": {"k": 1}}, "text"),
+        ({"text": "t", "maybe": {"k": 1}}, "maybe"),
+        ({"text": "t", "either": {"k": 1, "j": 2}}, "either"),
+        ({"text": "t", "pick": {"k": 1}}, "pick"),
+        ({"text": ["a", {"k": 1}]}, "text"),
+        ({"text": "t", "either": [[{"k": 1}]]}, "either"),
     ],
 )
-def test_an_object_where_the_schema_takes_a_scalar_has_its_keys_refused(given, refused):
-    assert undeclared_input_keys(given, _Scalars) == refused
+def test_an_object_where_the_schema_takes_a_scalar_is_refused_at_its_field(
+    given, field
+):
+    message = _verdict(_Scalars, given)
+    assert f"'{field}': Input should be" in message
+    assert ".k'" not in message
 
 
 def _generated():  # type: ignore[no-untyped-def]
@@ -829,24 +809,25 @@ def _generated():  # type: ignore[no-untyped-def]
 @pytest.mark.parametrize(
     ("given", "refused"),
     [
-        ({"query": "q", "sub": types.MappingProxyType({"x": 1})}, "sub"),
-        ({"query": "q", "sub": collections.UserDict(x=1)}, "sub"),
-        ({"query": "q", "sub": {"x": 1}, "tags": _generated()}, "tags"),
-        ({"query": "q", "sub": _Sub(x=1)}, "sub"),
+        ({"query": "q", "sub": types.MappingProxyType({"x": 1})}, "mappingproxy"),
+        ({"query": "q", "sub": collections.UserDict(x=1)}, "UserDict"),
+        ({"query": "q", "sub": {"x": 1}, "tags": _generated()}, "generator"),
+        ({"query": "q", "sub": _Sub(x=1)}, None),
     ],
 )
-def test_a_container_that_is_not_json_data_is_refused_never_passed_unread(
+def test_a_container_outside_the_input_language_is_refused_and_a_valid_instance_is_read(
     given, refused
 ):
-    paths = undeclared_input_keys(given, _Closed)
-    assert len(paths) == 1
-    assert paths[0].startswith(f"{refused}.<")
-    assert paths[0].endswith(" value>")
+    message = _verdict(_Closed, given)
+    if refused is None:
+        assert message == ""
+    else:
+        assert f"a {refused} value is not a JSON container" in message
 
 
 def test_a_top_level_mapping_proxy_is_refused():
-    assert undeclared_input_keys(types.MappingProxyType({"query": "q"}), _Closed) == (
-        "<mappingproxy value>",
+    assert "a mappingproxy value is not a JSON container" in _verdict(
+        _Closed, types.MappingProxyType({"query": "q"})
     )
 
 
@@ -883,5 +864,91 @@ def test_the_wire_dump_writes_every_key_as_validation_reads_it():
         "ring": [{"x": 2}],
         "extra_kind": None,
     }
-    assert undeclared_input_keys(dumped, _Wire) == ()
-    assert _Wire.model_validate(dumped) == value
+    assert validate_tool_input(_Wire, dumped, tool_name="shaped") == value
+
+
+# A schema that declares extra="allow" at a level is validated with its
+# declared configuration, so every model, TypedDict and dataclass level of
+# it declares extra, or registration refuses the level that does not.
+
+
+class _OpenParentConfig(TypedDict):
+    a: int
+
+
+@dataclasses.dataclass
+class _OpenParentData:
+    a: int
+
+
+@pydantic_dataclass
+class _OpenParentPydanticData:
+    a: int
+
+
+class _OpenParentModel(BaseModel):
+    a: int
+
+
+class _IgnoringModel(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    a: int
+
+
+@pytest.mark.parametrize(
+    ("level", "named"),
+    [
+        (_OpenParentModel, "_OpenParentModel declares no extra setting"),
+        (_OpenParentConfig, "_OpenParentConfig declares no extra setting"),
+        (_OpenParentData, "_OpenParentData declares no extra setting"),
+        (_OpenParentPydanticData, "_OpenParentPydanticData declares no extra setting"),
+        (_IgnoringModel, "_IgnoringModel declares no extra setting"),
+    ],
+    ids=["model", "typed_dict", "dataclass", "pydantic_dataclass", "declared_ignore"],
+)
+def test_a_level_without_its_own_extra_under_an_allow_schema_is_refused_by_name(
+    level, named
+):
+    open_parent = _named("_OpenParent", inner=(level, ...))
+    open_parent.model_config["extra"] = "allow"
+    open_parent.model_rebuild(force=True)
+    assert named in _refusal(open_parent)
+
+
+def test_a_schema_that_declares_every_level_registers_with_its_declared_config():
+    @pydantic_dataclass(config=ConfigDict(extra="forbid"))
+    class _ClosedData:
+        a: int
+
+    class _ClosedConfig(TypedDict):
+        __pydantic_config__ = ConfigDict(extra="forbid")  # type: ignore[misc]
+        b: int
+
+    class _Declared(BaseModel):
+        model_config = ConfigDict(extra="allow")
+
+        data: _ClosedData
+        config: _ClosedConfig
+        sub: _ClosedSub
+
+    schema = input_json_schema(_Declared)
+    assert schema["additionalProperties"] is True
+    for name in ("_ClosedData", "_ClosedConfig", "_ClosedSub"):
+        assert schema["$defs"][name]["additionalProperties"] is False
+    given = {"data": {"a": 1}, "config": {"b": 2}, "sub": {"x": 1}, "other": 3}
+    assert validate_tool_input(_Declared, given, tool_name="shaped").other == 3  # type: ignore[attr-defined]
+    assert "'sub.junk'" in _verdict(_Declared, {**given, "sub": {"x": 1, "junk": 2}})
+
+
+class _ReadsAttributes(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    x: int
+
+
+def test_a_level_that_reads_object_attributes_is_refused_at_registration():
+    holder = _named("_HoldsAttributes", inner=(_ReadsAttributes, ...))
+    assert "_ReadsAttributes reads object attributes (from_attributes=True)" in (
+        _refusal(holder)
+    )

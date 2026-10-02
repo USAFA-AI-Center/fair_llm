@@ -1402,3 +1402,162 @@ class TestAWrongDeclarationIsNeverReprd:
         tool.executables = ("/bin/cat",)  # type: ignore[assignment]
         with pytest.raises(ConfigurationError, match=r"\('/bin/cat',\)"):
             bounded_tool_request(tool, StringInput(input="x"))
+
+
+# The input's wire form: what a tool dispatched to a bounded child receives.
+
+
+def _shape_manager() -> BasicSecurityManager:
+    return BasicSecurityManager(bounded_tools={"input_selftest_tool": _WALL})
+
+
+def _child_received(shape: str, tool_input: Any) -> dict:
+    """What the child's validation handed _InputSelftestTool, dispatched as an agent dispatches."""
+    import json
+
+    from fairlib.modules.security.sandbox_selftest import _InputSelftestTool
+
+    text = _through_executor(_InputSelftestTool(shape), _shape_manager(), tool_input)
+    return json.loads(text)
+
+
+def _nested(total: int) -> dict:
+    """An input of exactly total containers: the input dict and the lists under it."""
+    outer: list = []
+    current = outer
+    for _ in range(total - 2):
+        inner: list = []
+        current.append(inner)
+        current = inner
+    return {"f": outer}
+
+
+@linux_only
+class TestTheWireFormInTheBoundedChild:
+    @pytest.mark.parametrize(
+        ("shape", "tool_input", "fields"),
+        [
+            ("alias_required", {"P": "v"}, {"p": "v"}),
+            ("alias_defaulted", {"P": "v"}, {"p": "v"}),
+            ("validation_alias", {"q": "v"}, {"p": "v"}),
+            ("alias_choice", {"file_path": "v"}, {"p": "v"}),
+            ("json_text", {"j": "[1, 2]"}, {"j": [1, 2]}),
+            ("excluded", {"b": 2}, {"b": 2}),
+            (
+                "lossy_serializer",
+                {"d": "0.1000000000000000055511151231257827"},
+                {"d": {"Decimal": "0.1000000000000000055511151231257827"}},
+            ),
+            ("text_enum", {"m": "fast"}, {"m": {"enum": "_Mode.FAST"}}),
+            ("ipv4_network", {"n": "10.0.0.0/8"}, {"n": {"IPv4Network": "10.0.0.0/8"}}),
+            ("ipv6_network", {"n": "::/64"}, {"n": {"IPv6Network": "::/64"}}),
+        ],
+    )
+    def test_the_child_receives_the_callers_value(
+        self, work_root, shape, tool_input, fields
+    ) -> None:
+        assert _child_received(shape, tool_input)["fields"] == fields
+
+    def test_a_validator_runs_in_the_parent_and_again_in_the_child(
+        self, work_root
+    ) -> None:
+        assert _child_received("not_idempotent", {"s": "a"})["fields"] == {"s": "a!!"}
+
+    @pytest.mark.parametrize(
+        ("tool_input", "field", "value"),
+        [
+            ({"token": "hunter2"}, "token", {"secret": "hunter2"}),
+            (
+                {"nested": {"token": "hunter2"}},
+                "nested",
+                {"token": {"secret": "hunter2"}},
+            ),
+            ({"held": {"k": "hunter2"}}, "held", {"k": {"secret": "hunter2"}}),
+        ],
+        ids=["top_level", "nested", "map_value"],
+    )
+    def test_a_secret_crosses_as_its_value(
+        self, work_root, tool_input, field, value
+    ) -> None:
+        assert _child_received("secrets", tool_input)["fields"][field] == value
+
+    def test_a_secret_in_an_any_field_reaches_the_child_as_plain_text(
+        self, work_root
+    ) -> None:
+        from pydantic import SecretStr
+
+        received = _child_received("anything", {"f": SecretStr("hunter2")})
+        assert received["fields"]["f"] == "hunter2"
+
+    def test_bytes_that_are_not_utf8_are_refused_by_the_scan(self, work_root) -> None:
+        from fairlib.core.errors import ToolInputValidationError
+
+        with pytest.raises(ToolInputValidationError) as info:
+            _child_received("raw_bytes", {"data": b"\xff\xfe"})
+        assert "security scan cannot read as JSON text" in str(info.value)
+
+    def test_bytes_that_are_not_utf8_are_refused_by_the_request_builder(
+        self, work_root
+    ) -> None:
+        from fairlib.core.errors import ToolInputValidationError
+        from fairlib.modules.security.sandbox_selftest import _InputSelftestTool
+
+        tool = _InputSelftestTool("raw_bytes")
+        model = tool.input_schema(data=b"\xff\xfe")
+        with pytest.raises(ToolInputValidationError) as info:
+            asyncio.run(_shape_manager().arun_tool_bounded(tool, model, _bounded()))
+        assert "'data' holds bytes that are not UTF-8 text" in str(info.value)
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf")], ids=["nan", "inf"])
+    def test_a_number_that_is_not_finite_is_refused_before_the_child(
+        self, work_root, value
+    ) -> None:
+        from fairlib.core.errors import ToolInputValidationError
+
+        with pytest.raises(ToolInputValidationError) as info:
+            _child_received("number", {"x": value})
+        assert "'x' holds a number that is not finite" in str(info.value)
+
+    def test_an_integer_of_the_digit_limit_is_carried_and_one_longer_is_refused(
+        self, work_root
+    ) -> None:
+        import sys
+
+        from fairlib.core.errors import ToolInputValidationError
+
+        limit = sys.get_int_max_str_digits()
+        carried = _child_received("integer", {"n": int("9" * limit)})
+        assert carried["fields"]["n"] == {"digits": limit}
+        with pytest.raises(ToolInputValidationError) as info:
+            _child_received("integer", {"n": 10**limit})
+        assert f"longer than {limit} digits" in str(info.value)
+
+    @pytest.mark.parametrize("total", [255, 256])
+    def test_a_value_up_to_the_depth_bound_reaches_the_child(
+        self, work_root, total
+    ) -> None:
+        received = _child_received("anything", _nested(total))
+        assert received["fields"]["f"] == {"nested_lists": total - 1}
+
+    def test_a_value_past_the_depth_bound_is_refused(self, work_root) -> None:
+        from fairlib.core.errors import ToolInputValidationError
+
+        with pytest.raises(ToolInputValidationError) as info:
+            _child_received("anything", _nested(257))
+        assert "nests deeper than 256 levels" in str(info.value)
+
+    def test_a_refusal_in_the_child_holds_no_secret_value(self, work_root) -> None:
+        manager = BasicSecurityManager()
+        result = manager.run_bounded(
+            BOUNDED_TOOL_ENTRY_POINT,
+            {
+                "tool": "fairlib.modules.security.sandbox_selftest:_InputSelftestTool",
+                "construction": {"shape": "checked_secret"},
+                "tool_input": {"token": "hunter2-not-open"},
+            },
+            bounds=_WALL,
+        )
+        assert result.raised is not None
+        assert result.raised.type_name == "ToolInputValidationError"
+        assert "the token is refused" in result.raised.text
+        assert "hunter2" not in result.raised.text

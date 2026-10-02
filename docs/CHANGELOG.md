@@ -9,6 +9,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** pydantic refuses undeclared tool-input keys. `validate_tool_input(schema, value, *, tool_name)`
+  (fairlib.core.tool_input_schema, exported) is the one validation `ToolExecutor`, the bounded child and the tool
+  conformance suite run. It takes a dict, a model instance or JSON text (`read_json_strict`: exactly one JSON value; a
+  repeated key, an invalid escape, a raw control character, NaN, Infinity, an overflowing number, an over-long integer
+  or text nested deeper than 256 containers is refused), reads it as `input_wire_dump` writes it (every key under the
+  key validation reads; nested and own-class model instances as their fields; subclasses of dict, list, tuple, set,
+  frozenset and deque as their base; dict keys as JSON scalars; str and bytes subclasses and other non-iterable values
+  as leaves; enum members per the input language below; IPv4Network and IPv6Network as their text form), validates
+  that once with pydantic's validation-time `extra="forbid"`, and hands the tool the validated instance. Serializers,
+  serialization aliases, `exclude` and secret types play no part in input validity, and a validator runs once per
+  dict input. Refused with `ToolInputValidationError` (tool name and schema hint): an undeclared key at any depth,
+  named by its dotted path (a union member's label is not part of the path); a model instance that never passed
+  validation (`model_construct`), anywhere in the value or as the input itself; any iterable value outside the input
+  language (the language is text, dict, list, tuple, set, frozenset and deque with their subclasses, models and
+  dataclasses, enum members (a container- or iteration-mixin member is read as its base or refused), IPv4Network and
+  IPv6Network, and non-iterable values; so a mapping proxy, a UserDict, a dict view, a
+  generator or a class with its own iteration is refused, by type, without calling it); a value nested deeper than 256
+  containers or referring to itself; a string, value or key, that is not valid UTF-8 text (a lone surrogate); a value
+  the security scan cannot serialize. Accepted: every value in the input language above that pydantic validates, a
+  valid nested model instance included; NaN and infinity follow the field's pydantic settings. A field typed Any receives the JSON shape of what it
+  held (a tuple, set or deque as a list; a mapping or a model instance as a dict); a non-container value in an Any
+  field is passed through as given and pydantic does not validate inside it. A `__getitem__`-only object is an
+  iterable outside the language and is refused. An own-class instance is validated
+  again, so its non-idempotent validators run once more and its `model_fields_set` is every field it stores. An input
+  that one member of an overlapping union takes is accepted. A tool that runs isolated receives the validated input as
+  its wire form (validation keys, JSON values) and validates it again in the child; a secret field crosses as its
+  value; NaN, infinity, an integer longer than `sys.get_int_max_str_digits()` digits (4300 by default) and non-UTF-8 bytes (a SecretBytes value included) are refused with `ToolInputValidationError`
+  before any child starts. `register_tool` refuses a schema level that declares `from_attributes=True`. A schema that declares
+  `extra="allow"` at any level validates with its declared configuration and declares `extra` at every model,
+  TypedDict and dataclass level, or `register_tool` refuses it naming the level. Registration refuses aliased fields
+  under by-name settings, before/wrap/plain validators on containers, validator-wrapped map keys and integer-literal map
+  keys. `read_json_strict` (fairlib.core.json_utils) is the non-repairing reader. Removed: `undeclared_input_keys`.
+  Migration: none for a model that leaves `extra` at the default; a model that declares `allow` declares every level;
+  code that builds tool input with `model_construct` validates it; a caller that passes a mapping proxy, a UserDict or
+  a generator passes a dict or a list; a tool that reads an Any-typed field reads JSON shapes; an own-class instance
+  with a validator that is not idempotent, or a tool that reads `model_fields_set`, passes a dict instead; a schema
+  that reads attributes declares its levels without `from_attributes`; a caller that passes a dict view or a custom
+  iterable passes a list; a tool receives a
+  validated instance, never the caller's object, except a non-container value inside an Any field; an Enum whose
+  members mix in tuple or frozenset, or a plain Enum whose values are tuples, passes the member's name or value, or
+  declares a plain Enum with scalar values; a tool that reads a network from an Any field parses its text; a dict
+  keyed by objects passes JSON-scalar keys. A Flag or IntFlag member is accepted (it was refused).
+
 - **Breaking:** the prompt's time line is `PromptBuilder.temporal_context`
   (default off; `None` follows the setting `prompts.temporal_context`). When
   on, the system prompt carries `Current time: <local ISO-8601 to the second
@@ -417,8 +460,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key, an `AliasPath` of any length, an `AliasChoices` with more than one
   choice, an aliased field under `populate_by_name`, `validate_by_name` or
   `validate_by_alias=False`, an aliased TypedDict field, two fields that read
-  one key, a config-less TypedDict or stdlib dataclass validated under two
-  parents with different `extra` settings, a custom `__init__`, a callable
+  one key, a level that declares no `extra` of its own (forbid or allow) in
+  a schema that declares `extra="allow"` at another level, a level that
+  reads object attributes (`from_attributes=True`), a custom `__init__`, a callable
   `Discriminator`, and a custom JSON Schema hook (`WithJsonSchema`,
   `SkipJsonSchema`, `Examples`, a custom `__get_pydantic_json_schema__`, a
   `json_schema_extra` that is callable or sets a structural keyword such as
@@ -436,8 +480,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AliasPath` or several `AliasChoices` one `alias=`; an alias under
   `populate_by_name`, `validate_by_name` or `validate_by_alias=False` one
   `alias=` and neither setting; an aliased TypedDict field a key named
-  itself, or a model; a config-less TypedDict or dataclass reused under
-  parents with different `extra` its own `__pydantic_config__`; a custom
+  itself, or a model; each level of a schema that declares `extra="allow"`
+  its own `extra` in `model_config` or `__pydantic_config__`; a custom
   `__init__` fields only; a JSON Schema hook `Field(description=...)`; a
   callable `Discriminator` a field discriminator. A tool takes bare text only
   into a single plain-text field (see the text bullet).
@@ -445,28 +489,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** an integer-keyed map (`Dict[int, X]`, or keyed by an
   `IntEnum`) takes each integer once, written in plain form (`1`, `-20`) or
   as an int: `"01"`, `"+1"`, `" 2"`, and one integer under two spellings,
-  are refused as undeclared keys. Its published JSON Schema names the keys
+  are refused when the input is read (`input_wire_dump`), before
+  validation could read two of them as one entry. Its published JSON Schema names the keys
   by the pattern of a plain integer (`propertyNames: {"pattern":
   "^-?(0|[1-9][0-9]*)$"}`), standard JSON Schema an MCP client and the MCP
   SDK's own argument check validate against.
   **Migration:** write each map key as a plain integer.
 
 - `fairlib.core.tool_input_schema` (`input_json_schema`,
-  `input_schema_keys`, `input_schema_required`, `undeclared_input_keys`,
+  `input_schema_keys`, `input_schema_required`, `validate_tool_input`,
   `input_wire_dump`, `resolve_ref`, `is_json_text`) builds a tool's input
   JSON Schema once per class from pydantic's generator after the grammar
   check, in standard JSON Schema: each property is named by the one key
   validation reads (its alias, or its name), a dataclass field with no init
   argument is not a property, every object level states
-  `additionalProperties` (false unless validation keeps other keys, true or
-  the extra keys' schema under `extra="allow"`; a TypedDict or stdlib
-  dataclass without its own config takes its parent's), no level has
+  `additionalProperties` (false unless the level declares `extra="allow"`,
+  then true or the extra keys' schema), no level has
   `patternProperties`, and a model that refers to itself has its properties
   at the top. `input_schema_required` reads the top-level required keys,
-  `resolve_ref` follows a local `$ref` (the renderer, the walker and the
-  executor share it), `is_json_text` tells a `Json` field, and
-  `input_wire_dump` dumps an input model under its wire keys (a `Json`
-  field as JSON text again).
+  `resolve_ref` follows a local `$ref` (the renderer and the executor share
+  it), `is_json_text` tells a `Json` field, and `input_wire_dump` writes a
+  tool input in the input language under its wire keys (a validated
+  `Json` field as JSON text again).
 
 - The tool catalog (`render_schema_fields`, `render_schema_example`,
   `render_schema_hint`) renders from the input JSON Schema, the schema the
@@ -634,58 +678,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PlannerKvFallbackEvent` and `ToolInputRepairedEvent`, so a subscriber
   imports every event it subscribes to from the package root.
 
-- **Breaking:** A dict, an already-built model of another class (read under
-  its wire keys, `input_wire_dump`), a JSON-object tool_input, or text
-  wrapped into a field, with a key the tool's input JSON Schema does not
-  take, is refused by `ToolExecutor` with `ToolInputValidationError` naming
-  the key's dotted path and carrying the schema hint, before validation and
-  never dropped: the planners pass every key the model wrote, so
-  `{"pattern": "TODO", "file_glob": "*.py"}` to grep is refused instead of
-  searching every file. Every value the executor validates goes through
-  this one check first. The input JSON Schema is
-  `fairlib.core.tool_input_schema.input_json_schema(input_schema)`, the
-  schema the tool catalog renders and an MCP server publishes, and
-  `undeclared_input_keys(value, input_schema)` compares the input with it
-  key by key at every depth, by the standard reading: an object level takes
-  the keys its properties name, and any other key unless it states
-  `additionalProperties: false` (the published schema states it at every
-  level that does not declare `extra="allow"`); a map takes any key, and an
-  integer-keyed map each integer once, in plain form; a list's, tuple's,
-  set's and deque's members are compared by position; a `Json` field's text
-  is decoded and its keys compared (`cfg.junk`); a union takes a key only
-  when every member the value could be (by its JSON type, its required keys
-  and its constant tag) declares it, and a discriminated union reads the
-  member its tag names (`job.sudo`, `jobs.1.as_root`, `op.path`,
-  `td.s.junk`, `items.0.junk`). An object where the schema takes a scalar
-  (a text, number or boolean field, or a union with no object member) has
-  each of its keys refused (`pattern.regex`), and an array there has its
-  members read against the same schema. A container that is not a dict,
-  list, tuple, set, frozenset or deque (a mapping proxy, a `UserDict`, a
-  generator, a model instance inside a dict) is refused at its path, never
-  passed unread. A refusal names at most eight keys, each quoted and
-  bounded, and counts the rest, in the one wording
+- **Breaking:** A dict, an already-built model (read under its wire keys,
+  `input_wire_dump`), a JSON-object tool_input, or text wrapped into a
+  field, with a key the tool's input schema does not declare, is refused by
+  `ToolExecutor` with `ToolInputValidationError` naming the key's dotted
+  path and carrying the schema hint, never dropped: the planners pass every
+  key the model wrote, so `{"pattern": "TODO", "file_glob": "*.py"}` to grep
+  is refused instead of searching every file. Every value the executor
+  validates goes through `validate_tool_input`, whose validation-time
+  `extra="forbid"` refuses the key at any depth (`cfg.junk`, `job.sudo`,
+  `jobs.1.as_root`, `op.path`, `td.s.junk`, `items.0.junk`); the input
+  JSON Schema, `fairlib.core.tool_input_schema.input_json_schema(input_schema)`,
+  the schema the tool catalog renders and an MCP server publishes, states
+  `additionalProperties: false` at every level that does not declare
+  `extra="allow"`. An object where the schema takes a scalar is pydantic's
+  refusal at that field (`pattern`). A refusal names at most eight keys,
+  each quoted and bounded, and counts the rest, in the one wording
   `fairlib.core.prompts.schema_render.undeclared_keys_message` renders for
-  the executor and the MCP adapter. The walk keeps its own stack and reads
-  each container once against each schema node, so neither input depth nor
-  nested unions recurse or repeat. A tool that takes no input is refused
-  any key. A model of another class whose value is not a dict is refused
-  with the hint, or goes to a `StringInput` tool as JSON text. A
-  `StringInput` tool still receives an object without the `input` key as
-  JSON text; an object with the `input` key and other keys is refused. An
-  MCP tool's synthesized schema names the server's declared properties
-  only, so an undeclared key is refused; a tool whose schema could not be
-  synthesized is an open bag whose adapter forwards only the server's
-  declared properties and refuses any other key with
-  `ToolInputValidationError` naming the keys, its hint listing the keys the
-  server's schema declares; the server is not called.
+  the executor and the MCP adapter; `input_errors_message` writes every
+  refusal from pydantic's errors with no input value in it, a union
+  member's label left out of the path and, of a union's members, the one
+  with the fewest errors reported. A tool that takes no input is refused
+  any key. A model whose value is not a dict is refused with the hint, or
+  goes to a `StringInput` tool as JSON text. A `StringInput` tool still
+  receives an object without the `input` key as JSON text; an object with
+  the `input` key and other keys is refused. An MCP tool's synthesized
+  schema names the server's declared properties only, so an undeclared key
+  is refused; a tool whose schema could not be synthesized is an open bag
+  whose adapter forwards only the server's declared properties and refuses
+  any other key with `ToolInputValidationError` naming the keys, its hint
+  listing the keys the server's schema declares; the server is not called.
   `filter_tool_input_to_schema` is removed from
   `fairlib.modules.planning.kv_repair`.
   **Migration:** send only the tool's declared fields, each once, under the
   key the catalog shows; a caller of `filter_tool_input_to_schema` drops the
   call and lets the executor refuse an undeclared key; a schema that means
   to take other keys declares `extra="allow"`; a Python caller passes a
-  dict, list or tuple, not a mapping proxy, `UserDict`, generator or nested
-  model instance.
+  dict, list or tuple, not a mapping proxy, `UserDict` or generator.
 
 - **Breaking:** `match_simple_react_kv` in
   `fairlib.modules.planning.simple_react_kv` returns a `SimpleReactKVMatch`
@@ -1559,6 +1588,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The tool conformance suite checks that an undeclared key is refused
+  (`undeclared_key_refused`); the generative closure harness
+  (tests/core/test_tool_input_closure.py) runs in CI: generated schemas,
+  where validation and the published JSON Schema agree on every injected
+  key, and generated values of many kinds through every dispatch path,
+  where no unvalidated instance reaches a tool and no value's own methods
+  run.
+
 - `SideEffect.parallel_safe`: true for `READ_ONLY` and `EXTERNAL_READ`; the one
   predicate `ToolExecutor` schedules by and the catalog renders from.
   `scheduling_side_effect(tool)` (fairlib.core.interfaces.tools): the declared
@@ -1824,7 +1861,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   program names and a tool that declares programs without isolation
   `ISOLATED`, skips a program not installed on this host (and every program
   off Linux), and fails one that is found but refused.
-  `TOOL_CHECKS` lists 16 checks.
+  The `undeclared_key_refused` check validates the tool's input with one
+  key the schema does not declare and fails unless it is refused, naming
+  the key, before the tool runs; a schema that declares `extra="allow"` is
+  skipped. The `input_schema` check reads pydantic's required set by the
+  key validation reads each field under, so an aliased required field is
+  observed. `TOOL_CHECKS` lists 17 checks.
 
 - Capability-enforcement design record for 1.0 (issue 224): enforcement is
   opt-in by design, and changing the default requires a major version.
