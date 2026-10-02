@@ -8,7 +8,9 @@ executor compares a tool input's keys with, so a field is always named by
 its wire key, the key validation reads. The inverse half reads tool_input
 text against a schema: read_tool_input_text is the one classifier the
 executor and the text planners share, and the field-pair grammar below it
-is the one the planners' field reader uses.
+is the one the planners' field reader uses. A batching planner's catalog
+also states each tool's declared side effect and the schedule it implies,
+rendered here from SideEffect.parallel_safe.
 """
 
 from __future__ import annotations
@@ -19,15 +21,15 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from fairlib.core.errors import PlannerParseError
-from fairlib.core.interfaces.tools import is_payload_schema
+from fairlib.core.errors import ConfigurationError, PlannerParseError
+from fairlib.core.interfaces.tools import SideEffect, is_payload_schema
 from fairlib.core.json_utils import (
     MAX_QUOTED_KEY_CHARS,
     MIXED_ESCAPES_MESSAGE,
     json_string_literal_text,
     read_json_value,
 )
-from fairlib.core.limits import bounded, exact_isinstance, exception_text
+from fairlib.core.limits import bounded, exact_isinstance, exception_text, type_name
 from fairlib.core.tool_input_schema import (
     input_json_schema,
     input_schema_keys,
@@ -41,6 +43,8 @@ __all__ = [
     "render_schema_example",
     "render_schema_hint",
     "render_text_input_hint",
+    "render_side_effect_hint",
+    "render_scheduling_rule",
     "undeclared_keys_message",
     "FIELD_KEY_PADDING",
     "FIELD_PAIR_SIGNS",
@@ -352,11 +356,19 @@ def render_schema_example(schema: object) -> str:
 def render_schema_hint(schema: object) -> str:
     """The field lines plus an example call, as the tool catalog and the validation-error observation both show them.
 
+    A schema with no fields shows the empty call {} when it is closed (its
+    input JSON Schema states additionalProperties false), so every tool the
+    model calls has an example to copy. A schema with no fields that allows
+    any key shows no example call: {} would teach it to send nothing.
+
     Raises:
         ConfigurationError: as render_schema_fields.
     """
     if not input_schema_keys(schema):
-        return render_schema_fields(schema)
+        fields = render_schema_fields(schema)
+        if input_json_schema(schema).get("additionalProperties") is False:
+            return f"{fields}\n{_HINT_INDENT}Example call: {{}}"
+        return fields
     return (
         f"{render_schema_fields(schema)}\n"
         f"{_HINT_INDENT}Example call: {render_schema_example(schema)}"
@@ -371,6 +383,47 @@ def render_text_input_hint(shape: str) -> str:
     with no example call, so the model is never shown an object to copy.
     """
     return f"{_HINT_INDENT}tool_input: {shape}"
+
+
+def render_side_effect_hint(side_effect: SideEffect, parallel_read_only: bool) -> str:
+    """The catalog line that states a tool's declared side effect and whether its calls run alongside others.
+
+    A call may run at the same time as adjacent calls only when its side
+    effect is parallel_safe and the setting tool_dispatch.parallel_read_only
+    is on, the rule AbstractToolExecutor states; every other call runs alone.
+
+    Raises:
+        ConfigurationError: When side_effect is not a SideEffect member.
+    """
+    if not exact_isinstance(side_effect, SideEffect):
+        raise ConfigurationError(
+            f"A catalog effect line needs a SideEffect member, not {type_name(side_effect)}."
+        )
+    if side_effect.parallel_safe and parallel_read_only:
+        schedule = "may run at the same time as adjacent calls."
+    else:
+        schedule = "runs alone."
+    return f"{_HINT_INDENT}Effect: {side_effect.value}; {schedule}"
+
+
+def render_scheduling_rule(parallel_read_only: bool) -> str:
+    """The one sentence a batching planner's catalog opens with: which calls of a turn run together.
+
+    The side effects it names are exactly the parallel_safe members, so the
+    sentence follows the enum; with tool_dispatch.parallel_read_only off
+    every call runs alone.
+    """
+    if not parallel_read_only:
+        return "Calls run one at a time, in the order you list them."
+    names = [member.value for member in SideEffect if member.parallel_safe]
+    together = (
+        names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+    )
+    return (
+        "Calls run in the order you list them; adjacent calls to tools whose "
+        f"effect is {together} run at the same time, and every other call runs "
+        "alone."
+    )
 
 
 # How many refused keys a refusal names before it counts the rest.

@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime
 from typing import Iterable, List, Optional, Type, Union
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.interfaces.tools import AbstractToolRegistry, scheduling_side_effect
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.message import Message, coalesce_user_turns
 from fairlib.core.prompts.items import (
-    DateContextMixin,
     Example,
     FormatInstruction,
     RoleDefinition,
@@ -20,8 +20,21 @@ from fairlib.core.prompts.items import (
     entry_name,
     repeated_names,
 )
+from fairlib.core.prompts.schema_render import render_scheduling_rule
 
 _NamedItem = Union[FormatInstruction, Example]
+
+# The time line names the weekday in English whatever the host locale is;
+# strftime("%A") would follow LC_TIME.
+_WEEKDAYS = (
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+)
 
 
 def _checked_name(name: object) -> str:
@@ -65,6 +78,13 @@ class PromptBuilder:
     replaced or removed by that name, so a consumer customizes one
     instruction without rewriting the section; unnamed entries are plain
     list items as before.
+
+    temporal_context switches the Current Time section for this builder:
+    True or False beats the setting prompts.temporal_context, None (the
+    default) follows it, and any other value is refused. A planner reads
+    the attribute when it prepares its builder, a cached copy, so set it
+    before the first plan or call the planner's invalidate_prompt_cache()
+    after changing it.
     """
 
     def __init__(self):
@@ -73,7 +93,29 @@ class PromptBuilder:
         self.worker_instructions: List[WorkerInstruction] = []
         self.format_instructions: List[FormatInstruction] = []
         self.examples: List[Example] = []
-        self.date_context: DateContextMixin = DateContextMixin()
+        self._temporal_context: Optional[bool] = None
+        # The scheduling rule the catalog opens with, set by add_tool_registry
+        # for a planner that issues several calls per turn.
+        self._scheduling_rule: Optional[str] = None
+
+    @property
+    def temporal_context(self) -> Optional[bool]:
+        """The Current Time switch: True, False, or None to follow the setting."""
+        return self._temporal_context
+
+    @temporal_context.setter
+    def temporal_context(self, value: Optional[bool]) -> None:
+        """Set the switch, refusing anything but True, False, or None.
+
+        Raises:
+            ConfigurationError: When value is not True, False, or None.
+        """
+        if value is not True and value is not False and value is not None:
+            raise ConfigurationError(
+                "PromptBuilder.temporal_context must be True, False, or None; "
+                f"got {type_name(value)}."
+            )
+        self._temporal_context = value
 
     def clone(self) -> "PromptBuilder":
         """Return a deep copy of this builder."""
@@ -147,33 +189,103 @@ class PromptBuilder:
                 "be overridden; choose another name."
             )
 
-    def add_tool_registry(self, tool_registry: AbstractToolRegistry) -> None:
-        """Add a ToolCatalogEntry for every registered tool, derived from its input schema."""
+    def add_tool_registry(
+        self, tool_registry: AbstractToolRegistry, *, show_scheduling: bool = False
+    ) -> None:
+        """Add a ToolCatalogEntry for every registered tool, derived from its input schema.
+
+        show_scheduling is for a planner that issues several calls per turn:
+        each entry then states the tool's side effect, read through
+        scheduling_side_effect, and the catalog opens with the one rule
+        sentence saying which adjacent calls run at the same time. Both
+        follow the rule AbstractToolExecutor states, with the setting
+        tool_dispatch.parallel_read_only read here; an executor built with an
+        explicit parallel_read_only that differs from the setting is not
+        described by this catalog.
+        """
+        parallel_read_only = False
+        if show_scheduling:
+            from fairlib.core.config import resolve_setting
+
+            parallel_read_only = bool(
+                resolve_setting(None, "tool_dispatch", "parallel_read_only")
+            )
+            self._scheduling_rule = render_scheduling_rule(parallel_read_only)
         for name, tool in tool_registry.get_all_tools().items():
             self.tool_instructions.append(
-                ToolCatalogEntry(name, tool.description, tool.input_schema)
+                ToolCatalogEntry(
+                    name,
+                    tool.description,
+                    tool.input_schema,
+                    side_effect=(
+                        scheduling_side_effect(tool) if show_scheduling else None
+                    ),
+                    parallel_read_only=parallel_read_only,
+                )
             )
 
     def render_tool_catalog(self) -> str:
-        """Render the available-tools section from the configured tool entries."""
-        return "\n".join(item.render() for item in self.tool_instructions)
+        """Render the available-tools section from the configured tool entries.
 
-    def get_date_context_line(self) -> str | None:
-        """Return the run-scoped date line, or None when date context is disabled."""
-        if not self.date_context:
+        When add_tool_registry was asked to show scheduling, the scheduling
+        rule is the first line, stated once for the whole catalog.
+        """
+        lines = [] if self._scheduling_rule is None else [self._scheduling_rule]
+        lines.extend(item.render() for item in self.tool_instructions)
+        return "\n".join(lines)
+
+    def _temporal_context_on(self) -> bool:
+        """Whether the time line renders: the attribute, else the setting."""
+        from fairlib.core.config import resolve_setting
+
+        return (
+            resolve_setting(self.temporal_context, "prompts", "temporal_context")
+            is True
+        )
+
+    def _temporal_context_line(self) -> str:
+        """The time line for the pinned instant, else for the clock read now."""
+        from fairlib.core.config import resolve_setting
+
+        instant = resolve_setting(None, "prompts", "temporal_context_time")
+        if instant is None:
+            instant = datetime.now().astimezone()
+        stamp = instant.isoformat(timespec="seconds")
+        return f"Current time: {stamp} ({_WEEKDAYS[instant.weekday()]})"
+
+    def render_temporal_context(self) -> Optional[str]:
+        """Return the Current Time line when the switch resolves on, else None.
+
+        The line is the instant in ISO-8601 to the second with its UTC
+        offset, then the English weekday. The instant is the setting
+        prompts.temporal_context_time when it is set, else the local clock
+        read at this call.
+        """
+        if not self._temporal_context_on():
             return None
-        return self.date_context.get_current_date_context()["date_context"]
+        return self._temporal_context_line()
 
-    def build_system_prompt_string(self, *, include_date_context: bool = True) -> str:
+    def build_system_prompt_string(
+        self, *, temporal_context: Optional[bool] = None
+    ) -> str:
         """Build the system prompt string from all configured items.
 
-        include_date_context=False leaves the date section out, which gives a
-        stable string for export and comparison.
+        The sections run Role and Goal, Current Time, Available Tools,
+        Available Workers, Example Workflows, Output Format, so the format
+        rules close the prompt. temporal_context True or False beats the
+        builder's attribute and the setting; False gives the stable string
+        used for export and comparison.
         """
+        if temporal_context is None:
+            temporal_context = self._temporal_context_on()
         prompt_parts = []
         if self.role_definition:
             prompt_parts.append(
                 f"# --- Role and Goal ---\n{self.role_definition.render()}"
+            )
+        if temporal_context:
+            prompt_parts.append(
+                f"# --- Current Time ---\n{self._temporal_context_line()}"
             )
         if self.tool_instructions:
             prompt_parts.append(
@@ -184,11 +296,6 @@ class PromptBuilder:
                 [item.render() for item in self.worker_instructions]
             )
             prompt_parts.append(f"# --- Available Workers ---\n{rendered_workers}")
-        if self.format_instructions:
-            rendered_formats = "\n".join(
-                [item.render() for item in self.format_instructions]
-            )
-            prompt_parts.append(f"# --- Output Format ---\n{rendered_formats}")
         if self.examples:
             rendered_examples = "\n\n".join(
                 [
@@ -197,13 +304,11 @@ class PromptBuilder:
                 ]
             )
             prompt_parts.append(f"# --- Example Workflows ---\n{rendered_examples}")
-        if include_date_context and self.date_context:
-            # Only the date line, so prompt bytes stay stable within a day
-            # for provider prompt caching. Set date_context to None to disable.
-            date_line = self.get_date_context_line()
-            if date_line:
-                prompt_parts.append(f"# --- Current Date Information ---\n{date_line}")
-
+        if self.format_instructions:
+            rendered_formats = "\n".join(
+                [item.render() for item in self.format_instructions]
+            )
+            prompt_parts.append(f"# --- Output Format ---\n{rendered_formats}")
         return "\n\n".join(prompt_parts)
 
     def build_message_list(

@@ -1,6 +1,6 @@
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 from pydantic_core import PydanticCustomError
 
 from fairlib.core.limits import optional_float
@@ -255,12 +255,13 @@ class MCPSettings(BaseModel):
 class ToolDispatchSettings(BaseModel):
     """How a turn's batch of tool calls is scheduled.
 
-    Controls whether READ_ONLY and EXTERNAL_READ calls run concurrently and
-    how many at once. MUTATING and EXTERNAL calls always run sequentially.
+    Controls whether calls whose side effect is SideEffect.parallel_safe
+    (READ_ONLY, EXTERNAL_READ) run concurrently and how many at once. Every
+    other call (MUTATING, EXTERNAL) always runs sequentially.
     """
 
     parallel_read_only: bool = True
-    """If True, contiguous READ_ONLY and EXTERNAL_READ tool calls in a batch run concurrently."""
+    """If True, contiguous tool calls whose side effect is SideEffect.parallel_safe run concurrently."""
 
     max_parallel_tools: int = Field(default=8, ge=1)
     """Maximum parallel-safe tool calls to run at once within a parallel group."""
@@ -656,6 +657,18 @@ class TextHygieneSettings(BaseModel):
     """If True, untrusted text bound for a prompt line is collapsed to one visible line."""
 
 
+class PromptsSettings(BaseModel):
+    """Prompt features PromptBuilder renders; each is off by default."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    temporal_context: bool = False
+    """If True, the system prompt carries the current time in its own section after the role."""
+
+    temporal_context_time: Optional[AwareDatetime] = None
+    """The instant the time line states, with its UTC offset; None reads the clock at each render."""
+
+
 class AppSettings(BaseModel):
     """Top-level settings schema aggregating every section."""
 
@@ -703,3 +716,6 @@ class AppSettings(BaseModel):
 
     text_hygiene: TextHygieneSettings = Field(default_factory=TextHygieneSettings)
     """Untrusted-text cleaning switches (opt-in)."""
+
+    prompts: PromptsSettings = Field(default_factory=PromptsSettings)
+    """Prompt features the builder renders (opt-in)."""

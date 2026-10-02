@@ -7,6 +7,8 @@ rendered string, so the behaviour runs in CI instead of only when someone runs t
 """
 
 import json
+import re
+from datetime import datetime
 from typing import List, Literal, Optional, Union
 
 import pytest
@@ -313,8 +315,8 @@ def test_precommitted_last_user_turn_is_not_duplicated(builder: PromptBuilder) -
 
 
 def test_system_prompt_bytes_stable_across_renders(builder: PromptBuilder) -> None:
-    # The date section renders a human-readable date line, stable within a
-    # day: per-call timestamp bytes would defeat provider prompt caching.
+    # With the time line off, two renders are the same bytes, so a provider
+    # can cache the prompt.
     first = builder.build_system_prompt_string()
     second = builder.build_system_prompt_string()
     assert first == second
@@ -322,9 +324,138 @@ def test_system_prompt_bytes_stable_across_renders(builder: PromptBuilder) -> No
     assert "{'current_date'" not in first
 
 
-def test_date_context_none_disables_the_section(builder: PromptBuilder) -> None:
-    builder.date_context = None
-    assert "Current Date Information" not in builder.build_system_prompt_string()
+_PINNED = "2026-09-29T00:45:10-06:00"
+_TIME_LINE = re.compile(
+    r"^Current time: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d "
+    r"\((Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\)$"
+)
+
+
+def _time_section(prompt: str) -> List[str]:
+    """The lines of the Current Time section, or an empty list when it is absent."""
+    for part in prompt.split("\n\n"):
+        if part.startswith("# --- Current Time ---\n"):
+            return part.split("\n")[1:]
+    return []
+
+
+def test_the_time_line_is_off_by_default(
+    builder: PromptBuilder, restore_settings_singleton
+) -> None:
+    import fairlib.core.config as config_mod
+
+    assert config_mod.settings.prompts.temporal_context is False
+    assert config_mod.settings.prompts.temporal_context_time is None
+    assert builder.temporal_context is None
+    assert builder.render_temporal_context() is None
+    prompt = builder.build_system_prompt_string()
+    for absent in ("Current Time", "Current time:", "Today is", "Current Date"):
+        assert absent not in prompt
+    assert prompt == builder.build_system_prompt_string()
+
+
+def test_the_time_section_follows_the_role_and_precedes_the_catalog(
+    builder: PromptBuilder, restore_settings_singleton
+) -> None:
+    from fairlib.core.config import settings_overlay
+
+    with settings_overlay({"prompts.temporal_context": True}):
+        prompt = builder.build_system_prompt_string()
+        bare = PromptBuilder().build_system_prompt_string()
+    headers = [line for line in prompt.split("\n") if line.startswith("# --- ")]
+    assert headers[:3] == [
+        "# --- Role and Goal ---",
+        "# --- Current Time ---",
+        "# --- Available Tools ---",
+    ]
+    lines = _time_section(prompt)
+    assert len(lines) == 1 and _TIME_LINE.match(lines[0])
+    assert bare.startswith("# --- Current Time ---\nCurrent time: ")
+
+
+@pytest.mark.parametrize("attribute,setting", [(True, False), (False, True)])
+def test_builder_attribute_beats_the_setting(
+    builder: PromptBuilder, restore_settings_singleton, attribute, setting
+) -> None:
+    from fairlib.core.config import settings_overlay
+
+    builder.temporal_context = attribute
+    with settings_overlay({"prompts.temporal_context": setting}):
+        prompt = builder.build_system_prompt_string()
+        line = builder.render_temporal_context()
+    assert bool(_time_section(prompt)) is attribute
+    assert (line is not None) is attribute
+
+
+def test_keyword_beats_the_attribute(builder: PromptBuilder) -> None:
+    builder.temporal_context = True
+    assert (
+        _time_section(builder.build_system_prompt_string(temporal_context=False)) == []
+    )
+    builder.temporal_context = False
+    on = builder.build_system_prompt_string(temporal_context=True)
+    assert len(_time_section(on)) == 1
+
+
+def test_pinned_instant_renders_exactly(
+    builder: PromptBuilder, restore_settings_singleton, monkeypatch
+) -> None:
+    import fairlib.core.prompts.builders as builders_mod
+    from fairlib.core.config import settings_overlay
+
+    class _NoClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            raise AssertionError("the clock is read although an instant is pinned")
+
+    monkeypatch.setattr(builders_mod, "datetime", _NoClock)
+    builder.temporal_context = True
+    with settings_overlay({"prompts.temporal_context_time": _PINNED}):
+        line = builder.render_temporal_context()
+        prompt = builder.build_system_prompt_string()
+    assert line == "Current time: 2026-09-29T00:45:10-06:00 (Tuesday)"
+    assert _time_section(prompt) == [line]
+
+
+def test_the_live_clock_line_is_local_iso_time_to_the_second(
+    builder: PromptBuilder,
+) -> None:
+    builder.temporal_context = True
+    line = builder.render_temporal_context()
+    assert line is not None and _TIME_LINE.match(line)
+    lines = _time_section(builder.build_system_prompt_string())
+    assert len(lines) == 1 and _TIME_LINE.match(lines[0])
+
+
+def test_example_workflows_render_before_output_format(builder: PromptBuilder) -> None:
+    prompt = builder.build_system_prompt_string()
+    assert prompt.index("# --- Example Workflows ---") < prompt.index(
+        "# --- Output Format ---"
+    )
+    assert prompt.rstrip().endswith(
+        "Your response must contain a 'Thought' and an 'Action'."
+    )
+
+
+def test_the_weekday_never_comes_from_strftime(
+    builder: PromptBuilder, monkeypatch
+) -> None:
+    import fairlib.core.prompts.builders as builders_mod
+
+    class _NoStrftime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 9, 29, 0, 45, 10)
+
+        def strftime(self, fmt):
+            raise AssertionError("the weekday must not follow the locale")
+
+    monkeypatch.setattr(builders_mod, "datetime", _NoStrftime)
+    builder.temporal_context = True
+    line = builder.render_temporal_context()
+    assert line is not None and _TIME_LINE.match(line)
+    assert line.startswith("Current time: 2026-09-29T00:45:10")
+    assert line.endswith(" (Tuesday)")
 
 
 def test_setting_a_named_instruction_replaces_it_in_place() -> None:
@@ -386,8 +517,8 @@ def test_names_never_render() -> None:
     named.set_format_instruction("tone", "Be brief.")
     named.set_example("sample", "an example")
     assert named.build_system_prompt_string(
-        include_date_context=False
-    ) == plain.build_system_prompt_string(include_date_context=False)
+        temporal_context=False
+    ) == plain.build_system_prompt_string(temporal_context=False)
 
 
 def test_check_names_refuses_a_name_two_entries_share() -> None:
@@ -525,10 +656,27 @@ def test_catalog_entry_renders_the_refusal_hint_for_the_same_schema(schema) -> N
     assert body.endswith(f"\n    Example call: {render_schema_example(schema)}")
 
 
-def test_catalog_entry_for_a_field_less_schema_has_no_example_call() -> None:
+def test_catalog_entry_for_a_closed_field_less_schema_shows_the_empty_call() -> None:
+    from fairlib.core.prompts import render_schema_hint
+
     body = _catalog_body(_NoFields)
+    assert body == "    (no input)\n    Example call: {}"
+    assert body == render_schema_hint(_NoFields)
+
+
+class _OpenBag(BaseModel):
+    """Takes any keys: the schema declares no field and allows extra keys."""
+
+    model_config = ConfigDict(extra="allow")
+
+
+def test_an_open_bag_schema_renders_no_example_call() -> None:
+    from fairlib.core.prompts import render_schema_hint
+
+    body = _catalog_body(_OpenBag)
     assert body == "    (no input)"
     assert "Example call" not in body
+    assert body == render_schema_hint(_OpenBag)
 
 
 def test_catalog_entry_single_text_field_shows_the_json_object_form() -> None:
@@ -841,3 +989,56 @@ def test_history_render_prints_a_marked_turn_without_the_request_label() -> None
         "Observation: 5",
         "Your previous response was cut off.",
     ]
+
+
+class _WritingTool(_EchoTool):
+    """A tool that changes state; it never runs alongside another call."""
+
+    side_effect = SideEffect.MUTATING
+
+
+@pytest.mark.parametrize("show_scheduling", [False, True])
+def test_add_tool_registry_renders_effect_lines_and_one_rule_only_with_show_scheduling(
+    show_scheduling: bool,
+) -> None:
+    from fairlib.core.prompts import render_scheduling_rule
+
+    registry = ToolRegistry()
+    registry.register_tool(_EchoTool("look_up", "[summary]"))
+    registry.register_tool(_WritingTool("write_down", "[summary]"))
+    builder = PromptBuilder()
+    builder.add_tool_registry(registry, show_scheduling=show_scheduling)
+    catalog = builder.render_tool_catalog()
+
+    rule = render_scheduling_rule(True)
+    if not show_scheduling:
+        assert "Effect:" not in catalog
+        assert rule not in catalog
+        return
+    lines = catalog.splitlines()
+    assert lines[0] == rule
+    assert catalog.count(rule) == 1
+    assert "    Effect: read_only; may run at the same time as adjacent calls." in lines
+    assert "    Effect: mutating; runs alone." in lines
+    assert catalog.count("Effect:") == 2
+
+
+@pytest.mark.parametrize("value", ["false", "true", 1, 0, "", [], 1.0])
+def test_the_time_line_switch_refuses_anything_but_a_bool_or_none(
+    builder: PromptBuilder, value: object
+) -> None:
+    with pytest.raises(ConfigurationError, match=type(value).__name__):
+        builder.temporal_context = value  # type: ignore[assignment]
+    assert builder.temporal_context is None
+
+
+def test_the_time_line_switch_survives_clone_and_content_round_trip(
+    builder: PromptBuilder,
+) -> None:
+    from fairlib.core.prompts.models import PromptContent
+
+    for value in (True, False, None):
+        builder.temporal_context = value
+        assert builder.clone().temporal_context is value
+        fresh = PromptContent.from_builder(builder).apply_to(PromptBuilder())
+        assert fresh.temporal_context is value

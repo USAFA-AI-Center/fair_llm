@@ -14,9 +14,9 @@ A failing test prints a unified diff of what changed.
 
 import difflib
 import os
-import re
 from pathlib import Path
 
+import pytest
 from pydantic import BaseModel, Field
 
 from fairlib.core.interfaces.tools import (
@@ -54,7 +54,7 @@ class _EchoTool(AbstractTool):
     description = "Echoes the input string."
     input_schema = StringInput
     output_schema = TextResult
-    side_effect = SideEffect.READ_ONLY
+    side_effect = SideEffect.MUTATING
 
     async def acall(self, tool_input: StringInput) -> ToolOutput:
         return TextResult(result=tool_input.input)
@@ -87,16 +87,7 @@ def _render(messages) -> str:
     for msg in messages:
         parts.append(f"=== {msg.role} ===")
         parts.append(msg.content)
-    rendered = "\n".join(parts) + "\n"
-    # Every PromptBuilder carries a DateContextMixin that renders the
-    # human-readable current-date line into the system prompt; mask it so
-    # the snapshot pins everything EXCEPT the intentionally date-varying
-    # line (stable within a day, different across days).
-    return re.sub(
-        r"Today is [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}, \d{4}",
-        "<DATE_CONTEXT_MASKED>",
-        rendered,
-    )
+    return "\n".join(parts) + "\n"
 
 
 def _check(name: str, rendered: str) -> None:
@@ -182,10 +173,44 @@ def test_multi_action_planner_prompt_snapshot():
     _check("multi_action_planner", _render(messages))
 
 
+def test_simple_react_planner_continuation_snapshot():
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+
+    planner = SimpleReActPlanner(llm=None, tool_registry=_registry())
+    messages = planner._prepare_and_build_messages(_history(), None)
+    _check("simple_react_planner_continuation", _render(messages))
+
+
+# A fixed instant, so the snapshot with the time line on is byte-stable.
+_PINNED_INSTANT = "2026-09-29T00:45:10-06:00"
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["react", "simple_react", "multi_action"],
+)
+def test_planner_prompt_snapshot_with_the_time_line_on(
+    kind, restore_settings_singleton
+):
+    from fairlib.core.config import settings_overlay
+
+    kwargs = {"max_actions_per_turn": 16} if kind == "multi_action" else {}
+    with settings_overlay(
+        {
+            "prompts.temporal_context": True,
+            "prompts.temporal_context_time": _PINNED_INSTANT,
+        }
+    ):
+        planner = _planner(kind, **kwargs)
+        messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+    _check(f"{kind}_planner_temporal_on", _render(messages))
+
+
 def test_multi_action_prompt_states_batching_rule_once():
-    # The batching rule lives ONLY in the mandatory format instructions, the
-    # ceiling is advertised once, and fairlib contributes no examples - the
-    # prompt is contract and catalog, nothing else.
+    # The planner states only its per-turn ceiling; the schedule is the
+    # catalog's generated rule, stated once as the first catalog line, and
+    # fairlib contributes no examples - the prompt is contract and catalog.
+    from fairlib.core.prompts import render_scheduling_rule
     from fairlib.modules.planning.multi_action_planner import (
         MultiActionReActPlanner,
     )
@@ -195,16 +220,64 @@ def test_multi_action_prompt_states_batching_rule_once():
     )
     messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
     system_prompt = messages[0].content
+    rule = render_scheduling_rule(True)
+    assert system_prompt.count(rule) == 1
+    assert f"# --- Available Tools ---\n{rule}\n" in system_prompt
+    assert "INDEPENDENT" not in system_prompt
+    assert "wait for its Observation" not in system_prompt
+    assert system_prompt.count("at most 16") == 1
+    # Data flow is a fact, not a schedule: stated once, next to the ceiling.
+    fact = "An input can use only results you have already seen in an Observation."
+    assert system_prompt.count(fact) == 1
+    assert f"A turn holds at most 16 actions. {fact}" in system_prompt
+    # The catalog's final_answer line says it is the only action of its turn.
     assert (
         system_prompt.count(
-            "Put SEVERAL actions in the array only when they are INDEPENDENT"
+            "Use this as the only action to provide the final answer when the task "
+            "is complete."
         )
         == 1
-    ), "batching rule must be stated exactly once (in the mandatory rules)"
-    assert system_prompt.count("Never issue more than 16") == 1
+    )
     assert "--- Example" not in system_prompt, (
         "fairlib ships no examples; any example in a bare prompt is a leak"
     )
+
+
+def _planner(kind: str, **kwargs):
+    if kind == "react":
+        from fairlib.modules.planning.react_planner import ReActPlanner
+
+        return ReActPlanner(llm=None, tool_registry=_registry(), **kwargs)
+    if kind == "simple_react":
+        from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+
+        return SimpleReActPlanner(llm=None, tool_registry=_registry(), **kwargs)
+    from fairlib.modules.planning.multi_action_planner import (
+        MultiActionReActPlanner,
+    )
+
+    return MultiActionReActPlanner(llm=None, tool_registry=_registry(), **kwargs)
+
+
+def _assert_no_schedule(system_prompt: str) -> None:
+    from fairlib.core.prompts import render_scheduling_rule
+
+    assert "Effect:" not in system_prompt
+    assert render_scheduling_rule(True) not in system_prompt
+    assert render_scheduling_rule(False) not in system_prompt
+
+
+@pytest.mark.parametrize("kind", ["react", "simple_react"])
+def test_react_and_simple_react_catalogs_carry_no_effect_line(kind):
+    planner = _planner(kind)
+    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+    _assert_no_schedule(messages[0].content)
+
+
+def test_a_multi_action_planner_with_ceiling_one_shows_no_schedule():
+    planner = _planner("multi_action", max_actions_per_turn=1)
+    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+    _assert_no_schedule(messages[0].content)
 
 
 def test_user_builder_merge_snapshot():
@@ -280,3 +353,37 @@ def test_every_demonstrated_action_block_carries_the_tool_name_line():
         assert "after the 'tool_input:' line" not in system_prompt, (
             f"{name}: the closing instruction names tool_input alone"
         )
+
+
+# The section headers the builder writes; a planner's format text adds none.
+_BUILDER_HEADERS = {
+    "# --- Role and Goal ---",
+    "# --- Current Time ---",
+    "# --- Available Tools ---",
+    "# --- Available Workers ---",
+    "# --- Example Workflows ---",
+    "# --- Output Format ---",
+}
+
+
+@pytest.mark.parametrize("kind", ["react", "simple_react", "multi_action"])
+def test_no_planner_header_under_the_builders(kind):
+    planner = _planner(kind)
+    system_prompt = planner._prepare_and_build_messages(_history(), USER_INPUT)[
+        0
+    ].content
+    headers = [line for line in system_prompt.splitlines() if line.startswith("#")]
+    assert set(headers) <= _BUILDER_HEADERS, headers
+    for marker in ("RESPONSE FORMAT", "JSON RULES", "ABSOLUTE RULE", "MANDATORY"):
+        assert marker not in system_prompt
+
+
+@pytest.mark.parametrize("kind", ["react", "simple_react", "multi_action"])
+def test_no_backtick_outside_the_fence_sentence(kind):
+    # The json fence is named only as what not to write; no other text in
+    # the prompt carries Markdown code formatting.
+    planner = _planner(kind)
+    system_prompt = planner._prepare_and_build_messages(_history(), USER_INPUT)[
+        0
+    ].content
+    assert "`" not in system_prompt.replace("```json", "")

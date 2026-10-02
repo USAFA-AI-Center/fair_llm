@@ -30,7 +30,7 @@ from typing import (
 )
 
 from fairlib.core.budget import CostBudget, require_cost_budget
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import FairlibEvent, ModelRequestEvent
 from fairlib.core.generation_options import (
     GENERATION_OPTION_NAMES,
@@ -40,6 +40,7 @@ from fairlib.core.generation_options import (
 )
 from fairlib.core.limits import (
     bounded,
+    exact_isinstance,
     exact_str,
     exception_text,
     exception_type_name,
@@ -853,13 +854,25 @@ class AbstractChatModel(abc.ABC):
             ConfigurationError: When a message carries images and the
                 capabilities do not declare vision. The caller fixes the
                 setup: a vision-capable model, or messages without images.
+                Also when reading a message's images raises anything other
+                than a fairlib error, which passes unchanged.
         """
         # Only an exact True declares vision, so a forged record's value
         # never has its own truth method run here.
         if self.get_model_capabilities().vision is True:
             return
         for message in messages:
-            images = message.images
+            try:
+                images = message.images
+            except Exception as exc:  # noqa: BLE001 - a Message subclass is caller code
+                # A fairlib error from the read is trusted as it is; anything
+                # else is refused typed, never raised raw out of the check.
+                if exact_isinstance(exc, FairlibError):
+                    raise
+                raise ConfigurationError(
+                    f"{type(self).__name__} could not read a message's images: "
+                    f"{exception_type_name(exc)}: {exception_text(exc)}"
+                ) from exc
             # A Message stores images as a tuple; anything else was forged
             # past its constructor, and its own methods are not run to ask
             # whether it is empty.

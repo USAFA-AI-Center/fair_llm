@@ -1003,3 +1003,44 @@ async def test_the_rewrite_after_a_batch_strictly_alternates(
         "Observation: 2",
         "what is 13 * 17?",
     ]
+
+
+@pytest.mark.asyncio
+async def test_an_approved_rewrite_is_stored_with_its_usage(
+    real_memory_components, build_agent
+):
+    """The approved rewrite carries the usage of the model call that wrote it."""
+    from fairlib.core.message import Usage
+
+    agent = build_agent(real_memory_components)
+    _planner_returns_final_answer(real_memory_components, "rejected")
+    rewrite_usage = Usage(prompt_tokens=11, completion_tokens=7, model="rewriter")
+
+    async def _ainvoke(messages):
+        return Message(role="assistant", content="approved", usage=rewrite_usage)
+
+    real_memory_components["llm"].ainvoke = AsyncMock(side_effect=_ainvoke)
+    format_calls = []
+
+    def _format(step):
+        format_calls.append(step)
+        return Message(role="assistant", content=step.text)
+
+    real_memory_components["planner"].format_turn_for_memory = MagicMock(
+        side_effect=_format
+    )
+    verdicts = iter([Verdict.reject("no"), Verdict.approve()])
+
+    async def _validator(response):
+        return next(verdicts)
+
+    answer = await agent.arun("hello", validator=_validator, max_retries=2)
+
+    assert answer == "approved"
+    stored = [
+        step
+        for step in format_calls
+        if isinstance(step, FinalAnswer) and step.text == "approved"
+    ]
+    assert len(stored) == 1
+    assert stored[0].usage is rewrite_usage

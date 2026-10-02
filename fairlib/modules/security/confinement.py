@@ -54,6 +54,7 @@ import errno
 import functools
 import os
 import stat
+import struct
 import sys
 import sysconfig
 from dataclasses import dataclass, field, replace
@@ -976,6 +977,8 @@ class InterpreterLayout:
     prefix: str
     base_prefix: str
     sys_path: tuple[str, ...] = field(default=())
+    loader: str = ""
+    """The dynamic loader the interpreter's file names, empty for none."""
 
     @classmethod
     def current(cls) -> "InterpreterLayout":
@@ -991,6 +994,7 @@ class InterpreterLayout:
             prefix=sys.prefix,
             base_prefix=sys.base_prefix,
             sys_path=tuple(sys.path),
+            loader=_interpreter_loader(sys.executable),
         )
 
 
@@ -1160,8 +1164,178 @@ def link_walk(path: str, write_roots: Sequence[str]) -> LinkWalk:
     return LinkWalk(path, reached, links=links).against(write_roots)
 
 
-def library_paths(layout: InterpreterLayout) -> list[str]:
-    """The interpreter's library directories as it reports them, links and all."""
+# The loader a program's ELF header names.
+
+ELF_MAGIC = b"\x7fELF"
+_ELF_CLASS_32 = 1
+_ELF_CLASS_64 = 2
+_ELF_LITTLE_ENDIAN = 1
+_ELF_BIG_ENDIAN = 2
+_PT_INTERP = 3
+_MAX_LOADER_BYTES = 4096
+_PN_XNUM = 0xFFFF
+"""The program header count that means the real count is kept elsewhere,
+which no ordinary program uses; such a header is taken as unreadable."""
+
+_SYSTEM_LIBRARY_TREES: tuple[str, ...] = (
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/usr/lib",
+    "/usr/lib32",
+    "/usr/lib64",
+    "/usr/libx32",
+)
+"""Where a program's loader may lie for its directory to be granted when the
+interpreter's own library directories do not hold it. The trees are fixed,
+so what a program's header names cannot widen a grant past them."""
+
+_USR_PREFIX = "/usr"
+
+
+def _elf_loader(path: str) -> tuple[bool, Optional[str]]:
+    """Whether an ELF program's headers could be read, and the loader they name.
+
+    The loader is None for a static program. An unknown class or byte
+    order, an extended header count, and a header table or loader name
+    that does not lie wholly inside the file read as unreadable, so no
+    offset is ever sought past the file's end; a short read raises
+    struct.error and a failed read OSError, which the caller takes the same
+    way.
+    """
+    with open(path, "rb") as handle:
+        file_size = os.fstat(handle.fileno()).st_size
+        ident = handle.read(16)
+        if len(ident) < 16:
+            return False, None
+        if ident[4] not in (_ELF_CLASS_32, _ELF_CLASS_64):
+            return False, None
+        if ident[5] not in (_ELF_LITTLE_ENDIAN, _ELF_BIG_ENDIAN):
+            return False, None
+        wide = ident[4] == _ELF_CLASS_64
+        order = ">" if ident[5] == _ELF_BIG_ENDIAN else "<"
+        if wide:
+            handle.seek(0x20)
+            (table,) = struct.unpack(order + "Q", handle.read(8))
+            handle.seek(0x36)
+        else:
+            handle.seek(0x1C)
+            (table,) = struct.unpack(order + "I", handle.read(4))
+            handle.seek(0x2A)
+        entry_size, count = struct.unpack(order + "HH", handle.read(4))
+        smallest = 56 if wide else 32
+        if count == _PN_XNUM or (count and entry_size < smallest):
+            return False, None
+        if count and table + count * entry_size > file_size:
+            return False, None
+        for index in range(count):
+            handle.seek(table + index * entry_size)
+            entry = handle.read(entry_size)
+            if len(entry) < smallest:
+                return False, None
+            (kind,) = struct.unpack_from(order + "I", entry, 0)
+            if kind != _PT_INTERP:
+                continue
+            if wide:
+                (offset,) = struct.unpack_from(order + "Q", entry, 8)
+                (size,) = struct.unpack_from(order + "Q", entry, 32)
+            else:
+                (offset,) = struct.unpack_from(order + "I", entry, 4)
+                (size,) = struct.unpack_from(order + "I", entry, 16)
+            if size == 0 or size > _MAX_LOADER_BYTES or offset + size > file_size:
+                return False, None
+            handle.seek(offset)
+            loader = handle.read(size).split(b"\0", 1)[0]
+            return True, loader.decode("utf-8", "replace")
+    return True, None
+
+
+def read_loader(real: str) -> tuple[bool, Optional[str]]:
+    """_elf_loader for a file already known to be ELF, every read failure unreadable."""
+    try:
+        return _elf_loader(real)
+    except (OSError, struct.error, ValueError, OverflowError):
+        return False, None
+
+
+def _interpreter_loader(executable: str) -> str:
+    """The loader the interpreter at executable names; empty for none or no ELF file."""
+    if not executable:
+        return ""
+    real = _real(executable)
+    try:
+        with open(real, "rb") as handle:
+            if handle.read(len(ELF_MAGIC)) != ELF_MAGIC:
+                return ""
+    except OSError:
+        return ""
+    return read_loader(real)[1] or ""
+
+
+def _usr_twin(directory: str) -> str:
+    """The same directory on the other side of /usr: /lib/x for /usr/lib/x and back."""
+    if directory.startswith(_USR_PREFIX + "/"):
+        return directory[len(_USR_PREFIX) :]
+    return _USR_PREFIX + directory
+
+
+def _in_system_library_tree(path: str) -> bool:
+    return any(_within(path, tree) for tree in _SYSTEM_LIBRARY_TREES)
+
+
+def loader_directories(
+    loader: str, layout: InterpreterLayout, held: Sequence[str] = ()
+) -> Union[tuple[str, ...], str]:
+    """The directories to grant so a program's loader can be read, or why none can be.
+
+    None are needed when one of held, resolved directories already granted,
+    holds the resolved loader. Otherwise the loader's resolved directory is
+    granted with its twin across /usr, since a host whose /usr is not merged
+    splits the system libraries between the two. The loader must lie in a
+    system library tree, and each directory passes the same refusal as
+    every other read root. A loader that is not an absolute path, or whose
+    resolved path is not a regular file, is refused.
+    """
+    if not os.path.isabs(loader):
+        return f"it is loaded by {loader!r}, which is not an absolute path"
+    resolved = _real(loader)
+    if not os.path.isfile(resolved):
+        return f"it is loaded by {loader}, which is not a file"
+    if any(_within(resolved, root) for root in held):
+        return ()
+    cause = (
+        "the running interpreter's library directories do not hold it (an "
+        "interpreter built apart from the system's, as uv, pyenv, conda and "
+        "setup-python install, or a host whose /usr is not merged)"
+    )
+    if not _in_system_library_tree(resolved):
+        return (
+            f"it is loaded by {loader}, which {cause} and which lies outside the "
+            f"system library directories ({', '.join(_SYSTEM_LIBRARY_TREES)}) "
+            "whose loader directory an isolated child may be granted"
+        )
+    directory = os.path.dirname(resolved)
+    directories = [directory]
+    twin = _real(_usr_twin(directory))
+    if (
+        twin not in directories
+        and os.path.isdir(twin)
+        and _in_system_library_tree(twin)
+    ):
+        directories.append(twin)
+    for candidate in directories:
+        refusal = directory_grant_refusal(candidate, layout)
+        if refusal is not None:
+            return (
+                f"it is loaded by {loader}, which {cause}, and the directory "
+                f"{candidate} cannot be granted in its place: {refusal}"
+            )
+    return tuple(directories)
+
+
+def _own_library_paths(layout: InterpreterLayout) -> list[str]:
+    """The library directories the interpreter reports, before its loader's."""
     paths = [
         layout.stdlib,
         layout.platstdlib,
@@ -1174,6 +1348,43 @@ def library_paths(layout: InterpreterLayout) -> list[str]:
         if os.path.isdir(nested):
             paths.append(nested)
     return [path for path in paths if path]
+
+
+def _loader_grant(
+    layout: InterpreterLayout, paths: Sequence[str]
+) -> Union[tuple[str, ...], str]:
+    """The directories the interpreter's loader adds to paths, or why it adds none."""
+    if not layout.loader:
+        return ()
+    return loader_directories(layout.loader, layout, [_real(path) for path in paths])
+
+
+def library_paths(layout: InterpreterLayout) -> list[str]:
+    """The interpreter's library directories as it reports them, links and all.
+
+    When the interpreter keeps its libraries apart from the system's, its
+    loader's directory and that directory's twin across /usr are among
+    them: the loader finds the C runtime's companion libraries there, which
+    an extension module the child imports may need. A loader outside the
+    system library trees, or a directory the read roots refuse, adds none,
+    and interpreter_loader_refusal says why.
+    """
+    paths = _own_library_paths(layout)
+    found = _loader_grant(layout, paths)
+    if not isinstance(found, str):
+        paths += found
+    return paths
+
+
+def interpreter_loader_refusal(layout: InterpreterLayout) -> Optional[str]:
+    """Why library_paths holds no directory for the interpreter's loader, or None.
+
+    None when the interpreter names no loader, when its own library
+    directories hold the loader, or when the loader's directory is granted.
+    The reason is the one the grant itself gave, so the two never disagree.
+    """
+    found = _loader_grant(layout, _own_library_paths(layout))
+    return found if isinstance(found, str) else None
 
 
 def library_roots(layout: InterpreterLayout) -> list[str]:

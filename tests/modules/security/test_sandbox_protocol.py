@@ -968,3 +968,130 @@ class TestTheBagPathsTheWorkerNamesToTheRuleSet:
         )
         assert "/o/site-packages" in seen["list_dirs"]
         assert "/o/dir" in seen["read_dirs"]
+
+
+_LOADER_REASON = (
+    "it is loaded by /nix/store/glibc/lib/ld-linux-x86-64.so.2, which lies "
+    "outside the system library directories"
+)
+
+
+class TestTheLoaderRefusalOnAChildsLoadFailure:
+    """The handshake's library_refusal is named on an import or load failure only."""
+
+    def _reader(self, text_chars: int = 200) -> Any:
+        from fairlib.modules.security.bounded_io import ReplyReader
+
+        return ReplyReader(
+            "m:f", ComputeBounds(), IsolationLevel.ISOLATED, text_chars, 42
+        )
+
+    def _shaken(self, refusal: object = _LOADER_REASON, text_chars: int = 200) -> Any:
+        handshake: dict[str, object] = {
+            "frame": "handshake",
+            "protocol": protocol.PROTOCOL_VERSION,
+            "isolation": "isolated",
+            "pid": 42,
+            "group_leader": True,
+            protocol.FIELD_LIBRARY_REFUSAL: refusal,
+        }
+        found = self._reader(text_chars)
+        assert found.handshake(handshake) is IsolationLevel.ISOLATED
+        return found
+
+    @staticmethod
+    def _raised(type_name: str, text: str = "libgcc_s.so.1: cannot open") -> Any:
+        return {"raised": {"type_name": type_name, "text": text}}
+
+    @pytest.mark.parametrize(
+        "type_name", ["ImportError", "ModuleNotFoundError", "OSError"]
+    )
+    def test_a_raised_load_failure_names_the_reason(self, type_name: str) -> None:
+        raised = self._shaken().raised(self._raised(type_name))
+        assert raised.type_name == type_name
+        assert raised.text.startswith("libgcc_s.so.1: cannot open")
+        assert "loader directory" in raised.text
+        assert _LOADER_REASON in raised.text
+
+    @pytest.mark.parametrize(
+        "status", [protocol.STATUS_NOT_IMPORTABLE, protocol.STATUS_INTERNAL]
+    )
+    def test_an_import_that_failed_after_the_handshake_names_it(
+        self, status: str
+    ) -> None:
+        from fairlib.core.errors import SandboxWorkerError
+
+        error = self._shaken().failure(status, {"text": "ImportError: libz"})
+        assert type(error) is SandboxWorkerError
+        assert "ImportError: libz" in str(error)
+        assert _LOADER_REASON in str(error)
+
+    @pytest.mark.parametrize("type_name", ["ValueError", "FileNotFoundError", "E"])
+    def test_any_other_raise_is_unchanged(self, type_name: str) -> None:
+        raised = self._shaken().raised(self._raised(type_name, "t"))
+        assert raised.text == "t"
+
+    @pytest.mark.parametrize(
+        "status", [protocol.STATUS_NOT_REGISTERED, protocol.STATUS_NOT_SERIALIZABLE]
+    )
+    def test_any_other_failure_is_unchanged(self, status: str) -> None:
+        error = self._shaken().failure(status, {"text": "x"})
+        assert "loader" not in str(error)
+
+    @pytest.mark.parametrize("refusal", [None, "absent"])
+    def test_a_handshake_with_no_reason_changes_nothing(self, refusal: object) -> None:
+        reader = self._reader()
+        handshake: dict[str, object] = {
+            "frame": "handshake",
+            "protocol": protocol.PROTOCOL_VERSION,
+            "isolation": "isolated",
+            "pid": 42,
+            "group_leader": True,
+        }
+        if refusal != "absent":
+            handshake[protocol.FIELD_LIBRARY_REFUSAL] = refusal
+        reader.handshake(handshake)
+        assert reader.raised(self._raised("ImportError", "t")).text == "t"
+        error = reader.failure(protocol.STATUS_NOT_IMPORTABLE, {"text": "x"})
+        assert "loader" not in str(error)
+
+    def test_a_reader_that_read_no_handshake_adds_nothing(self) -> None:
+        reader = self._reader()
+        error = reader.failure(protocol.STATUS_INTERNAL, {"text": "x"})
+        assert "loader" not in str(error)
+
+    @pytest.mark.parametrize("refusal", [3, ["a"], {"a": 1}, True])
+    def test_a_reason_that_is_not_text_refuses_the_reply(self, refusal: object) -> None:
+        from fairlib.core.errors import SandboxWorkerError
+
+        with pytest.raises(SandboxWorkerError, match="library_refusal"):
+            self._shaken(refusal)
+
+    def test_the_reason_is_bounded_on_its_own(self) -> None:
+        long = "it is loaded by /" + "x" * 50_000
+        raised = self._shaken(long, text_chars=0).raised(self._raised("ImportError"))
+        cap = protocol.LIBRARY_REFUSAL_CHARS
+        assert len(raised.text) < len("libgcc_s.so.1: cannot open") + cap + 200
+        assert "x" * 100 in raised.text
+
+    def test_the_raised_text_keeps_its_own_bound_before_the_reason(self) -> None:
+        raised = self._shaken(text_chars=50).raised(
+            self._raised("ImportError", "y" * 500)
+        )
+        head, _, tail = raised.text.partition(" The isolated child")
+        assert len(head) <= 50
+        assert _LOADER_REASON in tail
+
+    def test_a_str_subclass_reason_is_read_as_plain_text(self) -> None:
+        class Loud(str):
+            def __str__(self) -> str:
+                raise RuntimeError("str of the reason")
+
+        raised = self._shaken(Loud("plain reason")).raised(self._raised("OSError"))
+        assert "plain reason" in raised.text
+
+    def test_the_worker_bounds_the_reason_it_attests(self) -> None:
+        cap = protocol.LIBRARY_REFUSAL_CHARS
+        assert protocol.attested_library_refusal(None) is None
+        assert protocol.attested_library_refusal("r") == "r"
+        assert len(protocol.attested_library_refusal("z" * (cap * 3)) or "") == cap

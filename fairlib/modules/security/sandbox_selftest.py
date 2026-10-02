@@ -11,6 +11,7 @@ pid so the caller can account for it.
 """
 
 import asyncio
+import ctypes
 import errno
 import json
 import os
@@ -38,6 +39,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
+from fairlib.core.limits import exception_text
 from fairlib.core.sandbox import IsolationLevel, JsonValue, bounded_entry_point
 from fairlib.core.security_context import current_isolation, current_security_manager
 from fairlib.modules.security.confinement import prctl, syscall, table_for_machine
@@ -435,6 +437,21 @@ def report_environment() -> dict[str, object]:
             for name in ("HOME", "TMPDIR", "MPLCONFIGDIR")
         },
     }
+
+
+@bounded_entry_point
+def load_library(library: str) -> str:
+    """Load the shared library named library through the dynamic loader.
+
+    The answer is empty when it loads, and otherwise why the loader could
+    not open it, so a child that cannot read the system library directory
+    its loader searches says so.
+    """
+    try:
+        ctypes.CDLL(library)
+    except OSError as exc:
+        return exception_text(exc)
+    return ""
 
 
 _ESCAPE_GRANDCHILD_SOURCE = """

@@ -328,8 +328,29 @@ class ReplyPump:
         )
 
 
+_LOAD_FAILURE_TYPE_NAMES: frozenset[str] = frozenset(
+    {"ImportError", "ModuleNotFoundError", "OSError"}
+)
+"""What an extension module's import and a library's load raise by name."""
+
+_LOAD_FAILURE_STATUSES: frozenset[str] = frozenset(
+    {protocol.STATUS_NOT_IMPORTABLE, protocol.STATUS_INTERNAL}
+)
+"""The statuses that carry the library note: not_importable, the entry
+point's module did not import, and internal, any failure of the child
+itself, fairlib's own import among them."""
+
+
 class ReplyReader:
-    """Reads the child's frames as untrusted data and says what they amount to."""
+    """Reads the child's frames as untrusted data and says what they amount to.
+
+    A handshake that attests a library_refusal, why the isolated child was
+    granted no directory for its interpreter's loader, has the reason named
+    on a raised ImportError, ModuleNotFoundError or OSError and on the
+    not_importable and internal statuses, whatever the internal failure.
+    No other raise, status or completed run carries it. The note is bounded
+    on its own and lies outside text_chars, which bounds the child's text.
+    """
 
     def __init__(
         self,
@@ -344,6 +365,7 @@ class ReplyReader:
         self._required = required
         self._text_chars = text_chars
         self._pid = pid
+        self._library_note = ""
 
     def _refuse(self, reason: str) -> SandboxWorkerError:
         return SandboxWorkerError(
@@ -369,7 +391,23 @@ class ReplyReader:
         self._check_memory(frame)
         self._check_file_size(frame)
         self._check_tasks(frame)
-        return self._level(frame.get(protocol.FIELD_ISOLATION))
+        level = self._level(frame.get(protocol.FIELD_ISOLATION))
+        self._library_note = self._note_of(frame.get(protocol.FIELD_LIBRARY_REFUSAL))
+        return level
+
+    def _note_of(self, reason: object) -> str:
+        """The note a load failure carries for a handshake's library_refusal."""
+        if reason is None:
+            return ""
+        text = optional_str(reason)
+        if text is None:
+            raise self._refuse("the handshake's library_refusal is not text")
+        return (
+            " The isolated child was not granted its interpreter's loader "
+            "directory, so a library an extension module loads may not have "
+            "been readable: "
+            f"{bounded(exact_str(text), protocol.LIBRARY_REFUSAL_CHARS)}"
+        )
 
     def _check_memory(self, frame: Mapping[str, object]) -> None:
         wanted = self._bounds.memory_bytes
@@ -433,6 +471,8 @@ class ReplyReader:
                 limit=self._bounds.memory_bytes,
             )
         text = self._text(frame.get(protocol.FIELD_TEXT))
+        if status in _LOAD_FAILURE_STATUSES:
+            text += self._library_note
         return SandboxWorkerError(
             f"The bounded child did not complete {self._entry_point}: {status}: {text}"
         )
@@ -509,8 +549,11 @@ class ReplyReader:
         denied: Optional[DeniedGrant] = None
         if protocol.FIELD_DENIED in raised:
             denied = self._denied(raised.get(protocol.FIELD_DENIED), kind)
+        text = self._text(text)
+        if exact_str(name) in _LOAD_FAILURE_TYPE_NAMES:
+            text += self._library_note
         return RaisedInChild(
-            type_name=self._text(name), text=self._text(text), kind=kind, denied=denied
+            type_name=self._text(name), text=text, kind=kind, denied=denied
         )
 
     def _denied(self, value: object, kind: Optional[str]) -> DeniedGrant:

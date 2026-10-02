@@ -7,6 +7,7 @@ from typing import (
     Callable,
     List,
     Mapping,
+    NoReturn,
     Optional,
     Sequence,
     Tuple,
@@ -45,13 +46,17 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
     is_payload_schema,
     is_verified_no_agent_side_egress,
+    scheduling_side_effect,
     validate_network_egress_declaration,
 )
+from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 from fairlib.core.limits import (
+    bounded,
     exact_isinstance,
     exact_str,
     exception_text,
     exception_type_name,
+    type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action
@@ -184,14 +189,13 @@ class ToolExecutor(AbstractToolExecutor):
     observation.
 
     A turn's batch of tool calls goes through aexecute_batch, which schedules
-    by each tool's declared side-effect class: contiguous READ_ONLY and
-    EXTERNAL_READ calls run concurrently (bounded by max_parallel_tools),
-    while MUTATING and EXTERNAL calls run as sequential barriers. Results come
-    back in the original call order, and a failed call is a typed result
-    rather than an exception across the batch boundary.
+    by each tool's side-effect member read through scheduling_side_effect:
+    contiguous calls whose member is SideEffect.parallel_safe (READ_ONLY,
+    EXTERNAL_READ) run concurrently (bounded by max_parallel_tools), while
+    every other call runs as a sequential barrier. Results come back in the
+    original call order, and a failed call is a typed result rather than an
+    exception across the batch boundary.
     """
-
-    _PARALLEL_SAFE = frozenset({SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ})
 
     def __init__(
         self,
@@ -345,13 +349,19 @@ class ToolExecutor(AbstractToolExecutor):
         tool_input = action.tool_input
         try:
             tool = self.tool_registry.get_by_name(tool_name)
-        except ToolNotFoundError as exc:
-            # A hallucinated tool name is a tool failure from the agent's point of view.
-            raise ToolInvocationError(
-                f"Tool '{tool_name}' not found.",
-                tool_name=tool_name,
-                kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
-            ) from exc
+        except Exception as exc:
+            # Every lookup failure leaves through this one refusal, so a name
+            # the registry did not resolve is never echoed raw.
+            self._refuse_lookup(tool_name, exc)
+        if tool is None:
+            # A registry that answers a miss with None instead of raising has
+            # still not resolved the name; it is refused as not found.
+            self._refuse_lookup(
+                tool_name,
+                ToolNotFoundError(
+                    f"Tool registry {type_name(self.tool_registry)} returned no tool."
+                ),
+            )
 
         model = self._normalize_input(tool, tool_input)
 
@@ -383,7 +393,7 @@ class ToolExecutor(AbstractToolExecutor):
         # Checked before input scan so a spent ceiling never runs the tool;
         # recorded only after pre-dispatch checks pass so a failed scan does
         # not burn the counter. Duck-typed managers omit the hooks safely.
-        side_effect = getattr(tool, "side_effect", SideEffect.MUTATING)
+        side_effect = scheduling_side_effect(tool)
         external_budgeted = side_effect in (
             SideEffect.EXTERNAL,
             SideEffect.EXTERNAL_READ,
@@ -530,6 +540,62 @@ class ToolExecutor(AbstractToolExecutor):
             )
         return self._cap_observation(rendered)
 
+    def _refuse_lookup(self, tool_name: str, exc: Exception) -> NoReturn:
+        """Raise the typed failure for a call whose tool lookup did not succeed.
+
+        The single exit for every lookup failure on the dispatch path. A name
+        the registry did not resolve is model output, so it is quoted bounded
+        to MAX_QUOTED_KEY_CHARS in the message, as the error's tool_name (the
+        observation prefix), and nowhere else; log lines name only the
+        registry's type and the exception's type. A registered tool's name
+        never comes here and is never altered.
+
+        A ToolNotFoundError is a TOOL_NOT_FOUND refusal listing the registered
+        names the model can call, or saying none are registered; a registry
+        that cannot list them breaks its contract, is logged once as a defect,
+        and the refusal says the tools could not be listed. Any other failure
+        breaks the lookup contract too: it is wrapped with the bounded name,
+        so a ToolInvocationError keeps its kind and any other exception is
+        classified (a ConfigurationError or RuntimeError is UNKNOWN), and an
+        untyped one is logged once as a registry defect.
+        """
+        quoted = bounded(tool_name, MAX_QUOTED_KEY_CHARS)
+        if exact_isinstance(exc, ToolNotFoundError):
+            try:
+                names = ", ".join(sorted(self.tool_registry.get_all_tools()))
+            except Exception as list_exc:
+                logger.error(
+                    "Tool registry %s could not list its tools for an "
+                    "unknown-tool refusal (%s).",
+                    type_name(self.tool_registry),
+                    exception_type_name(list_exc),
+                    exc_info=list_exc,
+                )
+                raise ToolInvocationError(
+                    f"Unknown tool {quoted!r}. The registered tools could not "
+                    "be listed.",
+                    tool_name=quoted,
+                    kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
+                ) from list_exc
+            listed = f"The tools are: {names}." if names else "No tools are registered."
+            raise ToolInvocationError(
+                f"Unknown tool {quoted!r}. {listed}",
+                tool_name=quoted,
+                kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
+            ) from exc
+        if not exact_isinstance(exc, FairlibError):
+            logger.error(
+                "Tool registry %s raised an untyped %s looking up a tool; the "
+                "call fails with its text.",
+                type_name(self.tool_registry),
+                exception_type_name(exc),
+                exc_info=exc,
+            )
+        wrapped = ToolInvocationError.wrap(quoted, exc)
+        if wrapped is exc:
+            raise wrapped
+        raise wrapped from exc
+
     def _dispatch_for(
         self, tool: AbstractTool, tool_name: str
     ) -> Optional[BoundedDispatch]:
@@ -594,13 +660,14 @@ class ToolExecutor(AbstractToolExecutor):
     ) -> List[ToolCallResult]:
         """Schedule a turn's tool calls by side-effect class, preserving order.
 
-        Contiguous READ_ONLY or EXTERNAL_READ calls form a parallel group
-        bounded by max_parallel_tools; each MUTATING or EXTERNAL call is a
-        sequential barrier. Groups run in input order, so a barrier observes
-        everything before it and is observed by everything after it. The
-        returned list is aligned 1:1 with calls, and a failed call is a
-        ToolCallResult with succeeded False rather than an exception. With
-        parallel_read_only False every call is a barrier.
+        Contiguous calls whose member is SideEffect.parallel_safe (READ_ONLY,
+        EXTERNAL_READ) form a parallel group bounded by max_parallel_tools;
+        each other call is a sequential barrier. Groups run in input order,
+        so a barrier observes everything before it and is observed by
+        everything after it. The returned list is aligned 1:1 with calls,
+        and a failed call is a ToolCallResult with succeeded False rather
+        than an exception. With parallel_read_only False every call is a
+        barrier.
 
         step is the agent loop step the batch belongs to and is stamped on
         every event; None means a direct drive outside any agent loop.
@@ -757,20 +824,24 @@ class ToolExecutor(AbstractToolExecutor):
     def _scheduling_side_effect(self, action: Action) -> SideEffect:
         """The side-effect class used to schedule a call.
 
-        An unknown tool name and a tool with no side_effect attribute are both
-        scheduled as MUTATING, the most conservative class, so neither runs
-        concurrently. Scheduling runs before _arun_one and outside its
-        capture, so nothing raises here; the not-found failure surfaces when
-        _arun_one runs the call.
+        An unknown tool name, or a lookup the registry fails with any other
+        exception, is scheduled as MUTATING, the most conservative class; a
+        registered tool is read through scheduling_side_effect, so one that
+        declares no SideEffect member (missing, None, or any other value) is
+        MUTATING too and never runs concurrently. Scheduling runs before
+        _arun_one and outside its capture, so the lookup's failure is not
+        raised here: it surfaces, typed, when _arun_one runs the call. Only
+        an exception that is not an Exception (KeyboardInterrupt, SystemExit)
+        propagates.
         """
         try:
             tool = self.tool_registry.get_by_name(action.tool_name)
-        except ToolNotFoundError:
+        except Exception:
             return SideEffect.MUTATING
-        return getattr(tool, "side_effect", SideEffect.MUTATING)
+        return scheduling_side_effect(tool)
 
     def _is_parallel_safe(self, side_effect: SideEffect) -> bool:
-        return side_effect in self._PARALLEL_SAFE
+        return side_effect.parallel_safe
 
     def _emit_egress_denied(
         self,
@@ -965,9 +1036,10 @@ class ToolExecutor(AbstractToolExecutor):
     ) -> List[Tuple[bool, List[int]]]:
         """Partition call indices into ordered (parallel, indices) groups.
 
-        A maximal contiguous run of READ_ONLY or EXTERNAL_READ calls is one
-        parallel group; every other call is its own barrier. With
-        parallel_read_only disabled every call is a singleton barrier.
+        A maximal contiguous run of calls whose member is
+        SideEffect.parallel_safe is one parallel group; every other call is
+        its own barrier. With parallel_read_only disabled every call is a
+        singleton barrier.
         """
         n = len(side_effects)
         if not self._parallel_read_only:
@@ -1160,7 +1232,7 @@ class ToolExecutor(AbstractToolExecutor):
         if read.shape is ToolInputShape.FENCED:
             raise ToolInputValidationError(
                 f"Input for tool '{tool.name}' is wrapped in a code fence; send "
-                "the value itself, or one JSON object with the fields below.",
+                "a JSON object with the fields below.",
                 tool_name=tool.name,
                 raw_output=text,
                 schema_hint=render_schema_hint(schema),

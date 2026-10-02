@@ -36,10 +36,11 @@ class ToolCallResult:
         observation: The rendered observation string - the tool's output on
             success, or the human-readable failure text on failure.
         succeeded: True iff the tool returned without raising.
-        side_effect: The side-effect class used to schedule this call:
-            parallel for READ_ONLY and EXTERNAL_READ, a sequential barrier
-            for MUTATING and EXTERNAL. An unknown tool is scheduled as
-            MUTATING.
+        side_effect: The side-effect member used to schedule this call, read
+            through scheduling_side_effect: a member whose
+            SideEffect.parallel_safe holds may run with its neighbours,
+            every other member is a sequential barrier. An unknown tool, and
+            a tool that declares no SideEffect member, is MUTATING.
         error: The typed ToolInvocationError when succeeded is False, else None.
         call_id: The provider call id copied from the Action that produced
             this result, when the planner supplied one. None for text
@@ -220,11 +221,15 @@ class AbstractToolExecutor(ABC):
         outcome of calls[i], success or failure. A call that fails becomes a
         result with succeeded False carrying the typed error; it never aborts
         another call and never raises across the batch boundary. Each result
-        copies its call's call_id. An implementer schedules calls by their
-        declared side-effect class (concurrent READ_ONLY and EXTERNAL_READ
-        runs, sequential MUTATING and EXTERNAL barriers) and treats a call
-        whose class it cannot see as MUTATING; input order is preserved in
-        the result list either way.
+        copies its call's call_id. An implementer reads each tool's member
+        through scheduling_side_effect and treats a call whose tool it cannot
+        find as MUTATING. Adjacent calls run at the same time only when every
+        member's SideEffect.parallel_safe holds and the setting
+        tool_dispatch.parallel_read_only is on; every other call is a
+        sequential barrier. Text generated from the same two reads, such as
+        a prompt catalog, does not describe an executor given an explicit
+        override of the setting. Input order is preserved in the result list
+        either way.
 
         Args:
             step: The agent loop step this batch belongs to. An emitting

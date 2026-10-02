@@ -78,3 +78,38 @@ def test_a_condition_overlay_cannot_be_mutated_after_construction() -> None:
     with pytest.raises(TypeError):
         condition.overlay["llm.timeout"] = 60  # type: ignore[index]
     assert hash(condition) == hash(Condition("X", "test", {"llm.timeout": 99}))
+
+
+def test_the_prompt_features_condition_turns_the_time_line_on(
+    restore_settings_singleton,
+) -> None:
+    from fairlib.core.prompts import PromptBuilder
+
+    condition = condition_by_name("C0P")
+    assert PromptBuilder().render_temporal_context() is None
+    with applied(condition):
+        assert config_mod.settings.prompts.temporal_context is True
+        assert "# --- Current Time ---" in PromptBuilder().build_system_prompt_string()
+    assert config_mod.settings.prompts.temporal_context is False
+    assert config_mod.settings.prompts.temporal_context_time is None
+    assert PromptBuilder().render_temporal_context() is None
+
+
+def test_the_feature_condition_pins_the_instant(restore_settings_singleton) -> None:
+    from fairlib.core.prompts import PromptBuilder
+
+    condition = condition_by_name("C0P")
+    with applied(condition):
+        first = PromptBuilder().render_temporal_context()
+        second = PromptBuilder().render_temporal_context()
+    assert first == "Current time: 2026-09-29T00:45:10-06:00 (Tuesday)"
+    assert second == first
+
+
+def test_c0_stays_first_and_the_feature_condition_follows() -> None:
+    assert [condition.name for condition in CONDITIONS] == ["C0", "C0P"]
+    assert condition_by_name("C0").overlay == {}
+    assert dict(condition_by_name("C0P").overlay) == {
+        "prompts.temporal_context": True,
+        "prompts.temporal_context_time": "2026-09-29T00:45:10-06:00",
+    }

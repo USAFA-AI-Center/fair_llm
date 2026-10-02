@@ -11,25 +11,17 @@
     tool_input: the complete answer for the user as plain text, not a JSON object
 
 # --- Output Format ---
-# --- YOUR RESPONSE FORMAT (MANDATORY) ---
 On every turn, you MUST provide your reasoning in a 'Thought' and your action in an 'Action' block.
 Your response must use this exact key-value format:
 
 Thought: [Your analysis and step-by-step reasoning for what to do next.]
 Action:
 tool_name: [The name of the ONE tool to use, or 'final_answer']
-tool_input: [The input for that tool, or the complete final answer for the user.]
+tool_input: [Exactly the input that tool's entry shows: its 'Example call' object with your values, or plain text where the entry says so.]
 
 The Action block is the 'tool_name:' line, then the 'tool_input:' line. Never write the tool name and its input together on one line.
-For 'final_answer', tool_input is the complete answer for the user as plain text, not a JSON object.
-For every other tool, tool_input is the value itself for a tool with one input field, or a JSON object mapping field names to values, for example:
-tool_name: [the name of the tool]
-tool_input: {"host": "ok-plc", "port": 502}
 
 ==> IMPORTANT: Every Action block carries BOTH lines, 'tool_name:' and then 'tool_input:'. Your response MUST end immediately after that Action block.
-
-# --- Current Date Information ---
-<DATE_CONTEXT_MASKED>
 === user ===
 What is the capital of France?
 === assistant ===

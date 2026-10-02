@@ -21,12 +21,13 @@ _LAZY_LOAD_MAP = {
     "WorkerInstruction": "fairlib.core.prompts.items",
     "FormatInstruction": "fairlib.core.prompts.items",
     "Example": "fairlib.core.prompts.items",
-    "DateContextMixin": "fairlib.core.prompts.items",
     # Schema-to-text rendering
     "render_schema_fields": "fairlib.core.prompts.schema_render",
     "render_schema_example": "fairlib.core.prompts.schema_render",
     "render_schema_hint": "fairlib.core.prompts.schema_render",
     "render_text_input_hint": "fairlib.core.prompts.schema_render",
+    "render_side_effect_hint": "fairlib.core.prompts.schema_render",
+    "render_scheduling_rule": "fairlib.core.prompts.schema_render",
     # Builders
     "PromptBuilder": "fairlib.core.prompts.builders",
     # Wire models
@@ -48,11 +49,12 @@ __all__ = [
     "WorkerInstruction",
     "FormatInstruction",
     "Example",
-    "DateContextMixin",
     "render_schema_fields",
     "render_schema_example",
     "render_schema_hint",
     "render_text_input_hint",
+    "render_side_effect_hint",
+    "render_scheduling_rule",
     "PromptBuilder",
     "PromptContent",
     "PromptEntry",
@@ -84,7 +86,6 @@ if TYPE_CHECKING:
     from fairlib.core.history import History
     from fairlib.core.prompts.builders import PromptBuilder
     from fairlib.core.prompts.items import (
-        DateContextMixin,
         Example,
         FormatInstruction,
         PromptItem,
@@ -101,8 +102,10 @@ if TYPE_CHECKING:
         PromptsSection,
     )
     from fairlib.core.prompts.schema_render import (
+        render_scheduling_rule,
         render_schema_example,
         render_schema_fields,
         render_schema_hint,
+        render_side_effect_hint,
         render_text_input_hint,
     )

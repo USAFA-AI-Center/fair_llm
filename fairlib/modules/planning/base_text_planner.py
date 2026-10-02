@@ -105,13 +105,10 @@ _CatalogSnapshot = Tuple[Tuple[str, object], ...]
 # Prompt-cache entry: (source builder, catalog snapshot, prepared builder).
 _PreparedCache = Tuple[PromptBuilder, _CatalogSnapshot, PromptBuilder]
 
-# The call shape of the final_answer sentinel. The catalog entry and every
-# planner's format instruction state it from these two definitions, so the
-# model reads one shape wherever it looks and never a JSON object to fill.
+# The call shape of the final_answer sentinel, stated once, in its catalog
+# entry. Every planner's format instruction points at the entry a call copies,
+# so the model reads one shape and never a JSON object to fill.
 FINAL_ANSWER_SHAPE = "the complete answer for the user as plain text, not a JSON object"
-FINAL_ANSWER_INPUT_RULE = (
-    f"For '{FINAL_ANSWER_TOOL}', tool_input is {FINAL_ANSWER_SHAPE}."
-)
 
 
 def final_answer_text(tool_input: object) -> str:
@@ -352,7 +349,13 @@ class BaseTextPlanner(AbstractPlanner):
     def _attach_catalog(self, builder: PromptBuilder) -> None:
         """Attach what this planner can call to the prepared builder."""
         if self.tool_registry is not None:
-            builder.add_tool_registry(self.tool_registry)
+            # A planner that may issue several calls per turn shows the
+            # schedule the executor applies; nothing can batch under a
+            # ceiling of one.
+            builder.add_tool_registry(
+                self.tool_registry,
+                show_scheduling=(self.max_actions_per_turn or 1) > 1,
+            )
         final_instruction = self._final_answer_instruction()
         if final_instruction is not None:
             builder.tool_instructions.append(final_instruction)
@@ -606,25 +609,36 @@ class BaseTextPlanner(AbstractPlanner):
         self.invalidate_prompt_cache()
 
     def capture_prompt_configuration(self) -> PromptCapture:
-        """Capture the structured prompt surface this planner would send the model."""
+        """Capture the structured prompt surface this planner would send the model.
+
+        system_prompt is rendered with the time line off, so it is stable;
+        temporal_context records the switch the prepared builder resolves,
+        and temporal_context_time the configured pin, never a clock reading.
+        """
+        from fairlib.core.config import resolve_setting
+
         prepared = self._prepared_builder()
-        date_line = prepared.get_date_context_line()
-        system_without_date = prepared.build_system_prompt_string(
-            include_date_context=False
+        stable_system_prompt = prepared.build_system_prompt_string(
+            temporal_context=False
         )
+        pinned = resolve_setting(None, "prompts", "temporal_context_time")
         return PromptCapture(
             content=PromptContent.from_builder(self.prompt_builder),
             mandatory_instructions=[
                 instruction.text for instruction in self._mandatory_instructions()
             ],
             tool_instructions=prepared.render_tool_catalog(),
-            system_prompt=system_without_date,
-            date_context=date_line,
+            system_prompt=stable_system_prompt,
             planner_class=type(self).__name__,
             provider=self._provider,
             sanitizer_enabled=self._sanitizer_enabled,
             stream_enabled=self._stream,
             max_actions_per_turn=self.max_actions_per_turn,
+            temporal_context=resolve_setting(
+                prepared.temporal_context, "prompts", "temporal_context"
+            )
+            is True,
+            temporal_context_time=None if pinned is None else pinned.isoformat(),
         )
 
     # Plan entry points.

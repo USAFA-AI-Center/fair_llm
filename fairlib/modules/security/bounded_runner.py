@@ -97,7 +97,6 @@ import shlex
 import shutil
 import signal
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
@@ -747,36 +746,9 @@ an interpreter name could not run."""
 _PATH_VARIABLE = "PATH"
 
 _SCRIPT_MAGIC = b"#!"
-_ELF_MAGIC = b"\x7fELF"
 _HEAD_BYTES = 256
 """The bytes of a program's head its format is read from; the kernel reads a
 script's interpreter line from no more than this."""
-
-_ELF_CLASS_32 = 1
-_ELF_CLASS_64 = 2
-_ELF_LITTLE_ENDIAN = 1
-_ELF_BIG_ENDIAN = 2
-_PT_INTERP = 3
-_MAX_LOADER_BYTES = 4096
-_PN_XNUM = 0xFFFF
-"""The program header count that means the real count is kept elsewhere,
-which no ordinary program uses; such a header is taken as unreadable."""
-
-_SYSTEM_LIBRARY_TREES: tuple[str, ...] = (
-    "/lib",
-    "/lib32",
-    "/lib64",
-    "/libx32",
-    "/usr/lib",
-    "/usr/lib32",
-    "/usr/lib64",
-    "/usr/libx32",
-)
-"""Where a program's loader may lie for its directory to be granted when the
-interpreter's own library directories do not hold it. The trees are fixed,
-so what a program's header names cannot widen a grant past them."""
-
-_USR_PREFIX = "/usr"
 
 
 @dataclass(frozen=True)
@@ -856,63 +828,6 @@ def _read_head(path: str) -> bytes:
         return handle.read(_HEAD_BYTES)
 
 
-def _elf_loader(path: str) -> tuple[bool, Optional[str]]:
-    """Whether an ELF program's headers could be read, and the loader they name.
-
-    The loader is None for a static program. An unknown class or byte
-    order, an extended header count, and a header table or loader name
-    that does not lie wholly inside the file read as unreadable, so no
-    offset is ever sought past the file's end; a short read raises
-    struct.error and a failed read OSError, which the caller takes the same
-    way.
-    """
-    with open(path, "rb") as handle:
-        file_size = os.fstat(handle.fileno()).st_size
-        ident = handle.read(16)
-        if len(ident) < 16:
-            return False, None
-        if ident[4] not in (_ELF_CLASS_32, _ELF_CLASS_64):
-            return False, None
-        if ident[5] not in (_ELF_LITTLE_ENDIAN, _ELF_BIG_ENDIAN):
-            return False, None
-        wide = ident[4] == _ELF_CLASS_64
-        order = ">" if ident[5] == _ELF_BIG_ENDIAN else "<"
-        if wide:
-            handle.seek(0x20)
-            (table,) = struct.unpack(order + "Q", handle.read(8))
-            handle.seek(0x36)
-        else:
-            handle.seek(0x1C)
-            (table,) = struct.unpack(order + "I", handle.read(4))
-            handle.seek(0x2A)
-        entry_size, count = struct.unpack(order + "HH", handle.read(4))
-        smallest = 56 if wide else 32
-        if count == _PN_XNUM or (count and entry_size < smallest):
-            return False, None
-        if count and table + count * entry_size > file_size:
-            return False, None
-        for index in range(count):
-            handle.seek(table + index * entry_size)
-            entry = handle.read(entry_size)
-            if len(entry) < smallest:
-                return False, None
-            (kind,) = struct.unpack_from(order + "I", entry, 0)
-            if kind != _PT_INTERP:
-                continue
-            if wide:
-                (offset,) = struct.unpack_from(order + "Q", entry, 8)
-                (size,) = struct.unpack_from(order + "Q", entry, 32)
-            else:
-                (offset,) = struct.unpack_from(order + "I", entry, 4)
-                (size,) = struct.unpack_from(order + "I", entry, 16)
-            if size == 0 or size > _MAX_LOADER_BYTES or offset + size > file_size:
-                return False, None
-            handle.seek(offset)
-            loader = handle.read(size).split(b"\0", 1)[0]
-            return True, loader.decode("utf-8", "replace")
-    return True, None
-
-
 def _script_interpreter(head: bytes) -> str:
     """The first interpreter a script's first line names; empty when it names none."""
     line = head[len(_SCRIPT_MAGIC) :].split(b"\n", 1)[0]
@@ -926,54 +841,6 @@ def _within_any(path: str, roots: Sequence[str]) -> Optional[str]:
         if path == root or path.startswith(root.rstrip("/") + "/"):
             return root
     return None
-
-
-def _usr_twin(directory: str) -> str:
-    """The same directory on the other side of /usr: /lib/x for /usr/lib/x and back."""
-    if directory.startswith(_USR_PREFIX + "/"):
-        return directory[len(_USR_PREFIX) :]
-    return _USR_PREFIX + directory
-
-
-def _loader_directories(
-    loader: str, layout: confinement.InterpreterLayout
-) -> Union[tuple[str, ...], str]:
-    """The directories to grant for a loader the library roots do not hold, or why none can be.
-
-    The loader's resolved directory is granted with its twin across /usr,
-    since a host whose /usr is not merged splits the system libraries
-    between the two. The loader must lie in a system library tree, and each
-    directory passes the same refusal as every other read root.
-    """
-    resolved = os.path.realpath(loader)
-    cause = (
-        "the running interpreter's library directories do not hold it (an "
-        "interpreter built apart from the system's, as uv, pyenv, conda and "
-        "setup-python install, or a host whose /usr is not merged)"
-    )
-    if _within_any(resolved, _SYSTEM_LIBRARY_TREES) is None:
-        return (
-            f"it is loaded by {loader}, which {cause} and which lies outside the "
-            f"system library directories ({', '.join(_SYSTEM_LIBRARY_TREES)}) "
-            "whose loader directory an isolated child may be granted"
-        )
-    directory = os.path.dirname(resolved)
-    directories = [directory]
-    twin = os.path.realpath(_usr_twin(directory))
-    if (
-        twin not in directories
-        and os.path.isdir(twin)
-        and _within_any(twin, _SYSTEM_LIBRARY_TREES) is not None
-    ):
-        directories.append(twin)
-    for candidate in directories:
-        refusal = confinement.directory_grant_refusal(candidate, layout)
-        if refusal is not None:
-            return (
-                f"it is loaded by {loader}, which {cause}, and the directory "
-                f"{candidate} cannot be granted in its place: {refusal}"
-            )
-    return tuple(directories)
 
 
 @dataclass(frozen=True)
@@ -1003,9 +870,9 @@ def _program_format(real: str) -> _ProgramFormat:
         return _ProgramFormat(unreadable=os.strerror(exc.errno or 0))
     if head.startswith(_SCRIPT_MAGIC):
         return _ProgramFormat(script=True, interpreter=_script_interpreter(head))
-    if not head.startswith(_ELF_MAGIC):
+    if not head.startswith(confinement.ELF_MAGIC):
         return _ProgramFormat()
-    readable, loader = _read_loader(real)
+    readable, loader = confinement.read_loader(real)
     return _ProgramFormat(elf=True, headers_read=readable, loader=loader)
 
 
@@ -1042,14 +909,6 @@ def _format_refusal(
     if not form.headers_read:
         return f"the program headers of {real} could not be read"
     return None
-
-
-def _read_loader(real: str) -> tuple[bool, Optional[str]]:
-    """_elf_loader for a file already known to be ELF, every read failure unreadable."""
-    try:
-        return _elf_loader(real)
-    except (OSError, struct.error, ValueError, OverflowError):
-        return False, None
 
 
 def _written_grant(
@@ -1517,12 +1376,9 @@ def _library_dirs_for(
     layout: confinement.InterpreterLayout,
 ) -> Union[tuple[str, ...], str]:
     """The loader directories a program read as form needs granted, or why it cannot run."""
-    loader = form.loader
-    if loader is None:
+    if form.loader is None:
         return ()
-    if _within_any(os.path.realpath(loader), roots) is not None:
-        return ()
-    return _loader_directories(loader, layout)
+    return confinement.loader_directories(form.loader, layout, roots)
 
 
 def _collects_artifacts(entry_point: str) -> bool:

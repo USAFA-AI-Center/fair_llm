@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import ctypes.util
 import importlib
 import json
 import os
@@ -61,6 +62,7 @@ from tests.modules.conftest import (
     _wait_group_gone,
     expected_core_limit,
     linux_only,
+    refused_loader_shim_source,
     supported_host_only,
 )
 
@@ -406,6 +408,14 @@ class TestProcessesAndSignals:
 
 @supported_host_only
 class TestWhatTheChildHolds:
+    def test_the_child_loads_a_system_library_its_loader_finds(self):
+        if ctypes.util.find_library("gcc_s") is None:
+            pytest.skip("this host's loader finds no libgcc_s to load")
+        loaded = _isolated(
+            BasicSecurityManager(), "load_library", library="libgcc_s.so.1"
+        )
+        assert loaded == ""
+
     def test_the_agent_environment_does_not_reach_the_child(self, monkeypatch):
         monkeypatch.setenv("FAIRLIB_ESCAPE_SENTINEL", SENTINEL_KEY)
         seen = _isolated(BasicSecurityManager(), "report_environment")
@@ -1323,3 +1333,63 @@ class TestAGrantSwappedRightAfterTheParentsWalk:
         assert list(outside.iterdir()) == []
         assert isinstance(raised, ToolInvocationError)
         assert str(out) in text and "link" in text, text
+
+
+# An entry point whose library does not load, as an extension module's
+# companion library fails to when the loader cannot read its directory.
+_LOAD_FAILURE_SOURCE = """
+from fairlib.core.sandbox import bounded_entry_point
+
+
+@bounded_entry_point
+def load_companion(fail):
+    if fail:
+        raise ImportError("libcompanion.so.1: cannot open shared object file")
+    return "loaded"
+"""
+
+
+@supported_host_only
+class TestARefusedLoaderGrantIsNamedOnTheLoadFailure:
+    """The caller sees why a library did not load, and only when one did not."""
+
+    def _run(self, project: _Project, refused: bool, fail: bool) -> Any:
+        if refused:
+            shim = project.root.parent / "shim" / "refused_loader_shim.py"
+            shim.write_text(
+                refused_loader_shim_source(
+                    protocol.__file__,
+                    "which this host cannot grant",
+                    root=str(project.root),
+                )
+            )
+            project.manager._bounded_runner = BoundedRunner(str(shim))
+        name = _unique("load_app")
+        (project.root / f"{name}.py").write_text(_LOAD_FAILURE_SOURCE)
+        project.module(name)
+        return project.manager.run_bounded(
+            f"{name}:load_companion",
+            {"fail": fail},
+            bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+            required=ISOLATED,
+        )
+
+    def test_the_load_failure_names_the_refused_grant(self, project):
+        result = self._run(project, refused=True, fail=True)
+        assert result.isolation is ISOLATED
+        assert result.raised is not None
+        assert result.raised.type_name == "ImportError"
+        assert result.raised.text.startswith("libcompanion.so.1: cannot open")
+        assert "loader directory" in result.raised.text
+        assert "which this host cannot grant" in result.raised.text
+
+    def test_a_run_that_loads_is_unchanged_under_a_refused_grant(self, project):
+        result = self._run(project, refused=True, fail=False)
+        assert result.completed and result.value == "loaded"
+
+    def test_a_load_failure_where_the_grant_took_names_nothing(self, project):
+        result = self._run(project, refused=False, fail=True)
+        assert result.raised is not None
+        assert result.raised.text == (
+            "libcompanion.so.1: cannot open shared object file"
+        )

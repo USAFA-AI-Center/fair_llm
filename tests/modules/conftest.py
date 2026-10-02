@@ -268,3 +268,59 @@ def expected_core_limit() -> int:
     import resource
 
     return 0 if resource.getrlimit(resource.RLIMIT_CORE)[1] == 0 else 1
+
+
+def host_loader() -> str:
+    """The dynamic loader mapped into this process, resolved.
+
+    It is read from /proc/self/maps, apart from confinement's ELF reader,
+    so a test can check that reader against it. It is the loader the
+    running interpreter's file names, whatever the interpreter's layout.
+    """
+    try:
+        maps = Path("/proc/self/maps").read_text().splitlines()
+    except OSError:
+        pytest.skip("this host has no /proc/self/maps to read the loader from")
+    for line in maps:
+        fields = line.split(maxsplit=5)
+        path = fields[5] if len(fields) == 6 else ""
+        if os.path.basename(path).startswith("ld-") and ".so" in path:
+            return path
+    pytest.skip("no dynamic loader is mapped into this process")
+
+
+_REFUSED_LOADER_SHIM_SOURCE = """
+import importlib.util, os, sys
+WORKER, REASON, ROOT = {worker!r}, {reason!r}, {root!r}
+if ROOT is not None:
+    sys.path.insert(0, ROOT)
+spec = importlib.util.spec_from_file_location("bounded_worker_under_test", WORKER)
+worker = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = worker
+spec.loader.exec_module(worker)
+real_load = worker._load_confinement
+
+def load():
+    module = real_load()
+    if not isinstance(module, str):
+        def refusal(layout):
+            return "it is loaded by " + str(layout.loader) + ", " + REASON
+        module.interpreter_loader_refusal = refusal
+    return module
+
+worker._load_confinement = load
+os._exit(worker.main())
+"""
+
+
+def refused_loader_shim_source(
+    worker: str, reason: str, root: Optional[str] = None
+) -> str:
+    """Source that runs the worker at worker as a child whose loader grant reads as refused.
+
+    Only the reason the child attests is replaced, by one that ends in
+    reason; the directories the child is granted are the host's real ones,
+    so the child loads what it needs on any interpreter layout. root, when
+    given, leads the child's import path.
+    """
+    return _REFUSED_LOADER_SHIM_SOURCE.format(worker=worker, reason=reason, root=root)

@@ -84,10 +84,12 @@ from fairlib.core.message import (
     FinalAnswer,
     Message,
     ToolCallBatch,
+    Usage,
     coalesce_user_turns,
     has_marker,
     tool_turn_violation,
 )
+from fairlib.core.model_invocation import reply_usage
 from fairlib.core.security_context import (
     reset_security_manager,
     set_security_manager,
@@ -566,7 +568,7 @@ class SimpleAgent(BaseAgent):
         # Retries are direct model rewrites over the same history; the
         # planner is bypassed and tools do not re-run.
         for attempt in range(2, total_attempts + 1):
-            retry_response = await self._retry_via_direct_llm(
+            retry_response, retry_usage = await self._retry_via_direct_llm(
                 previous_response=last_response,
                 feedback=last_feedback,
                 generation_options=generation_options,
@@ -587,7 +589,7 @@ class SimpleAgent(BaseAgent):
                 # next turn's planner sees a history shape consistent
                 # with what its parser expects.
                 approved_msg = self.planner.format_turn_for_memory(
-                    FinalAnswer(text=retry_response)
+                    FinalAnswer(text=retry_response, usage=retry_usage)
                 )
                 self.memory.add_message(approved_msg)
                 return retry_response
@@ -1266,8 +1268,8 @@ class SimpleAgent(BaseAgent):
         previous_response: str,
         feedback: str,
         generation_options: Optional[Mapping[str, Any]] = None,
-    ) -> str:
-        """Direct LLM rewrite of a rejected final answer.
+    ) -> Tuple[str, Optional[Usage]]:
+        """Direct LLM rewrite of a rejected final answer, with its usage.
 
         Assembles a message list of [role system, *history, rejected
         assistant turn, feedback user turn] and invokes the model - via
@@ -1279,6 +1281,10 @@ class SimpleAgent(BaseAgent):
         memory. The system message is role_description; the user turn
         states the rejection reason and asks for only the rewritten
         answer, without mention of the rejection or the request.
+
+        Returns the rewritten text and the usage record of the model call
+        that wrote it (None when the model reports none), so an approved
+        rewrite is stored with its own usage.
         """
         history = await self.memory.aget_history()
         system_msg = Message(
@@ -1307,7 +1313,7 @@ class SimpleAgent(BaseAgent):
                     source=StreamSource.VALIDATOR_REWRITE,
                     generation_options=generation_options,
                 )
-                return streamed.text
+                return streamed.text, streamed.usage
             response_msg = await self.llm.ainvoke(
                 rewrite_messages, **dict(generation_options or {})
             )
@@ -1319,7 +1325,8 @@ class SimpleAgent(BaseAgent):
             raise
         content = response_msg.content
         # Non-text content is "" here, matching the streaming branch.
-        return content if isinstance(content, str) else ""
+        text = content if isinstance(content, str) else ""
+        return text, reply_usage(response_msg)
 
     def _checked_observation(self, step_turn: Message, observation: Any) -> Message:
         """Return the planner's observation when it has a shape every model carries.

@@ -529,3 +529,270 @@ def test_an_untyped_raise_on_the_dispatch_path_logs_once_at_error(caplog) -> Non
     assert "Dispatching tool 'big'" in errors[0].getMessage()
     assert "RuntimeError" in errors[0].getMessage()
     assert errors[0].exc_info is not None
+
+
+def test_unknown_tool_refusal_names_the_registered_tools() -> None:
+    from fairlib.core.message import Action
+
+    executor = _executor(_PingTool(), _EchoTool(), _PairTool())
+    (result,) = asyncio.run(
+        executor.aexecute_batch([Action(tool_name="ls", tool_input="x")])
+    )
+    assert not result.succeeded
+    assert isinstance(result.error, ToolInvocationError)
+    assert result.error.kind is ToolInvocationError.Kind.TOOL_NOT_FOUND
+    assert str(result.error) == "Unknown tool 'ls'. The tools are: echo, pair, ping."
+    assert result.observation == (
+        "Error in tool 'ls': Unknown tool 'ls'. The tools are: echo, pair, ping."
+    )
+    assert "final_answer" not in result.observation
+
+
+def test_a_long_unknown_tool_name_is_quoted_bounded() -> None:
+    from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
+    from fairlib.core.message import Action
+
+    executor = _executor(_EchoTool())
+    long_name = "n" * 500
+    (result,) = asyncio.run(
+        executor.aexecute_batch([Action(tool_name=long_name, tool_input="x")])
+    )
+    assert not result.succeeded
+    assert result.error is not None
+    assert result.error.kind is ToolInvocationError.Kind.TOOL_NOT_FOUND
+    assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in result.observation
+    assert "n" * (MAX_QUOTED_KEY_CHARS // 2) in result.observation
+    assert len(result.error.tool_name) <= MAX_QUOTED_KEY_CHARS
+    assert result.observation.endswith("The tools are: echo.")
+
+
+def test_unknown_tool_refusal_on_an_empty_registry_says_none_are_registered() -> None:
+    from fairlib.core.message import Action
+
+    (result,) = asyncio.run(
+        _executor().aexecute_batch([Action(tool_name="ls", tool_input="x")])
+    )
+    assert not result.succeeded
+    assert result.error is not None
+    assert result.error.kind is ToolInvocationError.Kind.TOOL_NOT_FOUND
+    assert str(result.error) == "Unknown tool 'ls'. No tools are registered."
+    assert "The tools are" not in result.observation
+
+
+class _LookupOnlyRegistry(ToolRegistry):
+    """Finds tools by name without going through get_all_tools."""
+
+    def get_by_name(self, name):  # type: ignore[override]
+        from fairlib.core.errors import ToolNotFoundError
+
+        tool = ToolRegistry.get_all_tools(self).get(name)
+        if tool is None:
+            raise ToolNotFoundError(f"No tool is registered under the name '{name}'.")
+        return tool
+
+
+class _UnlistableRegistry(_LookupOnlyRegistry):
+    """A registry that finds tools by name but cannot list them."""
+
+    def get_all_tools(self):  # type: ignore[override]
+        raise RuntimeError("listing is broken")
+
+
+class _UnsortableRegistry(_LookupOnlyRegistry):
+    """A registry whose listing breaks the string-key contract."""
+
+    def get_all_tools(self):  # type: ignore[override]
+        return {1: _EchoTool(), "a": _EchoTool()}
+
+
+@pytest.mark.parametrize("registry_type", [_UnlistableRegistry, _UnsortableRegistry])
+def test_a_registry_that_cannot_list_keeps_the_unknown_name_bounded(
+    registry_type, caplog
+) -> None:
+    import logging
+
+    from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
+    from fairlib.core.message import Action
+
+    registry = registry_type()
+    registry.register_tool(_EchoTool())
+    executor = ToolExecutor(registry)
+    long_name = "n" * 5000
+    with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
+        failed, ran = asyncio.run(
+            executor.aexecute_batch(
+                [
+                    Action(tool_name=long_name, tool_input="x"),
+                    Action(tool_name="echo", tool_input="hi"),
+                ]
+            )
+        )
+    assert not failed.succeeded
+    assert failed.error is not None
+    assert failed.error.kind is ToolInvocationError.Kind.TOOL_NOT_FOUND
+    assert len(failed.error.tool_name) <= MAX_QUOTED_KEY_CHARS
+    assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in failed.observation
+    assert len(failed.observation) < 4 * MAX_QUOTED_KEY_CHARS
+    assert ran.succeeded and ran.observation == "hi"
+    for record in caplog.records:
+        assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in record.getMessage()
+    with pytest.raises(ToolInvocationError) as info:
+        asyncio.run(executor.aexecute(long_name, "x"))
+    assert len(info.value.tool_name) <= MAX_QUOTED_KEY_CHARS
+
+
+class _LookupBrokenRegistry(ToolRegistry):
+    """A registry whose lookup raises something other than ToolNotFoundError."""
+
+    def get_by_name(self, name):  # type: ignore[override]
+        if name == "broken":
+            raise RuntimeError("lookup is broken")
+        return super().get_by_name(name)
+
+
+def test_a_raising_lookup_schedules_mutating_and_fails_inside_the_batch() -> None:
+    from fairlib.core.message import Action
+
+    registry = _LookupBrokenRegistry()
+    registry.register_tool(_EchoTool())
+    executor = ToolExecutor(registry)
+    broken, ran = asyncio.run(
+        executor.aexecute_batch(
+            [
+                Action(tool_name="broken", tool_input="x"),
+                Action(tool_name="echo", tool_input="hi"),
+            ]
+        )
+    )
+    assert not broken.succeeded
+    assert isinstance(broken.error, ToolInvocationError)
+    assert broken.side_effect is SideEffect.MUTATING
+    assert ran.succeeded and ran.observation == "hi"
+
+
+class _InterruptingRegistry(ToolRegistry):
+    def get_by_name(self, name):  # type: ignore[override]
+        raise KeyboardInterrupt
+
+
+def test_an_interrupt_in_the_scheduling_lookup_propagates() -> None:
+    from fairlib.core.message import Action
+
+    executor = ToolExecutor(_InterruptingRegistry())
+    with pytest.raises(KeyboardInterrupt):
+        asyncio.run(executor.aexecute_batch([Action(tool_name="any", tool_input="x")]))
+
+
+class _LookupFailsRegistry(ToolRegistry):
+    """A registry whose lookup fails, except for echo, with a given exception."""
+
+    def __init__(self, failure: Exception) -> None:
+        super().__init__()
+        self._failure = failure
+
+    def get_by_name(self, name):  # type: ignore[override]
+        if name == "echo":
+            return super().get_by_name(name)
+        raise self._failure
+
+
+class _LookupReturnsNoneRegistry(ToolRegistry):
+    """A registry whose lookup returns None, except for echo, instead of raising."""
+
+    def get_by_name(self, name):  # type: ignore[override]
+        if name == "echo":
+            return super().get_by_name(name)
+        return None
+
+
+def _lookup_failure_registry(mode: str) -> ToolRegistry:
+    """A registry for one lookup-failure mode, holding echo unless it is empty."""
+    if mode == "empty":
+        return ToolRegistry()
+    registry: ToolRegistry
+    if mode == "not_found":
+        registry = ToolRegistry()
+    elif mode == "cannot_list":
+        registry = _UnlistableRegistry()
+    elif mode == "unsortable":
+        registry = _UnsortableRegistry()
+    elif mode == "typed_failure":
+        registry = _LookupFailsRegistry(ConfigurationError("the tool store is down"))
+    elif mode == "untyped_failure":
+        registry = _LookupFailsRegistry(RuntimeError("lookup is broken"))
+    elif mode == "returns_none":
+        registry = _LookupReturnsNoneRegistry()
+    else:
+        registry = _LookupFailsRegistry(
+            ToolInvocationError(
+                "the remote catalog timed out",
+                tool_name="m" * 5000,
+                kind=ToolInvocationError.Kind.TIMEOUT,
+            )
+        )
+    registry.register_tool(_EchoTool())
+    return registry
+
+
+_LOOKUP_FAILURE_KINDS = {
+    "not_found": ToolInvocationError.Kind.TOOL_NOT_FOUND,
+    "empty": ToolInvocationError.Kind.TOOL_NOT_FOUND,
+    "cannot_list": ToolInvocationError.Kind.TOOL_NOT_FOUND,
+    "unsortable": ToolInvocationError.Kind.TOOL_NOT_FOUND,
+    "returns_none": ToolInvocationError.Kind.TOOL_NOT_FOUND,
+    "typed_failure": ToolInvocationError.Kind.UNKNOWN,
+    "untyped_failure": ToolInvocationError.Kind.UNKNOWN,
+    "tool_invocation_failure": ToolInvocationError.Kind.TIMEOUT,
+}
+
+
+@pytest.mark.parametrize("path", ["batch", "single"])
+@pytest.mark.parametrize("mode", sorted(_LOOKUP_FAILURE_KINDS))
+def test_every_lookup_failure_quotes_the_model_written_name_bounded(
+    mode: str, path: str, caplog
+) -> None:
+    """A name the registry did not resolve is model text, bounded everywhere."""
+    import logging
+
+    from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
+    from fairlib.core.message import Action
+
+    executor = ToolExecutor(_lookup_failure_registry(mode))
+    long_name = "n" * 5000
+    error: ToolInvocationError
+    with caplog.at_level(logging.INFO, logger="fairlib"):
+        if path == "batch":
+            failed, sibling = asyncio.run(
+                executor.aexecute_batch(
+                    [
+                        Action(tool_name=long_name, tool_input="x"),
+                        Action(tool_name="echo", tool_input="hi"),
+                    ]
+                )
+            )
+            assert not failed.succeeded
+            assert failed.error is not None
+            assert failed.side_effect is SideEffect.MUTATING
+            error = failed.error
+            texts = [failed.observation]
+            if mode == "empty":
+                assert not sibling.succeeded
+                assert str(sibling.error) == (
+                    "Unknown tool 'echo'. No tools are registered."
+                )
+            else:
+                assert sibling.succeeded and sibling.observation == "hi"
+        else:
+            with pytest.raises(ToolInvocationError) as info:
+                asyncio.run(executor.aexecute(long_name, "x"))
+            error = info.value
+            texts = []
+    assert error.kind is _LOOKUP_FAILURE_KINDS[mode]
+    assert len(error.tool_name) == MAX_QUOTED_KEY_CHARS
+    assert error.tool_name.endswith("...")
+    texts.append(str(error))
+    texts.extend(record.getMessage() for record in caplog.records)
+    for text in texts:
+        assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in text
+        assert "m" * (MAX_QUOTED_KEY_CHARS + 1) not in text
+        assert len(text) < 4 * MAX_QUOTED_KEY_CHARS

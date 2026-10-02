@@ -1,3 +1,5 @@
+import pytest
+
 from fairlib.core.capabilities import (
     AgentCapability as CapabilitySurfaceAgentCapability,
 )
@@ -5,7 +7,6 @@ from fairlib.core.history import History as CoreSurfaceHistory
 from fairlib.core.message import Message
 from fairlib.core.prompts import (
     AgentCapability,
-    DateContextMixin,
     Example,
     FormatInstruction,
     History,
@@ -24,7 +25,6 @@ def test_prompts_package_preserves_legacy_public_import_surface():
     assert issubclass(FormatInstruction, PromptItem)
     assert issubclass(Example, PromptItem)
     assert PromptBuilder.__name__ == "PromptBuilder"
-    assert DateContextMixin.get_current_date_context()["current_date"]
 
 
 def test_relocated_history_and_capability_remain_available_from_prompts():
@@ -61,3 +61,19 @@ def test_prompt_package_star_import_uses_expected_all():
         "AgentCapability",
     ]:
         assert name in namespace
+
+
+def test_the_date_helper_is_not_exported():
+    import fairlib.core.prompts as prompts
+
+    assert "DateContextMixin" not in prompts.__all__
+    with pytest.raises(ImportError):
+        exec("from fairlib.core.prompts import DateContextMixin", {})
+    with pytest.raises(ImportError):
+        exec("from fairlib.core.prompts.items import DateContextMixin", {})
+
+
+def test_the_rag_prompts_module_is_gone():
+    import importlib.util
+
+    assert importlib.util.find_spec("fairlib.utils.rag_prompts") is None

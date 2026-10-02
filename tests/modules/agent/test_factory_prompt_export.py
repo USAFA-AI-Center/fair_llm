@@ -99,7 +99,7 @@ class _ListMemory:
 
 def _render_without_date(planner) -> str:
     return planner._prepared_builder().build_system_prompt_string(
-        include_date_context=False
+        temporal_context=False
     )
 
 
@@ -352,10 +352,7 @@ def test_deterministic_view_strips_nested_worker_metadata():
         "metadata": {"exported_at": "2026-01-01"},
         "prompts": {
             "content": {"role_definition": "Role"},
-            "rendered": {
-                "system_prompt": "prompt",
-                "date_context": "2026",
-            },
+            "rendered": {"system_prompt": "prompt"},
         },
         "workers": {
             "alpha": {
@@ -371,7 +368,7 @@ def test_deterministic_view_strips_nested_worker_metadata():
     view = deterministic_view(config)
     assert "snapshot_id" not in view
     assert "metadata" not in view
-    assert "date_context" not in view["prompts"]["rendered"]
+    assert view["prompts"]["rendered"]["system_prompt"] == "prompt"
     assert "snapshot_id" not in view["workers"]["alpha"]
 
 
@@ -2074,14 +2071,14 @@ def test_named_entries_round_trip_through_a_config_file(tmp_path):
     assert [ex.name for ex in restored.examples] == ["lookup"]
 
 
-def test_saved_agents_are_version_1_2_and_keep_entry_names(tmp_path):
+def test_saved_agents_are_version_1_3_and_keep_entry_names(tmp_path):
     agent = _build_agent()
     agent.planner.prompt_builder.set_format_instruction("tone", "Be brief.")
     agent.planner.invalidate_prompt_cache()
     path = tmp_path / "agent.json"
     save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
-    assert raw["version"] == "1.2"
+    assert raw["version"] == "1.3"
     assert {"name": "tone", "text": "Be brief."} in raw["prompts"]["content"][
         "format_instructions"
     ]
@@ -2156,3 +2153,311 @@ def test_export_multi_names_a_worker_that_is_not_a_simple_agent() -> None:
 
     with pytest.raises(ConfigurationError, match="alpha"):
         AgentFactory().export_multi(manager)
+
+
+def _legacy_document(version: str, rendered: dict) -> dict:
+    return {
+        "version": version,
+        "type": "agent",
+        "prompts": {"content": {}, "rendered": rendered},
+        "agent": {"tools": []},
+    }
+
+
+def test_a_1_2_document_with_rendered_date_context_loads(tmp_path):
+    path = tmp_path / "agent.json"
+    rendered = {"system_prompt": "prompt", "date_context": "Today is Monday"}
+    path.write_text(json.dumps(_legacy_document("1.2", rendered)))
+    document = AgentFactory.read_document(str(path))
+    assert document.version == "1.2"
+    assert document.prompts.rendered is not None
+    assert document.prompts.rendered.system_prompt == "prompt"
+    assert "date_context" not in document.prompts.rendered.model_dump()
+
+
+def test_a_1_3_document_with_rendered_date_context_is_refused(tmp_path):
+    path = tmp_path / "agent.json"
+    rendered = {"system_prompt": "prompt", "date_context": "Today is Monday"}
+    path.write_text(json.dumps(_legacy_document("1.3", rendered)))
+    with pytest.raises(ConfigurationError, match="date_context"):
+        AgentFactory.read_document(str(path))
+
+
+def test_another_unknown_rendered_key_is_refused_at_every_version(tmp_path):
+    for version in ("1.2", "1.3"):
+        path = tmp_path / f"agent_{version}.json"
+        rendered = {"system_prompt": "prompt", "time_context": "now"}
+        path.write_text(json.dumps(_legacy_document(version, rendered)))
+        with pytest.raises(ConfigurationError, match="time_context"):
+            AgentFactory.read_document(str(path))
+
+
+def test_content_temporal_context_round_trips_at_1_3(tmp_path):
+    agent = _build_agent()
+    agent.planner.prompt_builder.temporal_context = True
+    agent.planner.invalidate_prompt_cache()
+    path = tmp_path / "agent.json"
+    save_agent_config(agent, str(path))
+    raw = json.loads(path.read_text())
+    assert raw["version"] == "1.3"
+    assert raw["prompts"]["content"]["temporal_context"] is True
+    fresh = _build_agent()
+    load_prompts_into_agent(str(path), fresh)
+    assert fresh.planner.prompt_builder.temporal_context is True
+    for refused in ("yes", 1):
+        raw["prompts"]["content"]["temporal_context"] = refused
+        path.write_text(json.dumps(raw))
+        with pytest.raises(ConfigurationError, match="temporal_context"):
+            AgentFactory.read_document(str(path))
+
+
+def test_the_resolved_prompts_record_holds_the_pin_and_fresh_exports_are_equal(
+    restore_settings_singleton,
+):
+    from fairlib.core.config import settings_overlay
+
+    pinned = "2026-09-29T00:45:10-06:00"
+    with settings_overlay(
+        {"prompts.temporal_context": True, "prompts.temporal_context_time": pinned}
+    ):
+        agent = _build_agent()
+        capture = agent.planner.capture_prompt_configuration()
+        first = extract_config(agent)
+        second = extract_config(_build_agent())
+    assert capture.temporal_context is True
+    assert capture.temporal_context_time == pinned
+    assert "Current time" not in capture.system_prompt
+    assert first["resolved_settings"]["prompts"] == {
+        "temporal_context": True,
+        "temporal_context_time": pinned,
+    }
+    assert deterministic_view(first) == deterministic_view(second)
+    with settings_overlay({"prompts.temporal_context": True}):
+        unpinned = extract_config(_build_agent())
+        unpinned_again = extract_config(_build_agent())
+    assert unpinned["resolved_settings"]["prompts"] == {
+        "temporal_context": True,
+        "temporal_context_time": None,
+    }
+    assert deterministic_view(unpinned) == deterministic_view(unpinned_again)
+
+
+def test_a_planner_without_a_prompt_builder_exports_no_prompts_record():
+    llm = _mock_llm()
+    registry = ToolRegistry()
+    agent = SimpleAgent(
+        llm, _RegistryPlanner(llm, registry), ToolExecutor(registry), _ListMemory()
+    )
+    config = extract_config(agent)
+    assert config["resolved_settings"]["prompts"] is None
+    assert config["version"] == "1.3"
+
+
+def test_a_1_2_multi_agent_document_drops_the_key_in_a_nested_worker(tmp_path):
+    worker = {
+        "type": "agent",
+        "prompts": {
+            "content": {},
+            "rendered": {"system_prompt": "w", "date_context": "Today is Monday"},
+        },
+        "agent": {"tools": []},
+    }
+    manager = {
+        "version": "1.2",
+        "type": "agent",
+        "prompts": {
+            "content": {},
+            "rendered": {"system_prompt": "m", "date_context": "Today is Monday"},
+        },
+        "agent": {"tools": []},
+        "workers": {"w": worker},
+    }
+    path = tmp_path / "team.json"
+    path.write_text(
+        json.dumps({"version": "1.2", "type": "multi_agent", "manager": manager})
+    )
+    document = AgentFactory.read_document(str(path))
+    assert document.manager.prompts.rendered.system_prompt == "m"
+    assert document.manager.workers["w"].prompts.rendered.system_prompt == "w"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.3",
+                "type": "multi_agent",
+                "manager": {**manager, "version": "1.2"},
+            }
+        )
+    )
+    with pytest.raises(ConfigurationError, match="date_context"):
+        AgentFactory.read_document(str(path))
+
+
+def test_a_1_2_document_without_the_prompts_record_loads(tmp_path):
+    agent = _build_agent()
+    raw = extract_config(agent)
+    raw["version"] = "1.2"
+    del raw["resolved_settings"]["prompts"]
+    path = tmp_path / "agent.json"
+    path.write_text(json.dumps(raw))
+    document = AgentFactory.read_document(str(path))
+    assert document.resolved_settings is not None
+    assert document.resolved_settings.prompts is None
+    raw["version"] = "1.3"
+    raw["resolved_settings"]["prompts"] = {
+        "temporal_context": True,
+        "temporal_context_time": "2026-09-29T00:45:10",
+    }
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ConfigurationError, match="UTC offset"):
+        AgentFactory.read_document(str(path))
+
+
+def test_saved_multi_agent_documents_are_version_1_3(tmp_path):
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    llm = _mock_llm()
+    registry = ToolRegistry()
+    worker = SimpleAgent(
+        llm,
+        SimpleReActPlanner(llm, registry),
+        ToolExecutor(registry),
+        _ListMemory(),
+        stateless=True,
+    )
+    manager = build_worker_manager(
+        llm, [WorkerAgentTool(worker, name="alpha", description="alpha worker")]
+    )
+    path = tmp_path / "team.json"
+    save_multi_agent_config(manager, str(path))
+    raw = json.loads(path.read_text())
+    assert raw["version"] == "1.3"
+    assert raw["manager"]["version"] == "1.3"
+    assert raw["manager"]["workers"]["alpha"]["version"] == "1.3"
+    assert load_multi_agent(str(path), llm).planner is not None
+
+
+def _worker_chain(depth: int) -> dict:
+    node: dict = {}
+    for _ in range(depth):
+        node = {"workers": {"w": node}}
+    return node
+
+
+@pytest.mark.parametrize("version", ["1.2", "1.3"])
+def test_a_deep_worker_chain_is_a_configuration_error_from_every_dict_api(version):
+    from fairlib.core.agent_config import (
+        parse_agent_document,
+        parse_multi_agent_document,
+    )
+
+    chain = _worker_chain(1000)
+    with pytest.raises(ConfigurationError):
+        parse_agent_document({**chain, "version": version})
+    with pytest.raises(ConfigurationError):
+        deterministic_view({**chain, "version": version})
+    with pytest.raises(ConfigurationError):
+        parse_multi_agent_document(
+            {"version": version, "type": "multi_agent", "manager": chain}
+        )
+
+
+def test_the_date_context_walk_has_no_recursion_and_copies_only_what_changes():
+    from fairlib.core.agent_config import _legacy_date_context_dropped
+
+    rendered = {"system_prompt": "deep", "date_context": "Today is Monday"}
+    leaf = {"prompts": {"content": {}, "rendered": rendered}}
+    untouched = {"prompts": {"content": {}, "rendered": {"system_prompt": "x"}}}
+    node: dict = {"workers": {"leaf": leaf, "clean": untouched}}
+    for _ in range(5000):
+        node = {"workers": {"w": node}}
+    walked = _legacy_date_context_dropped({**node, "version": "1.2"})
+    for _ in range(5000):
+        walked = walked["workers"]["w"]
+    assert walked["workers"]["leaf"]["prompts"]["rendered"] == {"system_prompt": "deep"}
+    assert walked["workers"]["clean"] is untouched
+    assert rendered["date_context"] == "Today is Monday"
+    clean_root = {"version": "1.2", "workers": {"clean": untouched}}
+    assert _legacy_date_context_dropped(clean_root) is clean_root
+
+
+def test_a_shared_worker_node_is_dropped_once_for_every_parent():
+    from fairlib.core.agent_config import _legacy_date_context_dropped
+
+    shared = {
+        "prompts": {
+            "content": {},
+            "rendered": {"system_prompt": "s", "date_context": "Today is Monday"},
+        }
+    }
+    root = {"version": "1.2", "workers": {"a": shared, "b": {"workers": {"c": shared}}}}
+    walked = _legacy_date_context_dropped(root)
+    first = walked["workers"]["a"]
+    second = walked["workers"]["b"]["workers"]["c"]
+    assert first is second
+    assert "date_context" not in first["prompts"]["rendered"]
+
+
+@pytest.mark.parametrize("version", [["1.2"], "9.9", 2])
+def test_an_unsupported_version_with_date_context_reports_the_version(version):
+    from fairlib.core.agent_config import parse_agent_document
+
+    document = _legacy_document(
+        "1.3", {"system_prompt": "prompt", "date_context": "Today is Monday"}
+    )
+    document["version"] = version
+    with pytest.raises(ConfigurationError) as info:
+        parse_agent_document(document)
+    assert "version: Input should be" in str(info.value)
+    assert "1.0-1.2 key" not in str(info.value)
+
+
+def test_a_version_less_document_with_date_context_is_refused():
+    from fairlib.core.agent_config import parse_agent_document
+
+    document = _legacy_document(
+        "1.3", {"system_prompt": "prompt", "date_context": "Today is Monday"}
+    )
+    del document["version"]
+    with pytest.raises(ConfigurationError, match="date_context"):
+        parse_agent_document(document)
+
+
+@pytest.mark.parametrize("tail", ["\x00", "\n", "\t", chr(0xA0), chr(0x2028), " \x7f"])
+def test_the_prompts_record_refuses_non_printable_or_non_ascii_time_text(tail):
+    from pydantic import ValidationError
+
+    from fairlib.core.agent_config import PromptsRecord
+
+    PromptsRecord(
+        temporal_context=True, temporal_context_time="2026-10-01T12:00:00+00:00"
+    )
+    with pytest.raises(ValidationError, match="UTC offset"):
+        PromptsRecord(
+            temporal_context=True,
+            temporal_context_time="2026-10-01T12:00:00+00:00" + tail,
+        )
+
+
+def test_the_root_document_walks_its_nodes_once(monkeypatch):
+    import fairlib.core.agent_config as agent_config
+
+    calls = []
+    walk = agent_config._date_context_walk
+
+    def counting_walk(root, *, legacy):
+        calls.append(legacy)
+        return walk(root, legacy=legacy)
+
+    monkeypatch.setattr(agent_config, "_date_context_walk", counting_walk)
+    chain = _worker_chain(20)
+    agent_config.parse_agent_document({**chain, "version": "1.2"})
+    assert calls == [True]
+    calls.clear()
+    agent_config.parse_multi_agent_document(
+        {"version": "1.3", "type": "multi_agent", "manager": chain}
+    )
+    assert calls == [False]
+    calls.clear()
+    agent_config.parse_agent_document(chain["workers"]["w"])
+    assert calls == [False]

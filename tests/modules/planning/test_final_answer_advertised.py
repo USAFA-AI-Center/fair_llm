@@ -69,17 +69,12 @@ def test_multi_action_planner_advertises_final_answer():
     assert FINAL_ANSWER_TOOL in _system_prompt(planner)
 
 
-# The call shape of the final_answer sentinel, stated once in the catalog
-# and once in each planner's format instruction. A model that sees a JSON
-# example call on every other catalog entry and no shape on final_answer
-# answers with a JSON object, and the user reads that object as the answer.
-_SHAPE_LINE = (
-    "    tool_input: the complete answer for the user as plain text, not a JSON object"
-)
-_FORMAT_RULE = (
-    "For 'final_answer', tool_input is the complete answer for the user "
-    "as plain text, not a JSON object."
-)
+# The call shape of the final_answer sentinel, stated once, in its catalog
+# entry. A model that sees a JSON example call on every other catalog entry
+# and no shape on final_answer answers with a JSON object, and the user reads
+# that object as the answer.
+_SHAPE = "the complete answer for the user as plain text, not a JSON object"
+_SHAPE_LINE = f"    tool_input: {_SHAPE}"
 
 
 def _planners():
@@ -128,26 +123,20 @@ def test_final_answer_shape_renders_through_the_tool_catalog(planner) -> None:
 
 
 @pytest.mark.parametrize("planner", _planners(), ids=_PLANNER_IDS)
-def test_format_instruction_states_the_final_answer_shape(planner) -> None:
+def test_format_instruction_leaves_the_final_answer_shape_to_the_catalog(
+    planner,
+) -> None:
     text = " ".join(_response_format(planner).split())
-    assert _FORMAT_RULE in text
-    # The generic tool_input rule excludes the sentinel instead of covering it.
+    assert _SHAPE not in text
     assert "complete answer as a string" not in text
     assert "whose tool_input is the complete answer." not in text
 
 
-def test_simple_react_json_object_rule_excludes_final_answer() -> None:
-    text = " ".join(
-        _response_format(
-            SimpleReActPlanner(llm=None, tool_registry=_registry())
-        ).split()
-    )
-    rule_at = text.index(_FORMAT_RULE)
-    generic_at = text.index(
-        "For every other tool, tool_input is the value itself for a tool "
-        "with one input field, or a JSON object mapping field names to values"
-    )
-    assert rule_at < generic_at
+def test_every_system_prompt_states_the_final_answer_shape_once() -> None:
+    for planner in _planners():
+        system_prompt = _system_prompt(planner)
+        assert system_prompt.count(_SHAPE) == 1, type(planner).__name__
+        assert system_prompt.count(_SHAPE_LINE) == 1, type(planner).__name__
 
 
 def _shipped_tool_names() -> set[str]:

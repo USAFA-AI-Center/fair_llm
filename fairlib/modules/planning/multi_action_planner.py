@@ -2,8 +2,8 @@
 """Multi-action ReAct planner.
 
 A planner whose per-turn output carries several tool calls under one
-Thought, so an agent can issue independent calls in one turn and let the
-executor dispatch them side-effect-aware.
+Thought, so an agent can issue several calls in one turn; the executor
+decides which run at the same time from each tool's declared side effect.
 
 The contract is JSON: one object with a 'thought' string and an 'actions'
 array, each element an object with 'tool_name' and 'tool_input'. A turn
@@ -24,6 +24,8 @@ from typing import List, Optional, Union
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
+from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
+from fairlib.core.limits import bounded
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
@@ -37,7 +39,6 @@ from fairlib.core.message import (
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder
 from fairlib.modules.planning.base_text_planner import (
-    FINAL_ANSWER_INPUT_RULE,
     BaseTextPlanner,
     final_answer_text,
     final_answer_tool_input,
@@ -55,12 +56,15 @@ logger = get_logger(__name__)
 
 
 class MultiActionReActPlanner(BaseTextPlanner):
-    """A ReAct planner that can issue several independent tool calls per turn.
+    """A ReAct planner that can issue several tool calls per turn.
 
-    Returns a ToolCallBatch for every tool-calling turn (a single-call turn
-    is a batch of one) and a FinalAnswer when the model emits the
-    'final_answer' action. A custom prompt_builder has the mandatory JSON
-    format instructions merged automatically.
+    The executor decides which calls of a turn run at the same time; the
+    catalog states that schedule from each tool's declared side effect, and
+    the format rules state only the per-turn ceiling. Returns a
+    ToolCallBatch for every tool-calling turn (a single-call turn is a batch
+    of one) and a FinalAnswer when the model emits the 'final_answer'
+    action. A custom prompt_builder has the mandatory JSON format
+    instructions merged automatically.
     """
 
     # The base tool_registry setter rejects None.
@@ -109,25 +113,19 @@ class MultiActionReActPlanner(BaseTextPlanner):
         """
         return [
             FormatInstruction(
-                "# --- RESPONSE FORMAT (MANDATORY JSON) ---\n"
                 "Your entire response MUST be a single, valid JSON object with exactly "
                 "two top-level keys: 'thought' and 'actions'.\n\n"
                 "1.  thought: a string explaining your reasoning for this turn.\n"
                 "2.  actions: a non-empty array. Each element is an object with "
-                "'tool_name' (string) and 'tool_input': a JSON object mapping the tool's "
-                "input field names to values, or the value itself for a tool with one "
-                f"input field. {FINAL_ANSWER_INPUT_RULE}\n\n"
-                "Put SEVERAL actions in the array only when they are INDEPENDENT and "
-                "could run at the same time (for example, several lookups that do not "
-                "depend on each other's result). If one action's input depends on "
-                "another's result, emit just that one action this turn and wait for "
-                f"its Observation. Never issue more than {self._max_actions_per_turn} "
-                "actions in one turn; split larger work across turns. To finish, "
-                "emit a single action whose tool_name is 'final_answer'.",
+                "'tool_name' (string) and 'tool_input': exactly the input that tool's "
+                "entry in the tool list shows (its 'Example call' object with your "
+                "values, or plain text where the entry says so).\n\n"
+                f"A turn holds at most {self._max_actions_per_turn} actions. "
+                "An input can use only results you have already seen in an "
+                "Observation.",
                 name="response_format",
             ),
             FormatInstruction(
-                "# --- JSON RULES ---\n"
                 "- ALWAYS use double quotes for all keys and string values.\n"
                 "- Do NOT include any text or markdown (like ```json) outside the JSON object.\n"
                 "- 'final_answer' must be the only action in the array when you use it.",
@@ -135,6 +133,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
             ),
         ]
 
+    # A final answer ends the turn, so its catalog line says it stands alone.
     _final_answer_summary = (
         "Use this as the only action to provide the final answer when the task "
         "is complete."
@@ -178,10 +177,12 @@ class MultiActionReActPlanner(BaseTextPlanner):
         a user turn in position, like the default.
         """
         # tool_call_id belongs only on role="tool" messages, so it is not
-        # carried here.
+        # carried here. The tag is bounded because a name the registry did
+        # not resolve is model text; a registered name is never that long.
+        tag = bounded(tool_name, MAX_QUOTED_KEY_CHARS)
         return Message(
             role="user",
-            content=f"{OBSERVATION_PREFIX}[{tool_name}] {observation}",
+            content=f"{OBSERVATION_PREFIX}[{tag}] {observation}",
             metadata={OBSERVATION_MARKER_KEY: True},
         )
 

@@ -58,6 +58,7 @@ from tests.modules.conftest import (
     _stat_fields,
     _wait_gone,
     _wait_group_gone,
+    host_loader,
     linux_only,
     supported_host_only,
     task_scope_only,
@@ -2884,12 +2885,8 @@ def _with_sh(directory: Path) -> str:
 
 
 def _loader() -> str:
-    """The loader this host's own programs name, which the library roots cover."""
-    head = Path(_INTERPRETER).read_bytes()[:4096]
-    start = head.find(b"/lib")
-    if start < 0:
-        pytest.skip("the interpreter names no loader this test can read")
-    return head[start : head.index(b"\0", start)].decode()
+    """The loader this host's own programs name, resolved, read apart from confinement."""
+    return host_loader()
 
 
 class _LoudList(list):
@@ -3457,6 +3454,24 @@ class TestALoaderOutsideTheInterpretersLibraries:
         assert str(loader) in text
         assert "system library" in text
 
+    @pytest.mark.parametrize("named", ["directory", "missing", "relative"])
+    def test_a_loader_that_is_not_an_absolute_file_is_refused_naming_why(
+        self, search_dir, foreign_roots, named
+    ):
+        loader = {
+            "directory": _loader_directory(),
+            "missing": os.path.join(_loader_directory(), "fairlib-no-such-ld.so"),
+            "relative": os.path.basename(_loader()),
+        }[named]
+        _elf(search_dir / "fairlib-probe-elf", loader)
+        with pytest.raises(ConfigurationError) as info:
+            bounded_runner.resolve_executables(["fairlib-probe-elf"], "test")
+        text = str(info.value)
+        assert "fairlib-probe-elf" in text
+        assert loader in text
+        reason = "not an absolute path" if named == "relative" else "not a file"
+        assert reason in text
+
     def test_a_loader_directory_no_read_root_may_be_is_refused_naming_the_cause(
         self, search_dir, foreign_roots, monkeypatch
     ):
@@ -3499,72 +3514,6 @@ class TestALoaderOutsideTheInterpretersLibraries:
             tmp_path, _declaring("fairlib-probe-elf"), IsolationLevel.ISOLATED
         )
         assert _loader_directory() in seen["grants"]["read_dirs"]
-
-
-@pytest.fixture
-def split_usr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A host root whose /lib and /usr/lib are separate directories.
-
-    That is the layout of a host whose /usr is not merged. The system
-    library trees are the root's, and the twin across /usr is taken inside
-    the root.
-    """
-    root = tmp_path.resolve() / "host"
-    for tree in ("lib", "usr/lib"):
-        _made(root / tree / "x86_64-linux-gnu")
-    (root / "usr" / "lib" / "x86_64-linux-gnu" / "ld-linux.so.2").write_bytes(b"")
-    (root / "lib" / "x86_64-linux-gnu" / "ld-linux.so.2").write_bytes(b"")
-    monkeypatch.setattr(
-        bounded_runner,
-        "_SYSTEM_LIBRARY_TREES",
-        (str(root / "lib"), str(root / "usr" / "lib")),
-    )
-    twin = bounded_runner._usr_twin
-    monkeypatch.setattr(
-        bounded_runner,
-        "_usr_twin",
-        lambda directory: str(root) + twin(directory[len(str(root)) :]),
-    )
-    return root
-
-
-class TestALoaderDirectoryOnAHostWhoseUsrIsNotMerged:
-    """The loader's directory is granted with its twin across /usr."""
-
-    def test_the_twin_is_the_same_directory_on_the_other_side_of_usr(self):
-        assert bounded_runner._usr_twin("/usr/lib/x") == "/lib/x"
-        assert bounded_runner._usr_twin("/lib/x") == "/usr/lib/x"
-
-    @pytest.mark.parametrize("side", ["usr/lib", "lib"])
-    def test_both_directories_are_granted(self, split_usr, side):
-        loader = split_usr / side / "x86_64-linux-gnu" / "ld-linux.so.2"
-        found = bounded_runner._loader_directories(
-            str(loader), confinement.InterpreterLayout.current()
-        )
-        both = {
-            str(split_usr / "usr" / "lib" / "x86_64-linux-gnu"),
-            str(split_usr / "lib" / "x86_64-linux-gnu"),
-        }
-        assert isinstance(found, tuple)
-        assert found[0] == str(loader.parent)
-        assert set(found) == both
-
-    def test_a_twin_inside_a_never_granted_tree_is_refused(
-        self, split_usr, monkeypatch
-    ):
-        twin = split_usr / "lib" / "x86_64-linux-gnu"
-        monkeypatch.setattr(
-            confinement,
-            "_NEVER_GRANTED_TREES",
-            (*confinement._NEVER_GRANTED_TREES, str(split_usr / "lib")),
-        )
-        loader = split_usr / "usr" / "lib" / "x86_64-linux-gnu" / "ld-linux.so.2"
-        found = bounded_runner._loader_directories(
-            str(loader), confinement.InterpreterLayout.current()
-        )
-        assert isinstance(found, str)
-        assert str(twin) in found
-        assert "never granted" in found
 
 
 def _crafted_elf(
@@ -4949,3 +4898,50 @@ class TestAnIsolatedRunIsNamedForItsTool:
         text = str(info.value)
         assert _entry("spin") in text
         assert "module path" not in text and "granted path" not in text
+
+
+_REFUSED_LOADER = "it is loaded by /nix/store/x/ld-linux.so.2, which lies elsewhere"
+
+
+@linux_only
+class TestTheLoaderRefusalReachesTheCaller:
+    """A refused loader grant the handshake attests is named on a load failure only."""
+
+    def _handshake(self) -> str:
+        return f"handshake(library_refusal={_REFUSED_LOADER!r})"
+
+    def test_a_raised_import_error_names_it(self, tmp_path):
+        raised = "{'type_name': 'ImportError', 'text': 'libgcc_s.so.1: cannot open'}"
+        body = f"send(fd, {self._handshake()} + result('raised', raised={raised}))\n"
+        result = _run_fake(tmp_path, body)
+        assert result.raised is not None
+        assert result.raised.type_name == "ImportError"
+        assert result.raised.text.startswith("libgcc_s.so.1: cannot open")
+        assert _REFUSED_LOADER in result.raised.text
+
+    def test_a_module_that_did_not_import_names_it(self, tmp_path):
+        body = (
+            f"send(fd, {self._handshake()} + result('not_importable', "
+            "text='ImportError: libz.so.1'))\nos._exit(65)\n"
+        )
+        with pytest.raises(SandboxWorkerError) as caught:
+            _run_fake(tmp_path, body)
+        assert "ImportError: libz.so.1" in str(caught.value)
+        assert _REFUSED_LOADER in str(caught.value)
+
+    def test_a_run_that_returned_is_unchanged(self, tmp_path):
+        body = f"send(fd, {self._handshake()} + result(value=[1, None]))\n"
+        result = _run_fake(tmp_path, body)
+        assert result.value == [1, None] and result.raised is None
+
+    def test_another_raise_is_unchanged(self, tmp_path):
+        raised = "{'type_name': 'ValueError', 'text': 'bad'}"
+        body = f"send(fd, {self._handshake()} + result('raised', raised={raised}))\n"
+        result = _run_fake(tmp_path, body)
+        assert result.raised == RaisedInChild("ValueError", "bad")
+
+    def test_a_raised_import_error_without_a_reason_is_unchanged(self, tmp_path):
+        raised = "{'type_name': 'ImportError', 'text': 'no libz'}"
+        body = f"send(fd, handshake() + result('raised', raised={raised}))\n"
+        result = _run_fake(tmp_path, body)
+        assert result.raised == RaisedInChild("ImportError", "no libz")

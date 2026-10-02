@@ -296,3 +296,13 @@ logging:
 text_hygiene:
   strip_invisible: false
   collapse_untrusted: false
+
+# --- Prompts ---
+# Prompt features PromptBuilder renders. Off by default. temporal_context puts
+# the current time (local ISO-8601 to the second with its UTC offset, and the
+# English weekday) in its own section after the role. temporal_context_time
+# pins that instant: a quoted ISO-8601 time with an offset, such as
+# "2026-09-29T00:45:10-06:00"; null reads the clock at each render.
+prompts:
+  temporal_context: false
+  temporal_context_time: null

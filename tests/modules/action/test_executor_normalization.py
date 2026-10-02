@@ -390,7 +390,7 @@ def test_a_key_given_to_a_tool_that_takes_no_input_is_refused(tool_input):
         asyncio.run(ToolExecutor(registry).aexecute("probe", tool_input))
     assert tool.received == []
     assert "'x'" in str(caught.value)
-    assert caught.value.schema_hint == "    (no input)"
+    assert caught.value.schema_hint == "    (no input)\n    Example call: {}"
 
 
 def test_a_payload_tool_receives_an_object_without_the_input_key_as_json_text():
@@ -1101,6 +1101,13 @@ _FENCE = "`" * 3
 def test_a_fenced_tool_input_is_refused_with_the_hint(text):
     error = _refused(GrepInput, text)
     assert "wrapped in a code fence" in str(error)
+
+
+def test_the_fenced_input_refusal_asks_for_the_one_taught_shape():
+    """The refusal names the catalog's JSON object, never a second call shape."""
+    error = _refused(GrepInput, _FENCE + "\ndef add\n" + _FENCE)
+    assert "send a JSON object with the fields below" in str(error)
+    assert "value itself" not in str(error)
 
 
 def test_one_json_string_literal_is_its_value_for_a_single_text_field():

@@ -9,6 +9,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** the prompt's time line is `PromptBuilder.temporal_context`
+  (default off; `None` follows the setting `prompts.temporal_context`). When
+  on, the system prompt carries `Current time: <local ISO-8601 to the second
+  with UTC offset> (<English weekday>)` in its own `Current Time` section right
+  after the role section; `prompts.temporal_context_time` pins the instant (an
+  ISO-8601 time with an offset; null reads the clock at each render).
+  `PromptBuilder.render_temporal_context()` returns the line or None. The
+  builder attribute is read when a planner prepares its builder; set it before
+  the first plan or call `invalidate_prompt_cache()`. It is True, False or
+  None; any other value is refused with `ConfigurationError` naming its
+  type. Example Workflows render before Output Format, so the format rules
+  close the system prompt. Removed: `DateContextMixin` (with
+  `enhance_with_date`), `PromptBuilder.date_context`,
+  `get_date_context_line`, the `include_date_context` keyword (the keyword is
+  `build_system_prompt_string(*, temporal_context=None)`),
+  `PromptCapture.date_context`, `PromptRendered.date_context`, and
+  `fairlib.utils.rag_prompts` (`RAGPromptBuilder`, which nothing imported).
+  Agent config documents, single and multi-agent, are version 1.3:
+  `prompts.content.temporal_context` (a strict bool or null) loads;
+  `resolved_settings.prompts` records the resolved switch and the configured
+  pin (null when the clock is read; never a clock reading), and is absent when
+  the planner's capture reports neither, and its `temporal_context_time` is
+  printable ASCII; a `prompts.rendered.date_context` key loads and is dropped
+  in a 1.0-1.2 document and is refused in a 1.3 or version-less document, the
+  root document's version deciding for every node it holds (a document whose
+  version is unsupported reports the version); a worker chain too deep to
+  validate is a `ConfigurationError` from `parse_agent_document`,
+  `parse_multi_agent_document` and `deterministic_view`; 1.0-1.2 documents
+  load unchanged otherwise. Migration: the time line is off
+  unless turned on; to keep one, set `prompts.temporal_context: true` or
+  `builder.temporal_context = True`. Replace `builder.date_context = None` with
+  `builder.temporal_context = False`, and `include_date_context=False` with
+  `temporal_context=False`. Build the string you need from
+  `datetime.now().astimezone()` where code called
+  `DateContextMixin().get_current_date_context()`.
+
+- **Breaking:** a planner whose `max_actions_per_turn` is above 1
+  (`MultiActionReActPlanner`) shows each tool's declared effect in its catalog
+  and one generated sentence, the first catalog line, saying which adjacent
+  calls run at the same time, from `SideEffect.parallel_safe` and
+  `tool_dispatch.parallel_read_only`, the rule `AbstractToolExecutor` states;
+  `PromptBuilder.add_tool_registry(registry, *, show_scheduling=False)` and
+  `ToolCatalogEntry(..., *, side_effect=None, parallel_read_only=True)` render
+  it. `MultiActionReActPlanner` states the per-turn ceiling and one data-flow
+  fact ("An input can use only results you have already seen in an
+  Observation."), and its `final_answer` catalog line says to use it as the
+  only action; the executor decides what runs together. Every text planner
+  teaches one call shape: `tool_input` is exactly what that tool's catalog
+  entry shows, its `Example call` object with the model's values or plain
+  text where the entry says so; a tool with no input fields shows
+  `Example call: {}` (a tool whose schema allows any key shows none), in the
+  catalog and in the refusal hint alike; there is no planner header under the
+  builder's and no Markdown formatting (the "```json" fence is named only as
+  what not to write); the `final_answer` input rule is stated once, in its
+  catalog entry (`FINAL_ANSWER_INPUT_RULE` is removed). ReAct's
+  `absolute_rule` format entry is removed; its rule is a `json_rules` bullet,
+  and an application may name its own format entry `absolute_rule`. The
+  unknown-tool refusal text is
+  `Unknown tool '<name>'. The tools are: <registered names>.`, or
+  `Unknown tool '<name>'. No tools are registered.` when there are none, or
+  `Unknown tool '<name>'. The registered tools could not be listed.` when the
+  registry fails to list them (logged as a registry defect) (the name quoted
+  bounded, also as the error's `tool_name`; kind TOOL_NOT_FOUND unchanged).
+  A registry whose `get_by_name` returns None gets the same refusal, and
+  `MultiActionReActPlanner`'s observation tag quotes the name bounded alike.
+  Every tool-input refusal asks for a JSON object with the schema's fields,
+  including the refusal of input wrapped in a code fence.
+  Prompt snapshots regenerated; the continuation text is unchanged.
+
 - **Breaking:** the message-role contract on `AbstractChatModel`. An adapter
   sends messages as given: the leading run of system messages is the system
   instruction, and a system message after any non-system message is refused
@@ -1253,6 +1322,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The isolated child reads the system library directory the interpreter's
+  dynamic loader lies in, with its twin across `/usr`, so a standalone
+  interpreter such as setup-python's or uv's imports fairlib in the child:
+  an extension module loads `libgcc_s.so.1` from that directory. The
+  directory must lie in a system library tree and pass the read-root
+  refusal; `/` and `/usr` are never granted whole. The loader must be an
+  absolute path that resolves to a regular file; a loader that names a
+  directory, nothing, or a relative path grants no directory; a declared
+  program with such a loader is refused with the reason. The ELF loader
+  reader and the loader-directory rule live in `confinement`, shared with
+  the declared-program grant of `bounded_runner`. The selftest entry point
+  `load_library` reports whether the child can load a shared library.
+  When the loader's directory cannot be granted (a loader outside the
+  system library trees, as on NixOS or Guix, a directory the read roots
+  refuse, or a loader that is not a file), the run is not refused: the child
+  states the reason in its handshake, and the parent names it, bounded, on a
+  raised `ImportError`, `ModuleNotFoundError` or `OSError`, on the
+  `not_importable` status, and on every `internal` status, a failure of the
+  child itself with fairlib's own import among them. A run that completes,
+  any other raise or status, and a run whose grant takes carry no note. The
+  note is bounded on its own, apart from the cut of the child's text.
+  `confinement.interpreter_loader_refusal` gives the reason from the same
+  answer `library_paths` grants from.
+
+- `ToolExecutor.aexecute_batch` schedules a call whose registry lookup raises
+  any exception as MUTATING; the lookup's failure is that call's typed failed
+  result inside the batch, and the other calls run. KeyboardInterrupt and
+  SystemExit propagate. `ToolExecutor.aexecute` raises such a failure as a
+  `ToolInvocationError` wrapping the registry's error, like every other
+  dispatch-path failure. Every lookup failure quotes the tool name bounded,
+  in the message and as the error's `tool_name`; a `ToolInvocationError`
+  from the lookup keeps its kind, and an untyped one is logged once as a
+  registry defect naming the registry's type and the exception's type.
+
+- A chat model without vision refuses with `ConfigurationError` a message
+  whose `images` read raises anything other than a fairlib error, naming the
+  adapter class and the exception's type and text; a fairlib error from the
+  read passes unchanged.
+
+- A validator-approved rewrite is stored with the usage of the model call
+  that wrote it, on the one-shot and the streaming rewrite path.
+
 - `SummarizingMemory` measures a message list by the messages it holds: a
   token estimate is cached per message for one pass, never a list's result
   under the list's address, so a cheap snip that brings the history under
@@ -1448,9 +1559,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SideEffect.parallel_safe`: true for `READ_ONLY` and `EXTERNAL_READ`; the one
+  predicate `ToolExecutor` schedules by and the catalog renders from.
+  `scheduling_side_effect(tool)` (fairlib.core.interfaces.tools): the declared
+  SideEffect member, else MUTATING (missing, None or any other value), the one
+  read the executor and the catalog use; `ToolCallResult.side_effect` and the
+  scheduled groups carry MUTATING for a tool declaring no member.
+
+- `render_side_effect_hint` and `render_scheduling_rule` in
+  `fairlib.core.prompts`.
+
+- `AppSettings.prompts` (`PromptsSettings`: `temporal_context`,
+  `temporal_context_time`); `PromptContent.temporal_context`;
+  `PromptCapture.temporal_context` and `PromptCapture.temporal_context_time`
+  (Optional); `ResolvedSettings.prompts` (`PromptsRecord`).
+
+- The evaluation condition `C0P`: C0 with every prompt feature fairlib ships
+  turned on, the time pinned (`PROMPT_FEATURES` in
+  `fairlib.evaluation.conditions`, the overlay a condition spreads to turn
+  them on).
+
 - `docs/evaluation/`: the measured grid summary at the C0 baseline (bef007bc)
   and at the portable message shape (67bfa904), and their diff under the
   regression rule (18 cells, none regressed).
+
+- `docs/evaluation/`: the grid at the prompt-language head (5b59d5f6)
+  against a same-day control at 9dc94c80: 16 of 18 cells within the
+  regression rule, two MultiAction cells regressed (hf-gemma3-12b 21 -> 19,
+  ollama-llama31-8b 20 -> 16). The six MultiAction cells re-measured at
+  048eb50d, where MultiAction states that an input uses only results already
+  seen in an Observation, against the same control: none regressed
+  (hf-gemma3-12b 21 -> 21, ollama-llama31-8b 20 -> 21).
 
 - `demos/demo_request_shape_across_routes.py`: one agent on a HuggingFace, an
   Ollama and a Gemini model, printing each request's role sequence from

@@ -25,6 +25,7 @@ from fairlib.core.agent_config import (
     DefaultModelOverlay,
     ModelSection,
     MultiAgentConfigDocument,
+    PromptsRecord,
     ResolvedSettings,
     SanitizerRecord,
     StreamingRecord,
@@ -95,6 +96,16 @@ def _within_step_ceiling(value: int, key: str) -> int:
     return value
 
 
+def _prompts_record_from_capture(capture: PromptCapture) -> Optional[PromptsRecord]:
+    """The prompts record a capture reports, or None when it reports no switch."""
+    if capture.temporal_context is None:
+        return None
+    return PromptsRecord(
+        temporal_context=capture.temporal_context,
+        temporal_context_time=capture.temporal_context_time,
+    )
+
+
 def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
     """Build resolved_settings from planner capture plus global AppSettings."""
     if capture.sanitizer_enabled is None:
@@ -130,6 +141,7 @@ def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
                 max_parallel_tools=settings.tool_dispatch.max_parallel_tools,
             ),
             default_model=overlay,
+            prompts=_prompts_record_from_capture(capture),
         )
     except AttributeError as exc:
         raise ConfigurationError(
@@ -278,7 +290,7 @@ class AgentFactory:
             )
             manager_doc.workers = workers
             return MultiAgentConfigDocument(
-                version="1.2",
+                version="1.3",
                 type="multi_agent",
                 manager=manager_doc,
                 max_delegation_steps=manager.max_steps,
@@ -493,7 +505,7 @@ class AgentFactory:
                             is_worker=True,
                         )
             return AgentConfigDocument(
-                version="1.2",
+                version="1.3",
                 type="agent",
                 snapshot_id=new_snapshot_id(),
                 description=description,

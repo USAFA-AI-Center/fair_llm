@@ -809,3 +809,48 @@ def test_a_malformed_alias_declaration_refuses_every_option_check(
     with pytest.raises(ConfigurationError, match="provider_option_aliases") as info:
         model._checked_call_options({"max_tokens": 5})
     assert fragment in str(info.value)
+
+
+def _message_whose_images_read_raises(exc):
+    """A Message subclass whose images read raises exc once it is built."""
+    from fairlib.core.message import Message
+
+    class _RaisingImagesMessage(Message):
+        armed = False
+
+        def __getattribute__(self, name):
+            if name == "images" and type(self).armed:
+                raise exc
+            return super().__getattribute__(name)
+
+    message = _RaisingImagesMessage(role="user", content="hi")
+    _RaisingImagesMessage.armed = True
+    return message
+
+
+def test_an_images_read_that_raises_is_a_configuration_error():
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    message = _message_whose_images_read_raises(RuntimeError("images exploded"))
+    with pytest.raises(ConfigurationError) as info:
+        AbstractChatModel._refuse_images_without_vision(
+            _ReaderModel(_record(vision=False)), [message]
+        )
+    text = str(info.value)
+    assert "_ReaderModel" in text
+    assert "RuntimeError" in text
+    assert "images exploded" in text
+    assert type(info.value.__cause__) is RuntimeError
+
+
+def test_a_fairlib_error_from_an_images_read_passes_unchanged():
+    from fairlib.core.errors import InvalidAgentInputError
+    from fairlib.core.interfaces.llm import AbstractChatModel
+
+    raised = InvalidAgentInputError("the images are not readable")
+    message = _message_whose_images_read_raises(raised)
+    with pytest.raises(InvalidAgentInputError) as info:
+        AbstractChatModel._refuse_images_without_vision(
+            _ReaderModel(_record(vision=False)), [message]
+        )
+    assert info.value is raised

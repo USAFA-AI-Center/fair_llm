@@ -28,7 +28,6 @@ from fairlib.core.message import (
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder
 from fairlib.modules.planning.base_text_planner import (
-    FINAL_ANSWER_INPUT_RULE,
     BaseTextPlanner,
     final_answer_text,
     final_answer_tool_input,
@@ -105,21 +104,16 @@ class SimpleReActPlanner(BaseTextPlanner):
         """
         return [
             FormatInstruction(
-                "# --- YOUR RESPONSE FORMAT (MANDATORY) ---\n"
                 "On every turn, you MUST provide your reasoning in a 'Thought' and your action in an 'Action' block.\n"
                 "Your response must use this exact key-value format:\n\n"
                 "Thought: [Your analysis and step-by-step reasoning for what to do next.]\n"
                 "Action:\n"
                 "tool_name: [The name of the ONE tool to use, or 'final_answer']\n"
-                "tool_input: [The input for that tool, or the complete final answer for the user.]\n\n"
+                "tool_input: [Exactly the input that tool's entry shows: its "
+                "'Example call' object with your values, or plain text where the "
+                "entry says so.]\n\n"
                 "The Action block is the 'tool_name:' line, then the 'tool_input:' "
-                "line. Never write the tool name and its input together on one line.\n"
-                f"{FINAL_ANSWER_INPUT_RULE}\n"
-                "For every other tool, tool_input is the value itself for a tool "
-                "with one input field, or a JSON object mapping field names to "
-                "values, for example:\n"
-                "tool_name: [the name of the tool]\n"
-                'tool_input: {"host": "ok-plc", "port": 502}\n\n'
+                "line. Never write the tool name and its input together on one line.\n\n"
                 "==> IMPORTANT: Every Action block carries BOTH lines, 'tool_name:' "
                 "and then 'tool_input:'. Your response MUST end immediately after "
                 "that Action block.",
