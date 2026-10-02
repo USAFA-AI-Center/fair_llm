@@ -4898,3 +4898,50 @@ class TestAnIsolatedRunIsNamedForItsTool:
         text = str(info.value)
         assert _entry("spin") in text
         assert "module path" not in text and "granted path" not in text
+
+
+_REFUSED_LOADER = "it is loaded by /nix/store/x/ld-linux.so.2, which lies elsewhere"
+
+
+@linux_only
+class TestTheLoaderRefusalReachesTheCaller:
+    """A refused loader grant the handshake attests is named on a load failure only."""
+
+    def _handshake(self) -> str:
+        return f"handshake(library_refusal={_REFUSED_LOADER!r})"
+
+    def test_a_raised_import_error_names_it(self, tmp_path):
+        raised = "{'type_name': 'ImportError', 'text': 'libgcc_s.so.1: cannot open'}"
+        body = f"send(fd, {self._handshake()} + result('raised', raised={raised}))\n"
+        result = _run_fake(tmp_path, body)
+        assert result.raised is not None
+        assert result.raised.type_name == "ImportError"
+        assert result.raised.text.startswith("libgcc_s.so.1: cannot open")
+        assert _REFUSED_LOADER in result.raised.text
+
+    def test_a_module_that_did_not_import_names_it(self, tmp_path):
+        body = (
+            f"send(fd, {self._handshake()} + result('not_importable', "
+            "text='ImportError: libz.so.1'))\nos._exit(65)\n"
+        )
+        with pytest.raises(SandboxWorkerError) as caught:
+            _run_fake(tmp_path, body)
+        assert "ImportError: libz.so.1" in str(caught.value)
+        assert _REFUSED_LOADER in str(caught.value)
+
+    def test_a_run_that_returned_is_unchanged(self, tmp_path):
+        body = f"send(fd, {self._handshake()} + result(value=[1, None]))\n"
+        result = _run_fake(tmp_path, body)
+        assert result.value == [1, None] and result.raised is None
+
+    def test_another_raise_is_unchanged(self, tmp_path):
+        raised = "{'type_name': 'ValueError', 'text': 'bad'}"
+        body = f"send(fd, {self._handshake()} + result('raised', raised={raised}))\n"
+        result = _run_fake(tmp_path, body)
+        assert result.raised == RaisedInChild("ValueError", "bad")
+
+    def test_a_raised_import_error_without_a_reason_is_unchanged(self, tmp_path):
+        raised = "{'type_name': 'ImportError', 'text': 'no libz'}"
+        body = f"send(fd, handshake() + result('raised', raised={raised}))\n"
+        result = _run_fake(tmp_path, body)
+        assert result.raised == RaisedInChild("ImportError", "no libz")

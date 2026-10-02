@@ -2707,3 +2707,80 @@ class TestTheInterpretersOwnLoaderDirectory:
         assert confinement.library_paths(layout) == confinement.library_paths(
             _layout(STANDALONE)
         )
+
+
+class TestWhyTheInterpretersLoaderDirectoryIsNotGranted:
+    """interpreter_loader_refusal names what library_paths leaves out, or None."""
+
+    def test_no_reason_when_the_library_roots_hold_the_loader(self) -> None:
+        directory = _host_loader_directory()
+        layout = _layout(STANDALONE, libdir=directory, loader=host_loader())
+        assert confinement.interpreter_loader_refusal(layout) is None
+
+    def test_no_reason_when_the_loaders_directory_is_granted(self) -> None:
+        directory = _host_loader_directory()
+        layout = _layout(STANDALONE, loader=host_loader())
+        assert directory in confinement.library_paths(layout)
+        assert confinement.interpreter_loader_refusal(layout) is None
+
+    def test_no_reason_for_an_interpreter_that_names_no_loader(self) -> None:
+        assert confinement.interpreter_loader_refusal(_layout(STANDALONE)) is None
+
+    def test_no_reason_for_the_running_interpreter(self) -> None:
+        layout = InterpreterLayout.current()
+        assert confinement.interpreter_loader_refusal(layout) is None
+
+    def test_a_loader_outside_the_system_library_trees_is_named(
+        self, tmp_path: Path
+    ) -> None:
+        loader = tmp_path / "private" / "ld-private.so"
+        loader.parent.mkdir()
+        loader.write_bytes(b"")
+        layout = _layout(STANDALONE, loader=str(loader))
+        reason = confinement.interpreter_loader_refusal(layout)
+        assert reason is not None
+        assert str(loader) in reason
+        assert "outside the system library directories" in reason
+        assert confinement.library_paths(layout) == confinement.library_paths(
+            _layout(STANDALONE)
+        )
+
+    def test_a_loader_that_is_not_a_file_is_named(self) -> None:
+        directory = _host_loader_directory()
+        layout = _layout(STANDALONE, loader=directory)
+        reason = confinement.interpreter_loader_refusal(layout)
+        assert reason is not None and "not a file" in reason
+
+    def test_a_directory_the_read_roots_refuse_is_named(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        directory = _host_loader_directory()
+        monkeypatch.setattr(
+            confinement,
+            "directory_grant_refusal",
+            lambda path, layout: f"The read root {path} is never granted.",
+        )
+        layout = _layout(STANDALONE, loader=host_loader())
+        reason = confinement.interpreter_loader_refusal(layout)
+        assert reason is not None
+        assert directory in reason and "is never granted" in reason
+        assert directory not in confinement.library_paths(layout)
+
+    def test_the_grant_and_the_reason_come_from_one_answer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: list[str] = []
+
+        def refusing(loader: str, layout: object, held: object = ()) -> str:
+            asked.append(loader)
+            return f"it is loaded by {loader}, which is refused here"
+
+        monkeypatch.setattr(confinement, "loader_directories", refusing)
+        layout = _layout(STANDALONE, loader=host_loader())
+        assert confinement.library_paths(layout) == confinement.library_paths(
+            _layout(STANDALONE)
+        )
+        assert confinement.interpreter_loader_refusal(layout) == (
+            f"it is loaded by {host_loader()}, which is refused here"
+        )
+        assert asked == [host_loader(), host_loader()]

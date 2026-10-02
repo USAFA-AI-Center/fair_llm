@@ -1334,15 +1334,8 @@ def loader_directories(
     return tuple(directories)
 
 
-def library_paths(layout: InterpreterLayout) -> list[str]:
-    """The interpreter's library directories as it reports them, links and all.
-
-    When the interpreter keeps its libraries apart from the system's, its
-    loader's directory and that directory's twin across /usr are among
-    them: the loader finds the C runtime's companion libraries there, which
-    an extension module the child imports may need. A loader outside the
-    system library trees, or a directory the read roots refuse, adds none.
-    """
+def _own_library_paths(layout: InterpreterLayout) -> list[str]:
+    """The library directories the interpreter reports, before its loader's."""
     paths = [
         layout.stdlib,
         layout.platstdlib,
@@ -1354,14 +1347,44 @@ def library_paths(layout: InterpreterLayout) -> list[str]:
         nested = os.path.join(layout.libdir, layout.multiarch)
         if os.path.isdir(nested):
             paths.append(nested)
-    paths = [path for path in paths if path]
-    if layout.loader:
-        found = loader_directories(
-            layout.loader, layout, [_real(path) for path in paths]
-        )
-        if not isinstance(found, str):
-            paths += found
+    return [path for path in paths if path]
+
+
+def _loader_grant(
+    layout: InterpreterLayout, paths: Sequence[str]
+) -> Union[tuple[str, ...], str]:
+    """The directories the interpreter's loader adds to paths, or why it adds none."""
+    if not layout.loader:
+        return ()
+    return loader_directories(layout.loader, layout, [_real(path) for path in paths])
+
+
+def library_paths(layout: InterpreterLayout) -> list[str]:
+    """The interpreter's library directories as it reports them, links and all.
+
+    When the interpreter keeps its libraries apart from the system's, its
+    loader's directory and that directory's twin across /usr are among
+    them: the loader finds the C runtime's companion libraries there, which
+    an extension module the child imports may need. A loader outside the
+    system library trees, or a directory the read roots refuse, adds none,
+    and interpreter_loader_refusal says why.
+    """
+    paths = _own_library_paths(layout)
+    found = _loader_grant(layout, paths)
+    if not isinstance(found, str):
+        paths += found
     return paths
+
+
+def interpreter_loader_refusal(layout: InterpreterLayout) -> Optional[str]:
+    """Why library_paths holds no directory for the interpreter's loader, or None.
+
+    None when the interpreter names no loader, when its own library
+    directories hold the loader, or when the loader's directory is granted.
+    The reason is the one the grant itself gave, so the two never disagree.
+    """
+    found = _loader_grant(layout, _own_library_paths(layout))
+    return found if isinstance(found, str) else None
 
 
 def library_roots(layout: InterpreterLayout) -> list[str]:

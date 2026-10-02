@@ -963,9 +963,13 @@ class TestLiveness:
             )
         )
         deadline = time.monotonic() + PATIENCE_SECONDS
-        while not pid_file.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        pids = json.loads(pid_file.read_text())
+        pids = None
+        while pids is None and time.monotonic() < deadline:
+            try:
+                pids = json.loads(pid_file.read_text())
+            except (OSError, ValueError):
+                time.sleep(0.05)
+        assert pids is not None, f"{pid_file} never held a list of pids"
         child.extra_pids.extend(pids)
         assert len(pids) == 2 and all(_pid_alive(pid) for pid in pids)
 
@@ -1720,3 +1724,82 @@ class TestTheIsolatedChildsWorkRoot:
         code = child.finish()
         assert code == 0, child.stderr
         assert child.frames[1]["value"] == 3
+
+
+# Runs as the child process in place of the worker script: the worker's own
+# confinement module is loaded, its loader grant is made to refuse, and the
+# request is served with the worker's own main.
+_REFUSED_LOADER_SHIM_SOURCE = """
+import importlib.util, os, sys
+worker_path = sys.argv[1]
+spec = importlib.util.spec_from_file_location("bounded_worker_under_test", worker_path)
+worker = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = worker
+spec.loader.exec_module(worker)
+real_load = worker._load_confinement
+
+def load():
+    module = real_load()
+    if not isinstance(module, str):
+        def refusing(loader, layout, held=()):
+            return "it is loaded by " + loader + ", which is refused in this test"
+        module.loader_directories = refusing
+    return module
+
+worker._load_confinement = load
+os._exit(worker.main())
+"""
+
+
+def _refused_loader_shim() -> list[str]:
+    return [sys.executable, "-I", "-c", _REFUSED_LOADER_SHIM_SOURCE, str(WORKER_PATH)]
+
+
+@linux_only
+class TestTheLibraryRefusalInTheHandshake:
+    def test_a_bounded_child_attests_no_reason(self, spawn):
+        child, code = _run(spawn, _request("echo", {"value": 1}))
+        assert code == 0, child.stderr
+        assert child.frames[0][protocol.FIELD_LIBRARY_REFUSAL] is None
+
+    @isolation_supported
+    def test_an_isolated_child_whose_loader_is_granted_attests_none(
+        self, spawn, tmp_path
+    ):
+        child = spawn(extra_env=_key_free_settings(tmp_path))
+        child.send(_request("echo", {"value": 2}, required="isolated"))
+        code = child.finish()
+        assert code == 0, child.stderr
+        assert child.frames[0][protocol.FIELD_LIBRARY_REFUSAL] is None
+        assert child.frames[1]["value"] == 2
+
+    @isolation_supported
+    def test_a_refused_loader_grant_is_attested_and_a_run_still_completes(
+        self, spawn, tmp_path
+    ):
+        child = spawn(_refused_loader_shim(), _key_free_settings(tmp_path))
+        child.send(_request("echo", {"value": 4}, required="isolated"))
+        code = child.finish()
+        assert code == 0, child.stderr
+        reason = child.frames[0][protocol.FIELD_LIBRARY_REFUSAL]
+        assert isinstance(reason, str)
+        assert "which is refused in this test" in reason
+        assert child.frames[1] == {
+            "frame": protocol.FRAME_RESULT,
+            "status": protocol.STATUS_OK,
+            "value": 4,
+        }
+
+    @isolation_supported
+    def test_a_refused_loader_grant_comes_before_an_import_failure(
+        self, spawn, tmp_path
+    ):
+        child = spawn(_refused_loader_shim(), _key_free_settings(tmp_path))
+        child.send(_request("no_such_package_anywhere.module:run", required="isolated"))
+        code = child.finish()
+        assert code == protocol.EXIT_CODES[protocol.STATUS_NOT_IMPORTABLE]
+        handshake, result = child.frames
+        assert (
+            "which is refused in this test" in handshake[protocol.FIELD_LIBRARY_REFUSAL]
+        )
+        assert result["status"] == protocol.STATUS_NOT_IMPORTABLE

@@ -1332,3 +1332,84 @@ class TestAGrantSwappedRightAfterTheParentsWalk:
         assert list(outside.iterdir()) == []
         assert isinstance(raised, ToolInvocationError)
         assert str(out) in text and "link" in text, text
+
+
+# An entry point whose library does not load, as an extension module's
+# companion library fails to when the loader cannot read its directory.
+_LOAD_FAILURE_SOURCE = """
+from fairlib.core.sandbox import bounded_entry_point
+
+
+@bounded_entry_point
+def load_companion(fail):
+    if fail:
+        raise ImportError("libcompanion.so.1: cannot open shared object file")
+    return "loaded"
+"""
+
+# The worker with its confinement module's loader grant refused, as on a
+# host whose loader lies outside the system library trees.
+_REFUSED_LOADER_SHIM_SOURCE = """
+import importlib.util, os, sys
+sys.path.insert(0, {root!r})
+spec = importlib.util.spec_from_file_location("_fairlib_worker_via_shim", {worker!r})
+worker = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = worker
+spec.loader.exec_module(worker)
+real_load = worker._load_confinement
+
+def load():
+    module = real_load()
+    if not isinstance(module, str):
+        def refusing(loader, layout, held=()):
+            return "it is loaded by " + loader + ", which this host cannot grant"
+        module.loader_directories = refusing
+    return module
+
+worker._load_confinement = load
+os._exit(worker.main())
+"""
+
+
+@supported_host_only
+class TestARefusedLoaderGrantIsNamedOnTheLoadFailure:
+    """The caller sees why a library did not load, and only when one did not."""
+
+    def _run(self, project: _Project, refused: bool, fail: bool) -> Any:
+        if refused:
+            shim = project.root.parent / "shim" / "refused_loader_shim.py"
+            shim.write_text(
+                _REFUSED_LOADER_SHIM_SOURCE.format(
+                    root=str(project.root), worker=protocol.__file__
+                )
+            )
+            project.manager._bounded_runner = BoundedRunner(str(shim))
+        name = _unique("load_app")
+        (project.root / f"{name}.py").write_text(_LOAD_FAILURE_SOURCE)
+        project.module(name)
+        return project.manager.run_bounded(
+            f"{name}:load_companion",
+            {"fail": fail},
+            bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+            required=ISOLATED,
+        )
+
+    def test_the_load_failure_names_the_refused_grant(self, project):
+        result = self._run(project, refused=True, fail=True)
+        assert result.isolation is ISOLATED
+        assert result.raised is not None
+        assert result.raised.type_name == "ImportError"
+        assert result.raised.text.startswith("libcompanion.so.1: cannot open")
+        assert "loader directory" in result.raised.text
+        assert "which this host cannot grant" in result.raised.text
+
+    def test_a_run_that_loads_is_unchanged_under_a_refused_grant(self, project):
+        result = self._run(project, refused=True, fail=False)
+        assert result.completed and result.value == "loaded"
+
+    def test_a_load_failure_where_the_grant_took_names_nothing(self, project):
+        result = self._run(project, refused=False, fail=True)
+        assert result.raised is not None
+        assert result.raised.text == (
+            "libcompanion.so.1: cannot open shared object file"
+        )

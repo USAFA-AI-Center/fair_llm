@@ -96,29 +96,33 @@ MAX_REQUEST_BYTES.
 
 Reply. A run that reaches the entry point's import writes exactly two
 frames. The first is the handshake, written by this file alone before any
-code of the entry point's module runs: frame, protocol, isolation (the level
-applied, which is the level the request requires), pid, group_leader,
+code of the entry point's module runs: frame, protocol, isolation (the
+level applied, which is the level the request requires), pid, group_leader,
 address_space_bytes, file_size_bytes and core_bytes (the limits read back
-from the kernel, null meaning none), tasks_max (the task limit of the cgroup
-the child runs in, read back from the cgroup v2 files when the request
-bounds tasks, null when it does not or when that cgroup has none), dumpable
-(the flag read back, null when it could not be cleared), threads_pinned,
-wall_backstop_seconds and int_max_str_digits. The second is the result:
-frame, status, and value when the status is ok, raised (type_name and text,
-with kind when the entry point raised a tool failure that has one, and
-denied, an object of grant_kind and resource, when that failure is a
-capability denial) when it is raised, or text for every other status. Under
-ok and raised it also carries artifacts when the request asks for them and
-the entry point left any: an object mapping the name of each regular file at
-the top level of the working directory to its bytes in base64, read after
-the entry point ended, never through a symbolic link, and no more than
+from the kernel, null meaning none), tasks_max (the task limit of the
+cgroup the child runs in, read back from the cgroup v2 files when the
+request bounds tasks, null when it does not or when that cgroup has none),
+dumpable (the flag read back, null when it could not be cleared),
+threads_pinned, wall_backstop_seconds, int_max_str_digits and
+library_refusal (why an isolated child was granted no directory for its
+interpreter's loader, at most LIBRARY_REFUSAL_CHARS characters, null when
+the grant took or the run is not isolated; the parent names it on a failure
+to import or load). The second is the result: frame, status, and value when
+the status is ok, raised (type_name and text, with kind when the entry
+point raised a tool failure that has one, and denied, an object of
+grant_kind and resource, when that failure is a capability denial) when it
+is raised, or text for every other status. Under ok and raised it also
+carries artifacts when the request asks for them and the entry point left
+any: an object mapping the name of each regular file at the top level of
+the working directory to its bytes in base64, read after the entry point
+ended, never through a symbolic link, and no more than
 ARTIFACT_BYTES_CEILING bytes in all. A file that could not be read is left
 out and named, with the reason, on descriptor 2. Files over the ceiling
 refuse an ok result with the not_serializable status, and leave a raised
 result as it is, without files and with a note in its text. It is written
-after the entry point's code ran and deserves no trust. A failure before the
-handshake writes the result frame alone. A request that gives the child no
-usable result descriptor - a malformed frame, or a result_fd that is
+after the entry point's code ran and deserves no trust. A failure before
+the handshake writes the result frame alone. A request that gives the child
+no usable result descriptor - a malformed frame, or a result_fd that is
 missing, out of range or not open - leaves no reply channel: the child
 writes one line of reason to descriptor 2, writes no frame, and exits with
 the bad_request code. The statuses are a closed set, and EXIT_CODES gives
@@ -283,6 +287,7 @@ FIELD_CORE_BYTES = "core_bytes"
 FIELD_DUMPABLE = "dumpable"
 FIELD_THREADS_PINNED = "threads_pinned"
 FIELD_WALL_BACKSTOP_SECONDS = "wall_backstop_seconds"
+FIELD_LIBRARY_REFUSAL = "library_refusal"
 FIELD_STATUS = "status"
 FIELD_VALUE = "value"
 FIELD_RAISED = "raised"
@@ -418,6 +423,9 @@ _CONFINEMENT_FILE = "confinement.py"
 _CONFINEMENT_MODULE = "_fairlib_bounded_confinement"
 _TASK_DIRECTORY = "/proc/self/task"
 _FAILURE_LINE_CHARS = 400
+
+LIBRARY_REFUSAL_CHARS = 1000
+"""The longest library_refusal a handshake states, and the parent reads."""
 
 
 def _tasks_limit(
@@ -889,6 +897,13 @@ def bounded_text(text: str, cap: int) -> str:
     return text[:cap]
 
 
+def attested_library_refusal(reason: Optional[str]) -> Optional[str]:
+    """The handshake's library_refusal for reason: bounded text, or None."""
+    if reason is None:
+        return None
+    return bounded_text(reason, LIBRARY_REFUSAL_CHARS)
+
+
 def describe_exception(exc: BaseException, cap: int) -> tuple[str, str]:
     """Return an exception's type name and message as plain bounded text.
 
@@ -1232,6 +1247,7 @@ class _Worker:
         self._attested: dict[str, object] = {}
         self._work_dir = ""
         self._confinement_module: Union[ModuleType, str, None] = None
+        self._library_refusal: Optional[str] = None
 
     def run(self) -> int:
         """Serve one request and return the exit code."""
@@ -1366,6 +1382,7 @@ class _Worker:
             FIELD_THREADS_PINNED: list(PINNED_THREAD_VARIABLES),
             FIELD_WALL_BACKSTOP_SECONDS: backstop,
             FIELD_INT_MAX_STR_DIGITS: sys.get_int_max_str_digits(),
+            FIELD_LIBRARY_REFUSAL: attested_library_refusal(self._library_refusal),
         }
         return None
 
@@ -1377,7 +1394,9 @@ class _Worker:
         work directory it names, which must be the directory this child runs
         in. The child must lead its own process group, because the
         signal scope names that group. Every step is checked, and a step
-        that does not take refuses the run: nothing runs half confined.
+        that does not take refuses the run: nothing runs half confined. A
+        loader directory the rule set could not grant refuses nothing; its
+        reason is kept for the handshake.
         """
         if not sys.platform.startswith("linux"):
             return "The isolated level runs on Linux only."
@@ -1398,9 +1417,10 @@ class _Worker:
         refusal = module.work_root_refusal(table, request.work_dir)
         if refusal is not None:
             return refusal
+        layout = module.InterpreterLayout.current()
         rules = module.build_rule_set(
             request.work_dir,
-            module.InterpreterLayout.current(),
+            layout,
             read_dirs=(*request.origin_read_dirs, *request.grant_read_dirs),
             read_files=(*request.origin_read_files, *request.grant_read_files),
             list_dirs=request.origin_list_dirs,
@@ -1415,6 +1435,7 @@ class _Worker:
         )
         if isinstance(rules, str):
             return rules
+        self._library_refusal = module.interpreter_loader_refusal(layout)
         scope = (
             module.SignalScope(pid=os.getpid(), pgid=os.getpid())
             if module.signal_scope_needed(support.landlock_abi)
