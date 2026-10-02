@@ -130,3 +130,145 @@ def test_the_kv_filter_stops_at_the_close_of_the_text_string():
         'tool_input: {"text": "Paris."}\nMore prose.'
     )
     assert _run(KVFinalAnswerStreamFilter(), list(reply)) == "Paris."
+
+
+def _committed_answer(reply: str) -> str:
+    """The final-answer text ReActPlanner commits for reply, or "" when it reads no answer."""
+    from fairlib.core.errors import PlannerParseError
+    from fairlib.core.message import FinalAnswer
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.planning.react_planner import ReActPlanner
+    from tests.modules.planning.scripted_model import ReplyModel
+
+    planner = ReActPlanner(
+        llm=ReplyModel(""), tool_registry=ToolRegistry(), stream=False
+    )
+    try:
+        step = planner._parse_json_action(reply)
+    except PlannerParseError:
+        return ""
+    return step.text if isinstance(step, FinalAnswer) else ""
+
+
+_SURROGATE_ANSWER = "smile \U0001f600 end"
+
+# Replies the planner reads; the filter streams exactly the text it commits.
+_READ_REPLIES = {
+    "indented": json.dumps(
+        {
+            "thought": "t",
+            "action": {"tool_name": "final_answer", "tool_input": {"text": ANSWER}},
+        },
+        indent=4,
+    ),
+    "spaces-around-colons": (
+        '{ "thought" :  "t" , "action" : { "tool_name" : "final_answer" , '
+        '"tool_input" : { "text" : "spaced" } } }'
+    ),
+    "surrogate-pair-escape": json.dumps(
+        {
+            "thought": "t",
+            "action": {
+                "tool_name": "final_answer",
+                "tool_input": {"text": _SURROGATE_ANSWER},
+            },
+        }
+    ),
+    "lone-surrogate-escape": (
+        '{"thought": "t", "action": {"tool_name": "final_answer", '
+        '"tool_input": {"text": "a\\ud800b"}}}'
+    ),
+    "markers-inside-the-thought": json.dumps(
+        {
+            "thought": '"tool_name": "final_answer", "tool_input": {"text": "no"}',
+            "action": {"tool_name": "calc", "tool_input": {"expression": "1"}},
+        }
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_READ_REPLIES))
+def test_the_filter_streams_what_the_parser_commits_at_every_split(name):
+    reply = _READ_REPLIES[name]
+    committed = _committed_answer(reply)
+    assert (committed == "") is (name == "markers-inside-the-thought")
+    for split_at in range(len(reply) + 1):
+        chunks = [reply[:split_at], reply[split_at:]]
+        assert _run(JsonFinalAnswerStreamFilter(), chunks) == committed
+
+
+def test_a_reply_cut_inside_the_answer_streams_the_text_read_so_far():
+    cut = REACT_FINAL[: REACT_FINAL.index("two")]
+    assert _committed_answer(cut) == ""
+    assert _run(JsonFinalAnswerStreamFilter(), list(cut)) == 'Line "one".\nLine '
+
+
+def test_a_repeated_text_key_streams_the_first_text_only():
+    reply = (
+        '{"thought": "t", "action": {"tool_name": "final_answer", '
+        '"tool_input": {"text": "first", "text": "second"}}}'
+    )
+    assert _committed_answer(reply) == ""
+    assert _run(JsonFinalAnswerStreamFilter(), list(reply)) == "first"
+
+
+def test_a_final_answer_first_in_a_batch_streams_its_text_before_the_refusal():
+    reply = _multi(
+        [
+            {"tool_name": "final_answer", "tool_input": {"text": "early"}},
+            {"tool_name": "calc", "tool_input": {"expression": "1"}},
+        ]
+    )
+    assert _run(JsonFinalAnswerStreamFilter(), list(reply)) == "early"
+
+
+def test_a_text_key_nested_below_the_input_is_not_the_answer():
+    reply = (
+        '{"thought": "t", "action": {"tool_name": "final_answer", '
+        '"tool_input": {"meta": {"text": "nested"}, "text": "real"}}}'
+    )
+    assert _run(JsonFinalAnswerStreamFilter(), list(reply)) == "real"
+
+
+def _within(seconds, call):
+    import signal
+
+    def expired(signum, frame):
+        raise AssertionError(f"took longer than {seconds} s")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        return call()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def test_a_long_held_text_is_counted_not_rejoined_per_delta():
+    head = '{"thought": "x", "actions": [{"tool_input": {"text": "'
+    tail = '"}, "tool_name": "final_answer"}]}'
+    deltas = [head] + ["a"] * 200_000 + [tail]
+    out = _within(2.0, lambda: _run(JsonFinalAnswerStreamFilter(), deltas))
+    assert out == "a" * 200_000
+
+
+def test_many_string_values_deep_in_the_reply_are_read_in_linear_time():
+    deltas = ['{"a": ' + "[" * 250] + ['"v", '] * 600_000
+    assert _within(3.0, lambda: _run(JsonFinalAnswerStreamFilter(), deltas)) == ""
+
+
+def test_a_reply_nested_deeper_than_the_json_depth_cap_streams_nothing():
+    from fairlib.core.json_utils import MAX_JSON_DEPTH
+
+    def reply(depth):
+        nest = "[" * depth + "]" * depth
+        return (
+            '{"thought": "t", "pad": ' + nest + ', "action": {"tool_name": '
+            '"final_answer", "tool_input": {"text": "after"}}}'
+        )
+
+    assert _run(JsonFinalAnswerStreamFilter(), [reply(MAX_JSON_DEPTH - 1)]) == "after"
+    stream_filter = JsonFinalAnswerStreamFilter()
+    assert _run(stream_filter, [reply(MAX_JSON_DEPTH)]) == ""
+    assert len(stream_filter._stack) <= MAX_JSON_DEPTH

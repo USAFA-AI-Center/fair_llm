@@ -426,21 +426,32 @@ def render_scheduling_rule(parallel_read_only: bool) -> str:
 _KEYS_NAMED = 8
 
 
-def undeclared_keys_message(tool_name: str, paths: Sequence[str]) -> str:
+def undeclared_keys_message(
+    tool_name: str, paths: Sequence[str], *, unread: bool = False
+) -> str:
     """The refusal of a tool input holding keys its schema does not declare (pydantic's extra_forbidden).
 
     Each key path is the model's text, so it is quoted and bounded to
     MAX_QUOTED_KEY_CHARS; the first few are named and the rest counted.
+    unread states that errors were left unread, so the count is a lower
+    bound.
     """
     named = ", ".join(
         repr(bounded(path, MAX_QUOTED_KEY_CHARS)) for path in paths[:_KEYS_NAMED]
     )
-    rest = len(paths) - _KEYS_NAMED
-    listed = named if rest <= 0 else f"{named} and {rest} more"
     return (
         f"Input for tool '{tool_name}' has keys the tool does not declare: "
-        f"{listed}; send only the fields below, each under the key shown."
+        f"{named}{_more(len(paths), unread, ' and')}; send only the fields "
+        "below, each under the key shown."
     )
+
+
+def _more(count: int, unread: bool, joiner: str) -> str:
+    """The tail that counts what a refusal does not name; at least, when errors were left unread."""
+    rest = count - _KEYS_NAMED
+    if rest > 0:
+        return f"{joiner} {'at least ' if unread else ''}{rest} more"
+    return f"{joiner} more not read" if unread else ""
 
 
 # The longest pydantic error message a refusal quotes for one error.
@@ -455,6 +466,29 @@ _ERRORS_READ = 10000
 # model or TypedDict level's, and a dataclass's.
 _UNDECLARED_KEY_ERRORS = frozenset({"extra_forbidden", "unexpected_keyword_argument"})
 
+# The pydantic error types whose message carries text read from the input
+# (a parser's own error text, the tag the input named, an offset it held).
+# A refusal writes each from its type and the schema's context alone.
+_TYPE_MESSAGES = {
+    "uuid_parsing": "Input should be a valid UUID",
+    "url_parsing": "Input should be a valid URL",
+    "url_syntax_violation": "Input should be a URL of strict syntax",
+    "json_invalid": "Invalid JSON",
+    "date_parsing": "Input should be a valid date",
+    "date_from_datetime_parsing": "Input should be a valid date or datetime",
+    "datetime_parsing": "Input should be a valid datetime",
+    "datetime_from_date_parsing": "Input should be a valid datetime or date",
+    "datetime_object_invalid": "Input should be a valid datetime object",
+    "time_parsing": "Input should be in a valid time format",
+    "time_delta_parsing": "Input should be a valid timedelta",
+    "timezone_offset": "Input should have the timezone offset the schema requires",
+    "bytes_invalid_encoding": "Input should be validly encoded data",
+    "get_attribute_error": "An attribute of the input could not be read",
+    "iteration_error": "The input could not be iterated",
+    "mapping_type": "Input should be a valid mapping",
+    "no_such_attribute": "The input names an attribute the object does not have",
+}
+
 
 def input_errors_message(
     tool_name: str, schema: object, errors: Sequence[Mapping[str, Any]]
@@ -462,17 +496,23 @@ def input_errors_message(
     """The refusal of a tool input pydantic refused, written from its errors with no input value in it.
 
     errors is pydantic's error list read without input values or URLs
-    (ValidationError.errors(include_input=False, include_url=False)), so no
-    value the input holds, a secret included, reaches the text. Each error's
-    loc is read against the schema's input JSON Schema: a segment at a union
-    position is the label of a member, not a key, and is dropped, so a path
-    is the dotted keys and indexes the model wrote. Of a union's members,
-    the one with the fewest errors is reported (each of them on a tie). At
-    most the first _ERRORS_READ errors are read. When any error is an
+    (ValidationError.errors(include_input=False, include_url=False)). The
+    text names the paths and keys of the input, never a value it holds: a
+    pydantic message whose text carries something read from the input (a
+    parser's error, the tag a discriminated union read) is written from the
+    error's type and the schema's context instead (_error_text). The message
+    of an adopter's own validator (a value_error or assertion_error, or an
+    error type pydantic does not define) is that validator's text, quoted
+    as it wrote it. Each error's loc is read against the schema's input JSON
+    Schema: a segment at a union position is the label of a member, not a
+    key, and is dropped, so a path is the dotted keys and indexes the model
+    wrote. Of a union's members, the one with the fewest errors is reported
+    (each of them on a tie). At most the first _ERRORS_READ errors are read,
+    and a count past them is stated as a lower bound. When any error is an
     undeclared key (extra_forbidden, or unexpected_keyword_argument for a
     dataclass), the refusal is undeclared_keys_message naming those paths;
-    otherwise it names each error's path and pydantic's message, bounded,
-    the first few named and the rest counted.
+    otherwise it names each error's path and message, bounded, the first
+    few named and the rest counted.
 
     Raises:
         ConfigurationError: as input_json_schema.
@@ -480,6 +520,7 @@ def input_errors_message(
     root = input_json_schema(schema)
     defs = root.get("$defs")
     reader = _LocReader(defs if exact_isinstance(defs, dict) else {})
+    unread = len(errors) > _ERRORS_READ
     numbered = [
         (_error_loc(error), (order, error))
         for order, error in enumerate(errors[:_ERRORS_READ])
@@ -493,17 +534,45 @@ def input_errors_message(
         if error.get("type") in _UNDECLARED_KEY_ERRORS:
             undeclared[dotted] = None
         elif not undeclared:
-            text = bounded(error.get("msg", ""), _ERROR_TEXT_CHARS)
+            text = bounded(_error_text(error), _ERROR_TEXT_CHARS)
             quoted = repr(bounded(dotted, MAX_QUOTED_KEY_CHARS))
             others[f"{quoted}: {text}" if dotted else text] = None
     if undeclared:
-        return undeclared_keys_message(tool_name, list(undeclared))
+        return undeclared_keys_message(tool_name, list(undeclared), unread=unread)
     lines = list(others)
-    listed = "; ".join(lines[:_KEYS_NAMED])
-    if len(lines) > _KEYS_NAMED:
-        listed = f"{listed}; and {len(lines) - _KEYS_NAMED} more"
+    listed = "; ".join(lines[:_KEYS_NAMED]) + _more(len(lines), unread, "; and")
     name = _class_label(schema)
     return f"Input for tool '{tool_name}' did not match its schema {name}: {listed}"
+
+
+def _error_text(error: Mapping[str, Any]) -> str:
+    """One pydantic error's message, with nothing in it read from the input.
+
+    A type whose message carries input text is written from _TYPE_MESSAGES;
+    a discriminated union's tag error names the expected tags, not the one
+    read. An empty message is named by the error's type.
+    """
+    kind = error.get("type")
+    kind_text = exact_str(kind) if exact_isinstance(kind, str) else type_name(kind)
+    if kind_text == "union_tag_invalid":
+        context = error.get("ctx")
+        expected = (
+            dict.get(context, "expected_tags")
+            if exact_isinstance(context, dict)
+            else None
+        )
+        if exact_isinstance(expected, str):
+            return (
+                "Input tag does not match any of the expected tags: "
+                f"{exact_str(expected)}"
+            )
+        return "Input tag does not match any of the expected tags"
+    fixed = _TYPE_MESSAGES.get(kind_text)
+    if fixed is not None:
+        return fixed
+    message = error.get("msg")
+    text = exact_str(message) if exact_isinstance(message, str) else ""
+    return text or f"failed the check {kind_text!r}"
 
 
 def _class_label(schema: object) -> str:

@@ -43,6 +43,7 @@ from pydantic import (
     AfterValidator,
     AliasChoices,
     AliasGenerator,
+    AnyUrl,
     BaseModel,
     ConfigDict,
     Field,
@@ -53,6 +54,7 @@ from pydantic import (
     SecretStr,
     ValidationError,
     field_serializer,
+    field_validator,
     model_serializer,
 )
 from pydantic.dataclasses import dataclass as pydantic_dataclass
@@ -307,6 +309,109 @@ def test_no_input_value_and_at_most_a_few_errors_are_written():
         )
     assert "hunter" not in message
     assert "and 23 more" in message
+
+
+class _Echoing(BaseModel):
+    tagged: Optional[Annotated[Union[_A, _B], Field(discriminator="kind")]] = None
+    ident: Optional[uuid.UUID] = None
+    when: Optional[datetime.datetime] = None
+    link: Optional[AnyUrl] = None
+    data: Optional[Json[int]] = None
+
+
+@pytest.mark.parametrize(
+    ("value", "echo"),
+    [
+        ({"tagged": {"kind": "SECRET-tag"}}, "SECRET"),
+        ({"ident": "QQQQ-zzzz"}, "Q"),
+        ({"when": "SECRET-2020"}, "SECRET"),
+        ({"link": "SECRET relative"}, "SECRET"),
+        ({"data": "SECRET{"}, "SECRET"),
+    ],
+    ids=["union-tag", "uuid", "datetime", "url", "json"],
+)
+def test_a_pydantic_message_that_carries_input_text_is_written_from_its_type(
+    value, echo
+):
+    with pytest.raises(ToolInputValidationError) as caught:
+        validate_tool_input(_Echoing, value, tool_name="probe")
+    assert echo not in str(caught.value)
+
+
+def test_a_union_tag_refusal_names_the_expected_tags():
+    with pytest.raises(ToolInputValidationError) as caught:
+        validate_tool_input(_Echoing, {"tagged": {"kind": "z"}}, tool_name="probe")
+    assert "expected tags: 'a', 'b'" in str(caught.value)
+
+
+def test_every_pydantic_message_that_carries_input_text_has_a_type_message():
+    from pydantic_core._pydantic_core import list_all_errors
+
+    from fairlib.core.prompts import schema_render
+
+    input_fields = (
+        "{error}",
+        "{tag}",
+        "{tz_actual}",
+        "{attribute}",
+        "{encoding_error}",
+    )
+    adopter_text = {"value_error", "assertion_error"}
+    carrying = {
+        entry["type"]
+        for entry in list_all_errors()
+        if any(field in entry["message_template_python"] for field in input_fields)
+    }
+    covered = set(schema_render._TYPE_MESSAGES) | {"union_tag_invalid"} | adopter_text
+    assert carrying - covered == set()
+
+
+def test_an_adopter_validator_message_is_quoted_as_it_wrote_it():
+    class _Checked(BaseModel):
+        word: str
+
+        @field_validator("word")
+        @classmethod
+        def _short(cls, value: str) -> str:
+            raise ValueError("the word is not allowed")
+
+    with pytest.raises(ToolInputValidationError) as caught:
+        validate_tool_input(_Checked, {"word": "x"}, tool_name="probe")
+    assert "Value error, the word is not allowed" in str(caught.value)
+
+
+def test_an_empty_pydantic_message_is_named_by_its_type():
+    errors = [{"type": "custom_check", "loc": ("cmd",), "msg": ""}]
+    message = input_errors_message("probe", _Job, errors)
+    assert "'cmd': failed the check 'custom_check'" in message
+
+
+def test_a_count_past_the_errors_read_is_a_lower_bound(monkeypatch):
+    from fairlib.core.prompts import schema_render
+
+    monkeypatch.setattr(schema_render, "_ERRORS_READ", 12)
+    errors = [
+        {
+            "type": "int_type",
+            "loc": ("counts", index),
+            "msg": "Input should be a valid integer",
+        }
+        for index in range(30)
+    ]
+    message = input_errors_message("probe", _Counted, errors)
+    assert "and at least 4 more" in message
+    undeclared = [
+        {"type": "extra_forbidden", "loc": (f"k{index}",), "msg": "Extra inputs"}
+        for index in range(30)
+    ]
+    message = input_errors_message("probe", _Counted, undeclared)
+    assert "and at least 4 more" in message
+    few = [{"type": "extra_forbidden", "loc": ("k",), "msg": "Extra inputs"}] * 13
+    assert "'k' and more not read" in input_errors_message("probe", _Counted, few)
+
+
+class _Counted(BaseModel):
+    counts: List[int]
 
 
 # A string, value or key, that is not UTF-8 text is refused at input.

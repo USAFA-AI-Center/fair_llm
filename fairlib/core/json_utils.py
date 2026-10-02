@@ -584,7 +584,7 @@ def read_json_strict(text: str) -> Any:
         return _decode(text, first_only=False, strict=True)[0]
     except json.JSONDecodeError as exc:
         raise NoJsonValueError(
-            f"The text is not one JSON value: {exc.msg} at line {exc.lineno} "
+            f"The text is not one JSON value: {exc.msg}: line {exc.lineno} "
             f"column {exc.colno}.",
             raw_output=text,
         ) from exc

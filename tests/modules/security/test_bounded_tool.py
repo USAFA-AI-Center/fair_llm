@@ -1561,3 +1561,40 @@ class TestTheWireFormInTheBoundedChild:
         assert result.raised.type_name == "ToolInputValidationError"
         assert "the token is refused" in result.raised.text
         assert "hunter2" not in result.raised.text
+
+
+class _AnyKeyedInput(BaseModel):
+    m: dict[Any, str] = {}
+
+
+class _AnyKeyed(_Echo):
+    input_schema = _AnyKeyedInput
+
+
+class TestDistinctKeysJsonWritesAlike:
+    @pytest.mark.parametrize(
+        "pair",
+        [
+            {1: "int", "1": "text"},
+            {None: "none", "null": "text"},
+            {True: "b", "true": "t"},
+        ],
+        ids=["int-and-text", "none-and-null", "bool-and-true"],
+    )
+    def test_two_keys_that_write_one_text_are_refused_naming_the_field(
+        self, pair
+    ) -> None:
+        from fairlib.core.errors import ToolInputValidationError
+
+        model = _AnyKeyedInput.model_validate({"m": pair})
+        assert len(model.m) == 2
+        with pytest.raises(ToolInputValidationError) as info:
+            bounded_tool_request(_AnyKeyed(), model)
+        assert info.value.tool_name == _AnyKeyed.name
+        assert "'m." in str(info.value)
+        assert "two keys of one map" in str(info.value)
+
+    def test_distinct_texts_cross_in_the_order_they_were_given(self) -> None:
+        model = _AnyKeyedInput.model_validate({"m": {1: "a", "2": "b", None: "c"}})
+        request = bounded_tool_request(_AnyKeyed(), model)
+        assert list(request["tool_input"]["m"]) == ["1", "2", "null"]

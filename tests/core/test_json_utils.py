@@ -1,6 +1,7 @@
 """Tests for json_utils - sanitization and safe parsing of malformed LLM JSON."""
 
 import json
+import math
 
 import pytest
 
@@ -819,3 +820,64 @@ class TestTheStrictRead:
     def test_text_that_is_no_json_value_is_the_no_value_error(self):
         with pytest.raises(NoJsonValueError):
             read_json_strict("not json")
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            '{"a": Infinity}',
+            '{"a": -Infinity}',
+            '{"a": {"b": 1, "b": 2}}',
+            '[{"a": 1, "a": 2}]',
+        ],
+        ids=[
+            "infinity",
+            "negative_infinity",
+            "nested_repeated_key",
+            "repeated_key_in_array",
+        ],
+    )
+    def test_a_value_the_decoder_refuses_is_a_parse_error_not_the_no_value_error(
+        self, text
+    ):
+        with pytest.raises(PlannerParseError) as caught:
+            read_json_strict(text)
+        assert not isinstance(caught.value, NoJsonValueError)
+
+    @pytest.mark.parametrize(
+        "text",
+        ["", "   \n", '\ufeff{"a": 1}', '{"a": 1} trailing'],
+        ids=["empty", "whitespace_only", "byte_order_mark", "trailing_text"],
+    )
+    def test_text_that_holds_no_single_json_value_is_the_no_value_error(self, text):
+        with pytest.raises(NoJsonValueError):
+            read_json_strict(text)
+
+    def test_a_raw_control_character_names_where_it_is_once(self):
+        with pytest.raises(NoJsonValueError) as caught:
+            read_json_strict('"a\nb"')
+        assert "Invalid control character at: line 1 column 3." in str(caught.value)
+        assert "at at" not in str(caught.value)
+
+    def test_a_lone_surrogate_escape_is_read_as_its_code_point(self):
+        assert read_json_strict('"a\\ud800"') == "a\ud800"
+
+    @pytest.mark.parametrize(
+        ("text", "lenient", "read"),
+        [
+            ('{"a": "\\d"}', safe_json_loads, {"a": "\\d"}),
+            ('{"a": "line\none"}', safe_json_loads, {"a": "line\none"}),
+            ('{"a": 1} trailing', lambda text: _first(text)[0], {"a": 1}),
+        ],
+        ids=["invalid_escape", "raw_newline", "trailing_text"],
+    )
+    def test_the_lenient_readers_still_read_what_the_strict_reader_refuses(
+        self, text, lenient, read
+    ):
+        with pytest.raises(PlannerParseError):
+            read_json_strict(text)
+        assert lenient(text) == read
+
+    def test_the_lenient_reader_still_reads_nan(self):
+        with pytest.raises(PlannerParseError):
+            read_json_strict('{"a": NaN}')
+        assert math.isnan(safe_json_loads('{"a": NaN}')["a"])

@@ -20,7 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that once with pydantic's validation-time `extra="forbid"`, and hands the tool the validated instance. Serializers,
   serialization aliases, `exclude` and secret types play no part in input validity, and a validator runs once per
   dict input. Refused with `ToolInputValidationError` (tool name and schema hint): an undeclared key at any depth,
-  named by its dotted path (a union member's label is not part of the path); a model instance that never passed
+  named by its dotted path (a union member's label is not part of the path); the refusal text names the input's paths
+  and keys and none of its values: a pydantic message that carries input text (a parser's error, the tag a
+  discriminated union read) is written from its error type, an empty message is named by its type, and a count past
+  the errors read is stated as a lower bound; an adopter validator's own message is quoted as it wrote it; a model instance that never passed
   validation (`model_construct`), anywhere in the value or as the input itself; any iterable value outside the input
   language (the language is text, dict, list, tuple, set, frozenset and deque with their subclasses, models and
   dataclasses, enum members (a container- or iteration-mixin member is read as its base or refused), IPv4Network and
@@ -35,8 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again, so its non-idempotent validators run once more and its `model_fields_set` is every field it stores. An input
   that one member of an overlapping union takes is accepted. A tool that runs isolated receives the validated input as
   its wire form (validation keys, JSON values) and validates it again in the child; a secret field crosses as its
-  value; NaN, infinity, an integer longer than `sys.get_int_max_str_digits()` digits (4300 by default) and non-UTF-8 bytes (a SecretBytes value included) are refused with `ToolInputValidationError`
-  before any child starts. `register_tool` refuses a schema level that declares `from_attributes=True`. A schema that declares
+  value; NaN, infinity, an integer longer than `sys.get_int_max_str_digits()` digits (4300 by default), non-UTF-8 bytes (a SecretBytes value included) and two keys of one map that JSON writes as the same text (`1` and `"1"`, `None` and `"null"`) are refused with `ToolInputValidationError`
+  naming the field before any child starts. `register_tool` refuses a schema level that declares `from_attributes=True`. A schema that declares
   `extra="allow"` at any level validates with its declared configuration and declares `extra` at every model,
   TypedDict and dataclass level, or `register_tool` refuses it naming the level. Registration refuses aliased fields
   under by-name settings, before/wrap/plain validators on containers, validator-wrapped map keys and integer-literal map
@@ -1630,7 +1633,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   schema, or None; a model that declares `response_schema` names its schema dialect; such a call is refused with
   `ConfigurationError` before transport, and constraints a provider cannot enforce but validation judges are left out
   of what is sent. `ModelRequestEvent.response_schema_digest` states that a call carried a schema. The chat-model
-  conformance suite checks `response_schema_handling`.
+  conformance suite checks `response_schema_handling`. The OpenAI strict dialect reads each schema node once, so unions
+  that share their targets cost one reading per node, and refuses a schema whose unions reach more than 100,000 nodes;
+  its null removal reads each reply value against each node once, and a reply past that cap is returned as written.
 
 - `demos/demo_constrained_tool_input.py`: one planner step on an Ollama and a HuggingFace route printing whether the
   call carried the action schema (from `ModelRequestEvent`), the raw JSON action object and the executor accepting its
@@ -1648,7 +1653,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stream it opens (SimpleReAct's text path: `KEY_VALUE`; ReAct, MultiAction and every constrained call:
   `JSON_ACTION`) through `consume_model_stream(..., reply_format=...)`; `final_answer_stream_filter(reply_format)`
   (None for None) and `JsonFinalAnswerStreamFilter`, which streams a final answer from a reply that opens with `{` and
-  nothing otherwise. `FinalAnswer.raw_text` and `ToolCallBatch.raw_text` (the reply text the step was parsed from; a
+  nothing otherwise; it does constant work per character, counts the text it holds against
+  `limits.planner.max_stream_hold_chars`, and streams nothing more from a reply nested deeper than `MAX_JSON_DEPTH`. `FinalAnswer.raw_text` and `ToolCallBatch.raw_text` (the reply text the step was parsed from; a
   LENGTH refusal's `raw_output` is that text); `TruncatedFinalAnswerEvent`.
 
 - The tool conformance suite checks that an undeclared key is refused

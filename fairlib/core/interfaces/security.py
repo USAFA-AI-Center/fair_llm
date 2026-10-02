@@ -855,7 +855,13 @@ def _tool_input_wire(tool_input: BaseModel, tool_name: str) -> JsonValue:
             made: dict[str, Any] = {}
             for key, child in item.items():
                 text = _json_key_text(key)
-                pending.append((f"{path}.{text}" if path else text, child, made, text))
+                here = f"{path}.{text}" if path else text
+                if text in made:
+                    raise _key_collision(here, tool_name)
+                # A placeholder claims the key now, so a later key that
+                # writes the same text is refused before any value is read.
+                made[text] = None
+                pending.append((here, child, made, text))
             parent[slot] = made
         elif type(item) is list:
             items: list[Any] = [None] * len(item)
@@ -867,6 +873,17 @@ def _tool_input_wire(tool_input: BaseModel, tool_name: str) -> JsonValue:
         else:
             parent[slot] = _wire_leaf(item, path, tool_name)
     return cast(JsonValue, holder["root"])
+
+
+def _key_collision(path: str, tool_name: str) -> ToolInputValidationError:
+    """The refusal of a dict whose distinct keys JSON writes as one key."""
+    return ToolInputValidationError(
+        f"Tool {tool_name!r}: the input field {bounded(path, 80)!r} is written "
+        "by two keys of one map that JSON writes as the same text, so an "
+        "isolated dispatch cannot send the map to its child as it was "
+        "validated.",
+        tool_name=tool_name,
+    )
 
 
 def _json_key_text(key: object) -> str:

@@ -54,11 +54,11 @@ stream is treated as malformed and yields nothing more.
 """
 
 from enum import Enum, auto
-from typing import List, Optional, Tuple, Union
+from typing import List, Optional, Tuple, Union, assert_never
 
 from fairlib.core.events import ReplyFormat
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
-from fairlib.core.json_utils import json_string_literal_text
+from fairlib.core.json_utils import MAX_JSON_DEPTH, json_string_literal_text
 from fairlib.core.limits import limit
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.modules.planning.json_recovery import json_string_literal_end
@@ -254,6 +254,28 @@ class _TextObjectBody:
 # reply: ReAct's single action, or the first action of a MultiAction batch.
 _NAME_PATHS = (("action", "tool_name"), ("actions", 0, "tool_name"))
 _TEXT_PATHS = (("action", "tool_input", "text"), ("actions", 0, "tool_input", "text"))
+# The deepest role path; a string nested deeper is neither the name nor the text.
+_ROLE_DEPTH = max(len(path) for path in _NAME_PATHS + _TEXT_PATHS)
+
+
+class _Expect(Enum):
+    """What the next character outside a string may be."""
+
+    VALUE = auto()
+    VALUE_OR_CLOSE = auto()  # a value, or the close of an empty array
+    KEY = auto()
+    KEY_OR_CLOSE = auto()  # a key, or the close of an empty object
+    COLON = auto()
+    AFTER_VALUE = auto()  # a comma or a close
+
+
+class _Role(Enum):
+    """What the open string is to the filter."""
+
+    KEY = auto()
+    NAME = auto()
+    TEXT = auto()
+    SKIP = auto()
 
 
 class _Frame:
@@ -274,27 +296,27 @@ class JsonFinalAnswerStreamFilter(AbstractStreamFilter):
     tool_input.text streams as it arrives and the filter stops at that
     string's close; a text read before the name is held until the name
     arrives, within limits.planner.max_stream_hold_chars. A reply whose
-    first non-whitespace character is not "{", a malformed reply, or one
-    whose action names another tool streams nothing. One instance serves
-    exactly one stream: create it at stream start and call finish() at the
-    end event.
+    first non-whitespace character is not "{", a malformed reply, one that
+    nests deeper than MAX_JSON_DEPTH, or one whose action names another
+    tool streams nothing. One instance serves exactly one stream: create it
+    at stream start and call finish() at the end event.
     """
 
     def __init__(self) -> None:
         self._done = False
         self._started = False
         self._stack: List[_Frame] = []
-        # What the next character may be: a value, a key, the colon after a
-        # key, a comma or a close after a value, or a value or close at the
-        # start of an array.
-        self._expect = "value"
+        self._expect = _Expect.VALUE
         self._reader: Optional[_StringReader] = None
-        self._role = ""
-        self._captured = ""
+        self._role = _Role.SKIP
+        self._captured: List[str] = []
+        self._captured_chars = 0
         self._in_literal = False
         self._name: Optional[str] = None
         self._held: List[str] = []
+        self._held_chars = 0
         self._text_closed = False
+        self._hold_cap = limit("limits", "planner", "max_stream_hold_chars")
 
     def feed(self, delta: str) -> str:
         out: List[str] = []
@@ -312,10 +334,12 @@ class JsonFinalAnswerStreamFilter(AbstractStreamFilter):
         """End of stream: a text held for a name that never arrived is dropped."""
         self._done = True
         self._held = []
+        self._held_chars = 0
         return ""
 
-    def _path(self) -> Tuple[Union[str, int, None], ...]:
-        return tuple(frame.key for frame in self._stack)
+    def _over_cap(self, chars: int) -> bool:
+        """Whether a held or captured run exceeds the hold cap; 0 holds without limit."""
+        return self._hold_cap > 0 and chars > self._hold_cap
 
     def _read_string(self, text: str, index: int, out: List[str]) -> int:
         """Read the open string from index; route its decoded text by its role."""
@@ -323,16 +347,19 @@ class JsonFinalAnswerStreamFilter(AbstractStreamFilter):
         if reader is None:
             return index
         decoded, end = reader.read(text, index)
-        if self._role == "text":
+        role = self._role
+        if role is _Role.TEXT:
             if self._name == FINAL_ANSWER_TOOL:
                 out.append(decoded)
             else:
                 self._held.append(decoded)
-                if _over_hold("".join(self._held)):
+                self._held_chars += len(decoded)
+                if self._over_cap(self._held_chars):
                     self._done = True
-        elif self._role in ("key", "name"):
-            self._captured += decoded
-            if _over_hold(self._captured):
+        elif role is _Role.KEY or role is _Role.NAME:
+            self._captured.append(decoded)
+            self._captured_chars += len(decoded)
+            if self._over_cap(self._captured_chars):
                 self._done = True
         if reader.closed and not self._done:
             self._reader = None
@@ -341,40 +368,53 @@ class JsonFinalAnswerStreamFilter(AbstractStreamFilter):
 
     def _string_closed(self, out: List[str]) -> None:
         """Act on a string that closed: a key names the next value, the name and text decide."""
-        role, captured = self._role, self._captured
-        self._captured = ""
-        if role == "key":
+        role, captured = self._role, "".join(self._captured)
+        self._captured = []
+        self._captured_chars = 0
+        if role is _Role.KEY:
             self._stack[-1].key = captured
-            self._expect = "colon"
+            self._expect = _Expect.COLON
             return
-        self._expect = "after_value"
-        if role == "name":
+        self._expect = _Expect.AFTER_VALUE
+        if role is _Role.NAME:
             self._name = captured
             if captured != FINAL_ANSWER_TOOL:
                 self._done = True
             elif self._held:
                 out.append("".join(self._held))
                 self._held = []
+                self._held_chars = 0
                 if self._text_closed:
                     self._done = True
-        elif role == "text":
+        elif role is _Role.TEXT:
             self._text_closed = True
             if self._name == FINAL_ANSWER_TOOL:
                 self._done = True
 
-    def _open_string(self, role: str) -> None:
+    def _open_string(self, role: _Role) -> None:
         self._reader = _StringReader()
         self._role = role
-        self._captured = ""
+        self._captured = []
+        self._captured_chars = 0
 
-    def _value_role(self) -> str:
+    def _value_role(self) -> _Role:
         """What the string value at the current position is: the name, the text, or neither."""
-        path = self._path()
+        if len(self._stack) > _ROLE_DEPTH:
+            return _Role.SKIP
+        path = tuple(frame.key for frame in self._stack)
         if path in _NAME_PATHS:
-            return "name"
+            return _Role.NAME
         if path in _TEXT_PATHS:
-            return "text"
-        return "skip"
+            return _Role.TEXT
+        return _Role.SKIP
+
+    def _open(self, is_object: bool) -> None:
+        """Open a container; a reply nested deeper than MAX_JSON_DEPTH streams nothing more."""
+        if len(self._stack) >= MAX_JSON_DEPTH:
+            self._done = True
+            return
+        self._stack.append(_Frame(is_object))
+        self._expect = _Expect.KEY_OR_CLOSE if is_object else _Expect.VALUE_OR_CLOSE
 
     def _step(self, char: str) -> None:
         """Advance over one character outside a string."""
@@ -389,39 +429,39 @@ class JsonFinalAnswerStreamFilter(AbstractStreamFilter):
             if char not in ",]}" and not char.isspace():
                 return
             self._in_literal = False
-            self._expect = "after_value"
+            self._expect = _Expect.AFTER_VALUE
         if char.isspace():
             return
         expect = self._expect
-        if expect in ("value", "value_or_close"):
-            if expect == "value_or_close" and char == "]":
-                self._close(False)
+        if expect is _Expect.VALUE or expect is _Expect.VALUE_OR_CLOSE:
+            if expect is _Expect.VALUE_OR_CLOSE and char == "]":
+                self._close()
             elif char == "{":
-                self._stack.append(_Frame(True))
-                self._expect = "key_or_close"
+                self._open(True)
             elif char == "[":
-                self._stack.append(_Frame(False))
-                self._expect = "value_or_close"
+                self._open(False)
             elif char == '"':
                 self._open_string(self._value_role())
             elif char in ",:]}":
                 self._done = True
             else:
                 self._in_literal = True
-        elif expect in ("key", "key_or_close"):
-            if expect == "key_or_close" and char == "}":
-                self._close(True)
+        elif expect is _Expect.KEY or expect is _Expect.KEY_OR_CLOSE:
+            if expect is _Expect.KEY_OR_CLOSE and char == "}":
+                self._close()
             elif char == '"':
-                self._open_string("key")
+                self._open_string(_Role.KEY)
             else:
                 self._done = True
-        elif expect == "colon":
+        elif expect is _Expect.COLON:
             if char == ":":
-                self._expect = "value"
+                self._expect = _Expect.VALUE
             else:
                 self._done = True
-        else:
+        elif expect is _Expect.AFTER_VALUE:
             self._after_value(char)
+        else:
+            assert_never(expect)
 
     def _after_value(self, char: str) -> None:
         """A comma or a close after a value."""
@@ -431,19 +471,19 @@ class JsonFinalAnswerStreamFilter(AbstractStreamFilter):
         frame = self._stack[-1]
         if char == ",":
             if frame.is_object:
-                self._expect = "key"
+                self._expect = _Expect.KEY
             elif isinstance(frame.key, int):
                 frame.key += 1
-                self._expect = "value"
+                self._expect = _Expect.VALUE
         elif char == ("}" if frame.is_object else "]"):
-            self._close(frame.is_object)
+            self._close()
         else:
             self._done = True
 
-    def _close(self, is_object: bool) -> None:
+    def _close(self) -> None:
         """Close the innermost container; the reply is over when the outermost closes."""
         self._stack.pop()
-        self._expect = "after_value"
+        self._expect = _Expect.AFTER_VALUE
         if not self._stack:
             self._done = True
 

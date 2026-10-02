@@ -48,7 +48,7 @@ import ipaddress
 import json
 import weakref
 from collections import deque
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, Iterable, Mapping, Optional, Sequence, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel, ValidationError
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, model_json_schema
@@ -72,6 +72,8 @@ from fairlib.core.limits import (
 from fairlib.core.message import FINAL_ANSWER_TOOL
 
 __all__ = [
+    "FinalAnswerInput",
+    "action_json_schema",
     "input_json_schema",
     "input_schema_keys",
     "input_schema_required",
@@ -80,6 +82,9 @@ __all__ = [
     "resolve_ref",
     "validate_tool_input",
 ]
+
+# The input schema validate_tool_input validates against, and returns an instance of.
+_InputModel = TypeVar("_InputModel", bound=BaseModel)
 
 # The JSON Schema of each input_schema class, built once per class.
 _SCHEMAS: "weakref.WeakKeyDictionary[type, dict[str, Any]]" = (
@@ -1765,8 +1770,8 @@ def _stored_fields(value: object) -> dict[Any, Any]:
 
 
 def validate_tool_input(
-    schema: type[BaseModel], value: object, *, tool_name: str
-) -> BaseModel:
+    schema: type[_InputModel], value: object, *, tool_name: str
+) -> _InputModel:
     """The one validation of a tool's input: value read as its wire dump, then validated once by pydantic.
 
     value is what a caller hands a tool: a dict, a model instance (of the
@@ -1782,9 +1787,11 @@ def validate_tool_input(
 
     Every refusal is a ToolInputValidationError carrying the tool name and
     the schema hint. Pydantic's errors are written by input_errors_message,
-    which quotes no input value; a value outside the input language, text
-    that is not one JSON value and any other failure inside are refused the
-    same way.
+    whose text names the input's paths and keys and quotes none of its
+    values; a value outside the input language, text that is not one JSON
+    value and any other failure inside are refused the same way. The one
+    text fairlib quotes as written is an adopter validator's own message:
+    what that validator puts in its message is its own.
 
     Raises:
         ToolInputValidationError: when the input is refused.
@@ -1827,9 +1834,8 @@ def validate_tool_input(
         message = (
             f"Input for tool '{tool_name}' cannot be read as a tool input: {_TOO_DEEP}"
         )
-    except (
-        Exception
-    ) as exc:  # a validator or a value raising its own error is refused typed
+    # A validator or a value raising its own error is refused typed.
+    except Exception as exc:
         failure = exc
         message = (
             f"Input for tool '{tool_name}' did not match its schema "
@@ -1854,9 +1860,8 @@ def _raw_text(wire: object) -> Optional[str]:
         return None
     try:
         return json.dumps(wire, default=lambda item: f"<{type_name(item)}>")
-    except (
-        Exception
-    ):  # an integer too long to write, say; the type still says what it was
+    # An integer too long to write, say; the type still says what it was.
+    except Exception:
         return f"<{type_name(wire)}>"
 
 

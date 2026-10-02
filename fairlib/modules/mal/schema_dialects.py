@@ -189,6 +189,11 @@ _MAX_DEPTH = 128
 # The most of a JSON pointer or a keyword a refusal quotes.
 _QUOTED_CHARS = 120
 
+# The most schema nodes one null reading visits. Each node's verdict is
+# kept, so a schema whose unions share their targets is read once per node;
+# the cap bounds the reading of a schema far larger than any tool's.
+_MAX_VISITS = 100_000
+
 
 class _Refused(Exception):
     """A dialect's refusal, carrying its reason; never leaves this module."""
@@ -241,6 +246,10 @@ class _Walk:
         self.defs = cast(Dict[str, Any], defs)
         self.root = root
         self.added: Dict[int, frozenset[str]] = {}
+        # A node's null verdict by its id; None while the node is being read,
+        # so a reference cycle adds no null of its own.
+        self.admits: Dict[int, Optional[bool]] = {}
+        self.visits = 0
         if dialect == ANTHROPIC:
             self.recursion()
         self.sent = self.node(root, "#", 0)
@@ -272,13 +281,30 @@ class _Walk:
         return node
 
     def admits_null(self, node: object, pointer: str, depth: int = 0) -> bool:
-        """Whether a schema node takes null as a value."""
+        """Whether a schema node takes null as a value.
+
+        Each node is read once: its verdict is kept by node, and a node met
+        again while it is being read (a reference cycle) adds no null.
+        """
         if depth > _MAX_DEPTH:
             raise self.refuse("a schema nested this deep", pointer)
         node = self.resolved(node, pointer)
         if type(node) is not dict:
             return node is True
-        schema = cast(Dict[str, Any], node)
+        key = id(node)
+        if key in self.admits:
+            return bool(self.admits[key])
+        self.visits += 1
+        if self.visits > _MAX_VISITS:
+            raise self.refuse(
+                f"a schema whose unions reach more than {_MAX_VISITS} nodes", pointer
+            )
+        self.admits[key] = None
+        verdict = self._admits_null(cast(Dict[str, Any], node), pointer, depth)
+        self.admits[key] = verdict
+        return verdict
+
+    def _admits_null(self, schema: Dict[str, Any], pointer: str, depth: int) -> bool:
         kind = schema.get("type")
         if kind == "null" or (type(kind) is list and "null" in kind):
             return True
@@ -548,6 +574,16 @@ class _Nulls:
         self.defs = cast(Dict[str, Any], defs if type(defs) is dict else {})
         self.root = prepared.schema
         self.removed: List[str] = []
+        # A fit verdict by the ids of the value and the schema node; both stay
+        # alive for the whole reading, so the ids name them.
+        self.fitted: Dict[Tuple[int, int], bool] = {}
+        self.visits = 0
+
+    def visit(self) -> None:
+        """Count one node read, leaving a reply past the cap for validation."""
+        self.visits += 1
+        if self.visits > _MAX_VISITS:
+            raise _Unreadable("visits")
 
     def resolved(self, node: object) -> object:
         for _ in range(len(self.defs) + 1):
@@ -563,11 +599,24 @@ class _Nulls:
         return node
 
     def fits(self, value: object, node: object, depth: int) -> bool:
-        """Whether value has the shape of the schema node, read as far as the reply's tags."""
+        """Whether value has the shape of the schema node, read as far as the reply's tags.
+
+        A verdict is kept per value and node, so unions sharing their
+        targets are read once each.
+        """
         node = self.resolved(node)
         if type(node) is not dict or depth > _MAX_REPLY_DEPTH:
             return node is not False
-        schema = cast(Dict[str, Any], node)
+        key = (id(value), id(node))
+        known = self.fitted.get(key)
+        if known is not None:
+            return known
+        self.visit()
+        verdict = self._fits(value, cast(Dict[str, Any], node), depth)
+        self.fitted[key] = verdict
+        return verdict
+
+    def _fits(self, value: object, schema: Dict[str, Any], depth: int) -> bool:
         if "anyOf" in schema:
             return any(
                 self.fits(value, member, depth + 1) for member in schema["anyOf"]
@@ -601,6 +650,7 @@ class _Nulls:
         node = self.resolved(node)
         if type(node) is not dict:
             return
+        self.visit()
         schema = cast(Dict[str, Any], node)
         members = schema.get("anyOf")
         if type(members) is list:
@@ -634,7 +684,8 @@ def without_added_nulls(text: str, prepared: PreparedSchema) -> Tuple[str, List[
     default. Only a key the dialect made nullable is removed, and only when
     its value is null. A reply that is not one JSON value, names a key
     twice, or holds NaN or Infinity is returned unchanged, so validation
-    refuses it as written. The text is rewritten only when a null was
+    refuses it as written; so is a reply whose reading would visit more
+    schema nodes than the cap. The text is rewritten only when a null was
     removed.
     """
     if not prepared.adds_nulls:
@@ -646,7 +697,10 @@ def without_added_nulls(text: str, prepared: PreparedSchema) -> Tuple[str, List[
     except (ValueError, _Unreadable, RecursionError):
         return text, []
     nulls = _Nulls(prepared)
-    nulls.strip(value, prepared.schema, "#", 0)
+    try:
+        nulls.strip(value, prepared.schema, "#", 0)
+    except _Unreadable:
+        return text, []
     if not nulls.removed:
         return text, []
     return json.dumps(value, ensure_ascii=False), nulls.removed

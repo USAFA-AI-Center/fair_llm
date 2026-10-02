@@ -279,3 +279,76 @@ def test_a_refused_schema_cannot_be_prepared():
 @pytest.mark.parametrize("value", [[], "x", None])
 def test_a_schema_that_is_not_a_dict_is_refused(value):
     assert "must be a dict" in schema_refusal(value, GRAMMAR)
+
+
+def _diamond_chain(length, *, optional):
+    """length unions of two members that name the same next definition."""
+    defs = {}
+    for index in range(length):
+        target = {"$ref": f"#/$defs/D{index + 1}"}
+        defs[f"D{index}"] = {"anyOf": [dict(target), dict(target)]}
+    defs[f"D{length}"] = {"type": "string"}
+    properties = {"chained": {"$ref": "#/$defs/D0"}, "n": {"type": "integer"}}
+    return {
+        **_closed(properties, required=["n"] if optional else ["chained"]),
+        "$defs": defs,
+    }
+
+
+def _within(seconds, call):
+    """call's result, or a failure when it runs longer than seconds."""
+    import signal
+
+    def expired(signum, frame):
+        raise AssertionError(f"took longer than {seconds} s")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        return call()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def test_unions_sharing_their_targets_are_read_once_per_node():
+    schema = _diamond_chain(40, optional=True)
+    assert _within(1.0, lambda: schema_refusal(schema, OPENAI_STRICT)) is None
+    prepared = _within(1.0, lambda: prepared_schema(schema, OPENAI_STRICT))
+    assert prepared.schema["properties"]["chained"]["anyOf"][-1] == {"type": "null"}
+
+
+def test_a_reply_that_fits_no_member_of_shared_unions_is_read_once_per_node():
+    prepared = prepared_schema(_diamond_chain(40, optional=False), OPENAI_STRICT)
+    reply = json.dumps({"chained": 12345, "n": None})
+    text, removed = _within(1.0, lambda: without_added_nulls(reply, prepared))
+    assert json.loads(text) == {"chained": 12345}
+    assert removed == ["#/n"]
+
+
+def test_a_reference_cycle_adds_no_null_of_its_own():
+    schema = {
+        **_closed({"loop": {"$ref": "#/$defs/L"}}, required=[]),
+        "$defs": {"L": {"anyOf": [{"$ref": "#/$defs/L"}, {"type": "string"}]}},
+    }
+    prepared = prepared_schema(schema, OPENAI_STRICT)
+    assert prepared.schema["properties"]["loop"] == {
+        "anyOf": [{"$ref": "#/$defs/L"}, {"type": "null"}]
+    }
+
+
+def test_the_null_reading_refuses_past_its_visit_cap(monkeypatch):
+    from fairlib.modules.mal import schema_dialects
+
+    monkeypatch.setattr(schema_dialects, "_MAX_VISITS", 5)
+    reason = schema_refusal(_diamond_chain(10, optional=True), OPENAI_STRICT)
+    assert "unions reach more than 5 nodes" in reason
+
+
+def test_a_reply_past_the_visit_cap_is_returned_as_written(monkeypatch):
+    from fairlib.modules.mal import schema_dialects
+
+    prepared = prepared_schema(_diamond_chain(10, optional=False), OPENAI_STRICT)
+    monkeypatch.setattr(schema_dialects, "_MAX_VISITS", 5)
+    reply = json.dumps({"chained": 1, "n": None})
+    assert without_added_nulls(reply, prepared) == (reply, [])
