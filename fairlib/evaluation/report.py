@@ -8,6 +8,9 @@ successes, then more parse retries. A task whose run met an operational
 provider failure (the runner's OPERATIONAL_FAILURE_KINDS) is a gap: it is excluded from its cell's success and parse counts and
 reported beside them. A cell with more than MAX_GAPS gaps, or one that did
 not finish (no cell.json, or fewer rows than it records), is incomplete.
+The decoding columns (constrained, declined_calls, truncated_final_answers,
+placeholder_inputs) read row fields that evidence written before they
+existed lacks; such a cell shows "-" there and still reports and diffs.
 
 A cell regresses from one run to another when its successes fall by more
 than SUCCESS_MARGIN tasks, or its parse retries rise by more than
@@ -70,6 +73,13 @@ _COUNT_KEYS = (
     "completion_tokens",
 )
 _IDENTITY_KEYS = ("condition", "route", "planner", "repetition")
+# Counts a row may lack (evidence written before them); present, each is an int.
+_OPTIONAL_COUNT_KEYS = (
+    "schema_calls",
+    "declined_calls",
+    "truncated_final_answers",
+    "placeholder_inputs",
+)
 
 
 class TaskOutcome(NamedTuple):
@@ -111,6 +121,11 @@ class CellSummary:
     completion_tokens: int
     outcomes: Tuple[TaskOutcome, ...] = ()
     expected_tasks: Optional[int] = None
+    schema_declared: Optional[bool] = None
+    schema_calls: Optional[int] = None
+    declined_calls: Optional[int] = None
+    truncated_final_answers: Optional[int] = None
+    placeholder_inputs: Optional[int] = None
 
     @property
     def key(self) -> CellKey:
@@ -169,6 +184,11 @@ def _check_row(row: Mapping[str, object], where: str) -> None:
     """Refuse a task row with a missing or ill-typed field, naming where and which."""
     problems = [key for key in _COUNT_KEYS if not _is_int(row.get(key))]
     problems += [
+        key for key in _OPTIONAL_COUNT_KEYS if key in row and not _is_int(row.get(key))
+    ]
+    if "schema_declared" in row and not isinstance(row.get("schema_declared"), bool):
+        problems.append("schema_declared")
+    problems += [
         key for key in ("success", "gap") if not isinstance(row.get(key), bool)
     ]
     problems += [
@@ -190,6 +210,23 @@ def _check_row(row: Mapping[str, object], where: str) -> None:
 def _count(row: Mapping[str, object], key: str) -> int:
     value = row[key]
     return value if isinstance(value, int) else 0
+
+
+def _optional_total(rows: Sequence[Mapping[str, object]], key: str) -> Optional[int]:
+    """The sum of key over rows, or None when a row lacks it."""
+    if not all(key in row for row in rows):
+        return None
+    return sum(_count(row, key) for row in rows)
+
+
+def _schema_declared(rows: Sequence[Mapping[str, object]]) -> Optional[bool]:
+    """False when a row records an undeclared route, True when every row declares, else None."""
+    values = [row.get("schema_declared") for row in rows]
+    if any(value is False for value in values):
+        return False
+    if values and all(value is True for value in values):
+        return True
+    return None
 
 
 def summarize(
@@ -252,6 +289,11 @@ def summarize(
             for row in kept
         ),
         expected_tasks=expected_tasks,
+        schema_declared=_schema_declared(rows),
+        schema_calls=_optional_total(kept, "schema_calls"),
+        declined_calls=_optional_total(kept, "declined_calls"),
+        truncated_final_answers=_optional_total(kept, "truncated_final_answers"),
+        placeholder_inputs=_optional_total(kept, "placeholder_inputs"),
     )
 
 
@@ -333,6 +375,19 @@ def _worse(cells: Iterable[CellSummary]) -> Dict[CellKey, CellSummary]:
     return chosen
 
 
+def _shown(value: Optional[int]) -> str:
+    return "-" if value is None else str(value)
+
+
+def _constrained(cell: CellSummary) -> str:
+    """The constrained column: not declared, calls that carried a schema of all calls, or -."""
+    if cell.schema_declared is False:
+        return "not declared"
+    if cell.schema_declared is None or cell.schema_calls is None:
+        return "-"
+    return f"{cell.schema_calls}/{cell.model_calls}"
+
+
 def render_summary(cells: Sequence[CellSummary], *, title: str = "Grid summary") -> str:
     """The per-cell SUMMARY table as Markdown, one row per (condition, route, planner)."""
     reps: Dict[CellKey, int] = {}
@@ -345,12 +400,21 @@ def render_summary(cells: Sequence[CellSummary], *, title: str = "Grid summary")
         "tasks that ended on an operational provider failure (rate limit, "
         "timeout, connection, server error, quota, auth, open circuit); they "
         "are excluded from every "
-        f"other column. A cell with more than {MAX_GAPS} gaps is incomplete.",
+        f"other column. A cell with more than {MAX_GAPS} gaps is incomplete. "
+        "constrained is the calls that carried a response_schema of all calls, "
+        "or not declared for a route without the option; declined_calls are "
+        "calls a declaring route could not constrain; truncated_final_answers "
+        "are answers returned although the output budget cut them off; "
+        "placeholder_inputs are tool calls whose input copies the Example "
+        "call's placeholder. A dash marks evidence written without the column.",
         "",
         "| condition | route | planner | reps | success | gaps | first-attempt "
         "parse failure rate | parse retries | truncated | repaired | refused | "
-        "tool errors | steps | calls | batch sizes (max) | failed tasks |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "tool errors | steps | calls | batch sizes (max) | failed tasks | "
+        "constrained | declined_calls | truncated_final_answers | "
+        "placeholder_inputs |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+        "---|---|---|---|",
     ]
     for key, cell in sorted(_worse(cells).items()):
         scored = cell.tasks - cell.gaps
@@ -364,7 +428,10 @@ def render_summary(cells: Sequence[CellSummary], *, title: str = "Grid summary")
             f"{cell.parse_retries} | {cell.truncated_turns} | "
             f"{cell.repaired_inputs} | {cell.refused_inputs} | {cell.tool_errors} | "
             f"{cell.steps} | {cell.model_calls} | {batch_max} | "
-            f"{', '.join(cell.failed_tasks) or '-'} |"
+            f"{', '.join(cell.failed_tasks) or '-'} | {_constrained(cell)} | "
+            f"{_shown(cell.declined_calls)} | "
+            f"{_shown(cell.truncated_final_answers)} | "
+            f"{_shown(cell.placeholder_inputs)} |"
         )
     return "\n".join(lines) + "\n"
 

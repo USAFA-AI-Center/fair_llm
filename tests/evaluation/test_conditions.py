@@ -106,10 +106,49 @@ def test_the_feature_condition_pins_the_instant(restore_settings_singleton) -> N
     assert second == first
 
 
-def test_c0_stays_first_and_the_feature_condition_follows() -> None:
-    assert [condition.name for condition in CONDITIONS] == ["C0", "C0P"]
-    assert condition_by_name("C0").overlay == {}
-    assert dict(condition_by_name("C0P").overlay) == {
+def test_c0_stays_first_and_the_decoding_conditions_follow() -> None:
+    assert [condition.name for condition in CONDITIONS] == [
+        "C0",
+        "C0P",
+        "C1",
+        "C2",
+        "C3",
+    ]
+    features = {
         "prompts.temporal_context": True,
         "prompts.temporal_context_time": "2026-09-29T00:45:10-06:00",
     }
+    assert condition_by_name("C0").overlay == {}
+    assert dict(condition_by_name("C0P").overlay) == features
+    assert dict(condition_by_name("C1").overlay) == {
+        **features,
+        "planner.constrained_decoding": False,
+        "planner.tool_input_mode": "lenient",
+    }
+    assert dict(condition_by_name("C2").overlay) == {
+        **features,
+        "planner.constrained_decoding": False,
+        "planner.tool_input_mode": "strict",
+    }
+    assert dict(condition_by_name("C3").overlay) == {
+        **features,
+        "planner.constrained_decoding": True,
+        "planner.tool_input_mode": "lenient",
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "constrained", "mode"),
+    [("C1", False, "lenient"), ("C2", False, "strict"), ("C3", True, "lenient")],
+)
+def test_a_decoding_condition_sets_both_switches_and_every_prompt_feature(
+    name, constrained, mode, restore_settings_singleton
+) -> None:
+    before = config_mod.settings.model_dump()
+    with applied(condition_by_name(name)):
+        planner = config_mod.settings.planner
+        assert planner.constrained_decoding is constrained
+        assert planner.tool_input_mode == mode
+        assert config_mod.settings.prompts.temporal_context is True
+        assert config_mod.settings.prompts.temporal_context_time is not None
+    assert config_mod.settings.model_dump() == before

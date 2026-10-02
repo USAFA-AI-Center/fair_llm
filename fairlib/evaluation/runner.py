@@ -14,7 +14,12 @@ the next call's events, and the planner and tool events after a reply
 belong to the call that produced it. Every count in a task row is read from
 a typed event on the agent's bus (AgentEventBus.subscribe), never inferred
 from memory; the verdict is the task's deterministic checker over the
-answer and the fixture root.
+answer and the fixture root. A row also records whether the route declares
+response_schema (its capability record) and how many calls carried a schema
+(ModelRequestEvent.response_schema_digest), the calls a declaring route
+declined to constrain (ConstrainedDecodingDeclinedEvent), the final answers
+returned although cut off (TruncatedFinalAnswerEvent), and the tool calls
+whose input copies the catalog's Example-call placeholder.
 
 Output per cell, under the cell directory:
     calls.jsonl  one line per model call, with the events that followed it
@@ -42,17 +47,20 @@ from typing import (
     Protocol,
     Sequence,
     Tuple,
+    cast,
 )
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
+    FairlibError,
     ToolInputValidationError,
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AgentStepEvent,
+    ConstrainedDecodingDeclinedEvent,
     DegradedResponseEvent,
     FairlibEvent,
     ModelInvocationEvent,
@@ -60,16 +68,21 @@ from fairlib.core.events import (
     PlannerParseErrorEvent,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
+    ToolCallPreEvent,
     ToolInputRepairedEvent,
+    TruncatedFinalAnswerEvent,
 )
+from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.trace import AbstractAgentRunTrace
+from fairlib.core.json_utils import read_json_strict
 from fairlib.core.limits import (
     exact_isinstance,
     exception_text,
     exception_type_name,
 )
 from fairlib.core.log import get_logger
+from fairlib.core.tool_input_schema import input_json_schema
 from fairlib.evaluation.conditions import Condition, applied
 from fairlib.evaluation.tasks import TaskSpec, copy_fixtures
 
@@ -114,11 +127,15 @@ _PLAIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 COUNTED_EVENTS: Tuple[type, ...] = (
     AgentStepEvent,
     ModelInvocationEvent,
+    ModelRequestEvent,
     PlannerParseErrorEvent,
+    ToolCallPreEvent,
     ToolCallPostEvent,
     ToolBatchScheduledEvent,
     ToolInputRepairedEvent,
     DegradedResponseEvent,
+    ConstrainedDecodingDeclinedEvent,
+    TruncatedFinalAnswerEvent,
 )
 """The typed events a task row's counts are read from; the trace records the rest."""
 
@@ -171,6 +188,11 @@ class TaskResult:
     provider_failed: bool = False
     attempts: int = 1
     first_attempt_error_type: Optional[str] = None
+    schema_declared: bool = False
+    schema_calls: int = 0
+    declined_calls: int = 0
+    truncated_final_answers: int = 0
+    placeholder_inputs: int = 0
 
     @property
     def gap(self) -> bool:
@@ -293,6 +315,66 @@ def _count(events: Sequence[FairlibEvent], kind: type) -> int:
     return sum(1 for event in events if isinstance(event, kind))
 
 
+def _declares_response_schema(llm: AbstractChatModel) -> bool:
+    """Whether the route's capability record declares the response_schema option."""
+    declared = llm.get_model_capabilities().generation_options
+    return type(declared) is frozenset and "response_schema" in declared
+
+
+def _tool_fields(agent: BaseAgent) -> Dict[str, FrozenSet[str]]:
+    """Each tool's top-level input keys, read from the agent's executor registry.
+
+    An agent with no AbstractToolExecutor, or a tool whose input schema has
+    no JSON Schema, gives no keys; its bare-text inputs are then not judged.
+    """
+    executor = getattr(agent, "tool_executor", None)
+    if not isinstance(executor, AbstractToolExecutor):
+        return {}
+    fields: Dict[str, FrozenSet[str]] = {}
+    for name, tool in executor.tool_registry.get_all_tools().items():
+        try:
+            properties = input_json_schema(tool.input_schema).get("properties")
+        except ConfigurationError:
+            continue
+        if isinstance(properties, dict):
+            fields[name] = frozenset(key for key in properties if isinstance(key, str))
+    return fields
+
+
+def _copies_placeholder(tool_input: object, fields: FrozenSet[str]) -> bool:
+    """Whether tool_input holds the Example-call placeholder of one of its own fields.
+
+    The catalog's Example call writes a string slot as "[<key>]", the key
+    being the field the slot belongs to (an array's items carry their
+    field's key). A string value equal to that text, at that key, is the
+    placeholder copied; bare text equal to "[<field>]" for one of the tool's
+    top-level fields is the same copy before the executor reads it. Text
+    that is one JSON value (the lenient key-value path hands the executor a
+    JSON object as its text) is read as that value.
+    """
+    if exact_isinstance(tool_input, str):
+        if any(tool_input == f"[{name}]" for name in fields):
+            return True
+        try:
+            tool_input = read_json_strict(tool_input)
+        except FairlibError:
+            return False
+    pending: List[Tuple[object, Optional[str]]] = [(tool_input, None)]
+    while pending:
+        value, slot = pending.pop()
+        if exact_isinstance(value, dict):
+            pending.extend(
+                (item, key)
+                for key, item in cast(Dict[object, object], value).items()
+                if exact_isinstance(key, str)
+            )
+        elif exact_isinstance(value, (list, tuple)):
+            pending.extend((item, slot) for item in cast(Sequence[object], value))
+        elif slot is not None and exact_isinstance(value, str) and value == f"[{slot}]":
+            return True
+    return False
+
+
 def _task_result(
     task: TaskSpec,
     events: Sequence[FairlibEvent],
@@ -300,7 +382,11 @@ def _task_result(
     error: Optional[BaseException],
     success: bool,
     wall_seconds: float,
+    *,
+    schema_declared: bool = False,
+    tool_fields: Optional[Mapping[str, FrozenSet[str]]] = None,
 ) -> TaskResult:
+    fields = tool_fields or {}
     parse_errors = [e for e in events if isinstance(e, PlannerParseErrorEvent)]
     posts = [e for e in events if isinstance(e, ToolCallPostEvent)]
     refused = sum(
@@ -346,6 +432,20 @@ def _task_result(
         wall_seconds=wall_seconds,
         provider_failed=exact_isinstance(error, DegradedResponse)
         and error.kind in OPERATIONAL_FAILURE_KINDS,
+        schema_declared=schema_declared,
+        schema_calls=sum(
+            1
+            for e in events
+            if isinstance(e, ModelRequestEvent) and e.response_schema_digest is not None
+        ),
+        declined_calls=_count(events, ConstrainedDecodingDeclinedEvent),
+        truncated_final_answers=_count(events, TruncatedFinalAnswerEvent),
+        placeholder_inputs=sum(
+            1
+            for e in events
+            if isinstance(e, ToolCallPreEvent)
+            and _copies_placeholder(e.tool_input, fields.get(e.tool_name, frozenset()))
+        ),
     )
 
 
@@ -373,6 +473,7 @@ async def _run_task(
         agent = composition.build_agent(
             llm=llm, planner_name=planner_name, task=task, root=root, bus=bus
         )
+        tool_fields = _tool_fields(agent)
         answer: Optional[str] = None
         error: Optional[BaseException] = None
         trace: Optional[AbstractAgentRunTrace] = None
@@ -419,7 +520,16 @@ async def _run_task(
         ),
         default=0.0,
     )
-    result = _task_result(task, counted, answer, error, success, wall)
+    result = _task_result(
+        task,
+        counted,
+        answer,
+        error,
+        success,
+        wall,
+        schema_declared=_declares_response_schema(llm),
+        tool_fields=tool_fields,
+    )
     return result, calls, retry_after
 
 

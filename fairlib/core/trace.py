@@ -14,6 +14,7 @@ from fairlib.core.events import (
     AgentStepEvent,
     BoundedRunEvent,
     ChatTemplateFallbackEvent,
+    ConstrainedDecodingDeclinedEvent,
     DegradedResponseEvent,
     FairlibEvent,
     LeadingJsonRecoveredEvent,
@@ -32,6 +33,7 @@ from fairlib.core.events import (
     ToolCallPreEvent,
     ToolCallRetryEvent,
     ToolInputRepairedEvent,
+    TruncatedFinalAnswerEvent,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
 from fairlib.core.interfaces.trace import (
@@ -78,6 +80,10 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     # dispatch of, the level required and the level achieved, the effective
     # bounds and how the run ended, never its arguments or result.
     BoundedRunEvent,
+    # A planner call the route could not constrain, with the model's reason,
+    # and a final answer returned although the output budget cut it off.
+    ConstrainedDecodingDeclinedEvent,
+    TruncatedFinalAnswerEvent,
     # A model call that failed as a DegradedResponse, with its kind, status
     # and retry_after, so a degraded run is reproducible from its trace.
     DegradedResponseEvent,

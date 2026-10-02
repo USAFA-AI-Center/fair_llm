@@ -1675,6 +1675,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fairlib.evaluation.conditions`, the overlay a condition spreads to turn
   them on).
 
+- Evaluation conditions `C1` (lenient, constrained off), `C2` (strict, constrained off), `C3` (constrained on, reported
+  "not declared" where a route lacks `response_schema`), each with every prompt feature on; the report's
+  `placeholder_inputs`, `declined_calls` and `truncated_final_answers` columns, and a `constrained` column (the calls
+  that carried a schema, read from `ModelRequestEvent.response_schema_digest`, or "not declared"); evidence written
+  before the columns reports them as "-". The trace records `TruncatedFinalAnswerEvent` and
+  `ConstrainedDecodingDeclinedEvent`.
+
 - `docs/evaluation/`: the measured grid summary at the C0 baseline (bef007bc)
   and at the portable message shape (67bfa904), and their diff under the
   regression rule (18 cells, none regressed).

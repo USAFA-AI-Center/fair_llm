@@ -298,3 +298,13 @@ def test_an_exception_whose_class_attribute_raises_is_still_rendered():
     payload = _to_trace_payload(_ClassLyingError("boom"))
     assert payload["error_type"] == "_ClassLyingError"
     assert isinstance(payload["message"], str)
+
+
+def test_the_trace_records_a_cut_final_answer_and_a_declined_call() -> None:
+    from fairlib.core.events import (
+        ConstrainedDecodingDeclinedEvent,
+        TruncatedFinalAnswerEvent,
+    )
+
+    assert TruncatedFinalAnswerEvent in _TRACE_EVENT_TYPES
+    assert ConstrainedDecodingDeclinedEvent in _TRACE_EVENT_TYPES

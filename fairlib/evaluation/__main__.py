@@ -18,7 +18,7 @@ from typing import List, Optional, Sequence
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.log import get_logger
 from fairlib.evaluation.composition import PLANNERS, GridComposition, load_routes
-from fairlib.evaluation.conditions import condition_by_name
+from fairlib.evaluation.conditions import CONDITIONS, condition_by_name
 from fairlib.evaluation.report import write_report
 from fairlib.evaluation.runner import run_cell
 from fairlib.evaluation.tasks import select_tasks
@@ -40,7 +40,12 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="run grid cells and write their evidence")
     run.add_argument("--out", type=Path, required=True, help="evidence directory")
-    run.add_argument("--condition", default="C0", help="condition name (default C0)")
+    run.add_argument(
+        "--condition",
+        default="C0",
+        help="condition name, one of "
+        f"{', '.join(condition.name for condition in CONDITIONS)} (default C0)",
+    )
     run.add_argument("--routes", help="comma-separated route aliases (default all)")
     run.add_argument(
         "--planners",
