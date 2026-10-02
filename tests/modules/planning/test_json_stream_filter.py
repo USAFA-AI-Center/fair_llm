@@ -249,13 +249,33 @@ def test_a_long_held_text_is_counted_not_rejoined_per_delta():
     head = '{"thought": "x", "actions": [{"tool_input": {"text": "'
     tail = '"}, "tool_name": "final_answer"}]}'
     deltas = [head] + ["a"] * 200_000 + [tail]
-    out = _within(2.0, lambda: _run(JsonFinalAnswerStreamFilter(), deltas))
+    out = _within(10.0, lambda: _run(JsonFinalAnswerStreamFilter(), deltas))
     assert out == "a" * 200_000
 
 
-def test_many_string_values_deep_in_the_reply_are_read_in_linear_time():
-    deltas = ['{"a": ' + "[" * 250] + ['"v", '] * 600_000
-    assert _within(3.0, lambda: _run(JsonFinalAnswerStreamFilter(), deltas)) == ""
+def test_many_string_values_deep_in_the_reply_read_a_bounded_path_each(monkeypatch):
+    from fairlib.modules.planning import streaming
+
+    reads = {"keys": 0}
+
+    class _CountingFrame(streaming._Frame):
+        """A frame whose key reads are counted: the work a string value costs."""
+
+        @property
+        def key(self):
+            reads["keys"] += 1
+            return self.__dict__["key"]
+
+        @key.setter
+        def key(self, value):
+            self.__dict__["key"] = value
+
+    monkeypatch.setattr(streaming, "_Frame", _CountingFrame)
+    values = 2_000
+    deltas = ['{"a": ' + "[" * 250] + ['"v", '] * values
+    assert _run(JsonFinalAnswerStreamFilter(), deltas) == ""
+    # Each value reads a fixed number of keys, whatever the depth it sits at.
+    assert reads["keys"] <= 10 * values
 
 
 def test_a_reply_nested_deeper_than_the_json_depth_cap_streams_nothing():

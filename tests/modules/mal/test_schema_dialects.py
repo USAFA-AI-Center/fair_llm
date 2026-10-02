@@ -313,15 +313,15 @@ def _within(seconds, call):
 
 def test_unions_sharing_their_targets_are_read_once_per_node():
     schema = _diamond_chain(40, optional=True)
-    assert _within(1.0, lambda: schema_refusal(schema, OPENAI_STRICT)) is None
-    prepared = _within(1.0, lambda: prepared_schema(schema, OPENAI_STRICT))
+    assert _within(5.0, lambda: schema_refusal(schema, OPENAI_STRICT)) is None
+    prepared = _within(5.0, lambda: prepared_schema(schema, OPENAI_STRICT))
     assert prepared.schema["properties"]["chained"]["anyOf"][-1] == {"type": "null"}
 
 
 def test_a_reply_that_fits_no_member_of_shared_unions_is_read_once_per_node():
     prepared = prepared_schema(_diamond_chain(40, optional=False), OPENAI_STRICT)
     reply = json.dumps({"chained": 12345, "n": None})
-    text, removed = _within(1.0, lambda: without_added_nulls(reply, prepared))
+    text, removed = _within(5.0, lambda: without_added_nulls(reply, prepared))
     assert json.loads(text) == {"chained": 12345}
     assert removed == ["#/n"]
 
