@@ -1632,6 +1632,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of what is sent. `ModelRequestEvent.response_schema_digest` states that a call carried a schema. The chat-model
   conformance suite checks `response_schema_handling`.
 
+- `demos/demo_constrained_tool_input.py`: one planner step on an Ollama and a HuggingFace route printing whether the
+  call carried the action schema (from `ModelRequestEvent`), the raw JSON action object and the executor accepting its
+  input, then the same planner with `constrained_decoding=False` writing the key-value text shape.
+
 - `planner.constrained_decoding` (default true): a text planner whose model declares `response_schema` and can express
   the action schema requests its action object under a schema generated from the tool catalog (single-value `enum` tool
   tags; MultiAction's final answer alone in its batch); otherwise it uses the text path, and when the route declines

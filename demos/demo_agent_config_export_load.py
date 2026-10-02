@@ -51,6 +51,7 @@ from fairlib import (
     SafeCalculatorTool,
     SimpleAgent,
     ToolCallPostEvent,
+    ToolCallPreEvent,
     ToolExecutor,
     ToolRegistry,
     WeatherTool,
@@ -505,6 +506,16 @@ async def demonstrate_live_registry_swap(agent: SimpleAgent):
 
     catalog_after = agent.planner.render_system_prompt()
     print(f"'weather' in catalog after swap:  {'weather' in catalog_after}")
+
+    # The assigned executor is bound to the agent's bus at assignment, as
+    # one passed at construction is, so its tool-call events reach the
+    # agent's subscribers.
+    def on_call(event: ToolCallPreEvent) -> None:
+        print(
+            f"  [ToolCallPreEvent on the agent bus] {event.tool_name} {event.tool_input!r}"
+        )
+
+    agent.events.subscribe(ToolCallPreEvent, on_call)
 
     agent.memory.clear()
     print("\nQuery: What is the weather in Denver?")
