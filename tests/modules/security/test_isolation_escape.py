@@ -62,6 +62,7 @@ from tests.modules.conftest import (
     _wait_group_gone,
     expected_core_limit,
     linux_only,
+    refused_loader_shim_source,
     supported_host_only,
 )
 
@@ -1347,29 +1348,6 @@ def load_companion(fail):
     return "loaded"
 """
 
-# The worker with its confinement module's loader grant refused, as on a
-# host whose loader lies outside the system library trees.
-_REFUSED_LOADER_SHIM_SOURCE = """
-import importlib.util, os, sys
-sys.path.insert(0, {root!r})
-spec = importlib.util.spec_from_file_location("_fairlib_worker_via_shim", {worker!r})
-worker = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = worker
-spec.loader.exec_module(worker)
-real_load = worker._load_confinement
-
-def load():
-    module = real_load()
-    if not isinstance(module, str):
-        def refusing(loader, layout, held=()):
-            return "it is loaded by " + loader + ", which this host cannot grant"
-        module.loader_directories = refusing
-    return module
-
-worker._load_confinement = load
-os._exit(worker.main())
-"""
-
 
 @supported_host_only
 class TestARefusedLoaderGrantIsNamedOnTheLoadFailure:
@@ -1379,8 +1357,10 @@ class TestARefusedLoaderGrantIsNamedOnTheLoadFailure:
         if refused:
             shim = project.root.parent / "shim" / "refused_loader_shim.py"
             shim.write_text(
-                _REFUSED_LOADER_SHIM_SOURCE.format(
-                    root=str(project.root), worker=protocol.__file__
+                refused_loader_shim_source(
+                    protocol.__file__,
+                    "which this host cannot grant",
+                    root=str(project.root),
                 )
             )
             project.manager._bounded_runner = BoundedRunner(str(shim))

@@ -336,8 +336,9 @@ _LOAD_FAILURE_TYPE_NAMES: frozenset[str] = frozenset(
 _LOAD_FAILURE_STATUSES: frozenset[str] = frozenset(
     {protocol.STATUS_NOT_IMPORTABLE, protocol.STATUS_INTERNAL}
 )
-"""The statuses of an import that failed after the handshake: the entry
-point's module or fairlib itself."""
+"""The statuses that carry the library note: not_importable, the entry
+point's module did not import, and internal, any failure of the child
+itself, fairlib's own import among them."""
 
 
 class ReplyReader:
@@ -345,8 +346,10 @@ class ReplyReader:
 
     A handshake that attests a library_refusal, why the isolated child was
     granted no directory for its interpreter's loader, has the reason named
-    on a failure to import or load: a raise of a load failure type and an
-    import that failed after the handshake. Nothing else carries it.
+    on a raised ImportError, ModuleNotFoundError or OSError and on the
+    not_importable and internal statuses, whatever the internal failure.
+    No other raise, status or completed run carries it. The note is bounded
+    on its own and lies outside text_chars, which bounds the child's text.
     """
 
     def __init__(

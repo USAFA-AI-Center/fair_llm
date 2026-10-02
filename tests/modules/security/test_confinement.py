@@ -2769,18 +2769,17 @@ class TestWhyTheInterpretersLoaderDirectoryIsNotGranted:
     def test_the_grant_and_the_reason_come_from_one_answer(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        asked: list[str] = []
+        refusals: list[str] = []
 
         def refusing(loader: str, layout: object, held: object = ()) -> str:
-            asked.append(loader)
-            return f"it is loaded by {loader}, which is refused here"
+            refusals.append(f"it is loaded by {loader}, refusal {len(refusals)}")
+            return refusals[-1]
 
         monkeypatch.setattr(confinement, "loader_directories", refusing)
         layout = _layout(STANDALONE, loader=host_loader())
         assert confinement.library_paths(layout) == confinement.library_paths(
             _layout(STANDALONE)
         )
-        assert confinement.interpreter_loader_refusal(layout) == (
-            f"it is loaded by {host_loader()}, which is refused here"
-        )
-        assert asked == [host_loader(), host_loader()]
+        reason = confinement.interpreter_loader_refusal(layout)
+        assert reason is not None and reason == refusals[-1]
+        assert reason.startswith(f"it is loaded by {host_loader()}, refusal")

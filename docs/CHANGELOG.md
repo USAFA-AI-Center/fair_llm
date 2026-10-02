@@ -1330,20 +1330,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refusal; `/` and `/usr` are never granted whole. The loader must be an
   absolute path that resolves to a regular file; a loader that names a
   directory, nothing, or a relative path grants no directory; a declared
-  program with such a loader is refused with the reason. The
-  ELF loader reader and the loader-directory rule live in `confinement`,
-  shared with the declared-program grant of `bounded_runner`. The selftest
-  entry point `load_library` reports whether the child can load a shared
-  library.
+  program with such a loader is refused with the reason. The ELF loader
+  reader and the loader-directory rule live in `confinement`, shared with
+  the declared-program grant of `bounded_runner`. The selftest entry point
+  `load_library` reports whether the child can load a shared library.
   When the loader's directory cannot be granted (a loader outside the
   system library trees, as on NixOS or Guix, a directory the read roots
   refuse, or a loader that is not a file), the run is not refused: the child
   states the reason in its handshake, and the parent names it, bounded, on a
-  failure to import or load in that child, a raised `ImportError`,
-  `ModuleNotFoundError` or `OSError`, or the `not_importable` and `internal`
-  statuses. A run that completes, any other raise, and a run whose grant
-  takes carry no note. `confinement.interpreter_loader_refusal` gives the
-  reason from the same answer `library_paths` grants from.
+  raised `ImportError`, `ModuleNotFoundError` or `OSError`, on the
+  `not_importable` status, and on every `internal` status, a failure of the
+  child itself with fairlib's own import among them. A run that completes,
+  any other raise or status, and a run whose grant takes carry no note. The
+  note is bounded on its own, apart from the cut of the child's text.
+  `confinement.interpreter_loader_refusal` gives the reason from the same
+  answer `library_paths` grants from.
 
 - `ToolExecutor.aexecute_batch` schedules a call whose registry lookup raises
   any exception as MUTATING; the lookup's failure is that call's typed failed

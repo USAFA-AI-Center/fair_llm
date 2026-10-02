@@ -36,6 +36,7 @@ from tests.modules.conftest import (
     _pid_alive,
     expected_core_limit,
     linux_only,
+    refused_loader_shim_source,
 )
 
 WORKER_PATH = Path(protocol.__file__).resolve()
@@ -1726,33 +1727,12 @@ class TestTheIsolatedChildsWorkRoot:
         assert child.frames[1]["value"] == 3
 
 
-# Runs as the child process in place of the worker script: the worker's own
-# confinement module is loaded, its loader grant is made to refuse, and the
-# request is served with the worker's own main.
-_REFUSED_LOADER_SHIM_SOURCE = """
-import importlib.util, os, sys
-worker_path = sys.argv[1]
-spec = importlib.util.spec_from_file_location("bounded_worker_under_test", worker_path)
-worker = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = worker
-spec.loader.exec_module(worker)
-real_load = worker._load_confinement
-
-def load():
-    module = real_load()
-    if not isinstance(module, str):
-        def refusing(loader, layout, held=()):
-            return "it is loaded by " + loader + ", which is refused in this test"
-        module.loader_directories = refusing
-    return module
-
-worker._load_confinement = load
-os._exit(worker.main())
-"""
-
-
 def _refused_loader_shim() -> list[str]:
-    return [sys.executable, "-I", "-c", _REFUSED_LOADER_SHIM_SOURCE, str(WORKER_PATH)]
+    """The worker run as a child whose loader grant reads as refused."""
+    source = refused_loader_shim_source(
+        str(WORKER_PATH), "which is refused in this test"
+    )
+    return [sys.executable, "-I", "-c", source]
 
 
 @linux_only
