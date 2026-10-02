@@ -163,6 +163,26 @@ class _CallPath(NamedTuple):
     mode: str
 
 
+def _check_switches(constrained_decoding: object, tool_input_mode: object) -> None:
+    """Refuse a constrained_decoding that is not None or a bool, or a tool_input_mode outside the modes.
+
+    Raises:
+        ConfigurationError: Naming the switch and the type it got.
+    """
+    if constrained_decoding is not None and type(constrained_decoding) is not bool:
+        raise ConfigurationError(
+            f"constrained_decoding must be None, True or False, got "
+            f"{type_name(constrained_decoding)}."
+        )
+    if tool_input_mode is not None and (
+        type(tool_input_mode) is not str or tool_input_mode not in _TOOL_INPUT_MODES
+    ):
+        raise ConfigurationError(
+            "tool_input_mode must be None, 'lenient' or 'strict', got "
+            f"{type_name(tool_input_mode)}."
+        )
+
+
 def final_answer_text(tool_input: object) -> str:
     """The final answer's text from the tool_input a parser read for final_answer.
 
@@ -352,18 +372,7 @@ class BaseTextPlanner(AbstractPlanner):
         # required=True turns a missing value into a typed ConfigurationError.
         from fairlib.core.config import resolve_setting
 
-        if constrained_decoding is not None and type(constrained_decoding) is not bool:
-            raise ConfigurationError(
-                f"constrained_decoding must be None, True or False, got "
-                f"{type_name(constrained_decoding)}."
-            )
-        if tool_input_mode is not None and (
-            type(tool_input_mode) is not str or tool_input_mode not in _TOOL_INPUT_MODES
-        ):
-            raise ConfigurationError(
-                "tool_input_mode must be None, 'lenient' or 'strict', got "
-                f"{type_name(tool_input_mode)}."
-            )
+        _check_switches(constrained_decoding, tool_input_mode)
         self._constrained_decoding = constrained_decoding
         self._tool_input_mode = tool_input_mode
         self._llm = llm
@@ -794,8 +803,20 @@ class BaseTextPlanner(AbstractPlanner):
         return self._prepared_builder().build_system_prompt_string()
 
     def apply_prompt_configuration(self, content: PromptContent) -> None:
-        """Apply loadable prompt content and invalidate the prepared-prompt cache."""
+        """Apply loadable prompt content and invalidate the prepared-prompt cache.
+
+        The builder takes the prompt fields (PromptContent.apply_to); this
+        planner takes content's constrained_decoding and tool_input_mode as
+        its keywords, None following the settings.
+
+        Raises:
+            ConfigurationError: When a switch is not one the planner keyword
+                takes.
+        """
+        _check_switches(content.constrained_decoding, content.tool_input_mode)
         content.apply_to(self.prompt_builder)
+        self._constrained_decoding = content.constrained_decoding
+        self._tool_input_mode = content.tool_input_mode
         self.invalidate_prompt_cache()
 
     def capture_prompt_configuration(self) -> PromptCapture:
@@ -804,6 +825,10 @@ class BaseTextPlanner(AbstractPlanner):
         system_prompt is rendered with the time line off, so it is stable;
         temporal_context records the switch the prepared builder resolves,
         and temporal_context_time the configured pin, never a clock reading.
+        content carries the planner's constrained_decoding and
+        tool_input_mode keywords (None follows the settings);
+        constrained_decoding and tool_input_mode record the values they
+        resolve to.
         """
         from fairlib.core.config import resolve_setting
 
@@ -818,8 +843,14 @@ class BaseTextPlanner(AbstractPlanner):
             if path.constrained
             else self._mandatory_instructions()
         )
+        content = PromptContent.from_builder(self.prompt_builder).model_copy(
+            update={
+                "constrained_decoding": self._constrained_decoding,
+                "tool_input_mode": self._tool_input_mode,
+            }
+        )
         return PromptCapture(
-            content=PromptContent.from_builder(self.prompt_builder),
+            content=content,
             mandatory_instructions=[instruction.text for instruction in instructions],
             tool_instructions=prepared.render_tool_catalog(),
             system_prompt=stable_system_prompt,
@@ -833,6 +864,8 @@ class BaseTextPlanner(AbstractPlanner):
             )
             is True,
             temporal_context_time=None if pinned is None else pinned.isoformat(),
+            constrained_decoding=self._constrained_decoding_on(),
+            tool_input_mode=self._resolved_tool_input_mode(),
         )
 
     # Plan entry points.

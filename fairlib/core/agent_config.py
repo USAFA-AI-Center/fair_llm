@@ -279,6 +279,15 @@ class PromptsRecord(BaseModel):
         return value
 
 
+class PlannerRecord(BaseModel):
+    """Wire-side planner slice with strict validation: the decoding switches the planner resolved."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    constrained_decoding: bool
+    tool_input_mode: Literal["lenient", "strict"]
+
+
 class ResolvedSettings(BaseModel):
     """Runtime settings slice captured for audit and diffing."""
 
@@ -289,6 +298,7 @@ class ResolvedSettings(BaseModel):
     tool_dispatch: ToolDispatchRecord
     default_model: DefaultModelOverlay
     prompts: Optional[PromptsRecord] = None
+    planner: Optional[PlannerRecord] = None
 
 
 class AgentSpec(BaseModel):
@@ -629,6 +639,7 @@ __all__ = [
     "ModelSection",
     "MultiAgentConfigDocument",
     "PromptsRecord",
+    "PlannerRecord",
     "ResolvedSettings",
     "SanitizerRecord",
     "StreamingRecord",

@@ -118,7 +118,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `resolved_settings.prompts` records the resolved switch and the configured
   pin (null when the clock is read; never a clock reading), and is absent when
   the planner's capture reports neither, and its `temporal_context_time` is
-  printable ASCII; a `prompts.rendered.date_context` key loads and is dropped
+  printable ASCII; `prompts.content.constrained_decoding` (a strict bool or
+  null) and `prompts.content.tool_input_mode` (`lenient`, `strict` or null)
+  load as the planner's keywords (null follows `planner.*`), on a single
+  agent, on hot reload and on a multi-agent manager, and an export writes
+  there, and in `resolved_settings.planner` (`PlannerRecord`), the values the
+  planner resolved, so a loaded agent decodes as the exported one did
+  whatever the settings at load; a `prompts.rendered.date_context` key loads and is dropped
   in a 1.0-1.2 document and is refused in a 1.3 or version-less document, the
   root document's version deciding for every node it holds (a document whose
   version is unsupported reports the version); a worker chain too deep to
@@ -1694,6 +1700,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `temporal_context_time`); `PromptContent.temporal_context`;
   `PromptCapture.temporal_context` and `PromptCapture.temporal_context_time`
   (Optional); `ResolvedSettings.prompts` (`PromptsRecord`).
+  `PromptContent.constrained_decoding` and `PromptContent.tool_input_mode`
+  (the planner's keywords), `PromptCapture.constrained_decoding` and
+  `PromptCapture.tool_input_mode` (the values the planner resolved), and
+  `ResolvedSettings.planner` (`PlannerRecord`).
 
 - The evaluation condition `C0P`: C0 with every prompt feature fairlib ships
   turned on, the time pinned (`PROMPT_FEATURES` in

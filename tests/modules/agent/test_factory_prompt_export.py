@@ -2466,3 +2466,112 @@ def test_the_root_document_walks_its_nodes_once(monkeypatch):
     calls.clear()
     agent_config.parse_agent_document(chain["workers"]["w"])
     assert calls == [False]
+
+
+def _agent_with_switches(**switches) -> SimpleAgent:
+    llm = _mock_llm()
+    registry = ToolRegistry()
+    planner = SimpleReActPlanner(llm, registry, **switches)
+    return SimpleAgent(llm, planner, _real_executor(planner=planner), _ListMemory())
+
+
+def test_the_decoding_switches_round_trip_as_the_values_the_planner_resolved(
+    tmp_path, restore_settings_singleton
+):
+    from fairlib.core.config import settings_overlay
+
+    agent = _agent_with_switches(constrained_decoding=False, tool_input_mode="strict")
+    path = tmp_path / "agent.json"
+    save_agent_config(agent, str(path))
+    raw = json.loads(path.read_text())
+    assert raw["version"] == "1.3"
+    assert raw["prompts"]["content"]["constrained_decoding"] is False
+    assert raw["prompts"]["content"]["tool_input_mode"] == "strict"
+    assert raw["resolved_settings"]["planner"] == {
+        "constrained_decoding": False,
+        "tool_input_mode": "strict",
+    }
+    # The settings at load time do not move what the exported agent resolved.
+    with settings_overlay(
+        {"planner.constrained_decoding": True, "planner.tool_input_mode": "lenient"}
+    ):
+        loaded = load_agent(str(path), _mock_llm())
+        capture = loaded.planner.capture_prompt_configuration()
+    assert capture.constrained_decoding is False
+    assert capture.tool_input_mode == "strict"
+
+
+def test_switches_that_follow_the_settings_export_the_values_they_resolve_to(
+    tmp_path, restore_settings_singleton
+):
+    from fairlib.core.config import settings_overlay
+
+    with settings_overlay({"planner.tool_input_mode": "strict"}):
+        config = extract_config(_agent_with_switches())
+    assert config["prompts"]["content"]["tool_input_mode"] == "strict"
+    assert config["prompts"]["content"]["constrained_decoding"] is True
+    assert config["resolved_settings"]["planner"] == {
+        "constrained_decoding": True,
+        "tool_input_mode": "strict",
+    }
+
+
+def test_a_role_assignment_keeps_a_planner_that_follows_the_settings_following_them(
+    restore_settings_singleton,
+):
+    from fairlib.core.config import settings_overlay
+
+    agent = _agent_with_switches()
+    agent.role_description = "A new role."
+    with settings_overlay({"planner.tool_input_mode": "strict"}):
+        assert agent.planner.capture_prompt_configuration().tool_input_mode == "strict"
+
+
+def test_hot_reload_applies_the_switches_and_refuses_a_wrong_kind(tmp_path):
+    source = _agent_with_switches(constrained_decoding=False, tool_input_mode="strict")
+    path = tmp_path / "agent.json"
+    save_agent_config(source, str(path))
+    fresh = _agent_with_switches()
+    load_prompts_into_agent(str(path), fresh)
+    capture = fresh.planner.capture_prompt_configuration()
+    assert (capture.constrained_decoding, capture.tool_input_mode) == (False, "strict")
+    raw = json.loads(path.read_text())
+    for key, refused in (("constrained_decoding", "no"), ("tool_input_mode", "loose")):
+        broken = json.loads(json.dumps(raw))
+        broken["prompts"]["content"][key] = refused
+        path.write_text(json.dumps(broken))
+        with pytest.raises(ConfigurationError, match=key):
+            AgentFactory.read_document(str(path))
+
+
+def test_a_multi_agent_manager_takes_the_switches_its_document_records(tmp_path):
+    path = tmp_path / "team.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.3",
+                "type": "multi_agent",
+                "manager": {
+                    "prompts": {
+                        "content": {
+                            "constrained_decoding": False,
+                            "tool_input_mode": "strict",
+                        }
+                    },
+                    "agent": {"tools": []},
+                },
+                "workers": {
+                    "Researcher": {
+                        "version": "1.3",
+                        "type": "agent",
+                        "prompts": {},
+                        "agent": {"tools": []},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    manager = load_multi_agent(str(path), _mock_llm())
+    capture = manager.planner.capture_prompt_configuration()
+    assert (capture.constrained_decoding, capture.tool_input_mode) == (False, "strict")

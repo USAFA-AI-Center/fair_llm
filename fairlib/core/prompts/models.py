@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, List, Optional, Union
+from typing import Any, List, Literal, Optional, Union
 
 from pydantic import (
     BaseModel,
@@ -85,6 +85,16 @@ class PromptContent(BaseModel):
     examples: List[Union[str, PromptEntry]] = Field(default_factory=list)
     temporal_context: Optional[StrictBool] = None
     """The builder's time-line switch; None follows the setting prompts.temporal_context."""
+
+    constrained_decoding: Optional[StrictBool] = None
+    """The planner's constrained-decoding switch; None follows planner.constrained_decoding.
+
+    A planner's own switch, not the builder's: apply_to leaves it, and the
+    planner's apply_prompt_configuration sets it.
+    """
+
+    tool_input_mode: Optional[Literal["lenient", "strict"]] = None
+    """The planner's tool-input mode; None follows planner.tool_input_mode (applied as constrained_decoding is)."""
 
     @model_validator(mode="after")
     def _reject_repeated_entry_names(self) -> PromptContent:
@@ -235,6 +245,12 @@ class PromptCapture(BaseModel):
 
     temporal_context_time: Optional[str] = None
     """The configured pinned instant in ISO-8601, or None when the clock is read."""
+
+    constrained_decoding: Optional[bool] = None
+    """The constrained-decoding switch the planner resolved; None when the planner reports none."""
+
+    tool_input_mode: Optional[str] = None
+    """The tool-input mode the planner resolved; None when the planner reports none."""
 
     @field_validator("mandatory_instructions", mode="before")
     @classmethod
