@@ -1668,12 +1668,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value's size, and returns a reply past the same cap as written.
 
 - `DegradedResponse.usage` (optional keyword of the constructor and `for_kind`): the usage of a reply the provider
-  billed and the adapter refused (an OpenAI or load-balancer strict-mode refusal, a reply with no choice, or one whose
-  first choice or its message is not an object, read by exact type; a missing or null message reads as the empty
-  reply), an Anthropic reply with no text block, a Gemini response with no candidate, an Ollama body or terminal
-  stream frame whose content is not text). `ModelInvocation` and the stream consumer charge such a failure to the bound `CostBudget` as they
-  charge a completed reply, once, before or after the stream's first chunk, and its FAILED `ModelInvocationEvent` (or
-  DEGRADED stream end event) records the usage; any other failure releases its reservation uncharged.
+  billed and the adapter refused: an OpenAI or load-balancer strict-mode refusal; a reply with no choice, or one whose
+  first choice or its message is not an object (read by exact type; a missing or null message reads as the empty
+  reply); an Anthropic reply with no text block; a Gemini response with no candidate; an Ollama body or terminal
+  stream frame whose content is not text. `ModelInvocation` and the stream consumer charge such a failure to the
+  bound `CostBudget` as they charge a completed reply, once, before or after the stream's first chunk, and its FAILED
+  `ModelInvocationEvent` (or DEGRADED stream end event) records the usage; any other failure releases its reservation
+  uncharged.
   `failure_usage(exc)` (fairlib.core.model_invocation) is the one reading. The chat-model conformance check
   `model_invocation_event` checks that a failing call's event records the usage its failure carries, and the check
   `billed_failure_accounting` that an adapter attaches it: under the case's `billed_failure_mode` hook
