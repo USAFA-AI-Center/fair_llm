@@ -1750,6 +1750,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conditions with one name are refused with `ConfigurationError` at import. The trace records `TruncatedFinalAnswerEvent` and
   `ConstrainedDecodingDeclinedEvent`.
 
+- `docs/evaluation/`: the tool-input grid at 15176177 against same-day controls at 91257e83. Under C0 (the shipped
+  settings: constrained decoding on every route that declares `response_schema`, tool input lenient) all 18 cells are
+  within the regression rule, every call is constrained and none is declined. Under C1 (the text path, lenient, every
+  prompt feature on) against the control under C0P, 12 of 18 cells are within the rule; six regressed, accepted as
+  residue: gemini-flash and ollama-llama31-8b on the nested JSON object a text-path action closes (gemini-flash
+  multi_action 24 -> 19, ollama-llama31-8b react 18 -> 12), and hf-gemma3-12b react, hf-qwen25-7b simple_react,
+  ollama-llama31-8b multi_action and ollama-qwen25-14b simple_react within two tasks.
+
 - `docs/evaluation/`: the measured grid summary at the C0 baseline (bef007bc)
   and at the portable message shape (67bfa904), and their diff under the
   regression rule (18 cells, none regressed).
