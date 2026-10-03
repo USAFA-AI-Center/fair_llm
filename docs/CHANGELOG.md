@@ -613,11 +613,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Migration:** none for a tool; a model is coached to send one JSON
   object.
 
-- `json_string_literal_text` lives in `fairlib.core.json_utils` and reads
-  through the one decoder: an invalid escape such as `\d` reads as a
-  literal backslash, and a literal mixing such a backslash with a letter
-  escape is not a literal (it keeps its quotes).
-
 - An MCP tool's synthesized input model names each field positionally
   (`field_0`, ...), so no server text is a field name (a property named
   `Config`, `schema` or `model_config` is an ordinary field); each field is
@@ -646,8 +641,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value to read (the message names the decoder's reason), and
   `PlannerParseError` for a value the decoder refuses (a repeated key,
   nesting deeper than `MAX_JSON_DEPTH`, a number too long to convert); they
-  raise no `json.JSONDecodeError`. `safe_json_loads` and `read_json_value`
-  keep their contract: `json.JSONDecodeError` for text that is not one JSON
+  raise no `json.JSONDecodeError`. `safe_json_loads` keeps its contract: `json.JSONDecodeError` for text that is not one JSON
   value, `PlannerParseError` for a refused value.
   **Migration:** catch `PlannerParseError` from the two readers, or
   `NoJsonValueError` for "no JSON value here" apart from a refusal.
@@ -776,29 +770,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unpacking a tuple.
 
 - **Breaking:** JSON a model writes is read by one decoder in
-  `fairlib.core.json_utils` (`safe_json_loads` and `read_json_value` for one value,
+  `fairlib.core.json_utils` (`safe_json_loads` for one value,
   `read_first_json_value` for the first value of a text, `read_leading_json`
-  after a leading fence; each `read_` form also returns its `EscapeMix`), which refuses a JSON object that repeats a key, at any depth, with
+  after a leading fence, each returning the value and the text it was read
+  from, and `read_json_strict`, which repairs nothing), which refuses a JSON object that repeats a key, at any depth, with
   `PlannerParseError` naming the key, instead of keeping the last value, and
   refuses nesting of arrays and objects deeper than `MAX_JSON_DEPTH` (256),
   which keeps every fairlib consumer of the value (a deep copy, the deepest at about two frames a level, the stored-turn
-  writer and schema validation; the escape scan and the executor's key
-  check keep their own stacks)
-  well inside the interpreter's recursion limit; `safe_json_loads` and
-  `read_json_value` raise only `json.JSONDecodeError` (no JSON value) or
+  writer and schema validation; the executor's key check keeps its own
+  stack)
+  well inside the interpreter's recursion limit; `safe_json_loads` raises only `json.JSONDecodeError` (no JSON value) or
   `PlannerParseError` (a repeated key, nesting too deep, or a number over
   the interpreter's integer digit limit), and the `read_first_json_value` /
   `read_leading_json` forms raise `NoJsonValueError` or `PlannerParseError`.
-  A read that needed the sanitized pass and also holds a letter escape
-  (`\b`, `\f`, `\n`, `\r`, `\t`, `\u`) reports, per container path, where it
-  kept backslashes literal and where it decoded letter escapes
-  (`EscapeMix.mixed_within(path)`), found by one linear scan of the JSON
-  text's tokens after the depth check, with memory linear in the text and no
-  marker characters. The executor, the grading tools and `format_report`
-  read through it: `ToolExecutor` accepts a JSON-object tool_input with an invalid backslash
-  escape (a regex, a Windows path, LaTeX) as the planners do, refuses one
-  that also holds a letter escape (`{"pattern": "\d+\b"}` would send a
-  backspace), and refuses the decoder's refusals with the schema hint. `MAX_QUOTED_KEY_CHARS` bounds a
+  The grading tools and `format_report` read through the repairing mode, so
+  a grade holding LaTeX (an invalid escape such as `\d`) is read; the
+  planners, `ToolExecutor` and `validate_tool_input` read through
+  `read_json_strict`, which refuses it. `MAX_QUOTED_KEY_CHARS` bounds a
   model-written key a refusal quotes (the repeated-key refusal and the
   executor's undeclared-key refusal). `read_first_json_value` and `read_leading_json` return `retained` as the model's own text (a prefix of the stripped
   text, or of a leading fence's stripped inner text), never the sanitized form, so
@@ -1247,14 +1235,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   array a model wrote at the start of its text: a leading markdown fence is
   unwrapped, the parse is lenient (a raw newline inside a string and an
   invalid backslash escape are accepted), and trailing siblings or prose
-  are ignored with the same leniency; it returns the value, the text
-  parsed and its `EscapeMix`, or raises `NoJsonValueError` (no JSON value)
-  or `PlannerParseError` (JSON the decoder refuses).
+  are ignored with the same leniency; it returns the value and the text
+  parsed, or raises `NoJsonValueError` (no JSON value) or
+  `PlannerParseError` (JSON the decoder refuses).
   `strip_markdown_fence` and `extract_leading_markdown_fence` live beside it
   in `fairlib.core.json_utils`, so a tool below the planning layer can use
-  them; the planners' `try_load_leading_json_value` reads through it.
-  `read_first_json_value` is its first-value read, which the planners' JSON
-  recovery shares.
+  them. `read_first_json_value` is its first-value read.
 
 - The declared keys of a tool's input are
   `fairlib.core.tool_input_schema.input_schema_keys`; `is_payload_schema`

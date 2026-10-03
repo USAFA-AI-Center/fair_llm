@@ -147,7 +147,7 @@ async def _generate_grade(
             ) from exc
         response_text = exact_str(response.content)
         try:
-            data, _, _ = read_leading_json(response_text)
+            data, _ = read_leading_json(response_text)
             return GradeResult(grade=FinalGrade.model_validate(data))
         except (ValidationError, PlannerParseError) as exc:
             reason = _refusal_reason(exc)

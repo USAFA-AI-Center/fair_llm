@@ -862,6 +862,9 @@ _REMOVED_READER_FUNCTIONS = frozenset(
         "_text_refusal",
         "_single_text_target",
         "_takes_plain_text",
+        "read_json_value",
+        "json_string_literal_text",
+        "_escape_mix",
     }
 )
 _REMOVED_READER_MODULES = frozenset(
@@ -1058,3 +1061,19 @@ def test_the_key_value_cap_bounds_the_simple_react_parse(restore_settings_single
     assert match_simple_react_kv(huge) is None
     with pytest.raises(PlannerParseError):
         _planner("simple_react", None)._parse_response(huge)
+
+
+def test_no_planner_module_reads_through_the_repairing_decoder():
+    repairing = {"safe_json_loads", "read_leading_json", "read_first_json_value"}
+    hits = []
+    planning = Path(fairlib.__file__).parent / "modules" / "planning"
+    for path in sorted(planning.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                hits.extend(
+                    f"{path.name}:{node.lineno} {alias.name}"
+                    for alias in node.names
+                    if alias.name in repairing
+                )
+    assert hits == []

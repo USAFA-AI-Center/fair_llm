@@ -1,22 +1,22 @@
-"""JSON helpers: lenient parsing of model text, and plain_data.
+"""JSON helpers: one decoder for model text, and plain_data.
 
-LaTeX such as \\(x\\) or \\log_2 is not a valid JSON escape, so json.loads
-rejects it. The sanitizer doubles those backslashes before a retry so the
-structure is recovered without losing content. Every read of model JSON
-goes through one decoder: safe_json_loads and read_json_value read text
-that is one JSON value, read_first_json_value reads the first value and
-ignores what follows it, and read_leading_json unwraps a leading markdown
-fence first; the read_ forms also return where the read mixed literal
-backslashes with decoded escapes (EscapeMix). Each one accepts a raw
-control character inside a string, retries once on the sanitized text,
-and refuses an object that repeats a key or nests deeper than
-MAX_JSON_DEPTH. safe_json_loads and read_json_value raise only
-json.JSONDecodeError (no JSON value here) or PlannerParseError (a JSON
-value it refuses to read); read_first_json_value and read_leading_json
-raise NoJsonValueError (a PlannerParseError) when there is no JSON value to
-read and PlannerParseError for a value they refuse. read_json_strict is the
-same decoder with nothing repaired: exactly one JSON value, no raw control
-character, invalid escape, NaN or Infinity. plain_data is the one
+Every read of model JSON goes through one decoder, in one of two modes.
+read_json_strict repairs nothing: exactly one JSON value, no raw control
+character, invalid escape, NaN or Infinity; the planners, the executor and
+validate_tool_input read through it. The repairing mode serves the readers
+of grades and other model text below the planning layer: LaTeX such as
+\\(x\\) or \\log_2 is not a valid JSON escape, so json.loads rejects it, and
+the sanitizer doubles those backslashes before a retry so the structure is
+recovered without losing content. safe_json_loads reads text that is one
+JSON value, read_first_json_value reads the first value and ignores what
+follows it, and read_leading_json unwraps a leading markdown fence first.
+Each one accepts a raw control character inside a string, retries once on
+the sanitized text, and refuses an object that repeats a key or nests
+deeper than MAX_JSON_DEPTH. safe_json_loads raises only
+json.JSONDecodeError (no JSON value here) or PlannerParseError (a JSON value
+it refuses to read); read_first_json_value and read_leading_json raise
+NoJsonValueError (a PlannerParseError) when there is no JSON value to read
+and PlannerParseError for a value they refuse. plain_data is the one
 conversion fairlib's JSON writers use to turn dataclasses, mappings and
 enum members into plain data.
 """
@@ -54,24 +54,16 @@ def sanitize_json_string(text: str) -> str:
     return _sanitize_with_insertions(text)[0]
 
 
-# Escapes that decode to a control character or a code point, not to the
-# character after the backslash.
-_LETTER_ESCAPES = frozenset("bfnrtu")
-
-
-def _sanitize_with_insertions(text: str) -> Tuple[str, List[int], bool]:
-    """The sanitized text, the index in it of each backslash the sanitizer added, and a letter-escape flag.
+def _sanitize_with_insertions(text: str) -> Tuple[str, List[int]]:
+    """The sanitized text, and the index in it of each backslash the sanitizer added.
 
     A read of the sanitized text maps an index back onto text by
-    subtracting the insertions before it. The flag says whether text also
-    holds a valid letter escape (\\b, \\f, \\n, \\r, \\t or \\u), which the
-    sanitized read still decodes.
+    subtracting the insertions before it.
     """
     if "\\" not in text:
-        return text, [], False
+        return text, []
     parts: List[str] = []
     inserted: List[int] = []
-    letter_escape = False
     length = 0
     position = 0
     while True:
@@ -83,7 +75,6 @@ def _sanitize_with_insertions(text: str) -> Tuple[str, List[int], bool]:
         length += backslash - position
         match = _VALID_JSON_ESCAPES.match(text, backslash)
         if match is not None:
-            letter_escape = letter_escape or text[backslash + 1] in _LETTER_ESCAPES
             parts.append(match.group())
             length += match.end() - backslash
             position = match.end()
@@ -92,7 +83,7 @@ def _sanitize_with_insertions(text: str) -> Tuple[str, List[int], bool]:
             parts.append("\\\\")
             length += 2
             position = backslash + 1
-    return "".join(parts), inserted, letter_escape
+    return "".join(parts), inserted
 
 
 def plain_data(
@@ -287,171 +278,8 @@ def _too_deep(value: Any) -> bool:
     return False
 
 
-# A path to a value inside a decoded value: the keys and indexes from the
-# top.
-JsonPath = Tuple[Any, ...]
-
-
-class _EscapeNode:
-    """One container or string of a read, with the escape kinds its subtree holds."""
-
-    __slots__ = ("literal", "decoded", "children")
-
-    def __init__(self) -> None:
-        self.literal = False
-        self.decoded = False
-        self.children: Dict[Any, "_EscapeNode"] = {}
-
-    def child(self, slot: Any) -> "_EscapeNode":
-        node = self.children.get(slot)
-        if node is None:
-            node = self.children[slot] = _EscapeNode()
-        return node
-
-
-class EscapeMix:
-    """Where a lenient read kept backslashes literal and where it decoded letter escapes.
-
-    A read that needed the sanitized pass keeps a backslash that begins no
-    valid escape (\\d, \\() literal while it still decodes a letter escape
-    (\\b, \\f, \\n, \\r, \\t, \\u). EscapeMix records, per container and
-    per string of the read, whether its subtree holds each kind, so a caller
-    can ask about one path (a tool call's tool_input) without the rest of
-    the response deciding. It is empty unless the read needed the
-    sanitized pass and the text also holds a letter escape.
-    """
-
-    __slots__ = ("_root",)
-
-    def __init__(self, root: Optional[_EscapeNode] = None) -> None:
-        self._root = root
-
-    def mixed_within(self, path: JsonPath = ()) -> bool:
-        """Whether the value at path holds both a literal backslash and a decoded letter escape.
-
-        Such a value mixes two readings of one backslash, so what the model
-        meant (\\b a word boundary or a backspace) is not known.
-        """
-        node = self._root
-        for part in path:
-            if node is None:
-                return False
-            node = node.children.get(part)
-        return node is not None and node.literal and node.decoded
-
-    def __repr__(self) -> str:
-        return f"EscapeMix(mixed={self.mixed_within()})"
-
-
-NO_ESCAPE_MIX = EscapeMix()
-
-MIXED_ESCAPES_MESSAGE = (
-    "The JSON mixes literal backslashes (such as \\d) with escapes that "
-    "decode to other characters (such as \\b or \\n), so what each backslash "
-    "means is not known; write each literal backslash as \\\\."
-)
-
-
-class _Frame:
-    """An open container during the escape scan."""
-
-    __slots__ = ("node", "is_object", "expecting_key", "slot")
-
-    def __init__(self, node: _EscapeNode, is_object: bool) -> None:
-        self.node = node
-        self.is_object = is_object
-        self.expecting_key = is_object
-        self.slot: Any = None if is_object else 0
-
-
-def _string_escapes(text: str, start: int) -> Tuple[int, bool, bool]:
-    """Scan the string token opening at start: the index after it, and its literal and letter escapes.
-
-    The scan runs only over text the decoder has read, so the string closes
-    within text.
-    """
-    literal = decoded = False
-    position = start + 1
-    while True:
-        char = text[position]
-        if char == "\\":
-            match = _VALID_JSON_ESCAPES.match(text, position)
-            if match is None:
-                literal = True
-                position += 1
-            else:
-                decoded = decoded or text[position + 1] in _LETTER_ESCAPES
-                position = match.end()
-            continue
-        if char == '"':
-            return position + 1, literal, decoded
-        position += 1
-
-
-def _escape_mix(text: str) -> EscapeMix:
-    """Place a read's literal backslashes and letter escapes by their container path.
-
-    One linear scan over the JSON text's tokens, keeping the open containers
-    on a stack: each string's escape kinds are recorded on the string's own
-    node, keyed by the object key or array index that leads to it, and on
-    its container, which hands them to its parent when it closes. It stops
-    where the first value ends. Memory is one node per container and per
-    string that holds an escape.
-
-    text is the model's own text of one value the decoder has just read
-    (sanitized), so every string closes, every key reads back, and every
-    closing bracket has its opener; the scan relies on that and checks none
-    of it again.
-    """
-    root = _EscapeNode()
-    frames: List[_Frame] = []
-    position = 0
-    while position < len(text):
-        char = text[position]
-        if char == '"':
-            end, literal, decoded = _string_escapes(text, position)
-            if not frames:
-                root.literal, root.decoded = literal, decoded
-                break
-            frame = frames[-1]
-            if frame.is_object and frame.expecting_key:
-                frame.slot = json.loads(
-                    sanitize_json_string(text[position:end]), strict=False
-                )
-                frame.expecting_key = False
-            if literal or decoded:
-                leaf = frame.node.child(frame.slot)
-                leaf.literal = leaf.literal or literal
-                leaf.decoded = leaf.decoded or decoded
-                frame.node.literal = frame.node.literal or literal
-                frame.node.decoded = frame.node.decoded or decoded
-            position = end
-            continue
-        if char in "{[":
-            node = root if not frames else frames[-1].node.child(frames[-1].slot)
-            frames.append(_Frame(node, char == "{"))
-        elif char in "}]":
-            closed = frames.pop().node
-            if not frames:
-                break
-            # A container's kinds reach its parent when it closes.
-            parent = frames[-1].node
-            parent.literal = parent.literal or closed.literal
-            parent.decoded = parent.decoded or closed.decoded
-        elif char == "," and frames:
-            frame = frames[-1]
-            if frame.is_object:
-                frame.expecting_key = True
-            else:
-                frame.slot += 1
-        position += 1
-    return EscapeMix(root)
-
-
-def _decode(
-    text: str, *, first_only: bool, strict: bool = False
-) -> Tuple[Any, int, EscapeMix]:
-    """The one decoder for JSON a model wrote: the value, where it ends in text, and its escape mix.
+def _decode(text: str, *, first_only: bool, strict: bool = False) -> Tuple[Any, int]:
+    """The one decoder for JSON a model wrote: the value, and where it ends in text.
 
     It has two modes. The strict mode (read_json_strict) repairs nothing:
     the text must be exactly one JSON value, with only whitespace around
@@ -467,13 +295,6 @@ def _decode(
     end is mapped back onto text, so text[:end] is always the model's own
     text. first_only reads the first value and ignores what follows it;
     otherwise the text must be one value with only whitespace around it.
-
-    When the sanitized read was needed and the text also holds a letter
-    escape (\\b, \\f, \\n, \\r, \\t, \\u), the EscapeMix says where the
-    read kept backslashes literal and where it decoded them, so a caller
-    can refuse a value whose backslashes mean two things (a tool input's
-    "\\d+\\b") and keep one where they do not. The depth is checked before
-    that second scan of the text.
 
     Raises:
         json.JSONDecodeError: when there is no JSON value to read, even on
@@ -495,20 +316,18 @@ def _decode(
                 raise
             text_error = exc
         else:
-            return _depth_checked(value, text), end, NO_ESCAPE_MIX
-        sanitized, inserted, letter_escape = _sanitize_with_insertions(text)
+            return _depth_checked(value, text), end
+        sanitized, inserted = _sanitize_with_insertions(text)
         try:
             value, end = _decode_once(sanitized, first_only, text)
         except ValueError as exc:
             if exact_isinstance(exc, json.JSONDecodeError):
                 raise text_error from None
             raise
-        # The depth is refused before the escape scan reads the text again.
         value = _depth_checked(value, text)
         end -= bisect_left(inserted, end)
-        mix = _escape_mix(text[:end]) if letter_escape else NO_ESCAPE_MIX
         logger.debug("Recovered JSON after sanitizing invalid backslash escapes")
-        return value, end, mix
+        return value, end
     except RecursionError as exc:
         raise PlannerParseError(_TOO_DEEP, raw_output=text) from exc
     except ValueError as exc:
@@ -534,7 +353,7 @@ def safe_json_loads(text: str) -> Any:
     A raw control character inside a string is accepted, an invalid
     backslash escape is read as a literal backslash (sanitize_json_string),
     and an object that repeats a key or nests deeper than MAX_JSON_DEPTH is
-    refused. read_json_value is the same read with its EscapeMix.
+    refused.
 
     Args:
         text: JSON string to parse.
@@ -550,21 +369,6 @@ def safe_json_loads(text: str) -> Any:
             model output through the planner retry path.
     """
     return _decode(text, first_only=False)[0]
-
-
-def read_json_value(text: str) -> Tuple[Any, EscapeMix]:
-    """Read text that is one JSON value (safe_json_loads), with its EscapeMix.
-
-    The EscapeMix says where the lenient read kept backslashes literal and
-    decoded letter escapes, so a caller can refuse the part of the value
-    whose backslashes mean two things.
-
-    Raises:
-        json.JSONDecodeError: If the text is not one JSON value.
-        PlannerParseError: If the decoder refuses the value.
-    """
-    value, _, mix = _decode(text, first_only=False)
-    return value, mix
 
 
 def read_json_strict(text: str) -> Any:
@@ -627,7 +431,7 @@ def extract_leading_markdown_fence(text: str) -> Optional[str]:
     return match.group(1)
 
 
-def read_leading_json(text: str) -> Tuple[Any, str, EscapeMix]:
+def read_leading_json(text: str) -> Tuple[Any, str]:
     """Read the JSON object or array a model wrote at the start of its text.
 
     A leading markdown fence is unwrapped (trailing text after the closing
@@ -635,10 +439,9 @@ def read_leading_json(text: str) -> Tuple[Any, str, EscapeMix]:
     reads it: trailing siblings or prose are ignored.
 
     Returns:
-        (value, retained, escapes), where retained is the text the value
-        was read from, as the model wrote it (a prefix of the stripped text,
-        or of the fence's stripped inner text when a fence was unwrapped),
-        and escapes its EscapeMix.
+        (value, retained), where retained is the text the value was read
+        from, as the model wrote it (a prefix of the stripped text, or of
+        the fence's stripped inner text when a fence was unwrapped).
 
     Raises:
         NoJsonValueError: when the text does not start with a JSON object
@@ -659,7 +462,7 @@ def read_leading_json(text: str) -> Tuple[Any, str, EscapeMix]:
     return read_first_json_value(candidate)
 
 
-def read_first_json_value(text: str) -> Tuple[Any, str, EscapeMix]:
+def read_first_json_value(text: str) -> Tuple[Any, str]:
     """Read the first JSON value in text, ignoring what follows it.
 
     The read has the leniency of safe_json_loads: a raw newline inside a
@@ -667,10 +470,9 @@ def read_first_json_value(text: str) -> Tuple[Any, str, EscapeMix]:
     backslash, and an object that repeats a key is refused.
 
     Returns:
-        (value, retained, escapes), where retained is the model's own text
-        the value was read from (always a prefix of text with its edge
-        whitespace stripped, never the sanitized form) and escapes its
-        EscapeMix.
+        (value, retained), where retained is the model's own text the value
+        was read from (always a prefix of text with its edge whitespace
+        stripped, never the sanitized form).
 
     Raises:
         NoJsonValueError: when text does not start with a JSON value that
@@ -680,41 +482,12 @@ def read_first_json_value(text: str) -> Tuple[Any, str, EscapeMix]:
     """
     text = text.strip()
     try:
-        value, end, mix = _decode(text, first_only=True)
+        value, end = _decode(text, first_only=True)
     except json.JSONDecodeError as exc:
         raise NoJsonValueError(_no_json_value_message(exc), raw_output=text) from exc
-    return value, text[:end], mix
+    return value, text[:end]
 
 
 def _no_json_value_message(error: json.JSONDecodeError) -> str:
     """The refusal for text with no JSON value to read, naming the decoder's reason."""
     return f"No JSON value could be read: {exception_text(error)}."
-
-
-def json_string_literal_text(text: str) -> Optional[str]:
-    """The decoded text when text is exactly one complete JSON string literal, else None.
-
-    Surrounding whitespace is ignored, and the literal is read by the one
-    decoder (read_json_value), so a raw control character is accepted and an
-    invalid escape such as \\d reads as a literal backslash. Anything else is
-    not a literal: text that is not one JSON string (quotes inside a longer
-    text, two literals, an unterminated one), a string that mixes literal
-    backslashes with letter escapes such as \\n (what the model meant is not
-    known), or one decoding to a lone surrogate that cannot be encoded. The
-    value is decoded once: a literal whose text is itself quoted keeps its
-    inner quotes.
-    """
-    candidate = text.strip()
-    if not candidate.startswith('"'):
-        return None
-    try:
-        value, escapes = read_json_value(candidate)
-    except (json.JSONDecodeError, PlannerParseError):
-        return None
-    if not exact_isinstance(value, str) or escapes.mixed_within():
-        return None
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:
-        return None
-    return value

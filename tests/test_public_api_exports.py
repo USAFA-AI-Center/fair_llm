@@ -261,3 +261,17 @@ def test_the_tool_input_text_classifier_is_removed() -> None:
     ):
         assert name not in schema_render.__all__, name
         assert not hasattr(schema_render, name), name
+
+
+def test_the_escape_mix_family_and_the_literal_reader_are_removed() -> None:
+    from fairlib.core import json_utils
+
+    for name in (
+        "EscapeMix",
+        "NO_ESCAPE_MIX",
+        "MIXED_ESCAPES_MESSAGE",
+        "JsonPath",
+        "read_json_value",
+        "json_string_literal_text",
+    ):
+        assert not hasattr(json_utils, name), name
