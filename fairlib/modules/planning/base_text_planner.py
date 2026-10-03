@@ -183,23 +183,41 @@ def _check_switches(constrained_decoding: object, tool_input_mode: object) -> No
         )
 
 
-def final_answer_text(tool_input: object) -> str:
-    """The final answer's text from the tool_input a parser read for final_answer.
+def final_answer_text(tool_input: object, response_text: Optional[str] = None) -> str:
+    """The lenient reading of the tool_input a parser read for final_answer.
 
     The taught shape is the object {"text": "..."}; one whose only key is
     text holding a string is that text. A string is the answer as written,
-    except a string that is exactly one complete JSON string literal
-    (surrounding whitespace aside): that is the JSON rendering of text, and
-    the answer is its decoded text value (json_string_literal_text states
-    the rule). Any other value came from a JSON parse (another object, a
-    list, a number) and is kept as the JSON text it was, never as a Python
-    repr.
+    with two exceptions. A string that is exactly one {"text": "..."} object
+    (surrounding whitespace aside; the taught object, written as text or
+    string-encoded) is that text; a string that opens with that object and
+    goes on is refused, since which of the two the model meant is not known,
+    and so is one that opens that object and never closes it (a reply cut
+    off inside the answer). A string that is exactly one complete JSON
+    string literal is the JSON rendering of text, and the answer is its
+    decoded text value (json_string_literal_text states the rule). Any other
+    value came from a JSON parse (another object, a list, a number) and is
+    kept as the JSON text it was, never as a Python repr. The strict and
+    constrained reads take only the object (_json_action).
+
+    Args:
+        tool_input: The final_answer tool_input as the parser read it.
+        response_text: The whole reply, carried as a refusal's raw_output;
+            None carries the string itself.
+
+    Raises:
+        PlannerParseError: When a string opens with a {"text": ...} object
+            and more text follows it, or opens one that does not parse.
     """
     text = _final_answer_object_text(tool_input)
     if text is not None:
         return text
     if exact_isinstance(tool_input, str):
         text = exact_str(tool_input)
+        raw_output = text if response_text is None else response_text
+        object_text = _string_text_object(text, raw_output)
+        if object_text is not None:
+            return object_text
         decoded = json_string_literal_text(text)
         return text if decoded is None else decoded
     return json.dumps(tool_input, ensure_ascii=False, default=str)
@@ -220,58 +238,62 @@ def final_answer_tool_input(text: str) -> Dict[str, str]:
     return {"text": text}
 
 
-# A body whose first key is text: the opening of the taught final-answer object.
+# A string whose first key is text: the opening of the taught final-answer object.
 _OPENS_TEXT_OBJECT = re.compile(r'\{\s*"text"\s*:')
 
 
-def kv_final_answer_text(body: str, response_text: str) -> str:
-    """The lenient reading of a key-value final answer's body (the text after tool_input:).
-
-    A body that is exactly one {"text": "..."} object (surrounding
-    whitespace aside) is that text, the taught shape. A body that opens
-    with that object and goes on is refused: which of the two the model
-    meant is not known; so is a body that opens that object and never
-    closes it (a reply cut off inside the answer). Any other body is read
-    by final_answer_text, so plain text runs to the end of the response.
+def _string_text_object(text: str, raw_output: str) -> Optional[str]:
+    """The text of a string that is exactly one {"text": "..."} object, else None.
 
     Raises:
-        PlannerParseError: When the body opens with a {"text": ...} object
-            and more text follows it, or opens one that does not parse.
+        PlannerParseError: When text opens with a {"text": ...} object and
+            more text follows it, or opens one that does not parse.
     """
-    stripped = body.strip()
-    if stripped.startswith("{"):
-        try:
-            value, retained, _ = read_first_json_value(stripped)
-        except PlannerParseError as exc:
-            if _OPENS_TEXT_OBJECT.match(stripped):
-                raise PlannerParseError(
-                    'The final answer\'s tool_input opens a {"text": ...} object '
-                    "that is not complete JSON; send the whole answer as the "
-                    "text of that one object: tool_input: "
-                    f"{render_schema_example(FinalAnswerInput)}",
-                    raw_output=response_text,
-                ) from exc
-            value, retained = None, ""
-        text = _final_answer_object_text(value)
-        if text is not None:
-            if retained == stripped:
-                return text
+    stripped = text.strip()
+    if not stripped.startswith("{"):
+        return None
+    try:
+        value, retained, _ = read_first_json_value(stripped)
+    except PlannerParseError as exc:
+        if _OPENS_TEXT_OBJECT.match(stripped):
             raise PlannerParseError(
-                'The final answer\'s tool_input is one {"text": ...} object '
-                "followed by more text; send the whole answer as the text of "
-                "that one object: tool_input: "
+                'The final answer\'s tool_input opens a {"text": ...} object '
+                "that is not complete JSON; send the whole answer as the "
+                "text of that one object: tool_input: "
                 f"{render_schema_example(FinalAnswerInput)}",
-                raw_output=response_text,
-            )
-    return final_answer_text(body)
+                raw_output=raw_output,
+            ) from exc
+        return None
+    object_text = _final_answer_object_text(value)
+    if object_text is None:
+        return None
+    if retained == stripped:
+        return object_text
+    raise PlannerParseError(
+        'The final answer\'s tool_input is one {"text": ...} object '
+        "followed by more text; send the whole answer as the text of "
+        "that one object: tool_input: "
+        f"{render_schema_example(FinalAnswerInput)}",
+        raw_output=raw_output,
+    )
+
+
+# ReActPlanner's one statement that the reply is the JSON object alone, its
+# first and last characters named; json_format_instructions opens with it (so
+# SimpleReActPlanner's constrained call states it too) and no other rule
+# restates it.
+JSON_ONLY_RULE = (
+    "Your entire response is exactly one JSON object: its first character is "
+    "'{' and its last character is '}', with nothing before or after it (no "
+    "introduction, no explanation, no markdown fence)."
+)
 
 
 def json_format_instructions() -> List[FormatInstruction]:
     """The one-JSON-object action format: ReActPlanner's rules, and SimpleReActPlanner's on a constrained call."""
     return [
         FormatInstruction(
-            "Your entire response is exactly one JSON object, with nothing before "
-            "or after it: no introduction, no explanation, no markdown fence.\n"
+            f"{JSON_ONLY_RULE}\n"
             "This JSON object MUST have exactly two top-level keys: 'thought' and 'action'.\n\n"
             "1.  'thought': A string explaining your reasoning for the current step.\n"
             "2.  'action': An object containing the tool you will use, with two keys:\n"

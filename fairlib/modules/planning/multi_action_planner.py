@@ -325,7 +325,9 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 original=response_text,
                 retained=leading_retained or response_text,
             )
-            return FinalAnswer(text=final_answer_text(final_answers[0].tool_input))
+            return FinalAnswer(
+                text=final_answer_text(final_answers[0].tool_input, response_text)
+            )
 
         for index in range(len(parsed)):
             self._refuse_mixed_tool_input(

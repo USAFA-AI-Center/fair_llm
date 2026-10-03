@@ -61,11 +61,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   JSON-escaped). Under `planner.tool_input_mode: strict` and on a constrained call, text after the final answer's object
   is refused and a `tool_input` that is not one JSON object is a parse error the planner retries; under `lenient` a
   key-value final-answer body runs to the end of the response and a string `tool_input` for `final_answer` is the
-  answer text (a body that is one `{"text": ...}` object is that text; a body that opens with that object and goes on,
-  or opens it and is not complete JSON, is a parse error the planner retries). Strict and constrained replies are read by `read_json_strict`, never repaired.
+  answer text (a key-value body or a JSON planner's string `tool_input` that is one `{"text": ...}` object is that
+  text; one that opens with that object and goes on, or opens it and is not complete JSON, is a parse error the
+  planner retries). Strict and constrained replies are read by `read_json_strict`, never repaired.
   Stored SimpleReAct text turns keep the key-value shape whatever the answer's line count, and a thought that shape
   cannot carry is stored as JSON; on a constrained call SimpleReAct teaches and stores the JSON action object. ReAct and
-  MultiAction store compact JSON. `ReActPlanner` states the JSON-only rule once. A null or missing `tool_input` is `{}`
+  MultiAction store compact JSON. `ReActPlanner` (and `SimpleReActPlanner` on a constrained call) states the
+  JSON-only rule once, in one sentence that names the reply's first character `{` and its last `}`;
+  `MultiActionReActPlanner`'s format rules are unchanged. A null or missing `tool_input` is `{}`
   for a tool with no input fields under `lenient`, and a parse error naming `tool_input` under `strict`. A final answer
   whose model call reports done_reason LENGTH is not complete: with `limits.agent.length_retry_*` set it is re-planned
   at a larger budget, otherwise it is returned and `TruncatedFinalAnswerEvent` fires; a validator rewrite cut off the

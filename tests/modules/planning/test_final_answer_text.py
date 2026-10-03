@@ -196,3 +196,23 @@ def test_a_kv_turn_decodes_only_an_exact_literal(planner, kind, body, answer) ->
     step = planner._parse_response(_KV_HEAD + f"tool_input: {body}\n")
     assert isinstance(step, FinalAnswer)
     assert step.text == answer
+
+
+def test_a_string_that_is_one_text_object_is_its_text() -> None:
+    assert final_answer_text('  {"text": "42\\n72"}  ') == "42\n72"
+
+
+def test_a_string_text_object_followed_by_more_text_is_refused() -> None:
+    from fairlib.core.errors import PlannerParseError
+
+    with pytest.raises(PlannerParseError) as caught:
+        final_answer_text('{"text": "42"} more', "the reply")
+    assert "followed by more text" in str(caught.value)
+    assert caught.value.raw_output == "the reply"
+
+
+@pytest.mark.parametrize(
+    "text", ['{"text": "42", "b": 1}', '{"text": ["42"]}', '{"a": "42"}', "{not json"]
+)
+def test_a_string_holding_another_object_is_kept(text: str) -> None:
+    assert final_answer_text(text) == text

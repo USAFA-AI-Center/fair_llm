@@ -827,3 +827,43 @@ def test_a_foreign_final_answer_refusal_shows_the_generated_text_shape(kind):
     assert '{"text": "[text]"}' in message
     assert "<the answer>" not in message
     assert "the answer as tool_input" not in message
+
+
+# A JSON planner's final_answer tool_input written as a string that is the
+# taught {"text": "..."} object (the object string-encoded) is read on the
+# lenient path by the exact-object rule a key-value body uses.
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_lenient_reads_a_string_that_is_one_text_object_as_its_text(kind):
+    reply = _json_reply(kind, "final_answer", '{"text": "42\\n72"}')
+    step = _plan(_planner(kind, ReplyModel(reply)))
+    assert step == FinalAnswer(text="42\n72")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_lenient_refuses_a_string_text_object_followed_by_more_text(kind):
+    reply = _json_reply(kind, "final_answer", '{"text": "42"} and then 72.')
+    with pytest.raises(PlannerParseError) as caught:
+        _plan(_planner(kind, ReplyModel(reply)))
+    assert "followed by more text" in str(caught.value)
+    assert caught.value.raw_output == reply
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    "answer",
+    ['{"text": "42", "unit": "km"}', '{"text": 42}', '{"answer": "42"}'],
+    ids=["another_key", "non_string_text", "other_key_only"],
+)
+def test_lenient_keeps_a_string_holding_another_object_as_written(kind, answer):
+    reply = _json_reply(kind, "final_answer", answer)
+    assert _plan(_planner(kind, ReplyModel(reply))) == FinalAnswer(text=answer)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_strict_still_refuses_a_string_final_answer_tool_input(kind):
+    reply = _json_reply(kind, "final_answer", '{"text": "42\\n72"}')
+    with pytest.raises(PlannerParseError) as caught:
+        _plan(_planner(kind, ReplyModel(reply), tool_input_mode="strict"))
+    assert "holding only the answer's text" in str(caught.value)

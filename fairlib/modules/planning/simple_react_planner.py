@@ -37,7 +37,6 @@ from fairlib.modules.planning.base_text_planner import (
     final_answer_text,
     final_answer_tool_input,
     json_format_instructions,
-    kv_final_answer_text,
 )
 from fairlib.modules.planning.example_turns import (
     json_example_turns,
@@ -357,7 +356,7 @@ class SimpleReActPlanner(BaseTextPlanner):
 
         A final answer's body is everything after tool_input: through the
         end of the response (tool_input_remainder), the text
-        KVFinalAnswerStreamFilter streams; kv_final_answer_text reads it.
+        KVFinalAnswerStreamFilter streams; final_answer_text reads it.
         Any other tool's tool_input is read against the tool's schema
         (tool_input_value).
         """
@@ -419,9 +418,6 @@ class SimpleReActPlanner(BaseTextPlanner):
         thought_text: object = None
         tool_name: object = None
         tool_input: object = None
-        # A key-value final answer's body is read by kv_final_answer_text,
-        # a JSON shape's tool_input by final_answer_text.
-        from_kv = False
 
         # Prefer a leading JSON object over trailing KV scaffolding, as
         # ReActPlanner does.
@@ -457,7 +453,6 @@ class SimpleReActPlanner(BaseTextPlanner):
             if kv_match is not None:
                 thought_text, tool_name = kv_match.thought, kv_match.tool_name
                 tool_input = self._kv_tool_input(kv_match, tool_name.strip())
-                from_kv = True
             else:
                 # Secondary accepted shape: JSON object.
                 try:
@@ -518,9 +513,7 @@ class SimpleReActPlanner(BaseTextPlanner):
         thought = Thought(text=thought_text)
 
         if self._is_final_answer_name(tool_name):
-            if from_kv and isinstance(tool_input, str):
-                return FinalAnswer(text=kv_final_answer_text(tool_input, response_text))
-            return FinalAnswer(text=final_answer_text(tool_input))
+            return FinalAnswer(text=final_answer_text(tool_input, response_text))
         return ToolCallBatch(
             thought=thought,
             actions=(Action(tool_name=tool_name, tool_input=tool_input),),

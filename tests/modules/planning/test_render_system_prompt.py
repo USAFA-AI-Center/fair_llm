@@ -45,7 +45,7 @@ def test_render_contains_app_content_mandatory_rules_and_catalog():
 
     assert "An app-supplied test role." in rendered  # app content
     assert (
-        "Your entire response is exactly one JSON object, with nothing before or after it"
+        "Your entire response is exactly one JSON object: its first character is"
         in (rendered)
     )  # code-side contract
     assert "echo_tool" in rendered  # rendered catalog
@@ -62,7 +62,7 @@ def test_render_of_bare_planner_is_contract_and_catalog_only():
     rendered = planner.render_system_prompt()
 
     assert (
-        "Your entire response is exactly one JSON object, with nothing before or after it"
+        "Your entire response is exactly one JSON object: its first character is"
         in rendered
     )
     assert "echo_tool" in rendered
@@ -126,11 +126,7 @@ def test_json_planners_describe_tool_input_as_the_entry_shows_it():
 
 def test_react_json_rules_state_the_json_only_rule_once():
     rendered = _rendered(ReActPlanner)
-    rule = (
-        "Your entire response is exactly one JSON object, with nothing before "
-        "or after it: no introduction, no explanation, no markdown fence."
-    )
-    assert rendered.count(rule) == 1
+    assert rendered.count(_JSON_ONLY_RULE) == 1
     for restatement in (
         "MUST be a single, valid JSON object",
         "outside of the main JSON object",
@@ -140,3 +136,60 @@ def test_react_json_rules_state_the_json_only_rule_once():
         assert restatement not in rendered
     assert "Under NO circumstances" not in rendered
     assert "non-negotiable" not in rendered
+
+
+# ReAct's one statement of the JSON-only rule, its first and last characters named.
+_JSON_ONLY_RULE = (
+    "Your entire response is exactly one JSON object: its first character is "
+    "'{' and its last character is '}', with nothing before or after it (no "
+    "introduction, no explanation, no markdown fence)."
+)
+
+
+def _assert_states_the_rule_once(rendered: str) -> None:
+    assert rendered.count(_JSON_ONLY_RULE) == 1
+    assert rendered.count("first character") == 1
+    assert rendered.count("nothing before or after") == 1
+    for restatement in (
+        "MUST be a single, valid JSON object",
+        "outside the JSON object",
+        "outside of the main JSON object",
+    ):
+        assert restatement not in rendered
+
+
+def test_react_states_the_first_and_last_character_rule_once():
+    _assert_states_the_rule_once(_rendered(ReActPlanner))
+
+
+def test_a_constrained_simple_react_call_states_the_rule_once():
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+    from tests.modules.planning.scripted_model import SchemaReplyModel
+
+    registry = ToolRegistry()
+    registry.register_tool(_EchoTool())
+    planner = SimpleReActPlanner(llm=SchemaReplyModel("{}"), tool_registry=registry)
+    assert planner._call_path().constrained
+    rendered = planner._prepare_and_build_messages([], "hi")[0].content
+    _assert_states_the_rule_once(rendered)
+
+
+def test_multi_action_keeps_its_own_json_only_statements():
+    from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+
+    rendered = _rendered(MultiActionReActPlanner)
+    assert _JSON_ONLY_RULE not in rendered
+    assert "first character" not in rendered
+    assert (
+        rendered.count(
+            "Your entire response MUST be a single, valid JSON object with exactly "
+            "two top-level keys: 'thought' and 'actions'."
+        )
+        == 1
+    )
+    assert (
+        rendered.count(
+            "- Do NOT include any text or markdown (like ```json) outside the JSON object."
+        )
+        == 1
+    )

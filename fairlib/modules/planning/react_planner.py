@@ -46,7 +46,6 @@ from fairlib.modules.planning.base_text_planner import (
     final_answer_text,
     final_answer_tool_input,
     json_format_instructions,
-    kv_final_answer_text,
 )
 from fairlib.modules.planning.json_recovery import (
     emit_leading_json_recovered,
@@ -185,7 +184,7 @@ class ReActPlanner(BaseTextPlanner):
             # A body of whitespace only is empty, as the anchored stream
             # filter sends it; any other body keeps its edges, and a body
             # that is one {"text": ...} object is that text.
-            text = kv_final_answer_text(
+            text = final_answer_text(
                 remainder if remainder.strip() else "", response_text
             )
             self._emit_or_log_kv_fallback(response_text, tool_name)
@@ -266,7 +265,7 @@ class ReActPlanner(BaseTextPlanner):
         tool_input = self._strip_tool_input(tool_name, tool_input)
 
         if self._is_final_answer_name(tool_name):
-            return FinalAnswer(text=final_answer_text(tool_input))
+            return FinalAnswer(text=final_answer_text(tool_input, response_text))
         self._refuse_mixed_tool_input(escapes, ("action", "tool_input"), response_text)
 
         return ToolCallBatch(

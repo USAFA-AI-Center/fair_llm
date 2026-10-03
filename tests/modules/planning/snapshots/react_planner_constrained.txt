@@ -12,7 +12,7 @@
     Example call: {"text": "[text]"}
 
 # --- Output Format ---
-Your entire response is exactly one JSON object, with nothing before or after it: no introduction, no explanation, no markdown fence.
+Your entire response is exactly one JSON object: its first character is '{' and its last character is '}', with nothing before or after it (no introduction, no explanation, no markdown fence).
 This JSON object MUST have exactly two top-level keys: 'thought' and 'action'.
 
 1.  'thought': A string explaining your reasoning for the current step.
