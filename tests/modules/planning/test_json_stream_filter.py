@@ -169,9 +169,9 @@ _READ_REPLIES = {
             },
         }
     ),
-    "lone-surrogate-escape": (
+    "bmp-and-tab-escapes": (
         '{"thought": "t", "action": {"tool_name": "final_answer", '
-        '"tool_input": {"text": "a\\ud800b"}}}'
+        '"tool_input": {"text": "a\\u00e9\\tb"}}}'
     ),
     "markers-inside-the-thought": json.dumps(
         {

@@ -1297,6 +1297,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A final answer whose text holds a lone surrogate is refused as a parse error.
+
 - The isolated child reads the system library directory the interpreter's
   dynamic loader lies in, with its twin across `/usr`, so a standalone
   interpreter such as setup-python's or uv's imports fairlib in the child:

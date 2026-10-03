@@ -154,13 +154,23 @@ def _check_switch(constrained_decoding: object) -> None:
 
 
 def _final_answer_object_text(tool_input: object) -> Optional[str]:
-    """The text of a {"text": "..."} object (its only key, holding a string), else None."""
+    """The text of a {"text": "..."} object (its only key, holding a string), else None.
+
+    A string holding a lone surrogate (a \\ud800 escape with no pair) is not
+    text UTF-8 can encode, so the answer could not reach the user; it reads
+    as None and the action is refused.
+    """
     if not exact_isinstance(tool_input, dict) or len(tool_input) != 1:
         return None
     text = dict.get(tool_input, "text")
     if not exact_isinstance(text, str):
         return None
-    return exact_str(text)
+    answer = exact_str(text)
+    try:
+        answer.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return answer
 
 
 def final_answer_tool_input(text: str) -> Dict[str, str]:
