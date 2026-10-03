@@ -1668,9 +1668,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value's size, and returns a reply past the same cap as written.
 
 - `DegradedResponse.usage` (optional keyword of the constructor and `for_kind`): the usage of a reply the provider
-  billed and the adapter refused (an OpenAI or load-balancer strict-mode refusal or reply with no choice, an Anthropic
-  reply with no text block, a Gemini response with no candidate, an Ollama body or terminal stream frame whose content
-  is not text). `ModelInvocation` and the stream consumer charge such a failure to the bound `CostBudget` as they
+  billed and the adapter refused (an OpenAI or load-balancer strict-mode refusal, a reply with no choice, or one whose
+  first choice or its message is not an object, read by exact type; a missing or null message reads as the empty
+  reply), an Anthropic reply with no text block, a Gemini response with no candidate, an Ollama body or terminal
+  stream frame whose content is not text). `ModelInvocation` and the stream consumer charge such a failure to the bound `CostBudget` as they
   charge a completed reply, once, before or after the stream's first chunk, and its FAILED `ModelInvocationEvent` (or
   DEGRADED stream end event) records the usage; any other failure releases its reservation uncharged.
   `failure_usage(exc)` (fairlib.core.model_invocation) is the one reading. The chat-model conformance check
@@ -1679,7 +1680,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`ChatModelConformanceCase.billed_failure_mode`, a context manager whose transport answers with a billed reply the
   model refuses and which yields that reply's `Usage`) the call raises a `DegradedResponse` carrying that usage and a
   `CostBudget` the check binds is charged for it once (SKIPPED without the hook). Every shipped adapter with such a
-  refusal supplies the hook in its conformance case.
+  refusal supplies the hook in its conformance case. A malformed-response failure that keeps the reply as
+  `raw_output` (load balancer, Anthropic, Gemini) cuts it to 2,000 characters (`RAW_OUTPUT_CHARS`,
+  fairlib.modules.mal.schema_dialects).
 
 - `demos/demo_constrained_tool_input.py`: one planner step on an Ollama and a HuggingFace route printing whether the
   call carried the action schema (from `ModelRequestEvent`), the raw JSON action object and the executor accepting its

@@ -785,3 +785,139 @@ def test_an_openai_reply_with_no_choice_is_charged_to_the_cost_budget(entry):
 
     mocks["async_client"].chat.completions.create.side_effect = create
     _assert_billed_once(*_raised_and_charged(adapter, _one_shot(entry)))
+
+
+_LB_USAGE = {"prompt_tokens": 1000, "completion_tokens": 50}
+
+# Bodies whose choices or first message is not an object: each was read with
+# .get or [0] and escaped as a raw AttributeError or KeyError.
+_LB_UNREADABLE = {
+    "choices_text": {"choices": "abc"},
+    "choices_of_a_number": {"choices": [1]},
+    "choices_object": {"choices": {"a": 1}},
+    "message_text": {"choices": [{"message": "hi"}]},
+    "message_list": {"choices": [{"message": []}]},
+}
+
+
+def _load_balancer_answering(body: Any) -> Any:
+    """A load balancer adapter whose manager answers every chat request with body."""
+    from fairlib.modules.mal import load_balancer_adapter
+    from tests.modules.mal.test_response_schema_per_adapter import (
+        _load_balancer as built,
+    )
+
+    adapter, _, _ = built()
+    reply = MagicMock(status_code=200)
+    reply.json.return_value = body
+    load_balancer_adapter.requests.post.return_value = reply
+    load_balancer_adapter.requests.post.side_effect = None
+    return adapter
+
+
+@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
+@pytest.mark.parametrize("shape", sorted(_LB_UNREADABLE))
+def test_a_load_balancer_choice_that_is_not_an_object_is_charged_to_the_cost_budget(
+    shape, entry
+):
+    adapter = _load_balancer_answering({**_LB_UNREADABLE[shape], "usage": _LB_USAGE})
+    try:
+        failure, budget = _raised_and_charged(adapter, _one_shot(entry))
+        _assert_billed_once(failure, budget)
+        assert failure.provider == "load_balancer"
+    finally:
+        adapter._patcher.stop()
+
+
+def test_a_load_balancer_failure_carries_the_body_cut_to_the_raw_output_bound():
+    from fairlib.modules.mal.schema_dialects import RAW_OUTPUT_CHARS
+
+    body = {"choices": [], "pad": "x" * 5_000_000, "usage": _LB_USAGE}
+    adapter = _load_balancer_answering(body)
+    try:
+        failure, budget = _raised_and_charged(adapter, _one_shot("invoke"))
+        _assert_billed_once(failure, budget)
+        assert len(failure.raw_output) == RAW_OUTPUT_CHARS
+        assert failure.raw_output.endswith("...")
+    finally:
+        adapter._patcher.stop()
+
+
+@pytest.mark.parametrize("choice", [{}, {"message": None}])
+def test_a_load_balancer_choice_with_no_message_reads_as_the_empty_reply(choice):
+    adapter = _load_balancer_answering({"choices": [choice], "usage": _LB_USAGE})
+    try:
+        budget = _billing_budget()
+        adapter.bind_cost_budget(budget)
+        reply = adapter.invoke(_MESSAGES)
+        assert reply.content == ""
+        assert (reply.usage.prompt_tokens, reply.usage.completion_tokens) == (1000, 50)
+        assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
+    finally:
+        adapter._patcher.stop()
+
+
+# Replies the SDK keeps as the body sent them: a choices field that is not a
+# list, a choice that is not an object, and a message with no content field.
+_OPENAI_UNREADABLE = {
+    "choices_text": "abc",
+    "choices_object": {"a": 1},
+    "choice_of_a_number": [1],
+    "choice_with_no_message_field": [SimpleNamespace()],
+    "message_text": [SimpleNamespace(message="hi")],
+    "message_list": [SimpleNamespace(message=[])],
+}
+
+
+def _openai_answering(choices: Any) -> Any:
+    from tests.modules.mal.test_openai_adapter import _make_adapter
+
+    adapter, mocks = _make_adapter()
+    reply = SimpleNamespace(
+        choices=choices, usage=_openai_billed_usage(), model="gpt-4o"
+    )
+    mocks["sync_client"].chat.completions.create.return_value = reply
+
+    async def create(**kwargs: Any) -> Any:
+        return reply
+
+    mocks["async_client"].chat.completions.create.side_effect = create
+    return adapter
+
+
+@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
+@pytest.mark.parametrize("shape", sorted(_OPENAI_UNREADABLE))
+def test_an_openai_choice_that_cannot_be_read_is_charged_to_the_cost_budget(
+    shape, entry
+):
+    adapter = _openai_answering(_OPENAI_UNREADABLE[shape])
+    failure, budget = _raised_and_charged(adapter, _one_shot(entry))
+    _assert_billed_once(failure, budget)
+    assert failure.provider == "openai"
+
+
+def test_an_openai_choice_whose_message_is_null_reads_as_the_empty_reply():
+    adapter = _openai_answering([SimpleNamespace(message=None)])
+    budget = _billing_budget()
+    adapter.bind_cost_budget(budget)
+    reply = adapter.invoke(_MESSAGES)
+    assert reply.content == ""
+    assert reply.usage.prompt_tokens == 1000
+    assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
+
+
+def test_an_anthropic_failure_carries_the_reply_cut_to_the_raw_output_bound():
+    from fairlib.modules.mal.schema_dialects import RAW_OUTPUT_CHARS
+    from tests.modules.mal.test_anthropic_adapter import _make_adapter
+
+    adapter, mocks = _make_adapter()
+    mocks["sync_client"].messages.create.return_value = SimpleNamespace(
+        content=[SimpleNamespace(type="thinking", thinking="x" * 5_000_000)],
+        stop_reason="end_turn",
+        model="claude",
+        usage=SimpleNamespace(input_tokens=1000, output_tokens=50),
+    )
+    with pytest.raises(DegradedResponse) as caught:
+        adapter.invoke(_MESSAGES)
+    assert len(caught.value.raw_output) == RAW_OUTPUT_CHARS
+    assert caught.value.raw_output.endswith("...")

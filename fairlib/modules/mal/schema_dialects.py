@@ -978,6 +978,10 @@ def reply_without_added_nulls(
 # The most of a model's refusal text a refusal error carries.
 _REFUSAL_CHARS = 500
 
+# The most of an unreadable reply's text a malformed-response error carries
+# as raw_output; every adapter that keeps the reply on the error cuts it here.
+RAW_OUTPUT_CHARS = 2000
+
 
 def refused_reply(
     refusal: object, provider: str, *, usage: Optional[Usage] = None

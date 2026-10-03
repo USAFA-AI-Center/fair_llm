@@ -37,6 +37,7 @@ from fairlib.core.interfaces.llm import (
     ModelDescription,
 )
 from fairlib.core.limits import (
+    bounded,
     exact_isinstance,
 )
 from fairlib.core.log import get_logger
@@ -44,6 +45,7 @@ from fairlib.core.message import Message, Role
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
     ANTHROPIC,
+    RAW_OUTPUT_CHARS,
     prepared_schema,
     schema_refusal,
 )
@@ -121,7 +123,10 @@ def _reply_of(response: Any) -> Message:
             DegradedResponse.Kind.MALFORMED_RESPONSE,
             message,
             provider="anthropic",
-            raw_output=f"{response.content!s} (stop_reason={stop_reason!r})",
+            raw_output=bounded(
+                f"{response.content!s} (stop_reason={stop_reason!r})",
+                RAW_OUTPUT_CHARS,
+            ),
             usage=usage,
         )
     return Message(role="assistant", content=text, usage=usage)

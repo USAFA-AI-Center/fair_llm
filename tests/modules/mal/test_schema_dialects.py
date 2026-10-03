@@ -420,19 +420,23 @@ def _lines_run(call) -> int:
     monitoring = getattr(sys, "monitoring", None)
     if monitoring is None:
         pytest.skip("sys.monitoring needs Python 3.12")
-    tool = next(i for i in (3, 4, 2, 0) if monitoring.get_tool(i) is None)
-    monitoring.use_tool_id(tool, "schema dialect work")
+    tool = next((i for i in (3, 4, 2, 0) if monitoring.get_tool(i) is None), None)
+    if tool is None:
+        pytest.skip("no free sys.monitoring tool id (3, 4, 2 and 0 are all taken)")
     count = 0
 
     def line(code, number):
         nonlocal count
         count += 1
 
-    monitoring.register_callback(tool, monitoring.events.LINE, line)
     codes = _module_code()
-    for code in codes:
-        monitoring.set_local_events(tool, code, monitoring.events.LINE)
+    # The id is taken right before the try, and every step after it runs
+    # inside it, so the finally frees the id whatever raises.
+    monitoring.use_tool_id(tool, "schema dialect work")
     try:
+        monitoring.register_callback(tool, monitoring.events.LINE, line)
+        for code in codes:
+            monitoring.set_local_events(tool, code, monitoring.events.LINE)
         call()
     finally:
         for code in codes:

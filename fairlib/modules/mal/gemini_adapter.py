@@ -61,6 +61,7 @@ from fairlib.core.message import Message, Role, Usage
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
     GEMINI,
+    RAW_OUTPUT_CHARS,
     prepared_schema,
     schema_refusal,
 )
@@ -117,8 +118,6 @@ GENERATION_OPTIONS: frozenset[str] = frozenset(
         "top_p",
     }
 )
-
-_RAW_OUTPUT_CHARS = 2000
 
 # The real types an image entry may have; exact_isinstance verifies one of
 # them before the buffer is read.
@@ -475,7 +474,7 @@ class GeminiAdapter(AbstractChatModel):
                     DegradedResponse.Kind.MALFORMED_RESPONSE,
                     "Gemini returned a response with no candidate.",
                     provider="gemini",
-                    raw_output=bounded(repr(response), _RAW_OUTPUT_CHARS),
+                    raw_output=bounded(repr(response), RAW_OUTPUT_CHARS),
                     usage=usage,
                 )
             text = ""

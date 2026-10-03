@@ -33,6 +33,7 @@ from fairlib.core.interfaces.llm import (
     declares_response_schema,
 )
 from fairlib.core.limits import (
+    bounded,
     clamp_retry_after_seconds,
     exact_isinstance,
     exact_str,
@@ -40,10 +41,11 @@ from fairlib.core.limits import (
     limit_float,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message, Role
+from fairlib.core.message import Message, Role, Usage
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
     OPENAI_STRICT,
+    RAW_OUTPUT_CHARS,
     prepared_schema,
     refused_reply,
     reply_without_added_nulls,
@@ -77,6 +79,43 @@ def _json_dict(response: Any, what: str) -> Dict[str, Any]:
             provider="load_balancer",
         )
     return data
+
+
+def _reply_message(body: Dict[str, Any], usage: Optional[Usage]) -> Dict[str, Any]:
+    """The message object of a chat body's first choice, read by exact type.
+
+    A body with no choice, a choices entry that is not a list, a first
+    choice that is not an object, and a message that is present but not an
+    object are malformed; a missing or null message reads as the empty
+    message.
+    The failure carries usage, the record the body reports, so a reply the
+    server counted is charged even though it cannot be read, and the body,
+    cut to RAW_OUTPUT_CHARS.
+
+    Raises:
+        DegradedResponse: MALFORMED_RESPONSE, as above.
+    """
+    choices = body.get("choices")
+    # Length and the first item are read through the base list, so a list
+    # subclass cannot lie about either.
+    if not exact_isinstance(choices, list) or list.__len__(choices) == 0:
+        problem = "no choices"
+    else:
+        choice = list.__getitem__(choices, 0)
+        if exact_isinstance(choice, dict):
+            message = choice.get("message")
+            if message is None:
+                return {}
+            if exact_isinstance(message, dict):
+                return message
+        problem = "a choice the adapter cannot read"
+    raise DegradedResponse.for_kind(
+        DegradedResponse.Kind.MALFORMED_RESPONSE,
+        f"Load balancer returned a response with {problem}.",
+        provider="load_balancer",
+        raw_output=bounded(str(body), RAW_OUTPUT_CHARS),
+        usage=usage,
+    )
 
 
 def _model_list(data: Dict[str, Any]) -> List[str]:
@@ -564,8 +603,9 @@ class LoadBalancerAdapter(AbstractChatModel):
         Raises:
             DegradedResponse: on transport failure or retry exhaustion; any
                 request exception is chained. MALFORMED_RESPONSE, carrying
-                the reply's usage, when the reply is the model's refusal or
-                has no choices.
+                the reply's usage, when the reply is the model's refusal,
+                has no choices, or carries a choice or message that is not
+                an object.
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
@@ -595,17 +635,7 @@ class LoadBalancerAdapter(AbstractChatModel):
             # The usage is read once: a reply the server counted is charged
             # whether it is answered, refused, or carries no choice.
             usage = usage_from_openai_json(response)
-            choices = response.get("choices", [])
-            if not choices:
-                raise DegradedResponse.for_kind(
-                    DegradedResponse.Kind.MALFORMED_RESPONSE,
-                    "Load balancer returned a response with no choices.",
-                    provider="load_balancer",
-                    raw_output=str(response),
-                    usage=usage,
-                )
-
-            assistant_message = choices[0].get("message", {})
+            assistant_message = _reply_message(response, usage)
             refused = refused_reply(
                 assistant_message.get("refusal"), "load_balancer", usage=usage
             )

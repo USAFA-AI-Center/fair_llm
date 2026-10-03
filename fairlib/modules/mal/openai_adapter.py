@@ -47,7 +47,7 @@ from fairlib.core.interfaces.llm import (
 )
 from fairlib.core.limits import exact_isinstance, exact_str
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message, Role
+from fairlib.core.message import Message, Role, Usage
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
     OPENAI_STRICT,
@@ -75,6 +75,24 @@ def _payload_roles(prepared: List["ChatCompletionMessageParam"]) -> List[Role]:
     return [cast(Role, str(entry["role"])) for entry in prepared]
 
 
+# Marks a field the SDK object does not carry at all.
+_ABSENT = object()
+
+
+def _unreadable(
+    usage: Optional[Usage], what: str
+) -> Tuple[Message, Optional[DegradedResponse]]:
+    """The empty reply and the MALFORMED_RESPONSE failure, carrying usage, for a reply with what."""
+    return Message(role="assistant", content="", usage=usage), (
+        DegradedResponse.for_kind(
+            DegradedResponse.Kind.MALFORMED_RESPONSE,
+            f"openai: the reply carries {what}",
+            provider="openai",
+            usage=usage,
+        )
+    )
+
+
 def _reply_message(
     response: Any,
     prepared: Optional[PreparedSchema],
@@ -82,26 +100,27 @@ def _reply_message(
 ) -> Tuple[Message, Optional[DegradedResponse]]:
     """The reply as a Message, and the failure to raise when the model refused the call.
 
-    A reply with a refusal (refused_reply) or with no choice is that
-    failure, carrying the reply's usage; content that is not text is read
-    as the empty text.
+    A reply with a refusal (refused_reply), with no choice, or whose first
+    choice carries no message field or a message with no content field
+    (the SDK keeps a body's non-object choice or message as it came) is
+    that failure, carrying the reply's usage; a message of None and
+    content that is not text are read as the empty text.
     """
     usage = usage_from_openai_response(response)
     choices = getattr(response, "choices", None)
-    if not exact_isinstance(choices, list) or not choices:
-        return Message(role="assistant", content="", usage=usage), (
-            DegradedResponse.for_kind(
-                DegradedResponse.Kind.MALFORMED_RESPONSE,
-                "openai: the reply carries no choice",
-                provider="openai",
-                usage=usage,
-            )
-        )
-    response_message = choices[0].message
+    # Length and the first item are read through the base list, so a list
+    # subclass cannot lie about either.
+    if not exact_isinstance(choices, list) or list.__len__(choices) == 0:
+        return _unreadable(usage, "no choice")
+    response_message = getattr(list.__getitem__(choices, 0), "message", _ABSENT)
+    if response_message is None:
+        return Message(role="assistant", content="", usage=usage), None
+    content = getattr(response_message, "content", _ABSENT)
+    if response_message is _ABSENT or content is _ABSENT:
+        return _unreadable(usage, "a choice the adapter cannot read")
     refused = refused_reply(
         getattr(response_message, "refusal", None), "openai", usage=usage
     )
-    content = response_message.content
     text = exact_str(content) if exact_isinstance(content, str) else ""
     reply = Message(
         role="assistant",
