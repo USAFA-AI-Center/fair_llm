@@ -108,13 +108,9 @@ def _agent_id(agent: object, fallback: str) -> str:
 class WorkerSubtaskInput(BaseModel):
     """The default input schema for a worker delegation.
 
-    One required field: the subtask the manager delegates. A single-field
-    schema means the executor's input normalization accepts a bare
-    tool_input string from a direct executor caller and wraps it into this
-    model; a planner's model writes {"subtask": "..."}. Authors who need extra
-    context fields subclass this model, keep subtask required and str, give
-    every extra field a default (a second required field would break the
-    bare-string path, so construction rejects it), and override
+    One required field: the subtask the manager delegates; the manager's
+    model writes {"subtask": "..."}. Authors who need extra context fields
+    subclass this model, keep subtask a str, and override
     WorkerAgentTool._compose_task to fold the extras into the task text.
     """
 
@@ -190,11 +186,8 @@ class WorkerAgentTool(AbstractTool):
                 READ_ONLY to allow concurrent fan-out.
             input_schema: The Pydantic input model. Defaults to
                 WorkerSubtaskInput. A replacement must keep subtask as a
-                required str field and give every extra field a default,
-                so the executor's bare-string normalization, which serves
-                a direct executor caller, keeps working; construction rejects
-                anything else. Extra fields reach the
-                worker only through a _compose_task override.
+                str field; construction rejects anything else. Extra fields
+                reach the worker only through a _compose_task override.
             network_egress: Optional static egress declaration override.
                 Delegation is in-process by default (reaches_network=False);
                 pass this only when the wrapped worker's network targets must
@@ -250,12 +243,9 @@ class WorkerAgentTool(AbstractTool):
     def _validate_input_schema(self, input_schema: Type[BaseModel]) -> None:
         """Reject a schema that breaks the delegation contract, at wrap time.
 
-        The contract acall and the executor's bare-string normalization
-        depend on is stronger than subtask merely existing: subtask must be
-        a required str, and it must be the only required field, or a direct
-        executor caller's bare-string delegation fails on every call at
-        runtime (a planner's model writes {"subtask": "..."}). Checking the
-        real invariant here keeps the failure at construction.
+        acall forwards subtask as the worker's task text, so the schema must
+        define subtask as a str. Checking that here keeps the failure at
+        construction rather than on every call.
         """
         if not (isinstance(input_schema, type) and issubclass(input_schema, BaseModel)):
             raise ConfigurationError(
@@ -273,24 +263,6 @@ class WorkerAgentTool(AbstractTool):
             raise ConfigurationError(
                 f"WorkerAgentTool input_schema {input_schema.__name__} must "
                 f"annotate 'subtask' as str; got {field.annotation!r}."
-            )
-        if not field.is_required():
-            raise ConfigurationError(
-                f"WorkerAgentTool input_schema {input_schema.__name__} must "
-                f"keep 'subtask' required; a defaulted subtask breaks the "
-                f"bare-string delegation path."
-            )
-        extra_required = [
-            field_name
-            for field_name, extra in input_schema.model_fields.items()
-            if field_name != "subtask" and extra.is_required()
-        ]
-        if extra_required:
-            raise ConfigurationError(
-                f"WorkerAgentTool input_schema {input_schema.__name__} adds "
-                f"required field(s) {', '.join(extra_required)}; extra "
-                f"fields must have defaults, or a text planner's bare-string "
-                f"delegation fails on every call."
             )
         extra_fields = [f for f in input_schema.model_fields if f != "subtask"]
         if extra_fields and type(self)._compose_task is WorkerAgentTool._compose_task:

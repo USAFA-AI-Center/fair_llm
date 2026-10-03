@@ -30,15 +30,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** ReActPlanner and MultiActionReActPlanner take `provider` and `stream` by keyword only. A positional
   call that passed `sanitizer_enabled` raises TypeError instead of binding the next value to the wrong parameter.
 
+- **Breaking:** `ToolExecutor` reads a string tool input only as one JSON object: a dict, a model, or JSON text
+  holding one object is converted (a StringInput tool takes an object without `input`, sent either way, as its
+  payload text); a bare string such as "echo hi", field=value text, a fence or a JSON string literal is refused
+  before the tool runs, for every input schema.
+
 - Migration: a consumer subscribed to a removed event subscribes to `PlannerParseErrorEvent`; a prompt example in
   key-value field text, bare text or a plain-string final answer is rewritten in the one shape (an example that
-  does not parse is refused when the prompt is prepared); a model that fences or writes prose around its JSON takes
+  does not parse is refused when the prompt is prepared); a direct `ToolExecutor` caller sends a dict, a model or
+  JSON text holding one object; a model that fences or writes prose around its JSON takes
   the constrained path where it declares `response_schema`, else it is retried; a positional planner call names
   `provider=` and `stream=`. An agent config document recording `sanitizer: {enabled: false}` or
   `sanitizer_enabled: false` loads and drops the record; one recording `enabled: true` is refused with a
   ConfigurationError naming the field. A settings file carrying `sanitizer.enabled: false` or
   `limits.planner.max_event_text_chars` loads and drops the key; `sanitizer.enabled: true` is refused with a
   ConfigurationError naming it.
+
+- `WorkerAgentTool` input schemas may declare further required fields, and a defaulted `subtask` is accepted.
 
 - **Breaking:** pydantic refuses undeclared tool-input keys. `validate_tool_input(schema, value, *, tool_name)`
   (fairlib.core.tool_input_schema, exported) is the one validation `ToolExecutor`, the bounded child and the tool
@@ -503,22 +511,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/pip_audit_baseline.py` refuses an entry with no date or a passed
   one.
 
-- **Breaking:** bare tool_input text (a value in its own right, or one JSON
-  string literal) is wrapped only into a single plain-text target: the
-  schema's one property, or its one required property with the rest
-  defaulted, whose JSON Schema is a string, or a string or null, and not
-  JSON text. The wrapped object goes through the same undeclared-key check
-  as any object, so a `Json` field never receives text that skips it. Text
-  for a schema with no such target (several required fields, or a single
-  number, list or `Json` field) is refused with the hint ("is plain text"),
-  never parsed as JSON by validation.
-  **Migration:** send a JSON object with the fields; a tool that means to
-  take bare text declares one `str` field.
-
 - The executor validates model-written data in one place
   (`ToolExecutor._validated`): the undeclared-key check, then the schema.
-  Objects, the `StringInput` payload, wrapped text, a list, a model of
-  another class and the no-argument call all go through it.
+  Objects, the `StringInput` payload, a list, a model of another class and
+  the no-argument call all go through it.
 
 - **Breaking:** `register_tool` refuses, with `ConfigurationError` naming the
   tool, the class and field, and the construct, a tool whose `input_schema`
@@ -567,8 +563,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   itself, or a model; each level of a schema that declares `extra="allow"`
   its own `extra` in `model_config` or `__pydantic_config__`; a custom
   `__init__` fields only; a JSON Schema hook `Field(description=...)`; a
-  callable `Discriminator` a field discriminator. A tool takes bare text only
-  into a single plain-text field (see the text bullet).
+  callable `Discriminator` a field discriminator.
 
 - **Breaking:** an integer-keyed map (`Dict[int, X]`, or keyed by an
   `IntEnum`) takes each integer once, written in plain form (`1`, `-20`) or
@@ -611,19 +606,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   integer or Nested, required)`), and its example stops there with an empty
   array or object.
 
-- **Breaking:** a tool_input wrapped in a markdown code fence is refused by
-  the executor with the schema hint ("wrapped in a code fence"), whichever
-  planner read it; the value is never unwrapped from the fence. The
-  key-value planners send a fenced value whole, so the refusal comes from
-  the executor for them too.
-  **Migration:** none for a tool; a model is coached to send the value
-  itself, or one JSON object.
+- **Breaking:** a tool_input wrapped in a markdown code fence is refused
+  with the schema hint, by the planner on the text path and by
+  `ToolExecutor` for a direct caller; the value is never unwrapped from the
+  fence.
+  **Migration:** none for a tool; a model is coached to send one JSON
+  object.
 
-- A tool_input that is exactly one JSON string literal
-  (`tool_input: "def add(a, b): ..."`) sent to `ToolExecutor` is its
-  decoded value for a tool with a single plain-text target; a literal for any
-  other schema is refused with the hint.
-  `json_string_literal_text` lives in `fairlib.core.json_utils` and reads
+- `json_string_literal_text` lives in `fairlib.core.json_utils` and reads
   through the one decoder: an invalid escape such as `\d` reads as a
   literal backslash, and a literal mixing such a backslash with a letter
   escape is not a literal (it keeps its quotes).
@@ -817,29 +807,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PlannerParseError`; catch it beside `json.JSONDecodeError` from
   `safe_json_loads`.
 
-- `read_tool_input_text(text, schema)` in
-  `fairlib.core.prompts.schema_render` (module `__all__`, with
-  `ToolInputShape` and `ToolInputText`) is the one classifier of tool_input
-  text the executor and the text planners share: text in a markdown code
-  fence (FENCED), one JSON object (OBJECT), a JSON call of the tool's fields
-  that is not one object or that the decoder refuses (BROKEN_OBJECT),
-  exactly one JSON string literal (TEXT_LITERAL, its decoded value in
-  `ToolInputText.text`), a field rendering (FIELD_TEXT), or a value in its
-  own right (FREE_TEXT). A declared key is one of the schema's wire keys
-  (`fairlib.core.tool_input_schema.input_schema_keys`).
-  `AbstractToolExecutor`'s conversion rules state it. Its reason for a
-  BROKEN_OBJECT names the cause (text follows the object, not valid JSON, a
-  repeated key, nesting too deep, a number too long, mixed escapes), and the
-  executor's refusal quotes it.
-
 - **Breaking:** A field is written under one key, its wire key: its alias
   (`alias=`, a str `validation_alias`, or an `AliasChoices` of one choice)
   or, with no alias, its name; a field that validation would read under a
   second spelling (`populate_by_name`, `validate_by_name`,
   `validate_by_alias=False`, several `AliasChoices`) is refused at
   registration. The catalog field lines, the "Example call" line (nested
-  models included), the executor's refusal hint, the classifier and the
-  undeclared-key check all use that key (the
+  models included), the executor's refusal hint and the undeclared-key
+  check all use that key (the
   property names of `input_json_schema`), so no text is read under another
   spelling. `path=...` text for an aliased field is not read.
   `allowed_keys_for_tool` is removed from
@@ -886,32 +861,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** Tool input normalization dispatches only input the tool's
   schema accepts. `ToolExecutor` refuses, with `ToolInputValidationError`
   carrying the schema hint, a dict or JSON object that fails the input
-  schema (such an object is not JSON-wrapped into a text field), and a
-  string that begins with a declared field name or alias followed by `=` or
-  `:` (so `path:run_checks.py` is refused with the hint instead of reaching
-  read_file as a file name), and a string that opens as a JSON call (an opening brace, then a quoted
-  key of any name, for a `StringInput` tool only its own key, or an unquoted
-  declared key, then a colon) but is not one JSON object with nothing after
-  it (text after the object, a trailing comma, a comment, a
-  second object), or that the JSON decoder refuses (a repeated key, nesting
-  too deep, a number too long) - a broken JSON call, refused with the hint instead of wrapped as text or
-  cut to a piece. A blank string for a schema with a required field is
-  refused (a schema with no required field still runs it as a no-argument
-  call). A tool_input that is a lone `{` is an object that never closes and is
-  refused the same way. Text that starts with a quoted declared key and a
-  colon (the fields without the braces), a JSON array opening with an object
-  keyed by a declared field, and field text whose declared key is written in
-  another case (`Pattern: def add`) are refused the same way; a declared key
-  that is not an identifier (an MCP property such as `file-path`) is
-  recognized as written. A tool whose input_schema is `StringInput`
-  receives a JSON object as text when the object has no `input` key. No text
-  planner reads tool_input written as field=value or field: value pairs into
-  the tool's fields; the executor
-  refuses such text when it begins with a declared field or alias, and otherwise
-  takes it as a value of its own, wrapped into the schema's single
-  plain-text target (a string, or a string or null, not JSON text) and
-  key-checked like an object; text for any other schema is refused ("is
-  plain text"). The comma-only repair
+  schema (such an object is not JSON-wrapped into a text field). A blank
+  string for a schema with a required field is refused (a schema with no
+  required field still runs it as a no-argument call). A tool whose
+  input_schema is `StringInput` receives a JSON object as text when the
+  object has no `input` key. No text planner reads tool_input written as
+  field=value or field: value pairs into the tool's fields. The comma-only repair
   helpers `repair_mangled_kv_tool_input` and `should_repair_kv_tool_input`
   are removed. The
   SimpleReAct response-format instruction states the tool_input contract
@@ -1301,15 +1256,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `read_first_json_value` is its first-value read, which the planners' JSON
   recovery shares.
 
-- The field-text grammar has one home in `fairlib.core.prompts.schema_render`,
-  beside the renderers it inverts: `identifier_end` and `field_pair_head`
-  (which matches each declared wire key literally, longest first), with
-  `FIELD_PAIR_SIGNS` and `FIELD_KEY_PADDING`; the declared keys are
-  `fairlib.core.tool_input_schema.input_schema_keys`; the recognizers of a
-  field rendering and of a JSON call are private to `read_tool_input_text`;
-  `is_payload_schema` sits beside `StringInput` in
-  `fairlib.core.interfaces.tools`. `ToolExecutor` (through
-  `read_tool_input_text`) answers from them.
+- The declared keys of a tool's input are
+  `fairlib.core.tool_input_schema.input_schema_keys`; `is_payload_schema`
+  sits beside `StringInput` in `fairlib.core.interfaces.tools`.
 
 - `BaseAgent.role_description` is a property: a value set on the agent
   (in a constructor or assigned later) wins, and unset (never set, or set

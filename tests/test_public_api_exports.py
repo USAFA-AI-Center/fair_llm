@@ -245,3 +245,19 @@ def test_the_sanitizer_lever_is_removed_from_every_surface() -> None:
     assert "sanitizer" not in config_schemas.AppSettings.model_fields
     assert "max_event_text_chars" not in config_schemas.PlannerLimits.model_fields
     assert not hasattr(parse_helpers, "sanitizer_enabled_from_settings")
+
+
+def test_the_tool_input_text_classifier_is_removed() -> None:
+    from fairlib.core.prompts import schema_render
+
+    for name in (
+        "read_tool_input_text",
+        "ToolInputShape",
+        "ToolInputText",
+        "identifier_end",
+        "field_pair_head",
+        "FIELD_KEY_PADDING",
+        "FIELD_PAIR_SIGNS",
+    ):
+        assert name not in schema_render.__all__, name
+        assert not hasattr(schema_render, name), name

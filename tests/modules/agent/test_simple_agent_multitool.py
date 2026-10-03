@@ -88,9 +88,9 @@ def test_batch_dispatches_via_aexecute_batch_in_order(mock_components, build_age
     batch = ToolCallBatch(
         thought=Thought(text="three independent reads"),
         actions=(
-            Action("read_a", "x"),
-            Action("read_b", "y"),
-            Action("read_c", "z"),
+            Action("read_a", {"input": "x"}),
+            Action("read_b", {"input": "y"}),
+            Action("read_c", {"input": "z"}),
         ),
     )
     mock_components["planner"].aplan = AsyncMock(
@@ -131,7 +131,7 @@ def test_single_action_turn_routes_through_aexecute_batch(mock_components, build
         side_effect=[
             ToolCallBatch(
                 thought=Thought(text="one tool"),
-                actions=(Action("solo", "x"),),
+                actions=(Action("solo", {"input": "x"}),),
             ),
             FinalAnswer(text="done"),
         ]
@@ -185,7 +185,7 @@ def test_real_executor_emits_per_call_events_when_wired_only_to_agent(mock_compo
     )
     batch = ToolCallBatch(
         thought=Thought(text="t"),
-        actions=(Action("a", "x"), Action("b", "y")),
+        actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
     )
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[batch, FinalAnswer(text="done")]
@@ -251,7 +251,7 @@ def test_batch_path_defers_events_to_executor_when_bus_shared(
     agent = build_agent(mock_components, events=bus)
     batch = ToolCallBatch(
         thought=Thought(text="t"),
-        actions=(Action("a", "x"), Action("b", "y")),
+        actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
     )
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[batch, FinalAnswer(text="done")]
@@ -394,7 +394,7 @@ def test_repeat_signature_guard_fires_on_repeated_batch(mock_components, build_a
     )
     batch = ToolCallBatch(
         thought=Thought(text="t"),
-        actions=(Action("a", "x"), Action("b", "y")),
+        actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
     )
     # Same batch every turn -> identical signature -> guard trips.
     mock_components["planner"].aplan = AsyncMock(return_value=batch)
@@ -452,7 +452,7 @@ def test_unverified_completion_flagged_after_all_failed_batch(
     agent = build_agent(mock_components, events=bus)
     batch = ToolCallBatch(
         thought=Thought(text="t"),
-        actions=(Action("a", "x"), Action("b", "y")),
+        actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
     )
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[batch, FinalAnswer(text="answer with no successful tool")]
@@ -533,7 +533,10 @@ def test_batch_observation_carries_schema_hint_on_validation_error(
     )
     batch = ToolCallBatch(
         thought=Thought(text="t"),
-        actions=(Action("strict_tool", "x"), Action("other", "y")),
+        actions=(
+            Action("strict_tool", {"input": "x"}),
+            Action("other", {"input": "y"}),
+        ),
     )
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[batch, FinalAnswer(text="done")]
@@ -556,10 +559,12 @@ def test_single_and_batch_observation_share_format_via_planner(
     agent = build_agent(mock_components)
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
-            ToolCallBatch(thought=Thought(text="one"), actions=(Action("solo", "x"),)),
+            ToolCallBatch(
+                thought=Thought(text="one"), actions=(Action("solo", {"input": "x"}),)
+            ),
             ToolCallBatch(
                 thought=Thought(text="two"),
-                actions=(Action("a", "x"), Action("b", "y")),
+                actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
             ),
             FinalAnswer(text="done"),
         ]
@@ -599,7 +604,11 @@ def test_oversized_batch_takes_corrective_reprompt_path(mock_components, build_a
     agent = build_agent(mock_components, events=bus, max_actions_per_turn=2)
     oversized = ToolCallBatch(
         thought=Thought(text="t"),
-        actions=(Action("a", "1"), Action("b", "2"), Action("c", "3")),
+        actions=(
+            Action("a", {"input": "1"}),
+            Action("b", {"input": "2"}),
+            Action("c", {"input": "3"}),
+        ),
     )
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[oversized, FinalAnswer(text="done")]
@@ -652,7 +661,7 @@ def test_short_batch_results_raise_configuration_error(mock_components, build_ag
     agent = build_agent(mock_components)
     batch = ToolCallBatch(
         thought=Thought(text="t"),
-        actions=(Action("a", "x"), Action("b", "y")),
+        actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
     )
     mock_components["planner"].aplan = AsyncMock(return_value=batch)
     mock_components["tool_executor"].aexecute_batch = AsyncMock(
@@ -674,7 +683,7 @@ def test_batch_dispatch_untyped_raise_becomes_configuration_error(
     agent = build_agent(mock_components)
     batch = ToolCallBatch(
         thought=Thought(text="t"),
-        actions=(Action("a", "x"), Action("b", "y")),
+        actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
     )
     mock_components["planner"].aplan = AsyncMock(return_value=batch)
     mock_components["tool_executor"].aexecute_batch = AsyncMock(
@@ -712,7 +721,7 @@ def test_real_executor_batch_events_carry_call_index_and_pre_precedes_post(
     )
     batch = ToolCallBatch(
         thought=Thought(text="t"),
-        actions=(Action("a", "x"), Action("b", "y")),
+        actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
     )
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[batch, FinalAnswer(text="done")]
@@ -741,8 +750,8 @@ def test_batch_call_ids_reach_the_observation_formatter(mock_components, build_a
     batch = ToolCallBatch(
         thought=Thought(text="two keyed reads"),
         actions=(
-            Action("read_a", "x", call_id="call_A"),
-            Action("read_b", "y"),
+            Action("read_a", {"input": "x"}, call_id="call_A"),
+            Action("read_b", {"input": "y"}),
         ),
     )
     mock_components["planner"].aplan = AsyncMock(
@@ -778,7 +787,7 @@ def test_single_action_call_id_reaches_the_observation_formatter(
         side_effect=[
             ToolCallBatch(
                 thought=Thought(text="one keyed tool"),
-                actions=(Action("solo", "x", call_id="call_solo"),),
+                actions=(Action("solo", {"input": "x"}, call_id="call_solo"),),
             ),
             FinalAnswer(text="done"),
         ]
@@ -808,7 +817,7 @@ def test_success_observation_log_line_is_sanitized(
         side_effect=[
             ToolCallBatch(
                 thought=Thought(text="t"),
-                actions=(Action("work", "x"),),
+                actions=(Action("work", {"input": "x"}),),
             ),
             FinalAnswer(text="done"),
         ]
@@ -847,7 +856,11 @@ def test_corrective_reprompt_wording_is_bounded_by_setting(
     agent = build_agent(mock_components, events=AgentEventBus(), max_actions_per_turn=2)
     oversized = ToolCallBatch(
         thought=Thought(text="t"),
-        actions=(Action("a", "1"), Action("b", "2"), Action("c", "3")),
+        actions=(
+            Action("a", {"input": "1"}),
+            Action("b", {"input": "2"}),
+            Action("c", {"input": "3"}),
+        ),
     )
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[oversized, FinalAnswer(text="done")]
@@ -876,7 +889,9 @@ def test_a_failed_tool_call_logs_its_observation_at_info(
     failure = ToolInvocationError("Invalid glob '**/*.md,**/*.txt'.", tool_name="work")
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
-            ToolCallBatch(thought=Thought(text="t"), actions=(Action("work", "x"),)),
+            ToolCallBatch(
+                thought=Thought(text="t"), actions=(Action("work", {"input": "x"}),)
+            ),
             FinalAnswer(text="done"),
         ]
     )

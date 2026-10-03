@@ -61,20 +61,21 @@ class AbstractToolExecutor(ABC):
     An abstract interface for a class that executes tools, decoupling the
     agent's decision-making from how a tool is run (local, sandboxed, remote).
 
-    The executor receives the planner's raw tool_input (a string, a dict, or
-    an already-built model), converts it to the target tool's input schema,
-    awaits the tool, and returns the rendered observation string. Execution
-    is async only: the agent loop awaits it, and tools are async by
-    contract.
+    The executor receives the planner's raw tool_input (a dict, an
+    already-built model, or JSON text), converts it to the target tool's
+    input schema, awaits the tool, and returns the rendered observation
+    string. Execution is async only: the agent loop awaits it, and tools are
+    async by contract.
 
     Conversion never dispatches input the schema rejects, never drops or
     picks from what the model wrote, and never guesses where a value ends.
     Every value is validated once by validate_tool_input
     (fairlib.core.tool_input_schema): a dict, an already-built model of any
     class, the tool's own included (read under its wire keys; one that
-    holds no dict is refused), a string holding one JSON object, and text
-    wrapped into a field. The value is read as its wire dump in the input
-    language (text; dict, list, tuple, set, frozenset and deque with their
+    holds no dict is refused), and a string holding exactly one JSON object
+    (read by read_json_strict, the reader validate_tool_input uses), which
+    takes the same path as that object sent as a dict. The value is read as
+    its wire dump in the input language (text; dict, list, tuple, set, frozenset and deque with their
     subclasses read as their base; models and dataclasses as their fields;
     enum members; IPv4Network and IPv6Network; non-iterable values); any
     other iterable is refused by its type; the result is validated once
@@ -86,29 +87,13 @@ class AbstractToolExecutor(ABC):
     extra at every level, and the tool decides on the other keys. A union
     takes an input when one of its members does. A StringInput schema takes
     an object without the input key, or a model holding no dict, as JSON
-    text in input, since it is its payload. A blank string is a no-argument
-    call for a schema with no required field and is refused for any other
-    schema.
+    text in input, since it is its payload; the same object sent as a dict
+    or as JSON text reads alike. A blank string is a no-argument call for a
+    schema with no required field and is refused for any other schema.
 
-    Any other string is classified against the schema
-    (fairlib.core.prompts.schema_render.read_tool_input_text, the classifier
-    the text planners share) and converted by its shape. One JSON object
-    with nothing after it is converted as that dict. Text wrapped in a
-    markdown code fence is refused: the fence is layout, and the value is
-    never unwrapped from it. Text that opens as a JSON call but is not one
-    JSON object with nothing after it (a brace, a quoted key of any name and
-    a colon, or an unquoted declared key and a colon), that the JSON decoder
-    refuses (a repeated key, nesting too deep, a number too long, literal
-    backslashes mixed with letter escapes such as \\b), a lone brace, the
-    fields written without the braces, or a JSON array of such objects is
-    refused. Text beginning with a declared key, in any case, and = or : is
-    a rendering of the schema, not a value, and is refused. Text that is
-    exactly one JSON string literal is its decoded value, and any other
-    text the value as written; either is wrapped only into a single plain
-    text target (a schema with one field, or with one required field and
-    the rest defaulted, whose JSON Schema is a string, or a string or null,
-    and not JSON text) and validated like any object. A literal or plain
-    text for any other schema is refused.
+    Any other string is refused, for every schema, StringInput included:
+    bare text, field=value text, a markdown fence, text before or after the
+    object, a JSON string literal, or any other JSON value.
 
     Every refusal is a ToolInputValidationError raised before dispatch, with
     the schema hint. The hint and the catalog name each field by its wire
@@ -194,8 +179,8 @@ class AbstractToolExecutor(ABC):
             ToolInvocationError: when the named tool is missing, the input
                 cannot be converted to the tool's schema (the subclass
                 ToolInputValidationError, with the schema hint: a key the
-                schema does not declare, a fenced, broken or blank input,
-                or a value validation refuses), security
+                schema does not declare, a string that is not one JSON
+                object, a blank input, or a value validation refuses), security
                 validation rejects the input, or the tool itself fails. The
                 error carries the tool name so the agent loop can route on it
                 without parsing the observation string.

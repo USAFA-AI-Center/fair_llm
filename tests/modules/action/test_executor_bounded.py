@@ -128,7 +128,7 @@ def _executor(
 
 
 def _run(executor: ToolExecutor, tool_name: str, text: str) -> str:
-    return asyncio.run(executor.aexecute(tool_name, text))
+    return asyncio.run(executor.aexecute(tool_name, {"input": text}))
 
 
 class TestThePolicyAtDispatch:
@@ -252,7 +252,9 @@ class TestWhatComesBack:
         manager = _RecordingManager(_result(value=None, raised=raised))
         executor = _executor(_Declared(), manager)
         results = asyncio.run(
-            executor.aexecute_batch([Action(tool_name="declared_tool", tool_input="x")])
+            executor.aexecute_batch(
+                [Action(tool_name="declared_tool", tool_input={"input": "x"})]
+            )
         )
         assert len(results) == 1 and results[0].succeeded is False
         assert results[0].error is not None
@@ -617,7 +619,9 @@ class TestTheDeclarationIsABackstop:
         tool = _IsolatedDeclared()
         executor = _executor(tool, _AnswersNone(_result()))
         results = asyncio.run(
-            executor.aexecute_batch([Action(tool_name="isolated_tool", tool_input="x")])
+            executor.aexecute_batch(
+                [Action(tool_name="isolated_tool", tool_input={"input": "x"})]
+            )
         )
         assert len(results) == 1 and results[0].succeeded is False
         assert type(results[0].error.__cause__) is SandboxUnavailableError
@@ -759,7 +763,9 @@ class TestAnInstanceWeakerThanItsClass:
         tool.isolation = None
         executor = _executor(tool, None)
         results = asyncio.run(
-            executor.aexecute_batch([Action(tool_name="declared_tool", tool_input="x")])
+            executor.aexecute_batch(
+                [Action(tool_name="declared_tool", tool_input={"input": "x"})]
+            )
         )
         assert len(results) == 1 and results[0].succeeded is False
         assert type(results[0].error.__cause__) is SandboxUnavailableError

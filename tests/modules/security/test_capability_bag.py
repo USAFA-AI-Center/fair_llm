@@ -108,11 +108,11 @@ def test_executor_denies_ungranted_tool():
     security = BasicSecurityManager(capability_bag=bag)
     executor = ToolExecutor(registry, security)
 
-    ok = asyncio.run(executor.aexecute("echo", "hi"))
+    ok = asyncio.run(executor.aexecute("echo", {"input": "hi"}))
     assert ok == "hi"
 
     with pytest.raises(ToolInvocationError) as exc_info:
-        asyncio.run(executor.aexecute("shell", "ls"))
+        asyncio.run(executor.aexecute("shell", {"input": "ls"}))
     assert exc_info.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
 
 
@@ -122,14 +122,14 @@ def test_executor_allows_by_capability_tag():
     bag = CapabilityBag.from_grants(tools=["echo.cap"])
     security = BasicSecurityManager(capability_bag=bag)
     executor = ToolExecutor(registry, security)
-    assert asyncio.run(executor.aexecute("echo", "x")) == "x"
+    assert asyncio.run(executor.aexecute("echo", {"input": "x"})) == "x"
 
 
 def test_no_bag_permits_all_tools():
     registry = ToolRegistry()
     registry.register_tool(_ShellishTool())
     executor = ToolExecutor(registry, BasicSecurityManager())
-    assert asyncio.run(executor.aexecute("shell", "x")) == "ran"
+    assert asyncio.run(executor.aexecute("shell", {"input": "x"})) == "ran"
 
 
 def test_check_path_and_model_denied():
@@ -244,7 +244,7 @@ def test_capability_denied_event_on_tool_deny():
         registry, BasicSecurityManager(capability_bag=bag), events=bus
     )
     with pytest.raises(ToolInvocationError):
-        asyncio.run(executor.aexecute("shell", "x"))
+        asyncio.run(executor.aexecute("shell", {"input": "x"}))
     assert len(seen) == 1
     assert seen[0].grant_kind == "tool"
     assert seen[0].resource == "shell"

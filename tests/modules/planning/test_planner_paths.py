@@ -857,6 +857,11 @@ _REMOVED_READER_FUNCTIONS = frozenset(
         "_parse_simplified_response",
         "_parse_json_response",
         "_resolved_tool_input_mode",
+        "read_tool_input_text",
+        "_text_input",
+        "_text_refusal",
+        "_single_text_target",
+        "_takes_plain_text",
     }
 )
 _REMOVED_READER_MODULES = frozenset(
