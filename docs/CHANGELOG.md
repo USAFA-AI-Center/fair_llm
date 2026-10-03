@@ -1619,25 +1619,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conditions with one name are refused with `ConfigurationError` at import. The trace records `TruncatedFinalAnswerEvent` and
   `ConstrainedDecodingDeclinedEvent`.
 
+- `docs/evaluation/item9_2026-10-03.md`: per route and planner, lenient / strict text / constrained task success and
+  parse retries over 18 cells (six routes, three planners, 24 tasks each; the Ollama cells from the clean re-measure,
+  two resident repetitions per cell, the worse one read): lenient 365 of 432 tasks with 67 parse retries, strict text
+  317 with 165, constrained 390 with 1. Constrained decoding holds against strict text on every route; strict text loses
+  to lenient on gemini-flash, hf-gemma3-12b, hf-qwen25-7b, ollama-llama31-8b and ollama-qwen25-14b (recorded residue).
+  Against the same-day control under C0P the constrained head keeps 16 of 18 cells within the regression rule;
+  hf-qwen25-7b multi_action 21 -> 18 and ollama-llama31-8b react 19 -> 17 regress with no parse failure and no code
+  cause (recorded residue).
+
 - `docs/evaluation/`: the tool-input grid at 15176177 against same-day controls at 91257e83. Under C0 (the shipped
   settings: constrained decoding on every route that declares `response_schema`, tool input lenient) all 18 cells are
   within the regression rule, every call is constrained and none is declined. Under C1 (the text path, lenient, every
   prompt feature on) against the control under C0P, 12 of 18 cells are within the rule; six regressed, accepted as
-  residue: gemini-flash and ollama-llama31-8b on the nested JSON object a text-path action closes (gemini-flash
-  multi_action 24 -> 19, ollama-llama31-8b react 18 -> 12), and hf-gemma3-12b react, hf-qwen25-7b simple_react,
-  ollama-llama31-8b multi_action and ollama-qwen25-14b simple_react within two tasks.
+  residue: gemini-flash on the nested JSON object a text-path action closes (multi_action 24 -> 19), ollama-llama31-8b
+  react 19 -> 14 (three tasks on the same unclosed action object, three that run out of steps), and hf-gemma3-12b react,
+  hf-qwen25-7b simple_react, ollama-llama31-8b multi_action and ollama-qwen25-14b simple_react within two tasks. The HF
+  and Gemini figures are the committed tables' rows; the Ollama figures come from the clean Ollama cells
+  (item9/ollama_clean/, two resident repetitions per cell, the worse one read; `docs/evaluation/item9_2026-10-03.md`,
+  "Ollama placement"), and the Ollama rows of the committed tables are not evidence.
 
 - `docs/evaluation/`: the measured grid summary at the C0 baseline (bef007bc)
   and at the portable message shape (67bfa904), and their diff under the
-  regression rule (18 cells, none regressed).
+  regression rule (12 HF and Gemini cells, none regressed). Their Ollama rows
+  come from runs whose Ollama residency was not logged and are not
+  placement-verified; the clean Ollama pair at both shas is in
+  `docs/evaluation/item9_2026-10-03.md`, "Ollama placement": 6 of 6 Ollama
+  cells within the rule, none regressed.
 
-- `docs/evaluation/`: the grid at the prompt-language head (5b59d5f6)
-  against a same-day control at 9dc94c80: 16 of 18 cells within the
-  regression rule, two MultiAction cells regressed (hf-gemma3-12b 21 -> 19,
-  ollama-llama31-8b 20 -> 16). The six MultiAction cells re-measured at
-  048eb50d, where MultiAction states that an input uses only results already
-  seen in an Observation, against the same control: none regressed
-  (hf-gemma3-12b 21 -> 21, ollama-llama31-8b 20 -> 21).
+- `docs/evaluation/`: the grid at the prompt-language head (5b59d5f6) against
+  a same-day control at 9dc94c80: 11 of 12 HF and Gemini cells within the
+  regression rule, one MultiAction cell regressed (hf-gemma3-12b 21 -> 19).
+  The four HF and Gemini MultiAction cells re-measured at 048eb50d, where
+  MultiAction states that an input uses only results already seen in an
+  Observation, against the same control: none regressed
+  (hf-gemma3-12b 21 -> 21). The Ollama rows of these runs are not
+  placement-verified (`docs/evaluation/item9_2026-10-03.md`, "Ollama
+  placement").
 
 - `demos/demo_request_shape_across_routes.py`: one agent on a HuggingFace, an
   Ollama and a Gemini model, printing each request's role sequence from

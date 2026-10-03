@@ -22,3 +22,5 @@ A cell run more than once is shown by its worse repetition. Gaps are tasks that 
 | C0 | ollama-qwen25-14b | multi_action | 1 | 20/24 | 0 | 0.02 (1/59) | 1 | 0 | 0 | 0 | 5 | 59 | 59 | 3 | T03, T16, T20, T23 |
 | C0 | ollama-qwen25-14b | react | 1 | 21/24 | 0 | 0.00 (0/76) | 0 | 0 | 0 | 12 | 3 | 76 | 76 | 1 | T03, T07, T20 |
 | C0 | ollama-qwen25-14b | simple_react | 1 | 23/24 | 0 | 0.09 (8/86) | 8 | 0 | 0 | 0 | 4 | 86 | 86 | 1 | T20 |
+
+The Ollama rows of this table come from a run whose Ollama residency was not logged (RESIDENCY-UNVERIFIED); they are not evidence. The S1 pair re-measured on clean Ollama cells: item9_2026-10-03.md, "Ollama placement".
