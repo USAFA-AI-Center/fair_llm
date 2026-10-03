@@ -160,12 +160,14 @@ class SimpleReActPlanner(BaseTextPlanner):
                 "'tool_name'.",
                 raw_output=response_text,
             )
+        remainder = match.tool_input_remainder().strip()
         try:
-            tool_input = read_json_strict(match.tool_input_remainder().strip())
+            tool_input = read_json_strict(remainder)
         except PlannerParseError as exc:
             raise PlannerParseError(
                 f"SimpleReActPlanner: the tool_input of {tool_name!r} is not one "
-                f"JSON object with nothing after it: {exception_text(exc)} "
+                f"JSON object with nothing after it: {exception_text(exc)}"
+                f"{self._unclosed_object_note(remainder, 'The tool_input')} "
                 f"{self._input_hint(tool_name)}",
                 raw_output=response_text,
             ) from exc

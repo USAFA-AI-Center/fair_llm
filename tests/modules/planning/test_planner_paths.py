@@ -1077,3 +1077,44 @@ def test_no_planner_module_reads_through_the_repairing_decoder():
                     if alias.name in repairing
                 )
     assert hits == []
+
+
+# A reply that leaves an object open: the refusal counts its braces and
+# quotes nothing the model wrote.
+
+_UNCLOSED = {
+    "react": (
+        '{"thought": "zq-thought", "action": {"tool_name": "calc", '
+        '"tool_input": {"expression": "zq-value"}}',
+        "opens 3 '{' and closes 2",
+    ),
+    "multi_action": (
+        '{"thought": "zq-thought", "actions": [{"tool_name": "calc", '
+        '"tool_input": {"expression": "zq-value"}}]',
+        "opens 3 '{' and closes 2",
+    ),
+    "simple_react": (
+        'Thought: zq-thought\nAction:\ntool_name: calc\ntool_input: {"expression": "zq-value"',
+        "opens 1 '{' and closes 0",
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_unclosed_object_is_refused_naming_its_brace_counts(kind):
+    reply, counts = _UNCLOSED[kind]
+    with pytest.raises(PlannerParseError) as caught:
+        _planner(kind, None)._parse_response(reply)
+    message = str(caught.value)
+    assert counts in message
+    assert "zq-thought" not in message and "zq-value" not in message
+
+
+def test_a_brace_inside_a_string_is_not_counted():
+    reply = (
+        '{"thought": "a { b", "action": {"tool_name": "calc", '
+        '"tool_input": {"expression": "1"}}'
+    )
+    with pytest.raises(PlannerParseError) as caught:
+        _planner("react", None)._parse_response(reply)
+    assert "opens 3 '{' and closes 2" in str(caught.value)

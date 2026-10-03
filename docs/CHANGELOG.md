@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `WorkerAgentTool` input schemas may declare further required fields, and a defaulted `subtask` is accepted.
 
+- A refusal of an unclosed JSON object names how many braces it opens and closes.
+
 - **Breaking:** pydantic refuses undeclared tool-input keys. `validate_tool_input(schema, value, *, tool_name)`
   (fairlib.core.tool_input_schema, exported) is the one validation `ToolExecutor`, the bounded child and the tool
   conformance suite run. It takes a dict, a model instance or JSON text (`read_json_strict`: exactly one JSON value; a

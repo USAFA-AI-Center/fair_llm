@@ -1043,7 +1043,9 @@ class BaseTextPlanner(AbstractPlanner):
             data = read_json_strict(text)
         except PlannerParseError as exc:
             raise self._refused_reply(
-                f"the reply is not one JSON object: {exception_text(exc)}", text
+                f"the reply is not one JSON object: {exception_text(exc)}"
+                f"{self._unclosed_object_note(text, 'The reply')}",
+                text,
             ) from exc
         batch = self.max_actions_per_turn is not None
         key = "actions" if batch else "action"
@@ -1132,6 +1134,36 @@ class BaseTextPlanner(AbstractPlanner):
                 raw_output=response_text,
             )
         return Action(tool_name=name, tool_input=tool_input)
+
+    @staticmethod
+    def _unclosed_object_note(text: str, subject: str) -> str:
+        """A sentence counting the braces text opens and closes when it leaves an object open, else "".
+
+        Braces inside a JSON string are not counted. The sentence states
+        the two counts only, so it quotes nothing the model wrote.
+        """
+        opens = closes = 0
+        in_string = escaped = False
+        for char in text:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+            elif char == '"':
+                in_string = True
+            elif char == "{":
+                opens += 1
+            elif char == "}":
+                closes += 1
+        if opens <= closes:
+            return ""
+        return (
+            f" {subject} opens {opens} '{{' and closes {closes} '}}', so an "
+            "object is left open; close every object it opens."
+        )
 
     def _input_hint(self, tool_name: str) -> str:
         """The input fields and Example call of tool_name, as a refusal shows them."""
